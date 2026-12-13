@@ -150,27 +150,32 @@ const TEMPLATE: &str = r#"<!doctype html>
 html, body { margin: 0; }
 body { background: var(--bg); color: var(--text); font: 15.5px/1.65 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
 a { color: inherit; }
-header { display: flex; align-items: center; gap: 10px; padding: 14px 24px; position: sticky; top: 0; background: var(--bg); z-index: 5; }
+header { position: sticky; top: 0; background: var(--bg); z-index: 5; }
+.bar { display: flex; align-items: center; gap: 10px; max-width: 1240px; margin: 0 auto; padding: 14px 24px; }
 .mark { width: 22px; height: 22px; border-radius: 5px; background: var(--text); color: var(--bg); display: grid; place-items: center; font-size: 13px; font-weight: 700; text-decoration: none; }
 .brand { font-weight: 600; text-decoration: none; white-space: nowrap; }
 .brand small { color: var(--faint); font-weight: 500; margin-left: 6px; }
-header nav { margin-left: auto; display: flex; gap: 4px; }
+header nav { margin-left: auto; display: flex; gap: 4px; margin-right: -10px; }
 header nav a { text-decoration: none; color: var(--muted); padding: 6px 10px; border-radius: 4px; font-size: 14.5px; white-space: nowrap; }
 header nav a:hover { background: var(--hover); color: var(--text); }
-.layout { display: grid; grid-template-columns: 220px minmax(0, 1fr) 200px; gap: 40px; max-width: 1240px; margin: 0 auto; padding: 8px 24px 80px; }
-aside { position: sticky; top: 64px; align-self: start; max-height: calc(100vh - 80px); overflow-y: auto; font-size: 14.5px; }
-aside a, .toc a { display: block; text-decoration: none; color: var(--muted); padding: 4px 10px; border-radius: 4px; }
+.layout { display: grid; grid-template-columns: 220px minmax(0, 1fr) 200px; gap: 48px; max-width: 1240px; margin: 0 auto; padding: 28px 24px 80px; }
+aside { position: sticky; top: 84px; align-self: start; max-height: calc(100vh - 100px); overflow-y: auto; font-size: 14.5px; padding: 0 10px; margin: 0 -10px; }
+aside a, .toc a { display: block; text-decoration: none; color: var(--muted); padding: 4px 10px; margin: 0 -10px; border-radius: 4px; line-height: 1.45; }
 aside a:hover, .toc a:hover { background: var(--hover); color: var(--text); }
 aside a.on { background: var(--hover); color: var(--text); font-weight: 500; }
-.g { color: var(--faint); font-size: 12px; font-weight: 500; padding: 16px 10px 4px; text-transform: uppercase; letter-spacing: .04em; }
-.toc { position: sticky; top: 64px; align-self: start; font-size: 13.5px; }
+.g { color: var(--faint); font-size: 12px; font-weight: 500; padding: 18px 0 4px; text-transform: uppercase; letter-spacing: .04em; line-height: 1.45; }
+.toc .g { padding-top: 0; }
+.toc { position: sticky; top: 84px; align-self: start; font-size: 13.5px; padding-top: 4px; }
 main { min-width: 0; max-width: 760px; }
-main h1 { font-size: 34px; line-height: 1.2; letter-spacing: -0.015em; margin: 18px 0 12px; }
+main h1 { font-size: 34px; line-height: 1.2; letter-spacing: -0.015em; margin: 0 0 12px; }
 main h2 { font-size: 22px; margin: 40px 0 10px; letter-spacing: -0.01em; }
 main h3 { font-size: 16.5px; margin: 28px 0 8px; }
 main h2 .hash, main h3 .hash { color: var(--faint); text-decoration: none; margin-left: 8px; opacity: 0; font-weight: 400; }
 main h2:hover .hash, main h3:hover .hash { opacity: 1; }
 main p, main li { color: var(--text); }
+main ul, main ol { padding-left: 1.25em; }
+main li { margin: 2px 0; }
+main > :first-child { margin-top: 0; }
 main a { color: var(--accent); text-decoration: none; }
 main a:hover { text-decoration: underline; }
 code { font: 13.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); padding: 2px 5px; border-radius: 4px; }
@@ -184,16 +189,18 @@ th { color: var(--muted); font-weight: 500; }
 @media (max-width: 1100px) { .layout { grid-template-columns: 200px minmax(0, 1fr); } .toc { display: none; } }
 @media (max-width: 760px) {
   .layout { grid-template-columns: 1fr; gap: 0; padding: 0 16px 60px; }
-  aside { position: static; max-height: none; display: flex; flex-wrap: wrap; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  aside { position: static; max-height: none; display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 0 0 10px; margin: 0 0 20px; border-bottom: 1px solid var(--line); }
   aside .g { width: 100%; padding: 10px 0 2px; }
-  aside a { padding: 3px 8px; }
+  aside a { padding: 3px 0; margin: 0; }
+  aside a.on { background: none; text-decoration: underline; text-underline-offset: 4px; }
   main h1 { font-size: 28px; }
-  header { padding: 12px 16px; } header nav a { padding: 6px 6px; font-size: 14px; }
+  .bar { padding: 12px 16px; } header nav { margin-right: -6px; } header nav a { padding: 6px 6px; font-size: 14px; }
+  .layout { padding-top: 12px; }
 }
 </style>
 </head>
 <body>
-<header><a class="mark" href="/">S</a><a class="brand" href="/docs">State <small>docs</small></a><nav><a href="/">Home</a><a href="/llms.txt">For agents</a><a href="/app">Sign in</a></nav></header>
+<header><div class="bar"><a class="mark" href="/">S</a><a class="brand" href="/docs">State <small>docs</small></a><nav><a href="/">Home</a><a href="/llms.txt">For agents</a><a href="/app">Sign in</a></nav></div></header>
 <div class="layout">
 <aside>{{nav}}</aside>
 <main>{{body}}<p class="raw">For agents: <a href="{{raw}}">this page as markdown</a> · <a href="/llms.txt">llms.txt</a></p></main>
