@@ -7,6 +7,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock* rust-toolchain.toml ./
 COPY src ./src
 COPY web ./web
+COPY docs ./docs
 RUN cargo build --release --locked --bin state --bin state-hook || cargo build --release --bin state --bin state-hook
 
 FROM debian:bookworm-slim
