@@ -1,0 +1,7 @@
+.git
+.gitignore
+target/
+demo/
+docs/
+*.db
+*.db-*

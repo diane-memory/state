@@ -1,0 +1,879 @@
+//! Versioned event schema and the coordination state it folds into.
+//!
+//! Everything authoritative is an `Event` in the append-only log. `State` is a pure fold of those
+//! events (`State::apply`), so it can be rebuilt from any snapshot plus the events after it.
+//! Derived reactions (conflicts, notifications) are events too: they are produced once, live,
+//! by the reactor and simply re-applied on replay.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
+
+pub const SCHEMA_VERSION: u16 = 1;
+pub type Seq = u64;
+pub type Ms = i64;
+
+pub fn now_ms() -> Ms {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Short, stable, sortable ids: prefix + base36(seq).
+/// Inverse of `make_id`: the log position an id was created at.
+pub fn id_seq(id: &str) -> Option<Seq> {
+    u64::from_str_radix(id.get(1..)?, 36).ok()
+}
+
+pub fn make_id(prefix: &str, seq: Seq) -> String {
+    const D: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut n = seq;
+    let mut buf = Vec::new();
+    loop {
+        buf.push(D[(n % 36) as usize]);
+        n /= 36;
+        if n == 0 {
+            break;
+        }
+    }
+    buf.reverse();
+    format!("{prefix}{}", String::from_utf8(buf).unwrap())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Event {
+    pub seq: Seq,
+    pub ts: Ms,
+    pub v: u16,
+    pub actor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idem: Option<String>,
+    /// The event this one follows from (for reactions and the follow-ups in the same step), so a
+    /// whole cause-and-effect thread can be shown as one story.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Seq>,
+    pub body: Body,
+}
+
+/// A file as the index sees it in one worktree.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct FileVer {
+    pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<String>,
+    /// The export surface itself (only for files that have one): the persisted baseline that
+    /// contract changes are measured against, across restarts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exports: Vec<String>,
+}
+
+/// The latest contract change of a resource, kept so that agents who start depending on it
+/// later (in any order) are still told.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ContractChange {
+    pub agent: Option<String>,
+    pub worktree: Option<String>,
+    pub ts: Ms,
+    pub seq: Seq,
+    pub removed: Vec<String>,
+    pub added: Vec<String>,
+    pub contract: Option<String>,
+    pub exports: Vec<String>,
+    pub notified: std::collections::BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Body {
+    AgentSeen {
+        agent: String,
+        kind: String,
+        name: String,
+        session: String,
+        cwd: String,
+        #[serde(default)]
+        repo: Option<String>,
+        #[serde(default)]
+        worktree: Option<String>,
+        #[serde(default)]
+        branch: Option<String>,
+    },
+    AgentState {
+        agent: String,
+        status: String,
+    },
+    Intention {
+        agent: String,
+        text: String,
+        #[serde(default)]
+        resources: Vec<String>,
+        source: String,
+        #[serde(default)]
+        plan: Vec<PlanItem>,
+    },
+    Touched {
+        agent: String,
+        resource: String,
+        action: String,
+        #[serde(default)]
+        worktree: Option<String>,
+        #[serde(default)]
+        file: Option<FileVer>,
+        #[serde(default)]
+        via: String,
+    },
+    ContractChanged {
+        #[serde(default)]
+        agent: Option<String>,
+        resource: String,
+        #[serde(default)]
+        worktree: Option<String>,
+        removed: Vec<String>,
+        added: Vec<String>,
+        #[serde(default)]
+        contract: Option<String>,
+        #[serde(default)]
+        exports: Vec<String>,
+    },
+    ClaimAcquired {
+        claim: Claim,
+    },
+    ClaimReleased {
+        id: String,
+        by: String,
+        reason: String,
+        #[serde(default)]
+        resource: String,
+    },
+    TaskCreated {
+        task: Task,
+    },
+    TaskChanged {
+        id: String,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        assignee: Option<String>,
+        #[serde(default)]
+        note: Option<String>,
+        by: String,
+    },
+    DecisionRecorded {
+        decision: Decision,
+    },
+    DecisionStatus {
+        id: String,
+        status: String,
+        #[serde(default)]
+        by: Option<String>,
+    },
+    MemoryStored {
+        memory: Memory,
+    },
+    MemoryConfirmed {
+        id: String,
+        agent: String,
+        #[serde(default)]
+        anchors: Vec<Anchor>,
+    },
+    MemoryStatus {
+        id: String,
+        status: String,
+        reason: String,
+        #[serde(default)]
+        anchors: Option<Vec<Anchor>>,
+    },
+    EdgeSet {
+        edge: Edge,
+        removed: bool,
+    },
+    WorktreeState {
+        wt: Worktree,
+    },
+    Commit {
+        commit: CommitRec,
+    },
+    ConflictOpened {
+        conflict: Conflict,
+    },
+    ConflictResolved {
+        id: String,
+        by: String,
+        note: String,
+    },
+    /// The machine that has a dependent file checked it against the contract change behind a
+    /// dependency conflict. verdict: "ok" (matches), "missing" (still uses removed parts or lacks
+    /// new required ones), "unknown" (the change has nothing checkable). Logged, so replay is pure.
+    ConflictChecked {
+        id: String,
+        agent: String,
+        verdict: String,
+        evidence: String,
+    },
+    ConflictJoined {
+        id: String,
+        agent: String,
+    },
+    /// An agent's CLI was started again with a message (see wake.rs).
+    Wake {
+        agent: String,
+        by: String,
+        text: String,
+        phase: String,
+        #[serde(default)]
+        detail: String,
+    },
+    /// Hide an attention item until a time.
+    Snoozed {
+        id: String,
+        until: Ms,
+        by: String,
+    },
+    /// A human or supervisor pauses or resumes an agent. Enforced in PreToolUse where hooks exist.
+    AgentControl {
+        agent: String,
+        paused: bool,
+        by: String,
+        reason: String,
+    },
+    Notified {
+        n: Notification,
+    },
+    Acked {
+        agent: String,
+        ids: Vec<String>,
+    },
+    Note {
+        from: String,
+        #[serde(default)]
+        to: Option<String>,
+        text: String,
+    },
+}
+
+impl Body {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Body::AgentSeen { .. } => "agent_seen",
+            Body::AgentState { .. } => "agent_state",
+            Body::Intention { .. } => "intention",
+            Body::Touched { .. } => "touched",
+            Body::ContractChanged { .. } => "contract_changed",
+            Body::ClaimAcquired { .. } => "claim_acquired",
+            Body::ClaimReleased { .. } => "claim_released",
+            Body::TaskCreated { .. } => "task_created",
+            Body::TaskChanged { .. } => "task_changed",
+            Body::DecisionRecorded { .. } => "decision_recorded",
+            Body::DecisionStatus { .. } => "decision_status",
+            Body::MemoryStored { .. } => "memory_stored",
+            Body::MemoryConfirmed { .. } => "memory_confirmed",
+            Body::MemoryStatus { .. } => "memory_status",
+            Body::EdgeSet { .. } => "edge_set",
+            Body::WorktreeState { .. } => "worktree_state",
+            Body::Commit { .. } => "commit",
+            Body::ConflictOpened { .. } => "conflict_opened",
+            Body::ConflictResolved { .. } => "conflict_resolved",
+            Body::ConflictChecked { .. } => "conflict_checked",
+            Body::ConflictJoined { .. } => "conflict_joined",
+            Body::AgentControl { .. } => "agent_control",
+            Body::Wake { .. } => "wake",
+            Body::Snoozed { .. } => "snoozed",
+            Body::Notified { .. } => "notified",
+            Body::Acked { .. } => "acked",
+            Body::Note { .. } => "note",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PlanItem {
+    pub text: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Intention {
+    pub text: String,
+    pub resources: Vec<String>,
+    pub source: String,
+    pub ts: Ms,
+    #[serde(default)]
+    pub plan: Vec<PlanItem>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub session: String,
+    pub cwd: String,
+    pub repo: Option<String>,
+    pub worktree: Option<String>,
+    pub branch: Option<String>,
+    pub status: String,
+    pub first_seen: Ms,
+    pub last_seen: Ms,
+    pub intention: Option<Intention>,
+    pub writes: u32,
+    #[serde(default)]
+    pub paused: Option<Pause>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Pause {
+    pub by: String,
+    pub reason: String,
+    pub ts: Ms,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Claim {
+    pub id: String,
+    pub agent: String,
+    /// A resource id, or a prefix ending in `*` (e.g. `file:shop/server/*`).
+    pub resource: String,
+    pub mode: String,
+    pub reason: String,
+    pub created: Ms,
+    pub expires: Ms,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    pub status: String,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    pub created_by: String,
+    #[serde(default)]
+    pub deps: Vec<String>,
+    #[serde(default)]
+    pub resources: Vec<String>,
+    pub created: Ms,
+    pub updated: Ms,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Decision {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub rationale: String,
+    #[serde(default)]
+    pub topic: Option<String>,
+    #[serde(default)]
+    pub choice: Option<String>,
+    #[serde(default)]
+    pub scope: Vec<String>,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    pub status: String,
+    #[serde(default)]
+    pub supersedes: Option<String>,
+    pub by: String,
+    pub created: Ms,
+    #[serde(default)]
+    pub history: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Anchor {
+    pub resource: String,
+    /// The contract (export surface) hash the note was written against; falls back to content hash.
+    #[serde(default)]
+    pub contract: Option<String>,
+    #[serde(default)]
+    pub hash: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Memory {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub anchors: Vec<Anchor>,
+    #[serde(default)]
+    pub derived_from: Vec<String>,
+    pub status: String,
+    #[serde(default)]
+    pub status_reason: Option<String>,
+    pub provenance: Vec<String>,
+    pub confirmations: u32,
+    pub importance: u8,
+    pub created: Ms,
+    pub updated: Ms,
+    pub fingerprint: String,
+}
+
+impl Memory {
+    /// Still part of what agents are told and searched against (active or awaiting a re-check).
+    pub fn live(&self) -> bool {
+        self.status == "active" || self.status == "stale"
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Edge {
+    pub from: String,
+    pub rel: String,
+    pub to: String,
+    #[serde(default)]
+    pub by: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct DirtyFile {
+    pub path: String,
+    pub status: String,
+    pub add: i64,
+    pub del: i64,
+}
+
+/// A safe fragment for an id: lowercase letters, digits and dashes.
+pub fn slug_kind(s: &str) -> String {
+    let out: String = s.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).take(32).collect();
+    if out.is_empty() { "agent".into() } else { out }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Worktree {
+    pub path: String,
+    pub repo: String,
+    pub name: String,
+    pub branch: String,
+    pub head: String,
+    pub subject: String,
+    pub dirty: Vec<DirtyFile>,
+    #[serde(default)]
+    pub agent: Option<String>,
+    pub updated: Ms,
+    /// the branch this one will be merged into, and how far apart they are
+    #[serde(default)]
+    pub base: String,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+    /// the project's remote ("github.com/org/shop"), the branch it tracks there ("origin/x"),
+    /// and commits not yet pushed / not yet pulled; empty upstream = never pushed
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub upstream: String,
+    #[serde(default)]
+    pub unpushed: u32,
+    #[serde(default)]
+    pub unpulled: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CommitRec {
+    pub sha: String,
+    pub repo: String,
+    pub worktree: String,
+    pub branch: String,
+    pub subject: String,
+    pub author: String,
+    pub ts: Ms,
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub agent: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Conflict {
+    pub id: String,
+    pub key: String,
+    pub kind: String,
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    pub agents: Vec<String>,
+    pub resources: Vec<String>,
+    #[serde(default)]
+    pub refs: Vec<String>,
+    pub status: String,
+    pub created: Ms,
+    #[serde(default)]
+    pub resolved_by: Option<String>,
+    #[serde(default)]
+    pub resolution: Option<String>,
+    #[serde(default)]
+    pub resolved_at: Option<Ms>,
+    /// the last check of the dependent file: "missing: …" / "unknown: …"
+    #[serde(default)]
+    pub check: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Notification {
+    pub id: String,
+    pub agent: String,
+    pub kind: String,
+    pub severity: String,
+    pub text: String,
+    #[serde(default)]
+    pub refs: Vec<String>,
+    pub created: Ms,
+    #[serde(default)]
+    pub acked: bool,
+    /// Coalescing key: a second notification with the same key replaces the first instead of piling up.
+    #[serde(default)]
+    pub key: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Touch {
+    pub last_write: Ms,
+    pub last_read: Ms,
+    pub writes: u32,
+    pub reads: u32,
+    pub worktree: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    pub version: Seq,
+    pub agents: BTreeMap<String, Agent>,
+    pub claims: BTreeMap<String, Claim>,
+    pub tasks: BTreeMap<String, Task>,
+    pub decisions: BTreeMap<String, Decision>,
+    pub memories: BTreeMap<String, Memory>,
+    pub edges: Vec<Edge>,
+    pub worktrees: BTreeMap<String, Worktree>,
+    pub commits: VecDeque<CommitRec>,
+    pub conflicts: BTreeMap<String, Conflict>,
+    pub notifications: BTreeMap<String, Notification>,
+    /// resource -> agent -> touch summary
+    pub touches: BTreeMap<String, BTreeMap<String, Touch>>,
+    /// resource -> worktree -> last known version (from agent touches)
+    pub files: BTreeMap<String, BTreeMap<String, FileVer>>,
+    pub notes: VecDeque<(Ms, String, Option<String>, String)>,
+    #[serde(default)]
+    pub contract_changes: BTreeMap<String, ContractChange>,
+    /// attention item id -> hidden until
+    #[serde(default)]
+    pub snoozed: BTreeMap<String, Ms>,
+}
+
+const MAX_COMMITS: usize = 300;
+const MAX_NOTES: usize = 100;
+const MAX_ACKED_NOTIFICATIONS: usize = 400;
+
+pub fn claim_covers(pattern: &str, resource: &str) -> bool {
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        resource.starts_with(prefix)
+    } else {
+        pattern == resource
+    }
+}
+
+pub fn patterns_overlap(a: &str, b: &str) -> bool {
+    let pa = a.strip_suffix('*');
+    let pb = b.strip_suffix('*');
+    match (pa, pb) {
+        (None, None) => a == b,
+        (Some(p), None) => b.starts_with(p),
+        (None, Some(p)) => a.starts_with(p),
+        (Some(p), Some(q)) => p.starts_with(q) || q.starts_with(p),
+    }
+}
+
+impl State {
+    pub fn apply(&mut self, ev: &Event) {
+        self.version = ev.seq;
+        let ts = ev.ts;
+        match &ev.body {
+            Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch } => {
+                let a = self.agents.entry(agent.clone()).or_insert_with(|| Agent {
+                    id: agent.clone(),
+                    first_seen: ts,
+                    status: "active".into(),
+                    ..Default::default()
+                });
+                a.kind = kind.clone();
+                a.name = name.clone();
+                a.session = session.clone();
+                a.cwd = cwd.clone();
+                a.repo = repo.clone();
+                a.worktree = worktree.clone();
+                a.branch = branch.clone();
+                a.last_seen = ts;
+                if a.status != "ended" {
+                    a.status = "active".into();
+                }
+                if let Some(wt) = worktree {
+                    if let Some(w) = self.worktrees.get_mut(wt) {
+                        w.agent = Some(agent.clone());
+                    }
+                }
+            }
+            Body::AgentState { agent, status } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.status = status.clone();
+                    a.last_seen = a.last_seen.max(ts);
+                }
+            }
+            Body::Intention { agent, text, resources, source, plan } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    // a plan update keeps the stated goal; a new goal keeps the plan only if none is given
+                    let prev = a.intention.take();
+                    let mut i = Intention { text: text.clone(), resources: resources.clone(), source: source.clone(), ts, plan: plan.clone() };
+                    if let Some(p) = prev {
+                        if plan.is_empty() {
+                            i.plan = p.plan;
+                        }
+                        if text.is_empty() || (source == "prompt" && text.chars().count() < 30 && !p.text.is_empty()) {
+                            i.text = p.text;
+                        }
+                        if resources.is_empty() {
+                            i.resources = p.resources;
+                        }
+                    }
+                    a.intention = Some(i);
+                    a.last_seen = ts;
+                }
+            }
+            Body::Touched { agent, resource, action, worktree, file, .. } => {
+                let t = self.touches.entry(resource.clone()).or_default().entry(agent.clone()).or_default();
+                if action == "read" {
+                    t.last_read = ts;
+                    t.reads += 1;
+                } else {
+                    t.last_write = ts;
+                    t.writes += 1;
+                    if let Some(a) = self.agents.get_mut(agent) {
+                        a.writes += 1;
+                    }
+                }
+                t.worktree = worktree.clone();
+                if let (Some(wt), Some(f)) = (worktree, file) {
+                    let slot = self.files.entry(resource.clone()).or_default().entry(wt.clone()).or_default();
+                    let keep = if f.exports.is_empty() && f.contract == slot.contract { std::mem::take(&mut slot.exports) } else { f.exports.clone() };
+                    *slot = FileVer { hash: f.hash.clone(), contract: f.contract.clone(), exports: keep };
+                }
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.last_seen = ts;
+                }
+            }
+            Body::ContractChanged { agent, resource, worktree, removed, added, contract, exports } => {
+                if let Some(wt) = worktree {
+                    let f = self.files.entry(resource.clone()).or_default().entry(wt.clone()).or_default();
+                    f.contract = contract.clone();
+                    f.exports = exports.clone();
+                }
+                let prev = self.contract_changes.remove(resource);
+                // a follow-up edit by the same agent extends the change; others must hear about it again
+                let mut notified = std::collections::BTreeSet::new();
+                if let Some(p) = prev {
+                    if p.agent == *agent && p.worktree == *worktree {
+                        notified = p.notified;
+                    }
+                }
+                self.contract_changes.insert(
+                    resource.clone(),
+                    ContractChange { agent: agent.clone(), worktree: worktree.clone(), ts, seq: ev.seq, removed: removed.clone(), added: added.clone(), contract: contract.clone(), exports: exports.clone(), notified },
+                );
+            }
+            Body::ClaimAcquired { claim } => {
+                self.claims.insert(claim.id.clone(), claim.clone());
+            }
+            Body::ClaimReleased { id, .. } => {
+                self.claims.remove(id);
+            }
+            Body::TaskCreated { task } => {
+                self.tasks.insert(task.id.clone(), task.clone());
+            }
+            Body::TaskChanged { id, status, assignee, note, .. } => {
+                if let Some(t) = self.tasks.get_mut(id) {
+                    if let Some(s) = status {
+                        t.status = s.clone();
+                    }
+                    if let Some(a) = assignee {
+                        t.assignee = if a.is_empty() { None } else { Some(a.clone()) };
+                    }
+                    if note.is_some() {
+                        t.note = note.clone();
+                    }
+                    t.updated = ts;
+                }
+            }
+            Body::DecisionRecorded { decision } => {
+                self.decisions.insert(decision.id.clone(), decision.clone());
+            }
+            Body::DecisionStatus { id, status, by } => {
+                if let Some(d) = self.decisions.get_mut(id) {
+                    d.history.push(format!("{} {}{}", ts, status, by.as_ref().map(|b| format!(" by {b}")).unwrap_or_default()));
+                    d.status = status.clone();
+                }
+            }
+            Body::MemoryStored { memory } => {
+                self.memories.insert(memory.id.clone(), memory.clone());
+            }
+            Body::MemoryConfirmed { id, agent, anchors } => {
+                if let Some(m) = self.memories.get_mut(id) {
+                    m.confirmations += 1;
+                    if !m.provenance.contains(agent) {
+                        m.provenance.push(agent.clone());
+                    }
+                    for a in anchors {
+                        if let Some(x) = m.anchors.iter_mut().find(|x| x.resource == a.resource) {
+                            *x = a.clone();
+                        } else {
+                            m.anchors.push(a.clone());
+                        }
+                    }
+                    m.updated = ts;
+                }
+            }
+            Body::MemoryStatus { id, status, reason, anchors } => {
+                if let Some(m) = self.memories.get_mut(id) {
+                    m.status = status.clone();
+                    m.status_reason = if status == "active" { None } else { Some(reason.clone()) };
+                    if let Some(a) = anchors {
+                        m.anchors = a.clone();
+                    }
+                    m.updated = ts;
+                }
+            }
+            Body::EdgeSet { edge, removed } => {
+                self.edges.retain(|e| !(e.from == edge.from && e.rel == edge.rel && e.to == edge.to));
+                if !removed {
+                    self.edges.push(edge.clone());
+                }
+            }
+            Body::WorktreeState { wt } => {
+                let mut w = wt.clone();
+                if w.agent.is_none() {
+                    w.agent = self.worktrees.get(&wt.path).and_then(|o| o.agent.clone());
+                }
+                self.worktrees.insert(wt.path.clone(), w);
+            }
+            Body::Commit { commit } => {
+                if !self.commits.iter().any(|c| c.sha == commit.sha) {
+                    self.commits.push_front(commit.clone());
+                    self.commits.truncate(MAX_COMMITS);
+                }
+            }
+            Body::ConflictOpened { conflict } => {
+                self.conflicts.insert(conflict.id.clone(), conflict.clone());
+            }
+            Body::ConflictJoined { id, agent } => {
+                if let Some(c) = self.conflicts.get_mut(id) {
+                    if !c.agents.contains(agent) {
+                        c.agents.push(agent.clone());
+                    }
+                }
+            }
+            Body::Wake { .. } => {}
+            Body::Snoozed { id, until, .. } => {
+                self.snoozed.retain(|_, u| *u > ts);
+                self.snoozed.insert(id.clone(), *until);
+            }
+            Body::AgentControl { agent, paused, by, reason } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.paused = if *paused { Some(Pause { by: by.clone(), reason: reason.clone(), ts }) } else { None };
+                }
+            }
+            Body::ConflictChecked { id, verdict, evidence, .. } => {
+                if let Some(c) = self.conflicts.get_mut(id) {
+                    c.check = Some(format!("{verdict}: {evidence}"));
+                }
+            }
+            Body::ConflictResolved { id, by, note } => {
+                if let Some(c) = self.conflicts.get_mut(id) {
+                    c.status = "resolved".into();
+                    c.resolved_by = Some(by.clone());
+                    c.resolution = Some(note.clone());
+                    c.resolved_at = Some(ts);
+                }
+            }
+            Body::Notified { n } => {
+                if !n.key.is_empty() {
+                    let stale: Vec<String> = self
+                        .notifications
+                        .values()
+                        .filter(|o| o.key == n.key && o.agent == n.agent && !o.acked)
+                        .map(|o| o.id.clone())
+                        .collect();
+                    for id in stale {
+                        self.notifications.remove(&id);
+                    }
+                }
+                if n.kind == "contract_changed" {
+                    if let Some(cc) = n.refs.first().and_then(|r| self.contract_changes.get_mut(r)) {
+                        cc.notified.insert(n.agent.clone());
+                    }
+                }
+                self.notifications.insert(n.id.clone(), n.clone());
+            }
+            Body::Acked { ids, .. } => {
+                for id in ids {
+                    if let Some(n) = self.notifications.get_mut(id) {
+                        n.acked = true;
+                    }
+                }
+                let mut acked: Vec<(Ms, String)> = self.notifications.values().filter(|n| n.acked).map(|n| (n.created, n.id.clone())).collect();
+                if acked.len() > MAX_ACKED_NOTIFICATIONS {
+                    acked.sort();
+                    for (_, id) in acked.iter().take(acked.len() - MAX_ACKED_NOTIFICATIONS) {
+                        self.notifications.remove(id);
+                    }
+                }
+            }
+            Body::Note { from, to, text } => {
+                self.notes.push_front((ts, from.clone(), to.clone(), text.clone()));
+                self.notes.truncate(MAX_NOTES);
+            }
+        }
+    }
+
+    pub fn active_agents(&self) -> impl Iterator<Item = &Agent> {
+        self.agents.values().filter(|a| a.status != "ended")
+    }
+
+    pub fn agent_label(&self, id: &str) -> String {
+        let Some(a) = self.agents.get(id) else {
+            return match id {
+                "human" => "the human".into(),
+                "supervisor" => "the supervisor".into(),
+                x if x.starts_with("human via ") => format!("the human ({})", &x[6..]),
+                x => x.to_string(),
+            };
+        };
+        // sessions of the same tool in the same worktree share a name: number them
+        let mut same: Vec<&Agent> = self.agents.values().filter(|o| o.name == a.name).collect();
+        if same.len() < 2 {
+            return a.name.clone();
+        }
+        same.sort_by_key(|o| o.first_seen);
+        let n = same.iter().position(|o| o.id == a.id).unwrap_or(0) + 1;
+        format!("{} #{n}", a.name)
+    }
+
+    pub fn open_conflict_by_key(&self, key: &str) -> Option<&Conflict> {
+        self.conflicts.values().find(|c| c.key == key && c.status == "open")
+    }
+
+    pub fn pending_for(&self, agent: &str) -> Vec<&Notification> {
+        let mut v: Vec<&Notification> = self.notifications.values().filter(|n| n.agent == agent && !n.acked).collect();
+        let rank = |s: &str| match s {
+            "high" => 0,
+            "warn" => 1,
+            _ => 2,
+        };
+        v.sort_by_key(|n| (rank(&n.severity), std::cmp::Reverse(n.created)));
+        v
+    }
+}

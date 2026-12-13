@@ -1,0 +1,620 @@
+//! The engine: a single writer over the coordination log. Every mutation is a batch of events
+//! appended in one SQLite transaction; each event is folded into the in-memory `State` and passed
+//! to the reactor, whose derived events (conflicts, notifications, invalidations) join the same
+//! transaction. Reads are served from memory.
+
+use crate::index::Index;
+use crate::model::*;
+use crate::store::{Log, TraceDb};
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
+use tokio::sync::broadcast;
+
+pub const OVERLAP_WINDOW: Ms = 2 * 3600 * 1000;
+pub const READ_DEDUP: Ms = 30 * 60 * 1000;
+pub const WRITE_DEDUP: Ms = 10 * 60 * 1000;
+pub const IDLE_AFTER: Ms = 15 * 60 * 1000;
+pub const ENDED_AFTER: Ms = 3 * 3600 * 1000;
+const SNAPSHOT_EVERY: usize = 2000;
+
+#[derive(Default)]
+pub struct Metrics {
+    pub hooks: AtomicU64,
+    pub raw_bytes: AtomicU64,
+    pub traces_written: AtomicU64,
+    pub traces_merged: AtomicU64,
+    pub traces_dropped: AtomicU64,
+    pub trace_bytes: AtomicU64,
+    pub events: AtomicU64,
+    pub event_bytes: AtomicU64,
+    pub derived: AtomicU64,
+    pub coalesced: AtomicU64,
+    pub notifications: AtomicU64,
+    pub delivered: AtomicU64,
+    pub conflicts: AtomicU64,
+    pub git_scans: AtomicU64,
+    pub fs_events: AtomicU64,
+    pub git_scan_us: AtomicU64,
+    pub index_files: AtomicU64,
+    pub semantic_jobs: AtomicU64,
+    pub semantic_dropped: AtomicU64,
+    pub llm_calls: AtomicU64,
+    pub llm_ms: AtomicU64,
+    pub rpc: AtomicU64,
+    pub snapshots: AtomicU64,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct TraceRow {
+    pub ts: Ms,
+    pub agent: String,
+    pub hook: String,
+    pub tool: String,
+    pub target: String,
+    pub status: String,
+    pub detail: String,
+    pub raw_bytes: usize,
+}
+
+#[derive(Default, Clone, serde::Serialize)]
+pub struct AgentStats {
+    pub tool_calls: u64,
+    pub errors: u64,
+    pub last_tool: String,
+    pub last_target: String,
+    pub last_ts: Ms,
+}
+
+#[derive(Default)]
+pub struct Live {
+    pub traces: VecDeque<TraceRow>,
+    pub agents: HashMap<String, AgentStats>,
+    pub latencies_us: VecDeque<u64>,
+    pub commit_us: VecDeque<u64>,
+    pub warned: HashMap<String, Ms>,
+}
+
+impl Live {
+    pub fn record_latency(&mut self, us: u64) {
+        self.latencies_us.push_back(us);
+        if self.latencies_us.len() > 4096 {
+            self.latencies_us.pop_front();
+        }
+    }
+}
+
+pub fn percentile(v: &VecDeque<u64>, p: f64) -> u64 {
+    if v.is_empty() {
+        return 0;
+    }
+    let mut s: Vec<u64> = v.iter().copied().collect();
+    s.sort_unstable();
+    s[((s.len() - 1) as f64 * p).round() as usize]
+}
+
+pub struct Inner {
+    pub state: State,
+    pub log: Log,
+    since_snapshot: usize,
+    /// the most recent events, so history views never touch SQLite or re-parse JSON
+    pub recent: VecDeque<Arc<Event>>,
+    /// idempotency keys of recent steps: checked in memory, never with a database round trip
+    pub idems: std::collections::HashSet<String>,
+}
+
+const RECENT_MAX: usize = 20_000;
+
+pub struct Engine {
+    pub inner: Mutex<Inner>,
+    pub index: RwLock<Index>,
+    pub live: Mutex<Live>,
+    pub metrics: Metrics,
+    pub bus: broadcast::Sender<String>,
+    traces_tx: mpsc::SyncSender<TraceRow>,
+    pub dir: PathBuf,
+    pub started: Ms,
+    pub replayed: usize,
+    pub git_cache: Mutex<HashMap<String, (Ms, Option<crate::git::GitInfo>)>>,
+    pub scan_tx: Mutex<Option<tokio::sync::mpsc::Sender<String>>>,
+    pub semantic_tx: Mutex<Option<tokio::sync::mpsc::Sender<crate::semantic::Job>>>,
+    pub strict: bool,
+    pub scan_lock: Mutex<()>,
+    /// the last dashboard snapshot, serialized: (log version, built at, body)
+    pub snap_cache: Mutex<Option<(Seq, Ms, axum::body::Bytes)>>,
+    pub wakes: Mutex<crate::wake::Wakes>,
+    /// the impact map is the costliest read model: computed once per log version
+    pub impact_cache: Mutex<Option<(Seq, Arc<serde_json::Value>)>>,
+    /// cloud mode: the agents' machines are elsewhere; facts about their files come from edges
+    pub remote: bool,
+    pub remote_git: Mutex<HashMap<String, crate::git::GitInfo>>,
+    pub persister: Option<Arc<crate::persist::Persister>>,
+    /// edge mode: this machine's name (prefixes its worktree ids) and the link to the cloud
+    pub edge: Option<String>,
+    pub follower: Mutex<Option<Arc<crate::edge::Follower>>>,
+}
+
+pub struct Committed {
+    pub events: Vec<Event>,
+    pub duplicate: bool,
+}
+
+impl Committed {
+    pub fn first_id(&self, kind: &str) -> Option<String> {
+        self.events.iter().find_map(|e| match (&e.body, kind) {
+            (Body::ClaimAcquired { claim }, "claim") => Some(claim.id.clone()),
+            (Body::TaskCreated { task }, "task") => Some(task.id.clone()),
+            (Body::DecisionRecorded { decision }, "decision") => Some(decision.id.clone()),
+            (Body::MemoryStored { memory }, "memory") => Some(memory.id.clone()),
+            _ => None,
+        })
+    }
+}
+
+/// Fill ids the caller (or the reactor) left empty: prefix + base36(seq).
+fn assign_ids(body: &mut Body, seq: Seq) {
+    match body {
+        Body::ClaimAcquired { claim } if claim.id.is_empty() => claim.id = make_id("c", seq),
+        Body::TaskCreated { task } if task.id.is_empty() => task.id = make_id("t", seq),
+        Body::DecisionRecorded { decision } if decision.id.is_empty() => decision.id = make_id("d", seq),
+        Body::MemoryStored { memory } if memory.id.is_empty() => memory.id = make_id("m", seq),
+        Body::ConflictOpened { conflict } if conflict.id.is_empty() => conflict.id = make_id("x", seq),
+        Body::Notified { n } if n.id.is_empty() => n.id = make_id("n", seq),
+        _ => {}
+    }
+}
+
+pub fn short(res: &str) -> String {
+    if let Some(rest) = res.strip_prefix("file:") {
+        return rest.split_once('/').map(|x| x.1.to_string()).unwrap_or_else(|| rest.to_string());
+    }
+    res.to_string()
+}
+
+impl Engine {
+    pub fn open(dir: &Path) -> anyhow_lite::Result<Arc<Engine>> {
+        Self::open_cfg(dir, &crate::store::StoreCfg::Sqlite, false)
+    }
+
+    /// `remote`: this engine serves machines it cannot see (cloud mode): no local git, no disk
+    /// reads of agents' files — facts arrive from edge daemons.
+    pub fn open_cfg(dir: &Path, cfg: &crate::store::StoreCfg, remote: bool) -> anyhow_lite::Result<Arc<Engine>> {
+        std::fs::create_dir_all(dir)?;
+        // a remote log is written behind the engine by a persister that owns the workspace's
+        // epoch; claim it before reading the log so an older server is fenced from then on
+        let epoch = match cfg {
+            crate::store::StoreCfg::Postgres { url, workspace } => Some(crate::persist::acquire_epoch(url, workspace)?),
+            crate::store::StoreCfg::Sqlite => None,
+        };
+        let mut log = Log::open_cfg(dir, cfg)?;
+        let (state, replayed) = log.recover()?;
+        let persister = match (cfg, epoch) {
+            (crate::store::StoreCfg::Postgres { url, workspace }, Some(epoch)) => Some(crate::persist::Persister::start(url, workspace, epoch, state.version)?),
+            _ => None,
+        };
+        let (bus, _) = broadcast::channel(1024);
+        let (traces_tx, traces_rx) = mpsc::sync_channel::<TraceRow>(20_000);
+        let engine = Arc::new(Engine {
+            inner: Mutex::new({
+                let mut recent: VecDeque<Arc<Event>> = log.events_before(u64::MAX / 2, RECENT_MAX).unwrap_or_default().into_iter().map(Arc::new).collect();
+                recent.make_contiguous().reverse();
+                let idems = recent.iter().filter_map(|e| e.idem.clone()).collect();
+                Inner { state, log, since_snapshot: replayed, recent, idems }
+            }),
+            index: RwLock::new(Index::default()),
+            live: Mutex::new(Live::default()),
+            metrics: Metrics::default(),
+            bus,
+            traces_tx,
+            dir: dir.to_path_buf(),
+            started: now_ms(),
+            replayed,
+            git_cache: Mutex::new(HashMap::new()),
+            scan_tx: Mutex::new(None),
+            semantic_tx: Mutex::new(None),
+            strict: std::env::var("STATE_STRICT").map(|v| v == "1").unwrap_or(false),
+            scan_lock: Mutex::new(()),
+            snap_cache: Mutex::new(None),
+            wakes: Mutex::new(Default::default()),
+            impact_cache: Mutex::new(None),
+            remote,
+            remote_git: Mutex::new(HashMap::new()),
+            persister,
+            edge: std::env::var("STATE_EDGE_NAME").ok().filter(|_| std::env::var("STATE_UPSTREAM").is_ok()),
+            follower: Mutex::new(None),
+        });
+        let tdb = TraceDb::open(dir)?;
+        let e2 = engine.clone();
+        std::thread::Builder::new().name("trace-writer".into()).spawn(move || trace_writer(e2, tdb, traces_rx))?;
+        Ok(engine)
+    }
+
+    pub fn version(&self) -> Seq {
+        self.inner.lock().unwrap().state.version
+    }
+
+    pub fn read<T>(&self, f: impl FnOnce(&State) -> T) -> T {
+        let g = self.inner.lock().unwrap();
+        f(&g.state)
+    }
+
+    /// Append a batch atomically. `idem` makes the whole batch idempotent.
+    pub fn commit(&self, actor: &str, idem: Option<String>, bodies: Vec<Body>) -> Result<Committed, String> {
+        if bodies.is_empty() {
+            return Ok(Committed { events: vec![], duplicate: false });
+        }
+        // on an edge the cloud decides: queue the step and let the replica catch up
+        let follower = self.follower.lock().unwrap().clone();
+        if let Some(f) = follower {
+            f.enqueue(actor, idem, bodies);
+            return Ok(Committed { events: vec![], duplicate: false });
+        }
+        let idx = self.index.read().unwrap();
+        let mut g = self.inner.lock().unwrap();
+        if self.persister.as_ref().map(|p| p.fenced.load(Relaxed)).unwrap_or(false) {
+            return Err("this workspace is now served by another server".into());
+        }
+        if let Some(k) = &idem {
+            let seen = g.idems.contains(k) || (self.persister.is_none() && g.log.seq_for_idem(k).map_err(|e| e.to_string())?.is_some());
+            if seen {
+                return Ok(Committed { events: vec![], duplicate: true });
+            }
+        }
+        let events = self.commit_locked(&mut *g, &idx, actor, idem, bodies)?;
+        Ok(Committed { events, duplicate: false })
+    }
+
+    /// Check-and-append under the writer lock: `decide` sees the current state and returns the
+    /// events to append (or none). This is what makes claims and task claiming atomic.
+    pub fn commit_if(&self, actor: &str, decide: impl FnOnce(&State) -> Vec<Body>) -> Result<Vec<Event>, String> {
+        let idx = self.index.read().unwrap();
+        let mut g = self.inner.lock().unwrap();
+        let bodies = decide(&g.state);
+        if bodies.is_empty() {
+            return Ok(vec![]);
+        }
+        self.commit_locked(&mut *g, &idx, actor, None, bodies)
+    }
+
+    fn commit_locked(&self, g: &mut Inner, idx: &Index, actor: &str, idem: Option<String>, bodies: Vec<Body>) -> Result<Vec<Event>, String> {
+        let t0 = std::time::Instant::now();
+        let Inner { state, log, since_snapshot, recent, idems } = g;
+        let mut fresh: Vec<Arc<Event>> = Vec::new();
+        // (body, derived, cause)
+        let mut queue: VecDeque<(Body, bool, Option<Seq>)> = bodies.into_iter().map(|b| (b, false, None)).collect();
+        let mut last_touch: Option<(String, Seq)> = None;
+        let mut out = Vec::new();
+        let mut first = true;
+        let mut budget = 500;
+        let ts = now_ms();
+        while let Some((mut body, derived, mut cause)) = queue.pop_front() {
+            let seq = state.version + 1;
+            assign_ids(&mut body, seq);
+            // a contract change follows from the edit just before it in the same step
+            if let Body::ContractChanged { resource, .. } = &body {
+                if let Some((r, s0)) = &last_touch {
+                    if r == resource && cause.is_none() {
+                        cause = Some(*s0);
+                    }
+                }
+            }
+            if let Body::Touched { resource, .. } = &body {
+                last_touch = Some((resource.clone(), seq));
+            }
+            let ev = Event {
+                seq,
+                ts,
+                v: SCHEMA_VERSION,
+                actor: if derived { "reactor".into() } else { actor.to_string() },
+                idem: if first { idem.clone() } else { None },
+                cause,
+                body,
+            };
+            first = false;
+            state.apply(&ev);
+            if derived {
+                self.metrics.derived.fetch_add(1, Relaxed);
+            }
+            match &ev.body {
+                Body::Notified { .. } => {
+                    self.metrics.notifications.fetch_add(1, Relaxed);
+                }
+                Body::ConflictOpened { .. } => {
+                    self.metrics.conflicts.fetch_add(1, Relaxed);
+                }
+                _ => {}
+            }
+            if budget > 0 {
+                let root = ev.cause.unwrap_or(ev.seq);
+                for b in crate::reactor::react(&state, idx, &ev) {
+                    budget -= 1;
+                    queue.push_back((b, true, Some(root)));
+                }
+            }
+            fresh.push(Arc::new(ev.clone()));
+            out.push(ev);
+        }
+        // the whole step (the change and everything the reactor derived from it) lands atomically:
+        // synchronously in a local file, or write-behind (one group commit) for a remote log
+        if let Some(k) = out.first().and_then(|e| e.idem.clone()) {
+            idems.insert(k);
+            if idems.len() > 50_000 {
+                idems.clear();
+            }
+        }
+        if let Some(p) = &self.persister {
+            p.submit(out.clone());
+        } else { match log.append(&out) {
+            Ok(n) => {
+                self.metrics.event_bytes.fetch_add(n as u64, Relaxed);
+            }
+            Err(e) => {
+                // memory already holds the step: rebuild it from what is durable
+                if let Ok((s, _)) = log.recover() {
+                    *state = s;
+                }
+                return Err(e);
+            }
+        } }
+        self.metrics.events.fetch_add(out.len() as u64, Relaxed);
+        recent.extend(fresh);
+        while recent.len() > RECENT_MAX {
+            recent.pop_front();
+        }
+        *since_snapshot += out.len();
+        if *since_snapshot >= SNAPSHOT_EVERY {
+            if let Some(p) = &self.persister {
+                p.snapshot(state.clone());
+                *since_snapshot = 0;
+                self.metrics.snapshots.fetch_add(1, Relaxed);
+            } else if log.save_snapshot(&state).is_ok() {
+                *since_snapshot = 0;
+                self.metrics.snapshots.fetch_add(1, Relaxed);
+            }
+        }
+        let version = state.version;
+        let kinds: BTreeSet<&str> = out.iter().map(|e| e.body.kind()).collect();
+        let _ = self.bus.send(json!({"v": version, "kinds": kinds}).to_string());
+        let us = t0.elapsed().as_micros() as u64;
+        if let Ok(mut live) = self.live.try_lock() {
+            live.commit_us.push_back(us);
+            if live.commit_us.len() > 4096 {
+                live.commit_us.pop_front();
+            }
+        }
+        Ok(out)
+    }
+
+    /// Newest-first events with seq < `before`, from memory when it covers them.
+    pub fn history_before(&self, before: Seq, limit: usize) -> Vec<Arc<Event>> {
+        let mut g = self.inner.lock().unwrap();
+        let got: Vec<Arc<Event>> = g.recent.iter().rev().filter(|e| e.seq < before).take(limit).cloned().collect();
+        // enough, or memory reaches back to the first event: no need for the database
+        if got.len() >= limit || g.recent.front().map(|e| e.seq <= 1).unwrap_or(true) {
+            return got;
+        }
+        let g = &mut *g;
+        g.log.events_before(before, limit).unwrap_or_default().into_iter().map(Arc::new).collect()
+    }
+
+    /// Oldest-first events with seq > `since`, from memory when it covers them.
+    pub fn history_after(&self, since: Seq, limit: usize) -> Vec<Arc<Event>> {
+        let mut g = self.inner.lock().unwrap();
+        if g.recent.front().map(|e| e.seq <= since + 1).unwrap_or(true) {
+            return g.recent.iter().filter(|e| e.seq > since).take(limit).cloned().collect();
+        }
+        let g = &mut *g;
+        g.log.events_after(since, limit).unwrap_or_default().into_iter().map(Arc::new).collect()
+    }
+
+    /// Edge: fold events from the cloud into the replica (no reactor: the cloud already reacted).
+    pub fn apply_remote(&self, events: Vec<Event>) {
+        if events.is_empty() {
+            return;
+        }
+        let version = {
+            let mut g = self.inner.lock().unwrap();
+            for ev in events {
+                if ev.seq <= g.state.version {
+                    continue;
+                }
+                g.state.apply(&ev);
+                g.recent.push_back(Arc::new(ev));
+            }
+            while g.recent.len() > RECENT_MAX {
+                g.recent.pop_front();
+            }
+            g.state.version
+        };
+        let _ = self.bus.send(json!({"v": version, "kinds": ["remote"]}).to_string());
+    }
+
+    /// Edge: start the replica from the cloud's current state.
+    pub fn replace_state(&self, state: State) {
+        let mut g = self.inner.lock().unwrap();
+        g.recent.clear();
+        g.state = state;
+    }
+
+    /// A path as the shared state names it: on an edge, prefixed with the machine's name.
+    pub fn ns(&self, path: &str) -> String {
+        match &self.edge {
+            Some(e) if !path.is_empty() && !path.starts_with(&format!("{e}:")) => format!("{e}:{path}"),
+            _ => path.to_string(),
+        }
+    }
+
+    /// A state path back to this machine's disk path.
+    pub fn real(&self, path: &str) -> String {
+        match &self.edge {
+            Some(e) => path.strip_prefix(&format!("{e}:")).unwrap_or(path).to_string(),
+            None => path.to_string(),
+        }
+    }
+
+    /// The highest seq the log is known to hold (on a local file: everything).
+    pub fn durable_seq(&self) -> Seq {
+        match &self.persister {
+            Some(p) => p.durable(),
+            None => self.version(),
+        }
+    }
+
+    /// Wait until the durable log holds `seq` (immediately true for a local file).
+    pub fn wait_durable(&self, seq: Seq, timeout_ms: u64) -> bool {
+        match &self.persister {
+            Some(p) => p.wait(seq, std::time::Duration::from_millis(timeout_ms)),
+            None => true,
+        }
+    }
+
+    pub fn snapshot_now(&self) {
+        if let Some(p) = &self.persister {
+            let (s, v) = self.read(|s| (s.clone(), s.version));
+            p.snapshot(s);
+            self.wait_durable(v, 5_000);
+            return;
+        }
+        let mut g = self.inner.lock().unwrap();
+        let Inner { log, state, .. } = &mut *g;
+        if log.save_snapshot(state).is_ok() {
+            g.since_snapshot = 0;
+            self.metrics.snapshots.fetch_add(1, Relaxed);
+        }
+    }
+
+    pub fn trace(&self, row: TraceRow) {
+        {
+            let mut live = self.live.lock().unwrap();
+            let st = live.agents.entry(row.agent.clone()).or_default();
+            st.tool_calls += 1;
+            if row.status == "error" {
+                st.errors += 1;
+            }
+            if !row.tool.is_empty() {
+                st.last_tool = row.tool.clone();
+                st.last_target = row.target.clone();
+            }
+            st.last_ts = row.ts;
+            live.traces.push_front(row.clone());
+            live.traces.truncate(400);
+        }
+        // backpressure lands on telemetry only: a full queue drops raw traces, never coordination events
+        if self.traces_tx.try_send(row).is_err() {
+            self.metrics.traces_dropped.fetch_add(1, Relaxed);
+        }
+    }
+
+    pub fn request_scan(&self, worktree: &str) {
+        if let Some(tx) = self.scan_tx.lock().unwrap().as_ref() {
+            let _ = tx.try_send(worktree.to_string());
+        }
+    }
+
+    pub fn submit_semantic(&self, job: crate::semantic::Job) {
+        if let Some(tx) = self.semantic_tx.lock().unwrap().as_ref() {
+            if tx.try_send(job).is_ok() {
+                self.metrics.semantic_jobs.fetch_add(1, Relaxed);
+            } else {
+                self.metrics.semantic_dropped.fetch_add(1, Relaxed);
+            }
+        }
+    }
+
+    /// Periodic housekeeping: expire claims, mark idle agents.
+    pub fn tick(&self) {
+        let now = now_ms();
+        let bodies = self.read(|s| {
+            let mut b = Vec::new();
+            for c in s.claims.values() {
+                if c.expires > 0 && c.expires < now {
+                    b.push(Body::ClaimReleased { id: c.id.clone(), by: "system".into(), reason: "expired".into(), resource: c.resource.clone() });
+                }
+            }
+            // notes nobody stands behind any more leave the working set (they stay in the log and
+            // can be restored): wrong ones after 14 days, outdated ones nobody re-confirmed after 30
+            let days = |var: &str, d: i64| std::env::var(var).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(d) * 86_400_000;
+            let (invalid_after, stale_after) = (days("STATE_ARCHIVE_INVALID_DAYS", 14), days("STATE_ARCHIVE_STALE_DAYS", 30));
+            for m in s.memories.values() {
+                let reason = match m.status.as_str() {
+                    "invalid" if m.updated < now - invalid_after => "marked wrong or replaced, and nobody restored it",
+                    "stale" if m.updated < now - stale_after => "outdated, and nobody confirmed it was still true",
+                    _ => continue,
+                };
+                b.push(Body::MemoryStatus { id: m.id.clone(), status: "archived".into(), reason: reason.into(), anchors: None });
+            }
+            for a in s.agents.values() {
+                if a.status == "active" && a.last_seen < now - IDLE_AFTER {
+                    b.push(Body::AgentState { agent: a.id.clone(), status: "idle".into() });
+                } else if a.status == "idle" && a.last_seen < now - ENDED_AFTER {
+                    // sessions killed without SessionEnd must not hold claims or receive notifications forever
+                    b.push(Body::AgentState { agent: a.id.clone(), status: "ended".into() });
+                }
+            }
+            b
+        });
+        if !bodies.is_empty() {
+            let _ = self.commit("system", None, bodies);
+        }
+    }
+
+    pub fn storage_bytes(&self) -> Value {
+        let size = |n: &str| {
+            let base = std::fs::metadata(self.dir.join(n)).map(|m| m.len()).unwrap_or(0);
+            let wal = std::fs::metadata(self.dir.join(format!("{n}-wal"))).map(|m| m.len()).unwrap_or(0);
+            base + wal
+        };
+        json!({"state_db": size("state.db"), "traces_db": size("traces.db")})
+    }
+}
+
+fn trace_writer(engine: Arc<Engine>, db: TraceDb, rx: mpsc::Receiver<TraceRow>) {
+    // consecutive identical (agent, tool, target, status) within 30 s merge into one row with a count
+    let mut last: HashMap<String, (String, i64, Ms)> = HashMap::new();
+    let mut pruned_at = now_ms();
+    while let Ok(first) = rx.recv() {
+        let mut batch = vec![first];
+        while batch.len() < 1000 {
+            match rx.try_recv() {
+                Ok(r) => batch.push(r),
+                Err(_) => break,
+            }
+        }
+        let Ok(tx) = db.conn.unchecked_transaction() else { continue };
+        for r in batch {
+            let key = format!("{}\u{1}{}\u{1}{}\u{1}{}", r.hook, r.tool, r.target, r.status);
+            if let Some((k, id, ts)) = last.get(&r.agent) {
+                if *k == key && r.ts - *ts < 30_000 {
+                    let _ = tx.execute("UPDATE traces SET count=count+1, last_ts=?1 WHERE id=?2", rusqlite::params![r.ts, id]);
+                    engine.metrics.traces_merged.fetch_add(1, Relaxed);
+                    let id = *id;
+                    last.insert(r.agent.clone(), (key, id, r.ts));
+                    continue;
+                }
+            }
+            let res = tx.execute(
+                "INSERT INTO traces(ts,last_ts,agent,hook,tool,target,status,detail,raw_bytes) VALUES(?1,?1,?2,?3,?4,?5,?6,?7,?8)",
+                rusqlite::params![r.ts, r.agent, r.hook, r.tool, r.target, r.status, r.detail, r.raw_bytes as i64],
+            );
+            if res.is_ok() {
+                let id = tx.last_insert_rowid();
+                engine.metrics.traces_written.fetch_add(1, Relaxed);
+                engine.metrics.trace_bytes.fetch_add((r.target.len() + r.detail.len() + r.tool.len() + 48) as u64, Relaxed);
+                last.insert(r.agent.clone(), (key, id, r.ts));
+            }
+        }
+        let _ = tx.commit();
+        // retention: 200k rows
+        if now_ms() - pruned_at > 60_000 {
+            pruned_at = now_ms();
+            let _ = db.conn.execute("DELETE FROM traces WHERE id < (SELECT MAX(id) FROM traces) - 200000", []);
+        }
+    }
+}
+
+/// Tiny error type so the binary does not need anyhow.
+pub mod anyhow_lite {
+    pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+}

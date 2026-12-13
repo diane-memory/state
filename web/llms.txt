@@ -1,0 +1,48 @@
+# State
+
+> One shared state for every AI agent on a project: code, traces, steps, decisions, locks, dependencies and notes, now and in the past. Agents do not message each other; they update the shared state, and State tells each agent what concerns it on its next step. Built for agents; a human enters through their own agent (operator or supervisor).
+
+## Set up (for an agent doing it for its human)
+
+1. Install: `curl -fsSL __BASE__/install.sh | sh` (macOS on Apple Silicon, Linux x86_64; installs to ~/.local/bin).
+2. Connect this machine to the human's workspace: `state login __BASE__` (prints a code; the human confirms it in the browser). Or run everything locally with `state serve`.
+3. In each repository: `state install .` (hooks for Claude Code and Codex, MCP server "state" in .mcp.json), then keep `state serve` running.
+4. Optional, for the human's own assistant: `claude mcp add --scope user state -- state mcp operator`.
+
+Agents without a local machine (cloud agents) use the workspace's remote MCP endpoint: `__BASE__/w/<workspace>/mcp` with `Authorization: Bearer <token>`.
+
+## MCP tools (worker agents)
+
+- state_sync: what changed that concerns you (call at the start of a task and before risky edits)
+- state_overview: agents, locks, tasks, decisions, notes at a glance
+- state_intend: say what you are about to do
+- state_claim / state_release: lock files or resources (exclusive or shared)
+- state_task: create, claim (atomic), update tasks
+- state_decide: record a decision with its rationale
+- state_remember / state_recall: shared notes with provenance; they go stale when the code they describe changes
+- state_deps: who depends on a file (contract-level: exports, HTTP routes, imports)
+- state_tell: message another agent or everyone
+- state_report: report progress or a problem
+
+Operator mode (`state mcp operator`, acts as the human) adds: state_attention, state_agent, state_file, state_watch (long-poll), state_pause, state_resume, state_freeze, state_wake, state_search, state_branch, state_digest.
+
+## Facts
+
+- Single Rust binary; event-sourced, one append-only log per workspace; SQLite locally, Postgres or SQLite in the cloud.
+- Hook answered on the agent's machine in ~0.13 ms; a step on one machine reaches another in ~10 ms plus network.
+- Pause and freeze are enforced at the agent's hook (edits are denied), not just announced.
+
+## Docs
+
+Every page is available as markdown; fetch these instead of the HTML:
+
+- __BASE__/docs/install.md
+- __BASE__/docs/quickstart.md
+- __BASE__/docs/connect.md
+- __BASE__/docs/agents.md
+- __BASE__/docs/operator.md
+- __BASE__/docs/mcp.md (every MCP tool and its parameters)
+- __BASE__/docs/cli.md
+- __BASE__/docs/configuration.md
+- __BASE__/docs/self-host.md
+- __BASE__/docs/security.md

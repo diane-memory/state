@@ -1,0 +1,142 @@
+# How agents participate
+
+Agents do not message each other. Each one changes the shared state, and State tells every other agent what concerns it. This page explains how each kind of agent connects, the four ways news reaches an agent, what the `[act]`, `[check]` and `[fyi]` tags mean, how pause and freeze are enforced, and when a dependency problem closes by itself.
+
+## Claude Code
+
+Claude Code connects in two ways, both set up by `state install /path/to/repo`:
+
+- **Hooks.** On session start, each prompt, each tool call and session end, Claude Code calls `state-hook`. State records what happened and hands back news and warnings. A hook never blocks the agent: if the daemon is down or slow, it does nothing.
+- **MCP.** The `state` server (`state mcp claude`) gives the agent the `state_*` tools: sync, claim, task, decide, remember and so on. See the [MCP reference](mcp.md).
+
+## Codex
+
+- **Hooks.** `state install` writes `.codex/hooks.json`. Approve the hooks once in the Codex TUI with `/hooks`.
+- **MCP.** Add the server once per machine:
+
+```bash
+codex mcp add state -- state mcp codex
+```
+
+## Cursor and other MCP clients
+
+Any client that can run a stdio MCP server can join without hooks:
+
+```bash
+state mcp agent
+```
+
+Register that command in the client's MCP settings. The agent is identified by the client kind and the folder it runs in. Without hooks, State sees only what the agent reports through the tools, and news comes back in tool replies (see below). Pause and freeze are not enforced for agents without hooks: they are told, but not blocked.
+
+## Agents in the cloud
+
+An agent that has no machine of its own (a hosted agent, CI) uses the workspace's remote MCP endpoint:
+
+```text
+https://your-server/w/<workspace>/mcp
+```
+
+Send JSON-RPC over HTTP POST with a workspace token and, optionally, the agent kind:
+
+```bash
+curl -s https://your-server/w/<workspace>/mcp \
+  -H 'Authorization: Bearer st_...' \
+  -H 'X-State-Kind: claude' \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+- The agent's identity is the token's name plus `X-State-Kind`. Without the header, the kind is `agent`. The kind may use letters, digits, `-` and `_`, up to 32 characters.
+- An agent token is bound to one agent identity.
+- A token with the `operator` or `admin` role gets the operator tools and acts as the human.
+
+Create tokens on the server with `state cloud token <workspace> <name> agent`. See [Connect machines](connect.md) and [Self-hosting](self-host.md).
+
+## Four ways news reaches an agent
+
+| Way | When it applies |
+|---|---|
+| Hooks | The agent runs with hooks (Claude Code, Codex). News is added to its context on session start, on each prompt and after or before tool calls. |
+| Any MCP reply | The agent has no hooks, or ignores them. Every reply from a `state_*` tool carries fresh news, except `state_sync`, `state_overview` and `state_report`, which return it themselves. |
+| Channels | Claude Code only, opt-in. News is pushed into the running session without waiting for a tool call. |
+| Wake | The agent is quiet or finished. A human or supervisor starts it again with a message. |
+
+### Hooks
+
+State adds news to the agent's context as `additionalContext`. At most 6 items come with a prompt, 4 with a tool call and 5 with the session briefing. If more are waiting, the last line says `… N more: call state_sync`. Delivered items are marked as read, so each shows up once.
+
+### Any MCP reply
+
+When a worker calls any `state_*` tool, State appends what changed since the last sync to the reply. An agent that never has hooks still sees news this way, as long as it calls a tool.
+
+### Channels
+
+Channels push news into a Claude Code session while it is idle between tool calls. They are off by default, because Claude Code drops messages from a channel it does not know. To turn them on:
+
+1. Set `STATE_CHANNEL=1` in the environment of the `state mcp` process. In `.mcp.json` that is the `env` field of the `state` server.
+2. Start Claude Code with the development channel flag:
+
+```bash
+claude --dangerously-load-development-channels server:state
+```
+
+For a worker, each notification arrives as a channel message with its tag. For an operator, each new item that needs you arrives as "Needs the human: …". Items with `info` severity are not pushed.
+
+### Wake
+
+Wake runs the agent's own CLI again. It never starts on its own: only a human or a supervisor can wake an agent, from the dashboard or with `state_wake`. It spends tokens.
+
+- Claude Code: `claude -p --resume <session>`, or `--continue` when the session id is not known.
+- Codex: `codex exec resume <session>`, or `--last`.
+- If nothing can be resumed, State starts a new session in the same worktree with a short hand-over: the agent's goal, its plan and its uncommitted files.
+
+Wake refuses an agent that is working right now, and agents other than Claude Code and Codex. Each wake is logged (started, finished or failed, by whom, with what message), its output goes to a file under `~/.state/wake/`, and the agent's closing message is stored and shown on its dashboard page.
+
+Set the model for woken sessions with `STATE_WAKE_CLAUDE_MODEL` and `STATE_WAKE_CODEX_MODEL`. See [Configuration](configuration.md).
+
+## What `[act]`, `[check]` and `[fyi]` mean
+
+Each item of news starts with a tag for its severity:
+
+| Tag | Meaning |
+|---|---|
+| `[act]` | Do something: your work is affected. |
+| `[check]` | Verify something. |
+| `[fyi]` | For your information. |
+
+Items arrive under the line `[state] News from the shared workspace that affects you`.
+
+## How pause and freeze are enforced
+
+Pause and freeze are checked in the `PreToolUse` hook, before the tool runs. The hook answers with a deny and a reason, and the agent sees the reason.
+
+- **Pause.** A paused agent is denied any file write and any shell command until it is resumed. The reason names who paused it and why, and tells the agent to report where it is and wait.
+- **Freeze.** A file frozen by a human or supervisor cannot be edited by any agent. The edit is denied with the reason.
+- **Locks held by other agents.** An agent that edits a file another agent has locked gets a warning (at most once per file every ten minutes) that editing it opens a problem for both agents. If the daemon runs with `STATE_STRICT=1`, the edit is denied instead.
+
+In the Claude Code settings written by `state install`, the `PreToolUse` hook is limited to file-editing tools, so pause and freeze apply to those. Codex's hook has no tool filter. Agents without hooks are not blocked.
+
+## How a dependency conflict closes
+
+When an agent changes a file's public API (an export, an HTTP route, a type), State finds the files that depend on it, on other branches and in other worktrees, and tells those agents. It opens a dependency conflict between the two.
+
+The conflict closes only when the dependent file matches the new contract. After each edit of the dependent file in its own worktree, State reads the file and compares it with the change:
+
+- Required fields the type gained must now appear in the file. Optional fields and brand-new exports require nothing.
+- Names that were removed (fields, exports, routes) must no longer appear. Names match as whole words; route paths match as written.
+
+The result is one of three:
+
+| Result | What happens |
+|---|---|
+| Matches | The conflict is resolved automatically, with a note of what the dependent now uses. |
+| Missing | The dependent agent gets a `[check]` saying the file still does not match, and what is missing. |
+| Cannot check | The change has no field or export to look for. The agent gets an `[fyi]` and closes the conflict itself with `state_resolve`. |
+
+The check is deliberately conservative. It looks for names in the file text; it does not compile or run anything.
+
+## Related
+
+- [Quickstart](quickstart.md)
+- [MCP reference](mcp.md)
+- [Operator](operator.md)

@@ -1,0 +1,576 @@
+//! Edge mode: the local daemon on a developer machine, attached to a cloud workspace.
+//!
+//! The edge is a follower replica plus an outbox:
+//!   * it keeps a copy of the workspace state, folded from the cloud's event stream (downlink);
+//!   * hooks are answered from that copy — pause/freeze checks, briefings, notifications — with no
+//!     network on the hook path;
+//!   * what only this machine can know (git status, file analysis, contract changes) is computed
+//!     here and queued; an uplink thread ships the queue to the cloud in batches;
+//!   * the code index is shipped once per worktree as a manifest of content hashes; the cloud asks
+//!     only for the files it has not seen (shared across machines with the same files).
+//! The cloud runs the coordination logic for every machine and is the only place where claims are
+//! decided; the edge proxies those requests and waits for the answer.
+
+use crate::engine::Engine;
+use crate::git::GitInfo;
+use crate::index::FileInfo;
+use crate::model::*;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct IndexDelta {
+    pub wt: String,
+    pub repo: String,
+    pub rel: String,
+    pub info: Option<FileInfo>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Batch {
+    pub seq: u64,
+    pub actor: String,
+    #[serde(default)]
+    pub idem: Option<String>,
+    pub bodies: Vec<Body>,
+    #[serde(default)]
+    pub index: Vec<IndexDelta>,
+    #[serde(default)]
+    pub git: Vec<GitInfoAt>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct GitInfoAt {
+    pub cwd: String,
+    pub info: GitInfo,
+}
+
+const OUTBOX_MAX: usize = 20_000;
+
+enum StoreOp {
+    Put(Batch),
+    Del(Vec<u64>),
+}
+
+/// Group commit for the on-disk outbox: everything queued since the last write goes in one
+/// transaction (a burst of hooks costs one write).
+fn outbox_writer(mut db: rusqlite::Connection, rx: std::sync::mpsc::Receiver<StoreOp>) {
+    while let Ok(first) = rx.recv() {
+        let mut ops = vec![first];
+        while let Ok(op) = rx.try_recv() {
+            ops.push(op);
+            if ops.len() >= 5_000 {
+                break;
+            }
+        }
+        let Ok(tx) = db.transaction() else { continue };
+        for op in ops {
+            match op {
+                StoreOp::Put(b) => {
+                    if let Ok(j) = serde_json::to_string(&b) {
+                        let _ = tx.execute("INSERT OR REPLACE INTO outbox(seq, batch) VALUES(?1, ?2)", rusqlite::params![b.seq as i64, j]);
+                    }
+                }
+                StoreOp::Del(seqs) => {
+                    for s in seqs {
+                        let _ = tx.execute("DELETE FROM outbox WHERE seq=?1", [s as i64]);
+                    }
+                }
+            }
+        }
+        let _ = tx.commit();
+    }
+}
+
+pub struct Follower {
+    pub upstream: String,
+    pub token: String,
+    /// one pooled client: connections (and TLS sessions) are reused across batches
+    http: ureq::Agent,
+    pub name: String,
+    out: Mutex<VecDeque<Batch>>,
+    /// the outbox on disk (SQLite in the edge's data dir): written by its own thread, so hooks
+    /// never wait on disk; a batch leaves it only once the cloud has acknowledged it
+    store: Mutex<Option<std::sync::mpsc::Sender<StoreOp>>>,
+    cv: Condvar,
+    next_seq: AtomicU64,
+    pending_index: Mutex<Vec<IndexDelta>>,
+    pending_git: Mutex<HashMap<String, GitInfo>>,
+    announce: Mutex<VecDeque<GitInfo>>,
+    announced: Mutex<HashSet<String>>,
+    /// overlays over the replica while it catches up with what this edge just sent
+    recent_touch: Mutex<HashMap<(String, String), Ms>>,
+    pub delivered: Mutex<HashSet<String>>,
+    /// (kind, cwd) → agent id this edge registered, until the replica has it
+    pub local_agents: Mutex<HashMap<(String, String), String>>,
+    pub connected: AtomicBool,
+    pub sent: AtomicU64,
+    pub dropped: AtomicU64,
+    pub replica_lag_ms: AtomicU64,
+}
+
+fn http() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(60)).max_idle_connections_per_host(4).build()
+}
+
+impl Follower {
+    pub fn new(upstream: &str, token: &str, name: &str) -> Arc<Follower> {
+        // batch numbers only need to grow: start from the clock so a restart never reuses one
+        Arc::new(Follower {
+            upstream: upstream.trim_end_matches('/').to_string(),
+            token: token.to_string(),
+            http: http(),
+            name: name.to_string(),
+            out: Mutex::new(VecDeque::new()),
+            cv: Condvar::new(),
+            next_seq: AtomicU64::new(now_ms() as u64 * 1000),
+            store: Mutex::new(None),
+            pending_index: Mutex::new(Vec::new()),
+            pending_git: Mutex::new(HashMap::new()),
+            announce: Mutex::new(VecDeque::new()),
+            announced: Mutex::new(HashSet::new()),
+            recent_touch: Mutex::new(HashMap::new()),
+            delivered: Mutex::new(HashSet::new()),
+            local_agents: Mutex::new(HashMap::new()),
+            connected: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            replica_lag_ms: AtomicU64::new(0),
+        })
+    }
+
+    pub fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let r = self
+            .http
+            .post(&format!("{}{}", self.upstream, path))
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("X-State", "1")
+            .send_json(body.clone());
+        match r {
+            Ok(resp) => resp.into_json::<Value>().map_err(|e| e.to_string()),
+            Err(ureq::Error::Status(code, resp)) => Err(format!("{code}: {}", resp.into_string().unwrap_or_default())),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+        let v = self.post("/v1/rpc", &json!({"method": method, "params": params}))?;
+        if v["ok"] == json!(true) {
+            Ok(v["result"].clone())
+        } else {
+            Err(v["error"].as_str().unwrap_or("error").to_string())
+        }
+    }
+
+    /// Queue a step for the cloud. Called instead of committing locally.
+    pub fn enqueue(&self, actor: &str, idem: Option<String>, bodies: Vec<Body>) {
+        let index = std::mem::take(&mut *self.pending_index.lock().unwrap());
+        let git: Vec<GitInfoAt> = self.pending_git.lock().unwrap().drain().map(|(cwd, info)| GitInfoAt { cwd, info }).collect();
+        if bodies.is_empty() && index.is_empty() && git.is_empty() {
+            return;
+        }
+        let now = now_ms();
+        {
+            let mut rt = self.recent_touch.lock().unwrap();
+            let mut dl = self.delivered.lock().unwrap();
+            for b in &bodies {
+                match b {
+                    Body::Touched { agent, resource, action, .. } => {
+                        rt.insert((format!("{agent}\u{1}{action}"), resource.clone()), now);
+                    }
+                    Body::Acked { ids, .. } => dl.extend(ids.iter().cloned()),
+                    _ => {}
+                }
+            }
+        }
+        let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: actor.to_string(), idem, bodies, index, git };
+        let store = self.store.lock().unwrap().clone();
+        if let Some(tx) = &store {
+            let _ = tx.send(StoreOp::Put(batch.clone()));
+        }
+        let mut q = self.out.lock().unwrap();
+        if q.len() >= OUTBOX_MAX {
+            // shed what matters least first: reads and worktree snapshots, then the oldest
+            let pos = q.iter().position(|b| b.index.is_empty() && b.git.is_empty() && b.bodies.iter().all(|x| matches!(x, Body::Touched { action, .. } if action == "read") || matches!(x, Body::WorktreeState { .. })));
+            if let Some(shed) = q.remove(pos.unwrap_or(0)) {
+                if let Some(tx) = &store {
+                    let _ = tx.send(StoreOp::Del(vec![shed.seq]));
+                }
+            }
+            self.dropped.fetch_add(1, Relaxed);
+        }
+        q.push_back(batch);
+        self.cv.notify_one();
+    }
+
+    /// Keep the outbox on disk under `dir`: load what an earlier run left unsent (it goes first),
+    /// and from now on write every batch there until the cloud acknowledges it.
+    pub fn attach_store(&self, dir: &std::path::Path) -> Result<usize, String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let db = rusqlite::Connection::open(dir.join("outbox.db")).map_err(|e| e.to_string())?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY, batch TEXT NOT NULL);").map_err(|e| e.to_string())?;
+        let left: Vec<Batch> = {
+            let mut st = db.prepare("SELECT batch FROM outbox ORDER BY seq").map_err(|e| e.to_string())?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+            rows.filter_map(|r| r.ok()).filter_map(|j| serde_json::from_str(&j).ok()).collect()
+        };
+        let n = left.len();
+        if let Some(top) = left.iter().map(|b| b.seq).max() {
+            // batch numbers are idempotency keys on the cloud: never reuse one
+            self.next_seq.fetch_max(top + 1, Relaxed);
+        }
+        {
+            let mut q = self.out.lock().unwrap();
+            for b in left.into_iter().rev() {
+                q.push_front(b);
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<StoreOp>();
+        std::thread::Builder::new().name("edge-outbox".into()).spawn(move || outbox_writer(db, rx)).map_err(|e| e.to_string())?;
+        *self.store.lock().unwrap() = Some(tx);
+        self.cv.notify_one();
+        Ok(n)
+    }
+
+    pub fn queued(&self) -> usize {
+        self.out.lock().unwrap().len()
+    }
+
+    pub fn index_delta(&self, d: IndexDelta) {
+        self.pending_index.lock().unwrap().push(d);
+    }
+
+    pub fn note_git(&self, cwd: &str, info: &GitInfo) {
+        self.pending_git.lock().unwrap().insert(cwd.to_string(), info.clone());
+    }
+
+    pub fn announce(&self, info: &GitInfo) {
+        if !self.announced.lock().unwrap().contains(&info.toplevel) {
+            self.announce.lock().unwrap().push_back(info.clone());
+            self.cv.notify_one();
+        }
+    }
+
+    /// The overlay's view of the last time `agent` did `action` on `res` (0 if none).
+    pub fn recent(&self, agent: &str, action: &str, res: &str) -> Ms {
+        *self.recent_touch.lock().unwrap().get(&(format!("{agent}\u{1}{action}"), res.to_string())).unwrap_or(&0)
+    }
+
+    /// Ship the index of a worktree: manifest first, then only the files the cloud lacks.
+    fn sync_index(&self, engine: &Engine, info: &GitInfo) -> Result<(), String> {
+        let entries: Vec<(String, FileInfo)> = {
+            let idx = engine.index.read().unwrap();
+            let prefix = format!("file:{}/", info.repo);
+            idx.files
+                .iter()
+                .filter_map(|(res, m)| m.get(&info.toplevel).and_then(|f| res.strip_prefix(&prefix).map(|rel| (rel.to_string(), (**f).clone()))))
+                .collect()
+        };
+        let manifest: Vec<Value> = entries.iter().map(|(rel, f)| json!([rel, f.hash])).collect();
+        let r = self.post("/v1/edge/manifest", &json!({"wt": info.toplevel, "repo": info.repo, "branch": info.branch, "entries": manifest}))?;
+        let missing: HashSet<String> = r["result"]["missing"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+        let files: Vec<Value> = entries.into_iter().filter(|(rel, _)| missing.contains(rel)).map(|(rel, f)| json!({"rel": rel, "info": f})).collect();
+        for chunk in files.chunks(500) {
+            self.post("/v1/edge/files", &json!({"wt": info.toplevel, "repo": info.repo, "files": chunk}))?;
+        }
+        self.post("/v1/edge/files", &json!({"wt": info.toplevel, "repo": info.repo, "files": [], "done": true}))?;
+        self.announced.lock().unwrap().insert(info.toplevel.clone());
+        Ok(())
+    }
+
+    /// Uplink: ship queued steps (and index manifests) in batches, oldest first.
+    pub fn uplink(self: Arc<Self>, engine: Arc<Engine>) {
+        let mut backoff = 200u64;
+        loop {
+            {
+                let q = self.out.lock().unwrap();
+                if q.is_empty() && self.announce.lock().unwrap().is_empty() {
+                    let _ = self.cv.wait_timeout(q, Duration::from_secs(1)).unwrap();
+                }
+            }
+            // index manifests go first: the cloud needs them to see dependencies
+            let wts: Vec<GitInfo> = self.announce.lock().unwrap().drain(..).collect();
+            for info in wts {
+                if let Err(e) = self.sync_index(&engine, &info) {
+                    eprintln!("state edge: index sync for {} failed: {e}", info.toplevel);
+                    self.announce.lock().unwrap().push_back(info);
+                    self.connected.store(false, Relaxed);
+                    std::thread::sleep(Duration::from_millis(backoff));
+                    backoff = (backoff * 2).min(5_000);
+                }
+            }
+            // let a burst of hook events coalesce into one request
+            std::thread::sleep(Duration::from_millis(4));
+            // up to ~2 MB per request (the cloud refuses bodies over its limit)
+            let batches: Vec<Batch> = {
+                let q = self.out.lock().unwrap();
+                let mut out = Vec::new();
+                let mut bytes = 0usize;
+                for b in q.iter().take(500) {
+                    let n = serde_json::to_vec(b).map(|v| v.len()).unwrap_or(0);
+                    if !out.is_empty() && bytes + n > 2_000_000 {
+                        break;
+                    }
+                    bytes += n;
+                    out.push(b.clone());
+                }
+                out
+            };
+            if batches.is_empty() {
+                continue;
+            }
+            let sent: HashSet<u64> = batches.iter().map(|b| b.seq).collect();
+            let forget = |me: &Self| {
+                me.out.lock().unwrap().retain(|b| !sent.contains(&b.seq));
+                if let Some(tx) = me.store.lock().unwrap().as_ref() {
+                    let _ = tx.send(StoreOp::Del(sent.iter().copied().collect()));
+                }
+            };
+            match self.post("/v1/edge/push", &json!({"batches": batches})) {
+                // a request the cloud will never take (malformed, too big): drop it, keep going
+                Err(e) if e.starts_with("400") || e.starts_with("413") || e.starts_with("422") => {
+                    eprintln!("state edge: the cloud refused {} batch(es), dropping them: {}", batches.len(), e.chars().take(200).collect::<String>());
+                    self.dropped.fetch_add(batches.len() as u64, Relaxed);
+                    forget(&self);
+                }
+                Ok(r) => {
+                    let n = batches.len();
+                    forget(&self);
+                    self.sent.fetch_add(n as u64, Relaxed);
+                    self.connected.store(true, Relaxed);
+                    backoff = 200;
+                    // the cloud lost a worktree's index (restart): send it again
+                    for wt in r["result"]["need_index"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+                        self.announced.lock().unwrap().remove(wt);
+                        if let Some(info) = engine.git_info(&engine.real(wt)) {
+                            self.announce(&info);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if self.connected.swap(false, Relaxed) {
+                        eprintln!("state edge: cloud unreachable ({e}); queueing locally");
+                    }
+                    std::thread::sleep(Duration::from_millis(backoff));
+                    backoff = (backoff * 2).min(5_000);
+                }
+            }
+        }
+    }
+
+    /// Downlink: keep the replica current (snapshot once, then every event after it).
+    pub fn downlink(self: Arc<Self>, engine: Arc<Engine>, rt: tokio::runtime::Handle) {
+        'resync: loop {
+            loop {
+                match self.rpc("log.snapshot", json!({})) {
+                    Ok(v) => {
+                        if let Ok(s) = serde_json::from_value::<State>(v["state"].clone()) {
+                            engine.replace_state(s);
+                            break;
+                        }
+                    }
+                    Err(e) => eprintln!("state edge: waiting for the cloud ({e})"),
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            self.follow(&engine, &rt);
+        }
+    }
+
+    /// Fold the cloud's events into the replica until something does not line up (a gap, a
+    /// cloud restart, an event this version cannot read); then the caller starts over.
+    fn follow(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
+        let mut boot: Option<i64> = None;
+        loop {
+            let since = engine.version();
+            let v = match self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000})) {
+                Ok(v) => v,
+                Err(_) => {
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+            };
+            let raw = v["events"].as_array().cloned().unwrap_or_default();
+            let events: Vec<Event> = raw.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+            let cloud_boot = v["boot"].as_i64();
+            let restarted = boot.is_some() && cloud_boot.is_some() && boot != cloud_boot;
+            boot = cloud_boot.or(boot);
+            let gap = events.len() != raw.len() || events.windows(2).any(|w| w[1].seq != w[0].seq + 1) || events.first().map(|e| e.seq != since + 1).unwrap_or(false);
+            if restarted || gap {
+                eprintln!("state edge: replica out of line with the cloud ({}); taking a fresh snapshot", if gap { "gap" } else { "cloud restarted" });
+                return;
+            }
+            if let Some(last) = events.last() {
+                self.replica_lag_ms.store((now_ms() - last.ts).max(0) as u64, Relaxed);
+            }
+            // wake-ups asked of this machine's agents run here
+            for e in &events {
+                if let Body::Wake { agent, by, text, phase, .. } = &e.body {
+                    // starting a process here is only ever on a person's (or supervisor's) word
+                    if phase == "requested" && crate::reactor::is_operator(by) && e.actor == *by && engine.read(|s| s.agents.get(agent).map(|a| a.cwd.starts_with(&format!("{}:", self.name))).unwrap_or(false)) {
+                        let (eng, agent, text, by) = (engine.clone(), agent.clone(), text.clone(), by.clone());
+                        rt.spawn(async move {
+                            let _ = tokio::task::spawn_blocking(move || crate::wake::wake(&eng, &agent, &text, &by)).await;
+                        });
+                    }
+                }
+            }
+            engine.apply_remote(events);
+            // the replica now has what we sent: retire overlay entries older than its view
+            let cutoff = now_ms() - 120_000;
+            self.recent_touch.lock().unwrap().retain(|_, t| *t > cutoff);
+            let acked: HashSet<String> = engine.read(|s| s.notifications.values().filter(|n| n.acked).map(|n| n.id.clone()).collect());
+            self.delivered.lock().unwrap().retain(|id| !acked.contains(id));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- cloud side
+
+/// Kinds of facts an edge may report. Interventions (pause, directives, snoozes) need an
+/// operator token through the normal API.
+fn allowed_from_edge(b: &Body) -> bool {
+    match b {
+        Body::Wake { phase, .. } => phase != "requested",
+        Body::AgentSeen { .. } | Body::AgentState { .. } | Body::Intention { .. } | Body::Touched { .. } | Body::ContractChanged { .. } | Body::WorktreeState { .. } | Body::Commit { .. } | Body::Acked { .. } | Body::ConflictChecked { .. } => true,
+        _ => false,
+    }
+}
+
+/// An edge speaks only for its machine: agents whose working directory is on it, worktrees
+/// under its prefix. `fresh` holds agents this push itself introduces.
+fn speaks_for(engine: &Engine, prefix: &str, fresh: &HashSet<String>, agent: &str) -> bool {
+    fresh.contains(agent) || engine.read(|s| s.agents.get(agent).map(|a| a.cwd.starts_with(prefix)).unwrap_or(false))
+}
+
+fn body_ok(engine: &Engine, prefix: &str, fresh: &mut HashSet<String>, b: &Body) -> bool {
+    let wt_ok = |w: &Option<String>| w.as_deref().map(|w| w.starts_with(prefix)).unwrap_or(true);
+    match b {
+        Body::AgentSeen { agent, cwd, worktree, .. } => {
+            let taken = engine.read(|s| s.agents.get(agent).map(|a| !a.cwd.starts_with(prefix)).unwrap_or(false));
+            let ok = cwd.starts_with(prefix) && wt_ok(worktree) && !taken && !crate::cloud::reserved(agent);
+            if ok {
+                fresh.insert(agent.clone());
+            }
+            ok
+        }
+        Body::AgentState { agent, .. } | Body::Intention { agent, .. } | Body::Acked { agent, .. } => speaks_for(engine, prefix, fresh, agent),
+        Body::Touched { agent, worktree, .. } => speaks_for(engine, prefix, fresh, agent) && worktree.as_deref().map(|w| w.starts_with(prefix)).unwrap_or(false),
+        Body::ContractChanged { agent, worktree, .. } => agent.as_deref().map(|a| speaks_for(engine, prefix, fresh, a)).unwrap_or(true) && worktree.as_deref().map(|w| w.starts_with(prefix)).unwrap_or(false),
+        Body::WorktreeState { wt } => wt.path.starts_with(prefix) && wt.agent.as_deref().map(|a| speaks_for(engine, prefix, fresh, a)).unwrap_or(true),
+        Body::Commit { commit } => commit.worktree.starts_with(prefix) && commit.agent.as_deref().map(|a| speaks_for(engine, prefix, fresh, a)).unwrap_or(true),
+        Body::Wake { agent, .. } => speaks_for(engine, prefix, fresh, agent),
+        // only about a conflict whose dependent agent works on this machine
+        Body::ConflictChecked { id, agent, .. } => speaks_for(engine, prefix, fresh, agent) && engine.read(|s| s.conflicts.get(id).map(|c| c.agents.get(1) == Some(agent)).unwrap_or(false)),
+        _ => false,
+    }
+}
+
+/// Apply batches pushed by an edge: their git facts and index changes first (so the reactor
+/// sees new dependencies), then their events. Each batch is idempotent by (edge, batch seq).
+pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
+    let batches: Vec<Batch> = serde_json::from_value(body["batches"].clone()).map_err(|e| format!("bad batches: {e}"))?;
+    let mut need_index: HashSet<String> = HashSet::new();
+    let prefix = format!("{edge}:");
+    let mut fresh: HashSet<String> = HashSet::new();
+    let mut refused = 0usize;
+    for b in batches {
+        for g in &b.git {
+            if g.info.toplevel.starts_with(&prefix) {
+                engine.remote_git.lock().unwrap().insert(g.cwd.clone(), GitInfo { root: String::new(), ..g.info.clone() });
+            }
+        }
+        if !b.index.is_empty() {
+            let mut idx = engine.index.write().unwrap();
+            for d in b.index {
+                if !d.wt.starts_with(&prefix) {
+                    continue;
+                }
+                let res = crate::index::file_res(&d.repo, &d.rel);
+                match d.info {
+                    Some(f) => {
+                        idx.put(res, &d.wt, Arc::new(f));
+                    }
+                    None => {
+                        idx.remove(&res, &d.wt);
+                    }
+                }
+                if !idx.scanned.contains(&d.wt) {
+                    need_index.insert(d.wt.clone());
+                }
+            }
+        }
+        // an edge speaks only for its own machine
+        let n = b.bodies.len();
+        let bodies: Vec<Body> = b.bodies.into_iter().filter(allowed_from_edge).filter(|x| body_ok(engine, &prefix, &mut fresh, x)).collect();
+        refused += n - bodies.len();
+        let actor = if b.actor == "git" || speaks_for(engine, &prefix, &fresh, &b.actor) { b.actor.clone() } else { format!("{edge} (edge)") };
+        for body in &bodies {
+            if let Body::Touched { worktree: Some(w), .. } | Body::WorktreeState { wt: Worktree { path: w, .. } } = body {
+                if !engine.index.read().unwrap().scanned.contains(w) {
+                    need_index.insert(w.clone());
+                }
+            }
+        }
+        if !bodies.is_empty() {
+            engine.commit(&actor, Some(format!("edge:{edge}:{}", b.seq)), bodies)?;
+        }
+    }
+    // acknowledge only what the log holds: the edge drops acknowledged batches
+    if !engine.wait_durable(engine.version(), 5_000) {
+        return Err("storage did not confirm in time; retry".into());
+    }
+    if refused > 0 {
+        eprintln!("state: refused {refused} event(s) from edge {edge} about agents or worktrees that are not on it");
+    }
+    Ok(json!({"need_index": need_index.into_iter().collect::<Vec<_>>(), "refused": refused}))
+}
+
+/// Which files of a worktree's manifest the cloud does not know yet (by content hash).
+pub fn manifest(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
+    let wt = body["wt"].as_str().unwrap_or("");
+    let repo = body["repo"].as_str().unwrap_or("");
+    if !wt.starts_with(&format!("{edge}:")) || repo.is_empty() {
+        return Err("an edge may only describe its own worktrees".into());
+    }
+    let mut missing = Vec::new();
+    let mut idx = engine.index.write().unwrap();
+    for e in body["entries"].as_array().into_iter().flatten() {
+        let (Some(rel), Some(hash)) = (e[0].as_str(), e[1].as_str()) else { continue };
+        let res = crate::index::file_res(repo, rel);
+        // an edge's claims about content only ever stand for that edge
+        let key = format!("{edge}|{res}#{hash}");
+        match idx.blobs.get(&key).cloned() {
+            Some(f) => {
+                idx.put(res, wt, f);
+            }
+            None => missing.push(rel.to_string()),
+        }
+    }
+    Ok(json!({"missing": missing}))
+}
+
+pub fn files(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
+    let wt = body["wt"].as_str().unwrap_or("").to_string();
+    let repo = body["repo"].as_str().unwrap_or("");
+    if !wt.starts_with(&format!("{edge}:")) || repo.is_empty() {
+        return Err("an edge may only describe its own worktrees".into());
+    }
+    let mut idx = engine.index.write().unwrap();
+    for f in body["files"].as_array().into_iter().flatten() {
+        let Some(rel) = f["rel"].as_str() else { continue };
+        let Ok(info) = serde_json::from_value::<FileInfo>(f["info"].clone()) else { continue };
+        let res = crate::index::file_res(repo, rel);
+        let a = Arc::new(info);
+        idx.blobs.insert(format!("{edge}|{res}#{}", a.hash), a.clone());
+        idx.put(res, &wt, a);
+    }
+    if body["done"] == json!(true) {
+        idx.scanned.insert(wt);
+    }
+    engine.metrics.index_files.store(idx.file_count() as u64, Relaxed);
+    Ok(json!({"ok": true}))
+}

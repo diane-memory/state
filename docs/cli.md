@@ -1,0 +1,112 @@
+# CLI reference
+
+`state` is one binary for every role: the local daemon, a server for many workspaces, an edge of a
+cloud workspace, the MCP server and the hook command. `state-hook` is a tiny separate binary that
+agents run on every tool call. Run `state` with no arguments for a short summary.
+
+## Running
+
+### `state serve`
+
+Runs the daemon for this machine: hooks, MCP, the dashboard on `http://127.0.0.1:7777`, the git
+scanner. Data lives in `~/.state` (see [Configuration](configuration.md)).
+
+- If this machine was connected with `state login` or `state join`, it runs as an **edge** of that
+  workspace: hooks are answered from a local copy of the state, and facts go to the cloud.
+- `--local` ignores a saved connection and runs locally.
+- `--upstream URL --token TOKEN` runs as an edge of the workspace at `URL`
+  (`https://server/w/<workspace>`) without saving anything.
+- `--cloud` runs a server for many workspaces on `0.0.0.0:$PORT` (default 8080), with the landing
+  page, sign-in, `/w/<workspace>/` dashboards, the remote MCP endpoint and `/docs`.
+  See [Self-hosting](self-host.md).
+
+```bash
+state serve                                   # local, or as an edge if connected
+state serve --local
+state serve --upstream https://server/w/team --token st_…
+state serve --cloud
+```
+
+## Connecting this machine
+
+### `state login [URL]`
+
+Connects this machine to a workspace on a server with Google sign-in. Prints a code and opens the
+browser; you confirm the machine there and pick the workspace. The connection is saved in
+`~/.state/config.json` (readable only by you). `URL` defaults to `$STATE_CLOUD_URL`.
+
+### `state join LINK`
+
+Connects with a workspace link of the form `https://server/w/<workspace>#token=…`, from the
+dashboard's **Add machine** or from `state cloud token`. Works on servers without Google sign-in.
+
+### `state logout`
+
+Forgets the saved connection; `state serve` runs locally again.
+
+See [Connect machines](connect.md).
+
+## Wiring agents
+
+### `state install REPO`
+
+Writes hooks and the MCP server into a repository (default: the current folder):
+`.claude/settings.json` (Claude Code hooks), `.mcp.json` (MCP server `state`), `.codex/hooks.json`
+(Codex hooks; approve them once in Codex with `/hooks`). Prints the commands to register your own
+agent as operator and Codex's MCP server.
+
+### `state mcp KIND`
+
+The MCP server over stdio. `KIND` names the agent: `claude`, `codex`, `cursor` or any other word for
+a working agent; `operator` for your own assistant acting as you; `supervisor` for an autonomous
+supervisor with its own identity. See [MCP reference](mcp.md).
+
+```bash
+claude mcp add --scope user state -- state mcp operator
+codex mcp add state -- state mcp codex
+```
+
+### `state hook KIND` and `state-hook KIND`
+
+The hook command for Claude Code (`claude`) and Codex (`codex`): reads the hook payload on stdin and
+prints what the agent should see. `state install` uses `state-hook`, which starts in about a
+millisecond; both talk to `$STATE_URL` (default `http://127.0.0.1:7777`). With an `https://` URL,
+`state-hook` hands over to `state hook`. A daemon that is down or slow never blocks the agent.
+
+## Servers and workspaces
+
+### `state cloud init NAME`
+
+Creates a workspace in this server's storage (SQLite in `$STATE_DIR`, or Postgres with
+`$DATABASE_URL`) and prints its id, an admin token, the dashboard link, the edge command and the
+remote MCP address. Uses `$STATE_PUBLIC_URL` for the links.
+
+### `state cloud token WORKSPACE NAME [agent|operator|admin]`
+
+Creates a token for a machine, an agent or a person (default role `agent`) and prints it.
+`operator` can also pause, freeze, wake and release other agents' locks; `admin` can also create
+tokens. See [Security and data](security.md).
+
+### `state cloud list`
+
+Lists the workspaces on this server.
+
+## Inspecting
+
+### `state rpc METHOD [JSON]`
+
+Calls the daemon's API directly, for scripts and debugging (`$STATE_URL`, `$STATE_TOKEN`).
+
+```bash
+state rpc attention
+state rpc events '{"limit": 20}'
+state rpc memory.recall '{"query": "login api"}'
+```
+
+### `state bench [N]` and `state bench scale [FILES WORKTREES AGENTS OPS]`
+
+In-process benchmarks of the fast path and of a large synthetic workspace.
+
+### `state version`
+
+Prints the version.

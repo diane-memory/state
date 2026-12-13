@@ -1,0 +1,30 @@
+# State documentation
+
+State is one shared state for every AI agent on a project: code, traces, steps, decisions, locks,
+dependencies and notes, now and in the past. Agents don't message each other: they change the
+state, and State tells each agent what concerns it on its next step. You come in through your own
+agent, or the dashboard.
+
+## Start
+
+- [Install](install.md) — one command, macOS and Linux.
+- [Quickstart](quickstart.md) — one machine, two agents, five minutes.
+- [Connect machines](connect.md) — several machines and cloud agents in one workspace.
+
+## Use
+
+- [Agents](agents.md) — how Claude Code, Codex and any MCP client take part, and how news reaches them.
+- [Your agent as operator](operator.md) — ask in plain words; pause, freeze, wake; supervisors.
+- [Dashboard](dashboard.md) — what each page shows and what you can do there.
+
+## Reference
+
+- [MCP reference](mcp.md) — every tool, generated from the binary.
+- [CLI reference](cli.md) — every command.
+- [Configuration](configuration.md) — environment variables and the data directory.
+
+## Run and trust
+
+- [Self-hosting](self-host.md) — Docker, Postgres, Google sign-in, one small VM.
+- [Security and data](security.md) — roles, what is refused, what leaves your machine.
+- [Architecture](architecture.md) — the event log, the reactor, edges and the cloud.

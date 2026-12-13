@@ -1,0 +1,234 @@
+//! Waking an agent: actually run its CLI again with a message, instead of leaving the message for
+//! a session that may never come back. Claude Code resumes its session (`claude -p --resume`),
+//! Codex resumes its thread (`codex exec resume`); when there is no session to resume (it was
+//! never recorded, or it is gone) a fresh session starts in the same worktree with a hand-over.
+//!
+//! Only ever started by an explicit human or supervisor action. Every wake is in the log
+//! (started / finished / failed, by whom, with what message) and its output goes to a file.
+
+use crate::engine::Engine;
+use crate::model::*;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct WakeRun {
+    pub agent: String,
+    pub by: String,
+    pub text: String,
+    pub how: String,
+    pub started: Ms,
+    pub status: String,
+    pub log: String,
+    pub finished: Option<Ms>,
+    #[serde(default)]
+    pub report: String,
+}
+
+#[derive(Default)]
+pub struct Wakes {
+    pub runs: HashMap<String, WakeRun>,
+}
+
+fn looks_like_uuid(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.len() == 5 && [8, 4, 4, 4, 12].iter().zip(&parts).all(|(n, p)| p.len() == *n && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+fn state_bin() -> String {
+    std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "state".into())
+}
+
+/// The prompt a woken agent receives. A resumed session already has its context; a fresh one
+/// gets a short hand-over from the shared state.
+fn prompt(s: &State, a: &Agent, text: &str, fresh: bool) -> String {
+    let msg = format!("Message from the human (via state): {text}");
+    if !fresh {
+        return format!("{msg}\n\nCall state_sync first to see what changed while you were away.");
+    }
+    let goal = a.intention.as_ref().map(|i| i.text.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "(not recorded)".into());
+    let plan: Vec<String> = a.intention.as_ref().map(|i| i.plan.iter().map(|p| format!("- [{}] {}", if p.status == "completed" { "x" } else { " " }, p.text)).collect()).unwrap_or_default();
+    let dirty = a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).map(|w| w.dirty.iter().map(|d| d.path.clone()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    format!(
+        "You are taking over the work of an earlier agent session in this worktree (branch {}). Other agents work in parallel in other worktrees; coordinate through the state_* MCP tools.\n\
+It was working on: {goal}\n{}{}\n{msg}\n\nStart with state_sync.",
+        a.branch.clone().unwrap_or_default(),
+        if plan.is_empty() { String::new() } else { format!("Its plan:\n{}\n", plan.join("\n")) },
+        if dirty.is_empty() { String::new() } else { format!("Uncommitted files it left: {dirty}\n") },
+    )
+}
+
+fn command(kind: &str, session: &str, cwd: &str, git_dir: Option<&str>, text: String, fresh: bool) -> Option<(tokio::process::Command, String)> {
+    let bin = state_bin();
+    let mut c;
+    let how;
+    match kind {
+        "claude" => {
+            c = tokio::process::Command::new("claude");
+            c.arg("-p");
+            if !fresh {
+                if looks_like_uuid(session) {
+                    c.args(["--resume", session]);
+                    how = "resumed its session".to_string();
+                } else {
+                    c.arg("--continue");
+                    how = "continued its last conversation".to_string();
+                }
+            } else {
+                how = "started a new session".to_string();
+            }
+            if let Ok(m) = std::env::var("STATE_WAKE_CLAUDE_MODEL") {
+                c.args(["--model", &m]);
+            }
+            let mcp = json!({"mcpServers": {"state": {"command": bin, "args": ["mcp", "claude"]}}}).to_string();
+            c.args(["--mcp-config", &mcp]);
+            // edits and committing are allowed; anything else follows the project's own settings
+            let tools = std::env::var("STATE_WAKE_CLAUDE_TOOLS").unwrap_or_else(|_| "Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),mcp__state__*".into());
+            c.args(["--permission-mode", "acceptEdits", "--allowedTools", &tools]);
+            // `--` keeps the message from being read as another tool name
+            c.arg("--").arg(text);
+        }
+        "codex" => {
+            c = tokio::process::Command::new("codex");
+            c.arg("exec");
+            if !fresh {
+                c.arg("resume");
+                if looks_like_uuid(session) {
+                    c.arg(session);
+                    how = "resumed its thread".to_string();
+                } else {
+                    c.arg("--last");
+                    how = "resumed the last thread in its folder".to_string();
+                }
+            } else {
+                c.args(["--sandbox", "workspace-write", "--skip-git-repo-check"]);
+                how = "started a new session".to_string();
+            }
+            if let Ok(m) = std::env::var("STATE_WAKE_CODEX_MODEL") {
+                c.args(["-m", &m]);
+            }
+            c.args(["-c", &format!("mcp_servers.state.command=\"{bin}\""), "-c", "mcp_servers.state.args=[\"mcp\",\"codex\"]"]);
+            if !fresh {
+                c.args(["-c", "sandbox_mode=\"workspace-write\""]);
+            }
+            // a worktree's git data lives in the main repository's .git: let it commit
+            if let Some(g) = git_dir {
+                c.args(["-c", &format!("sandbox_workspace_write.writable_roots=[\"{g}\"]")]);
+            }
+            c.arg(text);
+        }
+        _ => return None,
+    }
+    c.current_dir(cwd).stdin(std::process::Stdio::null()).kill_on_drop(false);
+    Some((c, how))
+}
+
+/// The agent's closing message from its run output: Codex prints it after "tokens used <n>",
+/// Claude's print mode outputs only the answer.
+pub fn final_report(out: &str) -> String {
+    let out = out.trim();
+    let tail = match out.rfind("tokens used") {
+        Some(i) => out[i..].splitn(3, '\n').nth(2).unwrap_or("").to_string(),
+        None => out.rsplit("=== ").next().map(|b| b.split_once('\n').map(|x| x.1).unwrap_or(b)).unwrap_or(out).to_string(),
+    };
+    let tail = tail.lines().filter(|l| !l.contains("rmcp::transport") && !l.starts_with("warning:")).collect::<Vec<_>>().join("\n");
+    let t = tail.trim();
+    if t.chars().count() > 1200 { format!("{}…", t.chars().take(1200).collect::<String>()) } else { t.to_string() }
+}
+
+/// Start waking `agent`. Returns immediately; the run is tracked and logged.
+pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &str) -> Result<Value, String> {
+    let a = engine.read(|s| s.agents.get(agent).cloned()).ok_or(format!("no agent {agent}"))?;
+    if a.status == "active" {
+        return Err(format!("{} is working right now — send it a message instead", engine.read(|s| s.agent_label(agent))));
+    }
+    if a.kind != "claude" && a.kind != "codex" {
+        return Err(format!("don't know how to start a {} agent", a.kind));
+    }
+    let cwd = engine.real(&a.cwd);
+    if !std::path::Path::new(&cwd).is_dir() {
+        return Err(format!("its folder {} no longer exists", a.cwd));
+    }
+    {
+        let w = engine.wakes.lock().unwrap();
+        if w.runs.get(agent).map(|r| r.status == "running").unwrap_or(false) {
+            return Err("it is already being woken".into());
+        }
+    }
+    let dir: PathBuf = engine.dir.join("wake");
+    let _ = std::fs::create_dir_all(&dir);
+    let log = dir.join(format!("{agent}-{}.log", now_ms()));
+    let text = text.trim().to_string();
+    let text = if text.is_empty() { "Continue where you left off.".to_string() } else { text };
+    let run = WakeRun { agent: agent.into(), by: by.into(), text: text.clone(), how: String::new(), started: now_ms(), status: "running".into(), log: log.to_string_lossy().to_string(), finished: None, report: String::new() };
+    engine.wakes.lock().unwrap().runs.insert(agent.to_string(), run);
+    engine.commit(by, None, vec![Body::Wake { agent: agent.into(), by: by.into(), text: text.clone(), phase: "started".into(), detail: String::new() }])?;
+    let e = engine.clone();
+    let agent = agent.to_string();
+    let by = by.to_string();
+    let log_path = log.to_string_lossy().to_string();
+    tokio::spawn(async move {
+        let (resume_prompt, fresh_prompt) = e.read(|s| (prompt(s, &a, &text, false), prompt(s, &a, &text, true)));
+        let git_dir = e.git_info(&a.cwd).map(|i| i.common);
+        let cwd = e.real(&a.cwd);
+        let mut how = String::new();
+        let mut ok = false;
+        // try to continue the agent's own session first, then fall back to a new one
+        for fresh in [false, true] {
+            let Some((mut cmd, h)) = command(&a.kind, &a.session, &cwd, git_dir.as_deref(), if fresh { fresh_prompt.clone() } else { resume_prompt.clone() }, fresh) else { break };
+            how = h;
+            let out = std::fs::OpenOptions::new().create(true).append(true).open(&log);
+            if let Ok(f) = out {
+                use std::io::Write;
+                let mut f2 = f.try_clone().ok();
+                if let Some(f2) = f2.as_mut() {
+                    let _ = writeln!(f2, "\n=== {} ({}) ===", how, if fresh { "new session" } else { "resume" });
+                }
+                cmd.stdout(f.try_clone().map(std::process::Stdio::from).unwrap_or(std::process::Stdio::null()));
+                cmd.stderr(f.try_clone().map(std::process::Stdio::from).unwrap_or(std::process::Stdio::null()));
+            }
+            let t0 = std::time::Instant::now();
+            let status = match cmd.spawn() {
+                Ok(mut child) => child.wait().await.ok(),
+                Err(_) => None,
+            };
+            ok = status.map(|s| s.success()).unwrap_or(false);
+            // a resume that fails quickly means there was nothing to resume
+            if ok || fresh || t0.elapsed().as_secs() > 20 {
+                break;
+            }
+        }
+        let phase = if ok { "finished" } else { "failed" };
+        let report = final_report(&std::fs::read_to_string(&log).unwrap_or_default());
+        {
+            let mut w = e.wakes.lock().unwrap();
+            if let Some(r) = w.runs.get_mut(&agent) {
+                r.status = phase.into();
+                r.how = how.clone();
+                r.finished = Some(now_ms());
+                r.report = report.clone();
+            }
+        }
+        let e2 = e.clone();
+        // the agent's own closing words go into the log, so everyone sees what came of the wake-up
+        let _ = tokio::task::spawn_blocking(move || e2.commit(&agent, None, vec![Body::Wake { agent: agent.clone(), by: by.clone(), text: report, phase: phase.into(), detail: how }])).await;
+    });
+    Ok(json!({"ok": true, "text": "Waking it up — this starts the agent again and spends tokens.", "log": log_path}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_from_codex_and_claude_output() {
+        let codex = "=== started a new session (new session) ===\ncodex\nworking...\nmcp: state/state_sync (completed)\ntokens used\n50.442\nI reviewed the changes and did not commit them.\n- LoginForm renders null\n";
+        assert_eq!(final_report(codex), "I reviewed the changes and did not commit them.\n- LoginForm renders null");
+        let claude = "\n=== continued its last conversation (resume) ===\nNo conversation found\n\n=== started a new session (new session) ===\nCommitted as abc123. Nothing left.\n";
+        assert_eq!(final_report(claude), "Committed as abc123. Nothing left.");
+        assert!(looks_like_uuid("0199a1f0-1c2d-7e3f-8a9b-0123456789ab"));
+        assert!(!looks_like_uuid("0199a1f0-codex-session-1"));
+    }
+}

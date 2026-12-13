@@ -1,0 +1,85 @@
+# Install
+
+State is one Rust binary, `state`, plus a small companion, `state-hook`, that agents call on every tool call. This page covers installing both, building them from source, checking that they work and removing them.
+
+## Install script
+
+```bash
+curl -fsSL https://github.com/diane-memory/state/releases/latest/download/install.sh | sh
+```
+
+The script:
+
+- detects your platform and downloads the matching build;
+- puts `state` and `state-hook` in `~/.local/bin`;
+- tells you to add that folder to `PATH` if it is not there yet.
+
+Supported platforms:
+
+| OS | CPU |
+|---|---|
+| macOS | Apple Silicon (arm64), Intel (x86_64) |
+| Linux | x86_64, arm64 |
+
+On any other platform the script stops and points you to the source build below.
+
+To install somewhere else, set `STATE_BIN`:
+
+```bash
+curl -fsSL https://github.com/diane-memory/state/releases/latest/download/install.sh | STATE_BIN=/usr/local/bin sh
+```
+
+If the script is served by a State server instead of GitHub, it also falls back to that server's own builds and prints a `state login` line for that server. See [Connect machines](connect.md).
+
+## Build from source
+
+You need Rust 1.85 or newer.
+
+```bash
+cargo build --release
+```
+
+This produces two binaries in `target/release/`:
+
+- `state`: the daemon, the CLI and the MCP servers.
+- `state-hook`: the small binary hooks call. `state install` uses it when it sits next to `state`. If it is missing, hooks call `state hook` instead.
+
+Copy both to a folder on your `PATH`, keeping them side by side:
+
+```bash
+cp target/release/state target/release/state-hook ~/.local/bin/
+```
+
+## Verify
+
+```bash
+state version
+command -v state state-hook
+state serve
+```
+
+`state serve` prints the address and the data folder, for example `state daemon on http://127.0.0.1:7777`. In a second terminal:
+
+```bash
+state rpc state.snapshot
+```
+
+It prints the current state as JSON. Open `http://127.0.0.1:7777` for the dashboard.
+
+## Uninstall
+
+Remove the two binaries and the data folder:
+
+```bash
+rm ~/.local/bin/state ~/.local/bin/state-hook
+rm -rf ~/.state
+```
+
+`~/.state` holds the event log, snapshots and wake logs. If you set `STATE_DIR`, remove that folder instead.
+
+Repositories you wired with `state install` keep their files: the hooks in `.claude/settings.json`, the `state` entry in `.mcp.json` and `.codex/hooks.json`. Remove those by hand. Hooks never block an agent: when the daemon or the binary is missing, they do nothing.
+
+## Next
+
+- [Quickstart](quickstart.md): one machine in five minutes.
+- [Configuration](configuration.md): environment variables.

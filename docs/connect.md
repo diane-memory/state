@@ -1,0 +1,169 @@
+# Connect several machines to one workspace
+
+A workspace is shared state for a team and its projects. Every machine where agents work runs `state serve` as an edge of that workspace, and agents that have no machine of their own (cloud agents, CI) connect over remote MCP. This page explains how the pieces fit together, how to connect a machine, and how projects and git are handled. To run the server yourself, see [Self-hosting](self-host.md); for what is sent and who may do what, see [Security and data](security.md).
+
+## Modes
+
+One `state` binary works in three roles:
+
+| Mode | Command | Where |
+|---|---|---|
+| local daemon | `state serve` | laptop, one person, everything on one machine |
+| workspace server | `state serve --cloud` | cloud or your own server, many teams and workspaces |
+| edge | `state serve --upstream URL --token T` | every machine where agents work, connected to a workspace |
+
+## How it works
+
+```
+ laptop ("laptop")                  cloud                         another machine ("devbox")
+ Claude ─hooks─► edge ──outbox──►  state serve --cloud  ◄──outbox── edge ◄─hooks─ Codex
+                 replica ◄─events─  workspace = one writer ─events─► replica
+                 git, code index    log in Postgres or SQLite         git, code index
+                                    dashboard /w/<ws>/, remote MCP /w/<ws>/mcp
+ agent in the cloud (Anthropic etc.) ──remote MCP (HTTPS + token)──┘
+```
+
+- **The cloud decides.** Locks, tasks, decisions, interventions and all reactor outputs (who
+  affects whom, conflicts, notifications) are computed in one place, by the single writer of the
+  workspace.
+- **The edge answers hooks locally.** Pause, freeze, briefing and notifications come from the
+  replica, so the network is not in the path of a tool call: a hook on the edge takes 0.13 ms.
+- **The edge reports what only its machine knows:** git status, commits, contract changes and the
+  code index. The index is sent once as a manifest of content hashes, then only changes. Paths in
+  the shared state get the machine as a prefix: `laptop:/Users/me/shop-auth`. The full list of
+  what leaves a machine is in [Security and data](security.md).
+- **An agent without its own machine** does not need an edge. It connects to the remote MCP
+  endpoint `https://…/w/<ws>/mcp` with its own token (see below). Hooks can also be sent straight
+  to the cloud: `STATE_URL=https://…/w/<ws>` and `STATE_TOKEN=…`.
+
+### Speed
+
+Measured on an M-series machine with everything on one host and Postgres 17.
+
+| | |
+|---|---|
+| hook on the edge, one agent | 0.13 ms p50, 0.24 ms p99 |
+| 20 agents send hooks at the same time (3 KB prompts) | ~8k calls/s (that is all the Python load generator itself can produce), p50 2 ms |
+| step on edge A → cloud → replica on edge B | 10 ms p50 (4 ms batch + 3 ms merge + HTTP); on a real network add two RTTs |
+| decision in the cloud (in memory, Postgres write later, in batches) | 2 µs p50 |
+| durability | the edge gets the acknowledgement and other edges' events only after the write to Postgres |
+
+To reproduce: `KEEP=1 demo/cloud.sh &`, then `demo/bench_cloud.py 20 300`.
+
+## Connecting a machine
+
+There are two ways. Both save the connection in `~/.state/config.json` (file mode 0600).
+
+### With a browser: `state login`
+
+When the server has Google sign-in enabled (see [Self-hosting](self-host.md)), run:
+
+```bash
+state login https://state.example.com
+```
+
+The command prints a link and a short code, and tries to open the browser. You confirm the code
+in the browser, choose the workspace, and the machine receives an `operator` token named after
+the host name. The code expires after 10 minutes. If the server has no sign-in, the command
+tells you to use `state join` instead.
+
+### With a link: `state join`
+
+In the dashboard, "Add machine" gives a ready command. On the server, you can make the same
+thing with the CLI (see [Self-hosting](self-host.md)):
+
+```bash
+state cloud token my-team laptop operator
+```
+
+The command to run on the machine has the form:
+
+```bash
+state join 'https://state.example.com/w/my-team#token=st_…'
+```
+
+The token name (`laptop`) becomes the machine name. Quote the link so the shell does not treat
+`#` as a comment.
+
+### Then, on each machine
+
+```bash
+state install /path/to/repo     # once per repository: hooks for Claude Code and Codex, MCP server "state"
+state serve                     # keep this running
+```
+
+When a connection is saved, `state serve` starts as an edge of that workspace on its own. You
+can also give the connection explicitly: `state serve --upstream URL --token T`, or with the
+`STATE_UPSTREAM` and `STATE_TOKEN` variables. The edge listens on `127.0.0.1:7777` (change with
+`STATE_ADDR`), keeps its data under `~/.state/edge/<hash>/`, and sends anything left in its
+outbox from an earlier run first. See [Configuration](configuration.md) for the data layout.
+
+### Local mode and disconnecting
+
+```bash
+state serve --local     # run a plain local daemon, ignoring the saved connection
+state logout            # forget the connection; `state serve` runs locally again
+```
+
+`state logout` removes `~/.state/config.json` on this machine. It does not revoke the token on
+the server (see "Not done yet" in [Security and data](security.md)).
+
+## Agents without a machine
+
+Cloud agents and CI jobs use the remote MCP endpoint of the workspace:
+
+```
+https://state.example.com/w/<ws>/mcp      Authorization: Bearer <token>
+```
+
+Make a token with `state cloud token <ws> <name> agent` on the server, or issue one with
+`token.create` as an admin. The agent's identity comes from the token name plus the kind it
+declares in the `X-State-Kind` header (for example `claude` or `codex`). An `agent` token can do
+coordination work only; see [Security and data](security.md) for roles. See [Agents](agents.md)
+for the tools agents get.
+
+## Projects and git
+
+### Projects
+
+A project is a git repository. Its id is the same on all machines and does not depend on the
+folder name: `<name>~<hash>`, where the hash is taken from the normalized `origin`
+(`git@github.com:org/shop.git` and `https://github.com/org/shop` → `github.com/org/shop`), and
+without a remote, from the first commit. Two different `app` repositories from different
+organizations will not merge, and clones of one repository in different folders will match.
+
+A workspace is a team and its projects. Links between projects are kept: if the frontend in one
+repository calls `/api/auth/login` and the backend from another repository serves it, a change to
+the backend API reaches the frontend agent. Completely unrelated projects are better kept in
+different workspaces; they also coexist in one, and the dashboard gets a project switcher.
+
+### Git: local and on GitHub
+
+Git is the source of truth for code. State does not replace it and does not write to it: it does
+not commit, push or pull and does not touch branches.
+
+- **Local state** (uncommitted files, commits, branches in a worktree) is seen by the edge of its
+  machine immediately, from file system events, and reported to the cloud. So agents on different
+  machines learn about each other's changes **before** push. This is the main point: a conflict is
+  visible while it is still cheap.
+- **Remote state** (GitHub, GitLab, your own server) is `origin`. For each branch you can see
+  where it merges (`origin/main`, if `origin/HEAD` is known), how far ahead or behind it is,
+  whether it is pushed at all ("not pushed"), how many commits are not pushed and how many are
+  not pulled ("↑2 to push", "↓1 to pull").
+- **Freshness.** The numbers relative to GitHub are only as accurate as the remote branches in
+  the clone are fresh. Set `STATE_GIT_FETCH=300` to run a background `git fetch --prune origin`
+  every 300 seconds (values below 30 are ignored). It changes only `refs/remotes/*`, never asks
+  for a password, and is off by default because it uses the network with your keys.
+- **Next (planned):** GitHub webhooks (push, PR, merge) straight to the cloud, so that "merged
+  into main" and open PRs are visible without a fetch on the machines, and a link between an
+  agent's branch and a PR.
+
+## Edge reliability
+
+Everything the edge sends to the cloud first goes into an on-disk outbox (SQLite in its data
+folder, written by a separate thread in groups, so hooks do not wait for the disk) and is removed
+from it only after the cloud confirms. The cloud confirms only what it has already written to
+its log. After a crash or restart the edge first resends the remainder, and batch numbers are not
+reused (they are idempotency keys in the cloud). This is checked by `demo/outbox_kill_test.sh`:
+the cloud is down, the edge accepts hooks, the edge is killed with SIGKILL, and after it comes
+back every step arrived exactly once. Hook latency did not change: 0.13 ms p50.

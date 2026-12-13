@@ -1,0 +1,246 @@
+# MCP reference
+
+Every tool the `state` MCP server offers, generated from the binary (`python3 tools/gen_mcp_docs.py`).
+Working agents get the first group (`state mcp claude`, `state mcp codex`, or the remote endpoint
+`/w/<workspace>/mcp`). Your own agent as operator (`state mcp operator`) or a supervisor
+(`state mcp supervisor`) gets both groups. Every reply also carries the news that concerns the caller.
+See [Agents](agents.md) and [Your agent as operator](operator.md).
+
+## Tools for every agent
+
+### `state_sync`
+
+What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Call at the start of a task, before editing shared code, and when you finish.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `since` | integer |  | version from a previous sync, to also list changes since then |
+
+### `state_digest`
+
+What was done in a period, per agent, in a few lines: files changed, public API changes, decisions, commits, tasks finished, problems. Answers questions like 'what happened today?' or 'what did codex do in the last hour?'.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `agent` | string |  | optional agent id to focus on |
+| `period` | string (hour \| today \| week) |  |  |
+
+### `state_overview`
+
+Who else is working here, on what, what is claimed, open tasks, conflicts, active decisions and key knowledge.
+
+No parameters.
+
+### `state_report`
+
+The state of the whole project for the human you work with: every active agent and what it does, where their work meets, open conflicts, claims, tasks, decisions, notes to verify, uncommitted work, recent changes. Use it when the user asks what is going on.
+
+No parameters.
+
+### `state_tell`
+
+Send a directive from the user to other agents (they see it on their next step). Use only when the user asks you to tell, stop, redirect or coordinate other agents.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `text` | string | yes | the directive, in the user's words |
+| `to` | string |  | agent id or part of its name, e.g. codex or shop-ui; omit for everyone |
+
+### `state_intend`
+
+Announce what you are about to do and which files/resources it will change, so other agents can avoid or adapt.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `resources` | string[] |  | repo-relative file paths, globs ending in *, or ids like api:/api/login |
+| `text` | string | yes | the plan in one sentence |
+
+### `state_claim`
+
+Reserve resources before changing them. Exclusive claims are all-or-nothing and fail if another agent holds an overlapping claim.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `mode` | string (exclusive \| shared) |  |  |
+| `reason` | string |  | why |
+| `resources` | string[] | yes | paths or ids; a trailing * claims a prefix |
+| `ttl_s` | integer |  |  |
+
+### `state_release`
+
+Release your claims (all, or the given resources). With others=true and ids or resources, release another agent's claim — only when the user asks you to.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `ids` | string[] |  | claim ids |
+| `others` | boolean |  |  |
+| `reason` | string |  | why |
+| `resources` | string[] |  | paths or ids; empty = all of yours |
+
+### `state_task`
+
+Shared task list. action=create\|claim\|update\|list. Claiming is atomic and fails if the task is taken or its dependencies are not done.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `action` | string (create \| claim \| update \| list) | yes |  |
+| `assignee` | string |  | agent id |
+| `deps` | string[] |  | task ids this depends on |
+| `detail` | string |  |  |
+| `id` | string |  | task id |
+| `note` | string |  |  |
+| `resources` | string[] |  | files it touches |
+| `status` | string (open \| claimed \| done \| cancelled \| blocked) |  |  |
+| `title` | string |  |  |
+
+### `state_decide`
+
+Record an architectural or operational decision with its rationale so every agent (and future sessions) follows it. Use topic+choice to let contradictions be detected; supersedes replaces an older decision.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `choice` | string |  | the chosen option |
+| `evidence` | string[] |  | commits, links, ids |
+| `rationale` | string | yes | why |
+| `scope` | string[] |  | files/resources it governs |
+| `supersedes` | string |  | decision id |
+| `title` | string | yes | the decision |
+| `topic` | string |  | short key, e.g. auth.session |
+
+### `state_remember`
+
+Save a durable fact for other agents and future sessions. Anchor it to the files it describes: it is flagged stale automatically when their contract changes. Duplicates merge.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `anchors` | string[] |  | files the fact is about |
+| `body` | string | yes | 1-3 sentences |
+| `derived_from` | string[] |  | decision ids |
+| `keywords` | string[] |  |  |
+| `title` | string | yes | one line |
+
+### `state_recall`
+
+Search shared knowledge and decisions. Stale notes are marked; verify them before relying on them.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `query` | string | yes | question or keywords |
+
+### `state_deps`
+
+What a file depends on and what depends on it (imports and HTTP API calls, across worktrees).
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `resource` | string | yes | path or id |
+
+### `state_link`
+
+Declare a dependency the code does not show (e.g. a doc, a schema, a service).
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `from` | string | yes | dependent |
+| `rel` | string |  | default depends_on |
+| `to` | string | yes | dependency |
+
+### `state_resolve`
+
+Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `id` | string | yes | conflict, note or decision id |
+| `note` | string |  | how it was resolved / why |
+| `status` | string (active \| stale \| invalid \| revoked \| superseded) |  | for notes and decisions |
+
+## Operator and supervisor tools
+
+### `state_attention`
+
+Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Each item lists the exact actions (method + params) that resolve it.
+
+No parameters.
+
+### `state_search`
+
+Search what happened, like the Activity page: stories (an event and what followed from it) filtered by words, type, agent and period. E.g. 'what happened with auth today', 'all API changes this week', 'what did codex do in the last hour'.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `agent` | string |  | agent id or part of its name |
+| `period` | string (hour \| today \| week) |  |  |
+| `query` | string |  | words to look for |
+| `type` | string (all \| problems \| api \| decisions \| commits \| messages \| tasks \| files) |  |  |
+
+### `state_branch`
+
+One branch in detail: who works on it, whether it looks safe to merge and why not, its commits, what it is missing from the base, what is not committed.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `agent` | string |  | or: the agent working on it |
+| `branch` | string |  | branch or folder name |
+
+### `state_agent`
+
+One agent in detail: what it is doing, who its work affects and is affected by, its files, commits, locks, tasks, what it was told and what it did next, its timeline and stats.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `id` | string | yes | agent id or a unique part of its name |
+
+### `state_file`
+
+One file across all agents and branches: who edits it, who depends on it, its public API, versions per branch, decisions and notes about it, and its history.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `resource` | string | yes | repo-relative path or id |
+
+### `state_watch`
+
+Wait (up to timeout_s, max 55) until something changes after version `since`, then return what changed and how many items need attention. Use in a loop to supervise without polling.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `since` | integer | yes |  |
+| `timeout_s` | integer |  |  |
+
+### `state_pause`
+
+Pause an agent: it is told to stop, and agents with hooks are blocked from editing until resumed. Give a reason.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `id` | string | yes | agent id or unique part of its name |
+| `reason` | string | yes | why |
+
+### `state_resume`
+
+Resume a paused agent.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `id` | string | yes | agent id or unique part of its name |
+| `reason` | string |  | optional note |
+
+### `state_wake`
+
+Start a quiet agent again with a message: resumes its own session if possible, otherwise starts a new session in its worktree with a hand-over. Spends tokens; use only when the user asks or an attention item calls for it.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `id` | string | yes | agent id or unique part of its name |
+| `text` | string | yes | what it should do |
+
+### `state_freeze`
+
+Freeze files so no agent edits them (agents with hooks are blocked) until unlocked. Give a reason.
+
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `reason` | string | yes | why |
+| `resources` | string[] | yes | repo-relative paths or ids; a trailing * freezes a folder |
+| `ttl_s` | integer |  |  |

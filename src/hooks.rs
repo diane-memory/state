@@ -1,0 +1,466 @@
+//! Adapter for Claude Code and Codex hooks (both speak the same JSON hook protocol). A raw hook
+//! payload becomes: one trace row (telemetry), zero or more coordination events (significant
+//! changes only), and a reply that feeds relevant state back into the agent's context.
+
+use crate::engine::{short, Engine, TraceRow};
+use crate::git::{self, GitInfo};
+use crate::model::*;
+use crate::reactor::clip;
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
+
+pub fn agent_id(kind: &str, session: &str) -> String {
+    // hash the whole id: time-prefixed session ids (UUIDv7) share their first characters; 10 hex
+    // digits keep ids unique across many machines sharing one workspace
+    let kind: String = kind.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(20).collect();
+    format!("{kind}-{}", &crate::index::hash_hex(session.as_bytes())[..10])
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(|x| x.as_str()).unwrap_or("")
+}
+
+/// Ensure the agent exists and is current; returns its id and git context.
+pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (String, Option<GitInfo>, Vec<Body>) {
+    let id = agent_id(kind, session);
+    let info = if cwd.is_empty() { None } else { engine.git_info(cwd) };
+    let cwd = &engine.ns(cwd);
+    let wt = info.as_ref().map(|i| i.toplevel.clone());
+    let branch = info.as_ref().map(|i| i.branch.clone());
+    let place = wt.as_deref().or(Some(cwd)).and_then(|p| std::path::Path::new(p).file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let name = if place.is_empty() { kind.to_string() } else { format!("{kind} · {place}") };
+    let mut bodies = Vec::new();
+    if let Some(f) = engine.follower.lock().unwrap().clone() {
+        if let Some(i) = info.as_ref() {
+            f.note_git(cwd, i);
+        }
+        if !session.starts_with("mcp") {
+            f.local_agents.lock().unwrap().insert((kind.to_string(), cwd.to_string()), id.clone());
+        }
+    }
+    let (known, status) = engine.read(|st| match st.agents.get(&id) {
+        Some(a) => (a.cwd == *cwd && a.worktree == wt && a.branch == branch, a.status.clone()),
+        None => (false, String::new()),
+    });
+    if !known {
+        bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()), worktree: wt, branch });
+    } else if status != "active" {
+        bodies.push(Body::AgentState { agent: id.clone(), status: "active".into() });
+    }
+    (id, info, bodies)
+}
+
+/// Paths a tool call touched: (path, is_write).
+fn tool_paths(tool: &str, input: &Value) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let write_tool = matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "apply_patch" | "write_file" | "edit_file" | "create_file");
+    for key in ["file_path", "notebook_path", "path", "filePath"] {
+        if let Some(p) = input.get(key).and_then(|v| v.as_str()) {
+            if matches!(tool, "Glob" | "Grep" | "LS") {
+                continue; // a search root, not a file
+            }
+            out.push((p.to_string(), write_tool));
+        }
+    }
+    // Codex apply_patch (input may be a string or {input|patch|command})
+    let mut texts: Vec<String> = Vec::new();
+    collect_strings(input, &mut texts, 0);
+    for t in texts {
+        if t.contains("*** Begin Patch") {
+            for line in t.lines() {
+                for (pfx, w) in [("*** Update File: ", true), ("*** Add File: ", true), ("*** Delete File: ", true), ("*** Move to: ", true)] {
+                    if let Some(p) = line.strip_prefix(pfx) {
+                        out.push((p.trim().to_string(), w));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_strings(v: &Value, out: &mut Vec<String>, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    match v {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out, depth + 1)),
+        Value::Object(o) => o.values().for_each(|x| collect_strings(x, out, depth + 1)),
+        _ => {}
+    }
+}
+
+fn shell_command(input: &Value) -> Option<String> {
+    match input.get("command").or_else(|| input.get("cmd")) {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" ")),
+        _ => None,
+    }
+}
+
+/// Files a shell command obviously reads (cat/head/tail/sed -n/less/bat).
+fn shell_reads(cmd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in cmd.split(['|', ';', '&', '\n']) {
+        let mut toks: Vec<&str> = part.split_whitespace().map(|t| t.trim_matches(['\'', '"'])).collect();
+        // `bash -lc "cat x"` (Codex runs everything this way)
+        while toks.len() > 2 && matches!(toks[0], "bash" | "sh" | "zsh" | "/bin/bash" | "/bin/zsh" | "/bin/sh") && toks[1].starts_with('-') {
+            toks.drain(..2);
+        }
+        let Some(first) = toks.first() else { continue };
+        if matches!(*first, "cat" | "head" | "tail" | "less" | "bat" | "nl" | "sed" | "rg" | "grep" | "awk") {
+            for t in &toks[1..] {
+                let t = t.trim_matches(['\'', '"']);
+                if !t.starts_with('-') && t.contains('.') && !t.contains(',') && !t.starts_with('/') || t.starts_with('/') && t.contains('.') {
+                    out.push(t.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn plan_items(input: &Value) -> Option<Vec<PlanItem>> {
+    // Claude TodoWrite: {todos:[{content,status,activeForm}]}; Codex update_plan: {plan:[{step,status}]}
+    let arr = input.get("todos").or_else(|| input.get("plan")).and_then(|v| v.as_array())?;
+    Some(
+        arr.iter()
+            .map(|t| PlanItem { text: clip(t.get("content").or_else(|| t.get("step")).and_then(|v| v.as_str()).unwrap_or(""), 140), status: s(t, "status").to_string() })
+            .filter(|p| !p.text.is_empty())
+            .collect(),
+    )
+}
+
+fn tool_failed(resp: &Value) -> Option<String> {
+    if resp.is_null() {
+        return None;
+    }
+    let err = resp.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false)
+        || resp.get("success").and_then(|v| v.as_bool()) == Some(false)
+        || resp.get("interrupted").and_then(|v| v.as_bool()).unwrap_or(false)
+        || resp.get("exit_code").or_else(|| resp.get("exitCode")).and_then(|v| v.as_i64()).map(|c| c != 0).unwrap_or(false)
+        || resp.get("error").map(|e| !e.is_null()).unwrap_or(false);
+    if !err {
+        return None;
+    }
+    let msg = resp.get("error").and_then(|e| e.as_str()).or_else(|| resp.get("stderr").and_then(|e| e.as_str())).unwrap_or("error");
+    Some(clip(msg.lines().find(|l| !l.trim().is_empty()).unwrap_or("error"), 200))
+}
+
+fn mentioned_resources(engine: &Engine, info: &GitInfo, text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tok in text.split(|c: char| c.is_whitespace() || c == '`' || c == '"' || c == '\'' || c == ',' || c == '(' || c == ')') {
+        let tok = tok.trim_end_matches(['.', ':', ';']);
+        if tok.len() < 4 || !tok.contains('.') && !tok.contains('/') {
+            continue;
+        }
+        if !engine.remote && std::path::Path::new(&info.root).join(tok).is_file() {
+            out.push(crate::index::file_res(&info.repo, tok));
+        } else if tok.starts_with("/api/") {
+            out.push(crate::index::api_res(tok));
+        }
+    }
+    // match bare file names against the index (e.g. "update LoginForm.tsx")
+    if out.is_empty() {
+        let idx = engine.index.read().unwrap();
+        for tok in text.split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '_' || c == '-')) {
+            if tok.len() < 5 || !tok.contains('.') {
+                continue;
+            }
+            for res in idx.files.keys() {
+                if res.ends_with(&format!("/{tok}")) && res.starts_with(&format!("file:{}/", info.repo)) {
+                    out.push(res.clone());
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out.truncate(10);
+    out
+}
+
+pub fn reply(event: &str, context: &str) -> String {
+    if context.is_empty() {
+        return String::new();
+    }
+    json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}).to_string()
+}
+
+/// Pending notifications for an agent, rendered compactly, then marked delivered.
+pub fn deliver(engine: &Engine, agent: &str, max: usize) -> String {
+    let delivered: std::collections::HashSet<String> = engine.follower.lock().unwrap().as_ref().map(|f| f.delivered.lock().unwrap().clone()).unwrap_or_default();
+    let (lines, ids) = engine.read(|st| {
+        let pending: Vec<&Notification> = st.pending_for(agent).into_iter().filter(|n| !delivered.contains(&n.id)).collect();
+        let mut lines = Vec::new();
+        let mut ids = Vec::new();
+        for n in pending.iter().take(max) {
+            let mark = match n.severity.as_str() {
+                "high" => "[act]",
+                "warn" => "[check]",
+                _ => "[fyi]",
+            };
+            lines.push(format!("{mark} {}", n.text));
+            ids.push(n.id.clone());
+        }
+        if pending.len() > max {
+            lines.push(format!("… {} more: call state_sync", pending.len() - max));
+        }
+        (lines, ids)
+    });
+    if ids.is_empty() {
+        return String::new();
+    }
+    engine.metrics.delivered.fetch_add(ids.len() as u64, Relaxed);
+    let _ = engine.commit(agent, None, vec![Body::Acked { agent: agent.into(), ids }]);
+    format!("[state] News from the shared workspace that affects you ([act] = do something, [check] = verify, [fyi] = for your information):\n{}", lines.join("\n"))
+}
+
+pub fn handle(engine: &Arc<Engine>, kind: &str, raw: &[u8]) -> String {
+    let t0 = std::time::Instant::now();
+    engine.metrics.hooks.fetch_add(1, Relaxed);
+    engine.metrics.raw_bytes.fetch_add(raw.len() as u64, Relaxed);
+    let v = match serde_json::from_slice::<Value>(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            if std::env::var("STATE_DEBUG").is_ok() {
+                eprintln!("hook {kind}: unreadable payload ({e}): {}", String::from_utf8_lossy(&raw[..raw.len().min(300)]));
+            }
+            return String::new();
+        }
+    };
+    let hook = s(&v, "hook_event_name").to_string();
+    let session = s(&v, "session_id").to_string();
+    let cwd = s(&v, "cwd").to_string();
+    let tool = s(&v, "tool_name").to_string();
+    let input = v.get("tool_input").cloned().unwrap_or(Value::Null);
+    let resp = v.get("tool_response").cloned().unwrap_or(Value::Null);
+    if session.is_empty() {
+        return String::new();
+    }
+    let (agent, info, mut bodies) = ensure_agent(engine, kind, &session, &cwd);
+    let idem = v.get("tool_use_id").and_then(|x| x.as_str()).map(|t| format!("{kind}:{session}:{hook}:{t}"));
+
+    // ---- telemetry
+    let mut target = String::new();
+    let paths = tool_paths(&tool, &input);
+    if let Some((p, _)) = paths.first() {
+        target = p.clone();
+    } else if let Some(c) = shell_command(&input) {
+        target = clip(&c, 160);
+    } else if let Some(p) = input.get("pattern").and_then(|x| x.as_str()) {
+        target = clip(p, 120);
+    } else if hook == "UserPromptSubmit" {
+        target = clip(s(&v, "prompt"), 160);
+    }
+    let failure = tool_failed(&resp);
+    engine.trace(TraceRow {
+        ts: now_ms(),
+        agent: agent.clone(),
+        hook: hook.clone(),
+        tool: tool.clone(),
+        target: target.clone(),
+        status: if failure.is_some() { "error".into() } else { "ok".into() },
+        detail: failure.unwrap_or_default(),
+        raw_bytes: raw.len(),
+    });
+
+    let mut context = String::new();
+    match hook.as_str() {
+        "SessionStart" => {
+            let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
+            if let Some(i) = &info {
+                engine.request_scan(&i.toplevel);
+            }
+            context = briefing(engine, &agent);
+        }
+        "UserPromptSubmit" => {
+            let prompt = s(&v, "prompt");
+            if !prompt.trim().is_empty() && !prompt.trim_start().starts_with('/') {
+                let resources = info.as_ref().map(|i| mentioned_resources(engine, i, prompt)).unwrap_or_default();
+                bodies.push(Body::Intention { agent: agent.clone(), text: clip(prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or(""), 240), resources, source: "prompt".into(), plan: vec![] });
+            }
+            let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
+            context = deliver(engine, &agent, 6);
+        }
+        "PreToolUse" => {
+            let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
+            // a pause from a human or supervisor is enforced, not just announced
+            let paused = engine.read(|st| st.agents.get(&agent).and_then(|a| a.paused.clone()));
+            let writes = paths.iter().any(|(_, w)| *w) || shell_command(&input).is_some();
+            if let Some(p) = paused {
+                if writes {
+                    let text = format!("[state] You are paused by {}{}. Do not change anything until you are resumed; report where you are and wait.", if crate::reactor::is_operator(&p.by) { "the human".to_string() } else { p.by.clone() }, if p.reason.is_empty() { String::new() } else { format!(": {}", p.reason) });
+                    engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
+                    return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
+                }
+            }
+            if let Some(i) = &info {
+                let mut warn = Vec::new();
+                for (p, w) in &paths {
+                    if !w {
+                        continue;
+                    }
+                    let Some(rel) = git::rel_path(i, p, &cwd) else { continue };
+                    let res = crate::index::file_res(&i.repo, &rel);
+                    let mut frozen: Option<String> = None;
+                    engine.read(|st| {
+                        for c in st.claims.values() {
+                            if c.agent != agent && c.mode == "exclusive" && claim_covers(&c.resource, &res) {
+                                if crate::reactor::is_operator(&c.agent) {
+                                    frozen = Some(format!("[state] {} is frozen by the human{}. Do not edit it; work around it or ask.", short(&res), if c.reason.is_empty() { String::new() } else { format!(" ({})", c.reason) }));
+                                } else {
+                                    warn.push(format!("{} is locked by {} ({}). Editing it will open a problem for both of you.", short(&res), st.agent_label(&c.agent), c.reason));
+                                }
+                            }
+                        }
+                        if let Some(ts) = st.touches.get(&res) {
+                            for (o, t) in ts {
+                                if *o != agent && t.last_write > now_ms() - crate::engine::OVERLAP_WINDOW && st.agents.get(o).map(|a| a.status != "ended").unwrap_or(false) {
+                                    warn.push(format!("{} was edited recently by {} on another branch — expect a merge conflict.", short(&res), st.agent_label(o)));
+                                }
+                            }
+                        }
+                    });
+                    if let Some(text) = frozen {
+                        return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
+                    }
+                }
+                // say it once per agent and file, not on every edit
+                {
+                    let mut live = engine.live.lock().unwrap();
+                    let now = now_ms();
+                    warn.retain(|w| {
+                        let k = format!("{agent}\u{1}{w}");
+                        let fresh = live.warned.get(&k).map(|t| now - t > 10 * 60 * 1000).unwrap_or(true);
+                        if fresh {
+                            live.warned.insert(k, now);
+                        }
+                        fresh
+                    });
+                }
+                if !warn.is_empty() {
+                    let text = format!("[state] {}", warn.join(" "));
+                    if engine.strict && warn.iter().any(|w| w.contains("locked")) {
+                        return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
+                    }
+                    context = text;
+                }
+            }
+            if context.is_empty() {
+                context = deliver(engine, &agent, 4);
+            }
+        }
+        "PostToolUse" => {
+            if let Some(i) = &info {
+                for (p, w) in &paths {
+                    let Some(rel) = git::rel_path(i, p, &cwd) else { continue };
+                    if *w {
+                        bodies.extend(git::observe_write(engine, Some(&agent), i, &rel, "hook"));
+                    } else {
+                        bodies.extend(git::observe_read(engine, &agent, i, &rel));
+                    }
+                }
+                if let Some(cmd) = shell_command(&input) {
+                    for p in shell_reads(&cmd) {
+                        if let Some(rel) = git::rel_path(i, &p, &cwd) {
+                            bodies.extend(git::observe_read(engine, &agent, i, &rel));
+                        }
+                    }
+                    // shell commands may write anything: let the scanner diff the worktree now
+                    engine.request_scan(&i.toplevel);
+                } else if tool == "apply_patch" {
+                    engine.request_scan(&i.toplevel);
+                }
+            }
+            if let Some(plan) = plan_items(&input) {
+                bodies.push(Body::Intention { agent: agent.clone(), text: String::new(), resources: vec![], source: "plan".into(), plan });
+            }
+            if std::env::var("STATE_DEBUG").is_ok() {
+                eprintln!("hook {kind} {hook} {tool} paths={paths:?} info={} bodies={}", info.is_some(), bodies.iter().map(|b| b.kind()).collect::<Vec<_>>().join(","));
+            }
+            if let Err(e) = engine.commit(&agent, idem, bodies) {
+                eprintln!("commit failed: {e}");
+            }
+            context = deliver(engine, &agent, 4);
+        }
+        "Stop" | "SubagentStop" => {
+            if hook == "Stop" {
+                bodies.push(Body::AgentState { agent: agent.clone(), status: "idle".into() });
+            }
+            let _ = engine.commit(&agent, None, bodies);
+            let tp = s(&v, "transcript_path");
+            if !tp.is_empty() {
+                engine.submit_semantic(crate::semantic::Job::TurnEnded { agent: agent.clone(), transcript: tp.to_string(), cwd: cwd.clone() });
+            }
+        }
+        "SessionEnd" => {
+            bodies.push(Body::AgentState { agent: agent.clone(), status: "ended".into() });
+            let _ = engine.commit(&agent, None, bodies);
+        }
+        _ => {
+            let _ = engine.commit(&agent, None, bodies);
+        }
+    }
+    engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
+    reply(&hook, &context)
+}
+
+/// Session-start briefing: the smallest picture of the shared environment an agent needs.
+pub fn briefing(engine: &Engine, agent: &str) -> String {
+    let body = briefing_text(engine, agent);
+    let pending = deliver(engine, agent, 5);
+    if pending.is_empty() {
+        body
+    } else {
+        format!("{body}\n{pending}")
+    }
+}
+
+/// The briefing without delivering anything (safe for anyone to read).
+pub fn briefing_text(engine: &Engine, agent: &str) -> String {
+    engine.read(|st| {
+        let me = st.agents.get(agent);
+        let repo = me.and_then(|a| a.repo.clone());
+        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\").", st.version, st.agent_label(agent))];
+        let others: Vec<String> = st
+            .active_agents()
+            .filter(|a| a.id != agent && (repo.is_none() || a.repo == repo))
+            .map(|a| {
+                let what = a.intention.as_ref().map(|i| format!(": \"{}\"", clip(&i.text, 100))).unwrap_or_default();
+                format!("- {} [{}] on {}{}", a.name, a.status, a.branch.clone().unwrap_or_default(), what)
+            })
+            .collect();
+        if !others.is_empty() {
+            out.push(format!("Agents:\n{}", others.join("\n")));
+        }
+        let claims: Vec<String> = st.claims.values().filter(|c| c.agent != agent).map(|c| format!("- {} {} by {} ({})", short(&c.resource), c.mode, st.agent_label(&c.agent), c.reason)).collect();
+        if !claims.is_empty() {
+            out.push(format!("Claimed:\n{}", claims.join("\n")));
+        }
+        let conflicts: Vec<String> = st.conflicts.values().filter(|c| c.status == "open").take(5).map(|c| format!("- {} {}", c.id, c.title)).collect();
+        if !conflicts.is_empty() {
+            out.push(format!("Open conflicts:\n{}", conflicts.join("\n")));
+        }
+        let tasks: Vec<String> = st.tasks.values().filter(|t| t.status == "open" || t.status == "claimed" || t.status == "blocked").take(8).map(|t| format!("- {} [{}] {}{}", t.id, t.status, t.title, t.assignee.as_ref().map(|a| format!(" → {}", st.agent_label(a))).unwrap_or_default())).collect();
+        if !tasks.is_empty() {
+            out.push(format!("Tasks:\n{}", tasks.join("\n")));
+        }
+        let mut decisions: Vec<&Decision> = st.decisions.values().filter(|d| d.status == "active").collect();
+        decisions.sort_by_key(|d| std::cmp::Reverse(d.created));
+        let ds: Vec<String> = decisions.iter().take(6).map(|d| format!("- {} {}", d.id, d.title)).collect();
+        if !ds.is_empty() {
+            out.push(format!("Decisions:\n{}", ds.join("\n")));
+        }
+        let mut mems: Vec<&Memory> = st.memories.values().filter(|m| m.live()).collect();
+        let now = now_ms();
+        mems.sort_by(|a, b| crate::memory::prior(b, now).partial_cmp(&crate::memory::prior(a, now)).unwrap_or(std::cmp::Ordering::Equal));
+        let ms: Vec<String> = mems.iter().take(6).map(|m| format!("- {} {}{}", m.id, m.title, if m.status == "stale" { " (STALE: verify)" } else { "" })).collect();
+        if !ms.is_empty() {
+            out.push(format!("Knowledge:\n{}", ms.join("\n")));
+        }
+        out.join("\n")
+    })
+}

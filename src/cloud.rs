@@ -1,0 +1,934 @@
+//! Cloud mode: one server, many workspaces. Each workspace is its own single-writer Engine
+//! (its own log in SQLite under the data dir, or rows in a shared Postgres), opened on first use.
+//! Access is by bearer token; a token belongs to one workspace and has a role:
+//!   agent    — hooks, MCP, coordination (claim, task, decide, remember, sync…)
+//!   operator — everything an agent can do, plus interventions (pause, freeze, unlock others, wake…)
+//!   admin    — operator + managing tokens
+//! Tokens are stored only as SHA-256 hashes.
+
+use crate::engine::Engine;
+use crate::store::StoreCfg;
+use axum::{
+    body::Bytes,
+    extract::{Path, Query, State as AxState},
+    http::{header, HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Debug)]
+pub struct TokenInfo {
+    pub workspace: String,
+    pub name: String,
+    pub role: String,
+}
+
+enum Db {
+    Sqlite(rusqlite::Connection),
+    Pg(postgres::Client),
+}
+
+pub struct Accounts {
+    db: Db,
+}
+
+/// A query parameter for either database.
+pub enum Val {
+    S(String),
+    I(i64),
+}
+
+fn s(v: &str) -> Val {
+    Val::S(v.to_string())
+}
+
+/// Random letters for a code people type: no 0/O, 1/I/L.
+fn user_code() -> String {
+    const A: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    let t = new_token();
+    let b = t.as_bytes();
+    let c: String = (0..8).map(|i| A[(b[3 + i] as usize * 7 + b[11 + i] as usize) % A.len()] as char).collect();
+    format!("{}-{}", &c[..4], &c[4..])
+}
+
+fn hash(token: &str) -> String {
+    let d = Sha256::digest(token.as_bytes());
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn new_token() -> String {
+    let mut buf = [0u8; 24];
+    use std::io::Read;
+    // a token we cannot make random must never be issued
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).expect("no randomness for tokens (/dev/urandom)");
+    format!("st_{}", buf.iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+pub fn valid_ws(id: &str) -> bool {
+    (3..=48).contains(&id.len()) && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !id.starts_with('-')
+}
+
+fn slug(name: &str) -> String {
+    let s: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let s = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    let s = if s.len() < 3 { format!("ws-{s}") } else { s };
+    s.chars().take(40).collect()
+}
+
+impl Accounts {
+    pub fn open(dir: &std::path::Path, db_url: Option<&str>) -> Result<Accounts, String> {
+        let db = match db_url {
+            Some(url) => {
+                let mut c = crate::store::pg_connect(url)?;
+                c.batch_execute(
+                    "CREATE TABLE IF NOT EXISTS state_workspaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, created BIGINT NOT NULL);
+                     CREATE TABLE IF NOT EXISTS state_tokens(hash TEXT PRIMARY KEY, ws TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, created BIGINT NOT NULL);
+                     CREATE TABLE IF NOT EXISTS state_users(uid TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, created BIGINT NOT NULL);
+                     CREATE TABLE IF NOT EXISTS state_members(ws TEXT NOT NULL, uid TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(ws, uid));
+                     CREATE TABLE IF NOT EXISTS state_sessions(hash TEXT PRIMARY KEY, uid TEXT NOT NULL, created BIGINT NOT NULL);
+                     CREATE TABLE IF NOT EXISTS state_devices(code TEXT PRIMARY KEY, user_code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created BIGINT NOT NULL, ws TEXT, token TEXT);",
+                )
+                .map_err(|e| e.to_string())?;
+                crate::store::pg_schema(&mut c)?;
+                Db::Pg(c)
+            }
+            None => {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                let c = rusqlite::Connection::open(dir.join("accounts.db")).map_err(|e| e.to_string())?;
+                c.execute_batch(
+                    "PRAGMA journal_mode=WAL;
+                     CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL);
+                     CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY, ws TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL);
+                     CREATE TABLE IF NOT EXISTS state_users(uid TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, created BIGINT NOT NULL);
+                     CREATE TABLE IF NOT EXISTS state_members(ws TEXT NOT NULL, uid TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(ws, uid));
+                     CREATE TABLE IF NOT EXISTS state_sessions(hash TEXT PRIMARY KEY, uid TEXT NOT NULL, created BIGINT NOT NULL);
+                     CREATE TABLE IF NOT EXISTS state_devices(code TEXT PRIMARY KEY, user_code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created BIGINT NOT NULL, ws TEXT, token TEXT);",
+                )
+                .map_err(|e| e.to_string())?;
+                Db::Sqlite(c)
+            }
+        };
+        Ok(Accounts { db })
+    }
+
+    /// One statement on either database (`$1`-style placeholders).
+    fn exec(&mut self, sql: &str, ps: &[Val]) -> Result<usize, String> {
+        match &mut self.db {
+            Db::Sqlite(c) => c.execute(&sql.replace('$', "?"), rusqlite::params_from_iter(ps.iter().map(|v| match v { Val::S(x) => rusqlite::types::Value::Text(x.clone()), Val::I(i) => rusqlite::types::Value::Integer(*i) }))).map_err(|e| e.to_string()),
+            Db::Pg(c) => {
+                let owned: Vec<Box<dyn postgres::types::ToSql + Sync>> = ps.iter().map(|v| -> Box<dyn postgres::types::ToSql + Sync> { match v { Val::S(x) => Box::new(x.clone()), Val::I(i) => Box::new(*i) } }).collect();
+                let refs: Vec<&(dyn postgres::types::ToSql + Sync)> = owned.iter().map(|b| b.as_ref()).collect();
+                c.execute(sql, &refs).map(|n| n as usize).map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    /// Rows of text columns.
+    fn rows(&mut self, sql: &str, ps: &[Val]) -> Result<Vec<Vec<String>>, String> {
+        match &mut self.db {
+            Db::Sqlite(c) => {
+                let mut st = c.prepare(&sql.replace('$', "?")).map_err(|e| e.to_string())?;
+                let n = st.column_count();
+                let it = st
+                    .query_map(rusqlite::params_from_iter(ps.iter().map(|v| match v { Val::S(x) => rusqlite::types::Value::Text(x.clone()), Val::I(i) => rusqlite::types::Value::Integer(*i) })), |r| (0..n).map(|i| r.get::<_, Option<String>>(i).map(|x| x.unwrap_or_default())).collect::<Result<Vec<_>, _>>())
+                    .map_err(|e| e.to_string())?;
+                it.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+            }
+            Db::Pg(c) => {
+                let owned: Vec<Box<dyn postgres::types::ToSql + Sync>> = ps.iter().map(|v| -> Box<dyn postgres::types::ToSql + Sync> { match v { Val::S(x) => Box::new(x.clone()), Val::I(i) => Box::new(*i) } }).collect();
+                let refs: Vec<&(dyn postgres::types::ToSql + Sync)> = owned.iter().map(|b| b.as_ref()).collect();
+                let rows = c.query(sql, &refs).map_err(|e| e.to_string())?;
+                Ok(rows.iter().map(|r| (0..r.len()).map(|i| r.get::<_, Option<String>>(i).unwrap_or_default()).collect()).collect())
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ people, sessions, devices
+
+    pub fn upsert_user(&mut self, p: &crate::auth::Person) -> Result<(), String> {
+        let now = crate::model::now_ms();
+        self.exec("INSERT INTO state_users(uid,email,name,created) VALUES($1,$2,$3,$4) ON CONFLICT(uid) DO UPDATE SET email=excluded.email, name=excluded.name", &[s(&p.uid), s(&p.email), s(&p.name), Val::I(now)]).map(|_| ())
+    }
+
+    pub fn add_member(&mut self, ws: &str, uid: &str, role: &str) -> Result<(), String> {
+        self.exec("INSERT INTO state_members(ws,uid,role) VALUES($1,$2,$3) ON CONFLICT(ws,uid) DO UPDATE SET role=excluded.role", &[s(ws), s(uid), s(role)]).map(|_| ())
+    }
+
+    pub fn role_of(&mut self, ws: &str, uid: &str) -> Option<String> {
+        self.rows("SELECT role FROM state_members WHERE ws=$1 AND uid=$2", &[s(ws), s(uid)]).ok()?.into_iter().next().map(|r| r[0].clone())
+    }
+
+    pub fn workspace_name(&mut self, id: &str) -> String {
+        let sql = match self.db { Db::Sqlite(_) => "SELECT name FROM workspaces WHERE id=$1", Db::Pg(_) => "SELECT name FROM state_workspaces WHERE id=$1" };
+        self.rows(sql, &[s(id)]).ok().and_then(|r| r.into_iter().next()).map(|r| r[0].clone()).unwrap_or_else(|| id.to_string())
+    }
+
+    /// (workspace id, name, role) for everything a person belongs to.
+    pub fn workspaces_of(&mut self, uid: &str) -> Vec<(String, String, String)> {
+        let mine = self.rows("SELECT ws, role FROM state_members WHERE uid=$1 ORDER BY ws", &[s(uid)]).unwrap_or_default();
+        mine.into_iter().map(|r| (r[0].clone(), self.workspace_name(&r[0]), r[1].clone())).collect()
+    }
+
+    pub fn new_session(&mut self, uid: &str) -> Result<String, String> {
+        let t = new_token().replacen("st_", "ss_", 1);
+        self.exec("INSERT INTO state_sessions(hash,uid,created) VALUES($1,$2,$3)", &[s(&hash(&t)), s(uid), Val::I(crate::model::now_ms())])?;
+        Ok(t)
+    }
+
+    /// The person behind a session cookie (sessions last 30 days).
+    pub fn session(&mut self, token: &str) -> Option<crate::auth::Person> {
+        let since = crate::model::now_ms() - 30 * 86_400_000;
+        let r = self.rows("SELECT u.uid, u.email, u.name FROM state_sessions s JOIN state_users u ON u.uid = s.uid WHERE s.hash=$1 AND s.created > $2", &[s(&hash(token)), Val::I(since)]).ok()?;
+        r.into_iter().next().map(|r| crate::auth::Person { uid: r[0].clone(), email: r[1].clone(), name: r[2].clone() })
+    }
+
+    pub fn drop_session(&mut self, token: &str) {
+        let _ = self.exec("DELETE FROM state_sessions WHERE hash=$1", &[s(&hash(token))]);
+    }
+
+    /// A machine asks to join: (device code it keeps, code the person confirms in the browser).
+    pub fn device_start(&mut self, name: &str) -> Result<(String, String), String> {
+        let now = crate::model::now_ms();
+        let _ = self.exec("DELETE FROM state_devices WHERE created < $1", &[Val::I(now - 15 * 60_000)]);
+        let (device, code) = (new_token().replacen("st_", "dc_", 1), user_code());
+        self.exec("INSERT INTO state_devices(code,user_code,name,created) VALUES($1,$2,$3,$4)", &[s(&hash(&device)), s(&code), s(name), Val::I(now)])?;
+        Ok((device, code))
+    }
+
+    /// The machine name waiting under a code people typed (if it has not expired or been used).
+    pub fn device_name(&mut self, code: &str) -> Option<String> {
+        let since = crate::model::now_ms() - 10 * 60_000;
+        self.rows("SELECT name FROM state_devices WHERE user_code=$1 AND created > $2 AND token IS NULL", &[s(&code.trim().to_uppercase()), Val::I(since)]).ok()?.into_iter().next().map(|r| r[0].clone())
+    }
+
+    pub fn device_approve(&mut self, code: &str, ws: &str, token: &str) -> bool {
+        let since = crate::model::now_ms() - 10 * 60_000;
+        self.exec("UPDATE state_devices SET ws=$1, token=$2 WHERE user_code=$3 AND created > $4 AND token IS NULL", &[s(ws), s(token), s(&code.trim().to_uppercase()), Val::I(since)]).map(|n| n == 1).unwrap_or(false)
+    }
+
+    /// None: unknown or expired; Some(None): still waiting; Some(Some): approved (handed out once).
+    pub fn device_poll(&mut self, device: &str) -> Option<Option<(String, String)>> {
+        let since = crate::model::now_ms() - 10 * 60_000;
+        let h = hash(device);
+        let r = self.rows("SELECT COALESCE(ws,''), COALESCE(token,'') FROM state_devices WHERE code=$1 AND created > $2", &[s(&h), Val::I(since)]).ok()?.into_iter().next()?;
+        if r[1].is_empty() {
+            return Some(None);
+        }
+        let _ = self.exec("DELETE FROM state_devices WHERE code=$1", &[s(&h)]);
+        Some(Some((r[0].clone(), r[1].clone())))
+    }
+
+    pub fn workspace_exists(&mut self, id: &str) -> bool {
+        match &mut self.db {
+            Db::Sqlite(c) => c.query_row("SELECT 1 FROM workspaces WHERE id=?1", [id], |_| Ok(())).is_ok(),
+            Db::Pg(c) => c.query_opt("SELECT 1 FROM state_workspaces WHERE id=$1", &[&id]).ok().flatten().is_some(),
+        }
+    }
+
+    pub fn create_workspace(&mut self, name: &str) -> Result<(String, String), String> {
+        let mut id = slug(name);
+        let mut n = 2;
+        while self.workspace_exists(&id) {
+            id = format!("{}-{n}", slug(name));
+            n += 1;
+        }
+        let now = crate::model::now_ms();
+        match &mut self.db {
+            Db::Sqlite(c) => c.execute("INSERT INTO workspaces(id,name,created) VALUES(?1,?2,?3)", rusqlite::params![id, name, now]).map(|_| ()).map_err(|e| e.to_string())?,
+            Db::Pg(c) => c.execute("INSERT INTO state_workspaces(id,name,created) VALUES($1,$2,$3)", &[&id, &name, &now]).map(|_| ()).map_err(|e| e.to_string())?,
+        }
+        let token = self.create_token(&id, "admin", "admin")?;
+        Ok((id, token))
+    }
+
+    pub fn create_token(&mut self, ws: &str, name: &str, role: &str) -> Result<String, String> {
+        if !["agent", "operator", "admin"].contains(&role) {
+            return Err("role must be agent, operator or admin".into());
+        }
+        if !self.workspace_exists(ws) {
+            return Err(format!("no workspace {ws}"));
+        }
+        let token = new_token();
+        let (h, now) = (hash(&token), crate::model::now_ms());
+        match &mut self.db {
+            Db::Sqlite(c) => c.execute("INSERT INTO tokens(hash,ws,name,role,created) VALUES(?1,?2,?3,?4,?5)", rusqlite::params![h, ws, name, role, now]).map(|_| ()).map_err(|e| e.to_string())?,
+            Db::Pg(c) => c.execute("INSERT INTO state_tokens(hash,ws,name,role,created) VALUES($1,$2,$3,$4,$5)", &[&h, &ws, &name, &role, &now]).map(|_| ()).map_err(|e| e.to_string())?,
+        }
+        Ok(token)
+    }
+
+    pub fn check(&mut self, token: &str) -> Option<TokenInfo> {
+        let h = hash(token);
+        match &mut self.db {
+            Db::Sqlite(c) => c.query_row("SELECT ws,name,role FROM tokens WHERE hash=?1", [h], |r| Ok(TokenInfo { workspace: r.get(0)?, name: r.get(1)?, role: r.get(2)? })).ok(),
+            Db::Pg(c) => c.query_opt("SELECT ws,name,role FROM state_tokens WHERE hash=$1", &[&h]).ok().flatten().map(|r| TokenInfo { workspace: r.get(0), name: r.get(1), role: r.get(2) }),
+        }
+    }
+
+    pub fn list(&mut self) -> Vec<(String, String)> {
+        match &mut self.db {
+            Db::Sqlite(c) => {
+                let Ok(mut st) = c.prepare("SELECT id,name FROM workspaces ORDER BY created") else { return vec![] };
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+            }
+            Db::Pg(c) => c.query("SELECT id,name FROM state_workspaces ORDER BY created", &[]).map(|rows| rows.iter().map(|r| (r.get(0), r.get(1))).collect()).unwrap_or_default(),
+        }
+    }
+}
+
+pub struct Cloud {
+    pub dir: PathBuf,
+    pub db_url: Option<String>,
+    pub accounts: Mutex<Accounts>,
+    engines: Mutex<HashMap<String, Arc<Engine>>>,
+    /// opening a workspace claims its epoch: two concurrent opens would fence each other
+    opening: Mutex<()>,
+    /// (workspace, agent id) → the token name that speaks for it (agents not on an edge)
+    owners: Mutex<HashMap<(String, String), String>>,
+    tokens: Mutex<HashMap<String, (TokenInfo, i64)>>,
+    /// Google sign-in (Firebase Auth); None = links and tokens only
+    pub firebase: Option<crate::auth::Firebase>,
+}
+
+/// Cache key for a credential: a session is per workspace (membership), a token is not.
+fn cred_key(tok: &str, ws: &str) -> String {
+    if tok.starts_with("sess:") {
+        format!("{tok}#{ws}")
+    } else {
+        tok.to_string()
+    }
+}
+
+impl Cloud {
+    pub fn open(dir: PathBuf) -> Result<Arc<Cloud>, String> {
+        let db_url = std::env::var("DATABASE_URL").ok().filter(|u| u.starts_with("postgres"));
+        let accounts = Accounts::open(&dir, db_url.as_deref())?;
+        Ok(Arc::new(Cloud { dir, db_url, accounts: Mutex::new(accounts), engines: Mutex::new(HashMap::new()), opening: Mutex::new(()), owners: Mutex::new(HashMap::new()), tokens: Mutex::new(HashMap::new()), firebase: crate::auth::Firebase::from_env() }))
+    }
+
+    /// The workspace's engine, opened (snapshot + replay) on first use and kept warm.
+    pub fn engine(&self, ws: &str) -> Result<Arc<Engine>, String> {
+        if let Some(e) = self.engines.lock().unwrap().get(ws) {
+            return Ok(e.clone());
+        }
+        let _opening = self.opening.lock().unwrap();
+        if let Some(e) = self.engines.lock().unwrap().get(ws) {
+            return Ok(e.clone());
+        }
+        if !valid_ws(ws) || !self.accounts.lock().unwrap().workspace_exists(ws) {
+            return Err("no such workspace".into());
+        }
+        let cfg = match &self.db_url {
+            Some(url) => StoreCfg::Postgres { url: url.clone(), workspace: ws.to_string() },
+            None => StoreCfg::Sqlite,
+        };
+        let e = Engine::open_cfg(&self.dir.join("ws").join(ws), &cfg, true).map_err(|e| e.to_string())?;
+        let mut map = self.engines.lock().unwrap();
+        let e = map.entry(ws.to_string()).or_insert(e).clone();
+        // housekeeping per workspace: expire locks, mark quiet agents
+        let e2 = e.clone();
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            h.spawn(async move {
+                let mut t = tokio::time::interval(std::time::Duration::from_secs(5));
+                loop {
+                    t.tick().await;
+                    let e = e2.clone();
+                    let _ = tokio::task::spawn_blocking(move || e.tick()).await;
+                }
+            });
+        }
+        Ok(e)
+    }
+
+    /// Before exit: snapshot every open workspace and let the log catch up.
+    pub fn shutdown(&self) {
+        let engines: Vec<Arc<Engine>> = self.engines.lock().unwrap().values().cloned().collect();
+        for e in engines {
+            e.snapshot_now();
+            e.wait_durable(e.version(), 5_000);
+        }
+    }
+
+    /// Token check with a short cache (a hook must not pay a database round trip).
+    /// Only what is already in memory: a token checked in the last minute, an open workspace.
+    fn cached(&self, token: &str, ws: &str) -> Option<(Arc<Engine>, TokenInfo)> {
+        let info = match self.tokens.lock().unwrap().get(&cred_key(token, ws)) {
+            Some((t, at)) if crate::model::now_ms() - at < 60_000 => t.clone(),
+            _ => return None,
+        };
+        let e = self.engines.lock().unwrap().get(ws).cloned()?;
+        Some((e, info))
+    }
+
+    /// A signed-in person acting in a workspace they belong to.
+    pub fn auth_session(&self, sess: &str, ws: &str) -> Option<TokenInfo> {
+        let key = format!("sess:{sess}#{ws}");
+        let now = crate::model::now_ms();
+        if let Some((t, at)) = self.tokens.lock().unwrap().get(&key) {
+            if now - at < 60_000 {
+                return Some(t.clone());
+            }
+        }
+        let mut acc = self.accounts.lock().unwrap();
+        let p = acc.session(sess)?;
+        let role = acc.role_of(ws, &p.uid)?;
+        drop(acc);
+        let t = TokenInfo { workspace: ws.to_string(), name: if p.name.is_empty() { p.email.clone() } else { p.name.clone() }, role };
+        self.tokens.lock().unwrap().insert(key, (t.clone(), now));
+        Some(t)
+    }
+
+    pub fn auth(&self, token: &str) -> Option<TokenInfo> {
+        let now = crate::model::now_ms();
+        if let Some((t, at)) = self.tokens.lock().unwrap().get(token) {
+            if now - at < 60_000 {
+                return Some(t.clone());
+            }
+        }
+        let t = self.accounts.lock().unwrap().check(token)?;
+        self.tokens.lock().unwrap().insert(token.to_string(), (t.clone(), now));
+        Some(t)
+    }
+}
+
+// ---------------------------------------------------------------- HTTP
+
+type St = Arc<Cloud>;
+
+fn cookie_name(ws: &str) -> String {
+    format!("state_{}", ws.replace('-', "_"))
+}
+
+/// The caller's token: a Bearer header (agents, edges, scripts) or the dashboard's HttpOnly
+/// cookie. Tokens are never accepted in query strings, which end up in logs.
+fn bearer(headers: &HeaderMap, ws: &str) -> Option<(String, bool)> {
+    if let Some(t) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) {
+        return Some((t.trim().to_string(), false));
+    }
+    let name = cookie_name(ws);
+    cookie(headers, &name).map(|v| (v, true)).or_else(|| cookie(headers, SESSION).map(|v| (format!("sess:{v}"), true)))
+}
+
+const SESSION: &str = "state_session";
+
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).and_then(|c| c.split(';').filter_map(|kv| kv.trim().split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v.to_string()))
+}
+
+fn deny(code: StatusCode, msg: &str) -> Response {
+    (code, Json(json!({"ok": false, "error": msg}))).into_response()
+}
+
+/// Authenticate a request for workspace `ws`; returns its engine and the token's identity.
+/// Accounts and workspace opens may hit Postgres through a blocking client: never on an async
+/// worker thread.
+fn gate(c: &Cloud, ws: &str, headers: &HeaderMap, q: &HashMap<String, String>) -> Result<(Arc<Engine>, TokenInfo), Response> {
+    // the common case (a known token, an open workspace) never leaves the async thread
+    if let Some((tok, by_cookie)) = bearer(headers, ws) {
+        if !(by_cookie && headers.get("x-state").is_none()) {
+            if let Some((e, info)) = c.cached(&tok, ws) {
+                if info.workspace == ws {
+                    return Ok((e, info));
+                }
+            }
+        }
+    }
+    tokio::task::block_in_place(|| gate_sync(c, ws, headers, q, false))
+}
+
+fn gate_sync(c: &Cloud, ws: &str, headers: &HeaderMap, _q: &HashMap<String, String>, read_stream: bool) -> Result<(Arc<Engine>, TokenInfo), Response> {
+    let Some((tok, by_cookie)) = bearer(headers, ws) else { return Err(deny(StatusCode::UNAUTHORIZED, "missing token")) };
+    // a cookie rides along on any request the browser makes: demand proof it came from our page
+    // (EventSource cannot send headers; the stream only reads)
+    if by_cookie && headers.get("x-state").is_none() && !read_stream {
+        return Err(deny(StatusCode::FORBIDDEN, "missing x-state header"));
+    }
+    let info = match tok.strip_prefix("sess:") {
+        Some(sess) => c.auth_session(sess, ws),
+        None => c.auth(&tok),
+    };
+    let Some(info) = info else {
+        let msg = if tok.starts_with("sess:") { "you are not a member of this workspace (or your sign-in expired)" } else { "invalid token" };
+        return Err(deny(StatusCode::UNAUTHORIZED, msg));
+    };
+    if info.workspace != ws {
+        return Err(deny(StatusCode::FORBIDDEN, "token is for another workspace"));
+    }
+    let e = c.engine(ws).map_err(|m| deny(StatusCode::NOT_FOUND, &m))?;
+    Ok((e, info))
+}
+
+/// Interventions need an operator (or admin) token.
+const OPERATOR_ONLY: &[&str] = &["agent.control", "agent.wake", "lock.freeze", "attention.snooze", "decision.status", "token.create", "hook"];
+
+/// Identities only operators (people, or a supervisor they run) may use.
+pub fn reserved(id: &str) -> bool {
+    let id = id.trim().to_ascii_lowercase();
+    id.starts_with("human") || id.starts_with("supervisor") || id.starts_with("the human") || id.starts_with("the supervisor")
+}
+
+/// The machine an agent lives on, from its "<edge>:<path>" working directory.
+fn edge_of(cwd: &str) -> Option<&str> {
+    cwd.split_once(":/").map(|(e, _)| e).filter(|e| !e.is_empty() && !e.contains('/'))
+}
+
+impl Cloud {
+    /// May this token speak for `agent`? An agent on an edge belongs to that edge's token; any
+    /// other agent belongs to the first token that used it.
+    pub fn bind_agent(&self, e: &Engine, ws: &str, token_name: &str, agent: &str) -> Result<(), String> {
+        if reserved(agent) {
+            return Err("an agent token cannot act as the human or the supervisor".into());
+        }
+        let cwd = e.read(|s| s.agents.get(agent).map(|a| a.cwd.clone()));
+        if let Some(edge) = cwd.as_deref().and_then(edge_of) {
+            return if edge == token_name { Ok(()) } else { Err(format!("{agent} belongs to another machine")) };
+        }
+        let mut owners = self.owners.lock().unwrap();
+        let owner = owners.entry((ws.to_string(), agent.to_string())).or_insert_with(|| token_name.to_string());
+        if owner == token_name {
+            Ok(())
+        } else {
+            Err(format!("{agent} belongs to another token"))
+        }
+    }
+
+    /// The one authorization step for every way in (RPC, remote MCP): the token's role decides
+    /// which methods it may call, and an agent token's identity comes from the token, never from
+    /// what the request claims.
+    pub fn authorize(&self, e: &Engine, ws: &str, info: &TokenInfo, method: &str, params: &mut Value) -> Result<(), String> {
+        if !params.is_object() {
+            *params = json!({});
+        }
+        let p = params.as_object_mut().unwrap();
+        if info.role == "agent" {
+            if OPERATOR_ONLY.contains(&method) {
+                return Err("this needs an operator token".into());
+            }
+            p.remove("by");
+            p.remove("from");
+            p.remove("force");
+            p.remove("others");
+            let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("agent").to_string();
+            if reserved(&kind) {
+                return Err("an agent token cannot act as the human or the supervisor".into());
+            }
+            let agent = match p.get("agent").and_then(|v| v.as_str()) {
+                Some(a) => a.to_string(),
+                // no agent named: the token itself is the speaker
+                None => format!("{}-{}", crate::model::slug_kind(&kind), crate::model::slug_kind(&info.name)),
+            };
+            self.bind_agent(e, ws, &info.name, &agent)?;
+            if method == "note.send" {
+                p.insert("from".into(), json!(e.read(|s| s.agent_label(&agent))));
+            }
+            p.insert("agent".into(), json!(agent));
+            return Ok(());
+        }
+        if method == "token.create" && info.role != "admin" && p.get("role").and_then(|v| v.as_str()) == Some("admin") {
+            return Err("only an admin can make admin tokens".into());
+        }
+        // operators act as "the human (via <token name>)" unless they speak as an agent or the supervisor
+        let by = p.get("by").and_then(|v| v.as_str()).unwrap_or("");
+        let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("human");
+        if p.get("agent").is_none() && (by.is_empty() || by == "human") && kind == "human" {
+            p.insert("by".into(), json!(format!("human via {}", info.name)));
+        }
+        Ok(())
+    }
+}
+
+async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap, Json(mut body): Json<Value>) -> Response {
+    let (e, info) = match gate(&c, &ws, &headers, &q) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let method = body["method"].as_str().unwrap_or("").to_string();
+    if let Err(m) = c.authorize(&e, &ws, &info, &method, &mut body["params"]) {
+        return deny(StatusCode::FORBIDDEN, &m);
+    }
+    // admins manage the workspace's tokens over the same endpoint
+    if method == "token.create" {
+        let p = &body["params"];
+        let (name, role) = (crate::model::slug_kind(p["name"].as_str().unwrap_or("agent")), p["role"].as_str().unwrap_or("agent").to_string());
+        if role == "admin" && info.role != "admin" {
+            return deny(StatusCode::FORBIDDEN, "only an admin can make admin tokens");
+        }
+        return match tokio::task::block_in_place(|| c.accounts.lock().unwrap().create_token(&ws, &name, &role)) {
+            Ok(t) => {
+                let join = format!("state join {}/w/{ws}#token={t}", base_url(&headers));
+                Json(json!({"ok": true, "result": {"token": t, "name": name, "role": role, "workspace": ws, "join": join}})).into_response()
+            }
+            Err(m) => deny(StatusCode::BAD_REQUEST, &m),
+        };
+    }
+    crate::api::rpc_body(e, body).await
+}
+
+async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap, body: Bytes) -> Response {
+    let (e, info) = match gate(&c, &ws, &headers, &q) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    // hooks speak for working agents only
+    if reserved(&kind) || kind.len() > 32 || !kind.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+        return deny(StatusCode::BAD_REQUEST, "unknown agent kind");
+    }
+    let session = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["session_id"].as_str().map(|s| s.to_string())).unwrap_or_default();
+    if let Err(m) = c.bind_agent(&e, &ws, &info.name, &crate::hooks::agent_id(&kind, &session)) {
+        return deny(StatusCode::FORBIDDEN, &m);
+    }
+    let out = tokio::task::spawn_blocking(move || crate::hooks::handle(&e, &kind, &body)).await.unwrap_or_default();
+    ([(header::CONTENT_TYPE, "application/json")], out).into_response()
+}
+
+/// Edge endpoints: push batches, sync a worktree's index (manifest, then missing files).
+async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (e, info) = match gate(&c, &ws, &headers, &q) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let edge = info.name.clone();
+    let res = tokio::task::spawn_blocking(move || match what.as_str() {
+        "push" => crate::edge::push(&e, &edge, &body),
+        "manifest" => crate::edge::manifest(&e, &edge, &body),
+        "files" => crate::edge::files(&e, &edge, &body),
+        _ => Err("unknown edge call".to_string()),
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => Json(json!({"ok": true, "result": v})).into_response(),
+        Ok(Err(m)) => deny(StatusCode::BAD_REQUEST, &m),
+        Err(_) => deny(StatusCode::INTERNAL_SERVER_ERROR, "panic"),
+    }
+}
+
+/// The dashboard trades its link token (from the URL fragment, which browsers never send to the
+/// server) for an HttpOnly cookie scoped to this workspace.
+async fn session(AxState(c): AxState<St>, Path(ws): Path<String>, headers: HeaderMap) -> Response {
+    let Some(tok) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(|s| s.trim().to_string()) else {
+        return deny(StatusCode::UNAUTHORIZED, "missing token");
+    };
+    match tokio::task::block_in_place(|| c.auth(&tok)) {
+        Some(info) if info.workspace == ws => {
+            let secure = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) == Some("https") || std::env::var("STATE_COOKIE_SECURE").is_ok();
+            let cookie = format!("{}={}; HttpOnly; SameSite=Strict; Path=/w/{}/; Max-Age=2592000{}", cookie_name(&ws), tok, ws, if secure { "; Secure" } else { "" });
+            ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true, "role": info.role, "name": info.name}))).into_response()
+        }
+        _ => deny(StatusCode::UNAUTHORIZED, "invalid token"),
+    }
+}
+
+async fn stream(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
+    match tokio::task::block_in_place(|| gate_sync(&c, &ws, &headers, &q, true)) {
+        Ok((e, _)) => crate::api::sse(e).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// Remote MCP (stateless JSON-RPC over HTTP POST) for agents that cannot run a local daemon.
+/// The agent's identity is its token's name plus `X-State-Kind` (claude, codex, …).
+async fn mcp(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
+    let (e, info) = match gate(&c, &ws, &headers, &q) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let kind = headers.get("x-state-kind").and_then(|v| v.to_str().ok()).unwrap_or("agent").to_string();
+    if reserved(&kind) || kind.len() > 32 || !kind.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+        return deny(StatusCode::BAD_REQUEST, "unknown agent kind");
+    }
+    let operator = info.role != "agent";
+    let res = tokio::task::spawn_blocking(move || {
+        let agent = if operator {
+            format!("human via {}", info.name)
+        } else {
+            let (id, _, bodies) = crate::hooks::ensure_agent(&e, &kind, &format!("remote:{}", info.name), "");
+            if c.bind_agent(&e, &ws, &info.name, &id).is_err() {
+                return Some(json!({"jsonrpc": "2.0", "id": msg["id"].clone(), "error": {"code": -32001, "message": "this agent belongs to another token"}}));
+            }
+            let _ = e.commit(&id, None, bodies);
+            id
+        };
+        let ctx = crate::mcp::Ctx { kind: if operator { "human".into() } else { kind }, cwd: String::new(), agent: Some(agent), operator, channel: false };
+        let call = |m: &str, mut p: Value, _ms: u64| {
+            c.authorize(&e, &ws, &info, m, &mut p)?;
+            // a remote long-poll must not hold a server thread for long
+            if m == "state.wait" {
+                p["timeout_s"] = json!(p["timeout_s"].as_u64().unwrap_or(10).min(10));
+            }
+            crate::rpc::call(&e, m, &p)
+        };
+        crate::mcp::handle_message(&msg, &ctx, &call)
+    })
+    .await
+    .unwrap_or(None);
+    match res {
+        Some(v) => Json(v).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+/// Hosted sign-up: create a workspace and return its admin token. Off unless the server sets
+/// STATE_SIGNUP=open, or the caller presents STATE_ADMIN_KEY.
+async fn create_workspace(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let open = std::env::var("STATE_SIGNUP").map(|v| v == "open").unwrap_or(false);
+    let key_ok = std::env::var("STATE_ADMIN_KEY").ok().filter(|k| k.len() >= 16).map(|k| headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) == Some(&format!("Bearer {k}"))).unwrap_or(false);
+    if !open && !key_ok {
+        return deny(StatusCode::FORBIDDEN, "sign-up is closed on this server");
+    }
+    let name = body["name"].as_str().unwrap_or("workspace").chars().take(60).collect::<String>();
+    match tokio::task::block_in_place(|| c.accounts.lock().unwrap().create_workspace(&name)) {
+        Ok((id, token)) => Json(json!({"ok": true, "result": {"workspace": id, "token": token, "dashboard": format!("/w/{id}/#token={token}")}})).into_response(),
+        Err(m) => deny(StatusCode::BAD_REQUEST, &m),
+    }
+}
+
+// ---------------------------------------------------------------- people
+
+fn base_url(headers: &HeaderMap) -> String {
+    if let Ok(u) = std::env::var("STATE_PUBLIC_URL") {
+        return u.trim_end_matches('/').to_string();
+    }
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost:8080");
+    let proto = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).unwrap_or("http");
+    format!("{proto}://{host}")
+}
+
+fn page(c: &Cloud, headers: &HeaderMap, html: &str) -> Html<String> {
+    let cfg = json!({"firebase": c.firebase, "base": base_url(headers)});
+    Html(html.replace("/*STATE_CONFIG*/null", &cfg.to_string()))
+}
+
+fn secure(headers: &HeaderMap) -> &'static str {
+    if headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) == Some("https") || std::env::var("STATE_COOKIE_SECURE").is_ok() {
+        "; Secure"
+    } else {
+        ""
+    }
+}
+
+/// The signed-in person (session cookie + the X-State header that proves it is our page).
+fn person(c: &Cloud, headers: &HeaderMap) -> Result<(String, crate::auth::Person), Response> {
+    if headers.get("x-state").is_none() {
+        return Err(deny(StatusCode::FORBIDDEN, "missing x-state header"));
+    }
+    let Some(sess) = cookie(headers, SESSION) else { return Err(deny(StatusCode::UNAUTHORIZED, "not signed in")) };
+    match tokio::task::block_in_place(|| c.accounts.lock().unwrap().session(&sess)) {
+        Some(p) => Ok((sess, p)),
+        None => Err(deny(StatusCode::UNAUTHORIZED, "not signed in")),
+    }
+}
+
+async fn sign_in(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let Some(fb) = c.firebase.clone() else { return deny(StatusCode::NOT_FOUND, "sign-in is not enabled on this server") };
+    let id_token = body["id_token"].as_str().unwrap_or("").to_string();
+    let c2 = c.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<(crate::auth::Person, String), String> {
+        let p = crate::auth::verify(&fb, &id_token)?;
+        let mut acc = c2.accounts.lock().unwrap();
+        acc.upsert_user(&p)?;
+        let sess = acc.new_session(&p.uid)?;
+        Ok((p, sess))
+    })
+    .await;
+    match res {
+        Ok(Ok((p, sess))) => {
+            let cookie = format!("{SESSION}={sess}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000{}", secure(&headers));
+            ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true, "user": {"email": p.email, "name": p.name}}))).into_response()
+        }
+        Ok(Err(m)) => deny(StatusCode::UNAUTHORIZED, &m),
+        Err(_) => deny(StatusCode::INTERNAL_SERVER_ERROR, "panic"),
+    }
+}
+
+async fn sign_out(AxState(c): AxState<St>, headers: HeaderMap) -> Response {
+    if let Some(sess) = cookie(&headers, SESSION) {
+        tokio::task::block_in_place(|| c.accounts.lock().unwrap().drop_session(&sess));
+        c.tokens.lock().unwrap().retain(|k, _| !k.starts_with(&format!("sess:{sess}#")));
+    }
+    let cookie = format!("{SESSION}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{}", secure(&headers));
+    ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response()
+}
+
+async fn me(AxState(c): AxState<St>, headers: HeaderMap) -> Response {
+    let (_, p) = match person(&c, &headers) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let ws = tokio::task::block_in_place(|| c.accounts.lock().unwrap().workspaces_of(&p.uid));
+    Json(json!({"ok": true, "user": {"email": p.email, "name": p.name}, "workspaces": ws.iter().map(|(id, name, role)| json!({"id": id, "name": name, "role": role})).collect::<Vec<_>>()})).into_response()
+}
+
+async fn my_workspace(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (_, p) = match person(&c, &headers) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let name: String = body["name"].as_str().unwrap_or("").trim().chars().take(60).collect();
+    if name.is_empty() {
+        return deny(StatusCode::BAD_REQUEST, "give the workspace a name");
+    }
+    let r = tokio::task::block_in_place(|| {
+        let mut acc = c.accounts.lock().unwrap();
+        if acc.workspaces_of(&p.uid).len() >= 20 {
+            return Err("you already have 20 workspaces".to_string());
+        }
+        let (id, _admin) = acc.create_workspace(&name)?;
+        acc.add_member(&id, &p.uid, "admin")?;
+        Ok(id)
+    });
+    match r {
+        Ok(id) => Json(json!({"ok": true, "id": id})).into_response(),
+        Err(m) => deny(StatusCode::BAD_REQUEST, &m),
+    }
+}
+
+/// A one-line command that connects a machine to a workspace the person runs.
+async fn connect_machine(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (_, p) = match person(&c, &headers) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let ws = body["ws"].as_str().unwrap_or("").to_string();
+    let machine = crate::model::slug_kind(body["name"].as_str().unwrap_or("machine"));
+    let base = base_url(&headers);
+    let r = tokio::task::block_in_place(|| {
+        let mut acc = c.accounts.lock().unwrap();
+        match acc.role_of(&ws, &p.uid).as_deref() {
+            Some("admin") | Some("operator") => acc.create_token(&ws, &machine, "operator"),
+            _ => Err("you are not an operator of this workspace".into()),
+        }
+    });
+    match r {
+        Ok(t) => Json(json!({"ok": true, "command": format!("state join {base}/w/{ws}#token={t}")})).into_response(),
+        Err(m) => deny(StatusCode::FORBIDDEN, &m),
+    }
+}
+
+// ---------------------------------------------------------------- device login (`state login`)
+
+async fn device_start(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if c.firebase.is_none() {
+        return deny(StatusCode::NOT_FOUND, "sign-in is not enabled on this server: use `state join <workspace link>`");
+    }
+    let name = crate::model::slug_kind(body["name"].as_str().unwrap_or("machine"));
+    match tokio::task::block_in_place(|| c.accounts.lock().unwrap().device_start(&name)) {
+        Ok((device, code)) => Json(json!({"ok": true, "device_code": device, "user_code": code, "verify_url": format!("{}/device?code={code}", base_url(&headers)), "interval": 2, "expires_in": 600})).into_response(),
+        Err(m) => deny(StatusCode::INTERNAL_SERVER_ERROR, &m),
+    }
+}
+
+async fn device_poll(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let device = body["device_code"].as_str().unwrap_or("").to_string();
+    match tokio::task::block_in_place(|| c.accounts.lock().unwrap().device_poll(&device)) {
+        None => deny(StatusCode::GONE, "this login expired: run `state login` again"),
+        Some(None) => Json(json!({"ok": true, "status": "pending"})).into_response(),
+        Some(Some((ws, token))) => Json(json!({"ok": true, "status": "approved", "workspace": ws, "token": token, "upstream": format!("{}/w/{ws}", base_url(&headers))})).into_response(),
+    }
+}
+
+async fn device_info(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if let Err(r) = person(&c, &headers) {
+        return r;
+    }
+    let code = body["user_code"].as_str().unwrap_or("").to_string();
+    match tokio::task::block_in_place(|| c.accounts.lock().unwrap().device_name(&code)) {
+        Some(name) => Json(json!({"ok": true, "name": name})).into_response(),
+        None => deny(StatusCode::NOT_FOUND, "this code is unknown or expired"),
+    }
+}
+
+async fn device_approve(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let (_, p) = match person(&c, &headers) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let (code, ws) = (body["user_code"].as_str().unwrap_or("").to_string(), body["ws"].as_str().unwrap_or("").to_string());
+    let r = tokio::task::block_in_place(|| {
+        let mut acc = c.accounts.lock().unwrap();
+        let name = acc.device_name(&code).ok_or("this code is unknown or expired")?;
+        match acc.role_of(&ws, &p.uid).as_deref() {
+            Some("admin") | Some("operator") => {}
+            _ => return Err("you are not an operator of this workspace".to_string()),
+        }
+        let token = acc.create_token(&ws, &name, "operator")?;
+        if acc.device_approve(&code, &ws, &token) {
+            Ok(name)
+        } else {
+            Err("this code is unknown or expired".into())
+        }
+    });
+    match r {
+        Ok(name) => Json(json!({"ok": true, "name": name})).into_response(),
+        Err(m) => deny(StatusCode::BAD_REQUEST, &m),
+    }
+}
+
+// ---------------------------------------------------------------- install and agent-readable pages
+
+const INSTALL: &str = include_str!("../web/install.sh");
+const LLMS: &str = include_str!("../web/llms.txt");
+
+fn text(body: String, ctype: &'static str) -> Response {
+    ([(header::CONTENT_TYPE, ctype), (header::CACHE_CONTROL, "public, max-age=300")], body).into_response()
+}
+
+/// Prebuilt binaries shipped in the image (STATE_DIST, default /opt/state/dist/<platform>/<name>).
+async fn download(Path(file): Path<String>) -> Response {
+    let ok = ["state", "state-hook"].iter().any(|b| ["linux-x86_64", "linux-arm64", "darwin-arm64", "darwin-x86_64"].iter().any(|p| file == format!("{b}-{p}")));
+    if !ok {
+        return deny(StatusCode::NOT_FOUND, "no such download");
+    }
+    let (name, plat) = if let Some(p) = file.strip_prefix("state-hook-") { ("state-hook", p) } else { ("state", file.trim_start_matches("state-")) };
+    let dir = std::env::var("STATE_DIST").unwrap_or_else(|_| "/opt/state/dist".into());
+    let path = std::path::Path::new(&dir).join(plat).join(name);
+    match tokio::task::spawn_blocking(move || std::fs::read(path)).await.unwrap_or_else(|_| Err(std::io::Error::other("panic"))) {
+        Ok(bytes) => ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "public, max-age=300")], bytes).into_response(),
+        Err(_) => deny(StatusCode::NOT_FOUND, "this build is not available on this server"),
+    }
+}
+
+async fn health(AxState(c): AxState<St>) -> Json<Value> {
+    Json(json!({"ok": true, "workspaces_open": c.engines.lock().unwrap().len(), "storage": if c.db_url.is_some() { "postgres" } else { "sqlite" }}))
+}
+
+const LANDING: &str = include_str!("../web/landing.html");
+const APP: &str = include_str!("../web/app.html");
+
+pub fn router(c: St) -> Router {
+    Router::new()
+        .route("/", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, LANDING) }))
+        .route("/app", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, APP) }))
+        .route("/device", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, APP) }))
+        .route("/healthz", get(health))
+        .route("/install.sh", get(|h: HeaderMap| async move { text(INSTALL.replace("__BASE__", &base_url(&h)), "text/x-shellscript; charset=utf-8") }))
+        .route("/llms.txt", get(|h: HeaderMap| async move { text(LLMS.replace("__BASE__", &base_url(&h)), "text/plain; charset=utf-8") }))
+        .route("/dl/:file", get(download))
+        .route("/docs", get(|| async { crate::docs::page("") }))
+        .route("/docs/", get(|| async { crate::docs::page("") }))
+        .route("/docs/:page", get(|Path(p): Path<String>| async move { crate::docs::page(&p) }))
+        .route("/v1/auth/session", post(sign_in))
+        .route("/v1/auth/logout", post(sign_out))
+        .route("/v1/me", get(me))
+        .route("/v1/me/workspaces", post(my_workspace))
+        .route("/v1/me/connect", post(connect_machine))
+        .route("/v1/device/start", post(device_start))
+        .route("/v1/device/poll", post(device_poll))
+        .route("/v1/device/info", post(device_info))
+        .route("/v1/device/approve", post(device_approve))
+        .route("/v1/workspaces", post(create_workspace))
+        .route("/w/:ws/", get(|| async { Html(crate::api::INDEX) }))
+        .route("/w/:ws", get(|| async { Html(crate::api::INDEX) }))
+        .route("/w/:ws/v1/rpc", post(rpc))
+        .route("/w/:ws/v1/hook/:kind", post(hook))
+        .route("/w/:ws/v1/edge/:what", post(edge_call).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
+        .route("/w/:ws/v1/session", post(session))
+        .route("/w/:ws/v1/stream", get(stream))
+        .route("/w/:ws/mcp", post(mcp))
+        .with_state(c)
+}

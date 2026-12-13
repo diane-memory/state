@@ -1,0 +1,21 @@
+# Self-hosting with Postgres: `docker compose up -d`, then create a workspace:
+#   docker compose exec state state cloud init my-team
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: state
+      POSTGRES_PASSWORD: change-me
+      POSTGRES_DB: state
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "state"], interval: 5s, retries: 10 }
+  state:
+    build: .
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgresql://state:change-me@db:5432/state?sslmode=disable
+      STATE_PUBLIC_URL: http://localhost:8080   # the address people and edges use
+    ports: ["8080:8080"]
+    volumes: [data:/data]
+    restart: unless-stopped
+volumes: { pgdata: {}, data: {} }

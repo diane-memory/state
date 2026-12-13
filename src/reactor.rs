@@ -1,0 +1,656 @@
+//! Fast-path reactions. Pure function of (state after the event, code index, event) -> derived
+//! events. No I/O, no LLM: overlap, claim violations, dependency impact, contradictory decisions,
+//! invalidation of knowledge, task unblocking and routing of notifications.
+
+use crate::engine::{short, OVERLAP_WINDOW};
+use crate::index::Index;
+use crate::model::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn notify(agent: &str, kind: &str, severity: &str, text: String, refs: Vec<String>, key: String) -> Body {
+    Body::Notified {
+        n: Notification { id: String::new(), agent: agent.into(), kind: kind.into(), severity: severity.into(), text, refs, created: now_ms(), acked: false, key },
+    }
+}
+
+fn conflict(key: String, kind: &str, severity: &str, title: String, detail: String, agents: Vec<String>, resources: Vec<String>, refs: Vec<String>) -> Body {
+    Body::ConflictOpened {
+        conflict: Conflict { id: String::new(), key, kind: kind.into(), severity: severity.into(), title, detail, agents, resources, refs, status: "open".into(), created: now_ms(), resolved_by: None, resolution: None, resolved_at: None, check: None },
+    }
+}
+
+fn live(s: &State, agent: &str) -> bool {
+    // humans and supervisors are not sessions, but their locks and messages are always current
+    is_operator(agent) || s.agents.get(agent).map(|a| a.status != "ended").unwrap_or(false)
+}
+
+pub fn is_operator(id: &str) -> bool {
+    id == "human" || id.starts_with("human ") || id.starts_with("supervisor")
+}
+
+fn branch_of(s: &State, wt: Option<&str>) -> String {
+    wt.and_then(|w| s.worktrees.get(w).map(|x| format!("on branch {}", x.branch)).or_else(|| Some(wt_name(w)))).unwrap_or_default()
+}
+
+fn pair(a: &str, b: &str) -> (String, String) {
+    if a < b {
+        (a.to_string(), b.to_string())
+    } else {
+        (b.to_string(), a.to_string())
+    }
+}
+
+/// Agents whose current work involves `res`: they touched it, claim it, or said they intend to.
+pub fn agents_on(s: &State, res: &str, since: Ms) -> BTreeMap<String, &'static str> {
+    let mut out = BTreeMap::new();
+    if let Some(t) = s.touches.get(res) {
+        for (a, t) in t {
+            if t.last_write >= since {
+                out.insert(a.clone(), "edits");
+            } else if t.last_read >= since {
+                out.entry(a.clone()).or_insert("read");
+            }
+        }
+    }
+    for c in s.claims.values() {
+        if claim_covers(&c.resource, res) {
+            out.insert(c.agent.clone(), "claims");
+        }
+    }
+    for a in s.agents.values() {
+        if let Some(i) = &a.intention {
+            if i.resources.iter().any(|r| patterns_overlap(r, res)) {
+                out.entry(a.id.clone()).or_insert("plans to change");
+            }
+        }
+    }
+    out.retain(|a, _| live(s, a));
+    out
+}
+
+pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
+    let now = ev.ts;
+    let mut out = Vec::new();
+    match &ev.body {
+        Body::Touched { agent, resource, action, .. } => {
+            let me = s.agent_label(agent);
+            let write = action != "read";
+            if write {
+                // 1. two agents editing the same resource (typically in different worktrees)
+                // one problem per file however many agents pile in (pairs would grow quadratically)
+                let others: Vec<&String> = s
+                    .touches
+                    .get(resource)
+                    .map(|ts| ts.iter().filter(|(o, t)| *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o)).map(|(o, _)| o).collect())
+                    .unwrap_or_default();
+                if !others.is_empty() {
+                    let key = format!("overlap:{resource}");
+                    let them: Vec<String> = others.iter().map(|o| s.agent_label(o)).collect();
+                    match s.open_conflict_by_key(&key) {
+                        Some(c) if c.agents.contains(agent) => {}
+                        Some(c) => {
+                            out.push(Body::ConflictJoined { id: c.id.clone(), agent: agent.clone() });
+                            out.push(notify(agent, "overlap", "warn", format!("{} also changed {} on other branches. Expect a merge conflict; agree who keeps which part before merging.", them.join(", "), short(resource)), vec![resource.clone()], format!("c:{key}")));
+                            for o in &c.agents {
+                                if live(s, o) {
+                                    out.push(notify(o, "overlap", "warn", format!("{me} is now changing {} too, on another branch.", short(resource)), vec![resource.clone()], format!("c:{key}")));
+                                }
+                            }
+                        }
+                        None => {
+                            let mut agents: Vec<String> = others.iter().map(|o| o.to_string()).collect();
+                            agents.insert(0, agent.clone());
+                            out.push(conflict(key.clone(), "overlap", "warn", format!("Same file changed on several branches: {}", short(resource)), "Both changed this file on different branches. Expect a merge conflict.".into(), agents, vec![resource.clone()], vec![]));
+                            out.push(notify(agent, "overlap", "warn", format!("{} also changed {} on another branch. Expect a merge conflict; agree who keeps which part before merging.", them.join(", "), short(resource)), vec![resource.clone()], format!("c:{key}")));
+                            for o in &others {
+                                out.push(notify(o, "overlap", "warn", format!("{me} is also changing {}, on another branch. Expect a merge conflict.", short(resource)), vec![resource.clone()], format!("c:{key}")));
+                            }
+                        }
+                    }
+                }
+                // 2. editing something another agent claimed exclusively
+                for c in s.claims.values() {
+                    if c.agent == *agent || c.mode != "exclusive" || !claim_covers(&c.resource, resource) || !live(s, &c.agent) {
+                        continue;
+                    }
+                    let key = format!("claim:{}:{agent}", c.id);
+                    if s.open_conflict_by_key(&key).is_some() {
+                        continue;
+                    }
+                    let owner = s.agent_label(&c.agent);
+                    out.push(conflict(key.clone(), "claim_violation", "high", format!("{me} edited {}, which {owner} locked", short(resource)), format!("Locked because: {}", if c.reason.is_empty() { "no reason given" } else { &c.reason }), vec![agent.clone(), c.agent.clone()], vec![resource.clone()], vec![c.id.clone()]));
+                    if !is_operator(&c.agent) {
+                        out.push(notify(&c.agent, "claim_violation", "high", format!("{me} edited {}, which you locked ({}).", short(resource), c.reason), vec![resource.clone(), c.id.clone()], format!("c:{key}")));
+                    }
+                    out.push(notify(agent, "claim_violation", "high", format!("{} is locked by {owner} ({}). Undo your edit or ask them first.", short(resource), c.reason), vec![resource.clone(), c.id.clone()], format!("c:{key}")));
+                }
+                // 3. agents who read this file before it changed hold an outdated view (a contract
+                //    notice in the same batch replaces this one: same coalescing key)
+                if let Some(ts) = s.touches.get(resource) {
+                    for (other, t) in ts {
+                        if other == agent || !live(s, other) || t.last_read == 0 || t.last_read < now - OVERLAP_WINDOW || t.last_write >= t.last_read {
+                            continue;
+                        }
+                        let place = branch_of(s, s.agents.get(agent).and_then(|a| a.worktree.as_deref()));
+                        out.push(notify(other, "changed", "info", format!("{} changed since you read it: {me} edited it {place}.", short(resource)), vec![resource.clone()], format!("file:{resource}")));
+                    }
+                }
+                // 4. a dependency conflict is not closed by an edit alone: the machine that has the
+                //    file checks it against the change (Body::ConflictChecked, below)
+            }
+            // 5. late arrival: the agent now works on something whose dependency already changed
+            //    elsewhere. Order of events must not matter.
+            let mut deps: BTreeSet<(String, String)> = idx.dependencies(resource).into_iter().map(|d| (d.resource, d.via)).collect();
+            for e in &s.edges {
+                if e.from == *resource && (e.rel == "depends_on" || e.rel == "uses") {
+                    deps.insert((e.to.clone(), "declared".into()));
+                }
+            }
+            deps.insert((resource.clone(), "self".into()));
+            let how = if write { "edits" } else { "read" };
+            for (r, via) in deps {
+                if let Some(cc) = s.contract_changes.get(&r) {
+                    if cc.ts >= now - OVERLAP_WINDOW {
+                        let dep = if r == *resource { r.clone() } else { resource.clone() };
+                        contract_notice(s, idx, &r, cc, agent, &dep, &via, how, &mut out);
+                    }
+                }
+            }
+        }
+        Body::ConflictChecked { id, agent, verdict, evidence } => {
+            let Some(c) = s.conflicts.get(id).filter(|c| c.status == "open" && c.kind == "dependency") else { return out };
+            let me = s.agent_label(agent);
+            let (res, dep) = (c.resources.first().cloned().unwrap_or_default(), c.resources.get(1).cloned().unwrap_or_default());
+            match verdict.as_str() {
+                "ok" => out.push(Body::ConflictResolved { id: id.clone(), by: agent.clone(), note: format!("{me} adapted {}: {evidence}", short(&dep)) }),
+                "missing" => out.push(notify(agent, "check", "warn", format!("{} still does not match the new API of {}: {evidence}.", short(&dep), short(&res)), vec![res.clone(), dep.clone(), id.clone()], format!("check:{id}"))),
+                _ => out.push(notify(agent, "check", "info", format!("State cannot check {} against the change to {} automatically. When it works with the new version, close it with state_resolve {id}.", short(&dep), short(&res)), vec![res.clone(), dep.clone(), id.clone()], format!("check:{id}"))),
+            }
+        }
+        Body::ContractChanged { agent, resource, contract, .. } => {
+            let Some(cc) = s.contract_changes.get(resource) else { return out };
+            let by = agent.as_deref().unwrap_or("someone");
+            let me = s.agent_label(by);
+            let mut affected: BTreeMap<String, (String, String, &'static str)> = BTreeMap::new(); // agent -> (dependent, via, how)
+            let mut deps: BTreeSet<(String, String)> = idx.dependents(resource).into_iter().map(|d| (d.resource, d.via)).collect();
+            for e in &s.edges {
+                if e.to == *resource && (e.rel == "depends_on" || e.rel == "uses") {
+                    deps.insert((e.from.clone(), "declared".into()));
+                }
+            }
+            // agents who said they will work on an API this file serves
+            if let Some(m) = idx.files.get(resource) {
+                for f in m.values() {
+                    for api in &f.api_provided {
+                        deps.insert((crate::index::api_res(api), format!("serves {api}")));
+                    }
+                }
+            }
+            // per agent keep the strongest link: a file they edit beats a claim, a plan, a read;
+            // a concrete file beats an API they only mentioned
+            let rank = |d: &str, how: &str| -> u8 {
+                let h = match how {
+                    "edits" => 0,
+                    "claims" => 1,
+                    "plans to change" => 2,
+                    _ => 3,
+                };
+                h * 2 + if d.starts_with("file:") { 0 } else { 1 }
+            };
+            let offer = |a: String, d: &String, via: &String, how: &'static str, affected: &mut BTreeMap<String, (String, String, &'static str)>| {
+                if Some(&a) == agent.as_ref() {
+                    return;
+                }
+                let better = affected.get(&a).map(|(od, _, oh)| rank(d, how) < rank(od, oh)).unwrap_or(true);
+                if better {
+                    affected.insert(a, (d.clone(), via.clone(), how));
+                }
+            };
+            for (d, via) in &deps {
+                for (a, how) in agents_on(s, d, now - OVERLAP_WINDOW) {
+                    offer(a, d, via, how, &mut affected);
+                }
+            }
+            for (a, how) in agents_on(s, resource, now - OVERLAP_WINDOW) {
+                if how == "read" || how == "plans to change" {
+                    offer(a, resource, &"self".to_string(), how, &mut affected);
+                }
+            }
+            let mut told = Vec::new();
+            for (a, (d, via, how)) in &affected {
+                let before = out.len();
+                contract_notice(s, idx, resource, cc, a, d, via, how, &mut out);
+                if out.len() > before {
+                    told.push(s.agent_label(a));
+                }
+            }
+            if let Some(by) = agent {
+                if !told.is_empty() {
+                    out.push(notify(by, "impact", "info", format!("Your change to {} affects {} — they have been told.", short(resource), told.join(", ")), vec![resource.clone()], format!("impact:{resource}")));
+                }
+            }
+            // knowledge anchored to the old contract is now an outdated assumption
+            for m in s.memories.values() {
+                if m.status != "active" {
+                    continue;
+                }
+                let hit = m.anchors.iter().any(|a| a.resource == *resource && a.contract.is_some() && a.contract != *contract);
+                if hit {
+                    out.push(Body::MemoryStatus { id: m.id.clone(), status: "stale".into(), reason: format!("{me} changed the public API of {}", short(resource)), anchors: None });
+                    let mut to: BTreeSet<&String> = m.provenance.iter().collect();
+                    to.extend(affected.keys());
+                    for p in to {
+                        if live(s, p) && Some(p) != agent.as_ref() {
+                            out.push(notify(p, "memory_stale", "info", format!("Note \"{}\" may be outdated: {me} changed {}. Check it before relying on it.", m.title, short(resource)), vec![m.id.clone()], format!("mstale:{}", m.id)));
+                        }
+                    }
+                }
+            }
+        }
+        Body::MemoryStored { memory: m } => {
+            // a note written against a contract that has since changed elsewhere is born stale
+            for a in &m.anchors {
+                if let Some(cc) = s.contract_changes.get(&a.resource) {
+                    if a.contract.is_some() && cc.contract != a.contract && cc.agent.as_ref() != m.provenance.first() {
+                        let by = cc.agent.as_deref().map(|x| s.agent_label(x)).unwrap_or("someone".into());
+                        out.push(Body::MemoryStatus { id: m.id.clone(), status: "stale".into(), reason: format!("{by} changed the public API of {}", short(&a.resource)), anchors: None });
+                        break;
+                    }
+                }
+            }
+        }
+        Body::ClaimAcquired { claim } => {
+            let me = s.agent_label(&claim.agent);
+            for o in s.claims.values() {
+                if o.id == claim.id || o.agent == claim.agent || !patterns_overlap(&o.resource, &claim.resource) || (o.mode != "exclusive" && claim.mode != "exclusive") {
+                    continue;
+                }
+                let (a, b) = pair(&o.id, &claim.id);
+                let key = format!("claims:{a}:{b}");
+                if s.open_conflict_by_key(&key).is_none() {
+                    out.push(conflict(key.clone(), "claim_overlap", "warn", format!("Two locks on {}", short(&claim.resource)), format!("{} ({}) vs {} ({})", me, claim.mode, s.agent_label(&o.agent), o.mode), vec![claim.agent.clone(), o.agent.clone()], vec![claim.resource.clone(), o.resource.clone()], vec![claim.id.clone(), o.id.clone()]));
+                    out.push(notify(&o.agent, "claim_overlap", "warn", format!("{me} locked {} ({}), which overlaps your lock on {}.", short(&claim.resource), claim.mode, short(&o.resource)), vec![claim.id.clone()], format!("c:{key}")));
+                }
+            }
+            if claim.mode == "exclusive" {
+                let mut told = BTreeSet::new();
+                for (res, ts) in &s.touches {
+                    if !claim_covers(&claim.resource, res) {
+                        continue;
+                    }
+                    for (a, t) in ts {
+                        if *a != claim.agent && t.last_write >= ev.ts - OVERLAP_WINDOW && live(s, a) && told.insert(a.clone()) {
+                            out.push(notify(a, "claimed", "warn", format!("{me} locked {} ({}). You edited {} recently — coordinate before you continue.", short(&claim.resource), claim.reason, short(res)), vec![claim.id.clone()], format!("claimed:{}", claim.id)));
+                        }
+                    }
+                }
+            }
+        }
+        Body::Intention { agent, text, resources, .. } if !resources.is_empty() && !text.is_empty() => {
+            let me = s.agent_label(agent);
+            let mut told = BTreeSet::new();
+            for r in resources {
+                for (other, how) in agents_on(s, r, now - OVERLAP_WINDOW) {
+                    if other == *agent || !told.insert(other.clone()) {
+                        continue;
+                    }
+                    let them = s.agent_label(&other);
+                    out.push(notify(&other, "intention", "info", format!("{me} is about to work on {} (you {how} it): \"{}\"", short(r), clip(text, 120)), vec![r.clone()], format!("intent:{agent}:{other}")));
+                    out.push(notify(agent, "intention", "info", format!("{them} already {how} {}. Coordinate before changing it.", short(r)), vec![r.clone()], format!("intent:{other}:{agent}")));
+                }
+            }
+        }
+        Body::DecisionRecorded { decision: d } => {
+            if let Some(x) = &d.supersedes {
+                if s.decisions.get(x).map(|o| o.status == "active").unwrap_or(false) {
+                    out.push(Body::DecisionStatus { id: x.clone(), status: "superseded".into(), by: Some(d.id.clone()) });
+                }
+            }
+            if let Some(topic) = &d.topic {
+                for o in s.decisions.values() {
+                    if o.id == d.id || o.status != "active" || o.topic.as_ref() != Some(topic) || Some(&o.id) == d.supersedes.as_ref() {
+                        continue;
+                    }
+                    if o.choice.is_some() && d.choice.is_some() && o.choice != d.choice {
+                        let key = format!("contra:{}:{}", o.id, d.id);
+                        out.push(conflict(key.clone(), "contradiction", "high", format!("Decisions disagree on {topic}"), format!("\"{}\" vs \"{}\"", o.title, d.title), vec![o.by.clone(), d.by.clone()], d.scope.clone(), vec![o.id.clone(), d.id.clone()]));
+                        for a in [&o.by, &d.by] {
+                            if live(s, a) {
+                                out.push(notify(a, "contradiction", "high", format!("Decision \"{}\" disagrees with \"{}\" ({topic}). Replace one of them (state_decide with supersedes).", d.title, o.title), vec![o.id.clone(), d.id.clone()], format!("c:{key}")));
+                            }
+                        }
+                    }
+                }
+            }
+            // tell the agents whose work the decision governs, not everyone
+            let repo = s.agents.get(&d.by).and_then(|a| a.repo.clone());
+            let mut who: BTreeSet<String> = BTreeSet::new();
+            if d.scope.is_empty() {
+                who.extend(s.active_agents().filter(|a| a.repo == repo || repo.is_none()).map(|a| a.id.clone()));
+            } else {
+                for r in &d.scope {
+                    let mut around: BTreeSet<String> = idx.dependents(r).into_iter().map(|x| x.resource).collect();
+                    around.extend(idx.dependencies(r).into_iter().map(|x| x.resource));
+                    around.insert(r.clone());
+                    for x in around {
+                        who.extend(agents_on(s, &x, now - OVERLAP_WINDOW).into_keys());
+                    }
+                }
+            }
+            for a in who {
+                if a != d.by && !is_operator(&a) {
+                    out.push(notify(&a, "decision", "info", format!("New decision by {}: {}", s.agent_label(&d.by), d.title), vec![d.id.clone()], format!("decision:{}", d.id)));
+                }
+            }
+        }
+        Body::DecisionStatus { id, status, by } if status != "active" => {
+            for m in s.memories.values() {
+                if m.status != "invalid" && m.derived_from.contains(id) {
+                    out.push(Body::MemoryStatus { id: m.id.clone(), status: "invalid".into(), reason: format!("it rests on a decision that was {status}"), anchors: None });
+                }
+            }
+        }
+        Body::TaskCreated { task } => {
+            if let Some(a) = &task.assignee {
+                if a != &task.created_by {
+                    out.push(notify(a, "task", "info", format!("{} assigned you a task: \"{}\" ({}).", s.agent_label(&task.created_by), task.title, task.id), vec![task.id.clone()], format!("task:{}", task.id)));
+                }
+            }
+        }
+        Body::TaskChanged { id, status: Some(st), by, .. } => {
+            if st == "done" {
+                for t in s.tasks.values() {
+                    if t.deps.contains(id) && t.status == "blocked" || (t.deps.contains(id) && t.status == "open") {
+                        let ready = t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true));
+                        if ready {
+                            if t.status == "blocked" {
+                                out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: None, note: Some(format!("unblocked by {id}")), by: "reactor".into() });
+                            }
+                            let who: Vec<String> = match &t.assignee {
+                                Some(a) => vec![a.clone()],
+                                None => s.active_agents().map(|a| a.id.clone()).filter(|a| a != by).collect(),
+                            };
+                            for a in who {
+                                out.push(notify(&a, "task", "info", format!("Task \"{}\" ({}) can start now: what it waited for is done.", t.title, t.id), vec![t.id.clone()], format!("task:{}", t.id)));
+                            }
+                        }
+                    }
+                }
+            } else if st == "cancelled" {
+                for t in s.tasks.values() {
+                    if t.deps.contains(id) && t.status != "done" && t.status != "cancelled" {
+                        let key = format!("broken:{}:{}", t.id, id);
+                        let mut agents = vec![by.clone()];
+                        if let Some(a) = &t.assignee {
+                            agents.push(a.clone());
+                            out.push(notify(a, "broken_dependency", "high", format!("Task \"{}\" ({}) waited for {id}, which was cancelled.", t.title, t.id), vec![t.id.clone(), id.clone()], format!("c:{key}")));
+                        }
+                        out.push(conflict(key, "broken_dependency", "warn", format!("\"{}\" waits for a cancelled task", t.title), t.title.clone(), agents, t.resources.clone(), vec![t.id.clone(), id.clone()]));
+                    }
+                }
+            }
+        }
+        Body::Note { from, to, text } => {
+            let targets: Vec<String> = match to {
+                Some(a) => vec![a.clone()],
+                None => s.active_agents().map(|a| a.id.clone()).collect(),
+            };
+            for a in targets {
+                out.push(notify(&a, "directive", "high", format!("Message from {from}: {text}"), vec![], format!("note:{}", ev.seq)));
+            }
+        }
+        Body::AgentState { agent, status } if status == "ended" => {
+            for c in s.claims.values() {
+                if c.agent == *agent {
+                    out.push(Body::ClaimReleased { id: c.id.clone(), by: agent.clone(), reason: "session ended".into(), resource: c.resource.clone() });
+                }
+            }
+        }
+        Body::AgentControl { agent, paused, by, reason } => {
+            let from = if is_operator(by) { "the human".to_string() } else { s.agent_label(by) };
+            if *paused {
+                out.push(notify(agent, "paused", "high", format!("Paused by {from}{}. Do not change files until you are resumed: finish your current thought, report where you are, and wait.", if reason.is_empty() { String::new() } else { format!(": {reason}") }), vec![], format!("pause:{agent}")));
+            } else {
+                out.push(notify(agent, "resumed", "high", format!("Resumed by {from}. You can continue{}.", if reason.is_empty() { String::new() } else { format!(" ({reason})") }), vec![], format!("pause:{agent}")));
+            }
+        }
+        Body::ConflictResolved { id, by, note } => {
+            if let Some(c) = s.conflicts.get(id) {
+                for a in &c.agents {
+                    if a != by && live(s, a) {
+                        out.push(notify(a, "resolved", "info", format!("{} closed \"{}\": {}", s.agent_label(by), c.title, clip(note, 120)), vec![id.clone()], format!("c:{}", c.key)));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The contract of `res` as `agent` sees it in its own worktree.
+fn view_of(s: &State, idx: &Index, res: &str, agent: &str) -> Option<BTreeSet<String>> {
+    let wt = s.agents.get(agent)?.worktree.clone()?;
+    if let Some(f) = s.files.get(res).and_then(|m| m.get(&wt)) {
+        if !f.exports.is_empty() {
+            return Some(f.exports.iter().cloned().collect());
+        }
+    }
+    idx.get(res, &wt).map(|f| f.exports.clone())
+}
+
+/// Tell `recipient` about the latest contract change of `res`, diffed against the version the
+/// recipient actually has, once per change. Opens a dependency conflict when they build on it.
+fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &str, dep: &str, via: &str, how: &str, out: &mut Vec<Body>) {
+    if cc.agent.as_deref() == Some(recipient) || cc.notified.contains(recipient) || !live(s, recipient) {
+        return;
+    }
+    if out.iter().any(|b| matches!(b, Body::Notified { n } if n.agent == recipient && n.kind == "contract_changed" && n.refs.first().map(|r| r == res).unwrap_or(false))) {
+        return;
+    }
+    let mine = view_of(s, idx, res, recipient);
+    let theirs: BTreeSet<String> = cc.exports.iter().cloned().collect();
+    let (removed, added): (Vec<String>, Vec<String>) = match &mine {
+        Some(v) => (v.difference(&theirs).cloned().collect(), theirs.difference(v).cloned().collect()),
+        None => (cc.removed.clone(), cc.added.clone()),
+    };
+    if mine.is_some() && removed.is_empty() && added.is_empty() {
+        return; // the recipient already has this version
+    }
+    let diff = summarize_diff(&removed, &added);
+    let by = cc.agent.as_deref().map(|a| s.agent_label(a)).unwrap_or("someone".into());
+    let place = branch_of(s, cc.worktree.as_deref());
+    let link = if dep == res {
+        if how == "plans to change" { "You plan to change this file — start from the new version".to_string() } else { "You read the old version — re-read it".to_string() }
+    } else if let Some(api) = via.strip_prefix("calls ") {
+        format!("Your {} calls {api}, which that file serves — update the call", short(dep))
+    } else if let Some(api) = via.strip_prefix("serves ") {
+        format!("You plan to work on {api}, which that file serves")
+    } else if via == "imports" {
+        format!("Your {} imports that file — update it to match", short(dep))
+    } else {
+        format!("Your {} depends on that file", short(dep))
+    };
+    out.push(notify(recipient, "contract_changed", "high", format!("{by} changed the public API of {} {place} (not merged into yours): {diff}. {link}.", short(res)), vec![res.to_string(), dep.to_string()], format!("file:{res}")));
+    if how == "edits" || how == "claims" || how == "plans to change" {
+        let key = format!("dep:{res}:{recipient}");
+        if s.open_conflict_by_key(&key).is_none() {
+            let author = cc.agent.clone().unwrap_or_default();
+            out.push(conflict(
+                key,
+                "dependency",
+                "high",
+                format!("{by}'s change to {} may break {}'s {}", short(res), s.agent_label(recipient), short(dep)),
+                if dep == res { format!("{} changed {place}: {diff}", short(res)) } else { format!("{} {}, served by {} ({place}). Change: {diff}", short(dep), via.replace("calls ", "calls "), short(res)) },
+                vec![author, recipient.to_string()],
+                vec![res.to_string(), dep.to_string()],
+                vec![],
+            ));
+        }
+    }
+}
+
+pub fn clip(s: &str, n: usize) -> String {
+    let s = s.trim().replace('\n', " ");
+    if s.chars().count() <= n {
+        s
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
+}
+
+fn wt_name(p: &str) -> String {
+    std::path::Path::new(p).file_name().and_then(|s| s.to_str()).map(|s| format!("in {s}")).unwrap_or_default()
+}
+
+/// What a dependent must look like after a contract change: names it must now use (required
+/// fields a type gained) and names it must no longer use (fields a type lost, exports removed).
+/// Conservative on purpose: optional fields and brand-new exports require nothing.
+pub fn contract_requirements(removed: &[String], added: &[String]) -> (Vec<String>, Vec<String>) {
+    fn sym(l: &str) -> String {
+        let l = l.trim_start_matches("export ").trim_start_matches("async ").trim_start_matches("default ");
+        let l = ["interface ", "type ", "function ", "const ", "class ", "enum ", "let ", "pub fn ", "pub struct ", "pub enum ", "def ", "func "].iter().fold(l.to_string(), |acc, k| acc.trim_start_matches(k).to_string());
+        l.split(|c: char| c == '(' || c == '{' || c == '<' || c == '=' || c == ':' || c.is_whitespace()).next().unwrap_or("").trim().to_string()
+    }
+    fn fields(s: &str) -> Vec<String> {
+        let inner = s.split_once('{').map(|x| x.1).unwrap_or("");
+        inner.trim_end_matches('}').split([';', ',']).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+    }
+    fn name(field: &str) -> (String, bool) {
+        let f = field.trim_start_matches("readonly ").trim_start_matches("pub ");
+        let head = f.split(|c: char| c == ':' || c == '(' || c == '=').next().unwrap_or("").trim();
+        let optional = head.ends_with('?') || f.contains("| undefined") || f.contains("Option<");
+        (head.trim_end_matches('?').to_string(), optional)
+    }
+    let ident = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$');
+    let (mut must, mut must_not) = (Vec::new(), Vec::new());
+    let mut used = BTreeSet::new();
+    for r in removed {
+        if let Some((i, a)) = added.iter().enumerate().find(|(i, a)| !used.contains(i) && sym(a) == sym(r)) {
+            used.insert(i);
+            let (before, after) = (fields(r), fields(a));
+            for f in after.iter().filter(|f| !before.contains(f)) {
+                let (n, optional) = name(f);
+                if !optional && ident(&n) && !before.iter().any(|b| name(b).0 == n) {
+                    must.push(n);
+                }
+            }
+            for f in before.iter().filter(|f| !after.contains(f)) {
+                let (n, _) = name(f);
+                if ident(&n) && !after.iter().any(|x| name(x).0 == n) {
+                    must_not.push(n);
+                }
+            }
+        } else if let Some(route) = r.strip_prefix("route ") {
+            // a route that is gone: callers must stop calling its path
+            if let Some(path) = route.split_whitespace().nth(1) {
+                must_not.push(path.to_string());
+            }
+        } else {
+            let n = sym(r);
+            if ident(&n) {
+                must_not.push(n);
+            }
+        }
+    }
+    must.sort();
+    must.dedup();
+    must_not.sort();
+    must_not.dedup();
+    (must, must_not)
+}
+
+/// Check a dependent file's text against those requirements: (verdict, evidence).
+pub fn check_dependent(text: &str, must: &[String], must_not: &[String]) -> (String, String) {
+    if must.is_empty() && must_not.is_empty() {
+        return ("unknown".into(), "the change has no field or export to look for".into());
+    }
+    let uses = |n: &str| -> bool {
+        let word = |c: Option<char>| c.map(|c| c.is_alphanumeric() || c == '_' || c == '$').unwrap_or(false);
+        let mut from = 0;
+        while let Some(i) = text[from..].find(n) {
+            let at = from + i;
+            let before = text[..at].chars().next_back();
+            let after = text[at + n.len()..].chars().next();
+            // paths ("/api/x") are matched as written; names only as whole words
+            if n.starts_with('/') || (!word(before) && !word(after)) {
+                return true;
+            }
+            from = at + n.len();
+        }
+        false
+    };
+    let lacking: Vec<&String> = must.iter().filter(|n| !uses(n)).collect();
+    let stale: Vec<&String> = must_not.iter().filter(|n| uses(n)).collect();
+    if lacking.is_empty() && stale.is_empty() {
+        let mut parts = Vec::new();
+        if !must.is_empty() {
+            parts.push(format!("now uses {}", must.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")));
+        }
+        if !must_not.is_empty() {
+            parts.push(format!("no longer uses {}", must_not.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")));
+        }
+        return ("ok".into(), parts.join("; "));
+    }
+    let mut parts = Vec::new();
+    if !lacking.is_empty() {
+        parts.push(format!("does not use {} yet", lacking.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")));
+    }
+    if !stale.is_empty() {
+        parts.push(format!("still uses {}", stale.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")));
+    }
+    ("missing".into(), parts.join("; "))
+}
+
+/// Compact human/agent-readable diff of two export surfaces. Lines that share a symbol are paired.
+pub fn summarize_diff(removed: &[String], added: &[String]) -> String {
+    fn sym(l: &str) -> String {
+        let l = l.trim_start_matches("export ").trim_start_matches("async ").trim_start_matches("default ");
+        l.split(|c: char| c == '(' || c == '{' || c == '<' || c == '=' || c == ':')
+            .next()
+            .unwrap_or(l)
+            .trim()
+            .to_string()
+    }
+    let mut parts = Vec::new();
+    let mut used = BTreeSet::new();
+    for r in removed {
+        if let Some((i, a)) = added.iter().enumerate().find(|(i, a)| !used.contains(i) && sym(a) == sym(r)) {
+            used.insert(i);
+            match field_diff(r, a) {
+                Some(fd) => parts.push(format!("{} {}", sym(a).trim_start_matches("interface ").trim_start_matches("type ").trim_start_matches("function ").trim_start_matches("const ").trim_start_matches("class "), clip(&fd, 100))),
+                None => parts.push(format!("`{}` is now `{}`", clip(r, 90), clip(a, 90))),
+            }
+        } else {
+            parts.push(format!("removed `{}`", clip(r, 90)));
+        }
+    }
+    for (i, a) in added.iter().enumerate() {
+        if !used.contains(&i) {
+            parts.push(format!("added `{}`", clip(a, 90)));
+        }
+    }
+    if parts.is_empty() {
+        "export surface changed".into()
+    } else {
+        parts.join("; ")
+    }
+}
+
+/// For a block like `interface X { a; b }` -> `interface X { a; b; c }` show only what changed.
+fn field_diff(before: &str, after: &str) -> Option<String> {
+    let split = |s: &str| -> Vec<String> {
+        let inner = s.split_once('{').map(|x| x.1).unwrap_or("");
+        inner.trim_end_matches('}').split([';', ',']).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+    };
+    let (b, a) = (split(before), split(after));
+    if b.is_empty() && a.is_empty() {
+        return None;
+    }
+    let plus: Vec<String> = a.iter().filter(|x| !b.contains(x)).map(|x| format!("gained `{x}`")).collect();
+    let minus: Vec<String> = b.iter().filter(|x| !a.contains(x)).map(|x| format!("lost `{x}`")).collect();
+    if plus.is_empty() && minus.is_empty() {
+        return None;
+    }
+    Some(minus.into_iter().chain(plus).collect::<Vec<_>>().join(", "))
+}

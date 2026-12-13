@@ -1,0 +1,252 @@
+//! End-to-end checks of the coordination core on a real git repository with two worktrees: a
+//! contract change in one worktree reaches the agent building on it in the other, in either order,
+//! knowledge anchored to the old contract goes stale, and adapting closes the conflict.
+
+use crate::engine::Engine;
+use serde_json::json;
+use std::path::Path;
+use std::sync::Arc;
+
+fn sh(dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().status.success();
+    assert!(ok, "git {args:?}");
+}
+
+struct Fixture {
+    engine: Arc<Engine>,
+    a: String,
+    u: String,
+    _tmp: std::path::PathBuf,
+}
+
+fn fixture(name: &str) -> Fixture {
+    let tmp = std::env::temp_dir().join(format!("state-e2e-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let repo = tmp.join("shop");
+    std::fs::create_dir_all(repo.join("server")).unwrap();
+    std::fs::create_dir_all(repo.join("web/src")).unwrap();
+    std::fs::write(repo.join("server/auth.ts"), "export interface LoginRequest {\n  email: string;\n  password: string;\n}\nrouter.post('/api/auth/login', h);\n").unwrap();
+    std::fs::write(repo.join("web/src/main.tsx"), "export const App = 1;\n").unwrap();
+    sh(&repo, &["init", "-q", "-b", "main"]);
+    sh(&repo, &["add", "."]);
+    sh(&repo, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+    sh(&repo, &["worktree", "add", "-q", "../a", "-b", "a"]);
+    sh(&repo, &["worktree", "add", "-q", "../u", "-b", "u"]);
+    let engine = Engine::open(&tmp.join("data")).unwrap();
+    let a = std::fs::canonicalize(tmp.join("a")).unwrap().to_string_lossy().to_string();
+    let u = std::fs::canonicalize(tmp.join("u")).unwrap().to_string_lossy().to_string();
+    for (kind, sid, cwd) in [("claude", "s-claude", &a), ("codex", "s-codex", &u)] {
+        hook(&engine, kind, sid, cwd, json!({"hook_event_name": "SessionStart"}));
+    }
+    Fixture { engine, a, u, _tmp: tmp }
+}
+
+fn hook(e: &Arc<Engine>, kind: &str, sid: &str, cwd: &str, mut body: serde_json::Value) -> String {
+    body["session_id"] = json!(sid);
+    body["cwd"] = json!(cwd);
+    crate::hooks::handle(e, kind, body.to_string().as_bytes())
+}
+
+fn write_form(f: &Fixture) {
+    std::fs::write(Path::new(&f.u).join("web/src/LoginForm.tsx"), "import type { LoginRequest } from '../../server/auth';\nfetch('/api/auth/login', { body: '' });\n").unwrap();
+    hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_use_id": "w1", "tool_input": {"file_path": format!("{}/web/src/LoginForm.tsx", f.u)}}));
+}
+
+fn change_contract(f: &Fixture) -> String {
+    let p = Path::new(&f.a).join("server/auth.ts");
+    let s = std::fs::read_to_string(&p).unwrap().replace("password: string;\n}", "password: string;\n  tenantId: string;\n}");
+    std::fs::write(&p, s).unwrap();
+    hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e1", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}))
+}
+
+fn codex_id() -> String {
+    crate::hooks::agent_id("codex", "s-codex")
+}
+
+#[test]
+fn dependency_then_change() {
+    let f = fixture("dc");
+    let m = crate::rpc::call(&f.engine, "memory.remember", &json!({"kind": "codex", "cwd": f.u, "title": "Login takes email and password", "body": "LoginRequest is {email, password}", "anchors": ["server/auth.ts"]})).unwrap();
+    write_form(&f);
+    let reply = change_contract(&f);
+    assert!(reply.contains("affects codex"), "author is told about the impact: {reply}");
+    let (note, conflict, stale) = f.engine.read(|s| {
+        let note = s.notifications.values().find(|n| n.agent == codex_id() && n.kind == "contract_changed").map(|n| n.text.clone());
+        let conflict = s.conflicts.values().find(|c| c.kind == "dependency" && c.status == "open").map(|c| c.id.clone());
+        let stale = s.memories.get(m["id"].as_str().unwrap()).map(|m| m.status.clone());
+        (note, conflict, stale)
+    });
+    let note = note.expect("codex notified");
+    assert!(note.contains("gained `tenantId: string`") && note.contains("LoginForm.tsx"), "{note}");
+    assert!(conflict.is_some());
+    assert_eq!(stale.as_deref(), Some("stale"));
+    // the next hook delivers it; adapting the dependent closes the conflict
+    let out = hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "b1", "tool_input": {"command": "ls"}}));
+    assert!(out.contains("tenantId"), "{out}");
+    std::fs::write(Path::new(&f.u).join("web/src/LoginForm.tsx"), "import type { LoginRequest } from '../../server/auth';\nconst tenantId = '';\nfetch('/api/auth/login');\n").unwrap();
+    hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_use_id": "w2", "tool_input": {"file_path": format!("{}/web/src/LoginForm.tsx", f.u)}}));
+    let open: Vec<String> = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open").map(|c| format!("{} {:?} {:?}", c.title, c.agents, c.resources)).collect());
+    assert!(open.is_empty(), "{open:?}");
+}
+
+#[test]
+fn change_then_dependency() {
+    let f = fixture("cd");
+    change_contract(&f);
+    // codex starts building on the API only after it changed elsewhere: it must still be told
+    write_form(&f);
+    let note = f.engine.read(|s| s.notifications.values().find(|n| n.agent == codex_id() && n.kind == "contract_changed").map(|n| n.text.clone()));
+    assert!(note.expect("late arrival notified").contains("tenantId"));
+    // and only once
+    hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r9", "tool_input": {"file_path": format!("{}/server/auth.ts", f.u)}}));
+    let n = f.engine.read(|s| s.notifications.values().filter(|n| n.agent == codex_id() && n.kind == "contract_changed").count());
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn claims_are_exclusive_and_survive_restart() {
+    let f = fixture("cl");
+    let a = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/auth.ts"]})).unwrap();
+    assert_eq!(a["granted"], json!(true));
+    let b = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/*"]})).unwrap();
+    assert_eq!(b["granted"], json!(false));
+    let version = f.engine.version();
+    let dir = f.engine.dir.clone();
+    drop(f.engine);
+    let (state, _) = crate::store::Log::open(&dir).unwrap().recover().unwrap();
+    assert_eq!(state.version, version);
+    assert_eq!(state.claims.len(), 1);
+}
+
+#[test]
+fn pause_is_enforced_and_operators_do_not_steal_messages() {
+    let f = fixture("op");
+    let codex = codex_id();
+    // a directive is waiting for codex
+    crate::rpc::call(&f.engine, "note.send", &json!({"from": "human", "to": codex, "text": "use the new client"})).unwrap();
+    // an operator assistant sitting in codex's worktree reads everything...
+    for m in ["state.overview", "state.report", "attention"] {
+        crate::rpc::call(&f.engine, m, &json!({"kind": "human", "cwd": f.u})).unwrap();
+    }
+    // ...without consuming codex's message
+    assert_eq!(f.engine.read(|s| s.pending_for(&codex).len()), 1);
+    // pause: the next edit is refused, reads still go through
+    crate::rpc::call(&f.engine, "agent.control", &json!({"by": "human", "id": codex, "paused": true, "reason": "review"})).unwrap();
+    let edit = hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.u)}}));
+    assert!(edit.contains("\"deny\"") && edit.contains("review"), "{edit}");
+    let read = hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.u)}}));
+    assert!(!read.contains("\"deny\""), "{read}");
+    assert!(crate::view::attention(&f.engine).iter().any(|a| a["kind"] == "Paused"));
+    crate::rpc::call(&f.engine, "agent.control", &json!({"by": "human", "id": codex, "paused": false})).unwrap();
+    let edit = hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.u)}}));
+    assert!(!edit.contains("\"deny\""), "{edit}");
+    // a human freeze blocks edits to that file
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "resources": ["server/auth.ts"], "reason": "audit"})).unwrap();
+    let edit = hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{}/server/auth.ts", f.u)}}));
+    assert!(edit.contains("\"deny\"") && edit.contains("frozen"), "{edit}");
+}
+
+/// Runs when STATE_TEST_PG points at a Postgres (e.g. postgresql://user@127.0.0.1:55432/db?sslmode=disable).
+#[test]
+fn postgres_log_round_trip() {
+    let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
+    let ws = format!("test-{}", crate::model::now_ms());
+    let dir = std::env::temp_dir().join(format!("state-pg-{ws}"));
+    let cfg = crate::store::StoreCfg::Postgres { url: url.clone(), workspace: ws.clone() };
+    let engine = crate::engine::Engine::open_cfg(&dir, &cfg, true).unwrap();
+    crate::rpc::call(&engine, "task.create", &json!({"agent": "human", "title": "one"})).unwrap();
+    let t = crate::rpc::call(&engine, "task.create", &json!({"agent": "human", "title": "two", "idem": "k1"})).unwrap();
+    let dup = crate::rpc::call(&engine, "task.create", &json!({"agent": "human", "title": "two", "idem": "k1"})).unwrap();
+    assert_eq!(dup["duplicate"], json!(true), "{t} {dup}");
+    let claim = crate::rpc::call(&engine, "claim.acquire", &json!({"agent": "a", "resources": ["doc:x"]})).unwrap();
+    assert_eq!(claim["granted"], json!(true));
+    let version = engine.version();
+    drop(engine);
+    let mut log = crate::store::Log::open_cfg(&dir, &cfg).unwrap();
+    let (state, _) = log.recover().unwrap();
+    assert_eq!(state.version, version);
+    assert_eq!(state.tasks.len(), 2);
+    assert_eq!(state.claims.len(), 1);
+}
+
+#[test]
+fn postgres_second_server_fences_the_first() {
+    let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
+    let ws = format!("fence-{}", crate::model::now_ms());
+    let cfg = crate::store::StoreCfg::Postgres { url, workspace: ws.clone() };
+    let a = crate::engine::Engine::open_cfg(&std::env::temp_dir().join(format!("{ws}-a")), &cfg, true).unwrap();
+    crate::rpc::call(&a, "task.create", &json!({"agent": "human", "title": "before"})).unwrap();
+    // a deploy overlap: a second server takes the workspace
+    let b = crate::engine::Engine::open_cfg(&std::env::temp_dir().join(format!("{ws}-b")), &cfg, true).unwrap();
+    assert_eq!(b.read(|s| s.tasks.len()), 1, "the new owner sees what the old one wrote");
+    // the old owner can no longer get anything durable...
+    let r = crate::rpc::call(&a, "task.create", &json!({"agent": "human", "title": "stale writer"}));
+    assert!(r.is_err(), "{r:?}");
+    // ...and refuses further writes, while the new one works
+    assert!(crate::rpc::call(&a, "task.create", &json!({"agent": "human", "title": "again"})).is_err());
+    crate::rpc::call(&b, "task.create", &json!({"agent": "human", "title": "new owner"})).unwrap();
+}
+
+#[test]
+fn wrong_notes_are_archived_and_leave_search() {
+    let f = fixture("archive");
+    let call = |m: &str, p: serde_json::Value| crate::rpc::call(&f.engine, m, &p).unwrap();
+    let id = call("memory.remember", json!({"agent": "claude-x", "title": "Payments retry three times", "body": "The billing worker retries a failed charge three times with backoff.", "kind": "fact"}))["id"].as_str().unwrap().to_string();
+    call("memory.status", json!({"agent": "human", "id": id, "status": "invalid", "reason": "wrong"}));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    std::env::set_var("STATE_ARCHIVE_INVALID_DAYS", "0");
+    f.engine.tick();
+    std::env::remove_var("STATE_ARCHIVE_INVALID_DAYS");
+    assert_eq!(f.engine.read(|s| s.memories[&id].status.clone()), "archived");
+    let hits = call("memory.recall", json!({"query": "billing retries charge"}));
+    assert!(hits["memories"].as_array().unwrap().iter().all(|m| m["id"] != json!(id)), "archived note must not be recalled");
+    // the same fact written again is a fresh note, not a confirmation of the archived one
+    let again = call("memory.remember", json!({"agent": "claude-x", "title": "Payments retry three times", "body": "The billing worker retries a failed charge three times with backoff.", "kind": "fact"}));
+    assert_ne!(again["id"], json!(id));
+    // and an archived note can be restored
+    call("memory.status", json!({"agent": "human", "id": id, "status": "active"}));
+    assert_eq!(f.engine.read(|s| s.memories[&id].status.clone()), "active");
+}
+
+#[test]
+fn an_edit_that_does_not_adapt_keeps_the_conflict_open() {
+    let f = fixture("noadapt");
+    write_form(&f);
+    change_contract(&f);
+    let id = f.engine.read(|s| s.conflicts.values().find(|c| c.kind == "dependency" && c.status == "open").map(|c| c.id.clone())).expect("conflict opened");
+    // codex edits the form, but not for the new field
+    std::fs::write(Path::new(&f.u).join("web/src/LoginForm.tsx"), "import type { LoginRequest } from '../../server/auth';\n// styling tweak\nfetch('/api/auth/login', { body: '' });\n").unwrap();
+    hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_use_id": "w2", "tool_input": {"file_path": format!("{}/web/src/LoginForm.tsx", f.u)}}));
+    let (status, check, told) = f.engine.read(|s| {
+        let c = &s.conflicts[&id];
+        let told = s.notifications.values().find(|n| n.agent == codex_id() && n.kind == "check").map(|n| n.text.clone());
+        (c.status.clone(), c.check.clone(), told)
+    });
+    assert_eq!(status, "open", "an unrelated edit must not close it");
+    assert!(check.unwrap_or_default().starts_with("missing"), "the verdict is recorded");
+    assert!(told.expect("codex is told what is missing").contains("tenantId"));
+    // the real adaptation closes it, and says why
+    std::fs::write(Path::new(&f.u).join("web/src/LoginForm.tsx"), "import type { LoginRequest } from '../../server/auth';\nconst body: LoginRequest = { email, password, tenantId };\nfetch('/api/auth/login', { body });\n").unwrap();
+    hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_use_id": "w3", "tool_input": {"file_path": format!("{}/web/src/LoginForm.tsx", f.u)}}));
+    let (status, note) = f.engine.read(|s| (s.conflicts[&id].status.clone(), s.conflicts[&id].resolution.clone()));
+    assert_eq!(status, "resolved");
+    assert!(note.unwrap_or_default().contains("now uses `tenantId`"));
+}
+
+#[test]
+fn contract_requirements_are_conservative() {
+    use crate::reactor::{check_dependent, contract_requirements};
+    let before = vec!["export interface LoginRequest { email: string; password: string; remember?: boolean }".to_string(), "export function legacyLogin(u: string)".to_string(), "route POST /api/v1/login".to_string()];
+    let after = vec!["export interface LoginRequest { email: string; password: string; tenantId: string; sso?: string }".to_string()];
+    let (must, must_not) = contract_requirements(&before, &after);
+    assert_eq!(must, vec!["tenantId"], "optional fields are not required");
+    assert_eq!(must_not, vec!["/api/v1/login", "legacyLogin", "remember"]);
+    assert_eq!(check_dependent("send({ email, password, tenantId })", &must, &[]).0, "ok");
+    assert_eq!(check_dependent("send({ email, password, tenantIdx })", &must, &[]).0, "missing", "whole words only");
+    let (v, why) = check_dependent("legacyLogin(u); fetch('/api/v1/login')", &[], &must_not);
+    assert_eq!(v, "missing");
+    assert!(why.contains("legacyLogin") && why.contains("/api/v1/login"), "{why}");
+    // a change with nothing to look for is not guessed at
+    let (v, _) = check_dependent("anything", &[], &[]);
+    assert_eq!(v, "unknown");
+}

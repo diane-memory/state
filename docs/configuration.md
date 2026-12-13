@@ -1,0 +1,77 @@
+# Configuration
+
+State is configured through environment variables, a few command-line flags, and the data directory. This page lists every environment variable the binary reads, and what is stored where. See [Connect machines](connect.md), [Self-hosting](self-host.md) and [Security and data](security.md) for how they fit together.
+
+Column "Used by": local = local daemon (`state serve`), cloud = server (`state serve --cloud`, `state cloud …`), edge = edge (`state serve` with a connection), hook = hook client and MCP processes started by agents, test = tests only.
+
+## Environment variables
+
+| Name | Used by | Default | Meaning |
+|---|---|---|---|
+| `STATE_DIR` | local, cloud, edge | `~/.state` (`/data` in the Docker image) | Data directory. |
+| `STATE_BIN` | install script | `~/.local/bin` | Where `install.sh` puts `state` and `state-hook`. |
+| `HOME` | local, edge | `.` if unset | Used to find `~/.state`. |
+| `STATE_ADDR` | local, cloud, edge | `127.0.0.1:7777`; cloud: `0.0.0.0:$PORT` | Address to listen on. |
+| `PORT` | cloud | `8080` | Port of the server (also used to print links and by the image health check). |
+| `DATABASE_URL` | cloud | unset (SQLite) | Postgres URL (must start with `postgres`). Holds accounts and all workspace logs. |
+| `STATE_PUBLIC_URL` | cloud | `http://localhost:$PORT` | Public address used in printed links, join commands and device-login links. Without it the server uses the request's `Host`. |
+| `STATE_COOKIE_SECURE` | cloud | unset | If set (any value), cookies get `Secure`. They also get it automatically behind `X-Forwarded-Proto: https`. |
+| `STATE_SIGNUP` | cloud | unset | `open` lets anyone create a workspace with `POST /v1/workspaces`. |
+| `STATE_ADMIN_KEY` | cloud | unset | Key (at least 16 characters) that permits `POST /v1/workspaces` as `Authorization: Bearer <key>`. |
+| `STATE_FIREBASE_PROJECT` | cloud | unset | Firebase project id. Setting it enables Google sign-in, the `/app` and `/device` pages and `state login`. |
+| `STATE_FIREBASE_API_KEY` | cloud | empty | The Firebase project's public web API key. |
+| `STATE_FIREBASE_AUTH_DOMAIN` | cloud | `<project>.firebaseapp.com` | Firebase auth domain. |
+| `STATE_DEV_LOGIN` | cloud | unset | `1` allows a test login (`dev:<email>`) for local development. The server refuses to start with it if `STATE_PUBLIC_URL` is not localhost. |
+| `STATE_DIST` | cloud | `/opt/state/dist` | Directory of prebuilt binaries served at `/dl/`. |
+| `STATE_UPSTREAM` | edge | saved connection | Workspace URL to attach to (same as `--upstream`). |
+| `STATE_TOKEN` | edge, hook | saved connection | Workspace token: for `state serve` as an edge, and for hook and `state rpc` clients talking straight to a server. |
+| `STATE_CLOUD_URL` | `state login` | none | Server URL for `state login` when no argument is given. |
+| `STATE_URL` | hook | `http://127.0.0.1:7777` | Server the hook client, `state rpc` and the MCP bridge talk to. Set to `https://…/w/<ws>` to send straight to a cloud workspace. |
+| `STATE_EDGE_NAME` | edge | set by the edge | Machine name (the token's name). Set internally by `state serve`; not meant to be set by hand. |
+| `STATE_DISABLE` | hook | unset | `1` makes the hook do nothing. |
+| `STATE_DEBUG` | hook | unset | If set, hook handling prints debug output. |
+| `STATE_STRICT` | local, cloud | unset | `1` turns lock warnings on file edits into blocks (strict mode). |
+| `STATE_GIT_FETCH` | local, edge | unset (off) | Seconds between background `git fetch --prune origin`; values below 30 are ignored. |
+| `STATE_LLM` | local | unset | `claude` adds a model call per finished turn to extract decisions and notes. Otherwise only explicit markers ("Decision:", "Learned:") are used. |
+| `STATE_CHANNEL` | hook | unset | `1` makes the MCP bridge push news into Claude Code sessions as channel messages. |
+| `STATE_WAKE_CLAUDE_MODEL` | local, edge | unset | Model to use when waking a Claude agent. |
+| `STATE_WAKE_CLAUDE_TOOLS` | local, edge | `Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),mcp__state__*` | Tools allowed to a woken Claude agent. |
+| `STATE_WAKE_CODEX_MODEL` | local, edge | unset | Model to use when waking a Codex agent. |
+| `STATE_TEST_PG` | test | unset | Postgres URL for the Postgres end-to-end tests. |
+
+## Command-line flags
+
+| Command | Meaning |
+|---|---|
+| `state serve` | Local daemon, or an edge if a connection is saved. |
+| `state serve --cloud` | Multi-workspace server. |
+| `state serve --upstream URL --token T` | Edge of a workspace. |
+| `state serve --local` | Local daemon, ignoring the saved connection. |
+| `state login URL`, `state join 'LINK'`, `state logout` | Save or forget the connection. |
+| `state cloud init NAME`, `state cloud token WS NAME [agent\|operator\|admin]`, `state cloud list` | Manage workspaces and tokens on a server's storage. |
+
+## Data directory
+
+Everything lives under `STATE_DIR` (default `~/.state`).
+
+On a machine (local daemon or edge):
+
+```
+~/.state/
+  state.db        coordination log and snapshots of the local daemon
+  traces.db       raw activity telemetry, kept separate from the log
+  config.json     saved connection: upstream, token, machine name (mode 0600)
+  edge/<hash>/    one folder per connected workspace (hash of its URL)
+                  holds the edge's replica data and outbox.db, the unsent-batches queue
+```
+
+On a server (`state serve --cloud`):
+
+```
+$STATE_DIR/
+  accounts.db     workspaces, token hashes, members, sessions (SQLite mode)
+  ws/<id>/        one folder per workspace: state.db and traces.db
+```
+
+With `DATABASE_URL` set, accounts and the workspace logs are in Postgres (tables prefixed
+`state_`), and `ws/<id>/` keeps only local files such as `traces.db`.

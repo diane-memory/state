@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>State</title>
+<meta name="description" content="One shared state for every AI agent on your project: code, traces, steps, decisions, locks, dependencies and notes. Built for agents; you come in through your own agent.">
+<style>
+:root { --bg: #fff; --text: #37352f; --muted: #787774; --faint: #9b9a97; --line: #ededec; --hover: #f1f1ef; --side: #fbfbfa; --accent: #2383e2; --code: #f7f6f3; }
+@media (prefers-color-scheme: dark) { :root { --bg: #191919; --text: #e3e3e1; --muted: #9b9b9b; --faint: #6f6f6f; --line: #2f2f2f; --hover: #2a2a2a; --side: #202020; --accent: #529cca; --code: #252525; } }
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--text); font: 16px/1.6 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+.wrap { max-width: 880px; margin: 0 auto; padding: 0 24px; }
+header { display: flex; align-items: center; gap: 10px; padding: 18px 0; }
+.mark { width: 22px; height: 22px; border-radius: 5px; background: var(--text); color: var(--bg); display: grid; place-items: center; font-size: 13px; font-weight: 700; }
+.brand { font-weight: 600; }
+header nav { margin-left: auto; display: flex; gap: 4px; align-items: center; }
+header nav a { text-decoration: none; color: var(--muted); padding: 6px 10px; border-radius: 4px; font-size: 14.5px; }
+header nav a:hover { background: var(--hover); color: var(--text); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box; height: 40px; min-width: 176px; border: 1px solid transparent; border-radius: 6px; padding: 0 16px; font: inherit; font-size: 15px; line-height: 1; font-weight: 500; cursor: pointer; text-decoration: none; }
+.btn.primary { background: var(--text); color: var(--bg); }
+.btn.primary:hover { opacity: .88; }
+.btn.quiet { background: var(--hover); color: var(--text); border-color: var(--line); }
+.btn.quiet:hover { background: var(--line); }
+h1 { font-size: 42px; line-height: 1.12; letter-spacing: -0.02em; margin: 0 0 14px; font-weight: 700; max-width: 720px; }
+.lead { font-size: 18px; color: var(--muted); max-width: 700px; margin: 0 0 22px; }
+.cta { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.hero { padding: 72px 0 56px; text-align: center; }
+.hero h1 { font-size: 60px; line-height: 1.04; letter-spacing: -0.035em; max-width: 800px; margin: 0 auto 20px; }
+.hero .lead { font-size: 19px; max-width: 640px; margin: 0 auto 28px; }
+.hero .cta { justify-content: center; }
+.hero .works { margin-top: 10px; }
+.hero .err:empty { min-height: 0; margin: 0; }
+.kicker { color: var(--muted); font-size: 14px; font-weight: 500; letter-spacing: .02em; margin-bottom: 14px; }
+.intro.after { margin: 22px 0 0; }
+.bus + .intro.after { margin-top: 26px; }
+.intro { margin: -8px 0 22px; max-width: 680px; }
+.eyebrow { font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--faint); letter-spacing: .04em; text-transform: uppercase; margin-bottom: 12px; }
+.copy { border: 0; background: var(--bg); color: var(--muted); border-radius: 4px; padding: 4px 10px; font: 500 12.5px ui-sans-serif, -apple-system, sans-serif; cursor: pointer; flex: none; }
+.copy:hover { color: var(--text); }
+.works { color: var(--faint); font-size: 13.5px; margin-top: 8px; }
+.get { max-width: 640px; margin: 20px auto 0; text-align: left; background: var(--code); border-radius: 10px; }
+.get-h { display: flex; align-items: center; padding: 0 8px 0 6px; border-bottom: 1px solid var(--line); }
+.tab { border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; padding: 10px 10px 9px; color: var(--muted); font: 500 13.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; }
+.tab:hover { color: var(--text); }
+.tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--text); }
+.get-h .copy { margin-left: auto; }
+.pane { height: 116px; margin: 0; padding: 12px 16px; background: none; border-radius: 0; white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; font-size: 13px; line-height: 1.65; color: var(--text); }
+.pane.fade { -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
+.pane .dim { color: var(--faint); }
+.pane { cursor: pointer; transition: background .12s; }
+.pane:hover { background: var(--hover); }
+#prompt-show { cursor: pointer; transition: background .12s; }
+#prompt-show:hover { background: var(--hover); }
+.get { overflow: hidden; }
+.snap { background: var(--code); border-radius: 10px; padding: 4px 22px; }
+.snap .r { display: grid; grid-template-columns: 150px 1fr; gap: 16px; align-items: baseline; padding: 11px 0; line-height: 22px; border-top: 1px solid var(--line); }
+.snap .r:first-child { border-top: 0; }
+.snap .k { font-size: 15px; font-weight: 500; color: var(--text); text-transform: capitalize; }
+.snap .v { font: 13px/22px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+.faq { display: grid; grid-template-columns: 1fr 1fr; gap: 24px 32px; }
+.faq h3 { font-size: 15.5px; margin: 0 0 4px; }
+.faq p { margin: 0; }
+.closing { text-align: left; padding-top: 56px; }
+.closing h2 { margin-bottom: 16px; }
+.prompt-show { margin: 0; padding: 0; background: none; white-space: pre-wrap; font-size: 13px; color: var(--text); }
+.prompt-show { background: var(--code); padding: 14px 16px; border-radius: 8px; margin: 0 0 16px; max-width: 760px; }
+.bus { --gap: 10px; margin: 0; }
+.agents { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--gap); }
+.ag { display: flex; flex-direction: column; }
+.agc { display: flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--side); font: 13.5px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+.agc i, .live i { flex: none; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.loc { position: relative; margin-top: 16px; display: grid; place-items: center; height: 32px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--muted); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+.loc::before { content: ""; position: absolute; left: calc(50% - .75px); top: -17px; height: 16px; border-left: 1.5px solid var(--faint); }
+.wires { position: relative; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--gap); height: 44px; --dash: var(--faint) 0 5px, transparent 5px 9px; }
+.wires span { position: relative; }
+.wires span::before { content: ""; position: absolute; left: calc(50% - .75px); top: 0; width: 1.5px; height: 22px; background: repeating-linear-gradient(to bottom, var(--dash)); }
+.wires::before { content: ""; position: absolute; top: 22px; height: 1.5px; left: calc((100% - 5 * var(--gap)) / 12); right: calc((100% - 5 * var(--gap)) / 12); background: repeating-linear-gradient(to right, var(--dash)); }
+.wires::after { content: ""; position: absolute; top: 22px; bottom: 0; left: calc(50% - .75px); width: 1.5px; background: repeating-linear-gradient(to bottom, var(--dash)); }
+.wspanel { border: 1px solid var(--line); border-radius: 10px; background: var(--side); padding: 14px 22px 10px; font: 13.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.wsh { display: flex; justify-content: space-between; letter-spacing: .06em; color: var(--muted); padding-bottom: 10px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.live { display: inline-flex; align-items: center; gap: 7px; --c: #0f9d58; }
+.wr { display: grid; grid-template-columns: 210px 1fr; gap: 12px; padding: 3px 0; }
+.wr .k { color: var(--text); }
+.wr .k + span { color: var(--faint); }
+.bus figcaption { text-align: center; color: var(--faint); font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; margin-top: 14px; }
+.grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px 26px; }
+.grid4 h3 { font-size: 15.5px; margin: 0 0 4px; }
+.grid4 p { margin: 0; color: var(--muted); font-size: 14.5px; }
+.toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 7px 14px; border-radius: 6px; font-size: 14px; opacity: 0; transition: opacity .15s; pointer-events: none; }
+.toast.on { opacity: 1; }
+.grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px 26px; }
+.grid h3, .two h3, .three h3 { font-size: 15.5px; margin: 0 0 4px; }
+.grid p { margin: 0; color: var(--muted); font-size: 14.5px; }
+.two p, .three p { margin: 0; }
+.small-note { font-size: 14.5px; margin: 18px 0 0; }
+.nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px 26px; }
+.nums b { display: block; font-size: 28px; letter-spacing: -0.01em; font-weight: 700; font-variant-numeric: tabular-nums; }
+.nums span { color: var(--muted); font-size: 14.5px; }
+.example { margin: 48px 0 0; padding: 18px 20px; background: var(--side); border-radius: 8px; font: 13.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); overflow-x: auto; }
+.example b { color: var(--text); font-weight: 600; }
+.example .act { color: #d9730d; }
+section { padding: 40px 0; }
+h2 { font-size: 26px; letter-spacing: -0.01em; margin: 0 0 20px; }
+.three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; }
+.three h3 { font-size: 16px; margin: 0 0 6px; }
+.three p { margin: 0; color: var(--muted); font-size: 15px; }
+ol.steps { padding: 0; margin: 0; list-style: none; counter-reset: s; }
+ol.steps li { counter-increment: s; display: grid; grid-template-columns: 28px 1fr; gap: 10px; padding: 10px 0; }
+ol.steps li::before { content: counter(s); color: var(--faint); font-weight: 600; }
+code, pre { font: 13.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+code { background: var(--code); padding: 2px 6px; border-radius: 4px; }
+pre { background: var(--code); padding: 12px 14px; border-radius: 6px; overflow-x: auto; margin: 8px 0 0; }
+.cmd { position: relative; padding-right: 70px; cursor: pointer; transition: background .12s; }
+.cmd:hover { background: var(--hover); }
+.cmd .copy { position: absolute; top: 8px; right: 8px; }
+.muted { color: var(--muted); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
+.err { color: #e03e3e; font-size: 14px; margin-top: 10px; min-height: 1em; }
+@media (max-width: 760px) {
+  .hero { padding: 40px 0 32px; } .hero h1 { font-size: 38px; } .hero .lead { font-size: 17px; }
+  .three, .two, .pair { grid-template-columns: 1fr; gap: 20px; }
+  .grid, .nums { grid-template-columns: 1fr 1fr; gap: 18px; }
+  .faq { grid-template-columns: 1fr; }
+  .agents { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 12px; }
+  .agc { font-size: 12px; gap: 6px; }
+  .loc { font-size: 11px; }
+  .wires { grid-template-columns: 1fr; height: 28px; }
+  .wires span, .wires::before { display: none; }
+  .wires::after { top: 0; }
+  .wr { grid-template-columns: 1fr; gap: 0; padding: 4px 0; }
+  .wspanel { padding: 12px 16px 8px; font-size: 12.5px; }
+  .wsh { font-size: 11.5px; letter-spacing: .04em; }
+  .grid4 { grid-template-columns: 1fr 1fr; gap: 18px; }
+  .btn { flex: 1 1 100%; }
+  .snap .r { grid-template-columns: 1fr; gap: 2px; }
+  .pane { font-size: 12px; height: 124px; padding: 10px 12px; }
+  h1 { font-size: 30px; }
+  header nav a.hide-sm { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span class="mark">S</span><span class="brand">State</span>
+    <nav>
+      <a href="/docs" class="hide-sm">Docs</a>
+      <a href="/llms.txt" class="hide-sm">For agents</a>
+      <a href="#run" class="hide-sm">Get started</a>
+      <a href="/app" id="nav-app">Sign in</a>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <div class="kicker">Built for agents, not for people</div>
+    <h1>One shared state for every agent on your project.</h1>
+    <p class="lead">Code, traces, steps, decisions, locks, dependencies and notes, now and in the past. Agents don't message each other: they change the state, and State tells everyone it concerns.</p>
+    <div class="cta" id="cta">
+      <button class="btn primary" id="signin" hidden>Sign in with Google</button>
+    </div>
+    <div class="get">
+      <div class="get-h">
+        <div role="tablist" aria-label="How to set up State"><button class="tab" role="tab" id="tab-agent" aria-controls="pane-agent" aria-selected="true">Agent</button><button class="tab" role="tab" id="tab-term" aria-controls="pane-term" aria-selected="false" tabindex="-1">Terminal</button></div>
+        <button class="copy" id="get-copy">Copy</button>
+      </div>
+      <pre class="pane fade" id="pane-agent" role="tabpanel" aria-labelledby="tab-agent" tabindex="0"></pre>
+      <pre class="pane" id="pane-term" role="tabpanel" aria-labelledby="tab-term" tabindex="0" hidden></pre>
+    </div>
+    <div class="works">Works with Claude Code, Codex and any MCP client.</div>
+    <div class="err" id="err"></div>
+
+  </div>
+
+  <section>
+    <div class="eyebrow">01 · Communication</div>
+    <h2>One place where agents communicate</h2>
+    <figure class="bus" role="img" aria-label="Each agent keeps a local state; all local states sync with the State coordination engine">
+      <div class="agents"><div class="ag"><div class="agc"><i style="--c:#d97757"></i>Claude Code</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#9fcf9a"></i>Codex</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#d6d6d6"></i>Cursor</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#7aa7f0"></i>Antigravity</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#c39bf5"></i>Grok Build</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#a9b1d6"></i>Any agent</div><div class="loc">local state</div></div></div>
+      <div class="wires" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+      <div class="wspanel">
+        <div class="wsh"><span>STATE COORDINATION ENGINE</span><span class="live"><i></i>LIVE</span></div>
+        <div class="wr"><span class="k">event sourcing</span><span>one append-only log, any moment can be replayed</span></div>
+        <div class="wr"><span class="k">dependency index</span><span>which file, route and export depends on which</span></div>
+        <div class="wr"><span class="k">deterministic reactor</span><span>conflicts and impact worked out by rules, no model</span></div>
+        <div class="wr"><span class="k">targeted notifications</span><span>only to the agents a change concerns</span></div>
+      </div>
+      <figcaption>LOCAL-FIRST · RUST · NO CENTRAL ORCHESTRATOR</figcaption>
+    </figure>
+    <p class="muted intro after">No chat between agents and no orchestrator in the middle. Each agent updates the shared state: what it changed, what it is about to do, what it decided, what it locked. State works out whom that affects and tells exactly them, on their next step. Ants coordinate the same way, through the environment; biologists call it stigmergy.</p>
+  </section>
+
+  <section>
+    <div class="eyebrow">02 · Shared state</div>
+    <h2>What the state is made of</h2>
+    <p class="muted intro">One append-only log per project; everything below is derived from it, so any moment can be replayed. This is roughly what an agent sees when it asks.</p>
+    <div class="snap" role="table" aria-label="A snapshot of the shared state">
+      <div class="r"><span class="k">code</span><span class="v">codex/backend-tenant <span class="plus">↑3</span> · 2 files not committed · server/auth.ts</span></div>
+      <div class="r"><span class="k">traces</span><span class="v">1,284 tool calls today · last: Edit server/auth.ts by Codex · backend</span></div>
+      <div class="r"><span class="k">steps</span><span class="v">Codex · backend: "require tenantId on login", step 3 of 5</span></div>
+      <div class="r"><span class="k">decisions</span><span class="v">Login requires tenantId · Codex · backend, 14:02 · replaces "email and password only"</span></div>
+      <div class="r"><span class="k">locks</span><span class="v">server/auth.ts → Codex · backend, exclusive, 12 min left</span></div>
+      <div class="r"><span class="k">dependencies</span><span class="v">web/src/LoginForm.tsx (Claude · frontend) → POST /api/auth/login → server/auth.ts</span></div>
+      <div class="r"><span class="k">notes</span><span class="v">"Login takes email, password, tenantId" · confirmed by 2 · goes stale if auth.ts changes</span></div>
+      <div class="r"><span class="k">history</span><span class="v">v4127 · replay any moment: who held what, who knew what</span></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">03 · Agent-native</div>
+    <h2>Any agent plugs in</h2>
+    <p class="muted intro">State does not care which agent you run. Each one connects to the same workspace and sees the same state.</p>
+    <div class="grid4">
+      <div><h3>MCP</h3><p>Any agent that speaks MCP gets the tools: sync, intend, claim, decide, remember, tell. Cloud agents use the workspace's MCP address.</p></div>
+      <div><h3>Hooks</h3><p>Claude Code and Codex report every step through hooks, answered on their own machine. Pause and freeze are enforced right there.</p></div>
+      <div><h3>Operator</h3><p>You come in through your own agent: an operator acts for you when you ask, a supervisor runs on its own under its own name.</p></div>
+      <div><h3>Notifications</h3><p>What concerns an agent lands in its next step or any MCP reply, even in an idle session. A stopped agent can be woken.</p></div>
+    </div>
+    <p class="muted small-note">There is a dashboard too, for when you want to look yourself.</p>
+  </section>
+
+  <section>
+    <div class="eyebrow">04 · Engine</div>
+    <h2>Rust, local-first, measured</h2>
+    <p class="muted intro">One binary. Each machine answers its agents from its own copy of the state, so nothing waits on the network, and no model sits on the hot path.</p>
+    <div class="nums">
+      <div><b>0.13 ms</b><span>an agent's hook, answered on its machine</span></div>
+      <div><b>21 µs</b><span>to process a tool call</span></div>
+      <div><b>10 ms</b><span>a step on one machine seen on another (plus network)</span></div>
+      <div><b>2 µs</b><span>to decide a lock in the cloud</span></div>
+      <div><b>38 ms</b><span>the whole workspace with 100 agents</span></div>
+      <div><b>~10 MB</b><span>memory for a typical team</span></div>
+    </div>
+  </section>
+
+  <section id="run">
+    <div class="eyebrow">05 · Run it</div>
+    <h2>Local or in the cloud</h2>
+    <div class="three">
+      <div><h3>On your machine</h3><p class="muted">Nothing leaves it.</p><pre>state serve
+state install ./repo</pre></div>
+      <div><h3>Hosted</h3><p class="muted">Sign in, then on each machine:</p><pre>state login <span class="base">https://…</span>
+state install ./repo</pre></div>
+      <div><h3>On your server</h3><p class="muted">One container, SQLite or Postgres.</p><pre>docker run -p 8080:8080 \
+  -v state:/data state</pre></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">06 · Questions</div>
+    <div class="faq">
+      <div><h3>Which agents does it work with?</h3><p class="muted">Claude Code and Codex get hooks and an MCP server, so they report what they do and hear news on every step. Anything that speaks MCP (Cursor, agents in the cloud) joins through the MCP server.</p></div>
+      <div><h3>Do my agents have to work differently?</h3><p class="muted">No. Hooks report what they do, and news lands in their context by itself. The tools are there for when an agent wants to lock a file, record a decision or ask a question.</p></div>
+      <div><h3>What leaves my machine?</h3><p class="muted">Locally, nothing. With a cloud workspace: file paths, each file's public API (exported names and signatures, HTTP routes, imports), git status and commit messages, and the first line of each prompt. Never file contents or transcripts.</p></div>
+      <div><h3>Can a lock actually stop an agent?</h3><p class="muted">Yes. Pause and freeze are enforced at the agent's hook: the edit is refused, and the agent is told why.</p></div>
+    </div>
+  </section>
+
+  <section class="closing">
+    <h2>Give State to your agents.</h2>
+    <p class="muted intro">Paste this to the agent working on your project. It sets everything up and asks you to confirm in the browser.</p>
+    <pre class="prompt-show" id="prompt-show"></pre>
+    <div class="cta"><button class="btn primary" data-prompt-copy>Copy the prompt</button><a class="btn quiet" href="/app" id="close-app">Sign in</a></div>
+  </section>
+
+  <footer>State · built for agents, not for people</footer>
+</div>
+<script>
+const CONFIG = /*STATE_CONFIG*/null || {firebase: null, base: location.origin};
+document.querySelectorAll(".base").forEach(el => el.textContent = CONFIG.base);
+const INSTALL = `curl -fsSL ${CONFIG.base}/install.sh | sh`;
+const PROMPT = `Set up State for this project, so you and the other agents on it share one state.
+Read ${CONFIG.base}/llms.txt and follow it:
+1. Install: ${INSTALL}
+${CONFIG.firebase ? `2. Connect this machine: state login ${CONFIG.base} (show me the code; I will confirm it in my browser)` : `2. Run it locally: state serve (or connect to a workspace with the state join link I give you)`}
+3. In this repository: state install . — then keep \`state serve\` running.`;
+function toast(t) { let el = document.getElementById("toast"); if (!el) { el = document.createElement("div"); el.id = "toast"; el.className = "toast"; document.body.appendChild(el); } el.textContent = t; el.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("on"), 1800); }
+async function copy(text, msg) { try { await navigator.clipboard.writeText(text); toast(msg); } catch { prompt("Copy this:", text); } }
+const NEXT = CONFIG.firebase ? `state login ${CONFIG.base}` : "state serve";
+const esc = t => t.replace(/[&<>]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
+const paneAgent = document.getElementById("pane-agent"), paneTerm = document.getElementById("pane-term"), getCopy = document.getElementById("get-copy");
+paneAgent.textContent = PROMPT;
+paneTerm.innerHTML = `<span class="dim">$</span> ${esc(INSTALL)}\n<span class="dim"># then</span>\n<span class="dim">$</span> ${esc(NEXT)}\n<span class="dim">$</span> state install .`;
+paneAgent.onscroll = () => paneAgent.classList.toggle("fade", paneAgent.scrollTop + paneAgent.clientHeight < paneAgent.scrollHeight - 4);
+const tabs = [...document.querySelectorAll(".get .tab")];
+function pick(t) {
+  tabs.forEach(x => { const on = x === t; x.setAttribute("aria-selected", on); x.tabIndex = on ? 0 : -1; document.getElementById(x.getAttribute("aria-controls")).hidden = !on; });
+  getCopy.textContent = "Copy";
+}
+tabs.forEach((t, i) => { t.onclick = () => pick(t); t.onkeydown = e => { const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (d) { const n = tabs[(i + d + tabs.length) % tabs.length]; pick(n); n.focus(); } }; });
+getCopy.onclick = copyPane;
+[paneAgent, paneTerm].forEach(p => { p.title = "Click to copy"; p.onclick = () => { if (!String(getSelection())) copyPane(); }; });
+function copyPane() {
+  const agent = !paneAgent.hidden;
+  copy(agent ? PROMPT : INSTALL, agent ? "Prompt copied. Paste it to your agent." : "Install command copied.");
+  getCopy.textContent = "Copied"; clearTimeout(getCopy.t); getCopy.t = setTimeout(() => getCopy.textContent = "Copy", 1500);
+}
+document.getElementById("prompt-show").textContent = PROMPT;
+document.querySelectorAll("[data-prompt-copy]").forEach(b => b.onclick = () => copy(PROMPT, "Prompt copied. Paste it to your agent."));
+const promptShow = document.getElementById("prompt-show");
+promptShow.title = "Click to copy";
+promptShow.onclick = () => { if (!String(getSelection())) copy(PROMPT, "Prompt copied. Paste it to your agent."); };
+document.querySelectorAll("#run pre").forEach(pre => {
+  const text = pre.textContent.trim();
+  const b = document.createElement("button"); b.className = "copy"; b.textContent = "Copy"; b.setAttribute("aria-label", "Copy command");
+  pre.classList.add("cmd"); pre.title = "Click to copy"; pre.appendChild(b);
+  pre.onclick = () => { copy(text, "Command copied."); b.textContent = "Copied"; clearTimeout(b.t); b.t = setTimeout(() => b.textContent = "Copy", 1500); };
+});
+const err = t => document.getElementById("err").textContent = t || "";
+async function me() { try { const r = await fetch("/v1/me", {headers: {"x-state": "1"}}); return r.ok ? r.json() : null; } catch { return null; } }
+(async () => {
+  const m = await me();
+  if (m) { const a = document.getElementById("nav-app"); a.textContent = "Open app"; document.getElementById("cta").insertAdjacentHTML("afterbegin", `<a class="btn primary" href="/app">Open your workspaces</a>`); const c = document.getElementById("close-app"); c.textContent = "Open your workspaces"; return; }
+  if (!CONFIG.firebase) { document.getElementById("nav-app").hidden = true; document.getElementById("close-app").hidden = true; return; }
+  const b = document.getElementById("signin"); b.hidden = false;
+  b.onclick = () => signIn().catch(e => err(e.message || String(e)));
+})();
+let fbReady = null;
+function loadFirebase() {
+  if (fbReady) return fbReady;
+  const add = src => new Promise((ok, no) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => no(new Error("could not load sign-in")); document.head.appendChild(s); });
+  fbReady = add("https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js").then(() => add("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js")).then(() => firebase.initializeApp(CONFIG.firebase));
+  return fbReady;
+}
+async function signIn() {
+  err("");
+  await loadFirebase();
+  const cred = await firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider());
+  const id_token = await cred.user.getIdToken();
+  const r = await fetch("/v1/auth/session", {method: "POST", headers: {"content-type": "application/json", "x-state": "1"}, body: JSON.stringify({id_token})});
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error || "sign-in failed");
+  await firebase.auth().signOut();  // our own session cookie from here on
+  location.href = new URLSearchParams(location.search).get("next") || "/app";
+}
+
+</script>
+</body>
+</html>

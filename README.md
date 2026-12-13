@@ -1,0 +1,115 @@
+# State
+
+**One shared state for every AI agent on your project.** Code, traces, steps, decisions, locks,
+dependencies and notes, now and in the past. Agents don't message each other: they change the
+state, and State tells each agent what concerns it on its next step. Built for agents; you come in
+through your own agent.
+
+```
+Claude Code ─hooks─┐                         ┌─ dashboard
+Codex ──────hooks──┤                         │
+Cursor, any MCP ───┼──► state (one binary) ──┼─ your agent as operator / supervisor (MCP)
+cloud agents ─MCP──┤    event log + reactor  │
+git worktrees ─────┘    (Rust, local-first)  └─ other machines (edges of a cloud workspace)
+```
+
+## What an agent sees
+
+```
+[act] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth
+(not merged into yours): LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls
+/api/auth/login, which that file serves — update the call.
+```
+
+It arrives in the agent's context on its next tool call (hooks) or in any MCP reply. When the
+agent's change actually matches the new contract, the problem closes by itself.
+
+## Install
+
+```bash
+curl -fsSL https://github.com/diane-memory/state/releases/latest/download/install.sh | sh
+```
+
+macOS (Apple Silicon and Intel) and Linux (x86_64 and arm64). Or build from source with Rust 1.85+:
+`cargo build --release` (produces `state` and the tiny `state-hook`).
+
+## Run it
+
+**On one machine** (nothing leaves it):
+
+```bash
+state serve                 # daemon + dashboard on http://127.0.0.1:7777
+state install /path/to/repo # hooks for Claude Code and Codex, MCP server "state" in .mcp.json
+```
+
+**Your own agent as the way in** (any folder):
+
+```bash
+claude mcp add --scope user state -- state mcp operator
+```
+
+Then ask in plain words: "what needs me?", "pause codex until I review its branch",
+"freeze server/billing/*".
+
+**Several machines, one workspace.** Run `state serve --cloud` on a server (Docker image and
+docker-compose included; SQLite or Postgres), then on each machine:
+
+```bash
+state login https://your-server     # confirm the code in the browser (Google sign-in), or:
+state join 'https://your-server/w/team#token=…'
+state serve                         # runs as an edge of that workspace
+```
+
+Agents without a machine of their own use the workspace's remote MCP endpoint
+`https://your-server/w/<workspace>/mcp` with a token. See [Connect machines](docs/connect.md) and [Self-hosting](docs/self-host.md).
+
+## What is in the state
+
+| | |
+|---|---|
+| code | worktrees, branches, uncommitted work, the API each file exposes and calls (exports, HTTP routes, imports), pushed / unpushed |
+| traces | every tool call, raw, kept apart from the log |
+| steps | what each agent is doing, its plan, what it did after it was told something |
+| decisions | who chose what and why; contradictions are caught |
+| locks | claimed and frozen files, enforced at the agent's hook (the edit is refused) |
+| dependencies | whose code calls whose API, across branches, repositories and machines |
+| notes | shared knowledge with provenance; goes stale when the code it describes changes, archived when nobody stands behind it |
+| history | one append-only log per workspace: replay any moment |
+
+## MCP
+
+| mode | for | tools |
+|---|---|---|
+| `state mcp claude` / `codex` | working agents | `state_sync`, `state_digest`, `state_overview`, `state_intend`, `state_claim`, `state_release`, `state_task`, `state_decide`, `state_remember`, `state_recall`, `state_deps`, `state_link`, `state_resolve`, `state_tell`, `state_report` |
+| `state mcp operator` | your own assistant, acts as you | the above plus `state_attention`, `state_agent`, `state_file`, `state_watch`, `state_pause`, `state_resume`, `state_freeze`, `state_wake`, `state_search`, `state_branch` |
+| `state mcp supervisor` | an autonomous supervisor | the same, under its own name |
+
+`/llms.txt` on any State server describes the setup for agents. Full tool reference: [docs/mcp.md](docs/mcp.md).
+
+## Speed (Apple M-series, release build)
+
+| | |
+|---|---|
+| hook answered on the agent's machine | 0.13 ms p50 |
+| processing a tool call in the daemon | 21 µs p50 |
+| a step on one machine seen on another (via the cloud, local network) | 10 ms |
+| deciding a lock in the cloud (in memory, written to Postgres behind) | 2 µs |
+| whole-workspace snapshot, 100 agents | 38 ms |
+
+## Demos and tests
+
+```bash
+cargo test --release
+demo/scenario.sh          # deterministic: two agents, two worktrees, real git and hook payloads
+demo/cloud.sh             # the same across a cloud workspace and two edges
+demo/outbox_kill_test.sh  # an edge killed with SIGKILL loses nothing
+demo/attack.sh            # what a rogue agent token can do (everything is refused)
+```
+
+Full documentation: [docs/](docs/index.md) — install, quickstart, connecting machines, agents, operator, dashboard, MCP and CLI reference, configuration, self-hosting, security, architecture. Any State server also serves it at `/docs`.
+
+## License
+
+[FSL-1.1-ALv2](LICENSE.md): use, modify and self-host it freely, including at work; you may not
+offer it as a competing commercial service. Each version becomes Apache-2.0 two years after its
+release.

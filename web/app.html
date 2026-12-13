@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>State</title>
+<style>
+:root { --bg: #fff; --text: #37352f; --muted: #787774; --faint: #9b9a97; --line: #ededec; --hover: #f1f1ef; --side: #fbfbfa; --code: #f7f6f3; --green: #0f9d58; --red: #e03e3e; }
+@media (prefers-color-scheme: dark) { :root { --bg: #191919; --text: #e3e3e1; --muted: #9b9b9b; --faint: #6f6f6f; --line: #2f2f2f; --hover: #2a2a2a; --side: #202020; --code: #252525; } }
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--text); font: 15px/1.55 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 0 24px 80px; }
+header { display: flex; align-items: center; gap: 10px; padding: 18px 0 8px; }
+.mark { width: 22px; height: 22px; border-radius: 5px; background: var(--text); color: var(--bg); display: grid; place-items: center; font-size: 13px; font-weight: 700; text-decoration: none; }
+.brand { font-weight: 600; text-decoration: none; }
+header .who { margin-left: auto; color: var(--muted); font-size: 14px; display: flex; gap: 10px; align-items: center; }
+h1 { font-size: 30px; letter-spacing: -0.01em; margin: 36px 0 6px; }
+h2 { font-size: 18px; margin: 36px 0 10px; }
+.sub { color: var(--muted); margin: 0 0 20px; }
+.btn { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 5px; padding: 6px 12px; font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; text-decoration: none; background: var(--hover); color: var(--text); white-space: nowrap; }
+.btn:hover { background: var(--line); }
+.btn.primary { background: var(--text); color: var(--bg); }
+.btn.primary:hover { opacity: .88; }
+.link { background: none; border: 0; padding: 0; font: inherit; color: var(--muted); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.row { display: flex; align-items: center; gap: 12px; padding: 10px 8px; margin: 0 -8px; border-radius: 5px; }
+.row:hover { background: var(--side); }
+.row .main { flex: 1; min-width: 0; }
+.row .title { font-weight: 500; }
+.row .meta { color: var(--faint); font-size: 13px; }
+.empty { color: var(--faint); padding: 8px 0; }
+input, select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 6px 10px; }
+input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--text) 20%, transparent); }
+.inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+pre { font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 8px 0; white-space: pre-wrap; word-break: break-all; }
+.cmd { position: relative; }
+.cmd .copy { position: absolute; top: 6px; right: 6px; }
+.note { color: var(--muted); font-size: 14px; }
+.ok { color: var(--green); } .err { color: var(--red); font-size: 14px; min-height: 1em; margin-top: 8px; }
+.code { font: 600 28px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; margin: 8px 0 16px; }
+@media (max-width: 640px) { h1 { font-size: 25px; } .row { flex-wrap: wrap; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><a class="mark" href="/">S</a><a class="brand" href="/">State</a><div class="who" id="who"></div></header>
+  <div id="page"><div class="empty" style="margin-top:40px">Loading…</div></div>
+</div>
+<script>
+const CONFIG = /*STATE_CONFIG*/null || {firebase: null, base: location.origin};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {headers: {"x-state": "1"}} : {method: "POST", headers: {"content-type": "application/json", "x-state": "1"}, body: JSON.stringify(body)});
+  const j = await r.json().catch(() => ({ok: false, error: "server error"}));
+  if (!j.ok) { const e = new Error(j.error || "error"); e.status = r.status; throw e; }
+  return j;
+}
+const code = new URLSearchParams(location.search).get("code");
+const isDevice = location.pathname === "/device";
+let ME = null;
+
+function cmd(text) { return `<div class="cmd"><pre>${esc(text)}</pre><button class="btn copy" data-copy="${esc(text)}">Copy</button></div>`; }
+document.addEventListener("click", e => { const b = e.target.closest("[data-copy]"); if (b) { navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1200); } });
+
+function signedOut() {
+  $("who").innerHTML = "";
+  $("page").innerHTML = `<h1>${isDevice ? "Connect a machine" : "Sign in"}</h1>
+    <p class="sub">${isDevice ? "Sign in to connect this machine to one of your workspaces." : "Sign in to see your workspaces."}</p>
+    ${CONFIG.firebase ? `<button class="btn primary" id="signin">Sign in with Google</button>` : `<p class="note">Sign-in is not enabled on this server. Open the workspace link you were given, or ask its admin for one (<code>state cloud token &lt;workspace&gt; &lt;name&gt; operator</code>).</p>`}
+    <div class="err" id="err"></div>`;
+  if ($("signin")) $("signin").onclick = () => signIn().catch(e => $("err").textContent = e.message || String(e));
+}
+
+function whoBar() {
+  $("who").innerHTML = `<span>${esc(ME.user.email || ME.user.name)}</span><button class="link" id="out">Sign out</button>`;
+  $("out").onclick = async () => { await api("/v1/auth/logout", {}); location.href = "/"; };
+}
+
+function home() {
+  const ws = ME.workspaces;
+  $("page").innerHTML = `<h1>Workspaces</h1>
+    <p class="sub">A workspace is a team and its projects: agents in it see each other's changes, locks, decisions and notes.</p>
+    ${ws.length ? ws.map(w => `<div class="row"><div class="main"><div class="title">${esc(w.name)}</div><div class="meta">${esc(w.id)} · ${esc(w.role)}</div></div>
+        <button class="btn" data-connect="${esc(w.id)}">Connect a machine</button><a class="btn primary" href="/w/${encodeURIComponent(w.id)}/">Open</a></div>
+        <div id="c-${esc(w.id)}"></div>`).join("") : `<div class="empty">No workspaces yet. Create the first one below.</div>`}
+    <h2>New workspace</h2>
+    <div class="inline"><input id="wsname" placeholder="Team or project name" maxlength="60"><button class="btn primary" id="create">Create</button></div>
+    <div class="err" id="err"></div>
+    <h2>Connect your machines</h2>
+    <p class="note">On each computer where agents work, run this and confirm in the browser:</p>
+    ${cmd("state login " + CONFIG.base)}
+    <p class="note">Then wire each repository once: <code>state install /path/to/repo</code>, and keep <code>state serve</code> running. Agents in the cloud connect to the workspace's MCP address <code>${esc(CONFIG.base)}/w/&lt;workspace&gt;/mcp</code>.</p>`;
+  $("create").onclick = async () => {
+    try { const r = await api("/v1/me/workspaces", {name: $("wsname").value}); ME = await api("/v1/me"); home(); }
+    catch (e) { $("err").textContent = e.message; }
+  };
+  $("wsname").onkeydown = e => { if (e.key === "Enter") $("create").click(); };
+  document.querySelectorAll("[data-connect]").forEach(b => b.onclick = async () => {
+    const id = b.dataset.connect, box = $("c-" + id);
+    const name = prompt("Name of the machine (it shows up with its agents)", "laptop");
+    if (!name) return;
+    try { const r = await api("/v1/me/connect", {ws: id, name}); box.innerHTML = `<p class="note" style="margin:4px 0 0">Run on that machine (works once per machine, keep it private):</p>${cmd(r.command)}`; }
+    catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  });
+}
+
+async function device() {
+  let name = null, error = null;
+  try { name = (await api("/v1/device/info", {user_code: code})).name; } catch (e) { error = e.message; }
+  const ws = ME.workspaces.filter(w => w.role !== "agent");
+  $("page").innerHTML = `<h1>Connect a machine</h1>
+    ${error ? `<p class="err">${esc(error)}</p><p class="note">Run <code>state login ${esc(CONFIG.base)}</code> again on the machine.</p>` : `
+    <p class="sub">Check that your terminal shows the same code, then pick the workspace.</p>
+    <div class="code">${esc(code)}</div>
+    <p>Machine: <b>${esc(name)}</b></p>
+    ${ws.length ? `<div class="inline"><select id="ws">${ws.map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join("")}</select><button class="btn primary" id="ok">Connect</button></div>` :
+      `<p class="note">You have no workspace yet. <a href="/app">Create one</a>, then run <code>state login</code> again.</p>`}
+    <div class="err" id="err"></div>`}`;
+  if ($("ok")) $("ok").onclick = async () => {
+    try { await api("/v1/device/approve", {user_code: code, ws: $("ws").value}); $("page").innerHTML = `<h1 class="ok">Connected</h1><p class="sub"><b>${esc(name)}</b> is now part of the workspace. Go back to your terminal.</p><p><a href="/app">Your workspaces</a></p>`; }
+    catch (e) { $("err").textContent = e.message; }
+  };
+}
+
+let fbReady = null;
+function loadFirebase() {
+  if (fbReady) return fbReady;
+  const add = src => new Promise((ok, no) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => no(new Error("could not load sign-in")); document.head.appendChild(s); });
+  fbReady = add("https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js").then(() => add("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js")).then(() => firebase.initializeApp(CONFIG.firebase));
+  return fbReady;
+}
+async function signIn() {
+  await loadFirebase();
+  const cred = await firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider());
+  await api("/v1/auth/session", {id_token: await cred.user.getIdToken()});
+  await firebase.auth().signOut();
+  boot();
+}
+
+async function boot() {
+  try { ME = await api("/v1/me"); } catch (e) { return signedOut(); }
+  whoBar();
+  isDevice && code ? device() : home();
+}
+boot();
+</script>
+</body>
+</html>
