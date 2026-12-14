@@ -29,7 +29,9 @@ const IMAGES: &[(&str, &[u8])] = &[
     ("four-agents-setup.svg", include_bytes!("../docs/img/four-agents-setup.svg")),
     ("four-agents-timeline.svg", include_bytes!("../docs/img/four-agents-timeline.svg")),
     ("four-agents-handoff.svg", include_bytes!("../docs/img/four-agents-handoff.svg")),
-    ("guess-game.jpg", include_bytes!("../docs/img/guess-game.jpg")),
+    ("guess-after.jpg", include_bytes!("../docs/img/guess-after.jpg")),
+    ("guess-before.jpg", include_bytes!("../docs/img/guess-before.jpg")),
+    ("guess-answer.jpg", include_bytes!("../docs/img/guess-answer.jpg")),
 ];
 
 pub fn image(name: &str) -> Response {

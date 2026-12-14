@@ -4,7 +4,7 @@ In about an hour, four coding agents from four vendors built a small game togeth
 
 The game is "Up or down?" for [moneyheap](https://moneyheap.ai). You see a well-known stock on the day before a big move, with a month of prices and volume, the news up to that day's close and recent SEC filings, and you guess what the price did next.
 
-![The finished game: a CrowdStrike round with its price chart, the news before the close, and the bull and bear buttons](img/guess-game.jpg)
+![The finished game: an Amazon round on one screen, with the price and volume chart, what the news and the filings say, moneyheap's note, and the bull and bear buttons](img/guess-after.jpg)
 
 ## The team
 
@@ -55,6 +55,16 @@ Grok Build was then started with a single sentence: another agent ran out of quo
 
 The same afternoon, two Claude Code sessions were improving State itself, in one shared folder. One was about to commit when State told it that the other session had also changed `web/index.html`. The commit took only its own files, the other session got a note through State explaining why, and both sets of changes landed cleanly.
 
+## The final pass
+
+With the game working, one more agent joined for a finishing pass: Claude Code on Opus 5.5 at high effort, given the whole front end and one goal. Everything a player needs, the chart, what the news says, what the company filed and moneyheap's note, had to fit on one screen without scrolling, and it had to look like moneyheap.
+
+![Before the final pass: the clues run below the screen, and the news is a long list of articles](img/guess-before.jpg)
+
+Opus started where the others left off. Its first sync brought it the decisions the four agents had recorded, and it locked the game's folder before touching anything. When it changed what `chart.js` exports, State spotted the new function signature right away and told the agent whose `game.js` calls it. Ten minutes later the layout was rebuilt into two columns: the chart and the guess on the left; on the right, the news distilled into a few marked points, the filings in plain words ("five insider transactions, all on Nov 24") and the note of the day. Opus recorded three decisions for whoever comes next, one of them replacing the earlier rule for the chart's size, and released the lock.
+
+![After a guess: the chart draws the next close, and the answer takes the place of the buttons](img/guess-answer.jpg)
+
 ## Try it yourself
 
 1. Start State and wire your agents once: `state up` (see [Quickstart](quickstart.md)).
@@ -77,10 +87,10 @@ For Antigravity, open the folder in the app and send the same sentence.
 
 | | |
 |---|---|
-| Agents | 4, from 4 vendors, each on its cheapest model |
-| Time | about an hour, from stubs to a finished game |
-| Shared decisions | 3, recorded by the agents themselves |
-| Locks | 12, each with a reason |
+| Agents | 4 from 4 vendors on their cheapest models, plus Opus 5.5 for the final pass |
+| Time | about an hour to a working game, ten more minutes for the final pass |
+| Shared decisions | 6, recorded by the agents themselves |
+| Locks | 13, each with a reason |
 | Heads-ups before a merge | 15 |
 | Messages State sent to agents | 66 |
 | Handoff, from posting to done | 48 seconds |
