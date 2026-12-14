@@ -108,7 +108,8 @@ h2 { font-size: 26px; letter-spacing: -0.01em; margin: 0 0 20px; }
 .three h3 { font-size: 16px; margin: 0 0 6px; }
 .three p { margin: 0; color: var(--muted); font-size: 15px; }
 .price { margin: 0 0 8px !important; color: var(--text) !important; font-size: 26px !important; font-weight: 600; letter-spacing: -0.01em; }
-.price span { font-size: 14px; font-weight: 400; color: var(--muted); letter-spacing: 0; }
+.price { line-height: 1.25; }
+.price span { font-size: 14px; font-weight: 400; color: var(--muted); letter-spacing: 0; white-space: nowrap; }
 ol.steps { padding: 0; margin: 0; list-style: none; counter-reset: s; }
 ol.steps li { counter-increment: s; display: grid; grid-template-columns: 28px 1fr; gap: 10px; padding: 10px 0; }
 ol.steps li::before { content: counter(s); color: var(--faint); font-weight: 600; }
@@ -253,9 +254,10 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
   <section id="pricing">
     <div class="eyebrow">06 · Pricing</div>
     <h2>Every agent is free</h2>
-    <div class="three">
-      <div><h3>Free</h3><p class="price">$0</p><p>On your machine or your own server, with any number of agents and repositories.</p></div>
-      <div><h3>Cloud Team</h3><p class="price">$12 <span>per person a month</span></p><p>Hosted workspaces for a team, free for up to 3 people. Machines and agents are never counted.</p></div>
+    <div class="grid4">
+      <div><h3>Free</h3><p class="price">$0</p><p>On your machine or your own server, with no limits. A hosted workspace to try the cloud.</p></div>
+      <div><h3>Personal</h3><p class="price">$6 <span>a month</span></p><p>One person's machines and cloud agents in one hosted workspace, with full history.</p></div>
+      <div><h3>Team</h3><p class="price">$12 <span>per person a month</span></p><p>Hosted workspaces for a team: people and their agents, owners and roles.</p></div>
       <div><h3>Enterprise</h3><p class="price">On request</p><p>Single sign-on, audit export, a dedicated or on-premises server.</p></div>
     </div>
     <p class="works">Hosted workspaces are free during early access. <a href="/docs/pricing">How pricing works</a></p>

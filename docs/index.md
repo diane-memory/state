@@ -10,7 +10,7 @@ agent, or the dashboard.
 - [Install](install.md) — one command, macOS and Linux.
 - [Quickstart](quickstart.md) — one machine, two agents, five minutes.
 - [Connect machines](connect.md) — several machines and cloud agents in one workspace.
-- [Pricing](pricing.md) — free on your machine and your server; the hosted cloud per person, agents never counted.
+- [Pricing](pricing.md) — free on your machine and your server; Personal and Team in the cloud; agents never counted.
 
 ## Use
 
