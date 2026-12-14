@@ -307,11 +307,13 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             f.index_delta(crate::edge::IndexDelta { wt: info.toplevel.clone(), repo: info.repo.clone(), rel: rel.to_string(), info: new.clone() });
         }
     }
-    let (base, recent, contested) = engine.read(|s| {
+    let (base, recent, contested, shared) = engine.read(|s| {
         let base = s.files.get(&res).and_then(|m| m.get(&info.toplevel)).cloned();
         let recent = agent.and_then(|a| s.touches.get(&res).and_then(|m| m.get(a)).map(|t| t.last_write)).unwrap_or(0).max(overlay(engine, agent.unwrap_or(""), "write", &res));
         let contested = s.conflicts.values().any(|c| c.status == "open" && c.resources.contains(&res));
-        (base, recent, contested)
+        // someone else has this file too: every write matters for whether the copies still match
+        let shared = s.touches.get(&res).map(|m| m.iter().any(|(o, t)| Some(o.as_str()) != agent && t.last_write > 0)).unwrap_or(false);
+        (base, recent, contested, shared)
     });
     // baseline: what the log last recorded for this worktree, else what the index had
     let old_hash = base.as_ref().map(|b| b.hash.clone()).or_else(|| old_idx.as_ref().map(|o| o.hash.clone()));
@@ -333,7 +335,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     let new_contract = new.as_ref().and_then(|n| n.contract.clone());
     let contract_changed = existed && old_contract.is_some() && old_contract != new_contract;
     if let Some(agent) = agent {
-        if now_ms() - recent < WRITE_DEDUP && !contract_changed && new.is_some() && !contested && base.is_some() {
+        if now_ms() - recent < WRITE_DEDUP && !contract_changed && new.is_some() && !contested && !shared && base.is_some() {
             engine.metrics.coalesced.fetch_add(1, Relaxed);
         } else {
             out.push(Body::Touched {
@@ -463,12 +465,16 @@ fn numstat(dir: &str) -> HashMap<String, (i64, i64)> {
     m
 }
 
+/// Who a change found on disk belongs to: the main session working in that worktree right now.
+/// Nobody when no agent there is live: a change made from outside (a person, a script, another
+/// worktree's agent copying files) must not be blamed on an agent that has ended or moved on.
 fn worktree_agent(engine: &Engine, path: &str) -> Option<String> {
+    let now = now_ms();
     engine.read(|s| {
         // a change found on disk belongs to the main session working there, not to its subagents
         let mut best: Option<&Agent> = None;
         for a in s.agents.values() {
-            if a.worktree.as_deref() != Some(path) || a.status == "ended" {
+            if a.worktree.as_deref() != Some(path) || a.status == "ended" || now - a.last_seen > 10 * 60_000 {
                 continue;
             }
             let better = match best {
@@ -479,8 +485,13 @@ fn worktree_agent(engine: &Engine, path: &str) -> Option<String> {
                 best = Some(a);
             }
         }
-        best.map(|a| a.id.clone()).or_else(|| s.worktrees.get(path).and_then(|w| w.agent.clone()))
+        best.map(|a| a.id.clone())
     })
+}
+
+/// For a commit: the live agent, else whoever last worked in the worktree.
+fn worktree_owner(engine: &Engine, path: &str) -> Option<String> {
+    worktree_agent(engine, path).or_else(|| engine.read(|s| s.worktrees.get(path).and_then(|w| w.agent.clone())))
 }
 
 fn scan_one(engine: &Engine, w: &mut WtScan) {
@@ -552,7 +563,7 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
                 author: f[1].to_string(),
                 ts: f[2].parse::<i64>().unwrap_or(0) * 1000,
                 files,
-                agent: agent.clone(),
+                agent: agent.clone().or_else(|| worktree_owner(engine, &dir)),
             });
         }
         commits.reverse();

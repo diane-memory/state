@@ -80,16 +80,23 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
     let now = ev.ts;
     let mut out = Vec::new();
     match &ev.body {
-        Body::Touched { agent, resource, action, .. } => {
+        Body::Touched { agent, resource, action, file, .. } => {
             let me = s.agent_label(agent);
             let write = action != "read";
             if write {
+                // the same text on both branches merges cleanly: not a conflict
+                let mine = file.as_ref().map(|f| f.hash.as_str());
+                let same_text = |o: &str| -> bool {
+                    let Some(h) = mine else { return false };
+                    let wt = s.agents.get(o).and_then(|a| a.worktree.clone());
+                    wt.and_then(|w| s.files.get(resource).and_then(|m| m.get(&w)).map(|f| f.hash == h)).unwrap_or(false)
+                };
                 // 1. two agents editing the same resource (typically in different worktrees)
                 // one problem per file however many agents pile in (pairs would grow quadratically)
                 let others: Vec<&String> = s
                     .touches
                     .get(resource)
-                    .map(|ts| ts.iter().filter(|(o, t)| *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o) && !same_family(s, agent, o)).map(|(o, _)| o).collect())
+                    .map(|ts| ts.iter().filter(|(o, t)| *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o) && !same_family(s, agent, o) && !same_text(o)).map(|(o, _)| o).collect())
                     .unwrap_or_default();
                 if !others.is_empty() {
                     let key = format!("overlap:{resource}");

@@ -415,3 +415,29 @@ fn in_a_shared_workspace_agents_belong_to_people_and_only_owners_stop_them() {
     assert!(c.authorize(&e, &ws, &artem, "note.send", &mut p).is_ok());
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn identities_stay_put_and_identical_copies_are_not_conflicts() {
+    let f = fixture("identity");
+    let e = &f.engine;
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    // an MCP server started outside any repository (Antigravity starts it in "/") is the live session
+    assert_eq!(crate::rpc::caller(e, &json!({"kind": "claude", "cwd": "/"})).unwrap(), claude);
+    // reading files in another worktree (an extra folder) does not move the agent there
+    hook(e, "claude", "s-claude", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r9", "tool_input": {"file_path": format!("{}/server/auth.ts", f.u)}}));
+    let wt = e.read(|s| s.agents.get(&claude).and_then(|a| a.worktree.clone())).unwrap();
+    assert!(wt.ends_with("/a"), "stayed in its own worktree: {wt}");
+    // the same new text on two branches merges cleanly: no overlap conflict
+    let text = "export interface LoginRequest {\n  email: string;\n  password: string;\n  remember: boolean;\n}\nrouter.post('/api/auth/login', h);\n";
+    for (kind, sid, dir) in [("claude", "s-claude", &f.a), ("codex", "s-codex", &f.u)] {
+        std::fs::write(Path::new(dir).join("server/auth.ts"), text).unwrap();
+        hook(e, kind, sid, dir, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": format!("e-{kind}"), "tool_input": {"file_path": format!("{dir}/server/auth.ts")}}));
+    }
+    let overlaps = e.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count());
+    assert_eq!(overlaps, 0, "identical copies are not a merge conflict");
+    // different text still is
+    std::fs::write(Path::new(&f.u).join("server/auth.ts"), format!("{text}// codex was here\n")).unwrap();
+    hook(e, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e-codex-2", "tool_input": {"file_path": format!("{}/server/auth.ts", f.u)}}));
+    let overlaps = e.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count());
+    assert_eq!(overlaps, 1, "different copies are");
+}

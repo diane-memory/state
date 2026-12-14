@@ -54,6 +54,16 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
     if let Some(a) = found {
         return Ok(a);
     }
+    // an MCP server started outside any repository (Antigravity starts it in "/"): it belongs
+    // to the agent of this kind that is working right now, not to a second identity
+    if wt.is_none() {
+        let live = engine.read(|s| {
+            s.agents.values().filter(|a| a.kind == kind && a.status != "ended" && a.worktree.is_some() && !a.session.starts_with("mcp") && !a.is_subagent()).max_by_key(|a| a.last_seen).map(|a| a.id.clone())
+        });
+        if let Some(a) = live {
+            return Ok(a);
+        }
+    }
     let local = engine.follower.lock().unwrap().as_ref().and_then(|f| f.local_agents.lock().unwrap().get(&(kind.to_string(), cwd.to_string())).cloned());
     if let Some(a) = local {
         return Ok(a);

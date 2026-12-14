@@ -23,14 +23,26 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 
 /// Ensure the agent exists and is current; returns its id and git context.
 pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (String, Option<GitInfo>, Vec<Body>) {
-    ensure_agent_as(engine, kind, session, cwd, None)
+    ensure_agent_as(engine, kind, session, cwd, None, true)
 }
 
 /// `role` names a subagent ("Explore", "general-purpose"…): it becomes its own agent, labelled
 /// after its parent's place.
-pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, role: Option<&str>) -> (String, Option<GitInfo>, Vec<Body>) {
+/// `may_move`: the call may move a known agent to another worktree. Only the start of a session
+/// or of a turn does: an agent that reads or edits files in another worktree (an extra folder it
+/// was given) still works where it started.
+pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, role: Option<&str>, may_move: bool) -> (String, Option<GitInfo>, Vec<Body>) {
     let id = agent_id(kind, session);
     let info = if cwd.is_empty() { None } else { engine.git_info(cwd) };
+    if !may_move {
+        let home = engine.read(|st| st.agents.get(&id).and_then(|a| a.worktree.clone().map(|w| (w, a.cwd.clone(), a.status.clone()))));
+        if let Some((w, home_cwd, status)) = home {
+            if info.as_ref().map(|i| i.toplevel != w).unwrap_or(true) {
+                let bodies = if status != "active" { vec![Body::AgentState { agent: id.clone(), status: "active".into() }] } else { vec![] };
+                return (id, engine.git_info(&engine.real(&home_cwd)), bodies);
+            }
+        }
+    }
     let cwd = &engine.ns(cwd);
     let wt = info.as_ref().map(|i| i.toplevel.clone());
     let branch = info.as_ref().map(|i| i.branch.clone());
@@ -414,7 +426,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     if session.is_empty() || session.starts_with('/') {
         return String::new();
     }
-    let (agent, info, mut bodies) = ensure_agent_as(engine, kind, &session, &cwd, role);
+    let (agent, info, mut bodies) = ensure_agent_as(engine, kind, &session, &cwd, role, hook == "SessionStart" || hook == "UserPromptSubmit");
     let idem = v.get("tool_use_id").and_then(|x| x.as_str()).map(|t| format!("{kind}:{session}:{hook}:{t}"));
 
     // ---- telemetry
