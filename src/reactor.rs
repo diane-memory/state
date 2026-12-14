@@ -114,6 +114,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     }
                     wt.and_then(|w| s.files.get(resource).and_then(|m| m.get(&w)).map(|f| f.hash == h)).unwrap_or(false)
                 };
+                // two sessions in one checkout edit one copy of the file: no branches to merge
+                let same_checkout = |o: &str| worktree.is_some() && s.agents.get(o).and_then(|a| a.worktree.as_ref()) == worktree.as_ref();
                 // 1. two agents editing the same resource (typically in different worktrees)
                 // one problem per file however many agents pile in (pairs would grow quadratically)
                 let others: Vec<&String> = if private_file(s, resource) {
@@ -136,6 +138,16 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                                 if live(s, o) {
                                     out.push(notify(o, "overlap", "warn", format!("{me} is now changing {} too, on another branch.", short(resource)), vec![resource.clone()], format!("c:{key}")));
                                 }
+                            }
+                        }
+                        None if others.iter().all(|o| same_checkout(o)) => {
+                            // one folder, one copy of the file: the risk is overwriting, not merging
+                            let mut agents: Vec<String> = others.iter().map(|o| o.to_string()).collect();
+                            agents.insert(0, agent.clone());
+                            out.push(conflict(key.clone(), "overlap", "warn", format!("Two sessions edit {} in the same folder", short(resource)), format!("{} and {me} share one copy of this file, so each can overwrite the other's edit. Let one finish first; this clears when only one is still editing.", them.join(", ")), agents, vec![resource.clone()], vec![]));
+                            out.push(notify(agent, "overlap", "warn", format!("{} is editing {} in this same folder. Re-read the file before each edit, or agree who goes first.", them.join(", "), short(resource)), vec![resource.clone()], format!("c:{key}")));
+                            for o in &others {
+                                out.push(notify(o, "overlap", "warn", format!("{me} is editing {} in this same folder. Re-read the file before each edit, or agree who goes first.", short(resource)), vec![resource.clone()], format!("c:{key}")));
                             }
                         }
                         None => {

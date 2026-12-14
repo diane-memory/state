@@ -489,6 +489,22 @@ fn worktree_agent(engine: &Engine, path: &str) -> Option<String> {
     })
 }
 
+/// In a checkout shared by several live sessions, a change found on disk belongs to the session
+/// whose own tool calls last wrote these files (within half an hour); when none did, to nobody
+/// rather than to a guess. None when the checkout is not shared: the caller keeps its usual pick.
+fn shared_writer(engine: &Engine, path: &str, res: &[String]) -> Option<Option<String>> {
+    let now = now_ms();
+    let (mains, all): (usize, Vec<String>) = engine.read(|s| {
+        let live: Vec<&Agent> = s.agents.values().filter(|a| a.worktree.as_deref() == Some(path) && a.status != "ended" && now - a.last_seen < 10 * 60_000).collect();
+        (live.iter().filter(|a| !a.is_subagent()).count(), live.iter().map(|a| a.id.clone()).collect())
+    });
+    if mains < 2 {
+        return None;
+    }
+    let last = |a: &str| -> Ms { engine.read(|s| res.iter().map(|r| s.touches.get(r).and_then(|m| m.get(a)).map(|t| t.last_write).unwrap_or(0)).max().unwrap_or(0)).max(res.iter().map(|r| overlay(engine, a, "write", r)).max().unwrap_or(0)) };
+    Some(all.into_iter().map(|a| (last(&a), a)).filter(|(t, _)| *t > now - 30 * 60_000).max().map(|(_, a)| a))
+}
+
 /// For a commit: the live agent, else whoever last worked in the worktree.
 fn worktree_owner(engine: &Engine, path: &str) -> Option<String> {
     worktree_agent(engine, path).or_else(|| engine.read(|s| s.worktrees.get(path).and_then(|w| w.agent.clone())))
@@ -538,7 +554,8 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
         agent_for_files = None;
     }
     for rel in &check {
-        bodies.extend(observe_write(engine, agent_for_files.as_deref(), &w.info, rel, "git"));
+        let who = shared_writer(engine, &dir, &[file_res(&w.info.repo, rel)]).unwrap_or_else(|| agent_for_files.clone());
+        bodies.extend(observe_write(engine, who.as_deref(), &w.info, rel, "git"));
     }
 
     // commits since the last scan
@@ -554,6 +571,10 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
                 continue;
             }
             let files: Vec<String> = lines.map(|l| l.trim()).filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
+            let by = match shared_writer(engine, &dir, &files.iter().map(|f| file_res(&w.info.repo, f)).collect::<Vec<_>>()) {
+                Some(who) => who,
+                None => agent.clone().or_else(|| worktree_owner(engine, &dir)),
+            };
             commits.push(CommitRec {
                 sha: f[0].to_string(),
                 repo: w.info.repo.clone(),
@@ -563,7 +584,7 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
                 author: f[1].to_string(),
                 ts: f[2].parse::<i64>().unwrap_or(0) * 1000,
                 files,
-                agent: agent.clone().or_else(|| worktree_owner(engine, &dir)),
+                agent: by,
             });
         }
         commits.reverse();

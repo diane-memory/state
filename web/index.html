@@ -688,6 +688,14 @@ function couplingMap(agents) {
     e.changed = e.changed || !!l.change;
     edges.set(k, e);
   }
+  // A→B and B→A share one line: draw it once with an arrow at each end and one label
+  for (const [k, e] of [...edges]) {
+    const back = edges.get(e.b + "→" + e.a);
+    if (!back || back === e || !edges.has(k)) continue;
+    for (const f of back.files) if (!e.files.includes(f)) e.files.push(f);
+    e.open = e.open || back.open; e.done = e.done || back.done; e.changed = e.changed || back.changed; e.both = true;
+    edges.delete(e.b + "→" + e.a);
+  }
   if (!edges.size) return `<div class="faint small" style="margin-bottom:6px">Their work doesn't overlap right now — nobody depends on anybody's changes.</div>`;
   const involved = agents.filter(a => [...edges.values()].some(e => e.a === who(a.id) || e.b === who(a.id)));
   const n = involved.length, W = 880, H = n <= 2 ? 120 : 230;
@@ -707,14 +715,16 @@ function couplingMap(agents) {
     const state = e.open ? "not handled yet" : e.done ? "handled" : e.changed ? "changed — check" : "no change yet";
     const mx = (sx + ex) / 2, my = (sy + ey) / 2;
     const label = e.files.slice(0, 2).join(", ") + (e.files.length > 2 ? ` +${e.files.length - 2}` : "");
-    return `<line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="${col}" stroke-width="${e.open ? 2 : 1.4}" marker-end="url(#arr-${e.open ? "r" : e.changed && !e.done ? "o" : "g"})"/>
+    const m = e.open ? "r" : e.changed && !e.done ? "o" : "g";
+    const s0x = e.both ? x1 + ux * 16 : sx, s0y = e.both ? y1 + uy * 16 : sy;
+    return `<line x1="${s0x}" y1="${s0y}" x2="${ex}" y2="${ey}" stroke="${col}" stroke-width="${e.open ? 2 : 1.4}" marker-end="url(#arr-${m})"${e.both ? ` marker-start="url(#arr-${m})"` : ""}/>
       <text x="${mx}" y="${my - 8}" text-anchor="middle" class="edge">${esc(label)}</text>
       <text x="${mx}" y="${my + 16}" text-anchor="middle" class="edge-state" fill="${col}">${state}</text>`;
   }).join("");
   const nodes = involved.map(a => { const [x, y] = pos[who(a.id)]; return `<g class="ag" data-agent-link="${a.id}"><circle cx="${x}" cy="${y}" r="7" fill="${color(a)}"/><text x="${x}" y="${y + 24}" text-anchor="middle">${esc(who(a.id))}</text><text x="${x}" y="${y + 39}" text-anchor="middle" class="sw">${esc(statusWord(a))}</text></g>`; }).join("");
   const marker = (id, c) => `<marker id="arr-${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`;
   return `<svg class="map" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" style="height:${H}px"><defs>${marker("r", "var(--red)")}${marker("o", "var(--orange)")}${marker("g", "var(--faint)")}</defs>${lines}${nodes}</svg>
-    <div class="faint small">An arrow goes from the agent who changed something to the agent whose work depends on it; the label says which files.</div>`;
+    <div class="faint small">An arrow goes from the agent who changed something to the agent whose work depends on it (both ways when each depends on the other); the label says which files.</div>`;
 }
 
 // ------------------------------------------------------------------ pages

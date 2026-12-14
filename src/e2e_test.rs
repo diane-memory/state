@@ -526,4 +526,11 @@ fn review_fixes_hold() {
     }
     let overlaps = e.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count());
     assert_eq!(overlaps, 1, "same checkout, same file: that is a real overlap");
+    let title = e.read(|s| s.conflicts.values().find(|c| c.kind == "overlap" && c.status == "open").map(|c| c.title.clone()).unwrap_or_default());
+    assert!(title.starts_with("Two sessions edit"), "one folder is not 'several branches': {title}");
+    // it clears once only one of them is still editing
+    e.commit("test", None, vec![crate::model::Body::AgentState { agent: crate::hooks::agent_id("codex", "s-codex-2"), status: "idle".into() }]).unwrap();
+    e.tick();
+    let overlaps = e.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count());
+    assert_eq!(overlaps, 0, "one editor left: nothing to coordinate");
 }

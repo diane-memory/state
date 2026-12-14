@@ -426,6 +426,7 @@ pub fn attention(engine: &Engine) -> Vec<Value> {
         for c in s.conflicts.values().filter(|c| c.status == "open") {
             let kind = match c.kind.as_str() {
                 "dependency" => "Breaking change",
+                "overlap" if c.title.starts_with("Two sessions") => "Same file, same folder",
                 "overlap" => "Same file on several branches",
                 "claim_violation" => "Edited a locked file",
                 "contradiction" => "Decisions disagree",
@@ -441,7 +442,27 @@ pub fn attention(engine: &Engine) -> Vec<Value> {
                     _ => {}
                 }
             }
-            out.push((sev(&c.severity), c.created, json!({"id": format!("problem:{}", c.id), "kind": kind, "severity": c.severity, "title": c.title, "detail": c.detail, "agents": c.agents, "resources": c.resources.iter().map(|r| short(r)).collect::<Vec<_>>(), "since": c.created, "actions": actions})));
+            // for the same file on several branches: say who has it where, and in what state
+            let mut detail = c.detail.clone();
+            let one_folder = c.agents.iter().filter_map(|a| s.agents.get(a)).filter_map(|a| a.worktree.as_ref()).collect::<BTreeSet<_>>().len() <= 1;
+            if c.kind == "overlap" && !one_folder {
+                let rel = c.resources.first().and_then(|r| r.strip_prefix("file:")).and_then(|r| r.split_once('/')).map(|(_, p)| p.to_string()).unwrap_or_default();
+                let mut sides = Vec::new();
+                let mut seen = BTreeSet::new();
+                for a in &c.agents {
+                    let Some(w) = s.agents.get(a).and_then(|x| x.worktree.as_ref()).and_then(|w| s.worktrees.get(w)) else { continue };
+                    if !seen.insert(w.path.clone()) {
+                        continue;
+                    }
+                    let state = if w.dirty.iter().any(|d| d.path == rel) { "not committed yet" } else if w.ahead > 0 { "committed, not merged" } else { "no change left" };
+                    sides.push(format!("{} on {} ({state})", label(a), if w.branch.is_empty() { "a detached checkout" } else { &w.branch }));
+                    actions.insert(actions.len().min(1), open_act(&format!("See changes on {}", if w.branch.is_empty() { "it" } else { &w.branch }), "diff", &w.path));
+                }
+                if !sides.is_empty() {
+                    detail = format!("{}. Whoever merges second will have to combine both versions; agree who goes first, or let one side take the other's change before merging.", sides.join("; "));
+                }
+            }
+            out.push((sev(&c.severity), c.created, json!({"id": format!("problem:{}", c.id), "kind": kind, "severity": c.severity, "title": c.title, "detail": detail, "agents": c.agents, "resources": c.resources.iter().map(|r| short(r)).collect::<Vec<_>>(), "since": c.created, "actions": actions})));
         }
         for a in s.agents.values() {
             if let Some(p) = &a.paused {
@@ -453,7 +474,8 @@ pub fn attention(engine: &Engine) -> Vec<Value> {
                 let oldest = waiting.iter().map(|n| n.created).min().unwrap_or(now);
                 let quiet = a.status == "idle";
                 out.push((if waiting.iter().any(|n| n.severity == "high") { 1 } else { 2 }, oldest, json!({
-                    "id": format!("waiting:{}", a.id), "kind": "Message not read", "severity": "warn",
+                    // a quiet agent reads them when it next runs; only urgent ones are worth a wake-up now
+                    "id": format!("waiting:{}", a.id), "kind": "Message not read", "severity": if quiet && !waiting.iter().any(|n| n.severity == "high") { "info" } else { "warn" },
                     "title": format!("{} has {} unread message{}", label(&a.id), waiting.len(), if waiting.len() == 1 { "" } else { "s" }),
                     "detail": if quiet { format!("It has been quiet for {} min, so it will only see {} the next time it runs — state cannot start an agent by itself. Latest: {}", (now - a.last_seen) / 60_000, if waiting.len() == 1 { "it" } else { "them" }, waiting[0].text) } else { format!("Latest: {}", waiting[0].text) },
                     "agents": [a.id], "resources": [], "since": oldest,
