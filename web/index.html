@@ -249,12 +249,14 @@ if (LINK_TOKEN) history.replaceState(null, "", location.pathname + "#home");
 // a new link opened in the same tab only changes the fragment: start over with it
 window.addEventListener("hashchange", () => { if (location.hash.startsWith("#token=")) location.reload(); });
 // ------------------------------------------------------------------ state
-const PAGES = [["home", "Home"], ["activity", "Activity"], ["work", "Tasks & locks"], ["branches", "Branches"], ["knowledge", "Decisions & notes"], ["affects", "Who affects whom"]];
+const PAGES = [["home", "Home"], ["agents", "Agents"], ["activity", "Activity"], ["work", "Tasks & locks"], ["branches", "Branches"], ["knowledge", "Decisions & notes"], ["affects", "Who affects whom"]];
 let S = null, EVENTS = [], AGENT = null, FILE = null, live = false;
 let route = parseRoute();
 let actFilter = "", actMode = "highlights", showHandled = false, openThreads = new Set(), openInput = null, sentLog = [];
 const store = { get(k, d) { try { const v = localStorage.getItem("state:" + k); return v === null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem("state:" + k, JSON.stringify(v)); } catch {} } };
 let seen = store.get("seen", null);
+// who is looking (the "Mine" filter) and the Agents page's choices
+let ME = null, agentsMine = store.get("agentsMine", false), agentsEnded = false;
 // the local daemon can serve several workspaces (one per shared repository): which one is shown
 let WS = BASE === "/" ? store.get("workspace", "") : "", SPACES = [];
 const firstSeen = seen ? Object.assign({}, seen) : null;
@@ -277,7 +279,7 @@ function setQuery(page, params) {
 }
 function backLink(fallbackPage, fallbackLabel) {
   if (backTo && !backTo.startsWith("#" + route.page)) {
-    const name = {home: "Workspace", activity: "Activity", work: "Tasks", branches: "Branches", knowledge: "Decisions & notes", affects: "Who affects whom", agent: "Agent", branch: "Branch", file: "File", diff: "Changes"}[backTo.slice(1).split(/[/?]/)[0]] || "Back";
+    const name = {home: "Workspace", agents: "Agents", activity: "Activity", work: "Tasks", branches: "Branches", knowledge: "Decisions & notes", affects: "Who affects whom", agent: "Agent", branch: "Branch", file: "File", diff: "Changes"}[backTo.slice(1).split(/[/?]/)[0]] || "Back";
     return `<a class="link" data-back>← ${esc(name)}</a>`;
   }
   return `<a class="link" data-go="${fallbackPage}">← ${esc(fallbackLabel)}</a>`;
@@ -364,6 +366,7 @@ async function load() {
   const [snap, evs, extra] = await Promise.all(jobs);
   const before = S ? new Set(S.attention.map(a => a.id)) : null;
   S = snap; EVENTS = evs;
+  if (ME === null) { ME = {}; rpc("whoami").then(m => { ME = m || {}; render(); }).catch(() => {}); }
   if (r.page === "agent") AGENT = extra; if (r.page === "file") FILE = extra; if (r.page === "diff") DIFF = extra; if (r.page === "branch") BRANCH = extra; if (r.page === "activity") ACT = extra;
   if (seen === null) { seen = {v: S.version, t: Date.now()}; store.set("seen", seen); }
   if (before) notifyNew(before);
@@ -391,7 +394,7 @@ function renderNav() {
   const activeAgents = S.agents.filter(a => a.status !== "ended" && inProj(a));
   const projs = projects();
   const tc = document.getElementById("top-count"); if (tc) { tc.textContent = att ? `${att} need you` : ""; tc.className = "count" + (att ? " hot" : ""); }
-  const counts = {home: att || "", work: S.tasks.filter(t => ["open", "claimed", "blocked"].includes(t.status)).length + S.claims.length || "", branches: S.worktrees.length || "", knowledge: S.memories.filter(m => m.status === "stale").length || "", affects: unhandled() || ""};
+  const counts = {home: att || "", agents: S.agents.filter(a => a.status === "active" && inProj(a)).length || "", work: S.tasks.filter(t => ["open", "claimed", "blocked"].includes(t.status)).length + S.claims.length || "", branches: S.worktrees.length || "", knowledge: S.memories.filter(m => m.status === "stale").length || "", affects: unhandled() || ""};
   const attOf = id => S.attention.filter(x => (x.agents || []).includes(id)).length;
   const notifyOn = store.get("notify", false);
   document.getElementById("nav").innerHTML = `
@@ -454,7 +457,7 @@ function render() {
   const el = document.getElementById("page");
   const focusId = document.activeElement && document.activeElement.id;
   const vals = {}; el.querySelectorAll("input[id], select[id]").forEach(i => vals[i.id] = i.value);
-  const pages = {home, activity, work, branches, knowledge, affects, agent: agentPage, file: filePage, diff: diffPage, branch: branchPage, system};
+  const pages = {home, agents: agentsPage, activity, work, branches, knowledge, affects, agent: agentPage, file: filePage, diff: diffPage, branch: branchPage, system};
   el.innerHTML = (pages[route.page] || home)();
   for (const [id, v] of Object.entries(vals)) { const i = document.getElementById(id); if (i) i.value = v; }
   if (focusId && document.getElementById(focusId)) document.getElementById(focusId).focus();
@@ -850,6 +853,75 @@ function knowledge() {
     </div>`).join("") : `<div class="empty">No shared notes yet.</div>`}`;
 }
 
+// ------------------------------------------------------------------ agents
+const isMine = a => !ME || (!ME.owner && !ME.machine) ? true : ME.owner ? a.owner === ME.owner : (a.cwd || "").startsWith(ME.machine + ":");
+// a subagent's session is "<parent session>/<its id>"
+const parentOf = a => { const i = (a.session || "").indexOf("/"); if (i < 0) return null; const ps = a.session.slice(0, i); const p = S.agents.find(x => x.session === ps && x.kind === a.kind); return p ? p.id : null; };
+const groupBy = (list, key) => { const m = new Map(); for (const x of list) { const k = key(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return [...m.entries()]; };
+
+function agentsPage() {
+  const all = S.agents.filter(inProj);
+  const people = new Set(all.map(a => a.owner).filter(Boolean));
+  const fresh = a => a.status !== "ended" || Date.now() - a.last_seen < 6 * 3600e3;
+  const list = all.filter(a => (!agentsMine || isMine(a)) && (agentsEnded || fresh(a)));
+  const hiddenEnded = all.filter(a => (!agentsMine || isMine(a)) && !fresh(a)).length;
+  const ids = new Set(list.map(a => a.id));
+  const kids = {}, roots = [];
+  for (const a of list) { const p = parentOf(a); if (p && ids.has(p)) (kids[p] = kids[p] || []).push(a); else roots.push(a); }
+  const attOf = id => S.attention.filter(x => (x.agents || []).includes(id)).length;
+  const row = (a, depth) => {
+    const i = a.intention || {}, plan = i.plan || [], now = plan.find(p => p.status === "in_progress");
+    const what = a.paused ? `<span style="color:var(--orange)">Paused: ${esc(a.paused.reason || "by you")}</span>` : now ? esc(now.text) : i.text ? esc(i.text) : `<span class="faint">no stated goal</span>`;
+    return `<div class="row" style="padding-left:${8 + depth * 22}px" data-agent-link="${a.id}">
+      <span class="dot ${agentStatus(a)}"></span>
+      <div class="main"><span class="title">${depth ? "↳ " : ""}${esc(who(a.id))}</span> <span class="faint small mono">${esc(a.branch || "")}</span>
+        <div class="faint small clip">${what}${plan.length ? ` · ${plan.filter(p => p.status === "completed").length}/${plan.length}` : ""}${a.editing && a.editing.length ? ` · ${plural(a.editing.length, "file")} changed` : ""}</div></div>
+      <span class="side">${attOf(a.id) ? tag(attOf(a.id) + " need you", "red") + " " : ""}${a.status === "active" ? "now" : ago(a.last_seen)}</span>
+    </div>` + (kids[a.id] || []).sort((x, y) => y.last_seen - x.last_seen).map(k => row(k, depth + 1)).join("");
+  };
+  const tree = groupBy(roots.sort((x, y) => y.last_seen - x.last_seen), a => a.owner_name || (people.size ? "Not linked to a person" : "")).map(([person, as]) => `
+    ${person ? `<h3 style="margin:18px 0 4px;font-size:14px;font-weight:600">${esc(person)} <span class="faint small">${plural(as.length + as.reduce((n, a) => n + (kids[a.id] || []).length, 0), "agent")}</span></h3>` : ""}
+    ${groupBy(as, a => a.repo || "").map(([repo, xs]) => `<div class="faint small" style="margin:8px 0 2px">${esc(repo ? pname(repo) : "no repository")}</div>${xs.map(a => row(a, 0)).join("")}`).join("")}`).join("");
+
+  // who depends on whom: one line per pair of agents, from the impact map
+  const pairs = new Map();
+  for (const l of (S.impact && S.impact.links) || []) {
+    if (!l.aid || !l.bid || !ids.has(l.aid) && !ids.has(l.bid)) continue;
+    const k = l.bid + "|" + l.aid;
+    const g = pairs.get(k) || {a: l.aid, b: l.bid, files: new Set(), open: 0, changed: false};
+    g.files.add(l.same ? l.r : `${l.d} → ${l.r}`);
+    g.open += (l.conflicts || []).filter(c => c.status === "open").length;
+    g.changed = g.changed || !!l.change;
+    pairs.set(k, g);
+  }
+  const deps = [...pairs.values()].sort((x, y) => y.open - x.open || y.changed - x.changed || y.files.size - x.files.size);
+
+  // timeline: one lane per agent, a tick per step, last two hours
+  const span = 2 * 3600e3, t0 = Date.now() - span;
+  const lanes = list.filter(a => a.last_seen >= t0).slice(0, 14);
+  const ticks = id => EVENTS.filter(e => e.actor === id && e.ts >= t0);
+  const color = k => ({conflict_opened: "var(--red)", contract_changed: "var(--orange)", decision_recorded: "#4f6bed", commit: "#0f9d58", notified: "var(--yellow)"})[k] || "var(--faint)";
+  const timeline = lanes.length ? `<div style="position:relative;margin-top:6px">${lanes.map(a => `<div class="row small" style="align-items:center"><span class="clip" style="width:190px;flex:none"><a class="link" data-agent-link="${a.id}">${esc(who(a.id))}</a></span>
+      <div style="position:relative;flex:1;height:14px;border-bottom:1px solid var(--line)">${ticks(a.id).map(e => `<i title="${esc(clock(e.ts) + " " + e.text)}" style="position:absolute;left:${((e.ts - t0) / span * 100).toFixed(2)}%;bottom:0;width:2px;height:${["touched", "intention"].includes(e.kind) ? 6 : 12}px;background:${color(e.kind)}"></i>`).join("")}</div></div>`).join("")}
+    <div class="faint small" style="display:flex;justify-content:space-between;margin-left:202px"><span>2 h ago</span><span>1 h ago</span><span>now</span></div></div>` : `<div class="empty">Nobody did anything in the last two hours.</div>`;
+
+  return `
+  <h1>Agents</h1>
+  <div class="sub">Everyone working in this workspace: by person and project, with the subagents each session started, who depends on whom, and when they were busy.</div>
+  <div class="toolbar"><span class="seg">
+    <button data-agents-mine="0" class="${agentsMine ? "" : "on"}">All</button><button data-agents-mine="1" class="${agentsMine ? "on" : ""}">Mine</button></span>
+    ${hiddenEnded || agentsEnded ? `<button class="btn" data-agents-ended="1">${agentsEnded ? "Hide finished" : `Show ${hiddenEnded} finished`}</button>` : ""}</div>
+  <h2>Working <span class="n">${list.length}</span></h2>
+  ${list.length ? tree : `<div class="empty">${agentsMine ? "None of your agents are here yet." : "No agents yet."}</div>`}
+  <h2>Who depends on whom <span class="n">${deps.length}</span></h2>
+  <div class="sub">Each line starts with the agent that could be affected by the other's work.</div>
+  ${deps.length ? deps.map(g => `<div class="flow"><div class="line">${agentLink(g.b)} <span class="muted">depends on</span> ${agentLink(g.a)}
+      ${g.open ? tag(plural(g.open, "open problem"), "red") : g.changed ? tag("API changed — check", "orange") : ""}</div>
+      <div class="why mono">${[...g.files].slice(0, 4).map(esc).join(" · ")}${g.files.size > 4 ? ` +${g.files.size - 4}` : ""}</div></div>`).join("") : `<div class="empty">Nobody's work touches anybody else's right now.</div>`}
+  <h2>Timeline <span class="n">last 2 hours</span></h2>
+  ${timeline}`;
+}
+
 function affects() {
   const im = S.impact || {links: [], files: []};
   const groups = [];
@@ -1060,6 +1132,8 @@ function bind(root) {
   bindLinks(root);
   const on = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.onclick = e => { e.stopPropagation(); fn(el); });
   on("[data-go]", el => go(el.dataset.go));
+  on("[data-agents-mine]", el => { agentsMine = el.dataset.agentsMine === "1"; store.set("agentsMine", agentsMine); render(); });
+  on("[data-agents-ended]", () => { agentsEnded = !agentsEnded; render(); });
   on("[data-thread]", el => { const r = +el.dataset.thread; openThreads.has(r) ? openThreads.delete(r) : openThreads.add(r); render(); });
   on("[data-act]", el => {
     const item = S.attention.find(a => a.id === el.dataset.act) || (AGENT && AGENT.attention && AGENT.attention.find(a => a.id === el.dataset.act));
@@ -1189,7 +1263,7 @@ document.addEventListener("keydown", e => {
   if (typing || document.getElementById("overlay").classList.contains("on")) return;
   if (e.key === "/") { e.preventDefault(); openPalette(); return; }
   if (e.key === "g") { gPrefix = true; setTimeout(() => gPrefix = false, 800); return; }
-  if (gPrefix) { const map = {h: "home", a: "activity", t: "work", b: "branches", d: "knowledge", w: "affects", s: "system"}; if (map[e.key]) go(map[e.key]); gPrefix = false; }
+  if (gPrefix) { const map = {h: "home", g: "agents", a: "activity", t: "work", b: "branches", d: "knowledge", w: "affects", s: "system"}; if (map[e.key]) go(map[e.key]); gPrefix = false; }
 });
 
 document.addEventListener("click", e => { if (picker && !e.target.closest(".picker")) { picker = null; render(); } });

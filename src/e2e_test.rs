@@ -338,6 +338,13 @@ fn subagents_are_agents_of_their_own() {
     hook(e, "claude", "parent-1", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "w2", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}, "agent_id": "ab12", "agent_type": "Explore"}));
     let overlaps = e.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count());
     assert_eq!(overlaps, 0, "a session and its own subagent never conflict");
+    // nor are they two parties in the impact map
+    let fam: std::collections::BTreeSet<String> = e.read(|s| s.agents.values().filter(|a| a.family() == "parent-1").map(|a| s.agent_label(&a.id)).collect());
+    let snap: serde_json::Value = serde_json::from_slice(&crate::view::snapshot_body(e)).unwrap();
+    let snap = if snap["result"].is_object() { snap["result"].clone() } else { snap };
+    for l in snap["impact"]["links"].as_array().expect("impact links") {
+        assert!(!(fam.contains(l["a"].as_str().unwrap()) && fam.contains(l["b"].as_str().unwrap())), "{l}");
+    }
     hook(e, "claude", "parent-1", &f.a, json!({"hook_event_name": "SubagentStop", "agent_id": "ab12", "agent_type": "Explore"}));
     let sub = e.read(|s| s.agents.values().find(|a| a.name.ends_with("· Explore")).map(|a| a.status.clone()));
     assert_eq!(sub.as_deref(), Some("ended"));

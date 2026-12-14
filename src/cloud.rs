@@ -617,6 +617,10 @@ async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
         Err(r) => return r,
     };
     let method = body["method"].as_str().unwrap_or("").to_string();
+    // who is looking: the dashboard's "Mine" filter
+    if method == "whoami" {
+        return Json(json!({"ok": true, "result": {"owner": info.owner, "name": info.owner_name.clone().unwrap_or(info.name.clone()), "role": info.role}})).into_response();
+    }
     if let Err(m) = c.authorize(&e, &ws, &info, &method, &mut body["params"]) {
         return deny(StatusCode::FORBIDDEN, &m);
     }

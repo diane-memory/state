@@ -63,12 +63,18 @@ pub fn display_labels(s: &State) -> BTreeMap<String, String> {
     for a in s.agents.values() {
         groups.entry(a.name.as_str()).or_default().push(a);
     }
+    // a workspace shared by several people says whose agent it is
+    let people = s.agents.values().filter_map(|a| a.owner.as_ref()).collect::<BTreeSet<_>>().len();
     let mut out = BTreeMap::new();
     for (name, mut list) in groups {
         list.sort_by_key(|a| a.first_seen);
         let many = list.len() > 1;
         for (i, a) in list.iter().enumerate() {
-            out.insert(a.id.clone(), if many { format!("{name} #{}", i + 1) } else { name.to_string() });
+            let base = if many { format!("{name} #{}", i + 1) } else { name.to_string() };
+            out.insert(a.id.clone(), match (&a.owner_name, people > 1) {
+                (Some(o), true) => format!("{o} · {base}"),
+                _ => base,
+            });
         }
     }
     out
@@ -327,6 +333,9 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
             }
         }
     }
+    // a session and its own subagents are one piece of work, not two parties
+    let family = |x: &str| s.agents.get(x).map(|g| format!("{}:{}", g.kind, g.family())).unwrap_or_else(|| x.to_string());
+    raw.retain(|(a, _, _, _, _, b, _, _)| family(a) != family(b));
     let total_links = raw.len();
     raw.sort_by_cached_key(|(_, _, r, _, _, b, _, _)| {
         let changed = s.contract_changes.get(r).filter(|cc| cc.ts >= since).map(|cc| cc.ts).unwrap_or(0);
@@ -338,7 +347,7 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
         .map(|(a, how_a, r, via, d, b, how_b, same)| {
             // only the problems that involve the affected agent
             let cs: Vec<Value> = s.conflicts.values().filter(|c| c.resources.iter().any(|x| *x == r) && c.agents.iter().any(|x| *x == b) && (c.status == "open" || now - c.created < 6 * 3600_000)).map(|c| json!({"id": c.id, "title": c.title, "status": c.status, "kind": c.kind})).collect();
-            json!({"a": label(&a), "how_a": how_a, "r": short(&r), "via": via, "d": short(&d), "b": label(&b), "how_b": how_b, "same": same, "change": change_of(&r), "conflicts": cs})
+            json!({"aid": a.clone(), "bid": b.clone(), "a": label(&a), "how_a": how_a, "r": short(&r), "via": via, "d": short(&d), "b": label(&b), "how_b": how_b, "same": same, "change": change_of(&r), "conflicts": cs})
         })
         .collect();
 
@@ -457,7 +466,11 @@ pub fn attention(engine: &Engine) -> Vec<Value> {
                 }
                 if let Some(w) = a.worktree.as_ref().and_then(|w| s.worktrees.get(w)) {
                     let woke = engine.wakes.lock().unwrap().runs.get(&a.id).cloned();
-                    if !w.dirty.is_empty() && now - a.last_seen > 10 * 60_000 && !woke.as_ref().map(|r| r.status == "running").unwrap_or(false) {
+                    // one owner per worktree: its latest main agent, and only when nobody there is busy
+                    // (a subagent's leftovers belong to the session that started it)
+                    let latest = s.agents.values().filter(|o| o.worktree == a.worktree && !o.is_subagent()).max_by_key(|o| o.last_seen).map(|o| o.id == a.id).unwrap_or(false);
+                    let busy = s.agents.values().any(|o| o.id != a.id && o.worktree == a.worktree && o.status != "ended" && now - o.last_seen < 10 * 60_000);
+                    if latest && !busy && !w.dirty.is_empty() && now - a.last_seen > 10 * 60_000 && !woke.as_ref().map(|r| r.status == "running").unwrap_or(false) {
                         let last = woke.filter(|r| !r.report.is_empty()).map(|r| format!(" Last time it was woken it said: {}", crate::reactor::clip(&r.report, 240))).unwrap_or_default();
                         out.push((2, a.last_seen, json!({"id": format!("dirty:{}", a.id), "kind": "Uncommitted work", "severity": "info",
                             "title": format!("{} stopped with {} uncommitted file{} on {}", label(&a.id), w.dirty.len(), if w.dirty.len() == 1 { "" } else { "s" }, w.branch),

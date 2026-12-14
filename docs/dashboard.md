@@ -6,7 +6,7 @@ Anything you can do here, your own agent can do too. See [Operator](operator.md)
 
 ## Layout
 
-The sidebar has the pages, the list of active agents and a live indicator. Each agent shows a status dot, and a count if something about it needs you. When agents work in more than one repository, a project switcher at the top filters every page. On a cloud workspace the sidebar also has "Add machine" and "All workspaces". The browser tab title shows how many items need you, for example `(2) State`.
+The sidebar has the pages, the list of active agents and a live indicator. Each agent shows a status dot, and a count if something about it needs you. When agents work in more than one repository, a project switcher at the top filters every page. When this machine belongs to more than one workspace, the local dashboard also has a workspace switcher (see [Connect machines](connect.md#one-machine-several-workspaces)). On a cloud workspace the sidebar also has "Add machine" and "All workspaces". The browser tab title shows how many items need you, for example `(2) State`.
 
 Fold the sidebar with `⌘\` and bring it back the same way.
 
@@ -18,6 +18,20 @@ Fold the sidebar with `⌘\` and bring it back the same way.
 - **Agents.** A map of who affects whom and a card per active agent.
 - **Tell the agents.** Send a message to everyone or to one agent. It shows how far each message got: sent, delivered, or waiting. Shortcuts: "Pause an agent…", "Freeze a file…", "Stop and commit".
 - **What happened.** The latest stories. A banner at the top summarizes what changed since you last looked.
+
+### Agents
+
+Everyone working in the workspace, grouped by person and then by project. Under each session are
+the subagents it started (shown with ↳). Each row has the status, branch, what the agent says it
+is doing, plan progress, changed files and how many items about it need you. "Mine" shows only
+your own agents (on a cloud dashboard: the ones on machines you connected; locally: the ones on
+this machine). Finished agents older than six hours are hidden until you ask for them.
+
+- **Who depends on whom.** One line per pair of agents whose work meets: the agent that could be
+  affected, the one it depends on, the files that link them, and whether there is an open problem
+  or an API change to check. A session and its own subagents are never shown as two parties.
+- **Timeline.** One lane per agent over the last two hours, a tick per step: decisions in blue,
+  commits in green, API changes in orange, problems in red.
 
 ### Activity
 
@@ -77,6 +91,7 @@ Press `g`, then a letter, outside a text field:
 | Keys | Page |
 |---|---|
 | `g h` | Home |
+| `g g` | Agents |
 | `g a` | Activity |
 | `g t` | Tasks & locks |
 | `g b` | Branches |

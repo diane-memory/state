@@ -56,6 +56,8 @@ struct Rx {
     py_used: Regex,
     next_method: Regex,
     ws: Regex,
+    rs_path: Regex,
+    rs_group: Regex,
 }
 
 fn rx() -> &'static Rx {
@@ -71,6 +73,8 @@ fn rx() -> &'static Rx {
         py_used: Regex::new(r#"\b(?:requests|httpx|client|session)\.(?:get|post|put|patch|delete)\(\s*f?['"]([^'"]+)['"]"#).unwrap(),
         next_method: Regex::new(r"export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE)\b").unwrap(),
         ws: Regex::new(r"\s+").unwrap(),
+        rs_path: Regex::new(r"\b(crate|super|self)::((?:[a-z_][a-z0-9_]*::)*[A-Za-z_][A-Za-z0-9_]*)").unwrap(),
+        rs_group: Regex::new(r"\b(crate|super|self)::\{([^}]*)\}").unwrap(),
     })
 }
 
@@ -327,6 +331,49 @@ fn resolve_py(from_rel: &str, dots: &str, module: &str, names: &str, exists: &dy
     out
 }
 
+/// The folder of the crate a Rust file belongs to (the nearest one up with main.rs or lib.rs).
+fn rs_crate_root(rel: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
+    let mut d = Path::new(rel).parent();
+    while let Some(dir) = d {
+        let ds = dir.to_str().unwrap_or("");
+        let join = |f: &str| if ds.is_empty() { f.to_string() } else { format!("{ds}/{f}") };
+        if exists(&join("main.rs")) || exists(&join("lib.rs")) {
+            return Some(ds.to_string());
+        }
+        d = dir.parent();
+    }
+    None
+}
+
+/// `crate::git::resolve` used in `src/hooks.rs` → `src/git.rs` (the longest module path that is
+/// a file: `a/b.rs`, `a/b/mod.rs`, then `a.rs`, `a/mod.rs`).
+fn resolve_rs(rel: &str, root: &str, base: &str, path: &[&str], exists: &dyn Fn(&str) -> bool) -> Option<String> {
+    let me: Vec<String> = {
+        let inner = rel.strip_prefix(root).unwrap_or(rel).trim_start_matches('/').trim_end_matches(".rs");
+        let mut segs: Vec<String> = inner.split('/').map(|x| x.to_string()).collect();
+        if matches!(segs.last().map(|x| x.as_str()), Some("mod" | "main" | "lib")) {
+            segs.pop();
+        }
+        segs
+    };
+    let mut segs: Vec<String> = match base {
+        "crate" => vec![],
+        "self" => me.clone(),
+        _ => me[..me.len().saturating_sub(1)].to_vec(),
+    };
+    segs.extend(path.iter().map(|x| x.to_string()));
+    for n in (1..=segs.len()).rev() {
+        let m = segs[..n].join("/");
+        let at = |f: String| if root.is_empty() { f } else { format!("{root}/{f}") };
+        for c in [at(format!("{m}.rs")), at(format!("{m}/mod.rs"))] {
+            if c != rel && exists(&c) {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
 pub fn analyze(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool) -> FileInfo {
     let r = rx();
     let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -397,7 +444,25 @@ pub fn analyze(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool) -> FileI
                 }
             }
         }
-        "rs" => contract.extend(rs_exports(content)),
+        "rs" => {
+            contract.extend(rs_exports(content));
+            if let Some(root) = rs_crate_root(rel, exists) {
+                for c in r.rs_path.captures_iter(content) {
+                    let path: Vec<&str> = c[2].split("::").collect();
+                    if let Some(p) = resolve_rs(rel, &root, &c[1], &path, exists) {
+                        info.imports.insert(p);
+                    }
+                }
+                for c in r.rs_group.captures_iter(content) {
+                    for item in c[2].split(',') {
+                        let path: Vec<&str> = item.trim().split("::").map(|x| x.trim()).filter(|x| !x.is_empty() && !x.starts_with('{')).collect();
+                        if let Some(p) = path.first().filter(|_| !path.is_empty()).and_then(|_| resolve_rs(rel, &root, &c[1], &path, exists)) {
+                            info.imports.insert(p);
+                        }
+                    }
+                }
+            }
+        }
         "go" => contract.extend(go_exports(content)),
         _ => {}
     }
@@ -628,6 +693,27 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         let f = analyze("web/src/LoginForm.tsx", src, &|_| false);
         assert!(f.api_used.contains("/api/auth/login"), "{:?}", f.api_used);
         assert!(f.api_used.contains("/api/users"));
+    }
+
+    #[test]
+    fn rust_module_paths() {
+        let files = ["src/main.rs", "src/git.rs", "src/engine.rs", "src/model.rs", "src/net/mod.rs", "src/net/client.rs"];
+        let exists = |p: &str| files.contains(&p);
+        let src = "use crate::engine::Engine;\nuse crate::{model::Body, net::client};\nfn f() { crate::git::resolve(\"x\"); }\n";
+        let f = analyze("src/hooks.rs", src, &exists);
+        for want in ["src/engine.rs", "src/model.rs", "src/git.rs", "src/net/client.rs"] {
+            assert!(f.imports.contains(want), "{want}: {:?}", f.imports);
+        }
+        // super:: from a nested module
+        let g = analyze("src/net/client.rs", "use super::Conn;\nuse crate::model::Body;", &exists);
+        assert!(g.imports.contains("src/net/mod.rs") && g.imports.contains("src/model.rs"), "{:?}", g.imports);
+    }
+
+    #[test]
+    fn this_repository_links_its_modules() {
+        let exists = |p: &str| Path::new(p).is_file();
+        let f = analyze("src/hooks.rs", &std::fs::read_to_string("src/hooks.rs").unwrap(), &exists);
+        assert!(f.imports.contains("src/engine.rs") && f.imports.contains("src/git.rs"), "{:?}", f.imports);
     }
 
     #[test]

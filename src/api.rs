@@ -40,6 +40,12 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(bod
     let ws = hv(&headers, "x-state-workspace").map(|s| s.to_string());
     let hub2 = hub.clone();
     let e = tokio::task::spawn_blocking(move || hub2.pick(ws.as_deref(), cwd.as_deref())).await.unwrap_or_else(|_| hub.local.clone());
+    // who is looking: on an edge, this machine's agents (and their owner) are "mine"
+    if body.get("method").and_then(|m| m.as_str()) == Some("whoami") {
+        let machine = hub.spaces.iter().find(|s| Arc::ptr_eq(&s.engine, &e)).map(|s| s.machine.clone());
+        let owner = machine.as_ref().and_then(|m| e.read(|s| s.agents.values().find(|a| a.cwd.starts_with(&format!("{m}:")) && a.owner.is_some()).and_then(|a| a.owner.clone())));
+        return Json(json!({"ok": true, "result": {"machine": machine, "owner": owner, "local": true}})).into_response();
+    }
     rpc_body(e, body).await
 }
 
