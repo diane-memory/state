@@ -449,9 +449,12 @@ pub fn up(args: &[String]) {
     // 1. where this repository's agents coordinate: a cloud workspace, or here
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     let mut restart = false;
-    let before = crate::hub::Config::load();
+    let before = crate::hub::Config::load_checked().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1)
+    });
     if let Some(url) = &o.url {
-        let base = url.split('#').next().unwrap_or(url).trim_end_matches('/').to_string();
+        let base = before.find_workspace(url).unwrap_or_else(|| url.split('#').next().unwrap_or(url).trim_end_matches('/').to_string());
         if !o.dry {
             std::env::set_var("STATE_UP", "1");
             if before.workspaces.contains_key(&base) {

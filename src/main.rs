@@ -147,7 +147,10 @@ fn config_path() -> PathBuf {
 /// `all`, share every repository on this machine. Anything else stays on this machine.
 fn save(upstream: &str, token: &str, name: &str, all: bool) -> Option<String> {
     let upstream = upstream.trim_end_matches('/').to_string();
-    let mut cfg = hub::Config::load();
+    let mut cfg = hub::Config::load_checked().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1)
+    });
     cfg.machine = name.to_string();
     cfg.workspaces.insert(upstream.clone(), hub::Conn { token: token.to_string(), name: name.to_string() });
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
@@ -173,7 +176,10 @@ fn connected(upstream: &str, name: &str, shared: Option<String>) {
 
 /// `state logout [URL]`: forget one workspace (or all of them).
 fn logout(url: Option<String>) {
-    let mut cfg = hub::Config::load();
+    let mut cfg = hub::Config::load_checked().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1)
+    });
     let gone: Vec<String> = match url {
         Some(u) => {
             let u = u.trim_end_matches('/').to_string();
@@ -409,7 +415,7 @@ fn serve(cfg: hub::Config) {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
     let handle = rt.handle().clone();
     let spaces: Vec<hub::Space> = cfg.workspaces.iter().filter_map(|(u, c)| open_space(u, c, &handle)).collect();
-    let hub = Arc::new(hub::Hub { local: engine.clone(), spaces, cfg });
+    let hub = Arc::new(hub::Hub { local: engine.clone(), spaces, cfg, sessions: Default::default() });
     rt.block_on(async move {
         for e in std::iter::once(engine.clone()).chain(hub.spaces.iter().map(|s| s.engine.clone())) {
             let (scan_tx, scan_rx) = tokio::sync::mpsc::channel::<String>(256);

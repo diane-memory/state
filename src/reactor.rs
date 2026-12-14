@@ -99,7 +99,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
     let now = ev.ts;
     let mut out = Vec::new();
     match &ev.body {
-        Body::Touched { agent, resource, action, file, .. } => {
+        Body::Touched { agent, resource, action, file, worktree, .. } => {
             let me = s.agent_label(agent);
             let write = action != "read";
             if write {
@@ -108,6 +108,10 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 let same_text = |o: &str| -> bool {
                     let Some(h) = mine else { return false };
                     let wt = s.agents.get(o).and_then(|a| a.worktree.clone());
+                    // in the same checkout the copy is the writer's own: that is not a second copy
+                    if wt.is_some() && wt == *worktree {
+                        return false;
+                    }
                     wt.and_then(|w| s.files.get(resource).and_then(|m| m.get(&w)).map(|f| f.hash == h)).unwrap_or(false)
                 };
                 // 1. two agents editing the same resource (typically in different worktrees)

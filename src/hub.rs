@@ -7,7 +7,8 @@
 use crate::engine::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -41,19 +42,47 @@ pub fn config_path() -> PathBuf {
 }
 
 impl Config {
+    /// For the daemon: an unreadable file means "nothing shared" (it never writes the file).
     pub fn load() -> Config {
-        let Some(v) = std::fs::read_to_string(config_path()).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
-            return Config::default();
-        };
+        Config::load_checked().unwrap_or_else(|e| {
+            eprintln!("state: {e}; running with no shared workspaces");
+            Config::default()
+        })
+    }
+
+    /// For commands that save the file afterwards: an unreadable file is an error, so the tokens
+    /// in it are never written over by an empty config.
+    pub fn load_checked() -> Result<Config, String> {
+        match std::fs::read_to_string(config_path()) {
+            Err(_) => Ok(Config::default()),
+            Ok(s) if s.trim().is_empty() => Ok(Config::default()),
+            Ok(s) => {
+                let v: Value = serde_json::from_str(&s).map_err(|e| format!("{} is not valid JSON ({e}); fix or remove it", config_path().display()))?;
+                Config::from_value(v).map_err(|e| format!("{} could not be read ({e})", config_path().display()))
+            }
+        }
+    }
+
+    pub fn from_value(v: Value) -> Result<Config, String> {
         // the first format: one connection for everything, {upstream, token, machine}
         if let (Some(up), Some(tok)) = (v["upstream"].as_str(), v["token"].as_str()) {
             let up = up.trim_end_matches('/').to_string();
             let machine = v["machine"].as_str().unwrap_or("").to_string();
             let mut c = Config { machine: machine.clone(), default: Some(up.clone()), ..Default::default() };
             c.workspaces.insert(up, Conn { token: tok.to_string(), name: machine });
-            return c;
+            return Ok(c);
         }
-        serde_json::from_value(v).unwrap_or_default()
+        serde_json::from_value(v).map_err(|e| e.to_string())
+    }
+
+    /// A saved workspace for a URL: the workspace itself, or the only one saved on that server.
+    pub fn find_workspace(&self, url: &str) -> Option<String> {
+        let base = url.split('#').next().unwrap_or(url).trim_end_matches('/');
+        if self.workspaces.contains_key(base) {
+            return Some(base.to_string());
+        }
+        let on_server: Vec<&String> = self.workspaces.keys().filter(|k| k.starts_with(&format!("{base}/w/"))).collect();
+        (on_server.len() == 1).then(|| on_server[0].clone())
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -125,6 +154,8 @@ pub struct Hub {
     pub local: Arc<Engine>,
     pub spaces: Vec<Space>,
     pub cfg: Config,
+    /// session → the engine its first hook went to: a session never changes workspace midway
+    pub sessions: Mutex<HashMap<String, Arc<Engine>>>,
 }
 
 impl Hub {
@@ -141,9 +172,59 @@ impl Hub {
         self.cfg.workspace_for(project.as_deref()).and_then(|u| self.space(u)).map(|s| s.engine.clone()).unwrap_or_else(|| self.local.clone())
     }
 
+    fn engines(&self) -> impl Iterator<Item = &Arc<Engine>> {
+        std::iter::once(&self.local).chain(self.spaces.iter().map(|s| &s.engine))
+    }
+
+    /// The engine for a hook: where its session started, so an agent whose folder moves to
+    /// another repository keeps reporting (Stop, SessionEnd) to the same workspace.
+    pub fn for_hook(&self, raw: &[u8]) -> Arc<Engine> {
+        if self.spaces.is_empty() {
+            return self.local.clone();
+        }
+        let v: Value = serde_json::from_slice(raw).unwrap_or(Value::Null);
+        let session = ["session_id", "conversationId", "conversation_id"].iter().find_map(|k| v[*k].as_str()).unwrap_or("").to_string();
+        if !session.is_empty() {
+            if let Some(e) = self.sessions.lock().unwrap().get(&session) {
+                return e.clone();
+            }
+        }
+        let e = self.for_cwd(&payload_cwd(raw));
+        if !session.is_empty() {
+            let mut m = self.sessions.lock().unwrap();
+            if m.len() > 10_000 {
+                m.clear();
+            }
+            m.insert(session, e.clone());
+        }
+        e
+    }
+
+    /// An MCP server started outside any repository (Antigravity starts it in "/") belongs to
+    /// this machine's live agent of its kind, in whichever workspace that agent works.
+    fn for_mcp(&self, kind: &str, cwd: &str) -> Option<Arc<Engine>> {
+        if self.spaces.is_empty() || kind.is_empty() || kind == "human" || kind == "supervisor" || self.local.git_info(cwd).is_some() {
+            return None;
+        }
+        self.engines()
+            .filter_map(|e| {
+                let here = e.ns("/");
+                let seen = e.read(|s| {
+                    s.agents.values().filter(|a| a.kind == kind && a.status != "ended" && a.worktree.is_some() && a.cwd.starts_with(&here) && !a.session.starts_with("mcp")).map(|a| a.last_seen).max()
+                })?;
+                Some((seen, e.clone()))
+            })
+            .max_by_key(|(seen, _)| *seen)
+            .map(|(_, e)| e)
+    }
+
     /// The engine a dashboard or CLI request means: by workspace key, else by folder, else the
     /// default workspace (a machine that shares everything), else this machine.
     pub fn pick(&self, ws: Option<&str>, cwd: Option<&str>) -> Arc<Engine> {
+        self.pick_for(ws, cwd, None)
+    }
+
+    pub fn pick_for(&self, ws: Option<&str>, cwd: Option<&str>, kind: Option<&str>) -> Arc<Engine> {
         match ws.filter(|k| !k.is_empty()) {
             Some("local") => return self.local.clone(),
             Some(k) => {
@@ -154,6 +235,9 @@ impl Hub {
             None => {}
         }
         if let Some(c) = cwd.filter(|c| !c.is_empty()) {
+            if let Some(e) = kind.and_then(|k| self.for_mcp(k, c)) {
+                return e;
+            }
             return self.for_cwd(c);
         }
         self.cfg.default.as_deref().and_then(|u| self.space(u)).map(|s| s.engine.clone()).unwrap_or_else(|| self.local.clone())
@@ -184,16 +268,10 @@ mod tests {
 
     #[test]
     fn old_configs_share_everything_and_new_ones_only_listed_repos() {
-        let old: Value = json!({"upstream": "https://s/w/team/", "token": "st_1", "machine": "mbp"});
-        let dir = std::env::temp_dir().join(format!("state-hub-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        // parse the way load() does, without touching the real data dir
-        let c = {
-            let up = old["upstream"].as_str().unwrap().trim_end_matches('/').to_string();
-            let mut c = Config { machine: "mbp".into(), default: Some(up.clone()), ..Default::default() };
-            c.workspaces.insert(up, Conn { token: "st_1".into(), name: "mbp".into() });
-            c
-        };
+        let c = Config::from_value(json!({"upstream": "https://s/w/team/", "token": "st_1", "machine": "mbp"})).unwrap();
+        assert_eq!(c.workspaces["https://s/w/team"].token, "st_1");
+        assert_eq!(c.find_workspace("https://s"), Some("https://s/w/team".to_string()), "the server URL finds its one workspace");
+        assert_eq!(c.find_workspace("https://s/w/team#token=x"), Some("https://s/w/team".to_string()));
         assert_eq!(c.workspace_for(Some("anything~1")), Some("https://s/w/team"));
         assert_eq!(c.workspace_for(None), Some("https://s/w/team"));
         let mut c2 = Config::default();
@@ -207,7 +285,7 @@ mod tests {
         c2.remove("https://s/w/team");
         assert_eq!(c2.workspace_for(Some("shop~1")), None);
         assert!(!c2.projects.contains_key("shop~1"));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(Config::from_value(json!({"workspaces": 3})).is_err(), "a broken file is an error, not an empty config");
     }
 
     #[test]

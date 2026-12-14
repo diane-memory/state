@@ -82,7 +82,16 @@ pub fn goal_from_file(goal: &str, cwd: &str) -> String {
     let Some(name) = goal.split(|c: char| c.is_whitespace() || c == '`' || c == '"' || c == '\'').map(|w| w.trim_end_matches(['.', ',', ':', ';'])).find(|w| w.ends_with(".md") || w.ends_with(".txt")) else {
         return goal.to_string();
     };
+    // only a file inside the agent's own folder: a path elsewhere must not leak into the
+    // shared goal (which a cloud workspace sees)
+    if name.starts_with('/') || name.starts_with('~') || name.split('/').any(|p| p == "..") {
+        return goal.to_string();
+    }
     let path = std::path::Path::new(cwd).join(name);
+    let inside = std::fs::canonicalize(&path).ok().zip(std::fs::canonicalize(cwd).ok()).map(|(p, c)| p.starts_with(c)).unwrap_or(false);
+    if !inside {
+        return goal.to_string();
+    }
     let first = std::fs::read_to_string(&path).ok().and_then(|t| t.lines().map(|l| l.trim().trim_start_matches('#').trim().to_string()).find(|l| !l.is_empty()));
     match first {
         Some(line) => format!("{} (from {name})", clip(&line, 180)),
@@ -553,8 +562,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                         return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
                     }
                 }
-                // say it once per agent and file, not on every edit
-                {
+                // say it once per agent and file, not on every edit (an answer the agent never shows
+                // its model marks nothing: Antigravity and Grok Build would lose the warning)
+                if !hold {
                     let mut live = engine.live.lock().unwrap();
                     let now = now_ms();
                     warn.retain(|w| {

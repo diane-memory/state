@@ -64,7 +64,7 @@ pub fn display_labels(s: &State) -> BTreeMap<String, String> {
         groups.entry(a.name.as_str()).or_default().push(a);
     }
     // a workspace shared by several people says whose agent it is
-    let people = s.agents.values().filter_map(|a| a.owner.as_ref()).collect::<BTreeSet<_>>().len();
+    let people = s.owners.len();
     let mut out = BTreeMap::new();
     for (name, mut list) in groups {
         list.sort_by_key(|a| a.first_seen);

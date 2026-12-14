@@ -569,6 +569,9 @@ pub struct Touch {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
     pub version: Seq,
+    /// the people agents belong to (AgentOwner), kept so labels need not scan every agent
+    #[serde(default)]
+    pub owners: std::collections::BTreeSet<String>,
     pub agents: BTreeMap<String, Agent>,
     pub claims: BTreeMap<String, Claim>,
     pub tasks: BTreeMap<String, Task>,
@@ -811,6 +814,7 @@ impl State {
                 }
             }
             Body::AgentOwner { agent, owner, owner_name } => {
+                self.owners.insert(owner.clone());
                 if let Some(a) = self.agents.get_mut(agent) {
                     a.owner = Some(owner.clone());
                     a.owner_name = Some(owner_name.clone());
@@ -873,11 +877,16 @@ impl State {
         self.agents.values().filter(|a| a.status != "ended")
     }
 
+    /// Rebuild what is derived from the agents (a snapshot written before `owners` existed).
+    pub fn reindex(&mut self) {
+        self.owners = self.agents.values().filter_map(|a| a.owner.clone()).collect();
+    }
+
     pub fn agent_label(&self, id: &str) -> String {
         let label = self.agent_label_bare(id);
         // in a workspace shared by several people, say whose agent it is
         match self.agents.get(id).and_then(|a| a.owner_name.clone()) {
-            Some(o) if self.agents.values().filter_map(|a| a.owner.as_ref()).collect::<std::collections::BTreeSet<_>>().len() > 1 => format!("{o} · {label}"),
+            Some(o) if self.owners.len() > 1 => format!("{o} · {label}"),
             _ => label,
         }
     }

@@ -201,7 +201,8 @@ impl Engine {
             crate::store::StoreCfg::Sqlite => None,
         };
         let mut log = Log::open_cfg(dir, cfg)?;
-        let (state, replayed) = log.recover()?;
+        let (mut state, replayed) = log.recover()?;
+        state.reindex();
         let persister = match (cfg, epoch) {
             (crate::store::StoreCfg::Postgres { url, workspace }, Some(epoch)) => Some(crate::persist::Persister::start(url, workspace, epoch, state.version)?),
             _ => None,
@@ -366,6 +367,7 @@ impl Engine {
                 // memory already holds the step: rebuild it from what is durable
                 if let Ok((s, _)) = log.recover() {
                     *state = s;
+                    state.reindex();
                 }
                 return Err(e);
             }
@@ -448,6 +450,7 @@ impl Engine {
         let mut g = self.inner.lock().unwrap();
         g.recent.clear();
         g.state = state;
+        g.state.reindex();
     }
 
     /// A path as the shared state names it: on an edge, prefixed with the machine's name.

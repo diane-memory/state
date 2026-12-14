@@ -288,6 +288,14 @@ impl Accounts {
         if !self.workspace_exists(ws) {
             return Err(format!("no workspace {ws}"));
         }
+        // a token's name is a machine's identity in the workspace ("laptop:/path"): two machines
+        // called "laptop" would speak for each other's agents, so a taken name gets a suffix
+        let taken: std::collections::HashSet<String> = self.rows(&format!("SELECT name FROM {} WHERE ws=$1", self.tokens_table()), &[s(ws)])?.into_iter().filter_map(|r| r.into_iter().next()).collect();
+        let mut name = name.to_string();
+        if taken.contains(&name) {
+            name = (2..).map(|i| format!("{name}-{i}")).find(|n| !taken.contains(n)).unwrap_or(name);
+        }
+        let name = name.as_str();
         let token = new_token();
         let (h, now) = (hash(&token), crate::model::now_ms());
         match &mut self.db {
@@ -506,7 +514,7 @@ fn gate_sync(c: &Cloud, ws: &str, headers: &HeaderMap, _q: &HashMap<String, Stri
 }
 
 /// Interventions need an operator (or admin) token.
-const OPERATOR_ONLY: &[&str] = &["agent.control", "agent.wake", "lock.freeze", "attention.snooze", "decision.status", "token.create", "hook"];
+const OPERATOR_ONLY: &[&str] = &["agent.control", "agent.wake", "lock.freeze", "attention.snooze", "decision.status", "token.create", "hook", "mcp.closed"];
 
 /// Identities only operators (people, or a supervisor they run) may use.
 pub fn reserved(id: &str) -> bool {

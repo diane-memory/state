@@ -494,3 +494,36 @@ fn quieter_coordination_and_mcp_sessions_that_end() {
     crate::rpc::call(e, "mcp.closed", &json!({"kind": "codex", "cwd": f.u})).unwrap();
     assert_eq!(e.read(|s| s.agents.get(&codex).map(|a| a.status.clone())).as_deref(), Some("active"));
 }
+
+#[test]
+fn review_fixes_hold() {
+    // two machines called "laptop" never share an identity
+    let tmp = std::env::temp_dir().join(format!("state-e2e-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
+    let mut acc = c.accounts.lock().unwrap();
+    let (ws, _) = acc.create_workspace("team").unwrap();
+    let a = acc.create_token(&ws, "laptop", "operator").unwrap();
+    let b = acc.create_token(&ws, "laptop", "operator").unwrap();
+    let (na, nb) = (acc.check(&a).unwrap().name, acc.check(&b).unwrap().name);
+    assert_eq!(na, "laptop");
+    assert_ne!(na, nb, "the second laptop gets its own name");
+    drop(acc);
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    // a goal never reads files outside the agent's folder
+    let f = fixture("review");
+    assert_eq!(crate::hooks::goal_from_file("Do the task in /etc/hosts", &f.a), "Do the task in /etc/hosts");
+    assert_eq!(crate::hooks::goal_from_file("Do the task in ../u/TASK.md", &f.a), "Do the task in ../u/TASK.md");
+
+    // two agents editing one file in the same checkout still get an overlap
+    let e = &f.engine;
+    hook(e, "codex", "s-codex-2", &f.a, json!({"hook_event_name": "SessionStart"}));
+    let p = Path::new(&f.a).join("server/auth.ts");
+    for (kind, sid, id, field) in [("claude", "s-claude", "x1", "code"), ("codex", "s-codex-2", "x2", "otp")] {
+        std::fs::write(&p, format!("export interface LoginRequest {{ email: string; password: string; {field}: string; }}\n")).unwrap();
+        hook(e, kind, sid, &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": id, "tool_input": {"file_path": p.to_string_lossy()}}));
+    }
+    let overlaps = e.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count());
+    assert_eq!(overlaps, 1, "same checkout, same file: that is a real overlap");
+}
