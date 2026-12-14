@@ -15,6 +15,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("agents", "Use", include_str!("../docs/agents.md")),
     ("operator", "Use", include_str!("../docs/operator.md")),
     ("dashboard", "Use", include_str!("../docs/dashboard.md")),
+    ("use-case-four-agents", "Use cases", include_str!("../docs/use-case-four-agents.md")),
     ("mcp", "Reference", include_str!("../docs/mcp.md")),
     ("cli", "Reference", include_str!("../docs/cli.md")),
     ("configuration", "Reference", include_str!("../docs/configuration.md")),
@@ -22,6 +23,20 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("security", "Run and trust", include_str!("../docs/security.md")),
     ("architecture", "Run and trust", include_str!("../docs/architecture.md")),
 ];
+
+/// Pictures the pages show (docs/img/), served at /docs/img/<name>.
+const IMAGES: &[(&str, &str)] = &[
+    ("four-agents-setup.svg", include_str!("../docs/img/four-agents-setup.svg")),
+    ("four-agents-timeline.svg", include_str!("../docs/img/four-agents-timeline.svg")),
+    ("four-agents-handoff.svg", include_str!("../docs/img/four-agents-handoff.svg")),
+];
+
+pub fn image(name: &str) -> Response {
+    match IMAGES.iter().find(|(n, _)| *n == name) {
+        Some((_, svg)) => ([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "public, max-age=3600")], *svg).into_response(),
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
 
 fn title(md: &str) -> String {
     md.lines().find_map(|l| l.strip_prefix("# ")).unwrap_or("State").trim().to_string()
@@ -43,6 +58,11 @@ fn slugify(s: &str) -> String {
 fn rewrite(dest: &str) -> String {
     if dest.contains("://") || dest.starts_with('#') || dest.starts_with('/') {
         return dest.to_string();
+    }
+    if let Some(img) = dest.strip_prefix("img/") {
+        // the content's hash in the address: a changed picture is never served from a stale cache
+        let v = IMAGES.iter().find(|(n, _)| *n == img).map(|(_, svg)| crate::index::hash_hex(svg.as_bytes())[..8].to_string()).unwrap_or_default();
+        return format!("/docs/img/{img}?v={v}");
     }
     let (path, frag) = dest.split_once('#').map(|(p, f)| (p, format!("#{f}"))).unwrap_or((dest, String::new()));
     match path.strip_suffix(".md") {
@@ -66,6 +86,7 @@ fn render(md: &str) -> (String, Vec<(u8, String, String)>) {
     for ev in Parser::new_ext(md, opts) {
         let ev = match ev {
             Event::Start(Tag::Link { link_type, dest_url, title, id }) => Event::Start(Tag::Link { link_type, dest_url: CowStr::from(rewrite(&dest_url)), title, id }),
+            Event::Start(Tag::Image { link_type, dest_url, title, id }) => Event::Start(Tag::Image { link_type, dest_url: CowStr::from(rewrite(&dest_url)), title, id }),
             e => e,
         };
         match (&mut heading, ev) {
@@ -177,6 +198,7 @@ main ul, main ol { padding-left: 1.25em; }
 main li { margin: 2px 0; }
 main > :first-child { margin-top: 0; }
 main a { color: var(--accent); text-decoration: none; }
+main img { display: block; max-width: 100%; height: auto; margin: 18px 0; border: 1px solid var(--line); border-radius: 10px; }
 main a:hover { text-decoration: underline; }
 code { font: 13.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); padding: 2px 5px; border-radius: 4px; }
 pre { background: var(--code); padding: 12px 14px; border-radius: 6px; overflow-x: auto; }

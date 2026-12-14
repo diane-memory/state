@@ -30,7 +30,8 @@ Antigravity app, IDE and CLI) and the MCP server to `~/.gemini/config/mcp_config
   its own whenever State cannot be reached.
 - `PostToolUse` records edits (`write_file`, `edit_file`), reads (`read_file`) and commands
   (`run_command`). News after a tool is appended to its output when Antigravity sends that output
-  (app 2.38+ / CLI 1.5.22+).
+  (app 2.38+ / CLI 1.5.22+). Otherwise it waits for the next model call: State never marks news
+  as read on a hook whose answer the model does not see.
 - Each conversation, including each subagent, is its own agent in State (`conversationId`).
 
 ## Grok Build (formerly Cursor)
@@ -43,7 +44,8 @@ server to `~/.cursor/mcp.json`, both as agent kind `grok`.
 - `preToolUse` answers `{"permission": "allow"}` or `"deny"` with `agent_message` (pause and freeze
   are enforced); `state-hook` answers `allow` on its own when State cannot be reached.
 - `afterFileEdit` and `postToolUse` record edits; news comes back as `additional_context` after a
-  tool.
+  tool. Hooks whose answer the model does not see (`preToolUse`, `beforeSubmitPrompt`,
+  `afterFileEdit`, `stop`) leave news waiting for the next `postToolUse`.
 
 ## Other MCP clients
 
@@ -53,7 +55,7 @@ Any client that can run a stdio MCP server can join without hooks:
 state mcp agent
 ```
 
-Register that command in the client's MCP settings (use the client's name as the kind, for example `state mcp windsurf`). The agent is identified by the kind and the folder it runs in. Without hooks, State sees only what the agent reports through the tools, and news comes back in tool replies (see below). Pause and freeze are not enforced for agents without hooks: they are told, but not blocked.
+Register that command in the client's MCP settings (use the client's name as the kind, for example `state mcp windsurf`). The agent is identified by the kind and the folder it runs in; an MCP server started outside any repository joins the live session of the same kind. When the client closes the server, an agent known only through MCP ends. Without hooks, State sees only what the agent reports through the tools, and news comes back in tool replies (see below). Pause and freeze are not enforced for agents without hooks: they are told, but not blocked.
 
 ## Agents in the cloud
 

@@ -1000,6 +1000,7 @@ pub fn router(c: St) -> Router {
         .route("/docs", get(|| async { crate::docs::page("") }))
         .route("/docs/", get(|| async { crate::docs::page("") }))
         .route("/docs/:page", get(|Path(p): Path<String>| async move { crate::docs::page(&p) }))
+        .route("/docs/img/:file", get(|Path(f): Path<String>| async move { crate::docs::image(&f) }))
         .route("/v1/auth/session", post(sign_in))
         .route("/v1/auth/logout", post(sign_out))
         .route("/v1/me", get(me))

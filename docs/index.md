@@ -17,6 +17,10 @@ agent, or the dashboard.
 - [Your agent as operator](operator.md) — ask in plain words; pause, freeze, wake; supervisors.
 - [Dashboard](dashboard.md) — what each page shows and what you can do there.
 
+## Use cases
+
+- [Four agents build one game](use-case-four-agents.md) — Claude Code, Codex, Grok Build and Antigravity in one session: what coordinated, what broke, a handoff in 48 seconds.
+
 ## Reference
 
 - [MCP reference](mcp.md) — every tool, generated from the binary.
