@@ -1,6 +1,6 @@
 # Pricing
 
-Running State yourself is free, on your machine or on your own server. The hosted cloud is priced per person, and agents are never counted: run as many as your work needs.
+Every agent is free: run as many as your work needs. State itself costs nothing on your machine or your own server, and the hosted cloud is priced per person.
 
 Billing is not switched on yet. While State is in early access, hosted workspaces are free and nothing is limited. The prices below are the ones that will apply once billing starts.
 
