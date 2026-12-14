@@ -19,7 +19,7 @@ agent, or the dashboard.
 
 ## Use cases
 
-- [Four agents build one game](use-case-four-agents.md) — Claude Code, Codex, Grok Build and Antigravity in one session: what coordinated, what broke, a handoff in 48 seconds.
+- [Four agents, one game](use-case-four-agents.md) — Claude Code, Codex, Grok Build and Antigravity build a game together through State, with a handoff in 48 seconds.
 
 ## Reference
 

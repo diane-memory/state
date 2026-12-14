@@ -25,15 +25,18 @@ const PAGES: &[(&str, &str, &str)] = &[
 ];
 
 /// Pictures the pages show (docs/img/), served at /docs/img/<name>.
-const IMAGES: &[(&str, &str)] = &[
-    ("four-agents-setup.svg", include_str!("../docs/img/four-agents-setup.svg")),
-    ("four-agents-timeline.svg", include_str!("../docs/img/four-agents-timeline.svg")),
-    ("four-agents-handoff.svg", include_str!("../docs/img/four-agents-handoff.svg")),
+const IMAGES: &[(&str, &[u8])] = &[
+    ("four-agents-setup.svg", include_bytes!("../docs/img/four-agents-setup.svg")),
+    ("four-agents-timeline.svg", include_bytes!("../docs/img/four-agents-timeline.svg")),
+    ("four-agents-handoff.svg", include_bytes!("../docs/img/four-agents-handoff.svg")),
+    ("guess-game.jpg", include_bytes!("../docs/img/guess-game.jpg")),
 ];
 
 pub fn image(name: &str) -> Response {
+    let mime = if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".png") { "image/png" } else { "image/jpeg" };
     match IMAGES.iter().find(|(n, _)| *n == name) {
-        Some((_, svg)) => ([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "public, max-age=3600")], *svg).into_response(),
+        // the address carries the content's hash, so the picture can be cached for long
+        Some((_, bytes)) => ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "public, max-age=86400")], *bytes).into_response(),
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
     }
 }
@@ -61,7 +64,7 @@ fn rewrite(dest: &str) -> String {
     }
     if let Some(img) = dest.strip_prefix("img/") {
         // the content's hash in the address: a changed picture is never served from a stale cache
-        let v = IMAGES.iter().find(|(n, _)| *n == img).map(|(_, svg)| crate::index::hash_hex(svg.as_bytes())[..8].to_string()).unwrap_or_default();
+        let v = IMAGES.iter().find(|(n, _)| *n == img).map(|(_, bytes)| crate::index::hash_hex(bytes)[..8].to_string()).unwrap_or_default();
         return format!("/docs/img/{img}?v={v}");
     }
     let (path, frag) = dest.split_once('#').map(|(p, f)| (p, format!("#{f}"))).unwrap_or((dest, String::new()));
