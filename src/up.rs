@@ -18,6 +18,7 @@ struct Opts {
     service: bool,
     dry: bool,
     operator: bool,
+    all: bool,
 }
 
 fn home() -> PathBuf {
@@ -435,6 +436,7 @@ fn parse(args: &[String]) -> Opts {
         service: !args.iter().any(|a| a == "--no-service"),
         dry: args.iter().any(|a| a == "--dry-run"),
         operator: !args.iter().any(|a| a == "--no-operator"),
+        all: args.iter().any(|a| a == "--all"),
     }
 }
 
@@ -444,19 +446,39 @@ pub fn up(args: &[String]) {
     if o.dry {
         println!("Dry run: nothing is changed.\n");
     }
-    // 1. where this machine's agents live: a cloud workspace, or here
+    // 1. where this repository's agents coordinate: a cloud workspace, or here
+    let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     let mut restart = false;
+    let before = crate::hub::Config::load();
     if let Some(url) = &o.url {
+        let base = url.split('#').next().unwrap_or(url).trim_end_matches('/').to_string();
         if !o.dry {
             std::env::set_var("STATE_UP", "1");
-            crate::login(Some(url.clone()));
-            restart = true;
+            if before.workspaces.contains_key(&base) {
+                // already connected: only say what is shared
+                let mut cfg = before.clone();
+                match cfg.share(Some(&base), &cwd, o.all) {
+                    Some(p) => println!("Shared with {base}: {p}"),
+                    None => println!("Connected to {base}; this folder is not a git repository, nothing new is shared."),
+                }
+                let _ = cfg.save();
+            } else if url.contains("#token=") {
+                crate::join(url.clone(), o.all);
+            } else {
+                crate::login(Some(base.clone()), o.all);
+            }
         }
-    } else if o.local && crate::saved().is_some() && !o.dry {
-        let _ = std::fs::remove_file(crate::config_path());
-        restart = true;
+    } else if o.local && !o.dry {
+        let mut cfg = before.clone();
+        if let Some(p) = cfg.share(None, &cwd, o.all) {
+            println!("Stays on this machine: {}", if o.all { "every repository not shared on its own".to_string() } else { p });
+        }
+        let _ = cfg.save();
     }
-    let cloud = if o.dry { o.url.clone() } else { crate::saved().map(|c| c.0) };
+    let after = crate::hub::Config::load();
+    restart |= serde_json::to_string(&before.workspaces).ok() != serde_json::to_string(&after.workspaces).ok() || before.projects != after.projects || before.default != after.default;
+    let here = crate::hub::project_here(&cwd);
+    let cloud = if o.dry { o.url.clone() } else { after.workspace_for(here.as_deref()).map(|s| s.to_string()) };
 
     // 2. the daemon
     let daemon = match start(&o, restart) {
@@ -485,30 +507,33 @@ pub fn up(args: &[String]) {
     let wired = wire_agents(&o, true);
 
     // 4. what State already sees here
-    let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     let seen = if o.dry { None } else { scan(&cwd) };
 
     println!("{}", if o.dry { "State would be up:" } else { "State is up." });
     line("daemon", &format!("http://{}  {daemon}", addr()));
-    line("workspace", &match &cloud {
-        Some(u) => format!("{u} (this machine is an edge of it)"),
-        None => "this machine (nothing leaves it)".into(),
+    line("this repo", &match (&cloud, &here) {
+        (Some(u), _) => format!("shared with {u}"),
+        (None, Some(_)) => "stays on this machine (state up URL here shares it)".into(),
+        (None, None) => "not a git repository".into(),
     });
+    if let Some(s) = seen {
+        let wts = s["worktrees"].as_array().map(|a| a.len()).unwrap_or(0);
+        line("", &format!("{}: {} worktree(s), {} files, {} links between files", s["project"].as_str().unwrap_or("?"), wts, s["files"], s["links"]));
+        for ex in s["examples"].as_array().into_iter().flatten().take(3) {
+            line("", &format!("{} → {} → {}", ex[0].as_str().unwrap_or(""), ex[1].as_str().unwrap_or(""), ex[2].as_str().unwrap_or("")));
+        }
+    }
+    for (u, _) in &after.workspaces {
+        let n = after.projects.values().filter(|x| *x == u).count();
+        let what = if after.default.as_deref() == Some(u.as_str()) { "every repository not listed otherwise".to_string() } else { format!("{n} repositor{}", if n == 1 { "y" } else { "ies" }) };
+        line(if std::ptr::eq(u, after.workspaces.keys().next().unwrap()) { "workspaces" } else { "" }, &format!("{u}  ({what})"));
+    }
     if wired.is_empty() {
         line("agents", "none found (Claude Code, Codex, Grok Build, Antigravity)");
     }
     for w in &wired {
         let what = if w.what.is_empty() { "not wired".to_string() } else { w.what.join(" + ") };
         line(if std::ptr::eq(w, &wired[0]) { "agents" } else { "" }, &format!("{:<12} {what}{}", w.name, w.note.as_ref().map(|n| format!("  ({n})")).unwrap_or_default()));
-    }
-    if let Some(s) = seen {
-        let wts = s["worktrees"].as_array().map(|a| a.len()).unwrap_or(0);
-        line("this repo", &format!("{}: {} worktree(s), {} files, {} links between files", s["project"].as_str().unwrap_or("?"), wts, s["files"], s["links"]));
-        for ex in s["examples"].as_array().into_iter().flatten().take(3) {
-            line("", &format!("{} → {} → {}", ex[0].as_str().unwrap_or(""), ex[1].as_str().unwrap_or(""), ex[2].as_str().unwrap_or("")));
-        }
-    } else if !o.dry {
-        line("this repo", "not a git repository (run state up inside a project to see it)");
     }
     if let Some(u) = &cloud {
         line("cloud MCP", &format!("{u}/mcp  for agents without a machine (token: Add machine in the dashboard)"));
@@ -535,7 +560,7 @@ pub fn down(args: &[String]) {
     stop_detached();
     println!("The daemon is stopped.");
     if unwire {
-        let o = Opts { url: None, local: false, service: false, dry: false, operator: true };
+        let o = Opts { url: None, local: false, service: false, dry: false, operator: true, all: false };
         for w in wire_agents(&o, false) {
             println!("  {:<12} unwired", w.name);
         }

@@ -58,10 +58,30 @@ The short way, in your project folder:
 state up https://state.example.com
 ```
 
-It runs the browser login below, saves the connection, starts this machine as an edge in the
-background and wires its agents. The rest of this section is what happens underneath.
+It runs the browser login below, shares **this repository** with the workspace, starts the daemon
+in the background and wires the agents. Other repositories on the machine stay on it until you
+run `state up URL` inside them too, so a work workspace never sees a side project by accident.
+`state up URL --all` shares every repository at once. The rest of this section is what happens
+underneath.
 
-There are two ways. Both save the connection in `~/.state/config.json` (file mode 0600).
+### One machine, several workspaces
+
+One daemon serves every workspace the machine belongs to. Each hook, MCP call and `state rpc`
+call is routed by the repository it comes from: the folder gives the project id (see
+[Projects](#projects)), the project id gives the workspace it is shared with, and a repository
+shared with none stays local. For example:
+
+```
+~/work/shop      → https://state.example.com/w/acme     (state up URL in ~/work/shop)
+~/oss/lib        → https://state.example.com/w/lib-oss  (state up URL2 in ~/oss/lib)
+~/notes          → this machine only
+```
+
+`state up` prints where the current repository goes and every workspace with its repositories.
+The local dashboard shows a workspace switcher when there is more than one. Inside a repository,
+`state up --local` keeps it on this machine (also when `--all` shares everything else).
+
+There are two ways to connect. Both save the connection in `~/.state/config.json` (file mode 0600).
 
 ### With a browser: `state login`
 
@@ -73,7 +93,9 @@ state login https://state.example.com
 
 The command prints a link and a short code, and tries to open the browser. You confirm the code
 in the browser, choose the workspace, and the machine receives an `operator` token named after
-the host name. The code expires after 10 minutes. If the server has no sign-in, the command
+the host name. The token belongs to you: agents that come through it are shown as yours
+("Artem · claude · shop") once the workspace has more than one person, and only you or an admin
+can pause or wake them. The code expires after 10 minutes. If the server has no sign-in, the command
 tells you to use `state join` instead.
 
 ### With a link: `state join`
@@ -92,30 +114,30 @@ state join 'https://state.example.com/w/my-team#token=st_…'
 ```
 
 The token name (`laptop`) becomes the machine name. Quote the link so the shell does not treat
-`#` as a comment.
+`#` as a comment. Like `state up URL`, `state login` and `state join` share the repository you
+run them in (`--all`: every repository); outside a repository they only save the connection.
 
 ### Then, on each machine
 
-```bash
-state install /path/to/repo     # once per repository: hooks for Claude Code and Codex, MCP server "state"
-state serve                     # keep this running
-```
-
-When a connection is saved, `state serve` starts as an edge of that workspace on its own. You
-can also give the connection explicitly: `state serve --upstream URL --token T`, or with the
-`STATE_UPSTREAM` and `STATE_TOKEN` variables. The edge listens on `127.0.0.1:7777` (change with
-`STATE_ADDR`), keeps its data under `~/.state/edge/<hash>/`, and sends anything left in its
-outbox from an earlier run first. See [Configuration](configuration.md) for the data layout.
+`state up` (once) starts the daemon and wires the agents; it keeps running in the background.
+Underneath it runs `state serve`, which opens one edge per saved workspace next to the local
+state. You can also run a single edge by hand: `state serve --upstream URL --token T` (or the
+`STATE_UPSTREAM` and `STATE_TOKEN` variables) sends every repository on the machine to that
+workspace and saves nothing. The daemon listens on `127.0.0.1:7777` (change with `STATE_ADDR`),
+keeps each workspace's data under `~/.state/edge/<hash>/`, and sends anything left in an outbox
+from an earlier run first. A workspace that does not answer at start-up keeps working from its
+local copy. See [Configuration](configuration.md) for the data layout.
 
 ### Local mode and disconnecting
 
 ```bash
-state serve --local     # run a plain local daemon, ignoring the saved connection
-state logout            # forget the connection; `state serve` runs locally again
+state serve --local     # run a plain local daemon, ignoring saved connections
+state logout URL        # forget one workspace and what is shared with it
+state logout            # forget all of them
 ```
 
-`state logout` removes `~/.state/config.json` on this machine. It does not revoke the token on
-the server (see "Not done yet" in [Security and data](security.md)).
+`state logout` edits `~/.state/config.json` on this machine; run `state up` afterwards to apply it.
+It does not revoke the token on the server (see "Not done yet" in [Security and data](security.md)).
 
 ## Agents without a machine
 
@@ -139,7 +161,9 @@ A project is a git repository. Its id is the same on all machines and does not d
 folder name: `<name>~<hash>`, where the hash is taken from the normalized `origin`
 (`git@github.com:org/shop.git` and `https://github.com/org/shop` → `github.com/org/shop`), and
 without a remote, from the first commit. Two different `app` repositories from different
-organizations will not merge, and clones of one repository in different folders will match.
+organizations will not merge, and clones of one repository in different folders will match. The
+same id decides which workspace a repository's agents coordinate in (see
+[One machine, several workspaces](#one-machine-several-workspaces)).
 
 A workspace is a team and its projects. Links between projects are kept: if the frontend in one
 repository calls `/api/auth/login` and the backend from another repository serves it, a change to

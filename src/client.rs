@@ -18,14 +18,25 @@ pub fn split(url: &str) -> (String, String) {
     }
 }
 
+/// The folder this process works in, as a header: the daemon routes a call to the workspace
+/// the repository there is shared with.
+fn cwd_header() -> Option<String> {
+    let c = std::env::current_dir().ok()?.to_string_lossy().to_string();
+    c.chars().all(|ch| (' '..='~').contains(&ch)).then_some(c)
+}
+
 pub fn post(path: &str, body: &[u8], timeout_ms: u64) -> Option<String> {
     let url = base();
     let token = std::env::var("STATE_TOKEN").ok();
+    let cwd = if path == "/v1/rpc" { cwd_header() } else { None };
     // a cloud workspace over TLS: the general client (hooks pay its start-up only in this setup)
     if url.starts_with("https://") {
         let mut r = ureq::AgentBuilder::new().timeout(Duration::from_millis(timeout_ms.max(1500))).build().post(&format!("{}{path}", url.trim_end_matches('/'))).set("Content-Type", "application/json").set("X-State", "1");
         if let Some(t) = &token {
             r = r.set("Authorization", &format!("Bearer {t}"));
+        }
+        if let Some(c) = &cwd {
+            r = r.set("X-State-Cwd", c);
         }
         return match r.send_bytes(body) {
             Ok(resp) => resp.into_string().ok(),
@@ -36,7 +47,7 @@ pub fn post(path: &str, body: &[u8], timeout_ms: u64) -> Option<String> {
     let (hostport, prefix) = split(&url);
     let hostport = hostport.as_str();
     let path = format!("{prefix}{path}");
-    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default() + &cwd.map(|c| format!("X-State-Cwd: {c}\r\n")).unwrap_or_default();
     let addr = hostport.to_socket_addrs().ok()?.next()?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms.min(300))).ok()?;
     s.set_read_timeout(Some(Duration::from_millis(timeout_ms))).ok()?;

@@ -23,11 +23,10 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `STATE_FIREBASE_AUTH_DOMAIN` | cloud | `<project>.firebaseapp.com` | Firebase auth domain. |
 | `STATE_DEV_LOGIN` | cloud | unset | `1` allows a test login (`dev:<email>`) for local development. The server refuses to start with it if `STATE_PUBLIC_URL` is not localhost. |
 | `STATE_DIST` | cloud | `/opt/state/dist` | Directory of prebuilt binaries served at `/dl/`. |
-| `STATE_UPSTREAM` | edge | saved connection | Workspace URL to attach to (same as `--upstream`). |
-| `STATE_TOKEN` | edge, hook | saved connection | Workspace token: for `state serve` as an edge, and for hook and `state rpc` clients talking straight to a server. |
+| `STATE_UPSTREAM` | edge | saved connections | Workspace URL to send every repository to, saving nothing (same as `--upstream`). |
+| `STATE_TOKEN` | edge, hook | saved connections | Workspace token: for `state serve` as an edge, and for hook and `state rpc` clients talking straight to a server. |
 | `STATE_CLOUD_URL` | `state login` | none | Server URL for `state login` when no argument is given. |
 | `STATE_URL` | hook | `http://127.0.0.1:7777` | Server the hook client, `state rpc` and the MCP bridge talk to. Set to `https://…/w/<ws>` to send straight to a cloud workspace. |
-| `STATE_EDGE_NAME` | edge | set by the edge | Machine name (the token's name). Set internally by `state serve`; not meant to be set by hand. |
 | `STATE_DISABLE` | hook | unset | `1` makes the hook do nothing. |
 | `STATE_DEBUG` | hook | unset | If set, hook handling prints debug output. |
 | `STATE_STRICT` | local, cloud | unset | `1` turns lock warnings on file edits into blocks (strict mode). |
@@ -43,11 +42,12 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 
 | Command | Meaning |
 |---|---|
-| `state serve` | Local daemon, or an edge if a connection is saved. |
+| `state serve` | Local daemon plus one edge per saved workspace, routing each repository to its workspace. |
 | `state serve --cloud` | Multi-workspace server. |
-| `state serve --upstream URL --token T` | Edge of a workspace. |
-| `state serve --local` | Local daemon, ignoring the saved connection. |
-| `state login URL`, `state join 'LINK'`, `state logout` | Save or forget the connection. |
+| `state serve --upstream URL --token T` | Edge of one workspace for every repository, nothing saved. |
+| `state serve --local` | Local daemon, ignoring saved connections. |
+| `state login URL`, `state join 'LINK'` (`--all`) | Save a connection and share the current repository (or all). |
+| `state logout [URL]` | Forget one workspace, or all of them. |
 | `state cloud init NAME`, `state cloud token WS NAME [agent\|operator\|admin]`, `state cloud list` | Manage workspaces and tokens on a server's storage. |
 
 ## Data directory
@@ -60,10 +60,27 @@ On a machine (local daemon or edge):
 ~/.state/
   state.db        coordination log and snapshots of the local daemon
   traces.db       raw activity telemetry, kept separate from the log
-  config.json     saved connection: upstream, token, machine name (mode 0600)
+  config.json     saved connections (mode 0600): see below
   edge/<hash>/    one folder per connected workspace (hash of its URL)
                   holds the edge's replica data and outbox.db, the unsent-batches queue
 ```
+
+`config.json` lists the workspaces this machine joined and which repository goes where:
+
+```json
+{
+  "machine": "laptop",
+  "workspaces": {
+    "https://state.example.com/w/acme": { "token": "st_…", "name": "laptop" }
+  },
+  "projects": { "shop~3fa2c1": "https://state.example.com/w/acme", "notes~91be07": "local" },
+  "default": null
+}
+```
+
+`projects` maps a project id to a workspace URL (or `local`); `default`, when set, takes every
+repository not listed. A file in the older one-connection format (`upstream`, `token`, `machine`)
+is read as that workspace being the default, so it keeps working unchanged.
 
 On a server (`state serve --cloud`):
 

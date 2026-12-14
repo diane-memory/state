@@ -29,6 +29,7 @@ mod edge;
 mod engine;
 mod git;
 mod hooks;
+mod hub;
 mod index;
 mod mcp;
 mod memory;
@@ -57,7 +58,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: state <command>\n\n  up [URL] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL]    join LINK    logout\n  install REPO   mcp KIND     hook KIND\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
+    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
     std::process::exit(2)
 }
 
@@ -68,26 +69,29 @@ fn main() {
             let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
             if args.iter().any(|a| a == "--cloud") {
                 serve_cloud()
-            } else if let Some(up) = flag("--upstream").or_else(|| std::env::var("STATE_UPSTREAM").ok()).or_else(|| if args.iter().any(|a| a == "--local") { None } else { saved().map(|c| c.0) }) {
-                let token = flag("--token").or_else(|| std::env::var("STATE_TOKEN").ok()).or_else(|| saved().map(|c| c.1)).unwrap_or_else(|| {
+            } else if let Some(up) = flag("--upstream").or_else(|| std::env::var("STATE_UPSTREAM").ok()) {
+                let token = flag("--token").or_else(|| std::env::var("STATE_TOKEN").ok()).unwrap_or_else(|| {
                     eprintln!("edge mode needs a workspace token: --token st_… (or STATE_TOKEN)");
                     std::process::exit(2)
                 });
-                serve_edge(&up, &token)
+                // everything on this machine goes to that workspace, nothing is saved
+                let up = up.trim_end_matches('/').to_string();
+                let mut cfg = hub::Config { default: Some(up.clone()), ..Default::default() };
+                cfg.workspaces.insert(up, hub::Conn { token, name: String::new() });
+                serve(cfg)
+            } else if args.iter().any(|a| a == "--local") {
+                serve(hub::Config::default())
             } else {
-                serve()
+                serve(hub::Config::load())
             }
         }
         Some("cloud") => cloud_cli(&args[1..]),
         Some("up") => up::up(&args[1..]),
         Some("down") => up::down(&args[1..]),
         Some("version") | Some("--version") | Some("-V") => println!("state {}", env!("CARGO_PKG_VERSION")),
-        Some("login") => login(args.get(1).cloned()),
-        Some("join") => join(args.get(1).cloned().unwrap_or_else(|| usage())),
-        Some("logout") => {
-            let _ = std::fs::remove_file(config_path());
-            println!("Disconnected. `state serve` runs locally again.");
-        }
+        Some("login") => login(args.get(1).cloned().filter(|a| !a.starts_with("--")), args.iter().any(|a| a == "--all")),
+        Some("join") => join(args.get(1).cloned().unwrap_or_else(|| usage()), args.iter().any(|a| a == "--all")),
+        Some("logout") => logout(args.get(1).cloned()),
         Some("hook") => hook(args.get(1).map(|s| s.as_str()).unwrap_or("claude")),
         Some("mcp") => mcp::serve(args.get(1).map(|s| s.as_str()).unwrap_or("agent")),
         Some("rpc") => {
@@ -136,32 +140,57 @@ fn hook(kind: &str) {
 // ---------------------------------------------------------------- connecting a machine
 
 fn config_path() -> PathBuf {
-    data_dir().join("config.json")
+    hub::config_path()
 }
 
-/// The saved connection: (workspace URL, token).
-fn saved() -> Option<(String, String)> {
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(config_path()).ok()?).ok()?;
-    Some((v["upstream"].as_str()?.to_string(), v["token"].as_str()?.to_string()))
-}
-
-fn save(upstream: &str, token: &str, name: &str) {
-    let p = config_path();
-    let _ = std::fs::create_dir_all(p.parent().unwrap());
-    let _ = std::fs::write(&p, serde_json::to_string_pretty(&serde_json::json!({"upstream": upstream, "token": token, "machine": name})).unwrap());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+/// Remember a workspace connection. Inside a repository, share that repository with it; with
+/// `all`, share every repository on this machine. Anything else stays on this machine.
+fn save(upstream: &str, token: &str, name: &str, all: bool) -> Option<String> {
+    let upstream = upstream.trim_end_matches('/').to_string();
+    let mut cfg = hub::Config::load();
+    cfg.machine = name.to_string();
+    cfg.workspaces.insert(upstream.clone(), hub::Conn { token: token.to_string(), name: name.to_string() });
+    let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    let shared = cfg.share(Some(&upstream), &cwd, all);
+    if let Err(e) = cfg.save() {
+        eprintln!("cannot save {}: {e}", config_path().display());
+        std::process::exit(1)
     }
+    shared
 }
 
-fn connected(upstream: &str, name: &str) {
+fn connected(upstream: &str, name: &str, shared: Option<String>) {
     println!("Connected as \"{name}\" to {upstream}");
+    match shared {
+        Some(p) => println!("Shared with it: {p}"),
+        None => println!("Nothing is shared yet: run `state up {upstream}` inside a repository to share it (or add --all to share every repository)."),
+    }
     // `state up` goes on by itself; on their own these commands say what is next
     if std::env::var("STATE_UP").is_err() {
         println!("Next: state up    (starts State in the background and wires your agents)");
     }
+}
+
+/// `state logout [URL]`: forget one workspace (or all of them).
+fn logout(url: Option<String>) {
+    let mut cfg = hub::Config::load();
+    let gone: Vec<String> = match url {
+        Some(u) => {
+            let u = u.trim_end_matches('/').to_string();
+            if !cfg.workspaces.contains_key(&u) {
+                eprintln!("not connected to {u}");
+                std::process::exit(1)
+            }
+            vec![u]
+        }
+        None => cfg.workspaces.keys().cloned().collect(),
+    };
+    for u in &gone {
+        cfg.remove(u);
+        println!("Disconnected from {u}");
+    }
+    let _ = cfg.save();
+    println!("Restart State to apply: state up");
 }
 
 fn hostname() -> String {
@@ -169,7 +198,7 @@ fn hostname() -> String {
 }
 
 /// `state login [URL]`: the machine shows a code, the person confirms it in the browser.
-fn login(url: Option<String>) {
+fn login(url: Option<String>, all: bool) {
     let base = url.or_else(|| std::env::var("STATE_CLOUD_URL").ok()).unwrap_or_else(|| {
         eprintln!("usage: state login https://your-state-server");
         std::process::exit(2)
@@ -199,8 +228,8 @@ fn login(url: Option<String>) {
                 let v: serde_json::Value = r.into_json().unwrap_or_default();
                 if v["status"] == "approved" {
                     let (up, tok) = (v["upstream"].as_str().unwrap_or(""), v["token"].as_str().unwrap_or(""));
-                    save(up, tok, &name);
-                    connected(up, &name);
+                    let shared = save(up, tok, &name, all);
+                    connected(up, &name, shared);
                     return;
                 }
             }
@@ -216,7 +245,7 @@ fn login(url: Option<String>) {
 }
 
 /// `state join https://host/w/<ws>#token=st_…`: connect with a link from the dashboard.
-fn join(link: String) {
+fn join(link: String, all: bool) {
     let (url, token) = match link.split_once("#token=") {
         Some((u, t)) => (u.trim_end_matches('/').to_string(), t.trim().to_string()),
         None => {
@@ -236,8 +265,8 @@ fn join(link: String) {
         }
     };
     let name = who["name"].as_str().unwrap_or("machine").to_string();
-    save(&url, &token, &name);
-    connected(&url, &name);
+    let shared = save(&url, &token, &name, all);
+    connected(&url, &name, shared);
 }
 
 fn public_url() -> String {
@@ -332,73 +361,42 @@ fn serve_cloud() {
     drop(keep);
 }
 
-/// Edge: the local daemon for this machine's agents, attached to a cloud workspace. Hooks are
-/// answered locally from a replica; facts go up through an outbox; decisions come from the cloud.
-fn serve_edge(upstream: &str, token: &str) {
-    let upstream = upstream.trim_end_matches('/').to_string();
+/// One edge per connected workspace: hooks are answered locally from a replica; facts go up
+/// through an outbox; decisions come from the cloud.
+fn open_space(url: &str, conn: &hub::Conn, handle: &tokio::runtime::Handle) -> Option<hub::Space> {
     // the cloud knows this machine by its token's name: worktree ids are "<name>:<path>"
-    let who: serde_json::Value = match ureq::post(&format!("{upstream}/v1/session")).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").call() {
-        Ok(r) => r.into_json().unwrap_or_default(),
-        Err(e) => {
-            eprintln!("cannot reach the workspace at {upstream}: {e}");
-            std::process::exit(1)
-        }
+    let who: Option<serde_json::Value> = ureq::post(&format!("{url}/v1/session")).set("Authorization", &format!("Bearer {}", conn.token)).set("X-State", "1").timeout(std::time::Duration::from_secs(5)).call().ok().and_then(|r| r.into_json().ok());
+    let name = who.as_ref().and_then(|w| w["name"].as_str()).map(|s| s.to_string()).or_else(|| Some(conn.name.clone()).filter(|n| !n.is_empty()));
+    let Some(name) = name else {
+        eprintln!("state: cannot reach {url} and do not know this machine's name there yet; its repositories stay local until it answers");
+        return None;
     };
-    let name = who["name"].as_str().unwrap_or("edge").to_string();
-    std::env::set_var("STATE_UPSTREAM", &upstream);
-    std::env::set_var("STATE_EDGE_NAME", &name);
-    let dir = data_dir().join("edge").join(&index::hash_hex(upstream.as_bytes())[..12]);
-    let engine = match engine::Engine::open(&dir) {
+    if who.is_none() {
+        eprintln!("state: {url} does not answer; working from the local copy, changes wait in the outbox");
+    }
+    let dir = data_dir().join("edge").join(hub::key(url));
+    let engine = match engine::Engine::open_edge(&dir, &name) {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("cannot open {}: {e}", dir.display());
-            std::process::exit(1)
+            eprintln!("state: cannot open {}: {e}", dir.display());
+            return None;
         }
     };
-    let f = edge::Follower::new(&upstream, token, &name);
+    let f = edge::Follower::new(url, &conn.token, &name);
     match f.attach_store(&dir) {
         Ok(0) => {}
         Ok(n) => eprintln!("state edge: {n} batch(es) from the last run were not sent yet; sending them first"),
         Err(e) => eprintln!("state edge: outbox stays in memory only ({e})"),
     }
     *engine.follower.lock().unwrap() = Some(f.clone());
-    let addr = std::env::var("STATE_ADDR").unwrap_or_else(|_| "127.0.0.1:7777".into());
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
-    let handle = rt.handle().clone();
-    {
-        let (f1, e1) = (f.clone(), engine.clone());
-        std::thread::Builder::new().name("edge-uplink".into()).spawn(move || f1.uplink(e1)).expect("thread");
-        let (f2, e2) = (f.clone(), engine.clone());
-        std::thread::Builder::new().name("edge-downlink".into()).spawn(move || f2.downlink(e2, handle)).expect("thread");
-    }
-    rt.block_on(async move {
-        let (scan_tx, scan_rx) = tokio::sync::mpsc::channel::<String>(256);
-        *engine.scan_tx.lock().unwrap() = Some(scan_tx);
-        tokio::spawn(git::run_scanner(engine.clone(), scan_rx));
-        tokio::spawn(git::run_fetcher(engine.clone()));
-        let listener = match tokio::net::TcpListener::bind(&addr).await {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("cannot bind {addr}: {e}");
-                std::process::exit(1)
-            }
-        };
-        eprintln!("state edge \"{name}\" on http://{addr}  attached to {upstream}");
-        let shutdown = async move {
-            stop_signal().await;
-            // give the outbox a moment to drain
-            for _ in 0..20 {
-                if f.queued() == 0 {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-        };
-        axum::serve(listener, api::router(engine)).with_graceful_shutdown(shutdown).await.ok();
-    });
+    let (f1, e1) = (f.clone(), engine.clone());
+    std::thread::Builder::new().name("edge-uplink".into()).spawn(move || f1.uplink(e1)).expect("thread");
+    let (f2, e2, h) = (f.clone(), engine.clone(), handle.clone());
+    std::thread::Builder::new().name("edge-downlink".into()).spawn(move || f2.downlink(e2, h)).expect("thread");
+    Some(hub::Space { key: hub::key(url), url: url.to_string(), machine: name, engine, follower: f })
 }
 
-fn serve() {
+fn serve(cfg: hub::Config) {
     let dir = data_dir();
     let engine = match engine::Engine::open(&dir) {
         Ok(e) => e,
@@ -409,11 +407,16 @@ fn serve() {
     };
     let addr = std::env::var("STATE_ADDR").unwrap_or_else(|_| "127.0.0.1:7777".into());
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
+    let handle = rt.handle().clone();
+    let spaces: Vec<hub::Space> = cfg.workspaces.iter().filter_map(|(u, c)| open_space(u, c, &handle)).collect();
+    let hub = Arc::new(hub::Hub { local: engine.clone(), spaces, cfg });
     rt.block_on(async move {
-        let (scan_tx, scan_rx) = tokio::sync::mpsc::channel::<String>(256);
-        *engine.scan_tx.lock().unwrap() = Some(scan_tx);
-        tokio::spawn(git::run_scanner(engine.clone(), scan_rx));
-        tokio::spawn(git::run_fetcher(engine.clone()));
+        for e in std::iter::once(engine.clone()).chain(hub.spaces.iter().map(|s| s.engine.clone())) {
+            let (scan_tx, scan_rx) = tokio::sync::mpsc::channel::<String>(256);
+            *e.scan_tx.lock().unwrap() = Some(scan_tx);
+            tokio::spawn(git::run_scanner(e.clone(), scan_rx));
+            tokio::spawn(git::run_fetcher(e.clone()));
+        }
         let (sem_tx, sem_rx) = tokio::sync::mpsc::channel::<semantic::Job>(64);
         *engine.semantic_tx.lock().unwrap() = Some(sem_tx);
         tokio::spawn(semantic::run(engine.clone(), sem_rx));
@@ -440,13 +443,25 @@ fn serve() {
             engine.replayed,
             if semantic::llm_mode().is_some() { "  semantic: claude haiku" } else { "  semantic: markers only" }
         );
-        let e3: Arc<engine::Engine> = engine.clone();
+        for s in &hub.spaces {
+            let n = hub.cfg.projects.values().filter(|u| **u == s.url).count();
+            let what = if hub.cfg.default.as_deref() == Some(s.url.as_str()) { "every repository".to_string() } else { format!("{n} repositor{}", if n == 1 { "y" } else { "ies" }) };
+            eprintln!("  edge \"{}\" of {}  ({what})", s.machine, s.url);
+        }
+        let h2 = hub.clone();
         let shutdown = async move {
             stop_signal().await;
-            e3.snapshot_now();
+            h2.local.snapshot_now();
+            // give the outboxes a moment to drain
+            for _ in 0..20 {
+                if h2.spaces.iter().all(|s| s.follower.queued() == 0) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
             eprintln!("snapshot saved, bye");
         };
-        axum::serve(listener, api::router(engine)).with_graceful_shutdown(shutdown).await.ok();
+        axum::serve(listener, api::router(hub)).with_graceful_shutdown(shutdown).await.ok();
     });
 }
 

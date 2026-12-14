@@ -184,6 +184,15 @@ impl Engine {
     /// `remote`: this engine serves machines it cannot see (cloud mode): no local git, no disk
     /// reads of agents' files — facts arrive from edge daemons.
     pub fn open_cfg(dir: &Path, cfg: &crate::store::StoreCfg, remote: bool) -> anyhow_lite::Result<Arc<Engine>> {
+        Self::open_full(dir, cfg, remote, None)
+    }
+
+    /// An edge of a cloud workspace: this machine's paths are named "<machine>:<path>" there.
+    pub fn open_edge(dir: &Path, machine: &str) -> anyhow_lite::Result<Arc<Engine>> {
+        Self::open_full(dir, &crate::store::StoreCfg::Sqlite, false, Some(machine.to_string()))
+    }
+
+    fn open_full(dir: &Path, cfg: &crate::store::StoreCfg, remote: bool, edge: Option<String>) -> anyhow_lite::Result<Arc<Engine>> {
         std::fs::create_dir_all(dir)?;
         // a remote log is written behind the engine by a persister that owns the workspace's
         // epoch; claim it before reading the log so an older server is fenced from then on
@@ -225,7 +234,7 @@ impl Engine {
             remote,
             remote_git: Mutex::new(HashMap::new()),
             persister,
-            edge: std::env::var("STATE_EDGE_NAME").ok().filter(|_| std::env::var("STATE_UPSTREAM").is_ok()),
+            edge,
             follower: Mutex::new(None),
         });
         let tdb = TraceDb::open(dir)?;

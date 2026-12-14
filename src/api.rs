@@ -21,12 +21,25 @@ use std::sync::Arc;
 pub const INDEX: &str = include_str!("../web/index.html");
 
 type St = Arc<Engine>;
+type Hb = Arc<crate::hub::Hub>;
 
-async fn rpc(AxState(e): AxState<St>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> Response {
+fn hv<'a>(h: &'a axum::http::HeaderMap, k: &str) -> Option<&'a str> {
+    h.get(k).and_then(|v| v.to_str().ok())
+}
+
+async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> Response {
     // this API can start agents: refuse requests a random web page could forge
     if headers.get("x-state").is_none() {
         return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "missing x-state header"}))).into_response();
     }
+    if body.get("method").and_then(|m| m.as_str()) == Some("workspaces") {
+        return Json(json!({"ok": true, "result": hub.list()})).into_response();
+    }
+    // which workspace: named by the dashboard, or the repository the caller works in
+    let cwd = hv(&headers, "x-state-cwd").map(|s| s.to_string()).or_else(|| body["params"]["cwd"].as_str().map(|s| s.to_string()));
+    let ws = hv(&headers, "x-state-workspace").map(|s| s.to_string());
+    let hub2 = hub.clone();
+    let e = tokio::task::spawn_blocking(move || hub2.pick(ws.as_deref(), cwd.as_deref())).await.unwrap_or_else(|_| hub.local.clone());
     rpc_body(e, body).await
 }
 
@@ -96,13 +109,18 @@ pub async fn rpc_body(e: St, body: Value) -> Response {
     }
 }
 
-async fn hook(AxState(e): AxState<St>, Path(kind): Path<String>, body: Bytes) -> Response {
-    let out = tokio::task::spawn_blocking(move || crate::hooks::handle(&e, &kind, &body)).await.unwrap_or_default();
+async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, body: Bytes) -> Response {
+    let out = tokio::task::spawn_blocking(move || {
+        let e = hub.for_cwd(&crate::hub::payload_cwd(&body));
+        crate::hooks::handle(&e, &kind, &body)
+    })
+    .await
+    .unwrap_or_default();
     ([(header::CONTENT_TYPE, "application/json")], out).into_response()
 }
 
-async fn stream(AxState(e): AxState<St>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    sse(e)
+async fn stream(AxState(hub): AxState<Hb>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+    sse(hub.pick(q.get("ws").map(|s| s.as_str()), None))
 }
 
 pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
@@ -119,16 +137,16 @@ pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
     Sse::new(s).keep_alive(KeepAlive::default())
 }
 
-async fn health(AxState(e): AxState<St>) -> Json<Value> {
-    Json(json!({"ok": true, "version": e.version()}))
+async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
+    Json(json!({"ok": true, "version": hub.local.version(), "workspaces": hub.spaces.len()}))
 }
 
-pub fn router(engine: St) -> Router {
+pub fn router(hub: Hb) -> Router {
     Router::new()
         .route("/", get(|| async { Html(INDEX) }))
         .route("/v1/rpc", post(rpc))
         .route("/v1/hook/:kind", post(hook))
         .route("/v1/stream", get(stream))
         .route("/v1/health", get(health))
-        .with_state(engine)
+        .with_state(hub)
 }

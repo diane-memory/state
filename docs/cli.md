@@ -12,8 +12,10 @@ The one command to start: runs the daemon in the background (a login service on 
 `--no-service` for a plain background process), wires every agent it finds on this machine
 globally (Claude Code and Codex: hooks + MCP `state`, plus `state-operator` for your own Claude
 Code; Antigravity and Grok Build: hooks + MCP), scans the repository in the current folder and prints what it
-sees. With `URL` it first connects this machine to a workspace on that server (`state login`) and
-runs as its edge. `--local` drops a saved connection. `--dry-run` shows the plan and changes
+sees. With `URL` it first connects this machine to a workspace on that server (`state login`, or
+`state join` for a link with `#token=`) and shares the current repository with it; `--all` shares
+every repository. It prints where this repository goes and every workspace with its repositories.
+`--local` keeps the current repository on this machine. `--dry-run` shows the plan and changes
 nothing. Agent configs are only extended, and each file gets a `.before-state` copy the first time.
 
 ### `state down [--unwire]`
@@ -28,10 +30,11 @@ entries from the agents' configs (and only those).
 Runs the daemon for this machine: hooks, MCP, the dashboard on `http://127.0.0.1:7777`, the git
 scanner. Data lives in `~/.state` (see [Configuration](configuration.md)).
 
-- If this machine was connected with `state login` or `state join`, it runs as an **edge** of that
-  workspace: hooks are answered from a local copy of the state, and facts go to the cloud.
-- `--local` ignores a saved connection and runs locally.
-- `--upstream URL --token TOKEN` runs as an edge of the workspace at `URL`
+- For every workspace this machine joined (`state login`, `state join`, `state up URL`) it also runs
+  an **edge**: hooks from the repositories shared with that workspace are answered from a local
+  copy of its state, and facts go to the cloud. Hooks from other repositories stay local.
+- `--local` ignores saved connections and runs locally.
+- `--upstream URL --token TOKEN` sends every repository to the workspace at `URL`
   (`https://server/w/<workspace>`) without saving anything.
 - `--cloud` runs a server for many workspaces on `0.0.0.0:$PORT` (default 8080), with the landing
   page, sign-in, `/w/<workspace>/` dashboards, the remote MCP endpoint and `/docs`.
@@ -50,16 +53,19 @@ state serve --cloud
 
 Connects this machine to a workspace on a server with Google sign-in. Prints a code and opens the
 browser; you confirm the machine there and pick the workspace. The connection is saved in
-`~/.state/config.json` (readable only by you). `URL` defaults to `$STATE_CLOUD_URL`.
+`~/.state/config.json` (readable only by you), and the repository you run it in is shared with
+the workspace (`--all`: every repository). `URL` defaults to `$STATE_CLOUD_URL`.
 
 ### `state join LINK`
 
 Connects with a workspace link of the form `https://server/w/<workspace>#token=…`, from the
 dashboard's **Add machine** or from `state cloud token`. Works on servers without Google sign-in.
+Shares the current repository like `state login` (`--all`: every repository).
 
-### `state logout`
+### `state logout [URL]`
 
-Forgets the saved connection; `state serve` runs locally again.
+Forgets one workspace and what is shared with it, or every workspace without `URL`. Run
+`state up` afterwards to apply.
 
 See [Connect machines](connect.md).
 

@@ -204,3 +204,12 @@ pub async fn run(engine: Arc<Engine>, mut rx: tokio::sync::mpsc::Receiver<Job>) 
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn secrets_are_redacted_without_panicking() {
+        let out = super::redact("use API_KEY=abc123 and sk-ABCDEFGHIJKLMNOPQRST then Password: hunter2");
+        assert!(!out.contains("abc123") && !out.contains("hunter2") && !out.contains("sk-ABCD"), "{out}");
+    }
+}

@@ -16,7 +16,23 @@ Operator-only RPC methods are `agent.control`, `agent.wake`, `lock.freeze`, `att
 `decision.status`, `token.create` and `hook` (as the human). An operator's own actions are
 recorded as "human via <token name>". People who sign in with Google get a role per workspace
 (`admin` or `operator`) from the dashboard; a signed-in `operator` or `admin` can connect
-machines, which receive `operator` tokens.
+machines, which receive `operator` tokens that belong to that person.
+
+### People and their agents
+
+A machine token connected by a person carries that person as its owner, and every agent that
+comes through it is marked as theirs (shown as "Artem · claude · shop" once a workspace has more
+than one person). An `operator` can pause, resume or wake only their own agents; an `admin` can
+stop anyone's. Anyone can still send any agent a note. Tokens made with `state cloud token`
+have no owner: agents behind them can be stopped by any operator, and their operators can stop
+only owner-less agents.
+
+### What a workspace sees
+
+A machine shares a repository with a workspace only when someone runs `state up URL` (or
+`state login`/`state join`) inside it, or chose `--all`. Hooks from other repositories are
+answered by the local daemon and never reach the workspace. See
+[Connect machines](connect.md#one-machine-several-workspaces).
 
 ## How identity is bound
 
