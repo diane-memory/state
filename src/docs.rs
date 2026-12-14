@@ -12,6 +12,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("install", "Start", include_str!("../docs/install.md")),
     ("quickstart", "Start", include_str!("../docs/quickstart.md")),
     ("connect", "Start", include_str!("../docs/connect.md")),
+    ("pricing", "Start", include_str!("../docs/pricing.md")),
     ("agents", "Use", include_str!("../docs/agents.md")),
     ("operator", "Use", include_str!("../docs/operator.md")),
     ("dashboard", "Use", include_str!("../docs/dashboard.md")),

@@ -107,6 +107,8 @@ h2 { font-size: 26px; letter-spacing: -0.01em; margin: 0 0 20px; }
 .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; }
 .three h3 { font-size: 16px; margin: 0 0 6px; }
 .three p { margin: 0; color: var(--muted); font-size: 15px; }
+.price { margin: 0 0 8px !important; color: var(--text) !important; font-size: 26px !important; font-weight: 600; letter-spacing: -0.01em; }
+.price span { font-size: 14px; font-weight: 400; color: var(--muted); letter-spacing: 0; }
 ol.steps { padding: 0; margin: 0; list-style: none; counter-reset: s; }
 ol.steps li { counter-increment: s; display: grid; grid-template-columns: 28px 1fr; gap: 10px; padding: 10px 0; }
 ol.steps li::before { content: counter(s); color: var(--faint); font-weight: 600; }
@@ -151,6 +153,7 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
       <a href="/docs" class="hide-sm">Docs</a>
       <a href="/llms.txt" class="hide-sm">For agents</a>
       <a href="#run" class="hide-sm">Get started</a>
+      <a href="#pricing" class="hide-sm">Pricing</a>
       <a href="/app" id="nav-app">Sign in</a>
     </nav>
   </header>
@@ -247,8 +250,19 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
     </div>
   </section>
 
+  <section id="pricing">
+    <div class="eyebrow">06 · Pricing</div>
+    <h2>Pay for people, not agents</h2>
+    <div class="three">
+      <div><h3>Free</h3><p class="price">$0</p><p>On your machine or your own server, with any number of agents and repositories.</p></div>
+      <div><h3>Cloud Team</h3><p class="price">$12 <span>per person a month</span></p><p>Hosted workspaces for a team, free for up to 3 people. Machines and agents are never counted.</p></div>
+      <div><h3>Enterprise</h3><p class="price">On request</p><p>Single sign-on, audit export, a dedicated or on-premises server.</p></div>
+    </div>
+    <p class="works">Hosted workspaces are free during early access. <a href="/docs/pricing">How pricing works</a></p>
+  </section>
+
   <section>
-    <div class="eyebrow">06 · Questions</div>
+    <div class="eyebrow">07 · Questions</div>
     <div class="faq">
       <div><h3>Which agents does it work with?</h3><p class="muted">Claude Code, Codex, Antigravity and Grok Build (formerly Cursor) get hooks and an MCP server, so they report what they do and hear news on every step. Anything else that speaks MCP, including agents in the cloud, joins through the MCP server.</p></div>
       <div><h3>Do my agents have to work differently?</h3><p class="muted">No. Hooks report what they do, and news lands in their context by itself. The tools are there for when an agent wants to lock a file, record a decision or ask a question.</p></div>
