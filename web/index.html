@@ -79,6 +79,8 @@ h2 .act { margin-left: auto; font-weight: 400; display: flex; gap: 4px; }
 .row:hover { background: var(--soft); }
 .row .main { flex: 1; min-width: 0; }
 .row .side { color: var(--faint); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.row .side .when { display: inline-block; min-width: 64px; text-align: right; }
+.choice { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--t-purple-f); margin-top: 2px; overflow-wrap: anywhere; }
 .title { font-weight: 500; }
 .muted { color: var(--muted); } .faint { color: var(--faint); } .small { font-size: 12.5px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
@@ -394,7 +396,7 @@ function renderNav() {
   const activeAgents = S.agents.filter(a => a.status !== "ended" && inProj(a));
   const projs = projects();
   const tc = document.getElementById("top-count"); if (tc) { tc.textContent = att ? `${att} need you` : ""; tc.className = "count" + (att ? " hot" : ""); }
-  const counts = {home: att || "", agents: S.agents.filter(a => a.status === "active" && inProj(a)).length || "", work: S.tasks.filter(t => ["open", "claimed", "blocked"].includes(t.status)).length + S.claims.length || "", branches: S.worktrees.length || "", knowledge: S.memories.filter(m => m.status === "stale").length || "", affects: unhandled() || ""};
+  const counts = {home: att || "", agents: S.agents.filter(a => a.status === "active" && inProj(a)).length || "", work: S.tasks.filter(t => ["open", "claimed", "blocked"].includes(t.status)).length + S.claims.length || "", branches: S.worktrees.length || "", knowledge: S.memories.filter(m => m.status === "stale" && memInProj(m)).length || "", affects: unhandled() || ""};
   const attOf = id => S.attention.filter(x => (x.agents || []).includes(id)).length;
   const notifyOn = store.get("notify", false);
   document.getElementById("nav").innerHTML = `
@@ -429,6 +431,16 @@ function projects() { const s = new Set(); for (const w of S.worktrees) if (w.re
 // "laptop:/Users/me/shop" → "laptop" (worktrees reported by an edge of a cloud workspace)
 const machine = p => (String(p || "").match(/^([^/:]+):\//) || [])[1] || "";
 const inProj = x => !PROJ || !x.repo || x.repo === PROJ;
+// decisions and notes carry no repository: they belong to the one their author works in, or,
+// for an author outside any checkout, to the repository whose files they claimed or are about
+function repoOf(id, files) {
+  const a = S.agents.find(x => x.id === id); if (a && a.repo) return a.repo;
+  for (const c of S.claims) { const m = String(c.resource).match(/^file:([^/]+)\/(.*)$/); if (m && (c.agent === id || files.includes(m[2]))) return m[1]; }
+  const b = S.agents.find(x => x.repo && (x.editing || []).some(f => files.includes(f)));
+  return b ? b.repo : null;
+}
+const byProj = (id, files = []) => inProj({repo: repoOf(id, files)});
+const decInProj = d => byProj(d.by, d.scope), memInProj = m => byProj(m.provenance[0], m.anchors.map(x => x.resource));
 // where a branch stands against the remote (GitHub, GitLab…), as far as this machine knows
 function remote(w) {
   if (!w.origin) return `<span class="faint">no remote</span>`;
@@ -827,13 +839,14 @@ function branchPage() {
 }
 
 function knowledge() {
-  const ds = S.decisions, ms = S.memories;
+  const ds = S.decisions.filter(decInProj), ms = S.memories.filter(memInProj);
   return `
   <h1>Decisions & notes</h1>
   <div class="sub">What the agents decided and learned, and who said it. A note about code is flagged when that code's public API changes, and dropped when the decision it rests on is replaced.</div>
   <h2>Decisions <span class="n">${ds.filter(d => d.status === "active").length} in force</span></h2>
   ${ds.length ? ds.map(d => `<div class="row">
-      <div class="main"><span class="title">${esc(d.title)}</span> <span class="tags">${d.status !== "active" ? st(d.status) : ""}${d.topic ? tag(d.topic + (d.choice ? ": " + d.choice : ""), "purple") : ""}</span>
+      <div class="main"><span class="title">${esc(d.title)}</span> <span class="tags">${d.status !== "active" ? st(d.status) : ""}${d.topic ? tag(d.topic, "purple") : ""}</span>
+        ${d.choice ? `<div class="choice">${esc(d.choice)}</div>` : ""}
         ${d.rationale ? `<div class="muted">${esc(d.rationale)}</div>` : ""}
         <div class="meta"><span><b>By</b> ${agentLink(d.by)}</span>${d.scope.length ? `<span><b>Applies to</b> ${d.scope.map(fileLink).join(", ")}</span>` : ""}${d.supersedes ? `<span><b>Replaces</b> ${esc((S.decisions.find(x => x.id === d.supersedes) || {}).title || d.supersedes)}</span>` : ""}</div>
       </div>
@@ -876,7 +889,7 @@ function agentsPage() {
       <span class="dot ${agentStatus(a)}"></span>
       <div class="main"><span class="title">${depth ? "↳ " : ""}${esc(who(a.id))}</span> <span class="faint small mono">${esc(a.branch || "")}</span>
         <div class="faint small clip">${what}${plan.length ? ` · ${plan.filter(p => p.status === "completed").length}/${plan.length}` : ""}${a.editing && a.editing.length ? ` · ${plural(a.editing.length, "file")} changed` : ""}</div></div>
-      <span class="side">${attOf(a.id) ? tag(attOf(a.id) + " need you", "red") + " " : ""}${a.status === "active" ? "now" : ago(a.last_seen)}</span>
+      <span class="side">${attOf(a.id) ? tag(attOf(a.id) + " need you", "red") : ""}<span class="when">${a.status === "active" ? "now" : ago(a.last_seen)}</span></span>
     </div>` + (kids[a.id] || []).sort((x, y) => y.last_seen - x.last_seen).map(k => row(k, depth + 1)).join("");
   };
   const tree = groupBy(roots.sort((x, y) => y.last_seen - x.last_seen), a => a.owner_name || (people.size ? "Not linked to a person" : "")).map(([person, as]) => `

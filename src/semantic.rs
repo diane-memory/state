@@ -34,18 +34,29 @@ fn redact(s: &str) -> String {
     rx.replace_all(s, "[redacted]").to_string()
 }
 
-/// New transcript text since the last offset: user/assistant text and the files tools touched.
-fn transcript_delta(path: &str, offsets: &mut HashMap<String, u64>) -> String {
-    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
+/// Text the harness wrote into the conversation, not the agent or the person: Claude Code's
+/// <system-reminder> blocks ("Note: X changed on disk…"), command echoes and our own hook output.
+fn strip_harness(t: &str) -> String {
+    static RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let rx = RX.get_or_init(|| Regex::new(r"(?s)<(system-reminder|local-command-stdout|local-command-stderr|command-message|command-name|command-args|task-notification)>.*?</[a-z-]+>").unwrap());
+    let t = rx.replace_all(t, "");
+    t.lines().filter(|l| !l.contains("[state] ")).collect::<Vec<_>>().join("\n").trim().to_string()
+}
+
+/// New transcript text since the last offset: user/assistant text and the files tools touched,
+/// plus the assistant's own words alone (the only place "Decision:"/"Note:" markers count).
+fn transcript_delta(path: &str, offsets: &mut HashMap<String, u64>) -> (String, String) {
+    let Ok(mut f) = std::fs::File::open(path) else { return Default::default() };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let from = offsets.get(path).copied().unwrap_or(0).max(len.saturating_sub(MAX_DELTA * 4));
     offsets.insert(path.to_string(), len);
     if from >= len || f.seek(SeekFrom::Start(from)).is_err() {
-        return String::new();
+        return Default::default();
     }
     let mut buf = String::new();
     let _ = f.read_to_string(&mut buf);
     let mut out = Vec::new();
+    let mut said = Vec::new();
     for line in buf.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let role = v.pointer("/message/role").or_else(|| v.get("role")).or_else(|| v.pointer("/payload/role")).and_then(|r| r.as_str()).unwrap_or("");
@@ -59,8 +70,12 @@ fn transcript_delta(path: &str, offsets: &mut HashMap<String, u64>) -> String {
             match it.get("type").and_then(|t| t.as_str()) {
                 Some("text") | Some("output_text") | Some("input_text") => {
                     if let Some(t) = it.get("text").and_then(|t| t.as_str()) {
-                        if !t.starts_with("<system-reminder>") && !t.contains("[state] ") {
-                            out.push(format!("{role}: {}", clip(t, 1500)));
+                        let t = strip_harness(t);
+                        if !t.is_empty() {
+                            out.push(format!("{role}: {}", clip(&t, 1500)));
+                            if role == "assistant" {
+                                said.push(t);
+                            }
                         }
                     }
                 }
@@ -73,17 +88,20 @@ fn transcript_delta(path: &str, offsets: &mut HashMap<String, u64>) -> String {
             }
         }
     }
-    let text = out.join("\n");
+    (redact(tail(&out.join("\n"))), redact(tail(&said.join("\n"))))
+}
+
+fn tail(text: &str) -> &str {
     let start = text.len().saturating_sub(MAX_DELTA as usize);
     let start = (start..text.len()).find(|i| text.is_char_boundary(*i)).unwrap_or(text.len());
-    redact(&text[start..])
+    &text[start..]
 }
 
 fn markers(text: &str) -> (Vec<String>, Vec<String>) {
     let mut d = Vec::new();
     let mut k = Vec::new();
     for line in text.lines() {
-        let l = line.split_once(": ").map(|x| x.1).unwrap_or(line).trim().trim_start_matches(['-', '*', ' ']);
+        let l = line.trim().trim_start_matches(['-', '*', ' ']);
         for (p, into) in [("Decision:", 0), ("Решение:", 0), ("Learned:", 1), ("Note:", 1), ("Вывод:", 1)] {
             if let Some(rest) = l.strip_prefix(p) {
                 let rest = rest.trim().trim_matches('*').trim();
@@ -124,12 +142,12 @@ fn first_json(s: &str) -> Option<Value> {
 
 fn process(engine: &Arc<Engine>, job: Job, offsets: &mut HashMap<String, u64>, last_call: &mut HashMap<String, i64>) {
     let Job::TurnEnded { agent, transcript, cwd } = job;
-    let delta = transcript_delta(&transcript, offsets);
+    let (delta, said) = transcript_delta(&transcript, offsets);
     if delta.len() < 200 {
         return;
     }
     let call = |m: &str, p: Value| crate::rpc::call(engine, m, &p);
-    let (ds, ks) = markers(&delta);
+    let (ds, ks) = markers(&said);
     for d in ds {
         let _ = call("decision.record", json!({"agent": agent, "title": d, "rationale": "stated in the session", "evidence": ["transcript"]}));
     }
@@ -211,5 +229,28 @@ mod tests {
     fn secrets_are_redacted_without_panicking() {
         let out = super::redact("use API_KEY=abc123 and sk-ABCDEFGHIJKLMNOPQRST then Password: hunter2");
         assert!(!out.contains("abc123") && !out.contains("hunter2") && !out.contains("sk-ABCD"), "{out}");
+    }
+    #[test]
+    fn harness_notes_never_become_notes() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("state-sem-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let reminder = "<system-reminder>\nNote: /repo/Cargo.toml changed on disk since you last read it. That's usually deliberate.\n</system-reminder>";
+        let lines = [
+            serde_json::json!({"message": {"role": "user", "content": [{"type": "text", "text": format!("fix the bug\n{reminder}")}]}}),
+            serde_json::json!({"message": {"role": "user", "content": "Note: the user says this, not the agent"}}),
+            serde_json::json!({"message": {"role": "assistant", "content": [{"type": "text", "text": format!("Done.\n{reminder}\n**Learned:** the hook binary must stay std-only\nDecision: keep SQLite for edges")}]}}),
+        ];
+        let mut f = std::fs::File::create(&path).unwrap();
+        for l in lines {
+            writeln!(f, "{l}").unwrap();
+        }
+        let (all, said) = super::transcript_delta(path.to_str().unwrap(), &mut Default::default());
+        assert!(!all.contains("changed on disk") && all.contains("fix the bug"), "{all}");
+        let (d, k) = super::markers(&said);
+        assert_eq!(d, vec!["keep SQLite for edges"]);
+        assert_eq!(k, vec!["the hook binary must stay std-only"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
