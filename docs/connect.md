@@ -52,6 +52,15 @@ To reproduce: `KEEP=1 demo/cloud.sh &`, then `demo/bench_cloud.py 20 300`.
 
 ## Connecting a machine
 
+The short way, in your project folder:
+
+```bash
+state up https://state.example.com
+```
+
+It runs the browser login below, saves the connection, starts this machine as an edge in the
+background and wires its agents. The rest of this section is what happens underneath.
+
 There are two ways. Both save the connection in `~/.state/config.json` (file mode 0600).
 
 ### With a browser: `state login`

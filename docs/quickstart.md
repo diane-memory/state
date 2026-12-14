@@ -4,37 +4,39 @@ This page gets State running on one machine in about five minutes: start the dae
 
 You need `state` installed. See [Install](install.md).
 
-## 1. Start the daemon
+## 1. Start State
+
+In your project folder:
 
 ```bash
-state serve
+state up
 ```
 
-The daemon listens on `http://127.0.0.1:7777` and keeps its data in `~/.state`. Leave it running. Open the address in a browser to see the dashboard. It is empty until an agent shows up.
+It does everything in one go and prints what it did:
 
-## 2. Wire a repository
+- starts the daemon in the background (a login service: launchd on macOS, systemd on Linux) on
+  `http://127.0.0.1:7777`, with data in `~/.state`;
+- finds the agents on this machine and wires them **globally**, for every repository and worktree:
+  Claude Code and Codex get hooks and the MCP server `state`, Cursor and Antigravity get the MCP
+  server; your own Claude Code also gets `state-operator`;
+- scans the repository (all its worktrees) and shows a few links it already understands, such as
+  `web/src/LoginForm.tsx → POST /api/auth/login → server/auth.ts`.
 
-```bash
-state install /path/to/repo
-```
+It only adds its own entries to agent configs (other hooks and MCP servers stay) and keeps a
+`.before-state` copy of each file the first time it changes it. Codex asks you once to approve the
+new hooks (`/hooks` in its TUI). `state up --dry-run` shows what it would do; `state down` stops
+the daemon and `state down --unwire` also removes the wiring.
 
-This writes three things in the repository:
+### Without `state up`
 
-| File | What changes |
-|---|---|
-| `.claude/settings.json` | Replaces the `hooks` section with State hooks for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` and `SessionEnd`. Other settings stay. |
-| `.mcp.json` | Adds an MCP server named `state` (`state mcp claude`). Other servers stay. |
-| `.codex/hooks.json` | Writes the same hooks for Codex. |
+To wire one repository by hand instead: run `state serve` in a terminal, then
+`state install /path/to/repo` (writes `.claude/settings.json`, `.mcp.json` and `.codex/hooks.json`
+in that repository; a new worktree only gets them once they are committed, or run
+`state install` in it too).
 
-In the Claude Code settings, the `PreToolUse` hook is limited to `Write`, `Edit`, `MultiEdit`, `NotebookEdit` and `apply_patch`. The other hooks have no tool filter.
+## 2. Open the dashboard
 
-Codex asks you to approve project hooks once. Start Codex in the repository and approve them in its TUI with `/hooks`.
-
-For Codex's MCP tools, add the server once per machine:
-
-```bash
-codex mcp add state -- state mcp codex
-```
+Open `http://127.0.0.1:7777`. Agents appear there as soon as they start.
 
 ## 3. Give each agent its own worktree
 
@@ -46,13 +48,7 @@ git worktree add ../repo-auth -b claude/tenant-auth
 git worktree add ../repo-ui -b codex/login-form
 ```
 
-A new worktree only gets committed files, so either commit the three files from step 2 first, or
-run `state install` in each worktree:
-
-```bash
-state install ../repo-auth
-state install ../repo-ui
-```
+With `state up` nothing else is needed: the wiring is global, so new worktrees work at once.
 
 Start Claude Code in `../repo-auth` and Codex in `../repo-ui`. Both agents appear on the dashboard under Agents, with their branches.
 
@@ -74,15 +70,9 @@ Agents can also use the `state_*` MCP tools to claim files, take tasks, record d
 
 To see this flow without spending tokens, run `demo/scenario.sh` from the State repository while the daemon is running. It uses two real worktrees and real hook payloads.
 
-## 5. Add your own Claude as operator
+## 5. Ask your own Claude
 
-In any folder:
-
-```bash
-claude mcp add --scope user state -- state mcp operator
-```
-
-Then ask in plain words: "what needs me?", "pause codex until I review its branch", "freeze server/billing/*". See [Operator](operator.md).
+`state up` registered `state-operator` for Claude Code. In any Claude Code session ask in plain words: "what needs me?", "pause codex until I review its branch", "freeze server/billing/*". See [Operator](operator.md).
 
 ## Where to look
 

@@ -4,6 +4,23 @@
 cloud workspace, the MCP server and the hook command. `state-hook` is a tiny separate binary that
 agents run on every tool call. Run `state` with no arguments for a short summary.
 
+## Starting
+
+### `state up [URL]`
+
+The one command to start: runs the daemon in the background (a login service on macOS and Linux;
+`--no-service` for a plain background process), wires every agent it finds on this machine
+globally (Claude Code and Codex: hooks + MCP `state`, plus `state-operator` for your own Claude
+Code; Cursor and Antigravity: MCP), scans the repository in the current folder and prints what it
+sees. With `URL` it first connects this machine to a workspace on that server (`state login`) and
+runs as its edge. `--local` drops a saved connection. `--dry-run` shows the plan and changes
+nothing. Agent configs are only extended, and each file gets a `.before-state` copy the first time.
+
+### `state down [--unwire]`
+
+Stops the daemon and removes the login service. `--unwire` also removes State's hooks and MCP
+entries from the agents' configs (and only those).
+
 ## Running
 
 ### `state serve`

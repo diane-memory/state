@@ -240,10 +240,8 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
     <div class="eyebrow">05 · Run it</div>
     <h2>Local or in the cloud</h2>
     <div class="three">
-      <div><h3>On your machine</h3><p class="muted">Nothing leaves it.</p><pre>state serve
-state install ./repo</pre></div>
-      <div><h3>Hosted</h3><p class="muted">Sign in, then on each machine:</p><pre>state login <span class="base">https://…</span>
-state install ./repo</pre></div>
+      <div><h3>On your machine</h3><p class="muted">Nothing leaves it.</p><pre>state up</pre></div>
+      <div><h3>Hosted</h3><p class="muted">Sign in, then on each machine:</p><pre>state up <span class="base">https://…</span></pre></div>
       <div><h3>On your server</h3><p class="muted">One container, SQLite or Postgres.</p><pre>docker run -p 8080:8080 \
   -v state:/data state</pre></div>
     </div>
@@ -275,15 +273,15 @@ const INSTALL = `curl -fsSL ${CONFIG.base}/install.sh | sh`;
 const PROMPT = `Set up State for this project, so you and the other agents on it share one state.
 Read ${CONFIG.base}/llms.txt and follow it:
 1. Install: ${INSTALL}
-${CONFIG.firebase ? `2. Connect this machine: state login ${CONFIG.base} (show me the code; I will confirm it in my browser)` : `2. Run it locally: state serve (or connect to a workspace with the state join link I give you)`}
-3. In this repository: state install . — then keep \`state serve\` running.`;
+${CONFIG.firebase ? `2. In this repository: state up ${CONFIG.base} (show me the code it prints; I will confirm it in my browser)` : `2. In this repository: state up`}
+That starts State in the background, wires every agent on this machine and shows what it sees. Tell me what it printed.`;
 function toast(t) { let el = document.getElementById("toast"); if (!el) { el = document.createElement("div"); el.id = "toast"; el.className = "toast"; document.body.appendChild(el); } el.textContent = t; el.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("on"), 1800); }
 async function copy(text, msg) { try { await navigator.clipboard.writeText(text); toast(msg); } catch { prompt("Copy this:", text); } }
-const NEXT = CONFIG.firebase ? `state login ${CONFIG.base}` : "state serve";
+const NEXT = CONFIG.firebase ? `state up ${CONFIG.base}` : "state up";
 const esc = t => t.replace(/[&<>]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
 const paneAgent = document.getElementById("pane-agent"), paneTerm = document.getElementById("pane-term"), getCopy = document.getElementById("get-copy");
 paneAgent.textContent = PROMPT;
-paneTerm.innerHTML = `<span class="dim">$</span> ${esc(INSTALL)}\n<span class="dim"># then</span>\n<span class="dim">$</span> ${esc(NEXT)}\n<span class="dim">$</span> state install .`;
+paneTerm.innerHTML = `<span class="dim">$</span> ${esc(INSTALL)}\n<span class="dim"># then</span>\n<span class="dim">$</span> ${esc(NEXT)}`;
 paneAgent.onscroll = () => paneAgent.classList.toggle("fade", paneAgent.scrollTop + paneAgent.clientHeight < paneAgent.scrollHeight - 4);
 const tabs = [...document.querySelectorAll(".get .tab")];
 function pick(t) {

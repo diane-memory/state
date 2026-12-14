@@ -150,6 +150,45 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             engine.wait_durable(engine.version(), 3_000);
             Ok(engine.read(|s| json!({"state": s, "version": s.version, "boot": engine.started})))
         }
+        // `state up`: index every worktree of the repository here and show what State sees
+        "repo.scan" => {
+            let cwd = req(p, "cwd")?;
+            let info = engine.git_info(cwd).ok_or("not a git repository")?;
+            let list = std::process::Command::new("git").arg("-C").arg(&info.root).args(["worktree", "list", "--porcelain"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let mut paths: Vec<String> = list.lines().filter_map(|l| l.strip_prefix("worktree ")).map(|s| s.to_string()).collect();
+            if paths.is_empty() {
+                paths.push(info.root.clone());
+            }
+            let mut wts = Vec::new();
+            for path in paths {
+                if let Some(i) = engine.git_info(&path) {
+                    let bodies = crate::git::index_worktree(engine, &i);
+                    if !bodies.is_empty() {
+                        let _ = engine.commit("git", None, bodies);
+                    }
+                    wts.push(json!({"branch": i.branch, "path": i.toplevel}));
+                }
+            }
+            let idx = engine.index.read().unwrap();
+            let prefix = format!("file:{}/", info.repo);
+            let files: Vec<&String> = idx.files.keys().filter(|r| r.starts_with(&prefix)).collect();
+            let (mut links, mut examples, mut imports) = (0usize, Vec::new(), Vec::new());
+            for r in &files {
+                for d in idx.dependencies(r) {
+                    links += 1;
+                    if let Some(api) = d.via.strip_prefix("calls ") {
+                        if examples.len() < 3 && d.resource.starts_with("file:") {
+                            examples.push(json!([short(r), api, short(&d.resource)]));
+                        }
+                    } else if imports.len() < 3 && d.resource.starts_with("file:") {
+                        imports.push(json!([short(r), "imports", short(&d.resource)]));
+                    }
+                }
+            }
+            // HTTP calls across files say the most; imports fill in when there are none
+            examples.extend(imports.into_iter().take(3usize.saturating_sub(examples.len())));
+            Ok(json!({"project": crate::git::project_name(&info.repo), "worktrees": wts, "files": files.len(), "links": links, "examples": examples}))
+        }
         "log.after" => {
             let since = p.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
             let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(2000).min(10_000) as usize;

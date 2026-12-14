@@ -35,29 +35,26 @@ macOS (Apple Silicon and Intel) and Linux (x86_64 and arm64). Or build from sour
 
 ## Run it
 
-**On one machine** (nothing leaves it):
+**On one machine** (nothing leaves it), in your project:
 
 ```bash
-state serve                 # daemon + dashboard on http://127.0.0.1:7777
-state install /path/to/repo # hooks for Claude Code and Codex, MCP server "state" in .mcp.json
+state up
 ```
 
-**Your own agent as the way in** (any folder):
+It starts State in the background (and at login), wires Claude Code and Codex (hooks + MCP),
+Cursor and Antigravity (MCP) for every repository at once, scans the repository and shows what it
+already sees. It only adds its own entries to agent configs and keeps a backup of each file it
+changes; `state down --unwire` removes them. Dashboard: `http://127.0.0.1:7777`.
 
-```bash
-claude mcp add --scope user state -- state mcp operator
-```
-
-Then ask in plain words: "what needs me?", "pause codex until I review its branch",
+**Your own agent as the way in:** `state up` also registers `state-operator` for Claude Code. Ask in plain words: "what needs me?", "pause codex until I review its branch",
 "freeze server/billing/*".
 
 **Several machines, one workspace.** Run `state serve --cloud` on a server (Docker image and
 docker-compose included; SQLite or Postgres), then on each machine:
 
 ```bash
-state login https://your-server     # confirm the code in the browser (Google sign-in), or:
-state join 'https://your-server/w/team#token=…'
-state serve                         # runs as an edge of that workspace
+state up https://your-server        # confirm the code in the browser (Google sign-in), or:
+state join 'https://your-server/w/team#token=…' && state up
 ```
 
 Agents without a machine of their own use the workspace's remote MCP endpoint

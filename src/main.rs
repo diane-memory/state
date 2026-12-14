@@ -1,5 +1,7 @@
 //! `state` — shared state and coordination for autonomous agents.
 //!
+//!   state up [URL]              start in the background, wire every agent, show what State sees
+//!   state down [--unwire]       stop it (and remove the wiring)
 //!   state serve                 run the local daemon (HTTP on 127.0.0.1:7777, dashboard at /)
 //!   state serve --cloud         run a server for many workspaces (0.0.0.0:$PORT, /w/<ws>/)
 //!   state serve --upstream URL --token T
@@ -36,6 +38,7 @@ mod reactor;
 mod rpc;
 mod semantic;
 mod store;
+mod up;
 mod view;
 mod wake;
 #[cfg(test)]
@@ -54,7 +57,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: state <command>\n\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL]    join LINK    logout\n  install REPO   mcp KIND     hook KIND\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
+    eprintln!("usage: state <command>\n\n  up [URL] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL]    join LINK    logout\n  install REPO   mcp KIND     hook KIND\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
     std::process::exit(2)
 }
 
@@ -76,6 +79,8 @@ fn main() {
             }
         }
         Some("cloud") => cloud_cli(&args[1..]),
+        Some("up") => up::up(&args[1..]),
+        Some("down") => up::down(&args[1..]),
         Some("version") | Some("--version") | Some("-V") => println!("state {}", env!("CARGO_PKG_VERSION")),
         Some("login") => login(args.get(1).cloned()),
         Some("join") => join(args.get(1).cloned().unwrap_or_else(|| usage())),
@@ -153,8 +158,10 @@ fn save(upstream: &str, token: &str, name: &str) {
 
 fn connected(upstream: &str, name: &str) {
     println!("Connected as \"{name}\" to {upstream}");
-    println!("Next, once per repository:  state install /path/to/repo");
-    println!("Then keep this running:      state serve");
+    // `state up` goes on by itself; on their own these commands say what is next
+    if std::env::var("STATE_UP").is_err() {
+        println!("Next: state up    (starts State in the background and wires your agents)");
+    }
 }
 
 fn hostname() -> String {

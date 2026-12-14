@@ -34,8 +34,7 @@ case ":$PATH:" in *":$dir:"*) ;; *) echo "Add it to your PATH:  export PATH=\"$d
 echo
 echo "Next:"
 if [ -n "$BASE" ]; then
-  echo "  state login $BASE      # connect this machine to your workspace there"
+  echo "  state up $BASE    # in your project: connect, start in the background, wire your agents"
 else
-  echo "  state serve            # run everything on this machine (dashboard on http://127.0.0.1:7777)"
+  echo "  state up              # in your project: start in the background, wire your agents"
 fi
-echo "  state install .        # in each repository: hooks + MCP for Claude Code and Codex"

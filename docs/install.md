@@ -81,5 +81,5 @@ Repositories you wired with `state install` keep their files: the hooks in `.cla
 
 ## Next
 
-- [Quickstart](quickstart.md): one machine in five minutes.
+- [Quickstart](quickstart.md): `state up` in your project, then start your agents.
 - [Configuration](configuration.md): environment variables.
