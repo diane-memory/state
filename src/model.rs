@@ -320,6 +320,18 @@ pub struct Agent {
     pub paused: Option<Pause>,
 }
 
+impl Agent {
+    /// A subagent's session is "<parent session>/<subagent id>".
+    pub fn is_subagent(&self) -> bool {
+        self.session.contains('/')
+    }
+
+    /// The top-level session this agent belongs to (itself, or its parent's).
+    pub fn family(&self) -> &str {
+        self.session.split('/').next().unwrap_or(&self.session)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Pause {
     pub by: String,

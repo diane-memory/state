@@ -75,6 +75,9 @@ pub struct Live {
     pub latencies_us: VecDeque<u64>,
     pub commit_us: VecDeque<u64>,
     pub warned: HashMap<String, Ms>,
+    /// the shape of the last hook payloads (field names and small identifiers, never contents),
+    /// to see what each agent actually sends
+    pub shapes: VecDeque<serde_json::Value>,
 }
 
 impl Live {

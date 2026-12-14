@@ -23,6 +23,12 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 
 /// Ensure the agent exists and is current; returns its id and git context.
 pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (String, Option<GitInfo>, Vec<Body>) {
+    ensure_agent_as(engine, kind, session, cwd, None)
+}
+
+/// `role` names a subagent ("Explore", "general-purpose"…): it becomes its own agent, labelled
+/// after its parent's place.
+pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, role: Option<&str>) -> (String, Option<GitInfo>, Vec<Body>) {
     let id = agent_id(kind, session);
     let info = if cwd.is_empty() { None } else { engine.git_info(cwd) };
     let cwd = &engine.ns(cwd);
@@ -30,6 +36,10 @@ pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (S
     let branch = info.as_ref().map(|i| i.branch.clone());
     let place = wt.as_deref().or(Some(cwd)).and_then(|p| std::path::Path::new(p).file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let name = if place.is_empty() { kind.to_string() } else { format!("{kind} · {place}") };
+    let name = match role.filter(|r| !r.is_empty()) {
+        Some(r) => format!("{name} · {}", clip(r, 32)),
+        None => name,
+    };
     let mut bodies = Vec::new();
     if let Some(f) = engine.follower.lock().unwrap().clone() {
         if let Some(i) = info.as_ref() {
@@ -49,6 +59,43 @@ pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (S
         bodies.push(Body::AgentState { agent: id.clone(), status: "active".into() });
     }
     (id, info, bodies)
+}
+
+/// What a prompt asks for, as one line: the first line a person wrote, skipping what the harness
+/// wraps around or injects (agent reports, task notifications, reminders, slash commands). None
+/// when the whole message is the harness talking, so the agent's goal stays as it was.
+pub fn prompt_goal(prompt: &str) -> Option<String> {
+    const HARNESS: &[&str] = &["agent-message", "task-notification", "system-reminder", "command-name", "command-message", "command-args", "local-command-stdout", "local-command-stderr", "user-prompt-submit-hook", "bash-input", "bash-stdout", "bash-stderr", "ide_opened_file", "ide_selection"];
+    let t = prompt.trim();
+    if t.is_empty() || t.starts_with('/') {
+        return None;
+    }
+    let mut inside: Vec<&str> = Vec::new();
+    for line in t.lines() {
+        let l = line.trim();
+        // opening or closing tags of harness blocks
+        if let Some(rest) = l.strip_prefix("</") {
+            let name = rest.trim_end_matches('>').split(|c: char| c.is_whitespace()).next().unwrap_or("");
+            if inside.last() == Some(&name) {
+                inside.pop();
+            }
+            continue;
+        }
+        if let Some(rest) = l.strip_prefix('<') {
+            let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+            if let Some(h) = HARNESS.iter().find(|h| **h == name) {
+                let closes_here = l.contains(&format!("</{h}>"));
+                if !closes_here {
+                    inside.push(h);
+                }
+                continue;
+            }
+        }
+        if inside.is_empty() && !l.is_empty() {
+            return Some(l.to_string());
+        }
+    }
+    None
 }
 
 /// Paths a tool call touched: (path, is_write).
@@ -340,19 +387,34 @@ fn grok(engine: &Arc<Engine>, v: &Value, raw_len: usize) -> String {
 }
 
 fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) -> String {
+    {
+        let keys: Vec<&String> = v.as_object().map(|o| o.keys().collect()).unwrap_or_default();
+        let ids: serde_json::Map<String, Value> = ["session_id", "agent_id", "agent_type", "hook_event_name", "tool_name", "parent_session_id", "subagent_type"].iter().filter_map(|k| v.get(*k).filter(|x| x.is_string()).map(|x| (k.to_string(), json!(clip(x.as_str().unwrap_or(""), 60))))).collect();
+        let mut live = engine.live.lock().unwrap();
+        live.shapes.push_back(json!({"kind": kind, "keys": keys, "ids": ids}));
+        while live.shapes.len() > 40 {
+            live.shapes.pop_front();
+        }
+    }
     let t0 = std::time::Instant::now();
     engine.metrics.hooks.fetch_add(1, Relaxed);
     engine.metrics.raw_bytes.fetch_add(raw_len as u64, Relaxed);
     let hook = s(&v, "hook_event_name").to_string();
-    let session = s(&v, "session_id").to_string();
+    // a subagent's calls carry its own id: it is an agent of its own, not its parent
+    let sub = Some(s(&v, "agent_id")).filter(|x| !x.is_empty());
+    let role = Some(s(&v, "agent_type")).filter(|x| !x.is_empty()).or(sub.map(|_| "subagent"));
+    let session = match sub {
+        Some(a) => format!("{}/{a}", s(&v, "session_id")),
+        None => s(&v, "session_id").to_string(),
+    };
     let cwd = s(&v, "cwd").to_string();
     let tool = s(&v, "tool_name").to_string();
     let input = v.get("tool_input").cloned().unwrap_or(Value::Null);
     let resp = v.get("tool_response").cloned().unwrap_or(Value::Null);
-    if session.is_empty() {
+    if session.is_empty() || session.starts_with('/') {
         return String::new();
     }
-    let (agent, info, mut bodies) = ensure_agent(engine, kind, &session, &cwd);
+    let (agent, info, mut bodies) = ensure_agent_as(engine, kind, &session, &cwd, role);
     let idem = v.get("tool_use_id").and_then(|x| x.as_str()).map(|t| format!("{kind}:{session}:{hook}:{t}"));
 
     // ---- telemetry
@@ -390,9 +452,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         }
         "UserPromptSubmit" => {
             let prompt = s(&v, "prompt");
-            if !prompt.trim().is_empty() && !prompt.trim_start().starts_with('/') {
+            if let Some(goal) = prompt_goal(prompt) {
                 let resources = info.as_ref().map(|i| mentioned_resources(engine, i, prompt)).unwrap_or_default();
-                bodies.push(Body::Intention { agent: agent.clone(), text: clip(prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or(""), 240), resources, source: "prompt".into(), plan: vec![] });
+                bodies.push(Body::Intention { agent: agent.clone(), text: clip(&goal, 240), resources, source: "prompt".into(), plan: vec![] });
             }
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
             context = deliver(engine, &agent, 6);
@@ -493,6 +555,10 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             if std::env::var("STATE_DEBUG").is_ok() {
                 eprintln!("hook {kind} {hook} {tool} paths={paths:?} info={} bodies={}", info.is_some(), bodies.iter().map(|b| b.kind()).collect::<Vec<_>>().join(","));
             }
+            // a subagent handing its result back is done (Claude Code sends no SubagentStop for it)
+            if sub.is_some() && tool == "SubagentHandback" {
+                bodies.push(Body::AgentState { agent: agent.clone(), status: "ended".into() });
+            }
             if let Err(e) = engine.commit(&agent, idem, bodies) {
                 eprintln!("commit failed: {e}");
             }
@@ -501,6 +567,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         "Stop" | "SubagentStop" => {
             if hook == "Stop" {
                 bodies.push(Body::AgentState { agent: agent.clone(), status: "idle".into() });
+            } else if sub.is_some() {
+                // the subagent finished its job: it will not act again
+                bodies.push(Body::AgentState { agent: agent.clone(), status: "ended".into() });
             }
             let _ = engine.commit(&agent, None, bodies);
             let tp = s(&v, "transcript_path");

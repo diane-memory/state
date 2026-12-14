@@ -465,9 +465,17 @@ fn numstat(dir: &str) -> HashMap<String, (i64, i64)> {
 
 fn worktree_agent(engine: &Engine, path: &str) -> Option<String> {
     engine.read(|s| {
+        // a change found on disk belongs to the main session working there, not to its subagents
         let mut best: Option<&Agent> = None;
         for a in s.agents.values() {
-            if a.worktree.as_deref() == Some(path) && a.status != "ended" && best.map(|b| a.last_seen > b.last_seen).unwrap_or(true) {
+            if a.worktree.as_deref() != Some(path) || a.status == "ended" {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some(b) => (b.is_subagent() && !a.is_subagent()) || (b.is_subagent() == a.is_subagent() && a.last_seen > b.last_seen),
+            };
+            if better {
                 best = Some(a);
             }
         }

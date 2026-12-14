@@ -151,6 +151,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             Ok(engine.read(|s| json!({"state": s, "version": s.version, "boot": engine.started})))
         }
         // `state up`: index every worktree of the repository here and show what State sees
+        "debug.hooks" => Ok(json!(engine.live.lock().unwrap().shapes.iter().cloned().collect::<Vec<_>>())),
         "repo.scan" => {
             let cwd = req(p, "cwd")?;
             let info = engine.git_info(cwd).ok_or("not a git repository")?;

@@ -310,3 +310,37 @@ fn antigravity_and_grok_build_hooks_speak_their_own_formats() {
     assert_eq!(foreign(e, "antigravity", json!({"hookEventName": "PostInvocation", "conversationId": "ag-1"})), json!({}));
     assert_eq!(foreign(e, "grok", json!({"hook_event_name": "beforeShellExecution", "conversation_id": "gb-1"})), json!({"permission": "allow"}));
 }
+
+#[test]
+fn goals_never_come_from_harness_messages() {
+    use crate::hooks::prompt_goal;
+    assert_eq!(prompt_goal("Add tenant support to login").as_deref(), Some("Add tenant support to login"));
+    assert_eq!(prompt_goal("<agent-message from=\"ac44127c6aee16cab\">\n[Subagent hand-back] all done\n</agent-message>"), None);
+    assert_eq!(prompt_goal("<system-reminder>\nrules\n</system-reminder>\nFix the flaky test"), Some("Fix the flaky test".into()));
+    assert_eq!(prompt_goal("<task-notification>\n<task-id>x</task-id>\n</task-notification>"), None);
+    assert_eq!(prompt_goal("<command-name>/clear</command-name>"), None);
+    assert_eq!(prompt_goal("/review"), None);
+    assert_eq!(prompt_goal("\n\n  Ship the docs page\nmore"), Some("Ship the docs page".into()));
+}
+
+#[test]
+fn subagents_are_agents_of_their_own() {
+    let f = fixture("sub");
+    let e = &f.engine;
+    hook(e, "claude", "parent-1", &f.a, json!({"hook_event_name": "UserPromptSubmit", "prompt": "Refactor auth"}));
+    hook(e, "claude", "parent-1", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r1", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}, "agent_id": "ab12", "agent_type": "Explore"}));
+    let mine: Vec<String> = e.read(|s| s.agents.values().filter(|a| a.family() == "parent-1").map(|a| a.name.clone()).collect());
+    assert_eq!(mine.len(), 2, "the parent and its subagent: {mine:?}");
+    assert!(mine.iter().any(|n| n.ends_with("· Explore")), "{mine:?}");
+    // the subagent writing the parent's file is not a merge conflict
+    std::fs::write(Path::new(&f.a).join("server/auth.ts"), "export interface LoginRequest { email: string; }\n").unwrap();
+    hook(e, "claude", "parent-1", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "w1", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}));
+    hook(e, "claude", "parent-1", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "w2", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}, "agent_id": "ab12", "agent_type": "Explore"}));
+    let overlaps = e.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count());
+    assert_eq!(overlaps, 0, "a session and its own subagent never conflict");
+    hook(e, "claude", "parent-1", &f.a, json!({"hook_event_name": "SubagentStop", "agent_id": "ab12", "agent_type": "Explore"}));
+    let sub = e.read(|s| s.agents.values().find(|a| a.name.ends_with("· Explore")).map(|a| a.status.clone()));
+    assert_eq!(sub.as_deref(), Some("ended"));
+    let parent = e.read(|s| s.agents.values().find(|a| a.family() == "parent-1" && !a.is_subagent()).map(|a| a.status.clone()));
+    assert_eq!(parent.as_deref(), Some("active"), "the parent keeps working");
+}

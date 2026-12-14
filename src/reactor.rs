@@ -28,6 +28,14 @@ pub fn is_operator(id: &str) -> bool {
     id == "human" || id.starts_with("human ") || id.starts_with("supervisor")
 }
 
+/// A session and its own subagents share a working copy and a task: never a conflict.
+fn same_family(s: &State, a: &str, b: &str) -> bool {
+    match (s.agents.get(a), s.agents.get(b)) {
+        (Some(x), Some(y)) => x.family() == y.family() && x.kind == y.kind,
+        _ => false,
+    }
+}
+
 fn branch_of(s: &State, wt: Option<&str>) -> String {
     wt.and_then(|w| s.worktrees.get(w).map(|x| format!("on branch {}", x.branch)).or_else(|| Some(wt_name(w)))).unwrap_or_default()
 }
@@ -81,7 +89,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 let others: Vec<&String> = s
                     .touches
                     .get(resource)
-                    .map(|ts| ts.iter().filter(|(o, t)| *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o)).map(|(o, _)| o).collect())
+                    .map(|ts| ts.iter().filter(|(o, t)| *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o) && !same_family(s, agent, o)).map(|(o, _)| o).collect())
                     .unwrap_or_default();
                 if !others.is_empty() {
                     let key = format!("overlap:{resource}");
