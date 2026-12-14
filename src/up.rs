@@ -59,8 +59,14 @@ fn backup(path: &Path, dry: bool) {
     }
 }
 
-fn read_json(path: &Path) -> Value {
-    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}))
+/// A missing or empty file reads as `{}`. A file we cannot parse (comments, trailing commas, a
+/// half-written file) is an error: State never rewrites what it could not read.
+fn read_json(path: &Path) -> Result<Value, String> {
+    match std::fs::read_to_string(path) {
+        Err(_) => Ok(json!({})),
+        Ok(s) if s.trim().is_empty() => Ok(json!({})),
+        Ok(s) => serde_json::from_str(&s).map_err(|_| format!("{} is not plain JSON, left it alone", path.display())),
+    }
 }
 
 fn write_json(path: &Path, v: &Value, dry: bool) -> Result<(), String> {
@@ -108,7 +114,7 @@ fn merge_hooks(cfg: &mut Value, kind: &str, add: bool) -> bool {
 }
 
 fn merge_mcp(path: &Path, args: &[&str], add: bool, dry: bool) -> Result<bool, String> {
-    let mut cfg = read_json(path);
+    let mut cfg = read_json(path).map_err(|e| format!("{e}; add the server `state` ({} {}) by hand", exe().display(), args.join(" ")))?;
     let want = json!({"command": exe().to_string_lossy(), "args": args});
     let has = cfg["mcpServers"]["state"] == want;
     if add == has {
@@ -150,13 +156,18 @@ fn wire_agents(o: &Opts, add: bool) -> Vec<Wired> {
     if on_path("claude") || h.join(".claude").exists() {
         let mut w = Wired { name: "Claude Code", what: vec![], note: None };
         let p = h.join(".claude/settings.json");
-        let mut cfg = read_json(&p);
-        if merge_hooks(&mut cfg, "claude", add) && write_json(&p, &cfg, o.dry).is_ok() {
-            w.what.push("hooks".into());
-        } else if add {
-            w.what.push("hooks".into());
+        match read_json(&p) {
+            Ok(mut cfg) => {
+                if merge_hooks(&mut cfg, "claude", add) {
+                    let _ = write_json(&p, &cfg, o.dry);
+                }
+                if add {
+                    w.what.push("hooks".into());
+                }
+            }
+            Err(e) => w.note = Some(e),
         }
-        let user = read_json(&h.join(".claude.json"));
+        let user = read_json(&h.join(".claude.json")).unwrap_or(json!({}));
         for (name, mode, wanted) in [("state", "claude", true), ("state-operator", "operator", o.operator)] {
             let present = user["mcpServers"][name].is_object();
             if add && wanted && !present {
@@ -178,16 +189,20 @@ fn wire_agents(o: &Opts, add: bool) -> Vec<Wired> {
     if on_path("codex") || h.join(".codex").exists() {
         let mut w = Wired { name: "Codex", what: vec![], note: None };
         let p = h.join(".codex/hooks.json");
-        let mut cfg = read_json(&p);
-        let changed = merge_hooks(&mut cfg, "codex", add);
-        if changed {
-            let _ = write_json(&p, &cfg, o.dry);
-        }
-        if add {
-            w.what.push("hooks".into());
-            if changed {
-                w.note = Some("approve the new hooks once in Codex: /hooks".into());
+        match read_json(&p) {
+            Ok(mut cfg) => {
+                let changed = merge_hooks(&mut cfg, "codex", add);
+                if changed {
+                    let _ = write_json(&p, &cfg, o.dry);
+                }
+                if add {
+                    w.what.push("hooks".into());
+                    if changed {
+                        w.note = Some("approve the new hooks once in Codex: /hooks".into());
+                    }
+                }
             }
+            Err(e) => w.note = Some(e),
         }
         let toml = std::fs::read_to_string(h.join(".codex/config.toml")).unwrap_or_default();
         let present = toml.contains("[mcp_servers.state]");
