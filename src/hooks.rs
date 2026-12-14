@@ -218,19 +218,131 @@ pub fn deliver(engine: &Engine, agent: &str, max: usize) -> String {
     format!("[state] News from the shared workspace that affects you ([act] = do something, [check] = verify, [fyi] = for your information):\n{}", lines.join("\n"))
 }
 
+/// Every agent's hooks end up here. Claude Code and Codex speak the native format; Antigravity
+/// and Grok Build (formerly Cursor) are translated in and their answers translated back out.
 pub fn handle(engine: &Arc<Engine>, kind: &str, raw: &[u8]) -> String {
-    let t0 = std::time::Instant::now();
-    engine.metrics.hooks.fetch_add(1, Relaxed);
-    engine.metrics.raw_bytes.fetch_add(raw.len() as u64, Relaxed);
     let v = match serde_json::from_slice::<Value>(raw) {
         Ok(v) => v,
         Err(e) => {
             if std::env::var("STATE_DEBUG").is_ok() {
                 eprintln!("hook {kind}: unreadable payload ({e}): {}", String::from_utf8_lossy(&raw[..raw.len().min(300)]));
             }
-            return String::new();
+            return foreign_default(kind, "");
         }
     };
+    match kind {
+        "antigravity" => antigravity(engine, &v, raw.len()),
+        "grok" | "cursor" => grok(engine, &v, raw.len()),
+        _ => handle_native(engine, kind, &v, raw.len()),
+    }
+}
+
+/// What a foreign agent must get when State has nothing to say (or is unsure): permission hooks
+/// in Antigravity and Grok Build treat a missing or malformed answer as a refusal.
+pub fn foreign_default(kind: &str, event: &str) -> String {
+    match (kind, event) {
+        ("antigravity", "PreToolUse") => json!({"decision": "allow"}).to_string(),
+        ("antigravity", _) => "{}".into(),
+        ("grok" | "cursor", "preToolUse" | "beforeShellExecution" | "beforeMCPExecution" | "beforeReadFile") => json!({"permission": "allow"}).to_string(),
+        ("grok" | "cursor", "beforeSubmitPrompt") => json!({"continue": true}).to_string(),
+        ("grok" | "cursor", _) => "{}".into(),
+        _ => String::new(),
+    }
+}
+
+/// The native answer: (refusal reason if denied, context to show the agent).
+fn native_answer(out: &str) -> (Option<String>, String) {
+    let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
+    let h = &v["hookSpecificOutput"];
+    let deny = (h["permissionDecision"] == "deny").then(|| h["permissionDecisionReason"].as_str().unwrap_or("blocked by State").to_string());
+    (deny, h["additionalContext"].as_str().unwrap_or("").to_string())
+}
+
+/// Antigravity (app, IDE and CLI): camelCase payloads keyed by `conversationId`.
+fn antigravity(engine: &Arc<Engine>, v: &Value, raw_len: usize) -> String {
+    let event = s(v, "hookEventName").to_string();
+    let cwd = Some(s(v, "cwd")).filter(|c| !c.is_empty()).map(|c| c.to_string()).or_else(|| v["workspacePaths"][0].as_str().map(|x| x.to_string())).unwrap_or_default();
+    let (tool, input) = match v["toolCall"]["name"].as_str().unwrap_or("") {
+        "" => (String::new(), Value::Null),
+        "run_command" => ("Bash".to_string(), json!({"command": v["toolCall"]["args"]["CommandLine"]})),
+        "read_file" => ("Read".to_string(), json!({"file_path": v["toolCall"]["args"]["Path"]})),
+        "write_file" => ("Write".to_string(), json!({"file_path": v["toolCall"]["args"]["Path"]})),
+        "edit_file" => ("Edit".to_string(), json!({"file_path": v["toolCall"]["args"]["Path"]})),
+        other => (other.to_string(), v["toolCall"]["args"].clone()),
+    };
+    let hook = match event.as_str() {
+        "SessionStart" => "SessionStart",
+        // the first model call of a turn carries the user's request; later ones only pick up news
+        "PreInvocation" if v["invocationNum"].as_u64() == Some(0) => "UserPromptSubmit",
+        "PreInvocation" => "Notify",
+        "PreToolUse" => "PreToolUse",
+        "PostToolUse" => "PostToolUse",
+        "Stop" => "Stop",
+        _ => return foreign_default("antigravity", &event),
+    };
+    let native = json!({
+        "session_id": s(v, "conversationId"), "cwd": cwd, "hook_event_name": hook, "prompt": s(v, "lastUserInput"),
+        "tool_name": tool, "tool_input": input, "tool_use_id": v["toolCall"]["id"], "transcript_path": s(v, "transcriptPath"),
+        "tool_response": if s(v, "error").is_empty() { Value::Null } else { json!({"error": s(v, "error")}) },
+    });
+    let (deny, ctx) = native_answer(&handle_native(engine, "antigravity", &native, raw_len));
+    match event.as_str() {
+        "PreToolUse" => match deny {
+            Some(r) => json!({"decision": "deny", "reason": r}).to_string(),
+            None => json!({"decision": "allow"}).to_string(),
+        },
+        "SessionStart" | "PreInvocation" if !ctx.is_empty() => json!({"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}).to_string(),
+        // after a tool, news rides along with its output (only when the output was sent to us)
+        "PostToolUse" if !ctx.is_empty() && v.get("result").and_then(|r| r.as_str()).is_some() => json!({"overwriteResult": format!("{}\n\n{ctx}", s(v, "result"))}).to_string(),
+        _ => "{}".into(),
+    }
+}
+
+/// Grok Build (formerly Cursor), Agents Window hooks: snake_case payloads, camelCase events.
+fn grok(engine: &Arc<Engine>, v: &Value, raw_len: usize) -> String {
+    let event = s(v, "hook_event_name").to_string();
+    let session = Some(s(v, "conversation_id")).filter(|x| !x.is_empty()).unwrap_or(s(v, "session_id")).to_string();
+    let cwd = Some(s(v, "cwd")).filter(|c| !c.is_empty()).map(|c| c.to_string()).or_else(|| v["workspace_roots"][0].as_str().map(|x| x.to_string())).unwrap_or_default();
+    let raw_tool = s(v, "tool_name");
+    let mut input = v.get("tool_input").cloned().unwrap_or(Value::Null);
+    let tool = match raw_tool {
+        "Shell" => "Bash".to_string(),
+        other => other.to_string(),
+    };
+    let hook = match event.as_str() {
+        "sessionStart" => "SessionStart",
+        "beforeSubmitPrompt" => "UserPromptSubmit",
+        "preToolUse" => "PreToolUse",
+        "postToolUse" => "PostToolUse",
+        "afterFileEdit" => {
+            input = json!({"file_path": s(v, "file_path")});
+            "PostToolUse"
+        }
+        "stop" => "Stop",
+        "sessionEnd" => "SessionEnd",
+        _ => return foreign_default("grok", &event),
+    };
+    let tool = if event == "afterFileEdit" { "Edit".to_string() } else { tool };
+    let native = json!({
+        "session_id": session, "cwd": cwd, "hook_event_name": hook, "prompt": s(v, "prompt"),
+        "tool_name": tool, "tool_input": input, "tool_use_id": v.get("tool_use_id").cloned().unwrap_or(Value::Null), "transcript_path": s(v, "transcript_path"),
+    });
+    let (deny, ctx) = native_answer(&handle_native(engine, "grok", &native, raw_len));
+    match event.as_str() {
+        "preToolUse" => match deny {
+            Some(r) => json!({"permission": "deny", "agent_message": r, "user_message": r}).to_string(),
+            None => json!({"permission": "allow"}).to_string(),
+        },
+        "beforeSubmitPrompt" => json!({"continue": true}).to_string(),
+        "sessionStart" | "postToolUse" if !ctx.is_empty() => json!({"additional_context": ctx}).to_string(),
+        _ => "{}".into(),
+    }
+}
+
+fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) -> String {
+    let t0 = std::time::Instant::now();
+    engine.metrics.hooks.fetch_add(1, Relaxed);
+    engine.metrics.raw_bytes.fetch_add(raw_len as u64, Relaxed);
     let hook = s(&v, "hook_event_name").to_string();
     let session = s(&v, "session_id").to_string();
     let cwd = s(&v, "cwd").to_string();
@@ -264,7 +376,7 @@ pub fn handle(engine: &Arc<Engine>, kind: &str, raw: &[u8]) -> String {
         target: target.clone(),
         status: if failure.is_some() { "error".into() } else { "ok".into() },
         detail: failure.unwrap_or_default(),
-        raw_bytes: raw.len(),
+        raw_bytes: raw_len,
     });
 
     let mut context = String::new();
@@ -399,6 +511,11 @@ pub fn handle(engine: &Arc<Engine>, kind: &str, raw: &[u8]) -> String {
         "SessionEnd" => {
             bodies.push(Body::AgentState { agent: agent.clone(), status: "ended".into() });
             let _ = engine.commit(&agent, None, bodies);
+        }
+        // a step with nothing to record (an Antigravity model call): only pick up news
+        "Notify" => {
+            let _ = engine.commit(&agent, None, bodies);
+            context = deliver(engine, &agent, 4);
         }
         _ => {
             let _ = engine.commit(&agent, None, bodies);

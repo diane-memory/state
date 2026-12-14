@@ -18,7 +18,34 @@ Claude Code connects in two ways, both set up by `state install /path/to/repo`:
 codex mcp add state -- state mcp codex
 ```
 
-## Cursor and other MCP clients
+## Antigravity
+
+`state up` adds a hook block named `state` to `~/.gemini/config/hooks.json` (read by the
+Antigravity app, IDE and CLI) and the MCP server to `~/.gemini/config/mcp_config.json`.
+
+- `SessionStart` and the first `PreInvocation` of a turn work like session start and prompt submit;
+  later model calls in the turn only pick up news, delivered as a `systemMessage` in `injectSteps`.
+- `PreToolUse` answers `{"decision": "allow"}` or `"deny"` with the reason (pause and freeze are
+  enforced). Antigravity treats a missing answer as a refusal, so `state-hook` answers `allow` on
+  its own whenever State cannot be reached.
+- `PostToolUse` records edits (`write_file`, `edit_file`), reads (`read_file`) and commands
+  (`run_command`). News after a tool is appended to its output when Antigravity sends that output
+  (app 2.38+ / CLI 1.5.22+).
+- Each conversation, including each subagent, is its own agent in State (`conversationId`).
+
+## Grok Build (formerly Cursor)
+
+`state up` adds hooks to `~/.cursor/hooks.json` (Agents Window format, `"version": 1`) and the MCP
+server to `~/.cursor/mcp.json`, both as agent kind `grok`.
+
+- `sessionStart` returns the briefing as `additional_context`; `beforeSubmitPrompt` records the goal
+  and always answers `{"continue": true}`.
+- `preToolUse` answers `{"permission": "allow"}` or `"deny"` with `agent_message` (pause and freeze
+  are enforced); `state-hook` answers `allow` on its own when State cannot be reached.
+- `afterFileEdit` and `postToolUse` record edits; news comes back as `additional_context` after a
+  tool.
+
+## Other MCP clients
 
 Any client that can run a stdio MCP server can join without hooks:
 
@@ -26,7 +53,7 @@ Any client that can run a stdio MCP server can join without hooks:
 state mcp agent
 ```
 
-Register that command in the client's MCP settings. The agent is identified by the client kind and the folder it runs in. Without hooks, State sees only what the agent reports through the tools, and news comes back in tool replies (see below). Pause and freeze are not enforced for agents without hooks: they are told, but not blocked.
+Register that command in the client's MCP settings (use the client's name as the kind, for example `state mcp windsurf`). The agent is identified by the kind and the folder it runs in. Without hooks, State sees only what the agent reports through the tools, and news comes back in tool replies (see below). Pause and freeze are not enforced for agents without hooks: they are told, but not blocked.
 
 ## Agents in the cloud
 

@@ -81,7 +81,68 @@ fn write_json(path: &Path, v: &Value, dry: bool) -> Result<(), String> {
 }
 
 fn ours(group: &Value) -> bool {
-    group["hooks"].as_array().map(|hs| hs.iter().any(|h| h["command"].as_str().map(|c| c.contains("state-hook") || c.contains("' hook claude") || c.contains("' hook codex")).unwrap_or(false))).unwrap_or(false)
+    group["hooks"].as_array().map(|hs| hs.iter().any(is_ours)).unwrap_or(false) || is_ours(group)
+}
+
+fn is_ours(h: &Value) -> bool {
+    h["command"].as_str().map(|c| c.contains("state-hook") || c.contains("' hook ")).unwrap_or(false)
+}
+
+/// Antigravity: `~/.gemini/config/hooks.json` maps hook names to definitions; ours is "state".
+fn merge_antigravity_hooks(path: &Path, add: bool, dry: bool) -> Result<bool, String> {
+    let mut cfg = read_json(path)?;
+    let cmd = hook_cmd("antigravity");
+    let handler = json!({"type": "command", "command": cmd, "timeout": 5});
+    let tools = json!([{"matcher": "*", "hooks": [handler.clone()]}]);
+    let want = json!({"SessionStart": [handler.clone()], "PreInvocation": [handler.clone()], "PreToolUse": tools.clone(), "PostToolUse": tools, "Stop": [handler]});
+    let has = cfg["state"] == want;
+    if add == has {
+        return Ok(false);
+    }
+    if !cfg.is_object() {
+        cfg = json!({});
+    }
+    if add {
+        cfg["state"] = want;
+    } else if cfg.as_object_mut().unwrap().remove("state").is_none() {
+        return Ok(false);
+    }
+    write_json(path, &cfg, dry)?;
+    Ok(true)
+}
+
+/// Grok Build (formerly Cursor): `~/.cursor/hooks.json`, `{"version": 1, "hooks": {event: [..]}}`.
+fn merge_grok_hooks(path: &Path, add: bool, dry: bool) -> Result<bool, String> {
+    let mut cfg = read_json(path)?;
+    let before = cfg.clone();
+    if !cfg.is_object() {
+        cfg = json!({});
+    }
+    if cfg["version"].is_null() && add {
+        cfg["version"] = json!(1);
+    }
+    if !cfg["hooks"].is_object() {
+        if !add {
+            return Ok(false);
+        }
+        cfg["hooks"] = json!({});
+    }
+    for ev in ["sessionStart", "beforeSubmitPrompt", "preToolUse", "postToolUse", "afterFileEdit", "stop", "sessionEnd"] {
+        let mut kept: Vec<Value> = cfg["hooks"][ev].as_array().cloned().unwrap_or_default().into_iter().filter(|h| !is_ours(h)).collect();
+        if add {
+            kept.push(json!({"command": hook_cmd("grok"), "timeout": 5}));
+        }
+        if kept.is_empty() {
+            cfg["hooks"].as_object_mut().unwrap().remove(ev);
+        } else {
+            cfg["hooks"][ev] = Value::Array(kept);
+        }
+    }
+    if cfg == before {
+        return Ok(false);
+    }
+    write_json(path, &cfg, dry)?;
+    Ok(true)
 }
 
 /// Add (or refresh) State's hook group for every event, keeping everyone else's.
@@ -220,10 +281,15 @@ fn wire_agents(o: &Opts, add: bool) -> Vec<Wired> {
         out.push(w);
     }
 
-    // Cursor: ~/.cursor/mcp.json
-    if on_path("cursor") || h.join(".cursor").exists() || Path::new("/Applications/Cursor.app").exists() {
-        let mut w = Wired { name: "Cursor", what: vec![], note: None };
-        match merge_mcp(&h.join(".cursor/mcp.json"), &["mcp", "cursor"], add, o.dry) {
+    // Grok Build (formerly Cursor): hooks in ~/.cursor/hooks.json, MCP in ~/.cursor/mcp.json
+    if on_path("cursor") || h.join(".cursor").exists() || Path::new("/Applications/Cursor.app").exists() || Path::new("/Applications/Grok Build.app").exists() {
+        let mut w = Wired { name: "Grok Build", what: vec![], note: None };
+        match merge_grok_hooks(&h.join(".cursor/hooks.json"), add, o.dry) {
+            Ok(_) if add => w.what.push("hooks".into()),
+            Err(e) => w.note = Some(e),
+            _ => {}
+        }
+        match merge_mcp(&h.join(".cursor/mcp.json"), &["mcp", "grok"], add, o.dry) {
             Ok(_) if add => w.what.push("MCP".into()),
             Err(e) => w.note = Some(e),
             _ => {}
@@ -234,11 +300,13 @@ fn wire_agents(o: &Opts, add: bool) -> Vec<Wired> {
     // Antigravity (IDE, 2.0 and CLI share ~/.gemini/config/mcp_config.json)
     if h.join(".gemini/antigravity").exists() || Path::new("/Applications/Antigravity.app").exists() || on_path("agy") {
         let mut w = Wired { name: "Antigravity", what: vec![], note: None };
+        match merge_antigravity_hooks(&h.join(".gemini/config/hooks.json"), add, o.dry) {
+            Ok(_) if add => w.what.push("hooks".into()),
+            Err(e) => w.note = Some(e),
+            _ => {}
+        }
         match merge_mcp(&h.join(".gemini/config/mcp_config.json"), &["mcp", "antigravity"], add, o.dry) {
-            Ok(_) if add => {
-                w.what.push("MCP".into());
-                w.note = Some("no hooks: it hears news when it calls the state tools".into());
-            }
+            Ok(_) if add => w.what.push("MCP".into()),
             Err(e) => w.note = Some(e),
             _ => {}
         }
@@ -427,7 +495,7 @@ pub fn up(args: &[String]) {
         None => "this machine (nothing leaves it)".into(),
     });
     if wired.is_empty() {
-        line("agents", "none found (Claude Code, Codex, Cursor, Antigravity)");
+        line("agents", "none found (Claude Code, Codex, Grok Build, Antigravity)");
     }
     for w in &wired {
         let what = if w.what.is_empty() { "not wired".to_string() } else { w.what.join(" + ") };

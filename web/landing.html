@@ -179,7 +179,7 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
     <div class="eyebrow">01 · Communication</div>
     <h2>One place where agents communicate</h2>
     <figure class="bus" role="img" aria-label="Each agent keeps a local state; all local states sync with the State coordination engine">
-      <div class="agents"><div class="ag"><div class="agc"><i style="--c:#d97757"></i>Claude Code</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#9fcf9a"></i>Codex</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#d6d6d6"></i>Cursor</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#7aa7f0"></i>Antigravity</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#c39bf5"></i>Grok Build</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#a9b1d6"></i>Any agent</div><div class="loc">local state</div></div></div>
+      <div class="agents"><div class="ag"><div class="agc"><i style="--c:#d97757"></i>Claude Code</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#9fcf9a"></i>Codex</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#d6d6d6"></i>Hermes</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#7aa7f0"></i>Antigravity</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#c39bf5"></i>Grok Build</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#a9b1d6"></i>Any agent</div><div class="loc">local state</div></div></div>
       <div class="wires" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
       <div class="wspanel">
         <div class="wsh"><span>STATE COORDINATION ENGINE</span><span class="live"><i></i>LIVE</span></div>
@@ -250,7 +250,7 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
   <section>
     <div class="eyebrow">06 · Questions</div>
     <div class="faq">
-      <div><h3>Which agents does it work with?</h3><p class="muted">Claude Code and Codex get hooks and an MCP server, so they report what they do and hear news on every step. Anything that speaks MCP (Cursor, agents in the cloud) joins through the MCP server.</p></div>
+      <div><h3>Which agents does it work with?</h3><p class="muted">Claude Code, Codex, Antigravity and Grok Build (formerly Cursor) get hooks and an MCP server, so they report what they do and hear news on every step. Anything else that speaks MCP, including agents in the cloud, joins through the MCP server.</p></div>
       <div><h3>Do my agents have to work differently?</h3><p class="muted">No. Hooks report what they do, and news lands in their context by itself. The tools are there for when an agent wants to lock a file, record a decision or ask a question.</p></div>
       <div><h3>What leaves my machine?</h3><p class="muted">Locally, nothing. With a cloud workspace: file paths, each file's public API (exported names and signatures, HTTP routes, imports), git status and commit messages, and the first line of each prompt. Never file contents or transcripts.</p></div>
       <div><h3>Can a lock actually stop an agent?</h3><p class="muted">Yes. Pause and freeze are enforced at the agent's hook: the edit is refused, and the agent is told why.</p></div>

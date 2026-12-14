@@ -8,7 +8,9 @@ through your own agent.
 ```
 Claude Code ─hooks─┐                         ┌─ dashboard
 Codex ──────hooks──┤                         │
-Cursor, any MCP ───┼──► state (one binary) ──┼─ your agent as operator / supervisor (MCP)
+Antigravity ─hooks─┤
+Grok Build ──hooks─┤
+any MCP client ────┼──► state (one binary) ──┼─ your agent as operator / supervisor (MCP)
 cloud agents ─MCP──┤    event log + reactor  │
 git worktrees ─────┘    (Rust, local-first)  └─ other machines (edges of a cloud workspace)
 ```
@@ -41,8 +43,8 @@ macOS (Apple Silicon and Intel) and Linux (x86_64 and arm64). Or build from sour
 state up
 ```
 
-It starts State in the background (and at login), wires Claude Code and Codex (hooks + MCP),
-Cursor and Antigravity (MCP) for every repository at once, scans the repository and shows what it
+It starts State in the background (and at login), wires Claude Code, Codex, Antigravity and Grok
+Build (formerly Cursor) with hooks + MCP for every repository at once, scans the repository and shows what it
 already sees. It only adds its own entries to agent configs and keeps a backup of each file it
 changes; `state down --unwire` removes them. Dashboard: `http://127.0.0.1:7777`.
 

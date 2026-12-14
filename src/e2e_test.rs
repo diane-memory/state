@@ -250,3 +250,63 @@ fn contract_requirements_are_conservative() {
     let (v, _) = check_dependent("anything", &[], &[]);
     assert_eq!(v, "unknown");
 }
+
+fn foreign(e: &Arc<Engine>, kind: &str, body: serde_json::Value) -> serde_json::Value {
+    let out = crate::hooks::handle(e, kind, body.to_string().as_bytes());
+    serde_json::from_str(&out).unwrap_or_else(|_| panic!("{kind} must always get JSON back, got {out:?}"))
+}
+
+#[test]
+fn antigravity_and_grok_build_hooks_speak_their_own_formats() {
+    let f = fixture("foreign");
+    let e = &f.engine;
+    // Antigravity in one worktree, Grok Build in the other
+    foreign(e, "antigravity", json!({"hookEventName": "SessionStart", "conversationId": "ag-1", "cwd": f.a, "workspacePaths": [f.a]}));
+    let ok = foreign(e, "grok", json!({"hook_event_name": "beforeSubmitPrompt", "conversation_id": "gb-1", "workspace_roots": [f.u], "prompt": "Build the login form"}));
+    assert_eq!(ok, json!({"continue": true}));
+    let (kinds, goal) = e.read(|s| {
+        let kinds: std::collections::BTreeSet<String> = s.agents.values().map(|a| a.kind.clone()).collect();
+        let goal = s.agents.values().find(|a| a.kind == "grok").and_then(|a| a.intention.as_ref().map(|i| i.text.clone()));
+        (kinds, goal)
+    });
+    assert!(kinds.contains("antigravity") && kinds.contains("grok"), "{kinds:?}");
+    assert_eq!(goal.as_deref(), Some("Build the login form"));
+
+    // an ordinary edit is allowed, in each agent's own words
+    let pre = |kind: &str, path: String| match kind {
+        "antigravity" => foreign(e, kind, json!({"hookEventName": "PreToolUse", "conversationId": "ag-1", "cwd": f.a, "toolCall": {"id": "t1", "name": "edit_file", "args": {"Path": path}}})),
+        _ => foreign(e, kind, json!({"hook_event_name": "preToolUse", "conversation_id": "gb-1", "cwd": f.u, "tool_name": "Write", "tool_input": {"file_path": path}, "tool_use_id": "t2"})),
+    };
+    assert_eq!(pre("antigravity", format!("{}/server/auth.ts", f.a)), json!({"decision": "allow"}));
+    assert_eq!(pre("grok", format!("{}/server/auth.ts", f.u)), json!({"permission": "allow"}));
+
+    // a frozen file is refused, in each agent's own words
+    crate::rpc::call(e, "lock.freeze", &json!({"by": "human", "resources": ["server/auth.ts"], "reason": "under review"})).unwrap();
+    let ag = pre("antigravity", format!("{}/server/auth.ts", f.a));
+    assert_eq!(ag["decision"], "deny", "{ag}");
+    assert!(ag["reason"].as_str().unwrap().contains("frozen"));
+    let gb = pre("grok", format!("{}/server/auth.ts", f.u));
+    assert_eq!(gb["permission"], "deny", "{gb}");
+    assert!(gb["agent_message"].as_str().unwrap().contains("frozen"));
+
+    // edits are recorded: Antigravity after a write tool, Grok Build from afterFileEdit
+    std::fs::write(Path::new(&f.a).join("server/extra.ts"), "export const x = 1;\n").unwrap();
+    foreign(e, "antigravity", json!({"hookEventName": "PostToolUse", "conversationId": "ag-1", "cwd": f.a, "toolCall": {"id": "t3", "name": "write_file", "args": {"Path": format!("{}/server/extra.ts", f.a)}}, "result": "ok"}));
+    std::fs::write(Path::new(&f.u).join("web/src/LoginForm.tsx"), "fetch('/api/auth/login');\n").unwrap();
+    foreign(e, "grok", json!({"hook_event_name": "afterFileEdit", "conversation_id": "gb-1", "workspace_roots": [f.u], "file_path": format!("{}/web/src/LoginForm.tsx", f.u), "edits": []}));
+    let touched: Vec<String> = e.read(|s| s.touches.keys().filter(|r| r.ends_with("server/extra.ts") || r.ends_with("web/src/LoginForm.tsx")).cloned().collect());
+    assert_eq!(touched.len(), 2, "{touched:?}");
+
+    // news reaches them: Antigravity before its next model call, Grok Build after a tool
+    let ag_id = e.read(|s| s.agents.values().find(|a| a.kind == "antigravity").map(|a| a.id.clone())).unwrap();
+    let gb_id = e.read(|s| s.agents.values().find(|a| a.kind == "grok").map(|a| a.id.clone())).unwrap();
+    crate::rpc::call(e, "note.send", &json!({"by": "human", "to": ag_id, "text": "Wait for the review before touching auth."})).unwrap();
+    crate::rpc::call(e, "note.send", &json!({"by": "human", "to": gb_id, "text": "Use the new tenant field."})).unwrap();
+    let inj = foreign(e, "antigravity", json!({"hookEventName": "PreInvocation", "invocationNum": 3, "conversationId": "ag-1", "cwd": f.a}));
+    assert!(inj["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().unwrap_or("").contains("Wait for the review"), "{inj}");
+    let ctx = foreign(e, "grok", json!({"hook_event_name": "postToolUse", "conversation_id": "gb-1", "cwd": f.u, "tool_name": "Shell", "tool_input": {"command": "ls"}, "tool_output": "{}"}));
+    assert!(ctx["additional_context"].as_str().unwrap_or("").contains("tenant field"), "{ctx}");
+    // events State does not use still get a valid answer
+    assert_eq!(foreign(e, "antigravity", json!({"hookEventName": "PostInvocation", "conversationId": "ag-1"})), json!({}));
+    assert_eq!(foreign(e, "grok", json!({"hook_event_name": "beforeShellExecution", "conversation_id": "gb-1"})), json!({"permission": "allow"}));
+}

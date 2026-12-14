@@ -5,7 +5,7 @@
 ## Set up (for an agent doing it for its human)
 
 1. Install: `curl -fsSL __BASE__/install.sh | sh` (macOS on Apple Silicon, Linux x86_64; installs to ~/.local/bin).
-2. In the project folder: `state up __BASE__` for the human's workspace on this server (it prints a code; the human confirms it in the browser), or `state up` to run everything on this machine. It starts State in the background (a login service), wires Claude Code and Codex (hooks + MCP), Cursor and Antigravity (MCP) globally, scans the repository and prints what it found. Undo with `state down --unwire`.
+2. In the project folder: `state up __BASE__` for the human's workspace on this server (it prints a code; the human confirms it in the browser), or `state up` to run everything on this machine. It starts State in the background (a login service), wires Claude Code, Codex, Antigravity and Grok Build (formerly Cursor) globally (hooks + MCP), scans the repository and prints what it found. Undo with `state down --unwire`.
 3. Codex asks the human to approve the new hooks once (`/hooks` in its TUI).
 4. The human's own Claude Code also gets `state-operator` (operator mode): they can ask it "what needs me?".
 
