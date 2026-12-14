@@ -7,6 +7,7 @@
 //! Tokens are stored only as SHA-256 hashes.
 
 use crate::engine::Engine;
+use crate::model::Body;
 use crate::store::StoreCfg;
 use axum::{
     body::Bytes,
@@ -27,6 +28,9 @@ pub struct TokenInfo {
     pub workspace: String,
     pub name: String,
     pub role: String,
+    /// the person behind the token (who connected the machine, or who is signed in)
+    pub owner: Option<String>,
+    pub owner_name: Option<String>,
 }
 
 enum Db {
@@ -114,7 +118,17 @@ impl Accounts {
                 Db::Sqlite(c)
             }
         };
-        Ok(Accounts { db })
+        let mut acc = Accounts { db };
+        // older databases: tokens gained an owner
+        match &acc.db {
+            Db::Sqlite(_) => {
+                let _ = acc.exec("ALTER TABLE tokens ADD COLUMN owner TEXT", &[]);
+            }
+            Db::Pg(_) => {
+                let _ = acc.exec("ALTER TABLE state_tokens ADD COLUMN IF NOT EXISTS owner TEXT", &[]);
+            }
+        }
+        Ok(acc)
     }
 
     /// One statement on either database (`$1`-style placeholders).
@@ -248,6 +262,26 @@ impl Accounts {
     }
 
     pub fn create_token(&mut self, ws: &str, name: &str, role: &str) -> Result<String, String> {
+        self.create_token_for(ws, name, role, None)
+    }
+
+    /// A token that speaks for a person's machine: its agents are that person's.
+    pub fn create_token_for(&mut self, ws: &str, name: &str, role: &str, owner: Option<&str>) -> Result<String, String> {
+        let t = self.create_token_plain(ws, name, role)?;
+        if let Some(o) = owner {
+            self.exec("UPDATE {tokens} SET owner=$1 WHERE hash=$2".replace("{tokens}", self.tokens_table()).as_str(), &[s(o), s(&hash(&t))])?;
+        }
+        Ok(t)
+    }
+
+    fn tokens_table(&self) -> &'static str {
+        match self.db {
+            Db::Sqlite(_) => "tokens",
+            Db::Pg(_) => "state_tokens",
+        }
+    }
+
+    fn create_token_plain(&mut self, ws: &str, name: &str, role: &str) -> Result<String, String> {
         if !["agent", "operator", "admin"].contains(&role) {
             return Err("role must be agent, operator or admin".into());
         }
@@ -266,8 +300,14 @@ impl Accounts {
     pub fn check(&mut self, token: &str) -> Option<TokenInfo> {
         let h = hash(token);
         match &mut self.db {
-            Db::Sqlite(c) => c.query_row("SELECT ws,name,role FROM tokens WHERE hash=?1", [h], |r| Ok(TokenInfo { workspace: r.get(0)?, name: r.get(1)?, role: r.get(2)? })).ok(),
-            Db::Pg(c) => c.query_opt("SELECT ws,name,role FROM state_tokens WHERE hash=$1", &[&h]).ok().flatten().map(|r| TokenInfo { workspace: r.get(0), name: r.get(1), role: r.get(2) }),
+            Db::Sqlite(c) => c
+                .query_row("SELECT t.ws, t.name, t.role, t.owner, u.name FROM tokens t LEFT JOIN state_users u ON u.uid = t.owner WHERE t.hash=?1", [h], |r| Ok(TokenInfo { workspace: r.get(0)?, name: r.get(1)?, role: r.get(2)?, owner: r.get(3)?, owner_name: r.get(4)? }))
+                .ok(),
+            Db::Pg(c) => c
+                .query_opt("SELECT t.ws, t.name, t.role, t.owner, u.name FROM state_tokens t LEFT JOIN state_users u ON u.uid = t.owner WHERE t.hash=$1", &[&h])
+                .ok()
+                .flatten()
+                .map(|r| TokenInfo { workspace: r.get(0), name: r.get(1), role: r.get(2), owner: r.get(3), owner_name: r.get(4) }),
         }
     }
 
@@ -379,7 +419,8 @@ impl Cloud {
         let p = acc.session(sess)?;
         let role = acc.role_of(ws, &p.uid)?;
         drop(acc);
-        let t = TokenInfo { workspace: ws.to_string(), name: if p.name.is_empty() { p.email.clone() } else { p.name.clone() }, role };
+        let display = if p.name.is_empty() { p.email.clone() } else { p.name.clone() };
+        let t = TokenInfo { workspace: ws.to_string(), name: display.clone(), role, owner: Some(p.uid.clone()), owner_name: Some(display) };
         self.tokens.lock().unwrap().insert(key, (t.clone(), now));
         Some(t)
     }
@@ -501,6 +542,14 @@ impl Cloud {
     /// The one authorization step for every way in (RPC, remote MCP): the token's role decides
     /// which methods it may call, and an agent token's identity comes from the token, never from
     /// what the request claims.
+    /// Mark an agent as belonging to the person behind the token it came through.
+    pub fn own(&self, e: &Engine, info: &TokenInfo, agent: &str) {
+        let (Some(o), Some(n)) = (&info.owner, &info.owner_name) else { return };
+        if e.read(|s| s.agents.get(agent).map(|a| a.owner.as_deref() != Some(o.as_str())).unwrap_or(false)) {
+            let _ = e.commit("system", None, vec![Body::AgentOwner { agent: agent.to_string(), owner: o.clone(), owner_name: n.clone() }]);
+        }
+    }
+
     pub fn authorize(&self, e: &Engine, ws: &str, info: &TokenInfo, method: &str, params: &mut Value) -> Result<(), String> {
         if !params.is_object() {
             *params = json!({});
@@ -529,6 +578,25 @@ impl Cloud {
             }
             p.insert("agent".into(), json!(agent));
             return Ok(());
+        }
+        // in a shared workspace an operator stops or wakes only their own agents; an admin, anyone's
+        if info.role == "operator" && (method == "agent.control" || method == "agent.wake") {
+            let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let mut targets = crate::rpc::resolve_agents(e, id);
+            targets.push(id.to_string());
+            let foreign = e.read(|s| {
+                targets.iter().find_map(|a| {
+                    let ag = s.agents.get(a)?;
+                    match (&ag.owner, &info.owner) {
+                        (Some(theirs), Some(mine)) if theirs != mine => Some(s.agent_label(a)),
+                        (Some(_), None) => Some(s.agent_label(a)),
+                        _ => None,
+                    }
+                })
+            });
+            if let Some(who) = foreign {
+                return Err(format!("{who} is someone else's agent: only its owner or an admin can pause or wake it. Send it a note instead (note.send)."));
+            }
         }
         if method == "token.create" && info.role != "admin" && p.get("role").and_then(|v| v.as_str()) == Some("admin") {
             return Err("only an admin can make admin tokens".into());
@@ -583,7 +651,13 @@ async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>,
     if let Err(m) = c.bind_agent(&e, &ws, &info.name, &crate::hooks::agent_id(&kind, &session)) {
         return deny(StatusCode::FORBIDDEN, &m);
     }
-    let out = tokio::task::spawn_blocking(move || crate::hooks::handle(&e, &kind, &body)).await.unwrap_or_default();
+    let out = tokio::task::spawn_blocking(move || {
+        let out = crate::hooks::handle(&e, &kind, &body);
+        c.own(&e, &info, &crate::hooks::agent_id(&kind, &session));
+        out
+    })
+    .await
+    .unwrap_or_default();
     ([(header::CONTENT_TYPE, "application/json")], out).into_response()
 }
 
@@ -595,7 +669,16 @@ async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, Stri
     };
     let edge = info.name.clone();
     let res = tokio::task::spawn_blocking(move || match what.as_str() {
-        "push" => crate::edge::push(&e, &edge, &body),
+        "push" => crate::edge::push(&e, &edge, &body).map(|v| {
+            // the agents this machine introduced belong to the person who connected it
+            if let (Some(o), Some(n)) = (&info.owner, &info.owner_name) {
+                let fresh: Vec<Body> = v["seen"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).filter(|a| e.read(|s| s.agents.get(*a).map(|x| x.owner.as_deref() != Some(o)).unwrap_or(false))).map(|a| Body::AgentOwner { agent: a.to_string(), owner: o.clone(), owner_name: n.clone() }).collect();
+                if !fresh.is_empty() {
+                    let _ = e.commit("system", None, fresh);
+                }
+            }
+            v
+        }),
         "manifest" => crate::edge::manifest(&e, &edge, &body),
         "files" => crate::edge::files(&e, &edge, &body),
         _ => Err("unknown edge call".to_string()),
@@ -652,6 +735,7 @@ async fn mcp(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
                 return Some(json!({"jsonrpc": "2.0", "id": msg["id"].clone(), "error": {"code": -32001, "message": "this agent belongs to another token"}}));
             }
             let _ = e.commit(&id, None, bodies);
+            c.own(&e, &info, &id);
             id
         };
         let ctx = crate::mcp::Ctx { kind: if operator { "human".into() } else { kind }, cwd: String::new(), agent: Some(agent), operator, channel: false };
@@ -800,7 +884,7 @@ async fn connect_machine(AxState(c): AxState<St>, headers: HeaderMap, Json(body)
     let r = tokio::task::block_in_place(|| {
         let mut acc = c.accounts.lock().unwrap();
         match acc.role_of(&ws, &p.uid).as_deref() {
-            Some("admin") | Some("operator") => acc.create_token(&ws, &machine, "operator"),
+            Some("admin") | Some("operator") => acc.create_token_for(&ws, &machine, "operator", Some(&p.uid)),
             _ => Err("you are not an operator of this workspace".into()),
         }
     });
@@ -856,7 +940,7 @@ async fn device_approve(AxState(c): AxState<St>, headers: HeaderMap, Json(body):
             Some("admin") | Some("operator") => {}
             _ => return Err("you are not an operator of this workspace".to_string()),
         }
-        let token = acc.create_token(&ws, &name, "operator")?;
+        let token = acc.create_token_for(&ws, &name, "operator", Some(&p.uid))?;
         if acc.device_approve(&code, &ws, &token) {
             Ok(name)
         } else {

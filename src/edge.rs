@@ -477,6 +477,7 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
     let prefix = format!("{edge}:");
     let mut fresh: HashSet<String> = HashSet::new();
     let mut refused = 0usize;
+    let mut seen: Vec<String> = Vec::new();
     for b in batches {
         for g in &b.git {
             if g.info.toplevel.starts_with(&prefix) {
@@ -507,6 +508,11 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
         let n = b.bodies.len();
         let bodies: Vec<Body> = b.bodies.into_iter().filter(allowed_from_edge).filter(|x| body_ok(engine, &prefix, &mut fresh, x)).collect();
         refused += n - bodies.len();
+        for b in &bodies {
+            if let Body::AgentSeen { agent, .. } = b {
+                seen.push(agent.clone());
+            }
+        }
         let actor = if b.actor == "git" || speaks_for(engine, &prefix, &fresh, &b.actor) { b.actor.clone() } else { format!("{edge} (edge)") };
         for body in &bodies {
             if let Body::Touched { worktree: Some(w), .. } | Body::WorktreeState { wt: Worktree { path: w, .. } } = body {
@@ -526,7 +532,7 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
     if refused > 0 {
         eprintln!("state: refused {refused} event(s) from edge {edge} about agents or worktrees that are not on it");
     }
-    Ok(json!({"need_index": need_index.into_iter().collect::<Vec<_>>(), "refused": refused}))
+    Ok(json!({"need_index": need_index.into_iter().collect::<Vec<_>>(), "refused": refused, "seen": seen}))
 }
 
 /// Which files of a worktree's manifest the cloud does not know yet (by content hash).

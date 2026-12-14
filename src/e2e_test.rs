@@ -344,3 +344,67 @@ fn subagents_are_agents_of_their_own() {
     let parent = e.read(|s| s.agents.values().find(|a| a.family() == "parent-1" && !a.is_subagent()).map(|a| a.status.clone()));
     assert_eq!(parent.as_deref(), Some("active"), "the parent keeps working");
 }
+
+#[test]
+fn agents_are_nudged_to_record_decisions_they_did_not() {
+    let f = fixture("nudge");
+    let e = &f.engine;
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "UserPromptSubmit", "prompt": "Add tenants to login"}));
+    change_contract(&f);
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "Stop"}));
+    let nudge = e.read(|s| s.notifications.values().find(|n| n.agent == claude && n.kind == "nudge").map(|n| n.text.clone()));
+    assert!(nudge.expect("nudged").contains("public API of server/auth.ts"));
+    // a turn that recorded its decision is left alone
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "UserPromptSubmit", "prompt": "Rename the field"}));
+    let p = Path::new(&f.a).join("server/auth.ts");
+    std::fs::write(&p, std::fs::read_to_string(&p).unwrap().replace("tenantId", "orgId")).unwrap();
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e9", "tool_input": {"file_path": p.to_string_lossy()}}));
+    crate::rpc::call(e, "decision.record", &json!({"agent": claude, "title": "Tenants are called orgs", "rationale": "matches billing"})).unwrap();
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "Stop"}));
+    let n = e.read(|s| s.notifications.values().filter(|n| n.agent == claude && n.kind == "nudge").count());
+    assert_eq!(n, 1, "only the first turn is nudged");
+}
+
+#[test]
+fn in_a_shared_workspace_agents_belong_to_people_and_only_owners_stop_them() {
+    let tmp = std::env::temp_dir().join(format!("state-e2e-owners-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
+    let (ws, admin) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+    let person = |uid: &str, name: &str| crate::auth::Person { uid: uid.into(), email: format!("{uid}@x"), name: name.into() };
+    let mut acc = c.accounts.lock().unwrap();
+    for (uid, name) in [("u-artem", "Artem"), ("u-dana", "Dana")] {
+        acc.upsert_user(&person(uid, name)).unwrap();
+        acc.add_member(&ws, uid, "operator").unwrap();
+    }
+    let artem = acc.create_token_for(&ws, "artem-mac", "operator", Some("u-artem")).unwrap();
+    let dana = acc.create_token_for(&ws, "dana-mac", "operator", Some("u-dana")).unwrap();
+    let (artem, dana, admin) = (acc.check(&artem).unwrap(), acc.check(&dana).unwrap(), acc.check(&admin).unwrap());
+    drop(acc);
+    assert_eq!(artem.owner_name.as_deref(), Some("Artem"));
+    let e = c.engine(&ws).unwrap();
+    // one agent on each machine
+    for (kind, sid, who) in [("claude", "s-a", &artem), ("codex", "s-d", &dana)] {
+        crate::hooks::handle(&e, kind, json!({"hook_event_name": "SessionStart", "session_id": sid, "cwd": "/tmp"}).to_string().as_bytes());
+        c.own(&e, who, &crate::hooks::agent_id(kind, sid));
+    }
+    let a = crate::hooks::agent_id("claude", "s-a");
+    let d = crate::hooks::agent_id("codex", "s-d");
+    // with two people in the workspace, labels say whose agent it is
+    assert!(e.read(|s| s.agent_label(&a)).starts_with("Artem · "), "{}", e.read(|s| s.agent_label(&a)));
+    // Artem may pause his own agent, not Dana's; an admin may pause anyone's
+    let mut p = json!({"id": a});
+    assert!(c.authorize(&e, &ws, &artem, "agent.control", &mut p).is_ok());
+    let mut p = json!({"id": d});
+    let err = c.authorize(&e, &ws, &artem, "agent.control", &mut p).unwrap_err();
+    assert!(err.contains("someone else's agent"), "{err}");
+    let mut p = json!({"id": d});
+    assert!(c.authorize(&e, &ws, &artem, "agent.wake", &mut p).is_err());
+    let mut p = json!({"id": d});
+    assert!(c.authorize(&e, &ws, &admin, "agent.control", &mut p).is_ok());
+    // notes still go to anyone
+    let mut p = json!({"to": d, "text": "careful with auth.ts"});
+    assert!(c.authorize(&e, &ws, &artem, "note.send", &mut p).is_ok());
+    let _ = std::fs::remove_dir_all(&tmp);
+}

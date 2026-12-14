@@ -7,7 +7,7 @@ use crate::index::Index;
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn notify(agent: &str, kind: &str, severity: &str, text: String, refs: Vec<String>, key: String) -> Body {
+pub(crate) fn notify(agent: &str, kind: &str, severity: &str, text: String, refs: Vec<String>, key: String) -> Body {
     Body::Notified {
         n: Notification { id: String::new(), agent: agent.into(), kind: kind.into(), severity: severity.into(), text, refs, created: now_ms(), acked: false, key },
     }

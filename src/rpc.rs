@@ -658,7 +658,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
 }
 
 /// Active agents matching an id or a piece of their name ("codex", "shop-ui").
-fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
+pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
     let q = q.to_lowercase();
     engine.read(|s| {
         if s.agents.contains_key(&q) {
@@ -1027,6 +1027,7 @@ pub fn describe(s: &State, ev: &Event) -> String {
         Body::Commit { commit } => format!("{} committed on {}: {}", commit.agent.as_deref().map(who).unwrap_or(commit.author.clone()), commit.branch, commit.subject),
         Body::ConflictOpened { conflict } => format!("Problem: {}", conflict.title),
         Body::ConflictJoined { id, agent } => format!("{} joined the problem \"{}\"", who(agent), s.conflicts.get(id).map(|c| c.title.clone()).unwrap_or(id.clone())),
+        Body::AgentOwner { agent, owner_name, .. } => format!("{} runs on {owner_name}'s machine", who(agent)),
         Body::ConflictChecked { id, agent, verdict, evidence } => format!("{} checked \"{}\": {}", who(agent), s.conflicts.get(id).map(|c| c.title.clone()).unwrap_or(id.clone()), match verdict.as_str() { "ok" => format!("matches ({evidence})"), "missing" => format!("not yet ({evidence})"), _ => "needs a manual check".into() }),
         Body::ConflictResolved { id, by, note } => format!("{} closed \"{}\"{}", who(by), s.conflicts.get(id).map(|c| c.title.clone()).unwrap_or(id.clone()), if note.is_empty() { String::new() } else { format!(": {}", clip(note, 100)) }),
         Body::Notified { n } => format!("Told {}: {}", who(&n.agent), n.text),
@@ -1115,6 +1116,7 @@ pub fn event_agent(e: &Event) -> Option<String> {
         Body::ClaimReleased { by, .. } if by != "system" => Some(by.clone()),
         Body::ConflictResolved { by, .. } => Some(by.clone()),
         Body::ConflictChecked { agent, .. } => Some(agent.clone()),
+        Body::AgentOwner { agent, .. } => Some(agent.clone()),
         _ => None,
     }
 }

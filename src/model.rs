@@ -204,6 +204,12 @@ pub enum Body {
     /// The machine that has a dependent file checked it against the contract change behind a
     /// dependency conflict. verdict: "ok" (matches), "missing" (still uses removed parts or lacks
     /// new required ones), "unknown" (the change has nothing checkable). Logged, so replay is pure.
+    /// Set by the cloud from the token an agent came through: whose agent it is.
+    AgentOwner {
+        agent: String,
+        owner: String,
+        owner_name: String,
+    },
     ConflictChecked {
         id: String,
         agent: String,
@@ -274,6 +280,7 @@ impl Body {
             Body::ConflictOpened { .. } => "conflict_opened",
             Body::ConflictResolved { .. } => "conflict_resolved",
             Body::ConflictChecked { .. } => "conflict_checked",
+            Body::AgentOwner { .. } => "agent_owner",
             Body::ConflictJoined { .. } => "conflict_joined",
             Body::AgentControl { .. } => "agent_control",
             Body::Wake { .. } => "wake",
@@ -318,6 +325,11 @@ pub struct Agent {
     pub writes: u32,
     #[serde(default)]
     pub paused: Option<Pause>,
+    /// the person whose machine (token) this agent runs on, in a cloud workspace
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub owner_name: Option<String>,
 }
 
 impl Agent {
@@ -798,6 +810,12 @@ impl State {
                     a.paused = if *paused { Some(Pause { by: by.clone(), reason: reason.clone(), ts }) } else { None };
                 }
             }
+            Body::AgentOwner { agent, owner, owner_name } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.owner = Some(owner.clone());
+                    a.owner_name = Some(owner_name.clone());
+                }
+            }
             Body::ConflictChecked { id, verdict, evidence, .. } => {
                 if let Some(c) = self.conflicts.get_mut(id) {
                     c.check = Some(format!("{verdict}: {evidence}"));
@@ -856,6 +874,15 @@ impl State {
     }
 
     pub fn agent_label(&self, id: &str) -> String {
+        let label = self.agent_label_bare(id);
+        // in a workspace shared by several people, say whose agent it is
+        match self.agents.get(id).and_then(|a| a.owner_name.clone()) {
+            Some(o) if self.agents.values().filter_map(|a| a.owner.as_ref()).collect::<std::collections::BTreeSet<_>>().len() > 1 => format!("{o} · {label}"),
+            _ => label,
+        }
+    }
+
+    fn agent_label_bare(&self, id: &str) -> String {
         let Some(a) = self.agents.get(id) else {
             return match id {
                 "human" => "the human".into(),

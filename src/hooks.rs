@@ -566,6 +566,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         }
         "Stop" | "SubagentStop" => {
             if hook == "Stop" {
+                bodies.extend(decision_nudge(engine, &agent));
                 bodies.push(Body::AgentState { agent: agent.clone(), status: "idle".into() });
             } else if sub.is_some() {
                 // the subagent finished its job: it will not act again
@@ -594,6 +595,24 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     reply(&hook, &context)
 }
 
+/// Agents record decisions themselves; this only reminds them. If during the turn that just ended
+/// the agent changed a public API or committed, and recorded no decision, its next step carries
+/// a [check] asking whether there is a choice the others should follow.
+fn decision_nudge(engine: &Engine, agent: &str) -> Vec<Body> {
+    engine.read(|st| {
+        let Some(start) = st.agents.get(agent).and_then(|a| a.intention.as_ref()).map(|i| i.ts) else { return vec![] };
+        let changed: Vec<String> = st.contract_changes.iter().filter(|(_, c)| c.agent.as_deref() == Some(agent) && c.ts >= start).map(|(r, _)| short(r)).collect();
+        let committed = st.commits.iter().filter(|c| c.agent.as_deref() == Some(agent) && c.ts >= start).count();
+        let decided = st.decisions.values().any(|d| d.by == agent && d.created >= start);
+        if decided || (changed.is_empty() && committed == 0) {
+            return vec![];
+        }
+        let what = if !changed.is_empty() { format!("changed the public API of {}", changed.join(", ")) } else { format!("made {committed} commit(s)") };
+        let text = format!("This turn you {what} and recorded no decision. If it is a choice others should follow, record it with state_decide (one line why); if you learned something durable about the code, state_remember.");
+        vec![crate::reactor::notify(agent, "nudge", "warn", text, vec![], format!("nudge:{agent}:{start}"))]
+    })
+}
+
 /// Session-start briefing: the smallest picture of the shared environment an agent needs.
 pub fn briefing(engine: &Engine, agent: &str) -> String {
     let body = briefing_text(engine, agent);
@@ -610,7 +629,7 @@ pub fn briefing_text(engine: &Engine, agent: &str) -> String {
     engine.read(|st| {
         let me = st.agents.get(agent);
         let repo = me.and_then(|a| a.repo.clone());
-        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\").", st.version, st.agent_label(agent))];
+        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; before editing shared files → state_claim.", st.version, st.agent_label(agent))];
         let others: Vec<String> = st
             .active_agents()
             .filter(|a| a.id != agent && (repo.is_none() || a.repo == repo))
