@@ -441,3 +441,56 @@ fn identities_stay_put_and_identical_copies_are_not_conflicts() {
     let overlaps = e.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count());
     assert_eq!(overlaps, 1, "different copies are");
 }
+
+#[test]
+fn news_waits_for_a_hook_the_agent_can_show() {
+    let f = fixture("hold");
+    let e = &f.engine;
+    foreign(e, "antigravity", json!({"hookEventName": "SessionStart", "conversationId": "ag-2", "cwd": f.a, "workspacePaths": [f.a]}));
+    foreign(e, "grok", json!({"hook_event_name": "sessionStart", "conversation_id": "gb-2", "workspace_roots": [f.u]}));
+    let (ag, gb) = (crate::hooks::agent_id("antigravity", "ag-2"), crate::hooks::agent_id("grok", "gb-2"));
+    for to in [&ag, &gb] {
+        crate::rpc::call(e, "note.send", &json!({"from": "human", "to": to, "text": "use the class names from decision den"})).unwrap();
+    }
+    let pending = |a: &str| e.read(|s| s.pending_for(a).len());
+    // tool hooks whose answer never reaches the model keep the note waiting
+    foreign(e, "antigravity", json!({"hookEventName": "PreToolUse", "conversationId": "ag-2", "cwd": f.a, "toolCall": {"id": "t9", "name": "read_file", "args": {"Path": format!("{}/server/auth.ts", f.a)}}}));
+    foreign(e, "antigravity", json!({"hookEventName": "PostToolUse", "conversationId": "ag-2", "cwd": f.a, "toolCall": {"id": "t9", "name": "read_file", "args": {"Path": format!("{}/server/auth.ts", f.a)}}}));
+    foreign(e, "grok", json!({"hook_event_name": "preToolUse", "conversation_id": "gb-2", "cwd": f.u, "tool_name": "Read", "tool_input": {"file_path": format!("{}/server/auth.ts", f.u)}, "tool_use_id": "g9"}));
+    foreign(e, "grok", json!({"hook_event_name": "beforeSubmitPrompt", "conversation_id": "gb-2", "workspace_roots": [f.u], "prompt": "carry on"}));
+    assert_eq!((pending(&ag), pending(&gb)), (1, 1), "nothing was shown yet, so nothing is delivered");
+    // the next model call (Antigravity) and the next tool result (Grok Build) carry it
+    let a = foreign(e, "antigravity", json!({"hookEventName": "PreInvocation", "conversationId": "ag-2", "cwd": f.a, "invocationNum": 3}));
+    assert!(a.to_string().contains("decision den"), "{a}");
+    let g = foreign(e, "grok", json!({"hook_event_name": "postToolUse", "conversation_id": "gb-2", "cwd": f.u, "tool_name": "Read", "tool_input": {"file_path": format!("{}/server/auth.ts", f.u)}, "tool_use_id": "g9"}));
+    assert!(g["additional_context"].as_str().unwrap_or("").contains("decision den"), "{g}");
+    assert_eq!((pending(&ag), pending(&gb)), (0, 0));
+}
+
+#[test]
+fn quieter_coordination_and_mcp_sessions_that_end() {
+    let f = fixture("quiet");
+    let e = &f.engine;
+    let (claude, codex) = (crate::hooks::agent_id("claude", "s-claude"), crate::hooks::agent_id("codex", "s-codex"));
+    // a goal that only points at a task file takes the file's heading
+    std::fs::write(Path::new(&f.a).join("TASK.md"), "# Add tenants to the login API\nDetails...\n").unwrap();
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "UserPromptSubmit", "prompt": "Do the task described in TASK.md in this folder."}));
+    let goal = e.read(|s| s.agents.get(&claude).and_then(|a| a.intention.as_ref().map(|i| i.text.clone()))).unwrap();
+    assert_eq!(goal, "Add tenants to the login API (from TASK.md)");
+    // codex only read the file: claude is told nothing, codex hears what is coming, in plain English
+    hook(e, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r1", "tool_input": {"file_path": format!("{}/server/auth.ts", f.u)}}));
+    crate::rpc::call(e, "intent.set", &json!({"agent": claude, "text": "change the login request", "resources": ["server/auth.ts"]})).unwrap();
+    let told = |a: &str| e.read(|s| s.notifications.values().filter(|n| n.agent == a && n.kind == "intention").map(|n| n.text.clone()).collect::<Vec<_>>());
+    assert!(told(&claude).is_empty(), "a reader is no reason to coordinate: {:?}", told(&claude));
+    let heard = told(&codex);
+    assert!(heard.iter().any(|t| t.contains("(you read it)")), "{heard:?}");
+    assert!(!heard.iter().any(|t| t.contains("you edits")), "{heard:?}");
+    // an MCP-only agent ends when its MCP server closes
+    let mcp = crate::rpc::caller(e, &json!({"kind": "gemini", "cwd": f.u})).unwrap();
+    assert_eq!(e.read(|s| s.agents.get(&mcp).map(|a| a.status.clone())).as_deref(), Some("active"));
+    crate::rpc::call(e, "mcp.closed", &json!({"kind": "gemini", "cwd": f.u})).unwrap();
+    assert_eq!(e.read(|s| s.agents.get(&mcp).map(|a| a.status.clone())).as_deref(), Some("ended"));
+    // but closing an MCP server never ends an agent that hooks report on
+    crate::rpc::call(e, "mcp.closed", &json!({"kind": "codex", "cwd": f.u})).unwrap();
+    assert_eq!(e.read(|s| s.agents.get(&codex).map(|a| a.status.clone())).as_deref(), Some("active"));
+}

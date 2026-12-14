@@ -73,6 +73,23 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
     (id, info, bodies)
 }
 
+/// "Do the task described in TASK.md" says nothing: when a short prompt only points at a file in
+/// the agent's folder, its first line (a heading, usually) is the goal.
+pub fn goal_from_file(goal: &str, cwd: &str) -> String {
+    if goal.len() > 160 || cwd.is_empty() {
+        return goal.to_string();
+    }
+    let Some(name) = goal.split(|c: char| c.is_whitespace() || c == '`' || c == '"' || c == '\'').map(|w| w.trim_end_matches(['.', ',', ':', ';'])).find(|w| w.ends_with(".md") || w.ends_with(".txt")) else {
+        return goal.to_string();
+    };
+    let path = std::path::Path::new(cwd).join(name);
+    let first = std::fs::read_to_string(&path).ok().and_then(|t| t.lines().map(|l| l.trim().trim_start_matches('#').trim().to_string()).find(|l| !l.is_empty()));
+    match first {
+        Some(line) => format!("{} (from {name})", clip(&line, 180)),
+        None => goal.to_string(),
+    }
+}
+
 /// What a prompt asks for, as one line: the first line a person wrote, skipping what the harness
 /// wraps around or injects (agent reports, task notifications, reminders, slash commands). None
 /// when the whole message is the harness talking, so the agent's goal stays as it was.
@@ -289,6 +306,16 @@ pub fn handle(engine: &Arc<Engine>, kind: &str, raw: &[u8]) -> String {
             return foreign_default(kind, "");
         }
     };
+    if kind != "claude" && kind != "codex" {
+        // record what foreign agents actually send (keys only), for debug.hooks
+        let keys: Vec<String> = v.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+        let event = v["hookEventName"].as_str().or(v["hook_event_name"].as_str()).unwrap_or("").to_string();
+        let mut live = engine.live.lock().unwrap();
+        live.shapes.push_back(json!({"kind": format!("{kind} (raw)"), "keys": keys, "ids": {"event": event}}));
+        while live.shapes.len() > 40 {
+            live.shapes.pop_front();
+        }
+    }
     match kind {
         "antigravity" => antigravity(engine, &v, raw.len()),
         "grok" | "cursor" => grok(engine, &v, raw.len()),
@@ -343,6 +370,13 @@ fn antigravity(engine: &Arc<Engine>, v: &Value, raw_len: usize) -> String {
         "session_id": s(v, "conversationId"), "cwd": cwd, "hook_event_name": hook, "prompt": s(v, "lastUserInput"),
         "tool_name": tool, "tool_input": input, "tool_use_id": v["toolCall"]["id"], "transcript_path": s(v, "transcriptPath"),
         "tool_response": if s(v, "error").is_empty() { Value::Null } else { json!({"error": s(v, "error")}) },
+        // news reaches the model only through PreInvocation and SessionStart, or after a tool whose
+        // output was sent to us: everywhere else it waits instead of being marked delivered
+        "hold_news": match event.as_str() {
+            "SessionStart" | "PreInvocation" => false,
+            "PostToolUse" => v.get("result").and_then(|r| r.as_str()).is_none(),
+            _ => true,
+        },
     });
     let (deny, ctx) = native_answer(&handle_native(engine, "antigravity", &native, raw_len));
     match event.as_str() {
@@ -385,6 +419,8 @@ fn grok(engine: &Arc<Engine>, v: &Value, raw_len: usize) -> String {
     let native = json!({
         "session_id": session, "cwd": cwd, "hook_event_name": hook, "prompt": s(v, "prompt"),
         "tool_name": tool, "tool_input": input, "tool_use_id": v.get("tool_use_id").cloned().unwrap_or(Value::Null), "transcript_path": s(v, "transcript_path"),
+        // only sessionStart and postToolUse answers reach the model
+        "hold_news": !matches!(event.as_str(), "sessionStart" | "postToolUse"),
     });
     let (deny, ctx) = native_answer(&handle_native(engine, "grok", &native, raw_len));
     match event.as_str() {
@@ -420,6 +456,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         None => s(&v, "session_id").to_string(),
     };
     let cwd = s(&v, "cwd").to_string();
+    let hold = v["hold_news"] == json!(true);
     let tool = s(&v, "tool_name").to_string();
     let input = v.get("tool_input").cloned().unwrap_or(Value::Null);
     let resp = v.get("tool_response").cloned().unwrap_or(Value::Null);
@@ -464,12 +501,14 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         }
         "UserPromptSubmit" => {
             let prompt = s(&v, "prompt");
-            if let Some(goal) = prompt_goal(prompt) {
+            if let Some(goal) = prompt_goal(prompt).map(|g| goal_from_file(&g, &engine.real(&cwd))) {
                 let resources = info.as_ref().map(|i| mentioned_resources(engine, i, prompt)).unwrap_or_default();
                 bodies.push(Body::Intention { agent: agent.clone(), text: clip(&goal, 240), resources, source: "prompt".into(), plan: vec![] });
             }
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
-            context = deliver(engine, &agent, 6);
+            if !hold {
+                context = deliver(engine, &agent, 6);
+            }
         }
         "PreToolUse" => {
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
@@ -535,7 +574,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                     context = text;
                 }
             }
-            if context.is_empty() {
+            if context.is_empty() && !hold {
                 context = deliver(engine, &agent, 4);
             }
         }
@@ -574,7 +613,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             if let Err(e) = engine.commit(&agent, idem, bodies) {
                 eprintln!("commit failed: {e}");
             }
-            context = deliver(engine, &agent, 4);
+            if !hold {
+                context = deliver(engine, &agent, 4);
+            }
         }
         "Stop" | "SubagentStop" => {
             if hook == "Stop" {
@@ -597,7 +638,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         // a step with nothing to record (an Antigravity model call): only pick up news
         "Notify" => {
             let _ = engine.commit(&agent, None, bodies);
-            context = deliver(engine, &agent, 4);
+            if !hold {
+                context = deliver(engine, &agent, 4);
+            }
         }
         _ => {
             let _ = engine.commit(&agent, None, bodies);

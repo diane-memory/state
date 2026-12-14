@@ -29,6 +29,25 @@ pub fn is_operator(id: &str) -> bool {
 }
 
 /// A session and its own subagents share a working copy and a task: never a conflict.
+/// A file nobody has committed that is not code (a task note, a scratch file): each worktree has
+/// its own, so copies on several branches are not a merge conflict.
+fn private_file(s: &State, res: &str) -> bool {
+    let Some(rel) = res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|x| x.1) else { return false };
+    if crate::index::is_code(rel) {
+        return false;
+    }
+    let mut seen = false;
+    for w in s.worktrees.values() {
+        if let Some(d) = w.dirty.iter().find(|d| d.path == rel) {
+            if d.status != "??" {
+                return false;
+            }
+            seen = true;
+        }
+    }
+    seen
+}
+
 fn same_family(s: &State, a: &str, b: &str) -> bool {
     match (s.agents.get(a), s.agents.get(b)) {
         (Some(x), Some(y)) => x.family() == y.family() && x.kind == y.kind,
@@ -93,11 +112,14 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 };
                 // 1. two agents editing the same resource (typically in different worktrees)
                 // one problem per file however many agents pile in (pairs would grow quadratically)
-                let others: Vec<&String> = s
-                    .touches
-                    .get(resource)
-                    .map(|ts| ts.iter().filter(|(o, t)| *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o) && !same_family(s, agent, o) && !same_text(o)).map(|(o, _)| o).collect())
-                    .unwrap_or_default();
+                let others: Vec<&String> = if private_file(s, resource) {
+                    vec![]
+                } else {
+                    s.touches
+                        .get(resource)
+                        .map(|ts| ts.iter().filter(|(o, t)| *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o) && !same_family(s, agent, o) && !same_text(o)).map(|(o, _)| o).collect())
+                        .unwrap_or_default()
+                };
                 if !others.is_empty() {
                     let key = format!("overlap:{resource}");
                     let them: Vec<String> = others.iter().map(|o| s.agent_label(o)).collect();
@@ -306,12 +328,21 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             let mut told = BTreeSet::new();
             for r in resources {
                 for (other, how) in agents_on(s, r, now - OVERLAP_WINDOW) {
-                    if other == *agent || !told.insert(other.clone()) {
+                    if other == *agent || same_family(s, agent, &other) || private_file(s, r) || !told.insert(other.clone()) {
                         continue;
                     }
                     let them = s.agent_label(&other);
-                    out.push(notify(&other, "intention", "info", format!("{me} is about to work on {} (you {how} it): \"{}\"", short(r), clip(text, 120)), vec![r.clone()], format!("intent:{agent}:{other}")));
-                    out.push(notify(agent, "intention", "info", format!("{them} already {how} {}. Coordinate before changing it.", short(r)), vec![r.clone()], format!("intent:{other}:{agent}")));
+                    let (you, they) = match how {
+                        "edits" => ("are editing", "is already editing"),
+                        "claims" => ("locked", "has locked"),
+                        "read" => ("read", "read"),
+                        _ => ("plan to change", "also plans to change"),
+                    };
+                    out.push(notify(&other, "intention", "info", format!("{me} is about to work on {} (you {you} it): \"{}\"", short(r), clip(text, 120)), vec![r.clone()], format!("intent:{agent}:{other}")));
+                    // someone who only read the file is no reason to hold back
+                    if how != "read" {
+                        out.push(notify(agent, "intention", "info", format!("{them} {they} {}. Coordinate before changing it.", short(r)), vec![r.clone()], format!("intent:{other}:{agent}")));
+                    }
                 }
             }
         }

@@ -330,4 +330,8 @@ pub fn serve(kind: &str) {
             std::thread::spawn(move || push_loop(out, &kind, &cwd, operator));
         }
     }
+    // the agent closed us: its session is over (agents known only through MCP have no other end)
+    if !operator {
+        let _ = client::rpc_timeout("mcp.closed", json!({"kind": kind, "cwd": cwd}), 1500);
+    }
 }

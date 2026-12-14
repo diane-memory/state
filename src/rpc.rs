@@ -299,6 +299,17 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             json!(s.decisions.values().rev().filter(|d| all || d.status == "active").collect::<Vec<_>>())
         })),
         "memory.remember" => remember(engine, p),
+        // an MCP server's stdin closed: end the agent that exists only through that server
+        "mcp.closed" => {
+            let kind = ps(p, "kind").unwrap_or("agent");
+            let cwd = engine.ns(ps(p, "cwd").unwrap_or(""));
+            let id = hooks::agent_id(kind, &format!("mcp{}", &crate::index::hash_hex(cwd.as_bytes())[..6]));
+            let live = engine.read(|s| s.agents.get(&id).map(|a| a.status != "ended").unwrap_or(false));
+            if live {
+                engine.commit(&id, None, vec![Body::AgentState { agent: id.clone(), status: "ended".into() }])?;
+            }
+            Ok(json!({"ended": live}))
+        }
         "memory.recall" => recall(engine, p),
         "memory.status" => {
             let agent = caller(engine, p)?;
