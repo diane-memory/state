@@ -39,8 +39,30 @@ button, input, select, textarea { font: inherit; color: inherit; }
 a { color: inherit; }
 .app { display: flex; min-height: 100%; }
 nav { width: 240px; flex: none; background: var(--side); padding: 12px 8px 16px; position: sticky; top: 0; height: 100vh; overflow-y: auto; display: flex; flex-direction: column; }
-.ws { display: flex; align-items: center; gap: 8px; padding: 4px 10px 10px; font-weight: 600; }
-.ws .mark { width: 20px; height: 20px; border-radius: 4px; background: var(--text); color: var(--bg); display: grid; place-items: center; font-size: 12px; }
+.ws { display: flex; align-items: center; gap: 4px; padding: 0 2px 10px; }
+.mark { width: 22px; height: 22px; border-radius: 5px; background: var(--text); color: var(--bg); display: grid; place-items: center; font-size: 12px; font-weight: 600; flex: none; }
+.mark.p { background: var(--soft2); color: var(--text); border: 1px solid var(--line); }
+/* project switcher: one button at the top of the sidebar, a searchable list under it (Linear, Vercel) */
+.switch { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 0; background: none; border-radius: 6px; cursor: pointer; text-align: left; }
+.switch:hover, .switch[aria-expanded="true"] { background: var(--hover); }
+.switch .who { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.switch .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switch .in { font-size: 12px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switch .chev { margin-left: auto; color: var(--faint); flex: none; }
+.sw { position: fixed; z-index: 30; width: 288px; max-height: min(70vh, 520px); display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.sw[hidden] { display: none; }
+.sw input { border: 0; border-bottom: 1px solid var(--line); background: none; padding: 10px 12px; outline: none; }
+.sw input::placeholder { color: var(--faint); }
+.sw .list { overflow-y: auto; padding: 4px; }
+.sw .lbl { padding: 8px 8px 4px; font-size: 12px; color: var(--faint); }
+.sw .opt { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+.sw .opt.sel { background: var(--hover); }
+.sw .opt .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw .opt .meta { margin-left: auto; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sw .opt .meta .hot { color: var(--red); }
+.sw .opt .tick { width: 14px; flex: none; color: var(--text); }
+.sw .none { padding: 8px; color: var(--faint); }
+.sw .foot { border-top: 1px solid var(--line); padding: 6px 12px; font-size: 12px; color: var(--faint); display: flex; gap: 12px; }
 .search { margin: 0 2px 10px; display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 4px; color: var(--faint); cursor: pointer; }
 .search:hover { background: var(--hover); }
 .search kbd { margin-left: auto; font: 11px ui-monospace, Menlo, monospace; color: var(--faint); }
@@ -66,13 +88,17 @@ nav:hover .ws .collapse, .ws .collapse:focus-visible { opacity: 1; }
 .app.folded .reopen { display: grid; }
 .topbar { display: none; }
 .scrim { display: none; }
-nav .proj { display: flex; gap: 4px; flex-wrap: wrap; padding: 0 6px 6px; }
-nav .proj a { padding: 2px 8px; font-size: 12.5px; }
 .page { max-width: 1000px; margin: 0 auto; padding: 52px 72px 140px; }
 h1 { font-size: 32px; line-height: 1.2; font-weight: 700; margin: 0 0 6px; letter-spacing: -0.01em; }
 .sub { color: var(--muted); margin-bottom: 28px; max-width: 760px; }
 h2 { font-size: 15px; font-weight: 600; margin: 40px 0 6px; display: flex; align-items: baseline; gap: 8px; }
 h2 .n { color: var(--faint); font-weight: 400; font-size: 13px; }
+details.later { margin-top: 12px; }
+details.later > summary { cursor: pointer; list-style: none; color: var(--muted); padding: 4px 0; user-select: none; }
+details.later > summary::-webkit-details-marker { display: none; }
+details.later > summary::before { content: "▸"; display: inline-block; width: 14px; color: var(--faint); }
+details.later[open] > summary::before { content: "▾"; }
+details.later .n { color: var(--faint); font-size: 13px; }
 h2 .act { margin-left: auto; font-weight: 400; display: flex; gap: 4px; }
 .empty { color: var(--faint); padding: 6px 0; }
 .row { display: flex; gap: 12px; padding: 7px 8px; margin: 0 -8px; border-radius: 4px; align-items: baseline; }
@@ -105,8 +131,11 @@ h2 .act { margin-left: auto; font-weight: 400; display: flex; gap: 4px; }
 .banner .main { flex: 1; }
 .item { display: flex; gap: 12px; padding: 10px 8px; margin: 0 -8px; border-radius: 4px; align-items: flex-start; }
 .item:hover { background: var(--soft); }
-.item .sev { width: 3px; align-self: stretch; border-radius: 2px; background: var(--line); flex: none; }
-.item .sev.high { background: var(--red); } .item .sev.warn { background: var(--orange); }
+.sevdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); margin-right: 6px; vertical-align: 1px; }
+.sevdot.high { background: var(--red); } .sevdot.warn { background: var(--orange); }
+/* long text shows three lines; a click opens the rest */
+.cl:not(.open) { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+.cl.open { cursor: pointer; }
 .item .main { flex: 1; min-width: 0; }
 .item .kind { color: var(--faint); font-size: 12px; }
 .item .detail { color: var(--muted); font-size: 13px; margin-top: 1px; }
@@ -179,6 +208,24 @@ mark { background: var(--t-yellow); color: var(--t-yellow-f); border-radius: 2px
 .brow:hover { background: var(--soft); }
 .seg button { background: none; border: none; padding: 2px 8px; border-radius: 4px; color: var(--muted); cursor: pointer; font-size: 13px; }
 .seg button.on { background: var(--hover); color: var(--text); }
+.toolbar { display: flex; gap: 8px; align-items: center; margin: 6px 0 10px; flex-wrap: wrap; }
+.filter { flex: 1; min-width: 200px; max-width: 360px; border: 1px solid var(--line); background: var(--bg); border-radius: 6px; padding: 5px 10px; outline: none; }
+.filter:focus { border-color: var(--faint); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; background: none; padding: 4px 10px; color: var(--muted); cursor: pointer; font-size: 13px; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--hover); color: var(--text); }
+.ftable { border-top: 1px solid var(--line); }
+.fhead, .frow { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.3fr) minmax(0, 1fr) 130px; gap: 12px; padding: 7px 8px; align-items: baseline; }
+.fhead { font-size: 12px; color: var(--faint); border-bottom: 1px solid var(--line); }
+.frow { border-bottom: 1px solid var(--line); cursor: pointer; font-size: 13.5px; }
+.frow:hover, .frow.open { background: var(--soft); }
+.fpath { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.hot-dot { display: inline-block; background: var(--red); margin-right: 6px; vertical-align: 1px; }
+.fdetail { padding: 8px 8px 12px; border-bottom: 1px solid var(--line); background: var(--soft); }
+.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.more-btn { margin-top: 10px; }
+@media (max-width: 760px) { .fhead { display: none; } .frow { grid-template-columns: 1fr; gap: 2px; } }
 .fk { display: grid; grid-template-columns: 130px 1fr; gap: 12px; padding: 3px 0; font-size: 13.5px; }
 .fk > span { color: var(--faint); }
 .flow { padding: 10px 8px; margin: 0 -8px; border-radius: 4px; }
@@ -240,6 +287,7 @@ mark { background: var(--t-yellow); color: var(--t-yellow-f); border-radius: 2px
     <div class="page" id="page"></div>
   </main>
 </div>
+<div class="sw" id="sw" hidden role="dialog" aria-label="Switch project"><input id="sw-in" placeholder="Find a project…" autocomplete="off" spellcheck="false"><div class="list" id="sw-list" role="listbox"></div><div class="foot"><span>↑↓ to move</span><span>↵ to switch</span><span>P to open</span></div></div>
 <div class="overlay" id="overlay"><div class="palette"><input id="pal-in" placeholder="Jump to an agent, file, task, decision — or type a command" autocomplete="off"><div class="res" id="pal-res"></div><div class="hint"><span>↑↓ to move</span><span>↵ to open</span><span>esc to close</span></div></div></div>
 <div class="toast" id="toast"></div>
 <script>
@@ -254,6 +302,10 @@ window.addEventListener("hashchange", () => { if (location.hash.startsWith("#tok
 const PAGES = [["home", "Home"], ["agents", "Agents"], ["activity", "Activity"], ["work", "Tasks & locks"], ["branches", "Branches"], ["knowledge", "Decisions & notes"], ["affects", "Who affects whom"]];
 let S = null, EVENTS = [], AGENT = null, FILE = null, live = false;
 let route = parseRoute();
+const CLOPEN = new Set();
+const clc = k => "cl" + (CLOPEN.has(k) ? " open" : "");
+document.addEventListener("click", e => { const el = e.target.closest("[data-cl]"); if (!el || e.target.closest("a,button,[data-file-link],[data-agent-link]") || getSelection().toString()) return; const k = el.dataset.cl; CLOPEN.has(k) ? CLOPEN.delete(k) : CLOPEN.add(k); el.classList.toggle("open"); e.stopPropagation(); }, true);
+let affQ = "", affAll = false, affLimit = 30, affOpen = new Set();
 let actFilter = "", actMode = "highlights", showHandled = false, openThreads = new Set(), openInput = null, sentLog = [];
 const store = { get(k, d) { try { const v = localStorage.getItem("state:" + k); return v === null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem("state:" + k, JSON.stringify(v)); } catch {} } };
 let seen = store.get("seen", null);
@@ -391,31 +443,31 @@ function notifyNew(before) {
 // ------------------------------------------------------------------ nav
 function renderNav() {
   if (!S) return;
-  const att = S.attention.length;
+  const projs = projects();
+  if (PROJ && projs.length && !projs.includes(PROJ)) { PROJ = ""; store.set("project", ""); }
+  const att = urgent().length;
   document.title = att ? `(${att}) State` : "State";
   const activeAgents = S.agents.filter(a => a.status !== "ended" && inProj(a));
-  const projs = projects();
+  const space = SPACES.find(x => WS ? WS === x.key : x.default);
   const tc = document.getElementById("top-count"); if (tc) { tc.textContent = att ? `${att} need you` : ""; tc.className = "count" + (att ? " hot" : ""); }
   const counts = {home: att || "", agents: S.agents.filter(a => a.status === "active" && inProj(a)).length || "", work: S.tasks.filter(t => ["open", "claimed", "blocked"].includes(t.status)).length + S.claims.length || "", branches: S.worktrees.length || "", knowledge: S.memories.filter(m => m.status === "stale" && memInProj(m)).length || "", affects: unhandled() || ""};
-  const attOf = id => S.attention.filter(x => (x.agents || []).includes(id)).length;
+  const attOf = id => S.attention.filter(x => needs(x) && (x.agents || []).includes(id)).length;
   const notifyOn = store.get("notify", false);
   document.getElementById("nav").innerHTML = `
-    <div class="ws"><span class="mark">S</span>State<button class="collapse" id="fold" title="Hide sidebar (⌘\\)" aria-label="Hide sidebar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10 4 6 8l4 4"/></svg></button></div>
+    <div class="ws"><button class="switch" id="switch" title="Switch project (P)" aria-haspopup="dialog" aria-expanded="${SW ? "true" : "false"}">${PROJ ? `<span class="mark p">${esc(pname(PROJ).slice(0, 1).toUpperCase())}</span>` : `<span class="mark">S</span>`}<span class="who"><span class="name">${esc(PROJ ? pname(PROJ) : projs.length === 1 ? pname(projs[0]) : "All projects")}</span><span class="in">${esc(space ? space.name : "State")}</span></span><svg class="chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg></button><button class="collapse" id="fold" title="Hide sidebar (⌘\\)" aria-label="Hide sidebar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10 4 6 8l4 4"/></svg></button></div>
     <div class="search" id="open-pal">Search & commands<kbd>⌘K</kbd></div>
-    ${SPACES.length > 1 ? `<div class="group">Workspace</div><div class="proj">${SPACES.map(x => { const on = WS ? WS === x.key : x.default; return `<a class="${on ? "on" : ""}" data-ws="${esc(x.key)}" title="${esc(x.url || "Nothing leaves this machine")}${x.projects && x.projects.length ? " · " + esc(x.projects.map(pname).join(", ")) : ""}">${esc(x.name)}</a>`; }).join("")}</div>` : ""}
-    ${projs.length > 1 ? `<div class="group">Project</div><div class="proj"><a class="${!PROJ ? "on" : ""}" data-proj="">All</a>${projs.map(p => `<a class="${PROJ === p ? "on" : ""}" data-proj="${esc(p)}" title="${esc(p)}">${esc(pname(p))}</a>`).join("")}</div>` : ""}
     ${PAGES.map(([id, label]) => `<a class="${route.page === id ? "on" : ""}" data-p="${id}">${label}<span class="count ${id === "home" && att ? "hot" : ""}">${counts[id] ?? ""}</span></a>`).join("")}
     <div class="group">Agents</div>
     ${activeAgents.length ? activeAgents.map(a => `<a class="${route.page === "agent" && route.arg === a.id ? "on" : ""}" data-agent-link="${a.id}"><span class="dot ${agentStatus(a)}"></span><span class="clip">${esc(who(a.id))}</span>${attOf(a.id) ? `<span class="count hot">${attOf(a.id)}</span>` : ""}</a>`).join("") : `<div class="foot">None yet</div>`}
     <div class="spacer"></div>
     <div class="foot"><span class="dot ${live ? "live" : "off"}"></span>${live ? "Live" : "Reconnecting…"}</div>
-    ${BASE !== "/" ? `<div class="foot"><a class="link" id="add-machine">Add machine</a> · <a class="link" href="/app">All workspaces</a></div>` : ""}
+    ${BASE !== "/" ? `<div class="foot"><a class="link" id="add-machine">Add machine</a> · <a class="link" href="/app">All workspaces</a> · <a class="link" id="sign-out">Sign out</a></div>` : ""}
     <div class="foot"><a data-p="system" class="link">System</a> · <a class="link" id="toggle-notify">${notifyOn ? "Desktop alerts on" : "Desktop alerts off"}</a></div>`;
   document.querySelectorAll("nav [data-p]").forEach(a => a.onclick = () => go(a.dataset.p));
-  document.querySelectorAll("nav [data-ws]").forEach(a => a.onclick = () => { store.set("workspace", a.dataset.ws); location.reload(); });
-  document.querySelectorAll("nav [data-proj]").forEach(a => a.onclick = () => { PROJ = a.dataset.proj; store.set("project", PROJ); render(); });
+  document.getElementById("switch").onclick = e => { e.stopPropagation(); SW ? closeSwitcher() : openSwitcher(); };
   document.getElementById("fold").onclick = () => fold(true);
   const am = document.getElementById("add-machine"); if (am) am.onclick = addMachine;
+  const so = document.getElementById("sign-out"); if (so) so.onclick = async () => { await fetch("/v1/auth/logout", {method: "POST", headers: {"content-type": "application/json", "x-state": "1"}, body: "{}"}).catch(() => {}); location.href = "/"; };
   document.getElementById("open-pal").onclick = () => openPalette();
   document.getElementById("toggle-notify").onclick = async () => {
     if (!notifyOn && "Notification" in window && Notification.permission !== "granted") await Notification.requestPermission();
@@ -431,6 +483,68 @@ function projects() { const s = new Set(); for (const w of S.worktrees) if (w.re
 // "laptop:/Users/me/shop" → "laptop" (worktrees reported by an edge of a cloud workspace)
 const machine = p => (String(p || "").match(/^([^/:]+):\//) || [])[1] || "";
 const inProj = x => !PROJ || !x.repo || x.repo === PROJ;
+// what the badge counts: the selected project's items, except the ones that can wait
+const needs = x => x.severity !== "info";
+const urgent = () => S.attention.filter(x => needs(x) && inProj(x));
+
+// ---- project switcher
+let SW = null; // {q, sel, items}
+function swItems() {
+  const q = SW.q.trim().toLowerCase(), out = [];
+  const count = p => ({urgent: S.attention.filter(x => needs(x) && (!p || x.repo === p)).length, active: S.agents.filter(a => a.status === "active" && (!p || a.repo === p)).length});
+  if (!q || "all projects".includes(q)) out.push({kind: "proj", id: "", name: "All projects", on: !PROJ, ...count("")});
+  for (const p of projects()) if (!q || pname(p).toLowerCase().includes(q)) out.push({kind: "proj", id: p, name: pname(p), on: PROJ === p, ...count(p)});
+  if (SPACES.length > 1) for (const x of SPACES) if (!q || x.name.toLowerCase().includes(q)) out.push({kind: "ws", id: x.key, name: x.name, url: x.url, on: WS ? WS === x.key : !!x.default});
+  return out;
+}
+const TICK = `<svg class="tick" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m3.5 8.5 3 3 6-7"/></svg>`;
+function drawSwitcher() {
+  const items = SW.items = swItems();
+  SW.sel = Math.min(SW.sel, Math.max(0, items.length - 1));
+  let html = "", last = "";
+  items.forEach((x, i) => {
+    if (x.kind !== last && (x.kind === "ws" || x.id)) { html += `<div class="lbl">${x.kind === "ws" ? "Workspaces" : "Projects"}</div>`; }
+    last = x.kind;
+    const mark = x.kind === "ws" ? `<span class="mark p">${esc(x.name.slice(0, 1).toUpperCase())}</span>` : x.id ? `<span class="mark p">${esc(x.name.slice(0, 1).toUpperCase())}</span>` : `<span class="mark">S</span>`;
+    const meta = x.kind === "ws" ? esc(x.url ? x.url.replace(/^https?:\/\//, "") : "this machine") : x.urgent ? `<span class="hot">${x.urgent} need${x.urgent === 1 ? "s" : ""} you</span>` : x.active ? `${x.active} active` : "";
+    html += `<div class="opt ${i === SW.sel ? "sel" : ""}" data-i="${i}" role="option" aria-selected="${x.on}">${mark}<span class="nm">${esc(x.name)}</span><span class="meta">${meta}</span>${x.on ? TICK : `<span class="tick"></span>`}</div>`;
+  });
+  const list = document.getElementById("sw-list");
+  list.innerHTML = html || `<div class="none">No project matches</div>`;
+  list.querySelectorAll(".opt").forEach(el => { el.onclick = () => pickSwitch(+el.dataset.i); el.onmousemove = () => { if (SW.sel !== +el.dataset.i) { SW.sel = +el.dataset.i; drawSwitcher(); } }; });
+  const sel = list.querySelector(".opt.sel"); if (sel) sel.scrollIntoView({block: "nearest"});
+}
+function openSwitcher() {
+  if (!S) return;
+  if (app().classList.contains("folded")) fold(false);
+  SW = {q: "", sel: 0, items: []};
+  SW.sel = Math.max(0, swItems().findIndex(x => x.on && x.kind === "proj"));
+  const b = document.getElementById("switch").getBoundingClientRect(), el = document.getElementById("sw");
+  el.style.left = Math.max(8, b.left) + "px"; el.style.top = (b.bottom + 4) + "px";
+  el.hidden = false;
+  const i = document.getElementById("sw-in"); i.value = ""; drawSwitcher(); i.focus();
+  document.getElementById("switch").setAttribute("aria-expanded", "true");
+}
+function closeSwitcher() {
+  SW = null; document.getElementById("sw").hidden = true;
+  const b = document.getElementById("switch"); if (b) b.setAttribute("aria-expanded", "false");
+}
+function pickSwitch(i) {
+  const x = SW && SW.items[i]; if (!x) return;
+  closeSwitcher();
+  if (x.kind === "ws") { if (!x.on) { store.set("workspace", x.id); location.reload(); } return; }
+  PROJ = x.id; store.set("project", PROJ); drawer(false); render();
+}
+document.getElementById("sw-in").oninput = e => { SW.q = e.target.value; SW.sel = 0; drawSwitcher(); };
+document.getElementById("sw-in").onkeydown = e => {
+  if (e.key === "ArrowDown") { SW.sel = Math.min(SW.sel + 1, SW.items.length - 1); drawSwitcher(); e.preventDefault(); }
+  if (e.key === "ArrowUp") { SW.sel = Math.max(SW.sel - 1, 0); drawSwitcher(); e.preventDefault(); }
+  if (e.key === "Enter") { pickSwitch(SW.sel); e.preventDefault(); }
+  if (e.key === "Escape" || e.key === "Tab") { closeSwitcher(); document.getElementById("switch").focus(); e.preventDefault(); }
+};
+document.addEventListener("toggle", e => { if (e.target.matches && e.target.matches("details.later")) store.set("later-open", e.target.open); }, true);
+document.addEventListener("mousedown", e => { if (SW && !e.target.closest("#sw") && !e.target.closest("#switch")) closeSwitcher(); });
+window.addEventListener("resize", () => { if (SW) closeSwitcher(); });
 // decisions and notes carry no repository: they belong to the one their author works in, or,
 // for an author outside any checkout, to the repository whose files they claimed or are about
 function repoOf(id, files) {
@@ -460,7 +574,7 @@ document.getElementById("burger").onclick = () => drawer(true);
 document.getElementById("scrim").onclick = () => drawer(false);
 document.getElementById("top-search").onclick = () => openPalette();
 // on a phone, picking anything in the drawer closes it
-document.getElementById("nav").addEventListener("click", e => { if (e.target.closest("a") && !e.target.closest("[data-proj]") && !e.target.closest("#toggle-notify")) drawer(false); });
+document.getElementById("nav").addEventListener("click", e => { if (e.target.closest("a") && !e.target.closest("#toggle-notify")) drawer(false); });
 window.addEventListener("hashchange", () => drawer(false));
 
 function render() {
@@ -480,11 +594,10 @@ function render() {
 function inboxItem(a) {
   const k = a.id;
   return `<div class="item">
-    <div class="sev ${a.severity}"></div>
     <div class="main">
-      <div class="kind">${esc(a.kind)} · ${ago(a.since)}</div>
+      <div class="kind"><span class="sevdot ${a.severity}"></span>${esc(a.kind)} · ${ago(a.since)}${projects().length > 1 && !PROJ && a.repo ? ` · ${esc(pname(a.repo))}` : ""}</div>
       <div class="title">${esc(a.title)}</div>
-      ${a.detail ? `<div class="detail">${esc(a.detail)}</div>` : ""}
+      ${a.detail ? `<div class="detail ${clc("d:" + k)}" data-cl="d:${esc(k)}">${esc(a.detail)}</div>` : ""}
       ${(a.agents || []).length ? `<div class="meta">${a.agents.map(agentLink).join(", ")}</div>` : ""}
       ${openInput && openInput.item === k ? inlineBox() : ""}
     </div>
@@ -521,7 +634,7 @@ function threadList(evs, limit) {
     const told = kids.filter(k => k.kind === "notified").length, problems = kids.filter(k => k.kind === "conflict_opened").length;
     const rest = kids.length - told - problems;
     const summary = [problems ? plural(problems, "problem") : "", told ? `${told} told` : "", rest > 0 ? plural(rest, "follow-up") : ""].filter(Boolean).join(" · ");
-    return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main">${esc(t.head.text)}
+    return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main"><div class="${clc("t:" + t.root)}" data-cl="t:${t.root}">${esc(t.head.text)}</div>
       ${kids.length ? ` <span class="more" data-thread="${t.root}">${open ? "▾" : "▸"} ${summary}</span>` : ""}
       ${open ? `<div class="kids">${kids.map(k => `<div>${esc(k.text)}</div>`).join("")}</div>` : ""}</div></div>`;
   }).join("");
@@ -603,7 +716,7 @@ function couplingMap(agents) {
 // ------------------------------------------------------------------ pages
 function home() {
   const agents = S.agents.filter(a => a.status !== "ended" && inProj(a));
-  const att = S.attention;
+  const all = S.attention.filter(inProj), att = all.filter(needs), later = all.filter(x => !needs(x));
   let since = "";
   if (firstSeen && firstSeen.v < S.version) {
     const evs = EVENTS.filter(e => e.seq > firstSeen.v);
@@ -617,7 +730,8 @@ function home() {
   <div class="sub">${plural(agents.length, "agent")} on the go · ${att.length ? `<span style="color:var(--red)">${att.length} thing${att.length === 1 ? "" : "s"} need${att.length === 1 ? "s" : ""} you</span>` : "nothing needs you"} · ${plural(S.claims.length, "lock")} · ${plural(S.tasks.filter(t => ["open", "claimed", "blocked"].includes(t.status)).length, "open task")}</div>
   ${since}
   <h2>Needs you <span class="n">${att.length || ""}</span></h2>
-  ${att.length ? att.map(inboxItem).join("") : `<div class="empty">All clear. Problems between agents, unread messages, stuck locks and notes to re-check show up here.</div>`}
+  ${att.length ? att.map(inboxItem).join("") : `<div class="empty">All clear. Problems between agents, unread messages and stuck locks show up here.</div>`}
+  ${later.length ? `<details class="later"${store.get("later-open", false) ? " open" : ""}><summary>Can wait <span class="n">${later.length}</span><span class="faint small"> · uncommitted work, notes to re-check, and problems on branches nobody has touched for hours</span></summary>${later.map(inboxItem).join("")}</details>` : ""}
 
   <h2>Agents <span class="n">${agents.length}</span></h2>
   ${agents.length ? couplingMap(agents) + `<div class="agents" style="margin-top:10px">${agents.map(agentCard).join("")}</div>` : `<div class="empty">No agents yet. Start Claude Code or Codex in a repository wired with <span class="mono">state install</span>.</div>`}
@@ -636,7 +750,7 @@ function home() {
   ${sentLog.length ? `<div style="margin-top:10px">${sentLog.slice(0, 4).map(messageStatus).join("")}</div>` : ""}
 
   <h2>What happened <span class="act"><button class="btn" data-go="activity">All activity</button></span></h2>
-  ${threadList(EVENTS, 12)}`;
+  ${threadList(EVENTS.filter(inProj), 12)}`;
 }
 
 // sent → delivered → first action afterwards
@@ -674,7 +788,7 @@ function spark(buckets) {
 // ---- Activity: a summary on top, then stories grouped in time; search and filters scale to many agents
 const PERIODS = [["hour", "Last hour", 3600e3], ["today", "Today", 86400e3], ["week", "This week", 7 * 86400e3]];
 const TYPES = [["all", "Everything", null], ["problems", "Problems", ["conflict_opened", "conflict_resolved", "conflict_joined"]], ["api", "API changes", ["contract_changed"]], ["knowledge", "Decisions & notes", ["decision_recorded", "decision_status", "memory_stored", "memory_status"]], ["commits", "Commits", ["commit"]], ["messages", "Messages", ["note", "notified", "wake", "agent_control"]], ["work", "Tasks & locks", ["task_created", "task_changed", "claim_acquired", "claim_released"]], ["files", "File edits", ["touched"]]];
-let actPeriod = "today", actType = "all", actQuery = "", ACT = null, showAllDigest = false;
+let actPeriod = "today", actType = "all", actQuery = "", ACT = null, showAllDigest = false, actLimit = 60;
 function timeGroup(ts) {
   const d = Date.now() - ts, day = new Date(ts).toDateString();
   if (d < 10 * 60e3) return "Last 10 minutes";
@@ -685,16 +799,17 @@ function timeGroup(ts) {
 }
 function activity() {
   if (!ACT) return `<h1>Activity</h1><div class="empty">Loading…</div>`;
-  const evs = ACT.events, dg = ACT.digest;
+  const inP = id => { if (!PROJ || !id) return true; const a = S.agents.find(x => x.id === id); return !a || !a.repo || a.repo === PROJ; };
+  const evs = ACT.events.filter(inProj), dg = ACT.digest;
   const counts = {}; for (const e of evs) if (e.agent && e.kind !== "notified") counts[e.agent] = (counts[e.agent] || 0) + 1;
   const sel = SEL.activity, kinds = (TYPES.find(t => t[0] === actType) || [])[2], q = actQuery.trim().toLowerCase();
   const all = threads(evs);
   const match = e => (!kinds || kinds.includes(e.kind)) && (!sel.size || sel.has(e.agent)) && (!q || e.text.toLowerCase().includes(q));
   const shown = all.filter(t => (match(t.head) || t.kids.some(match)) && !(NOISE.has(t.head.kind) && !t.kids.length && actType === "all" && !q) && !(t.head.kind === "touched" && / read /.test(t.head.text) && !t.kids.length && actType !== "files"));
-  const rows = (dg.agents || []).filter(r => !sel.size || sel.has(r.agent));
+  const rows = (dg.agents || []).filter(r => (!sel.size || sel.has(r.agent)) && inP(r.agent));
   const visibleRows = showAllDigest ? rows : rows.slice(0, 8);
   let lastGroup = "", body = "";
-  for (const t of shown.slice(0, 250)) {
+  for (const t of shown.slice(0, actLimit)) {
     const g = timeGroup(t.head.ts);
     if (g !== lastGroup) { body += `<div class="tgroup">${esc(g)}</div>`; lastGroup = g; }
     body += threadRow(t, q);
@@ -715,13 +830,13 @@ function activity() {
   ${visibleRows.length ? visibleRows.map(r => `<div class="drow" data-agent-link="${r.agent}">
       <div class="dname"><span class="dot ${r.status}"></span><span class="clip">${esc(r.label)}</span></div>
       ${spark(r.buckets)}
-      <div class="dsum">${esc(r.summary)}</div>
+      <div class="dsum ${clc("s:" + r.agent)}" data-cl="s:${r.agent}">${esc(r.summary)}</div>
       <button class="btn only" data-focus="${r.agent}" title="Show only this agent's stories">${sel.has(r.agent) && sel.size === 1 ? "Showing" : "Only this"}</button>
     </div>`).join("") + (rows.length > 8 ? `<button class="btn" id="digest-all">${showAllDigest ? "Show fewer" : `Show all ${rows.length} agents`}</button>` : "") : `<div class="empty">Nothing happened in this period.</div>`}
   <div class="faint small" style="margin-top:4px">Bars show when each agent was busy across the period. Click an agent to open it; “Only this” filters the stories below.</div>
 
   <h2>Stories <span class="n">${shown.length}${shown.length !== all.length ? ` of ${all.length}` : ""}</span><span class="act"><span class="seg"><button data-mode="highlights" class="${actMode === "highlights" ? "on" : ""}">Stories</button><button data-mode="calls" class="${actMode === "calls" ? "on" : ""}">Tool calls</button></span></span></h2>
-  ${actMode === "calls" ? toolCalls(S.traces.filter(t => (!sel.size || sel.has(t.agent)) && (!q || (t.tool + " " + t.target + " " + t.detail).toLowerCase().includes(q)))) : (body || `<div class="empty">No stories match${q ? ` “${esc(actQuery)}”` : ""}.</div>`)}`;
+  ${actMode === "calls" ? toolCalls(S.traces.filter(t => (!sel.size || sel.has(t.agent)) && (!q || (t.tool + " " + t.target + " " + t.detail).toLowerCase().includes(q)))) : (body ? body + (shown.length > actLimit ? `<button class="btn more-btn" id="act-more">Show ${Math.min(60, shown.length - actLimit)} more of ${shown.length - actLimit}</button>` : "") : `<div class="empty">No stories match${q ? ` “${esc(actQuery)}”` : ""}.</div>`)}`;
 }
 function mark(text, q) {
   const t = esc(text);
@@ -736,7 +851,7 @@ function threadRow(t, q) {
   const rest = kids.length - told - problems;
   const summary = [problems ? plural(problems, "problem") : "", told ? `${told} told` : "", rest > 0 ? plural(rest, "follow-up") : ""].filter(Boolean).join(" · ");
   const kindTag = {contract_changed: tag("API change", "orange"), conflict_opened: tag("problem", "red"), conflict_resolved: tag("handled", "green"), decision_recorded: tag("decision", "purple"), commit: tag("commit", "blue"), wake: tag("woken", "blue"), agent_control: tag("pause", "orange"), note: tag("message", "")}[t.head.kind] || "";
-  return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main">${kindTag ? kindTag + " " : ""}${mark(t.head.text, q)}
+  return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main"><div class="${clc("t:" + t.root)}" data-cl="t:${t.root}">${kindTag ? kindTag + " " : ""}${mark(t.head.text, q)}</div>
     ${kids.length ? ` <span class="more" data-thread="${t.root}">${open ? "▾" : "▸"} ${summary}</span>` : ""}
     ${open ? `<div class="kids">${kids.map(k => `<div>${mark(k.text, q)}</div>`).join("")}</div>` : ""}</div></div>`;
 }
@@ -793,10 +908,15 @@ function readiness(w) {
   return reasons;
 }
 function branches() {
-  const wts = S.worktrees.filter(inProj).sort((a, b) => (b.ahead + b.dirty.length) - (a.ahead + a.dirty.length));
+  const every = S.worktrees.filter(inProj).sort((a, b) => (b.ahead + b.dirty.length) - (a.ahead + a.dirty.length));
+  const working = w => w.dirty.length || w.ahead || w.unpushed || (w.agent && (S.agents.find(a => a.id === w.agent) || {}).status === "active");
+  const busy = every.filter(working), q = brQ.trim().toLowerCase();
+  const wts = (brAll ? every : busy).filter(w => !q || (w.branch + " " + pname(w.repo) + " " + (w.agent ? who(w.agent) : "") + " " + w.path).toLowerCase().includes(q));
   return `
   <h1>Branches</h1>
   <div class="sub">Each agent works in its own copy of the repository. One line per branch: who works there, how far it is from ${esc((wts.find(w => w.base) || {}).base || "main")}, what is not committed, and whether it looks safe to merge. Click a branch for its full story.</div>
+  ${every.length ? `<div class="toolbar"><input id="br-q" class="filter" placeholder="Filter branches, projects or agents…" value="${esc(brQ)}" autocomplete="off"><div class="seg"><button class="${!brAll ? "on" : ""}" data-br-all="0">With work ${busy.length}</button><button class="${brAll ? "on" : ""}" data-br-all="1">All ${every.length}</button></div></div>` : ""}
+  ${!wts.length && every.length ? `<div class="empty">${q ? "No branch matches." : `No branch has uncommitted or unmerged work. <a class="link" id="br-more">Show all ${every.length}</a>`}</div>` : ""}
   ${wts.length ? `<div class="btable">
     <div class="bhead"><span></span><span>Branch</span><span>Agent</span><span>vs base</span><span>Not committed</span><span>Remote</span><span>Last commit</span></div>
     ${wts.map(w => { const r = readiness(w); const isBase = w.branch === w.base; return `<div class="brow" data-branch="${esc(w.path)}">
@@ -809,11 +929,11 @@ function branches() {
       <span class="clip faint small">${esc(w.subject || "")}</span>
     </div>`; }).join("")}
   </div>
-  <div class="faint small" style="margin-top:6px">↑ commits this branch has that the base doesn't · ↓ commits it is missing · Remote: what is pushed to ${esc((wts.find(w => w.origin) || {}).origin || "the remote")} · green dot: looks safe to merge, orange: check first.</div>` : `<div class="empty">No repositories seen yet.</div>`}
+  <div class="faint small" style="margin-top:6px">↑ commits this branch has that the base doesn't · ↓ commits it is missing · Remote: what is pushed to ${esc((wts.find(w => w.origin) || {}).origin || "the remote")} · green dot: looks safe to merge, orange: check first.</div>` : `${every.length ? "" : `<div class="empty">No repositories seen yet.</div>`}`}
   <h2>Recent commits <span class="n">${S.commits.length}</span></h2>
-  ${S.commits.length ? S.commits.slice(0, 15).map(c => `<div class="row"><span class="mono faint" style="width:64px;flex:none">${esc(c.sha.slice(0, 7))}</span><div class="main"><span class="title">${esc(c.subject)}</span><div class="meta"><span class="mono">${esc(c.branch)}</span>${c.agent ? `<span>${agentLink(c.agent)}</span>` : `<span>${esc(c.author)}</span>`}<span>${c.files.slice(0, 4).map(esc).join(", ")}${c.files.length > 4 ? ` +${c.files.length - 4}` : ""}</span></div></div><span class="side">${ago(c.ts)}</span></div>`).join("") : `<div class="empty">No commits seen yet.</div>`}`;
+  ${S.commits.filter(inProj).length ? S.commits.filter(inProj).slice(0, 15).map(c => `<div class="row"><span class="mono faint" style="width:64px;flex:none">${esc(c.sha.slice(0, 7))}</span><div class="main"><span class="title">${esc(c.subject)}</span><div class="meta"><span class="mono">${esc(c.branch)}</span>${c.agent ? `<span>${agentLink(c.agent)}</span>` : `<span>${esc(c.author)}</span>`}<span>${c.files.slice(0, 4).map(esc).join(", ")}${c.files.length > 4 ? ` +${c.files.length - 4}` : ""}</span></div></div><span class="side">${ago(c.ts)}</span></div>`).join("") : `<div class="empty">No commits seen yet.</div>`}`;
 }
-let BRANCH = null;
+let BRANCH = null, brAll = false, brQ = "";
 function branchPage() {
   const b = BRANCH;
   if (!b) return `<div class="empty">Loading…</div>`;
@@ -847,7 +967,7 @@ function knowledge() {
   ${ds.length ? ds.map(d => `<div class="row">
       <div class="main"><span class="title">${esc(d.title)}</span> <span class="tags">${d.status !== "active" ? st(d.status) : ""}${d.topic ? tag(d.topic, "purple") : ""}</span>
         ${d.choice ? `<div class="choice">${esc(d.choice)}</div>` : ""}
-        ${d.rationale ? `<div class="muted">${esc(d.rationale)}</div>` : ""}
+        ${d.rationale ? `<div class="muted ${clc("r:" + d.id)}" data-cl="r:${d.id}">${esc(d.rationale)}</div>` : ""}
         <div class="meta"><span><b>By</b> ${agentLink(d.by)}</span>${d.scope.length ? `<span><b>Applies to</b> ${d.scope.map(fileLink).join(", ")}</span>` : ""}${d.supersedes ? `<span><b>Replaces</b> ${esc((S.decisions.find(x => x.id === d.supersedes) || {}).title || d.supersedes)}</span>` : ""}</div>
       </div>
       <span class="side">${ago(d.created)}</span>
@@ -857,7 +977,7 @@ function knowledge() {
   ${S.memories_archived ? `<div class="faint small" style="margin:-4px 0 8px">Notes marked wrong leave after 14 days, outdated ones nobody re-confirmed after 30. Archived notes stay in the history; your assistant can find and restore them (state_recall with all).</div>` : ""}
   ${ms.length ? ms.map(m => `<div class="row">
       <div class="main"><span class="title">${esc(m.title)}</span> <span class="tags">${m.status !== "active" ? st(m.status) : ""}${m.confirmations ? tag("confirmed by " + (m.confirmations + 1), "green") : ""}</span>
-        <div class="muted">${esc(m.body)}</div>
+        <div class="muted ${clc("m:" + m.id)}" data-cl="m:${m.id}">${esc(m.body)}</div>
         ${m.status_reason ? `<div class="small" style="color:var(--orange);margin-top:2px">${esc(m.status_reason)}</div>` : ""}
         <div class="meta"><span><b>From</b> ${m.provenance.map(agentLink).join(", ")}</span>${m.anchors.length ? `<span><b>About</b> ${m.anchors.map(a => fileLink(a.resource)).join(", ")}</span>` : ""}</div>
       </div>
@@ -938,7 +1058,11 @@ function agentsPage() {
 function affects() {
   const im = S.impact || {links: [], files: []};
   const groups = [];
-  for (const l of im.links) {
+  const q = affQ.trim().toLowerCase();
+  const all = im.files.filter(f => inProj(f));
+  const risky = all.filter(isRisky);
+  const files = (affAll ? all : risky).filter(f => !q || f.res.toLowerCase().includes(q) || [...f.editors, ...f.readers, ...f.planners].some(x => x.toLowerCase().includes(q)));
+  for (const l of im.links.filter(inProj)) {
     const k = l.b + "|" + l.r + "|" + l.a;
     let g = groups.find(x => x.k === k);
     if (!g) { g = {k, l, reasons: [], conflicts: []}; groups.push(g); }
@@ -958,14 +1082,35 @@ function affects() {
       <div class="line"><span class="title">${esc(g.l.b)}</span><span class="muted">${g.reasons.map(esc).join("; ")}</span>${tag(s, c)}</div>
       <div class="why">${esc(g.l.a)} ${g.l.how_a === "claims" ? "locked" : "is changing"} <span class="mono">${esc(g.l.r)}</span>${g.l.change ? ` — <span style="color:var(--orange)">public API: ${esc(g.l.change.diff)}</span>` : ""}</div>
     </div>`; }).join("") : `<div class="empty">Nobody is in anybody's way.</div>`}
-  <h2>Files being changed now <span class="n">${im.files.length}</span></h2>
-  ${im.files.length ? im.files.map(f => `<div class="flow">
-      <div class="line">${fileLink(f.res)}</div>
-      ${kv("Editing", f.editors.map(esc).join(", "))}${kv("Read by", f.readers.map(esc).join(", "))}${kv("Plans to edit", f.planners.map(esc).join(", "))}
-      ${kv("Locked by", f.claims.map(c => esc(c.agent) + (c.reason ? ` <span class="faint">${esc(c.reason)}</span>` : "")).join("<br>"))}
-      ${f.change ? kv("Public API", `<span style="color:var(--orange)">${esc(f.change.diff)}</span> <span class="faint">${esc(f.change.by || "")}, ${ago(f.change.ts)}</span>`) : ""}
-      ${kv("Used by", [...new Set(f.dependents.map(d => `${fileLink(d.res)}${d.agents.length ? ` <span class="faint">— ${d.agents.map(esc).join(", ")}</span>` : ""}`))].join("<br>"))}
-    </div>`).join("") : `<div class="empty">No files are being changed right now.</div>`}`;
+  <h2>Files being changed now <span class="n">${files.length}${im.total_files > im.files.length ? ` of ${im.total_files}` : ""}</span></h2>
+  ${im.files.length ? `<div class="toolbar"><input id="aff-q" class="filter" placeholder="Filter files or agents…" value="${esc(affQ)}" autocomplete="off"><div class="seg"><button class="${!affAll ? "on" : ""}" data-aff-all="0">Shared ${risky.length}</button><button class="${affAll ? "on" : ""}" data-aff-all="1">All ${im.files.length}</button></div></div>` : ""}
+  ${files.length ? `<div class="ftable"><div class="fhead"><span>File</span><span>Changed by</span><span>Used by</span><span>Public API</span></div>${files.slice(0, affLimit).map(fileRow).join("")}</div>${files.length > affLimit ? `<button class="btn more-btn" id="aff-more">Show ${Math.min(50, files.length - affLimit)} more of ${files.length - affLimit}</button>` : ""}` : `<div class="empty">${im.files.length ? (affQ ? "No file matches." : "No file is shared between agents right now. Switch to All to see every file in flight.") : "No files are being changed right now."}</div>`}`;
+}
+
+// a file in flight: one line, details on click
+const splitPath = p => { const i = p.lastIndexOf("/"); return i < 0 ? ["", p] : [p.slice(0, i + 1), p.slice(i + 1)]; };
+const isRisky = f => f.dependents.some(d => d.agents.length) || f.change || f.editors.length + f.planners.length > 1 || f.readers.length || f.claims.length || (f.conflicts || []).some(c => c.status === "open");
+function fileRow(f) {
+  const [dir, base] = splitPath(f.res), open = affOpen.has(f.res);
+  const who = [...f.editors, ...f.planners.map(x => x + " (plans)")];
+  const users = new Set(f.dependents.flatMap(d => d.agents.map(a => a.replace(/ \(.*\)$/, ""))));
+  const hot = (f.conflicts || []).some(c => c.status === "open");
+  const kv = (k, v) => v ? `<div class="fk"><span>${k}</span><div>${v}</div></div>` : "";
+  const deps = f.dependents.slice(0, 8).map(d => `${fileLink(d.res)}${d.agents.length ? ` <span class="faint">— ${d.agents.map(esc).join(", ")}</span>` : ""}`).join("<br>") + (f.dependents.length > 8 ? `<br><span class="faint">and ${f.dependents.length - 8} more</span>` : "");
+  return `<div class="frow ${open ? "open" : ""}" data-aff="${esc(f.res)}" role="button" aria-expanded="${open}">
+    <span class="fpath mono" title="${esc(f.res)}">${hot ? `<span class="dot hot-dot"></span>` : ""}<span class="faint">${esc(dir)}</span>${esc(base)}</span>
+    <span class="clip muted">${who.map(esc).join(", ") || `<span class="faint">—</span>`}</span>
+    <span class="muted">${f.dependents.length ? `${plural(f.dependents.length, "file")}${users.size ? ` · <span style="color:var(--orange)">${plural(users.size, "agent")}</span>` : ""}` : `<span class="faint">—</span>`}</span>
+    <span>${f.change ? `<span style="color:var(--orange)">changed</span> <span class="faint">${ago(f.change.ts)}</span>` : `<span class="faint">—</span>`}</span>
+  </div>${open ? `<div class="fdetail">
+    ${kv("File", fileLink(f.res))}
+    ${f.change ? kv("Public API", `<div class="clamp">${esc(f.change.diff)}</div><span class="faint">${esc(f.change.by || "")}${f.change.by ? ", " : ""}${ago(f.change.ts)}</span>`) : ""}
+    ${kv("Read by", f.readers.map(esc).join(", "))}
+    ${kv("Locked by", f.claims.map(c => esc(c.agent) + (c.reason ? ` <span class="faint">${esc(c.reason)}</span>` : "")).join("<br>"))}
+    ${kv("Used by", deps)}
+    ${kv("Problems", (f.conflicts || []).filter(c => c.status === "open").map(c => esc(c.title)).join("<br>"))}
+    ${kv("Decisions", (f.decisions || []).map(d => esc(d.title)).join("<br>"))}
+  </div>` : ""}`;
 }
 
 // one row per connection: this agent → its file → the other side's file → the other agent
@@ -1185,6 +1330,14 @@ function bind(root) {
   const tq = root.querySelector("#task-q"); if (tq) tq.oninput = () => { taskQuery = tq.value; saveFilters(); render(); };
   on("[data-filter]", el => { actFilter = el.dataset.filter; render(); });
   on("#toggle-handled", () => { showHandled = !showHandled; render(); });
+  document.querySelectorAll("[data-aff]").forEach(el => el.onclick = e => { if (e.target.closest("a,[data-file-link]")) return; const r = el.dataset.aff; affOpen.has(r) ? affOpen.delete(r) : affOpen.add(r); render(); });
+  document.querySelectorAll("[data-aff-all]").forEach(el => el.onclick = () => { affAll = el.dataset.affAll === "1"; affLimit = 30; render(); });
+  on("#aff-more", () => { affLimit += 50; render(); });
+  on("#act-more", () => { actLimit += 60; render(); });
+  on("#br-more", () => { brAll = true; render(); });
+  document.querySelectorAll("[data-br-all]").forEach(el => el.onclick = () => { brAll = el.dataset.brAll === "1"; render(); });
+  const brIn = document.getElementById("br-q"); if (brIn) brIn.oninput = () => { brQ = brIn.value; render(); const n = document.getElementById("br-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
+  const affIn = document.getElementById("aff-q"); if (affIn) affIn.oninput = () => { affQ = affIn.value; affLimit = 30; render(); const n = document.getElementById("aff-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
   on("#mark-seen", () => { seen = {v: S.version, t: Date.now()}; store.set("seen", seen); firstSeen.v = S.version; firstSeen.t = Date.now(); render(); });
   on("[data-pause]", el => ask("agent", "Why pause it? It will see this.", "Pause", t => doAct("agent.control", {id: el.dataset.pause, paused: true, reason: t}, "Paused")));
   on("[data-wake]", el => wakeAsk("agent", el.dataset.wake, (AGENT && AGENT.files.some(f => f.uncommitted)) ? "Continue where you left off, then commit your work with a clear message." : "Continue where you left off."));
@@ -1223,6 +1376,7 @@ function freeze(f) {
 function paletteItems(q) {
   const raw = q; q = q.trim().toLowerCase();
   const out = [];
+  for (const p of projects().length > 1 ? ["", ...projects()] : []) { const n = p ? pname(p) : "All projects"; if (p !== PROJ && q && (n.toLowerCase().includes(q) || "project".startsWith(q) || "switch".startsWith(q))) out.push({k: "Project", label: "Switch to " + n, run: () => { PROJ = p; store.set("project", p); render(); }}); }
   const files = new Set();
   for (const f of S.impact.files || []) files.add(f.res);
   for (const a of S.agents) for (const f of a.editing || []) files.add(f);
@@ -1273,8 +1427,9 @@ document.addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && e.key === "\\") { e.preventDefault(); fold(!app().classList.contains("folded")); return; }
   if (e.key === "Escape" && app().classList.contains("drawer")) { drawer(false); return; }
   const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
-  if (typing || document.getElementById("overlay").classList.contains("on")) return;
+  if (typing || SW || document.getElementById("overlay").classList.contains("on")) return;
   if (e.key === "/") { e.preventDefault(); openPalette(); return; }
+  if (e.key === "p" && !gPrefix) { e.preventDefault(); openSwitcher(); return; }
   if (e.key === "g") { gPrefix = true; setTimeout(() => gPrefix = false, 800); return; }
   if (gPrefix) { const map = {h: "home", g: "agents", a: "activity", t: "work", b: "branches", d: "knowledge", w: "affects", s: "system"}; if (map[e.key]) go(map[e.key]); gPrefix = false; }
 });

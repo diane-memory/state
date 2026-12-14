@@ -347,7 +347,7 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
         .map(|(a, how_a, r, via, d, b, how_b, same)| {
             // only the problems that involve the affected agent
             let cs: Vec<Value> = s.conflicts.values().filter(|c| c.resources.iter().any(|x| *x == r) && c.agents.iter().any(|x| *x == b) && (c.status == "open" || now - c.created < 6 * 3600_000)).map(|c| json!({"id": c.id, "title": c.title, "status": c.status, "kind": c.kind})).collect();
-            json!({"aid": a.clone(), "bid": b.clone(), "a": label(&a), "how_a": how_a, "r": short(&r), "via": via, "d": short(&d), "b": label(&b), "how_b": how_b, "same": same, "change": change_of(&r), "conflicts": cs})
+            json!({"repo": repo_of(&r), "aid": a.clone(), "bid": b.clone(), "a": label(&a), "how_a": how_a, "r": short(&r), "via": via, "d": short(&d), "b": label(&b), "how_b": how_b, "same": same, "change": change_of(&r), "conflicts": cs})
         })
         .collect();
 
@@ -367,6 +367,7 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
             let people = |want: &[&str]| -> Vec<String> { on(r).into_iter().filter(|(_, h)| want.contains(h)).map(|(a, _)| label(&a)).collect() };
             json!({
                 "res": short(r),
+                "repo": repo_of(r),
                 "editors": people(&["edits"]),
                 "readers": people(&["read"]),
                 "planners": people(&["plans to change"]),
@@ -384,6 +385,11 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
     json!({"links": links, "files": files, "total_links": total_links, "total_files": total_files})
 }
 
+/// "file:shop~1a2b/src/x.rs" → "shop~1a2b"
+fn repo_of(r: &str) -> Option<String> {
+    r.strip_prefix("file:").and_then(|x| x.split_once('/')).map(|(repo, _)| repo.to_string())
+}
+
 const LINKS_MAX: usize = 300;
 const FILES_MAX: usize = 150;
 
@@ -395,6 +401,9 @@ fn act(label: &str, method: &str, params: Value) -> Value {
 
 /// One queue of everything a human or a supervisor should look at, most urgent first. Every item
 /// carries the exact API calls that resolve it, so a supervisor agent can act on it directly.
+/// How long every agent involved in a problem must have been silent before it stops counting.
+const DORMANT_MS: Ms = 6 * 3600_000;
+
 pub fn attention(engine: &Engine) -> Vec<Value> {
     let now = now_ms();
     let errors: BTreeMap<String, (usize, String)> = {
@@ -496,6 +505,28 @@ pub fn attention(engine: &Engine) -> Vec<Value> {
             let waits: Vec<String> = t.deps.iter().map(|d| s.tasks.get(d).map(|x| format!("\"{}\"", x.title)).unwrap_or(d.clone())).collect();
             out.push((2, t.updated, json!({"id": format!("blocked:{}", t.id), "kind": "Blocked task", "severity": "info", "title": t.title, "detail": format!("Waits for {}", waits.join(", ")), "agents": [], "resources": [], "since": t.updated,
                 "actions": [act("Unblock", "task.update", json!({"id": t.id, "status": "open"})), act("Cancel", "task.update", json!({"id": t.id, "status": "cancelled"}))]})));
+        }
+    });
+    // Each item names its repository, so a dashboard filtered to one project counts only its own.
+    // Problems whose agents have all been silent for hours are kept but no longer counted as
+    // needing the human: nobody is going to make them worse, and they clear when branches merge.
+    engine.read(|s| {
+        for (sev, _, v) in out.iter_mut() {
+            let agents: Vec<&Agent> = v["agents"].as_array().map(|l| l.iter().filter_map(|a| a.as_str().and_then(|a| s.agents.get(a))).collect()).unwrap_or_default();
+            let repo = agents.iter().find_map(|a| a.repo.clone()).or_else(|| {
+                v["id"].as_str().and_then(|id| id.strip_prefix("problem:")).and_then(|c| s.conflicts.get(c)).and_then(|c| c.resources.iter().find_map(|r| r.strip_prefix("file:").and_then(|r| r.split('/').next()).map(str::to_string)))
+            });
+            v["repo"] = json!(repo);
+            let last = agents.iter().map(|a| a.last_seen).max().unwrap_or(now);
+            // every agent involved has ended, or none has been heard from for hours
+            let dormant = !agents.is_empty() && (agents.iter().all(|a| a.status == "ended") || (agents.iter().all(|a| a.status != "active") && now - last > DORMANT_MS));
+            if dormant {
+                v["dormant"] = json!(true);
+                if *sev < 2 && v["kind"] != "Paused" && v["kind"] != "Lock held by a quiet agent" {
+                    *sev = 2;
+                    v["severity"] = json!("info");
+                }
+            }
         }
     });
     out.sort_by_key(|(sev, since, _)| (*sev, *since));

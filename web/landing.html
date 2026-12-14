@@ -118,7 +118,13 @@ code { background: var(--code); padding: 2px 6px; border-radius: 4px; }
 pre { background: var(--code); padding: 12px 14px; border-radius: 6px; overflow-x: auto; margin: 8px 0 0; }
 .cmd { position: relative; padding-right: 70px; cursor: pointer; transition: background .12s; }
 .cmd:hover { background: var(--hover); }
-.cmd .copy { position: absolute; top: 8px; right: 8px; }
+.cmd .copy { position: absolute; top: 50%; right: 8px; transform: translateY(-50%); }
+/* "Run it": one row per way to run State, the commands in one column of equal width */
+.runs { border-top: 1px solid var(--line); }
+.run { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 24px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.run h3 { font-size: 16px; margin: 0 0 2px; }
+.run p { margin: 0; color: var(--muted); font-size: 15px; }
+.run pre { margin: 0; white-space: pre; overflow-x: auto; scrollbar-width: none; }
 .muted { color: var(--muted); }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
 footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
@@ -126,6 +132,8 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
 @media (max-width: 760px) {
   .hero { padding: 40px 0 32px; } .hero h1 { font-size: 38px; } .hero .lead { font-size: 17px; }
   .three, .two, .pair { grid-template-columns: 1fr; gap: 20px; }
+  .run { grid-template-columns: 1fr; gap: 8px; }
+  .run pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .grid, .nums { grid-template-columns: 1fr 1fr; gap: 18px; }
   .faq { grid-template-columns: 1fr; }
   .agents { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 12px; }
@@ -243,11 +251,10 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
   <section id="run">
     <div class="eyebrow">05 · Run it</div>
     <h2>Local or in the cloud</h2>
-    <div class="three">
-      <div><h3>On your machine</h3><p class="muted">Nothing leaves it.</p><pre>state up</pre></div>
-      <div><h3>Hosted</h3><p class="muted">Sign in, then on each machine:</p><pre>state up <span class="base">https://…</span></pre></div>
-      <div><h3>On your server</h3><p class="muted">One container, SQLite or Postgres.</p><pre>docker run -p 8080:8080 \
-  -v state:/data state</pre></div>
+    <div class="runs">
+      <div class="run"><div><h3>On your machine</h3><p>Nothing leaves it.</p></div><pre>state up</pre></div>
+      <div class="run"><div><h3>Hosted</h3><p>Sign in, then run on each machine.</p></div><pre>state up <span class="base">https://…</span></pre></div>
+      <div class="run"><div><h3>On your server</h3><p>One container, SQLite or Postgres.</p></div><pre>docker run -p 8080:8080 -v state:/data state</pre></div>
     </div>
   </section>
 
@@ -327,7 +334,10 @@ const err = t => document.getElementById("err").textContent = t || "";
 async function me() { try { const r = await fetch("/v1/me", {headers: {"x-state": "1"}}); return r.ok ? r.json() : null; } catch { return null; } }
 (async () => {
   const m = await me();
-  if (m) { const a = document.getElementById("nav-app"); a.textContent = "Open app"; document.getElementById("cta").insertAdjacentHTML("afterbegin", `<a class="btn primary" href="/app">Open your workspaces</a>`); const c = document.getElementById("close-app"); c.textContent = "Open your workspaces"; return; }
+  if (m) { const a = document.getElementById("nav-app"); a.textContent = "Open app"; document.getElementById("cta").insertAdjacentHTML("afterbegin", `<a class="btn primary" href="/app">Open your workspaces</a>`); const c = document.getElementById("close-app"); c.textContent = "Open your workspaces";
+    a.insertAdjacentHTML("afterend", `<a href="#" id="nav-out" class="hide-sm" title="${(m.user.email || "").replace(/"/g, "")}">Sign out</a>`);
+    document.getElementById("nav-out").onclick = async e => { e.preventDefault(); await fetch("/v1/auth/logout", {method: "POST", headers: {"content-type": "application/json", "x-state": "1"}, body: "{}"}); location.reload(); };
+    return; }
   if (!CONFIG.firebase) { document.getElementById("nav-app").hidden = true; document.getElementById("close-app").hidden = true; return; }
   const b = document.getElementById("signin"); b.hidden = false;
   b.onclick = () => signIn().catch(e => err(e.message || String(e)));

@@ -1123,9 +1123,27 @@ fn events(engine: &Arc<Engine>, p: &Value) -> R {
             .iter()
             .filter(|e| !hide.contains(&e.body.kind()) && e.ts >= since)
             .take(limit)
-            .map(|e| json!({"seq": e.seq, "ts": e.ts, "actor": e.actor, "kind": e.body.kind(), "text": describe(s, e), "agent": event_agent(e), "cause": e.cause}))
+            .map(|e| {
+                let agent = event_agent(e);
+                let repo = agent.as_ref().and_then(|a| s.agents.get(a)).and_then(|a| a.repo.clone()).or_else(|| event_repo(e));
+                json!({"seq": e.seq, "ts": e.ts, "actor": e.actor, "kind": e.body.kind(), "text": describe(s, e), "agent": agent, "repo": repo, "cause": e.cause})
+            })
             .collect::<Vec<_>>())
     }))
+}
+
+/// The repository an event is about, from the first file it names ("file:<repo>/<path>") or its
+/// own "repo" field (commits).
+fn event_repo(e: &Event) -> Option<String> {
+    fn find(v: &Value) -> Option<String> {
+        match v {
+            Value::String(t) => t.strip_prefix("file:").and_then(|x| x.split_once('/')).map(|(r, _)| r.to_string()),
+            Value::Array(l) => l.iter().find_map(find),
+            Value::Object(m) => m.get("repo").and_then(|r| r.as_str()).filter(|r| !r.is_empty()).map(str::to_string).or_else(|| m.values().find_map(find)),
+            _ => None,
+        }
+    }
+    find(&serde_json::to_value(&e.body).ok()?)
 }
 
 pub fn event_agent(e: &Event) -> Option<String> {
