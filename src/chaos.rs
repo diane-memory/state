@@ -218,8 +218,8 @@ fn crash(tmp: &Path) -> bool {
     for i in 0..2 {
         hook(&url, i, &trees[i], "SessionStart", json!({"source": "startup"}));
     }
-    let lock = result(rpc(&url, "", "claim.acquire", json!({"agent": agent(0), "resources": ["src/m1.ts"], "cwd": trees[0].to_string_lossy(), "reason": "chaos"})));
-    let task = result(rpc(&url, "", "task.create", json!({"kind": "human", "title": "survive a crash"})))["id"].as_str().unwrap_or("").to_string();
+    let lock = result(rpc(&url, "", "claim.acquire", json!({"agent": agent(0), "resources": ["db:chaos"], "cwd": trees[0].to_string_lossy(), "reason": "chaos"})));
+    let task = result(rpc(&url, "", "task.create", json!({"kind": "lead", "title": "survive a crash"})))["id"].as_str().unwrap_or("").to_string();
     result(rpc(&url, "", "task.claim", json!({"agent": agent(1), "id": task})));
     let load = Load::new("before");
     let hs = load.run(vec![url.clone()], &trees, 2);
@@ -251,7 +251,7 @@ fn crash(tmp: &Path) -> bool {
     for i in 2..3 {
         hook(&url, i, &trees[i], "SessionStart", json!({"source": "startup"}));
     }
-    let other = result(rpc(&url, "", "claim.acquire", json!({"agent": agent(2), "resources": ["src/m1.ts"], "cwd": trees[2].to_string_lossy(), "reason": "try"})));
+    let other = result(rpc(&url, "", "claim.acquire", json!({"agent": agent(2), "resources": ["db:chaos"], "cwd": trees[2].to_string_lossy(), "reason": "try"})));
     let tasks = result(rpc(&url, "", "task.list", json!({})));
     let held = tasks.as_array().map(|ts| ts.iter().any(|t| t["id"] == task.as_str() && t["status"] == "claimed" && t["assignee"] == agent(1).as_str())).unwrap_or(false);
     load.report();
@@ -314,7 +314,7 @@ fn partition(tmp: &Path) -> bool {
     let _ = c.wait();
     std::thread::sleep(Duration::from_secs(2));
     let t = Instant::now();
-    let claim_down = send(&e0, "/v1/rpc", &json!({"method": "claim.acquire", "params": {"agent": agent(0), "resources": ["src/m2.ts"], "cwd": trees[0].to_string_lossy(), "reason": "during the outage"}}).to_string(), "x-state: 1\r\n");
+    let claim_down = send(&e0, "/v1/rpc", &json!({"method": "claim.acquire", "params": {"agent": agent(0), "resources": ["db:outage"], "cwd": trees[0].to_string_lossy(), "reason": "during the outage"}}).to_string(), "x-state: 1\r\n");
     let claim_ms = t.elapsed().as_millis();
     // a fact only this outage produces: a new file, written and reported through edge 0
     let marker = format!("src/outage-{}.ts", std::process::id());
@@ -328,7 +328,7 @@ fn partition(tmp: &Path) -> bool {
     load.set("cloud back");
     let mut regained = None;
     while back.elapsed() < Duration::from_secs(60) {
-        let r = result(rpc(&e0, "", "claim.acquire", json!({"agent": agent(0), "resources": ["src/m2.ts"], "cwd": trees[0].to_string_lossy(), "reason": "after the outage"})));
+        let r = result(rpc(&e0, "", "claim.acquire", json!({"agent": agent(0), "resources": ["db:outage"], "cwd": trees[0].to_string_lossy(), "reason": "after the outage"})));
         if r["granted"] == true {
             regained = Some(back.elapsed().as_millis());
             break;
@@ -373,10 +373,10 @@ fn vanish(tmp: &Path) -> bool {
         hook(&url, i, &trees[i], "SessionStart", json!({"source": "startup"}));
     }
     let lock = |i: usize, f: &str| result(rpc(&url, "", "claim.acquire", json!({"agent": agent(i), "resources": [f], "cwd": trees[i].to_string_lossy(), "reason": "chaos"})))["granted"] == true;
-    let a = lock(0, "src/m1.ts");
-    let task = result(rpc(&url, "", "task.create", json!({"kind": "human", "title": "outlive its agent"})))["id"].as_str().unwrap_or("").to_string();
+    let a = lock(0, "db:one");
+    let task = result(rpc(&url, "", "task.create", json!({"kind": "lead", "title": "outlive its agent"})))["id"].as_str().unwrap_or("").to_string();
     result(rpc(&url, "", "task.claim", json!({"agent": agent(0), "id": task})));
-    let b = lock(2, "src/m2.ts");
+    let b = lock(2, "db:two");
     let gone = Instant::now();
 
     // agent 2 ends its session properly: agent 3 should get its file at once
@@ -384,7 +384,7 @@ fn vanish(tmp: &Path) -> bool {
     let t = Instant::now();
     let mut polite = None;
     while t.elapsed() < Duration::from_secs(10) {
-        if lock(3, "src/m2.ts") {
+        if lock(3, "db:two") {
             polite = Some(t.elapsed().as_millis());
             break;
         }
@@ -396,7 +396,7 @@ fn vanish(tmp: &Path) -> bool {
     while gone.elapsed() < Duration::from_secs(120) && (lock_free.is_none() || task_open.is_none()) {
         step += 1;
         edit(&url, 1, &trees[1], "src/m5.ts", step);
-        if lock_free.is_none() && lock(1, "src/m1.ts") {
+        if lock_free.is_none() && lock(1, "db:one") {
             lock_free = Some(gone.elapsed().as_secs_f64());
         }
         if task_open.is_none() {

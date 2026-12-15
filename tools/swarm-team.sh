@@ -29,7 +29,7 @@ MODE=${STATE_TEAM_MODE:-state}
 CASE=${STATE_TEAM_CASE:-team_app}
 DECIDE_S=${STATE_TEAM_DECIDE_S:-240}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN="$ROOT/target/release"
+BIN=${STATE_TEAM_BIN:-$ROOT/target/release}
 W=${STATE_TEAM_DIR:-${TMPDIR:-/tmp}/state-team-$$}
 [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "ANTHROPIC_API_KEY is not set" >&2; exit 1; }
 [ "$MODE" = none ] || { [ -x "$BIN/state" ] && [ -x "$BIN/state-hook" ]; } || { echo "build first: cargo build --release" >&2; exit 1; }
@@ -70,7 +70,8 @@ sys.path.insert(0, f"{ROOT}/tools")
 team_app = importlib.import_module(CASE)
 ids = {}
 def rpc(method, params):
-    req = urllib.request.Request(f"{URL}/v1/rpc", data=json.dumps({"method": method, "params": params}).encode(), headers={"content-type": "application/json", "x-state": "1"})
+    key = open(f"{W}/data/operator.token").read().strip()  # the human's key to the daemon
+    req = urllib.request.Request(f"{URL}/v1/rpc", data=json.dumps({"method": method, "params": params}).encode(), headers={"content-type": "application/json", "x-state": "1", "x-state-operator": key})
     return json.load(urllib.request.urlopen(req))
 for t in team_app.backlog():
     r = rpc("task.create", {"kind": "human", "title": t["title"], "detail": t["detail"] + " Files: " + ", ".join(t["resources"]), "deps": [ids[d] for d in t["deps"] if d in ids], "resources": [r for r in t["resources"] if "*" not in r.rstrip("*") and not r.endswith("/")]})

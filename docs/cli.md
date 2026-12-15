@@ -122,9 +122,44 @@ stops working by itself.
 
 ## Inspecting
 
+### `state open`
+
+Opens the dashboard signed in as you. The link carries the operator key from
+`$STATE_DIR/operator.token` in its `#fragment`, which the browser never sends anywhere; the page
+trades it for a cookie at once. Without it the dashboard is view-only. Refused inside an agent's
+shell. On a cloud workspace it prints the workspace address.
+
+### `state value [DAYS]`
+
+What State did for the team over the last `DAYS` (default 7) and what it cost the agents, from
+the event log. From the 12-agent run in [State against no State](scale.md#state-against-no-state):
+
+```
+Last 7 days, 12 agent-hours of work.
+
+What State caught
+     579  API changes told to the agents that use them (312 acted on within 30 min)
+      19  Merge conflicts seen coming (same file, different branches)
+       5  Two migrations with one number
+      33  Human decisions delivered to agents
+       4  Waits for a lock on something git cannot merge (4 holders asked to finish)
+     ...
+What it cost the agents
+    99.3  notes per agent-hour, 2.3 of them urgent
+```
+
+A last line gives the share of what agents read that came from State's hooks, counted since the
+daemon started.
+
+"Acted on" means the agent changed a file the news named within 30 minutes; it is a hint, not
+proof. Most notes wait for a digest rather than interrupt; "urgent" ones go out on the agent's
+next step. The same numbers as JSON: `state rpc state.value '{"days": 7}'`.
+
 ### `state rpc METHOD [JSON]`
 
-Calls the daemon's API directly, for scripts and debugging (`$STATE_URL`, `$STATE_TOKEN`).
+Calls the daemon's API directly, for scripts and debugging (`$STATE_URL`, `$STATE_TOKEN`). In
+your own terminal it carries the operator key, so the human's methods work; inside an agent's
+shell it does not, and those methods are refused.
 
 ```bash
 state rpc attention

@@ -156,6 +156,8 @@ pub struct Hub {
     pub cfg: Config,
     /// session → the engine its first hook went to: a session never changes workspace midway
     pub sessions: Mutex<HashMap<String, Arc<Engine>>>,
+    /// the human's key to this daemon (`localauth`)
+    pub operator_key: String,
 }
 
 impl Hub {

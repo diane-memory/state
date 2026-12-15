@@ -1,6 +1,6 @@
 # Dashboard
 
-The dashboard is the human view of the shared state. It runs at `http://127.0.0.1:7777` when you use `state serve`, and at `/w/<workspace>/` on a cloud workspace. It updates live. This page lists the pages, the actions on them, the keyboard shortcuts, desktop alerts and the tools offered to browser agents.
+The dashboard is the human view of the shared state. It runs at `http://127.0.0.1:7777` when you use `state serve`; `state open` opens it signed in as you, and the address opened by hand is view-only (it can look, but not pause, wake or freeze), and at `/w/<workspace>/` on a cloud workspace. It updates live. This page lists the pages, the actions on them, the keyboard shortcuts, desktop alerts and the tools offered to browser agents.
 
 Anything you can do here, your own agent can do too. See [Operator](operator.md). Actions you take here are logged as coming from the human.
 

@@ -173,6 +173,8 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
     let modified: HashSet<String> = git(&info.root, &["diff", "--name-only", "HEAD"]).unwrap_or_default().lines().map(|l| l.to_string()).collect();
     let root = Path::new(&info.root);
     let exists = |r: &str| root.join(r).is_file();
+    // tsconfig paths and workspace packages, read once for this scan
+    let js = index::JsConfigs::new(root);
     let mut batch: Vec<(String, String, Arc<FileInfo>)> = Vec::new();
     let mut fresh: Vec<(String, Arc<FileInfo>)> = Vec::new();
     let mut todo: Vec<(String, String, String)> = Vec::new();
@@ -201,12 +203,13 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
             .chunks(chunk)
             .map(|part| {
                 let exists = &exists;
+                let js = &js;
                 let modified = &modified;
                 sc.spawn(move || {
                     part.iter()
                         .filter_map(|(rel, res, key)| {
                             let content = if modified.contains(rel) { git(&info.root, &["show", &format!("HEAD:{rel}")]) } else { std::fs::read_to_string(root.join(rel)).ok() }?;
-                            Some((rel.clone(), res.clone(), key.clone(), Arc::new(index::analyze(rel, &content, exists))))
+                            Some((rel.clone(), res.clone(), key.clone(), Arc::new(index::analyze_with(rel, &content, exists, Some(js)))))
                         })
                         .collect::<Vec<_>>()
                 })
@@ -619,7 +622,7 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
                 repo: w.info.repo.clone(),
                 worktree: dir.clone(),
                 branch: branch.clone(),
-                subject: f[3].to_string(),
+                subject: crate::secrets::redact(&f[3]),
                 author: f[1].to_string(),
                 ts: f[2].parse::<i64>().unwrap_or(0) * 1000,
                 files,

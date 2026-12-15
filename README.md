@@ -44,9 +44,9 @@ state up
 ```
 
 It starts State in the background (and at login), wires Claude Code, Codex, Antigravity and Grok
-Build (formerly Cursor) with hooks + MCP for every repository at once, scans the repository and shows what it
+Build (the editor previously called Cursor) with hooks + MCP for every repository at once, scans the repository and shows what it
 already sees. It only adds its own entries to agent configs and keeps a backup of each file it
-changes; `state down --unwire` removes them. Dashboard: `http://127.0.0.1:7777`.
+changes; `state down --unwire` removes them. Dashboard: `state open` (signs your browser in as you; `http://127.0.0.1:7777` alone is view-only).
 
 **Your own agent as the way in:** `state up` also registers `state-operator` for Claude Code. Ask in plain words: "what needs me?", "pause codex until I review its branch",
 "freeze server/billing/*".
@@ -67,7 +67,7 @@ Agents without a machine of their own use the workspace's remote MCP endpoint
 | | |
 |---|---|
 | code | worktrees, branches, uncommitted work, the API each file exposes and calls (exports, HTTP routes, imports), pushed / unpushed |
-| traces | every tool call, raw, kept apart from the log |
+| traces | one row per tool call (tool, file or redacted command, ok or error; no file contents), kept apart from the log on this machine |
 | steps | what each agent is doing, its plan, what it did after it was told something |
 | decisions | who chose what and why; contradictions are caught |
 | locks | claimed and frozen files: edits and shell writes to them are refused at the agent's hook; leases free themselves when their owner stops |

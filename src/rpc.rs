@@ -145,6 +145,9 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
 }
 
 pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
+    let mut clean = p.clone();
+    crate::secrets::redact_json(&mut clean);
+    let p = &clean;
     if FORWARD.contains(&method) {
         let f = engine.follower.lock().unwrap().clone();
         if let Some(f) = f {
@@ -238,6 +241,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "state.sync" => sync(engine, p),
         "events" => events(engine, p),
         "metrics" => Ok(crate::view::metrics(engine)),
+        "state.value" => Ok(crate::view::value(engine, p.get("days").and_then(|v| v.as_f64()).unwrap_or(7.0))),
         "agent.whoami" => Ok(json!({"agent": caller(engine, p)?})),
         "agents.list" => Ok(engine.read(|s| json!(s.agents.values().collect::<Vec<_>>()))),
         "intent.set" => {
@@ -272,7 +276,17 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "task.claim" => task_claim(engine, p),
         "task.text" => {
             let me = caller(engine, p).unwrap_or_default();
-            Ok(json!({"text": task_text(engine, &me)}))
+            let text = task_text(engine, &me);
+            // the same list again: say so in one line instead of repeating it into the context
+            let h = { use std::hash::{Hash, Hasher}; let mut x = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut x); x.finish() };
+            let now = now_ms();
+            let mut live = engine.live.lock().unwrap();
+            let same = live.listed.get(&me).map(|(lh, at)| *lh == h && now - at < 10 * 60_000).unwrap_or(false);
+            if same {
+                return Ok(json!({"text": "The task list has not changed since you last listed it: same open tasks, same owners. To wait for a change, list again with wait_s."}));
+            }
+            live.listed.insert(me.clone(), (h, now));
+            Ok(json!({"text": text}))
         }
         "task.update" => {
             let agent = caller(engine, p)?;
@@ -289,6 +303,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             // a second "done" means two agents did the same work: say so instead of recording it
             if status.as_deref() == Some("done") {
                 if let Some(by) = engine.read(|s| s.tasks.get(&id).filter(|t| t.status == "done").map(|t| t.assignee.clone().map(|a| s.agent_label(&a)).unwrap_or_else(|| "someone".into()))) {
+                    engine.metrics.dup_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return Err(format!("{id} is already done (by {by}). Check that your change does not duplicate theirs before you push it."));
                 }
             }
@@ -954,6 +969,9 @@ fn task_claim(engine: &Arc<Engine>, p: &Value) -> R {
             return vec![];
         };
         if t.status != "open" {
+            if t.status == "claimed" {
+                engine.metrics.task_races.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             why = format!("task is {}{}", t.status, t.assignee.as_ref().map(|a| format!(" by {}", s.agent_label(a))).unwrap_or_default());
             return vec![];
         }
@@ -990,8 +1008,8 @@ pub fn task_text(engine: &Engine, agent: &str) -> String {
                 "claimed" if t.assignee.as_deref() == Some(agent) => mine.push(format!("- {} {}", t.id, t.title)),
                 // work under way elsewhere is what your own change may have to fit: say what it is
                 "claimed" => {
-                    let what: String = t.detail.split(" Files:").next().unwrap_or("").chars().take(220).collect();
-                    let what = if what.is_empty() || what == t.title { String::new() } else { format!(": {}{}", what.trim(), if t.detail.chars().count() > 220 { "…" } else { "" }) };
+                    let what: String = t.detail.split(" Files:").next().unwrap_or("").chars().take(110).collect();
+                    let what = if what.is_empty() || what == t.title { String::new() } else { format!(": {}{}", what.trim(), if t.detail.chars().count() > 110 { "…" } else { "" }) };
                     taken.push(format!("- {} {} → {}{what}", t.id, t.title, t.assignee.as_deref().map(|a| s.agent_label(a)).unwrap_or_default()))
                 }
                 _ => {
@@ -1007,7 +1025,7 @@ pub fn task_text(engine: &Engine, agent: &str) -> String {
             let more = if v.len() > max { format!("\n- … and {} more", v.len() - max) } else { String::new() };
             Some(format!("{title} ({}):\n{}{more}", v.len(), v[..v.len().min(max)].join("\n")))
         };
-        let mut out: Vec<String> = [block("Yours", &mine, 20), block("Open, can be claimed now", &can, 40), block("Waiting on other tasks", &waits, 15), block("Taken by others", &taken, 15)].into_iter().flatten().collect();
+        let mut out: Vec<String> = [block("Yours", &mine, 20), block("Open, can be claimed now", &can, 20), block("Waiting on other tasks", &waits, 10), block("Taken by others", &taken, 12)].into_iter().flatten().collect();
         out.push(format!("Done: {done}. Claim one with state_task action=claim id=…; the claim answers its full description."));
         if can.is_empty() && !(waits.is_empty() && taken.is_empty()) {
             out.push("Nothing can be claimed right now: what is left waits on tasks others are doing. To wait for one, call state_task action=list with wait_s (up to 600).".into());

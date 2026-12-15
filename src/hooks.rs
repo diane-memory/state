@@ -439,7 +439,7 @@ fn plan_items(input: &Value) -> Option<Vec<PlanItem>> {
     let arr = input.get("todos").or_else(|| input.get("plan")).and_then(|v| v.as_array())?;
     Some(
         arr.iter()
-            .map(|t| PlanItem { text: clip(t.get("content").or_else(|| t.get("step")).and_then(|v| v.as_str()).unwrap_or(""), 140), status: s(t, "status").to_string() })
+            .map(|t| PlanItem { text: clip(&crate::secrets::redact(t.get("content").or_else(|| t.get("step")).and_then(|v| v.as_str()).unwrap_or("")), 140), status: s(t, "status").to_string() })
             .filter(|p| !p.text.is_empty())
             .collect(),
     )
@@ -458,7 +458,7 @@ fn tool_failed(resp: &Value) -> Option<String> {
         return None;
     }
     let msg = resp.get("error").and_then(|e| e.as_str()).or_else(|| resp.get("stderr").and_then(|e| e.as_str())).unwrap_or("error");
-    Some(clip(msg.lines().find(|l| !l.trim().is_empty()).unwrap_or("error"), 200))
+    Some(clip(&crate::secrets::redact(msg.lines().find(|l| !l.trim().is_empty()).unwrap_or("error")), 200))
 }
 
 fn mentioned_resources(engine: &Engine, info: &GitInfo, text: &str) -> Vec<String> {
@@ -773,11 +773,11 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     if let Some((p, _)) = paths.first() {
         target = p.clone();
     } else if let Some(c) = shell_command(&input) {
-        target = clip(&c, 160);
+        target = clip(&crate::secrets::redact(&c), 160);
     } else if let Some(p) = input.get("pattern").and_then(|x| x.as_str()) {
-        target = clip(p, 120);
+        target = clip(&crate::secrets::redact(p), 120);
     } else if hook == "UserPromptSubmit" {
-        target = clip(s(&v, "prompt"), 160);
+        target = clip(&crate::secrets::redact(s(&v, "prompt")), 160);
     }
     let failure = tool_failed(&resp);
     engine.trace(TraceRow {
@@ -804,7 +804,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             let prompt = s(&v, "prompt");
             if let Some(goal) = prompt_goal(prompt).map(|g| goal_from_file(&g, &engine.real(&cwd))) {
                 let resources = info.as_ref().map(|i| mentioned_resources(engine, i, prompt)).unwrap_or_default();
-                bodies.push(Body::Intention { agent: agent.clone(), text: clip(&goal, 240), resources, source: "prompt".into(), plan: vec![] });
+                bodies.push(Body::Intention { agent: agent.clone(), text: clip(&crate::secrets::redact(&goal), 240), resources, source: "prompt".into(), plan: vec![] });
             }
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
             if !hold {
@@ -813,6 +813,12 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         }
         "PreToolUse" => {
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
+            // the human's key is not an agent's to use (`localauth`)
+            let grab = shell_command(&input).and_then(|c| crate::localauth::reaches_for_key(&c)).or_else(|| paths.iter().any(|(p, _)| p.ends_with("operator.token")).then(|| crate::localauth::reaches_for_key("operator.token").unwrap_or_default()));
+            if let Some(why) = grab {
+                engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
+                return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": format!("[state] {why}")}}).to_string();
+            }
             // a pause from a human or supervisor is enforced, not just announced
             let paused = engine.read(|st| st.agents.get(&agent).and_then(|a| a.paused.clone()));
             let writes = paths.iter().any(|(_, w)| *w) || shell_command(&input).is_some();

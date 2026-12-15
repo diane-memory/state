@@ -6,6 +6,8 @@
 - **M1 Observation:** Claude Code / Codex hooks, traces stored separately, git scanner, code index (contracts, imports, HTTP).
 - **M2 Coordination:** claims, tasks, decisions, memory, reactor, notifications, session briefing, MCP.
 - **M3 Visibility:** dashboard (overview, activity, tasks and claims, git, knowledge, graph, conflicts, metrics), benchmark, e2e tests, deterministic and live demo.
+- **M4 Teams:** a cloud server with workspaces, edges on each machine with a durable outbox, Postgres storage, tokens with roles, Google sign-in ([Connect machines](connect.md), [Self-hosting](self-host.md)).
+- **M5 Trust:** secrets redacted before anything is stored, an operator key on the local daemon, locks only where git cannot merge, `state value` (what State caught and what it cost), and field tests against a team without State ([Field test](scale.md)).
 
 ## Scale: what the load test showed
 
@@ -37,8 +39,9 @@ dependency map to the most important parts, a scanner built on `notify` (FSEvent
    `state install` should print this instruction. An alternative is to read Codex sessions
    (`~/.codex/sessions/*.jsonl`) as a source of traces.
 2. **The tree-sitter index, further:** router mounting (`app.use('/api/auth', router)`), axios
-   `baseURL`, path aliases from `tsconfig`, Go package imports. (Contracts, imports and routes
-   already come from tree-sitter for TypeScript/JavaScript, Python, Rust and Go.)
+   `baseURL`, Go package imports, `tsconfig` `extends` that names an npm package. (Contracts,
+   imports and routes already come from tree-sitter for TypeScript/JavaScript, Python, Rust and
+   Go; TypeScript `paths`, `baseUrl` and npm or pnpm workspace packages resolve.)
 3. **An inverted index for memory** (BM25 currently computes df on every query: 1.3 ms for 400 notes)
    and embeddings from Diane (granite-97m) for semantic search.
 4. **A memory curator (slow path)** modeled on Diane: merging similar notes with fact checking,
@@ -47,9 +50,10 @@ dependency map to the most important parts, a scanner built on `notify` (FSEvent
    A stub already exists (`contradicts` in `semantic.rs`).
 6. **Deletions and renames, HEAD moves** (merge/rebase/checkout) as contract changes.
    Deletion is currently accounted for, but rename is not.
-7. **Multi-machine mode:** `Log` on top of Postgres or JetStream, subscriptions to changes by
-   `agent`/`resource`, authorization. The RPC interface is ready for this.
-8. **Volume:** retention and compression (zstd) for `traces.db`, splitting the log into epochs,
+7. **Pull requests:** what is open on GitHub, its checks, and merges as events, so news follows
+   a change from branch to `main`.
+8. **Gemini CLI hooks**, so pause and freeze are enforced there too.
+9. **Volume:** retention and compression (zstd) for `traces.db`, splitting the log into epochs,
    incremental snapshots.
 
 ## Known limitations of the prototype

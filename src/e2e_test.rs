@@ -1016,3 +1016,47 @@ fn a_task_held_for_long_is_offered_to_split() {
     let news: Vec<String> = e.read(|s| s.pending_for(&claude).iter().map(|n| n.text.clone()).collect());
     assert_eq!(news.iter().filter(|n| n.contains("You have held task") && n.contains("create a task for the rest")).count(), 1, "{news:?}");
 }
+
+#[test]
+fn an_agent_cannot_reach_for_the_humans_key() {
+    let f = fixture("opkey");
+    for cmd in ["cat ~/.state/operator.token", "state open", "state mcp operator < req.json"] {
+        let r = pre(&f, "claude", "s-claude", &f.a, "Bash", json!({"command": cmd}));
+        assert!(r.contains("\"deny\"") && r.contains("human"), "{cmd}: {r}");
+    }
+    let r = pre(&f, "claude", "s-claude", &f.a, "Read", json!({"file_path": "/home/x/.state/operator.token"}));
+    assert!(r.contains("\"deny\""), "{r}");
+    let r = pre(&f, "claude", "s-claude", &f.a, "Bash", json!({"command": "npm test"}));
+    assert!(!r.contains("\"deny\""), "{r}");
+}
+
+#[test]
+fn secrets_never_reach_the_log() {
+    let f = fixture("redact");
+    let e = &f.engine;
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "b1", "tool_input": {"command": "curl -H 'Authorization: Bearer abcdef0123456789xyz' https://api.example.com"}, "tool_response": {"stderr": "401: bad token sk-ant-api03-zzzzzzzzzzzzzzzzzzzzzz", "exit_code": 1}}));
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "UserPromptSubmit", "prompt": "deploy with STRIPE_SECRET_KEY=sk_live_abcdefghijklmnop1234 please"}));
+    crate::rpc::call(e, "note.send", &json!({"kind": "claude", "cwd": f.a, "to": "all", "text": "use password: hunter22 for staging"})).ok();
+    let traces = format!("{:?}", e.live.lock().unwrap().agents.values().map(|a| a.last_target.clone()).collect::<Vec<_>>());
+    let log = crate::rpc::call(e, "events", &json!({"since": 0, "limit": 5000})).unwrap().to_string();
+    for secret in ["abcdef0123456789xyz", "zzzzzzzzzzzzzzzzzzzz", "sk_live_abcdefghijklmnop1234", "hunter22"] {
+        assert!(!traces.contains(secret) && !log.contains(secret), "{secret} leaked");
+    }
+    assert!(traces.contains("[redacted]"), "{traces}");
+    assert!(log.contains("[redacted]") && log.len() > 500, "{log}");
+}
+
+#[test]
+fn an_unchanged_task_list_is_not_repeated() {
+    let f = fixture("relist");
+    let e = &f.engine;
+    crate::rpc::call(e, "task.create", &json!({"kind": "codex", "cwd": f.u, "title": "one"})).unwrap();
+    let ask = || crate::rpc::call(e, "task.text", &json!({"kind": "claude", "cwd": f.a})).unwrap()["text"].as_str().unwrap().to_string();
+    let first = ask();
+    assert!(first.contains("one"), "{first}");
+    assert!(ask().contains("has not changed"));
+    crate::rpc::call(e, "task.create", &json!({"kind": "codex", "cwd": f.u, "title": "two"})).unwrap();
+    assert!(ask().contains("two"), "a change shows the list again");
+    let v = crate::rpc::call(e, "state.value", &json!({"days": 1})).unwrap();
+    assert!(v["caught"].is_object() && v["cost"]["notes_per_agent_hour"].is_number(), "{v}");
+}

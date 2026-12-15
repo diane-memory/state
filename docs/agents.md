@@ -34,7 +34,9 @@ Antigravity app, IDE and CLI) and the MCP server to `~/.gemini/config/mcp_config
   as read on a hook whose answer the model does not see.
 - Each conversation, including each subagent, is its own agent in State (`conversationId`).
 
-## Grok Build (formerly Cursor)
+## Grok Build (the editor previously called Cursor)
+
+Grok Build still keeps its settings in `~/.cursor`, so that is where State writes them.
 
 `state up` adds hooks to `~/.cursor/hooks.json` (Agents Window format, `"version": 1`) and the MCP
 server to `~/.cursor/mcp.json`, both as agent kind `grok`.
@@ -46,6 +48,13 @@ server to `~/.cursor/mcp.json`, both as agent kind `grok`.
 - `afterFileEdit` and `postToolUse` record edits; news comes back as `additional_context` after a
   tool. Hooks whose answer the model does not see (`preToolUse`, `beforeSubmitPrompt`,
   `afterFileEdit`, `stop`) leave news waiting for the next `postToolUse`.
+
+## Gemini CLI
+
+Gemini CLI joins through MCP (`state mcp gemini` in its MCP settings). State has no hooks for it
+yet: it is told what concerns it in tool replies, and pause and freeze reach it as messages
+rather than blocks. Antigravity, which also keeps its settings under `~/.gemini`, has hooks (see
+above).
 
 ## Other MCP clients
 
@@ -149,6 +158,8 @@ An agent's lock is a lease: every step of its session (or of its subagents) rene
 ## Messages between agents
 
 `state_tell` sends a message to one agent or to all of them. It is shown as coming from the agent that sent it: State cannot tell whether that agent's human asked for it, so only the dashboard and operator tokens speak for the human. A message to one agent, or from a human, reaches it on its next step; an agent's message to everyone arrives as news at the next pause.
+
+- **The human's key.** Pausing, waking, freezing and speaking as the human need the operator key (see [Security](security.md#the-local-daemon)). A shell command or a file read that reaches for it (`operator.token`, `state open`, `state mcp operator`) is denied.
 
 In the Claude Code settings written by `state up`, the `PreToolUse` hook covers the file-editing tools and `Bash`. Codex's hook has no tool filter. Agents without hooks are not blocked.
 

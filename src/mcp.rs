@@ -398,6 +398,10 @@ pub fn serve(kind: &str) {
     // `operator` = a human's own assistant acting for them; `supervisor` = an autonomous overseer
     let operator = kind == "operator" || kind == "supervisor";
     let kind = if kind == "operator" { "human" } else { kind };
+    // the human set this server up to act for them: it carries their key
+    if operator {
+        client::act_as_human(crate::localauth::load_or_create(&crate::data_dir()));
+    }
     // Claude Code "channels": push news into the session instead of waiting for a tool call.
     // Opt-in (STATE_CHANNEL=1) because an unregistered channel drops messages silently.
     let channel = std::env::var("STATE_CHANNEL").map(|v| v == "1").unwrap_or(false);

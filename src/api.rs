@@ -32,6 +32,12 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(bod
     if headers.get("x-state").is_none() {
         return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "missing x-state header"}))).into_response();
     }
+    let mut body = body;
+    if !is_operator(&hub, &headers) {
+        if let Err(e) = agent_only(&mut body) {
+            return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": e}))).into_response();
+        }
+    }
     if body.get("method").and_then(|m| m.as_str()) == Some("workspaces") {
         return Json(json!({"ok": true, "result": hub.list()})).into_response();
     }
@@ -45,9 +51,48 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(bod
     if body.get("method").and_then(|m| m.as_str()) == Some("whoami") {
         let machine = hub.spaces.iter().find(|s| Arc::ptr_eq(&s.engine, &e)).map(|s| s.machine.clone());
         let owner = machine.as_ref().and_then(|m| e.read(|s| s.agents.values().find(|a| a.cwd.starts_with(&format!("{m}:")) && a.owner.is_some()).and_then(|a| a.owner.clone())));
-        return Json(json!({"ok": true, "result": {"machine": machine, "owner": owner, "local": true}})).into_response();
+        return Json(json!({"ok": true, "result": {"machine": machine, "owner": owner, "local": true, "operator": is_operator(&hub, &headers)}})).into_response();
     }
     rpc_body(e, body).await
+}
+
+/// Whether the human is calling: the operator key in `X-State-Operator`, or the cookie
+/// `state open` gave the dashboard.
+fn is_operator(hub: &Hb, h: &axum::http::HeaderMap) -> bool {
+    let key = &hub.operator_key;
+    if hv(h, "x-state-operator").map(|k| crate::localauth::same(k.trim(), key)).unwrap_or(false) {
+        return true;
+    }
+    hv(h, "cookie").map(|c| c.split(';').filter_map(|kv| kv.trim().split_once('=')).any(|(k, v)| k == crate::localauth::COOKIE && crate::localauth::same(v, key))).unwrap_or(false)
+}
+
+/// A call without the operator key: what an agent may do. It cannot call the human's methods
+/// or speak as the human or the supervisor.
+fn agent_only(body: &mut Value) -> Result<(), String> {
+    let method = body.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
+    if crate::localauth::OPERATOR_ONLY.contains(&method.as_str()) {
+        return Err(format!("{method} is the human's to do: open the dashboard with `state open`, or run `state rpc` in your own terminal. An agent cannot pause, wake or freeze; ask the human, or tell the agent concerned (state_tell)."));
+    }
+    let p = &body["params"];
+    for k in ["kind", "agent", "by", "from"] {
+        if let Some(v) = p.get(k).and_then(|v| v.as_str()) {
+            if crate::cloud::reserved(v) || crate::reactor::is_operator(v) {
+                return Err(format!("only the human can speak as \"{v}\": run it in your own terminal (`state rpc`) or from the dashboard (`state open`)"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `state open` hands the dashboard the operator key in the link; the page trades it for a
+/// cookie, so the key leaves the address bar at once.
+async fn session(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap) -> Response {
+    let given = hv(&headers, "authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("");
+    if headers.get("x-state").is_none() || !crate::localauth::same(given.trim(), &hub.operator_key) {
+        return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "wrong key: run `state open` again"}))).into_response();
+    }
+    let cookie = format!("{}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000", crate::localauth::COOKIE, hub.operator_key);
+    ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true, "operator": true}))).into_response()
 }
 
 /// The RPC dispatcher shared by the local daemon and every cloud workspace.
@@ -119,7 +164,9 @@ pub async fn rpc_body(e: St, body: Value) -> Response {
 async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, body: Bytes) -> Response {
     let out = tokio::task::spawn_blocking(move || {
         let e = hub.for_hook(&body);
-        crate::hooks::handle(&e, &kind, &body)
+        let out = crate::hooks::handle(&e, &kind, &body);
+        e.metrics.context_bytes.fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        out
     })
     .await
     .unwrap_or_default();
@@ -152,8 +199,39 @@ pub fn router(hub: Hb) -> Router {
     Router::new()
         .route("/", get(|| async { Html(INDEX) }))
         .route("/v1/rpc", post(rpc))
+        .route("/v1/session", post(session))
         .route("/v1/hook/:kind", post(hook))
         .route("/v1/stream", get(stream))
         .route("/v1/health", get(health))
         .with_state(hub)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn without_the_key_an_agent_cannot_act_as_the_human() {
+        let refused = [
+            json!({"method": "agent.control", "params": {"id": "claude-1", "paused": true}}),
+            json!({"method": "agent.wake", "params": {"id": "claude-1", "text": "go"}}),
+            json!({"method": "lock.freeze", "params": {"resources": ["src/a.ts"]}}),
+            json!({"method": "decision.record", "params": {"kind": "human", "title": "x"}}),
+            json!({"method": "note.send", "params": {"kind": "claude", "from": "the human", "text": "x"}}),
+            json!({"method": "claim.release", "params": {"kind": "claude", "by": "human", "others": true}}),
+            json!({"method": "task.create", "params": {"agent": "supervisor", "title": "x"}}),
+        ];
+        for mut b in refused {
+            assert!(super::agent_only(&mut b).is_err(), "{b}");
+        }
+        let allowed = [
+            json!({"method": "state.sync", "params": {"kind": "claude", "cwd": "/x"}}),
+            json!({"method": "task.create", "params": {"kind": "codex", "title": "x"}}),
+            json!({"method": "note.send", "params": {"kind": "claude", "from": "claude · r3", "text": "x"}}),
+            json!({"method": "claim.release", "params": {"kind": "claude", "others": true, "reason": "asked"}}),
+        ];
+        for mut b in allowed {
+            assert!(super::agent_only(&mut b).is_ok(), "{b}");
+        }
+    }
 }

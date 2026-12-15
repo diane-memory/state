@@ -67,6 +67,12 @@ pub struct Metrics {
     pub llm_ms: AtomicU64,
     pub rpc: AtomicU64,
     pub snapshots: AtomicU64,
+    /// what State put into agents' context through hooks, in bytes
+    pub context_bytes: AtomicU64,
+    /// a task claimed by someone else already: the second agent took another
+    pub task_races: AtomicU64,
+    /// a second "done" on one task: two agents did the same work, and the second was told
+    pub dup_done: AtomicU64,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -99,6 +105,8 @@ pub struct Live {
     pub warned: HashMap<String, Ms>,
     /// claim id -> when this machine last asked to renew it (an edge's replica lags its own asks)
     pub renewed: HashMap<String, Ms>,
+    /// agent -> (hash of the task list it was last shown, when)
+    pub listed: HashMap<String, (u64, Ms)>,
     /// agent -> when it last got the news that was neither urgent nor about what it was doing
     pub digest: HashMap<String, Ms>,
     /// agent + coalescing key -> when it was last delivered as urgent: the same subject is urgent

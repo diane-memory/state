@@ -147,7 +147,9 @@ def decide(mode, w, url):
     key, title, detail = DECISION["task"]
     if mode == "state":
         def rpc(method, params):
-            req = urllib.request.Request(f"{url}/v1/rpc", data=json.dumps({"method": method, "params": params}).encode(), headers={"content-type": "application/json", "x-state": "1"})
+            # the human acts with their key to the daemon (State's operator.token)
+            key = open(os.path.join(w, "data", "operator.token")).read().strip()
+            req = urllib.request.Request(f"{url}/v1/rpc", data=json.dumps({"method": method, "params": params}).encode(), headers={"content-type": "application/json", "x-state": "1", "x-state-operator": key})
             return json.load(urllib.request.urlopen(req))
         rpc("decision.record", {"kind": "human", "title": DECISION["title"], "rationale": DECISION["rationale"]})
         rpc("task.create", {"kind": "human", "title": title, "detail": detail + " Files: src/*/routes.js, test/*.test.js"})

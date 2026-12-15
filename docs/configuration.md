@@ -73,6 +73,7 @@ On a machine (local daemon or edge):
   state.db        coordination log and snapshots of the local daemon
   traces.db       raw activity telemetry, kept separate from the log
   config.json     saved connections (mode 0600): see below
+  operator.token  the human's key to this daemon (mode 0600): see Security
   edge/<hash>/    one folder per connected workspace (hash of its URL)
                   holds the edge's replica data and outbox.db, the unsent-batches queue
 ```

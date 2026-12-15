@@ -32,7 +32,7 @@ built by this repository's release workflow:
 gh attestation verify state-linux-x86_64.tar.gz -R diane-memory/state
 ```
 
-`STATE_VERSION=v0.2.0` installs a given release instead of the latest.
+`STATE_VERSION=v0.1.0` (any release tag) installs that release instead of the latest.
 
 Supported platforms:
 
@@ -84,7 +84,7 @@ state serve
 state rpc state.snapshot
 ```
 
-It prints the current state as JSON. Open `http://127.0.0.1:7777` for the dashboard.
+It prints the current state as JSON. `state open` opens the dashboard, signed in as you.
 
 ## Uninstall
 

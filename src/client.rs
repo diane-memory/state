@@ -25,8 +25,18 @@ fn cwd_header() -> Option<String> {
     c.chars().all(|ch| (' '..='~').contains(&ch)).then_some(c)
 }
 
+static OPERATOR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Calls from this process carry the human's key to the local daemon (`localauth`): only the
+/// human's own terminal and an operator or supervisor MCP server do this.
+pub fn act_as_human(key: String) {
+    let _ = OPERATOR.set(key);
+}
+
 pub fn post(path: &str, body: &[u8], timeout_ms: u64) -> Option<String> {
     let url = base();
+    // the key never leaves this machine
+    let op = OPERATOR.get().filter(|_| url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") || url.starts_with("http://[::1]"));
     let token = std::env::var("STATE_TOKEN").ok();
     let cwd = if path == "/v1/rpc" { cwd_header() } else { None };
     // a cloud workspace over TLS: the general client (hooks pay its start-up only in this setup)
@@ -47,7 +57,7 @@ pub fn post(path: &str, body: &[u8], timeout_ms: u64) -> Option<String> {
     let (hostport, prefix) = split(&url);
     let hostport = hostport.as_str();
     let path = format!("{prefix}{path}");
-    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default() + &cwd.map(|c| format!("X-State-Cwd: {c}\r\n")).unwrap_or_default();
+    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default() + &cwd.map(|c| format!("X-State-Cwd: {c}\r\n")).unwrap_or_default() + &op.map(|k| format!("X-State-Operator: {k}\r\n")).unwrap_or_default();
     let addr = hostport.to_socket_addrs().ok()?.next()?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms.min(300))).ok()?;
     s.set_read_timeout(Some(Duration::from_millis(timeout_ms))).ok()?;

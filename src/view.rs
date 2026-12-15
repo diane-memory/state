@@ -848,3 +848,105 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
         json!({"since": since, "now": now, "period": period, "headline": head.join(" · "), "agents": rows.into_iter().map(|r| r.1).collect::<Vec<_>>(), "text": text, "buckets": BUCKETS})
     })
 }
+
+/// What State did for the team over the last `days`, and what it cost them in attention: the
+/// numbers a team needs to decide whether it pays. Counted from the log, so they survive a
+/// restart; the refusals the log does not keep (a task already taken, a second "done") count
+/// since the daemon started.
+pub fn value(engine: &Engine, days: f64) -> Value {
+    use std::collections::{BTreeSet, HashMap as Map};
+    let since = now_ms() - (days.max(0.01) * 86_400_000.0) as Ms;
+    let mut seq = 0;
+    let mut hours: BTreeSet<(String, i64)> = BTreeSet::new();
+    let mut c: Map<&'static str, u64> = Map::new();
+    let mut bump = |k: &'static str| *c.entry(k).or_default() += 1;
+    let mut warned: Vec<(String, Ms, Vec<String>)> = vec![];
+    let mut writes: Map<String, Vec<(Ms, String)>> = Map::new();
+    let (mut notes, mut urgent) = (0u64, 0u64);
+    loop {
+        let page = engine.history_after(seq, 5000);
+        let Some(last) = page.last() else { break };
+        seq = last.seq;
+        for e in page.iter().filter(|e| e.ts >= since) {
+            match &e.body {
+                Body::Touched { agent, resource, action, via, .. } => {
+                    hours.insert((agent.clone(), e.ts / 3_600_000));
+                    if action != "read" && via != "sync" {
+                        writes.entry(agent.clone()).or_default().push((e.ts, resource.clone()));
+                    }
+                }
+                Body::Notified { n } => {
+                    notes += 1;
+                    if n.severity == "high" {
+                        urgent += 1;
+                    }
+                    match n.kind.as_str() {
+                        "contract_changed" | "impact" => {
+                            bump("api_changes_delivered");
+                            warned.push((n.agent.clone(), e.ts, n.refs.clone()));
+                        }
+                        "decision" => bump("decisions_delivered"),
+                        "migration_number" if n.severity == "high" => bump("migration_collisions"),
+                        "lock_wanted" => bump("lock_holders_asked"),
+                        "task_long" => bump("long_tasks_flagged"),
+                        _ => {}
+                    }
+                }
+                Body::ConflictOpened { conflict } => match (conflict.kind.as_str(), conflict.severity.as_str()) {
+                    ("overlap", "info") => bump("same_file_same_branch"),
+                    ("overlap", _) => bump("merge_conflicts_foreseen"),
+                    ("deadlock", _) => bump("deadlocks"),
+                    ("claim_violation", _) => bump("lock_violations"),
+                    ("broken_dependency", _) => bump("broken_dependencies"),
+                    _ => bump("other_problems"),
+                },
+                Body::ConflictResolved { .. } => bump("problems_resolved"),
+                Body::ClaimBlocked { .. } => bump("lock_waits"),
+                Body::TaskChanged { status: Some(st), by, .. } if st == "open" && by == "system" => bump("tasks_recovered"),
+                Body::TaskChanged { status: Some(st), .. } if st == "done" => bump("tasks_done"),
+                _ => {}
+            }
+        }
+        if page.len() < 5000 {
+            break;
+        }
+    }
+    // news about a changed API counts as acted on when its reader then changed one of the files
+    // it named within half an hour
+    let acted = warned
+        .iter()
+        .filter(|(a, t, refs)| writes.get(a).map(|w| w.iter().any(|(wt, r)| wt > t && *wt < t + 30 * 60_000 && refs.iter().any(|x| x == r))).unwrap_or(false))
+        .count() as u64;
+    let agent_hours = hours.len().max(1) as f64;
+    let m = &engine.metrics;
+    let g = |a: &std::sync::atomic::AtomicU64| a.load(Relaxed);
+    let raw = g(&m.raw_bytes).max(1) as f64;
+    let n = |k: &str| c.get(k).copied().unwrap_or(0);
+    json!({
+        "days": days,
+        "agent_hours": hours.len(),
+        "caught": {
+            "api_changes_delivered": n("api_changes_delivered"),
+            "api_changes_acted_on": acted,
+            "merge_conflicts_foreseen": n("merge_conflicts_foreseen"),
+            "same_file_same_branch": n("same_file_same_branch"),
+            "migration_collisions": n("migration_collisions"),
+            "decisions_delivered": n("decisions_delivered"),
+            "lock_waits": n("lock_waits"),
+            "lock_holders_asked": n("lock_holders_asked"),
+            "deadlocks": n("deadlocks"),
+            "lock_violations": n("lock_violations"),
+            "broken_dependencies": n("broken_dependencies"),
+            "tasks_recovered": n("tasks_recovered"),
+            "long_tasks_flagged": n("long_tasks_flagged"),
+            "problems_resolved": n("problems_resolved"),
+            "tasks_done": n("tasks_done"),
+        },
+        "since_start": {"task_races": g(&m.task_races), "second_done_refused": g(&m.dup_done)},
+        "cost": {
+            "notes_per_agent_hour": (notes as f64 / agent_hours * 10.0).round() / 10.0,
+            "urgent_per_agent_hour": (urgent as f64 / agent_hours * 10.0).round() / 10.0,
+            "context_share_pct": (g(&m.context_bytes) as f64 / raw * 1000.0).round() / 10.0,
+        },
+    })
+}

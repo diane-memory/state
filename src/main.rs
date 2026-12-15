@@ -31,6 +31,7 @@ mod engine;
 mod git;
 mod hooks;
 mod hub;
+mod localauth;
 mod index;
 mod mcp;
 mod memory;
@@ -38,6 +39,7 @@ mod model;
 mod persist;
 mod reactor;
 mod rpc;
+mod secrets;
 mod semantic;
 mod store;
 mod swarm;
@@ -52,7 +54,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-fn data_dir() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     if let Ok(d) = std::env::var("STATE_DIR") {
         return PathBuf::from(d);
     }
@@ -60,8 +62,69 @@ fn data_dir() -> PathBuf {
     PathBuf::from(home).join(".state")
 }
 
+/// The dashboard, signed in as the human: the key travels in the link's fragment (never sent to
+/// a server or kept in history), and the page trades it for a cookie.
+fn open_dashboard() {
+    if let Some(agent) = localauth::inside_agent() {
+        eprintln!("`state open` signs a browser in as the human, and this shell belongs to {agent}. Run it in your own terminal.");
+        std::process::exit(1)
+    }
+    let base = client::base();
+    if base.starts_with("https://") {
+        println!("{base}");
+        return;
+    }
+    let url = format!("{}/#token={}", base.trim_end_matches('/'), localauth::load_or_create(&data_dir()));
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let opened = std::process::Command::new(opener).arg(&url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+    if opened {
+        println!("Opened the dashboard in your browser, signed in as you.");
+    } else {
+        println!("Open this link in your browser (it signs you in; keep it to yourself):\n\n    {url}");
+    }
+}
+
+/// What State did for the team and what it cost them, in plain lines.
+fn value(days: f64) {
+    let v = match client::rpc("state.value", serde_json::json!({"days": days})) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1)
+        }
+    };
+    let c = &v["caught"];
+    let n = |k: &str| c[k].as_u64().unwrap_or(0);
+    println!("Last {days} days, {} agent-hours of work.\n", v["agent_hours"]);
+    println!("What State caught");
+    let rows = [
+        ("API changes told to the agents that use them", n("api_changes_delivered"), format!("{} acted on within 30 min", n("api_changes_acted_on"))),
+        ("Merge conflicts seen coming (same file, different branches)", n("merge_conflicts_foreseen"), String::new()),
+        ("Same file changed in several copies of one branch", n("same_file_same_branch"), "told to pull first".into()),
+        ("Two migrations with one number", n("migration_collisions"), String::new()),
+        ("Human decisions delivered to agents", n("decisions_delivered"), String::new()),
+        ("Waits for a lock on something git cannot merge", n("lock_waits"), format!("{} holders asked to finish", n("lock_holders_asked"))),
+        ("Agents waiting for each other (deadlocks)", n("deadlocks"), String::new()),
+        ("Edits to locked files", n("lock_violations"), String::new()),
+        ("Tasks handed back from agents that stopped", n("tasks_recovered"), String::new()),
+        ("Tasks held too long, offered to split", n("long_tasks_flagged"), String::new()),
+        ("Problems that closed", n("problems_resolved"), String::new()),
+        ("Tasks done", n("tasks_done"), String::new()),
+    ];
+    for (what, count, more) in rows {
+        println!("  {count:>6}  {what}{}", if more.is_empty() { String::new() } else { format!(" ({more})") });
+    }
+    let s = &v["since_start"];
+    println!("  {:>6}  Task grabs refused because another agent had it (since the daemon started)", s["task_races"]);
+    println!("  {:>6}  Second \"done\" on one task refused (since the daemon started)\n", s["second_done_refused"]);
+    let k = &v["cost"];
+    println!("What it cost the agents");
+    println!("  {:>6}  notes per agent-hour, {} of them urgent", k["notes_per_agent_hour"], k["urgent_per_agent_hour"]);
+    println!("  {:>5}%  of what agents read came from State's hooks (since the daemon started)", k["context_share_pct"]);
+}
+
 fn usage() -> ! {
-    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
+    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  open    value [DAYS]\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
     std::process::exit(2)
 }
 
@@ -97,8 +160,19 @@ fn main() {
         Some("logout") => logout(args.get(1).cloned()),
         Some("hook") => hook(args.get(1).map(|s| s.as_str()).unwrap_or("claude")),
         Some("mcp") => mcp::serve(args.get(1).map(|s| s.as_str()).unwrap_or("agent")),
+        Some("open") => open_dashboard(),
+        Some("value") => value(args.get(1).and_then(|d| d.parse().ok()).unwrap_or(7.0)),
         Some("rpc") => {
             let method = args.get(1).cloned().unwrap_or_else(|| usage());
+            // the human's own terminal acts as the human; an agent's shell does not
+            match localauth::inside_agent() {
+                None => client::act_as_human(localauth::load_or_create(&data_dir())),
+                Some(agent) if localauth::OPERATOR_ONLY.contains(&method.as_str()) => {
+                    eprintln!("error: {method} is the human's to do, and this shell belongs to {agent}. Run it in your own terminal, or use the dashboard (`state open`).");
+                    std::process::exit(1)
+                }
+                Some(_) => {}
+            }
             let params: serde_json::Value = args.get(2).and_then(|p| serde_json::from_str(p).ok()).unwrap_or(serde_json::json!({}));
             match client::rpc(&method, params) {
                 Ok(v) => {
@@ -438,7 +512,7 @@ fn serve(cfg: hub::Config) {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
     let handle = rt.handle().clone();
     let spaces: Vec<hub::Space> = cfg.workspaces.iter().filter_map(|(u, c)| open_space(u, c, &handle)).collect();
-    let hub = Arc::new(hub::Hub { local: engine.clone(), spaces, cfg, sessions: Default::default() });
+    let hub = Arc::new(hub::Hub { local: engine.clone(), spaces, cfg, sessions: Default::default(), operator_key: localauth::load_or_create(&dir) });
     rt.block_on(async move {
         for e in std::iter::once(engine.clone()).chain(hub.spaces.iter().map(|s| s.engine.clone())) {
             let (scan_tx, scan_rx) = tokio::sync::mpsc::channel::<String>(256);

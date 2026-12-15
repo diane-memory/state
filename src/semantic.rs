@@ -27,11 +27,7 @@ pub fn llm_mode() -> Option<String> {
 }
 
 fn redact(s: &str) -> String {
-    static RX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let rx = RX.get_or_init(|| {
-        Regex::new(r#"(?i)(sk-[a-z0-9_\-]{16,}|ghp_[a-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[bap]-[a-z0-9\-]+|(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S+)"#).unwrap()
-    });
-    rx.replace_all(s, "[redacted]").to_string()
+    crate::secrets::redact(s)
 }
 
 /// Text the harness wrote into the conversation, not the agent or the person: Claude Code's

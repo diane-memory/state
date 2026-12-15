@@ -121,7 +121,8 @@ fn command(kind: &str, session: &str, cwd: &str, git_dir: Option<&str>, text: St
         }
         _ => return None,
     }
-    c.current_dir(cwd).stdin(std::process::Stdio::null()).kill_on_drop(false);
+    // the woken agent is an agent: its shell never acts as the human (`localauth`)
+    c.current_dir(cwd).env("STATE_AGENT", "1").stdin(std::process::Stdio::null()).kill_on_drop(false);
     Some((c, how))
 }
 

@@ -17,7 +17,7 @@ It does everything in one go and prints what it did:
 - starts the daemon in the background (a login service: launchd on macOS, systemd on Linux) on
   `http://127.0.0.1:7777`, with data in `~/.state`;
 - finds the agents on this machine and wires them **globally**, for every repository and worktree:
-  Claude Code, Codex, Antigravity and Grok Build (formerly Cursor) get hooks and the MCP server
+  Claude Code, Codex, Antigravity and Grok Build (the editor previously called Cursor) get hooks and the MCP server
   `state`; your own Claude Code also gets `state-operator`;
 - scans the repository (all its worktrees) and shows a few links it already understands, such as
   `web/src/LoginForm.tsx → POST /api/auth/login → server/auth.ts`.
@@ -36,7 +36,7 @@ in that repository; a new worktree only gets them once they are committed, or ru
 
 ## 2. Open the dashboard
 
-Open `http://127.0.0.1:7777`. Agents appear there as soon as they start.
+Run `state open`. It opens `http://127.0.0.1:7777` in your browser, signed in as you, so you can pause, wake and freeze from there. Agents appear as soon as they start. The same address opened by hand is view-only.
 
 ## 3. Give each agent its own worktree
 

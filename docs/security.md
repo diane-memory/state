@@ -1,6 +1,54 @@
 # Security and data
 
-State's cloud mode is built so that a token can do only what its role allows and speak only for the machine or agent it belongs to. This page lists the roles, how identity is bound, what is refused, what leaves a machine, how durability works, and what is not done yet. Running the server is covered in [Self-hosting](self-host.md), connecting machines in [Connect machines](connect.md), and settings in [Configuration](configuration.md).
+State on one machine keeps the human's powers behind a key, and redacts secrets before anything is stored. State's cloud mode is built so that a token can do only what its role allows and speak only for the machine or agent it belongs to. This page lists the roles, how identity is bound, what is refused, what leaves a machine, how durability works, and what is not done yet. Running the server is covered in [Self-hosting](self-host.md), connecting machines in [Connect machines](connect.md), and settings in [Configuration](configuration.md).
+
+## The local daemon
+
+The local daemon listens on loopback only, and agents and the human reach the same port. Some
+actions belong to the human: pausing, resuming or waking an agent, freezing files, snoozing the
+attention list, changing a decision's status, issuing tokens, and speaking as "human" or
+"supervisor". Those need the operator key.
+
+- **The key** is a random secret in `$STATE_DIR/operator.token`, made on first start with mode
+  0600. A call carries it in the `X-State-Operator` header, or as the dashboard's cookie.
+- **Who has it.** `state rpc` in your own terminal, an MCP server you configured as `state mcp
+  operator` or `state mcp supervisor`, and the dashboard after `state open`. The dashboard
+  opened by its plain address is view-only.
+- **Who does not.** A call without the key is an agent's: the human's methods are refused, and
+  so is any `kind`, `agent`, `by` or `from` that names the human or the supervisor. `state rpc`
+  and `state open` refuse to use the key inside an agent's shell (Claude Code, Codex, Gemini
+  CLI, Cursor, or an agent State woke), and State's own `PreToolUse` hook denies a shell command
+  or file read that reaches for the key, or that hides from the CLI that it runs in an agent's
+  shell (`env -u CLAUDECODE state …`).
+- **Limits.** Agents run as your OS user, so a program written to dig the key out of the file
+  could still do it. The key stops an agent from acting as you by accident or because a web
+  page, issue or file told it to. Every operator action is logged as the human's, so it shows
+  on the dashboard.
+- The `X-State` header is still required on every call, so a web page cannot forge one from
+  your browser.
+
+## Secrets are redacted
+
+Agents paste credentials into shell commands, prompts and errors: `curl -H "Authorization:
+Bearer …"`, `export OPENAI_API_KEY=…`, a connection string with a password. Everything State
+keeps from an agent's own text passes through one redactor (`src/secrets.rs`) on the agent's
+machine before it is stored or sent: tool targets (shell commands, search patterns), prompt
+goals, plan items, tool errors, commit subjects, and every string an agent sends through the
+`state_*` tools (notes, messages, decisions, tasks).
+
+It replaces with `[redacted]`:
+
+- known token formats: Anthropic, OpenAI, GitHub, GitLab, AWS, Slack, Google, Stripe, npm,
+  Hugging Face, Doppler, and JWTs;
+- `Authorization` and `Bearer` values, passwords in URLs (`postgres://user:…@host`), and PEM
+  private key blocks;
+- `NAME=value`, `name: value` and `--flag value` pairs whose name says password, secret, token,
+  key, credentials or auth;
+- long random-looking words (32 or more characters mixing upper case, lower case and digits).
+
+Paths, ids, UUIDs and git hashes pass unchanged. A redactor cannot know every secret format: a
+short password with no telltale name (`mysql -p hunter2`) gets through. `STATE_WITHHOLD` (below)
+keeps whole categories off a team server.
 
 ## Roles
 
@@ -104,8 +152,10 @@ For a connected repository, the edge sends:
   the first line of a task file such as `TASK.md` the prompt points to), as the agent's stated
   intention.
 - **Plan items** (TodoWrite steps), clipped to 140 characters each.
-- **Tool targets:** which files a step read or wrote, the first 160 characters of a shell
-  command, and the first line of a tool's error.
+- **Which files** each step read or wrote. Shell commands, search patterns and tool errors stay
+  in the machine's own trace log and do not go through the edge. They reach a server only when
+  an agent sends its hooks straight to it, with no State on its machine (an agent in the cloud),
+  and then after [redaction](#secrets-are-redacted).
 - **What agents write to State on purpose:** decisions, notes (`state_remember`), tasks,
   messages (`state_tell`), reports and locks, with the text they give.
 - Agent presence and state, and the results of conflict checks.

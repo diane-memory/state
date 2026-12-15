@@ -82,7 +82,7 @@ grok-build agent -p --model grok-4.7-low --force --sandbox enabled --approve-mcp
 
 For Antigravity, open the folder in the app and send the same sentence.
 
-5. Follow along on the dashboard (`http://127.0.0.1:7777`, Agents tab), or ask your own assistant "what needs me?". Send changes back as new tasks.
+5. Follow along on the dashboard (`state open`, Agents tab), or ask your own assistant "what needs me?". Send changes back as new tasks.
 6. If an agent stops halfway, release its locks with a reason, post the rest as a task, and tell the next agent to find it in State.
 
 ## In numbers
