@@ -17,13 +17,23 @@ jobs:
         include:
           - { os: macos-14, target: aarch64-apple-darwin, plat: darwin-arm64 }
           - { os: macos-14, target: x86_64-apple-darwin, plat: darwin-x86_64 }
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, plat: linux-x86_64 }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, plat: linux-arm64 }
+          # musl: static Linux builds that run whatever the machine's glibc (Ubuntu 20.04,
+          # Amazon Linux 2, CentOS 7 and old CI images included)
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-musl, plat: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, plat: linux-arm64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
       - run: cargo build --release --locked --target ${{ matrix.target }} --bin state --bin state-hook
+        env:
+          # the C parts (tree-sitter grammars, ring, mimalloc) against musl on either CPU
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+      - if: runner.os == 'Linux'
+        run: file target/${{ matrix.target }}/release/state | grep -q static && target/${{ matrix.target }}/release/state version
       - run: tar -czf state-${{ matrix.plat }}.tar.gz -C target/${{ matrix.target }}/release state state-hook
       - uses: actions/upload-artifact@v4
         with:

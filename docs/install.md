@@ -41,7 +41,9 @@ Supported platforms:
 | macOS | Apple Silicon (arm64), Intel (x86_64) |
 | Linux | x86_64, arm64 |
 
-On any other platform the script stops and points you to the source build below.
+The Linux builds are static (musl), so they do not depend on the machine's glibc: they run on
+Ubuntu 20.04, Amazon Linux 2 and CentOS 7 as well as current distributions. On any other
+platform the script stops and points you to the source build below.
 
 To install somewhere else, set `STATE_BIN`:
 

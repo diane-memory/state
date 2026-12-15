@@ -51,6 +51,10 @@ mod wake;
 mod e2e_test;
 
 use std::io::Read;
+
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::path::PathBuf;
 use std::sync::Arc;
 
