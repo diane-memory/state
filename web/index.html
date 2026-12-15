@@ -99,6 +99,9 @@ details.later > summary::-webkit-details-marker { display: none; }
 details.later > summary::before { content: "▸"; display: inline-block; width: 14px; color: var(--faint); }
 details.later[open] > summary::before { content: "▾"; }
 details.later .n { color: var(--faint); font-size: 13px; }
+details.left { padding-left: 14px; }
+details.left > summary { color: var(--text); }
+details.left > summary .n { padding-left: 14px; }
 h2 .act { margin-left: auto; font-weight: 400; display: flex; gap: 4px; }
 .empty { color: var(--faint); padding: 6px 0; }
 .row { display: flex; gap: 12px; padding: 7px 8px; margin: 0 -8px; border-radius: 4px; align-items: baseline; }
@@ -569,7 +572,7 @@ document.getElementById("sw-in").onkeydown = e => {
   if (e.key === "Enter") { pickSwitch(SW.sel); e.preventDefault(); }
   if (e.key === "Escape" || e.key === "Tab") { closeSwitcher(); e.preventDefault(); }
 };
-document.addEventListener("toggle", e => { if (e.target.matches && e.target.matches("details.later")) store.set("later-open", e.target.open); }, true);
+document.addEventListener("toggle", e => { if (e.target.matches && e.target.matches("details.later:not(.left)")) store.set("later-open", e.target.open); }, true);
 document.addEventListener("mousedown", e => { if (SW && !e.target.closest("#sw") && !e.target.closest("#switch")) closeSwitcher(); });
 window.addEventListener("resize", () => { if (SW) closeSwitcher(); });
 // decisions and notes carry no repository: they belong to the one their author works in, or,
@@ -618,7 +621,12 @@ function render() {
 }
 
 // ------------------------------------------------------------------ shared blocks
+const LEFTOPEN = new Set();
+document.addEventListener("toggle", e => { const k = e.target.dataset && e.target.dataset.left; if (k) e.target.open ? LEFTOPEN.add(k) : LEFTOPEN.delete(k); }, true);
+// an item of the queue by id, also inside a line of leftovers
+const queueItem = id => S.attention.flatMap(a => [a, ...(a.items || [])]).find(a => a.id === id);
 function inboxItem(a) {
+  if (a.items) return `<details class="later left" data-left="${esc(a.id)}"${LEFTOPEN.has(a.id) ? " open" : ""}><summary>${esc(a.title)}<div class="n">${esc(a.detail)}</div></summary>${a.items.map(inboxItem).join("")}</details>`;
   const k = a.id;
   return `<div class="item">
     <div class="main">
@@ -1331,7 +1339,7 @@ function bind(root) {
   on("[data-agents-ended]", () => { agentsEnded = !agentsEnded; render(); });
   on("[data-thread]", el => { const r = +el.dataset.thread; openThreads.has(r) ? openThreads.delete(r) : openThreads.add(r); render(); });
   on("[data-act]", el => {
-    const item = S.attention.find(a => a.id === el.dataset.act) || (AGENT && AGENT.attention && AGENT.attention.find(a => a.id === el.dataset.act));
+    const item = queueItem(el.dataset.act) || (AGENT && AGENT.attention && AGENT.attention.find(a => a.id === el.dataset.act));
     if (!item) return;
     const a = item.actions[+el.dataset.i];
     if (a.method === "note.send" && !a.params.text) return ask(item.id, `Message to ${who(a.params.to)}`, "Send", t => { sentLog.unshift({text: t, at: Date.now()}); doAct("note.send", {from: "human", to: a.params.to, text: t}, "Sent"); });
@@ -1555,7 +1563,7 @@ function webmcpTools() {
     {name: "resolve_item", title: "Act on a 'needs you' item", annotations: {...ACTS, destructiveHint: true},
      description: "Run one of the actions listed on a 'needs the human' item (from get_workspace), e.g. 'Unlock', 'Put task back', 'Still true', 'Mark as handled', 'Later'. Waking an agent through an item starts it again and spends tokens. Only when the human asked for it.",
      inputSchema: {type: "object", properties: {item: {type: "string", description: "item id from get_workspace"}, action: {type: "string", description: "the action's label"}, text: {type: "string", description: "message or note, when the action needs one"}}, required: ["item", "action"]},
-     execute: async ({item, action, text = ""}) => { await whenLoaded(); const it = S.attention.find(a => a.id === item); if (!it) return textOut(`No such item. Current: ${S.attention.map(a => a.id).join(", ") || "none"}`);
+     execute: async ({item, action, text = ""}) => { await whenLoaded(); const it = queueItem(item); if (!it) return textOut(`No such item. Current: ${S.attention.map(a => a.id).join(", ") || "none"}`);
        const a = (it.actions || []).find(x => x.label.toLowerCase() === String(action).toLowerCase()) || (it.actions || []).find(x => x.label.toLowerCase().includes(String(action).toLowerCase()));
        if (!a) return textOut(`That item offers: ${(it.actions || []).map(x => x.label).join(", ")}`);
        if (a.method === "ui.open") { await navigate("#" + a.params.page + (a.params.arg ? "/" + encodeURIComponent(a.params.arg) : "")); said(a.label); return textOut("Opened."); }

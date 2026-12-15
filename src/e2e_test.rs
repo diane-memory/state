@@ -149,6 +149,58 @@ fn pause_is_enforced_and_operators_do_not_steal_messages() {
     assert!(edit.contains("\"deny\"") && edit.contains("frozen"), "{edit}");
 }
 
+#[test]
+fn a_briefing_is_about_the_agents_own_repository() {
+    let f = fixture("brief-repo");
+    // a second, unrelated repository in the same workspace
+    let blog = f._tmp.join("blog");
+    std::fs::create_dir_all(&blog).unwrap();
+    std::fs::write(blog.join("post.ts"), "export const post = 1;\n").unwrap();
+    sh(&blog, &["init", "-q", "-b", "main"]);
+    sh(&blog, &["add", "."]);
+    sh(&blog, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "blog"]);
+    let blog = std::fs::canonicalize(&blog).unwrap().to_string_lossy().to_string();
+    hook(&f.engine, "claude", "s-blog", &blog, json!({"hook_event_name": "SessionStart"}));
+    let call = |m: &str, p: serde_json::Value| crate::rpc::call(&f.engine, m, &p).unwrap();
+    let blogger = json!({"kind": "claude", "session": "s-blog", "cwd": blog});
+    let with = |base: &serde_json::Value, more: serde_json::Value| { let mut b = base.clone(); for (k, v) in more.as_object().unwrap() { b[k] = v.clone(); } b };
+    call("decision.record", with(&blogger, json!({"title": "Posts are markdown"})));
+    call("decision.record", json!({"agent": "human", "by": "human", "title": "Ship on Friday"}));
+    call("task.create", with(&blogger, json!({"title": "Write the about page"})));
+    call("claim.acquire", with(&blogger, json!({"resources": ["post.ts", "db:staging"], "reason": "migrating"})));
+    let agent = |sid: &str| f.engine.read(|s| s.agents.values().find(|a| a.session == sid).unwrap().id.clone());
+    let shop = crate::hooks::briefing_text(&f.engine, &agent("s-claude"));
+    for gone in ["Posts are markdown", "about page", "post.ts"] {
+        assert!(!shop.contains(gone), "{gone} belongs to the blog: {shop}");
+    }
+    assert!(shop.contains("Ship on Friday") && shop.contains("db:staging"), "what belongs to no repository is everyone's: {shop}");
+    assert!(shop.contains("Other repositories in this workspace: 1 task, 1 decision"), "{shop}");
+    let own = crate::hooks::briefing_text(&f.engine, &agent("s-blog"));
+    assert!(own.contains("Posts are markdown") && own.contains("about page") && own.contains("Ship on Friday") && !own.contains("Other repositories"), "{own}");
+}
+
+#[test]
+fn leftovers_of_stopped_work_are_one_line() {
+    let f = fixture("leftovers");
+    for (kind, sid, wt) in [("claude", "s-claude", &f.a), ("codex", "s-codex", &f.u)] {
+        std::fs::write(format!("{wt}/web/src/main.tsx"), format!("export const App = \"{sid}\";\n")).unwrap();
+        hook(&f.engine, kind, sid, wt, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{wt}/web/src/main.tsx")}, "tool_response": {}}));
+    }
+    let before = crate::view::attention(&f.engine);
+    assert!(before.iter().all(|a| a["items"].is_null()), "work in progress is not folded: {before:?}");
+    for (kind, sid, wt) in [("claude", "s-claude", &f.a), ("codex", "s-codex", &f.u)] {
+        hook(&f.engine, kind, sid, wt, json!({"hook_event_name": "SessionEnd"}));
+    }
+    let note = |n: &str| crate::model::Body::MemoryStored { memory: serde_json::from_value(json!({"id": n, "title": n, "body": n, "status": "stale", "provenance": [f.engine.read(|s| s.agents.keys().next().unwrap().clone())], "confirmations": 0, "importance": 3, "created": 1, "updated": 1, "fingerprint": n})).unwrap() };
+    f.engine.commit("test", None, vec![note("m-one"), note("m-two")]).unwrap();
+    let items = crate::view::attention_items(&f.engine).len();
+    let q = crate::view::attention(&f.engine);
+    assert!(items >= 2 && q.len() == 1 && q[0]["items"].as_array().unwrap().len() == items, "{q:?}");
+    assert!(q[0]["title"].as_str().unwrap().contains("left in shop by work that stopped"), "{q:?}");
+    let text = |p| crate::rpc::call(&f.engine, "attention", &p).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(!text(json!({"format": "text"})).contains("m-one") && text(json!({"format": "text", "all": true})).contains("m-one"));
+}
+
 /// Runs when STATE_TEST_PG points at a Postgres (e.g. postgresql://user@127.0.0.1:55432/db?sslmode=disable).
 #[test]
 fn postgres_log_round_trip() {

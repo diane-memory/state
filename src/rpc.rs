@@ -629,7 +629,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             }
         }
         "attention" => {
-            let items = crate::view::attention(engine);
+            // `all`: what work that stopped left behind item by item, not one line per repository
+            let items = if p["all"] == json!(true) { crate::view::attention_items(engine) } else { crate::view::attention(engine) };
             if ps(p, "format") == Some("text") {
                 let lines: Vec<String> = items.iter().map(|i| {
                     let acts: Vec<String> = i["actions"].as_array().map(|a| a.iter().map(|x| format!("{} → {} {}", x["label"].as_str().unwrap_or(""), x["method"].as_str().unwrap_or(""), x["params"])).collect()).unwrap_or_default();

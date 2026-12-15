@@ -1045,6 +1045,15 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
     engine.read(|st| {
         let me = st.agents.get(agent);
         let repo = me.and_then(|a| a.repo.clone());
+        // a workspace can hold several repositories: the agent gets its own and what is shared,
+        // and only a count of the rest. Outside any repository it gets everything.
+        let here = |resources: &[String], agents: &[&String]| repo.as_ref().map(|r| st.concerns(r, resources, agents.iter().copied())).unwrap_or(true);
+        let mut elsewhere: Vec<String> = Vec::new();
+        let mut left_out = |n: usize, one: &str| {
+            if n > 0 {
+                elsewhere.push(format!("{n} {one}{}", if n == 1 { "" } else { "s" }));
+            }
+        };
         let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", st.version, st.agent_label(agent))];
         // with many agents the briefing names the few that matter to this one (same folder or
         // branch, the files it said it will work on) and counts the rest: it must stay short
@@ -1069,7 +1078,10 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
             }
             out.push(format!("Agents ({n}):\n{}", lines.join("\n")));
         }
-        let mut claims: Vec<(bool, String)> = st.claims.values().filter(|c| c.agent != agent && !st.same_family(&c.agent, agent)).map(|c| (!mine.contains(&c.resource), format!("- {} {} by {} ({})", short(&c.resource), c.mode, st.agent_label(&c.agent), c.reason))).collect();
+        let mut claims: Vec<(bool, String)> = st.claims.values().filter(|c| c.agent != agent && !st.same_family(&c.agent, agent))
+            // what is not a file (a database, a staging slot) is shared by every repository
+            .filter(|c| !c.resource.starts_with("file:") || here(std::slice::from_ref(&c.resource), &[]))
+            .map(|c| (!mine.contains(&c.resource), format!("- {} {} by {} ({})", short(&c.resource), c.mode, st.agent_label(&c.agent), c.reason))).collect();
         claims.sort();
         if !claims.is_empty() {
             let n = claims.len();
@@ -1079,28 +1091,40 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
             }
             out.push(format!("Claimed ({n}):\n{}", lines.join("\n")));
         }
-        let mut open: Vec<&Conflict> = st.conflicts.values().filter(|c| c.status == "open").collect();
+        let (mut open, other): (Vec<&Conflict>, Vec<&Conflict>) = st.conflicts.values().filter(|c| c.status == "open").partition(|c| here(&c.resources, &c.agents.iter().collect::<Vec<_>>()));
+        left_out(other.len(), "open conflict");
         open.sort_by_key(|c| (!c.agents.iter().any(|a| a == agent), std::cmp::Reverse(c.created)));
         let conflicts: Vec<String> = open.iter().take(5).map(|c| format!("- {} {}", c.id, c.title)).collect();
         if !conflicts.is_empty() {
             out.push(format!("Open conflicts:\n{}", conflicts.join("\n")));
         }
-        let tasks: Vec<String> = st.tasks.values().filter(|t| t.status == "open" || t.status == "claimed" || t.status == "blocked").take(8).map(|t| format!("- {} [{}] {}{}", t.id, t.status, t.title, t.assignee.as_ref().map(|a| format!(" → {}", st.agent_label(a))).unwrap_or_default())).collect();
+        let (tasks, other): (Vec<&Task>, Vec<&Task>) = st.tasks.values().filter(|t| t.status == "open" || t.status == "claimed" || t.status == "blocked").partition(|t| t.assignee.as_deref() == Some(agent) || here(&t.resources, &t.assignee.iter().chain([&t.created_by]).collect::<Vec<_>>()));
+        left_out(other.len(), "task");
+        let tasks: Vec<String> = tasks.iter().take(8).map(|t| format!("- {} [{}] {}{}", t.id, t.status, t.title, t.assignee.as_ref().map(|a| format!(" → {}", st.agent_label(a))).unwrap_or_default())).collect();
         if !tasks.is_empty() {
             out.push(format!("Tasks:\n{}", tasks.join("\n")));
         }
-        let mut decisions: Vec<&Decision> = st.decisions.values().filter(|d| d.status == "active").collect();
+        // a decision or a note that names files is about those files, whoever wrote it
+        let (mut decisions, other): (Vec<&Decision>, Vec<&Decision>) = st.decisions.values().filter(|d| d.status == "active").partition(|d| if d.scope.is_empty() { here(&[], &[&d.by]) } else { here(&d.scope, &[]) });
+        left_out(other.len(), "decision");
         decisions.sort_by_key(|d| std::cmp::Reverse(d.created));
         let ds: Vec<String> = decisions.iter().take(6).map(|d| format!("- {} {}", d.id, d.title)).collect();
         if !ds.is_empty() {
             out.push(format!("Decisions:\n{}", ds.join("\n")));
         }
-        let mut mems: Vec<&Memory> = st.memories.values().filter(|m| m.live()).collect();
+        let (mut mems, other): (Vec<&Memory>, Vec<&Memory>) = st.memories.values().filter(|m| m.live()).partition(|m| {
+            let files: Vec<String> = m.anchors.iter().map(|a| a.resource.clone()).collect();
+            if files.is_empty() { here(&[], &m.provenance.iter().collect::<Vec<_>>()) } else { here(&files, &[]) }
+        });
+        left_out(other.len(), "note");
         let now = now_ms();
         mems.sort_by(|a, b| crate::memory::prior(b, now).partial_cmp(&crate::memory::prior(a, now)).unwrap_or(std::cmp::Ordering::Equal));
         let ms: Vec<String> = mems.iter().take(6).map(|m| format!("- {} {}{}", m.id, m.title, if m.status == "stale" { " (STALE: verify)" } else { "" })).collect();
         if !ms.is_empty() {
             out.push(format!("Knowledge:\n{}", ms.join("\n")));
+        }
+        if !elsewhere.is_empty() {
+            out.push(format!("Other repositories in this workspace: {} (state_recall finds their decisions and notes).", elsewhere.join(", ")));
         }
         // Claude Code moves hook context over 10,000 characters to a file and shows the agent a
         // preview, so the briefing (and the news delivered with it) must stay well under that

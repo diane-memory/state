@@ -59,6 +59,8 @@ The worker tools also work: for example `state_tell` sends a directive to one ag
 - an agent with three or more failing tool calls in 15 minutes;
 - a note that needs a check, and a blocked task.
 
+When everyone involved has ended or been silent for six hours, an item that is not urgent joins a single line for its repository, "14 things left in shop by work that stopped". Ask for `all` to see them one by one.
+
 Each item lists the actions that resolve it, each as a method with exact parameters: for example mark a problem as handled, message or wake an agent, resume it, unlock files, put a task back, mark a note "still true" or "wrong", or put the item off for four hours. Your assistant can carry them out without guessing.
 
 ## Supervisor mode

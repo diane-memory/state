@@ -54,7 +54,7 @@ Start Claude Code in `../repo-auth` and Codex in `../repo-ui`. Both agents appea
 
 ## 4. What each agent sees
 
-At session start the agent gets a short briefing in its context: who else is working, what is locked, open conflicts, open tasks, active decisions and key notes.  News already waiting for the agent is added to it.
+At session start the agent gets a short briefing in its context: who else is working, what is locked, open conflicts, open tasks, active decisions and key notes. In a workspace with several repositories it covers the one the agent works in and what belongs to none; the rest is a one-line count. News already waiting for the agent is added to it.
 
 After that, news arrives with its next prompt or tool call. For example, if the Claude agent changes the public API of `server/auth.ts` and the Codex agent's `web/src/LoginForm.tsx` calls it, the Codex agent sees something like this:
 

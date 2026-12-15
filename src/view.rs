@@ -404,7 +404,45 @@ fn act(label: &str, method: &str, params: Value) -> Value {
 /// How long every agent involved in a problem must have been silent before it stops counting.
 const DORMANT_MS: Ms = 6 * 3600_000;
 
+/// The queue as people and supervisors see it: what work that stopped left behind is one line per
+/// repository, with the items themselves in `items`.
 pub fn attention(engine: &Engine) -> Vec<Value> {
+    let now = now_ms();
+    let snoozed = engine.read(|s| s.snoozed.clone());
+    fold_leftovers(attention_items(engine)).into_iter().filter(|v| v["id"].as_str().and_then(|id| snoozed.get(id)).map(|u| *u <= now).unwrap_or(true)).collect()
+}
+
+/// Items nobody has worked on for hours and that are not urgent, folded per repository.
+fn fold_leftovers(items: Vec<Value>) -> Vec<Value> {
+    let (old, mut out): (Vec<Value>, Vec<Value>) = items.into_iter().partition(|v| v["dormant"] == true && v["severity"] == "info" && v["repo"].is_string());
+    let mut by_repo: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for v in old {
+        by_repo.entry(v["repo"].as_str().unwrap_or("").to_string()).or_default().push(v);
+    }
+    for (repo, items) in by_repo {
+        if items.len() == 1 {
+            out.extend(items);
+            continue;
+        }
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for v in &items {
+            *kinds.entry(v["kind"].as_str().unwrap_or("")).or_default() += 1;
+        }
+        let mut kinds: Vec<(&str, usize)> = kinds.into_iter().collect();
+        kinds.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let detail = kinds.iter().map(|(k, n)| format!("{k}: {n}")).collect::<Vec<_>>().join(" · ");
+        let since = items.iter().filter_map(|v| v["since"].as_i64()).max().unwrap_or(0);
+        let id = format!("leftovers:{repo}");
+        out.push(json!({"id": id, "kind": "Left over", "severity": "info", "dormant": true, "repo": repo,
+            "title": format!("{} things left in {} by work that stopped", items.len(), repo.split('~').next().unwrap_or(&repo)), "detail": detail,
+            "agents": [], "resources": [], "since": since, "items": items,
+            "actions": [act("Later", "attention.snooze", json!({"id": id, "hours": 4}))]}));
+    }
+    out
+}
+
+/// Every item on its own, most urgent first.
+pub fn attention_items(engine: &Engine) -> Vec<Value> {
     let now = now_ms();
     let errors: BTreeMap<String, (usize, String)> = {
         let live = engine.live.lock().unwrap();
@@ -587,7 +625,7 @@ pub fn agent_view(engine: &Engine, id: &str) -> Value {
     // active time: sum of gaps between this agent's tool calls shorter than 5 minutes
     let active_ms: Ms = traces.windows(2).map(|w| (w[0].ts - w[1].ts).max(0)).filter(|g| *g < 5 * 60_000).sum();
     let evs = engine.history_before(u64::MAX / 2, 3000);
-    let attention: Vec<Value> = attention(engine).into_iter().filter(|a| a["agents"].as_array().map(|x| x.iter().any(|v| v == id)).unwrap_or(false)).collect();
+    let attention: Vec<Value> = attention_items(engine).into_iter().filter(|a| a["agents"].as_array().map(|x| x.iter().any(|v| v == id)).unwrap_or(false)).collect();
     let idx = engine.index.read().unwrap();
     engine.read(|s| {
         let Some(a) = s.agents.get(id) else { return json!({"error": "no such agent"}) };

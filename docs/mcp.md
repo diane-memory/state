@@ -161,9 +161,11 @@ Close something by id: a conflict (x…) as resolved, a note (m…) as verified/
 
 ### `state_attention`
 
-Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Each item lists the exact actions (method + params) that resolve it.
+Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Each item lists the exact actions (method + params) that resolve it. What work that stopped left behind is one line per repository; all=true lists it item by item.
 
-No parameters.
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `all` | boolean |  | list leftovers of stopped work item by item |
 
 ### `state_search`
 

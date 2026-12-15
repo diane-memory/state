@@ -976,6 +976,22 @@ impl State {
             }
     }
 
+    /// Whether something about `resources`, made by or involving `agents`, concerns `repo`: it
+    /// names a file there, or someone working there. With no repository to its name (a human's
+    /// general decision, a shared test database) it concerns everyone.
+    pub fn concerns<'a>(&self, repo: &str, resources: impl IntoIterator<Item = &'a String>, agents: impl IntoIterator<Item = &'a String>) -> bool {
+        let mut known = false;
+        let files = resources.into_iter().filter_map(|r| r.strip_prefix("file:").and_then(|x| x.split('/').next()).map(str::to_string));
+        let people = agents.into_iter().filter_map(|a| self.agents.get(a).and_then(|a| a.repo.clone()));
+        for r in files.chain(people) {
+            if r == repo {
+                return true;
+            }
+            known = true;
+        }
+        !known
+    }
+
     /// The exclusive claim that stops `agent` from changing `res`: another session's live lock
     /// or a human's freeze. Its own claims and its family's never do, nor an expired lease or
     /// the lock of a session that ended.

@@ -48,8 +48,8 @@ fn operator_tools() -> Value {
     let s = |d: &str| json!({"type": "string", "description": d});
     let a = |d: &str| json!({"type": "array", "items": {"type": "string"}, "description": d});
     json!([
-        {"name": "state_attention", "description": "Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Each item lists the exact actions (method + params) that resolve it.",
-         "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "state_attention", "description": "Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Each item lists the exact actions (method + params) that resolve it. What work that stopped left behind is one line per repository; all=true lists it item by item.",
+         "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean", "description": "list leftovers of stopped work item by item"}}}},
         {"name": "state_search", "description": "Search what happened, like the Activity page: stories (an event and what followed from it) filtered by words, type, agent and period. E.g. 'what happened with auth today', 'all API changes this week', 'what did codex do in the last hour'.",
          "inputSchema": {"type": "object", "properties": {"query": s("words to look for"), "type": {"type": "string", "enum": ["all", "problems", "api", "decisions", "commits", "messages", "tasks", "files"]}, "agent": s("agent id or part of its name"), "period": {"type": "string", "enum": ["hour", "today", "week"]}}}},
         {"name": "state_branch", "description": "One branch in detail: who works on it, whether it looks safe to merge and why not, its commits, what it is missing from the base, what is not committed.",
