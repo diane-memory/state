@@ -115,7 +115,7 @@ pub fn make_repo(dir: &Path, files: usize) {
     git(dir, &["-c", "user.email=s@s", "-c", "user.name=swarm", "commit", "-qm", "init"]);
 }
 
-fn worktree(repo: &Path, root: &Path, i: usize) -> PathBuf {
+pub(crate) fn worktree(repo: &Path, root: &Path, i: usize) -> PathBuf {
     let p = root.join(format!("wt{i}"));
     if !p.exists() {
         git(repo, &["worktree", "add", "-q", p.to_str().unwrap(), "-b", &format!("agent{i}")]);
@@ -135,7 +135,7 @@ fn split_url(url: &str) -> (String, String) {
 
 /// POST with state-hook's timeouts: 300 ms to connect, 1.5 s for the answer. `None` = the hook
 /// would have failed open (the agent goes on without State).
-fn post(url: &str, path: &str, body: &str, headers: &str) -> Option<String> {
+pub(crate) fn post(url: &str, path: &str, body: &str, headers: &str) -> Option<String> {
     let (hostport, prefix) = split_url(url);
     let addr = hostport.to_socket_addrs().ok()?.next()?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
@@ -153,7 +153,7 @@ fn post(url: &str, path: &str, body: &str, headers: &str) -> Option<String> {
     Some(body.to_string())
 }
 
-fn rpc(url: &str, token: &str, method: &str, params: Value) -> Option<Value> {
+pub(crate) fn rpc(url: &str, token: &str, method: &str, params: Value) -> Option<Value> {
     let auth = if token.is_empty() { String::new() } else { format!("Authorization: Bearer {token}\r\n") };
     let out = post(url, "/v1/rpc", &json!({"method": method, "params": params}).to_string(), &format!("x-state: 1\r\n{auth}"))?;
     serde_json::from_str::<Value>(&out).ok()
@@ -213,7 +213,7 @@ fn record(st: &Mutex<Stats>, agent: usize, kind: &str, us: u64, out: Option<&str
     }
 }
 
-fn pct(v: &mut [u64], p: f64) -> u64 {
+pub(crate) fn pct(v: &mut [u64], p: f64) -> u64 {
     if v.is_empty() {
         return 0;
     }
@@ -453,11 +453,11 @@ impl Drop for Daemons {
     }
 }
 
-fn free_port() -> u16 {
+pub(crate) fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-fn wait_up(url: &str, path: &str) {
+pub(crate) fn wait_up(url: &str, path: &str) {
     for _ in 0..200 {
         let (hp, prefix) = split_url(url);
         if let Ok(mut s) = TcpStream::connect(&hp) {
@@ -473,7 +473,7 @@ fn wait_up(url: &str, path: &str) {
     panic!("daemon at {url} did not come up");
 }
 
-fn spawn(args: &[&str], envs: &[(&str, String)], log: &Path) -> Child {
+pub(crate) fn spawn(args: &[&str], envs: &[(&str, String)], log: &Path) -> Child {
     let exe = std::env::current_exe().unwrap();
     let mut c = Command::new(exe);
     c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(log).unwrap());
@@ -537,7 +537,7 @@ fn start(o: &Opts, tmp: &Path, agents: usize) -> Daemons {
     d
 }
 
-fn rss_mb(pid: u32) -> u64 {
+pub(crate) fn rss_mb(pid: u32) -> u64 {
     std::fs::read_to_string(format!("/proc/{pid}/status"))
         .ok()
         .and_then(|s| s.lines().find(|l| l.starts_with("VmHWM:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()))

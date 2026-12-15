@@ -862,16 +862,21 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                     }
                     engine.read(|st| {
                         if let Some(ts) = st.touches.get(&res) {
-                            let mut who: Vec<String> = ts
+                            let ids: Vec<&String> = ts
                                 .iter()
                                 .filter(|(o, t)| **o != agent && !st.same_family(o, &agent) && t.last_write > now - crate::engine::OVERLAP_WINDOW && st.agents.get(*o).map(|a| a.status != "ended").unwrap_or(false))
-                                .map(|(o, _)| st.agent_label(o))
+                                .map(|(o, _)| o)
                                 .collect();
+                            let mut who: Vec<String> = ids.iter().map(|o| st.agent_label(o)).collect();
                             if !who.is_empty() {
                                 let n = who.len();
                                 who.truncate(3);
                                 let more = if n > 3 { format!(" and {} more", n - 3) } else { String::new() };
-                                warn.push(format!("{} was edited recently by {}{more} on other branches — expect a merge conflict.", short(&res), who.join(", ")));
+                                if crate::reactor::same_branch(st, &agent, &ids) {
+                                    warn.push(format!("{} was edited recently by {}{more} in their copies of this branch. Pull (git pull --rebase) before you push.", short(&res), who.join(", ")));
+                                } else {
+                                    warn.push(format!("{} was edited recently by {}{more} on other branches — expect a merge conflict.", short(&res), who.join(", ")));
+                                }
                             }
                         }
                     });
@@ -974,7 +979,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
 fn renewals(engine: &Engine, agent: &str, kind: &str, session: &str) -> Vec<Body> {
     let now = now_ms();
     let family = session.split('/').next().unwrap_or(session);
-    let due: Vec<(String, Ms)> = engine.read(|st| st.claims.values().filter(|c| c.lease_ms > 0 && c.expires - now < c.lease_ms / 2 && st.in_family(&c.agent, kind, family)).map(|c| (c.id.clone(), c.lease_ms)).collect());
+    // a lock someone is waiting for is not renewed: it runs out unless its holder releases it first
+    let waited = |c: &crate::model::Claim| c.waiters.values().any(|t| now - *t < 10 * 60_000);
+    let due: Vec<(String, Ms)> = engine.read(|st| st.claims.values().filter(|c| c.lease_ms > 0 && c.expires - now < c.lease_ms / 2 && st.in_family(&c.agent, kind, family) && !waited(c)).map(|c| (c.id.clone(), c.lease_ms)).collect());
     if due.is_empty() {
         return vec![];
     }
@@ -1032,7 +1039,7 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
     engine.read(|st| {
         let me = st.agents.get(agent);
         let repo = me.and_then(|a| a.repo.clone());
-        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; before editing shared files → state_claim.", st.version, st.agent_label(agent))];
+        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", st.version, st.agent_label(agent))];
         // with many agents the briefing names the few that matter to this one (same folder or
         // branch, the files it said it will work on) and counts the rest: it must stay short
         let mine: Vec<String> = me.and_then(|a| a.intention.as_ref()).map(|i| i.resources.clone()).unwrap_or_default();

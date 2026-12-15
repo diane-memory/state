@@ -111,6 +111,22 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             let me = s.agent_label(agent);
             let write = action != "read";
             if write {
+                // 0. two migrations with one number: git keeps both files, so nothing conflicts
+                //    and the numbers collide on main
+                if let Some((dir, num, name)) = migration(resource) {
+                    let taken: Vec<(String, String)> = s
+                        .touches
+                        .range(format!("{dir}/")..)
+                        .take_while(|(r, _)| r.starts_with(&format!("{dir}/")))
+                        .filter(|(r, _)| *r != resource && migration(r).map(|(_, n, _)| n == num).unwrap_or(false))
+                        .flat_map(|(r, ts)| ts.iter().filter(|(o, t)| *o != agent && !same_family(s, agent, o) && live(s, o) && t.last_write >= now - OVERLAP_WINDOW).map(move |(o, _)| (o.clone(), r.clone())))
+                        .collect();
+                    for (o, r) in taken {
+                        let theirs = migration(&r).map(|x| x.2).unwrap_or_default();
+                        out.push(notify(agent, "migration_number", "high", format!("{} also created migration {num} ({theirs}), so two migrations would share that number. Renumber yours ({name}) to the next number that is free on main and in their copy, after pulling.", s.agent_label(&o)), vec![resource.clone(), r.clone()], format!("mig:{dir}:{num}:{agent}")));
+                        out.push(notify(&o, "migration_number", "info", format!("{me} also created migration {num} ({name}); they were told to renumber theirs. Keep yours ({theirs})."), vec![resource.clone(), r.clone()], format!("mig:{dir}:{num}:{o}")));
+                    }
+                }
                 // the same text on both branches merges cleanly: not a conflict
                 let mine = file.as_ref().map(|f| f.hash.as_str());
                 let same_text = |o: &str| -> bool {
@@ -141,10 +157,11 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         Some(c) if c.agents.contains(agent) => {}
                         Some(c) => {
                             out.push(Body::ConflictJoined { id: c.id.clone(), agent: agent.clone() });
-                            out.push(notify(agent, "overlap", "warn", overlap_text(s, agent, &others, resource), vec![resource.clone()], format!("c:{key}")));
+                            let sev = if same_branch(s, agent, &others) { "info" } else { "warn" };
+                            out.push(notify(agent, "overlap", sev, overlap_text(s, agent, &others, resource), vec![resource.clone()], format!("c:{key}")));
                             for o in &c.agents {
                                 if live(s, o) {
-                                    out.push(notify(o, "overlap", "warn", overlap_text(s, o, &[agent], resource), vec![resource.clone()], format!("c:{key}")));
+                                    out.push(notify(o, "overlap", sev, overlap_text(s, o, &[agent], resource), vec![resource.clone()], format!("c:{key}")));
                                 }
                             }
                         }
@@ -161,17 +178,23 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         None => {
                             let mut agents: Vec<String> = others.iter().map(|o| o.to_string()).collect();
                             agents.insert(0, agent.clone());
-                            out.push(conflict(key.clone(), "overlap", "warn", format!("Same file changed on several branches: {}", short(resource)), "Both changed this file on different branches. Expect a merge conflict.".into(), agents, vec![resource.clone()], vec![]));
-                            out.push(notify(agent, "overlap", "warn", overlap_text(s, agent, &others, resource), vec![resource.clone()], format!("c:{key}")));
+                            // copies of one branch rebase onto each other: news, not a problem
+                            let (sev, title, detail) = if same_branch(s, agent, &others) {
+                                ("info", format!("Same file changed in several copies of one branch: {}", short(resource)), "Each pulls (git pull --rebase) before pushing; git combines changes to different lines.".to_string())
+                            } else {
+                                ("warn", format!("Same file changed on several branches: {}", short(resource)), "Both changed this file on different branches. Expect a merge conflict.".to_string())
+                            };
+                            out.push(conflict(key.clone(), "overlap", sev, title, detail, agents, vec![resource.clone()], vec![]));
+                            out.push(notify(agent, "overlap", sev, overlap_text(s, agent, &others, resource), vec![resource.clone()], format!("c:{key}")));
                             for o in &others {
-                                out.push(notify(o, "overlap", "warn", overlap_text(s, o, &[agent], resource), vec![resource.clone()], format!("c:{key}")));
+                                out.push(notify(o, "overlap", sev, overlap_text(s, o, &[agent], resource), vec![resource.clone()], format!("c:{key}")));
                             }
                         }
                     }
                 }
                 // 2. editing something another agent claimed exclusively
                 for c in s.claims.values() {
-                    if c.agent == *agent || same_family(s, agent, &c.agent) || c.mode != "exclusive" || !claim_covers(&c.resource, resource) || !live(s, &c.agent) {
+                    if c.agent == *agent || same_family(s, agent, &c.agent) || !crate::model::lock_binds(c, resource) || !claim_covers(&c.resource, resource) || !live(s, &c.agent) {
                         continue;
                     }
                     let key = format!("claim:{}:{agent}", c.id);
@@ -382,7 +405,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
                 let parts: Vec<String> = on.iter().filter(|(_, who)| !who.is_empty()).map(|(what, who)| format!("{} {what}", few(who))).collect();
                 if !parts.is_empty() {
-                    out.push(notify(agent, "intention", "info", format!("Others on {}: {}. Coordinate before changing it.", short(r), parts.join("; ")), vec![r.clone()], format!("intent-on:{agent}:{r}")));
+                    out.push(notify(agent, "intention", "info", format!("Others on {}: {}. Pull before you push; tell them (state_tell) if you change something they rely on.", short(r), parts.join("; ")), vec![r.clone()], format!("intent-on:{agent}:{r}")));
                 }
             }
         }
@@ -424,9 +447,14 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     }
                 }
             }
+            // a human's decision changes work already under way: it goes out on the next step;
+            // an agent's waits for the others' next digest
+            let sev = if is_operator(&d.by) { "high" } else { "info" };
             for a in who {
                 if a != d.by && !is_operator(&a) {
-                    out.push(notify(&a, "decision", "info", format!("New decision by {}: {}", s.agent_label(&d.by), d.title), vec![d.id.clone()], format!("decision:{}", d.id)));
+                    let why = if d.rationale.is_empty() { String::new() } else { format!(" ({})", d.rationale) };
+                    let text = if is_operator(&d.by) { format!("Your human decided: {}{why}. It applies to work already done and under way, yours included.", d.title) } else { format!("New decision by {}: {}", s.agent_label(&d.by), d.title) };
+                    out.push(notify(&a, "decision", sev, text, vec![d.id.clone()], format!("decision:{}", d.id)));
                 }
             }
         }
@@ -508,9 +536,14 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             }
         }
         Body::ClaimBlocked { agent, claim, .. } => {
+            let Some(c) = s.claims.get(claim) else { return out };
+            // the holder hears that someone waits: its lock is no longer renewed by its activity
+            if !is_operator(&c.agent) && live(s, &c.agent) && !s.same_family(agent, &c.agent) {
+                let mins = ((c.expires - now) / 60_000).max(1);
+                out.push(notify(&c.agent, "lock_wanted", "high", format!("{} is waiting for {}, which you hold. Finish what needs it and release it (state_release); it is no longer renewed and frees itself in about {mins} min.", s.agent_label(agent), short(&c.resource)), vec![c.resource.clone(), c.id.clone()], format!("wanted:{}:{agent}", c.id)));
+            }
             // agents waiting for each other's locks wait forever while both keep working: find
             // the cycle (waits within the last 30 min) and say who it involves
-            let Some(c) = s.claims.get(claim) else { return out };
             let fam = |a: &str| s.agents.get(a).map(|x| format!("{}:{}", x.kind, x.family())).unwrap_or_else(|| a.to_string());
             let mut waits: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
             let mut who: BTreeMap<String, String> = BTreeMap::new();
@@ -850,13 +883,34 @@ fn carries(s: &State, agent: &str, resource: &str) -> bool {
 /// What to tell `to` about `others` changing the same file in their own copies. Clones of one
 /// branch (everyone pushes to main) rebase onto each other: git combines changes to different
 /// lines, so the advice is to pull often, not to negotiate a merge.
+/// A numbered migration (`.../migrations/0002_cents.js`): its folder, number and file name.
+fn migration(resource: &str) -> Option<(String, String, String)> {
+    let (dir, name) = resource.rsplit_once('/')?;
+    if !dir.ends_with("/migrations") && !dir.ends_with("/migrations/versions") {
+        return None;
+    }
+    let num: String = name.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if num.is_empty() || !name[num.len()..].starts_with(['_', '-', '.']) {
+        return None;
+    }
+    Some((dir.to_string(), num, name.to_string()))
+}
+
+fn agent_branch(s: &State, a: &str) -> Option<String> {
+    s.agents.get(a).and_then(|a| a.worktree.as_ref()).and_then(|w| s.worktrees.get(w)).map(|w| w.branch.clone()).filter(|b| !b.is_empty())
+}
+
+/// Whether `to` and every one of `others` work on copies of the same branch.
+pub fn same_branch<S: AsRef<str>>(s: &State, to: &str, others: &[S]) -> bool {
+    let mine = agent_branch(s, to);
+    mine.is_some() && others.iter().all(|o| agent_branch(s, o.as_ref()) == mine)
+}
+
 fn overlap_text<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: &str) -> String {
-    let branch = |a: &str| s.agents.get(a).and_then(|a| a.worktree.as_ref()).and_then(|w| s.worktrees.get(w)).map(|w| w.branch.clone()).filter(|b| !b.is_empty());
-    let mine = branch(to);
     let them: Vec<String> = others.iter().map(|o| s.agent_label(o.as_ref())).collect();
     let file = short(resource);
-    if mine.is_some() && others.iter().all(|o| branch(o.as_ref()) == mine) {
-        format!("{} also changed {file} in their copy of {}, not pushed yet. Pull (git pull --rebase) before you push: git combines changes to different lines, and only the same lines conflict.", few(&them), mine.unwrap_or_default())
+    if same_branch(s, to, others) {
+        format!("{} also changed {file} in their copy of {}, not pushed yet. Pull (git pull --rebase) before you push: git combines changes to different lines, and only the same lines conflict.", few(&them), agent_branch(s, to).unwrap_or_default())
     } else {
         format!("{} also changed {file} on another branch. Expect a merge conflict; agree who keeps which part before merging.", few(&them))
     }

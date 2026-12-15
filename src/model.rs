@@ -624,6 +624,42 @@ const MAX_COMMITS: usize = 300;
 const MAX_NOTES: usize = 100;
 const MAX_ACKED_NOTIFICATIONS: usize = 400;
 
+/// Whether one writer at a time matters for this resource. Git merges source files line by line,
+/// so a lock on ordinary code only tells the others who works there; it never stops them. What
+/// git cannot merge is serial: anything that is not a file (a test database, a staging slot),
+/// numbered migrations, lockfiles, generated and binary files, and paths in `STATE_SERIAL`
+/// (comma-separated substrings). `STATE_LOCKS=all` makes every lock serial, as before.
+pub fn serial(resource: &str) -> bool {
+    if lock_all() {
+        return true;
+    }
+    let Some(path) = resource.strip_prefix("file:") else { return true };
+    let path = path.trim_end_matches('*');
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    const LOCKFILES: &[&str] = &["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "cargo.lock", "poetry.lock", "gemfile.lock", "go.sum", "composer.lock", "uv.lock"];
+    const BINARY: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "zip", "gz", "woff", "woff2", "ttf", "mp3", "mp4", "sqlite", "db", "bin", "wasm"];
+    let ext = name.rsplit_once('.').map(|x| x.1).unwrap_or("");
+    path.contains("/migrations/")
+        || path.ends_with("/migrations")
+        || path.contains("/generated/")
+        || name.contains(".generated.")
+        || name.contains(".min.")
+        || LOCKFILES.contains(&name.as_str())
+        || BINARY.contains(&ext)
+        || std::env::var("STATE_SERIAL").map(|v| v.split(',').map(str::trim).any(|x| !x.is_empty() && path.contains(x))).unwrap_or(false)
+}
+
+/// `STATE_LOCKS=all`: every lock keeps other writers out, code included.
+pub fn lock_all() -> bool {
+    std::env::var("STATE_LOCKS").map(|v| v.eq_ignore_ascii_case("all")).unwrap_or(false)
+}
+
+/// Whether a lock keeps others' edits of `resource` out: a human's freeze always does, an agent's
+/// lock only on a serial resource.
+pub fn lock_binds(c: &Claim, resource: &str) -> bool {
+    c.mode == "exclusive" && (crate::reactor::is_operator(&c.agent) || serial(resource) || serial(&c.resource))
+}
+
 pub fn claim_covers(pattern: &str, resource: &str) -> bool {
     if let Some(prefix) = pattern.strip_suffix('*') {
         resource.starts_with(prefix)
@@ -961,7 +997,7 @@ impl State {
         let operator = |id: &str| id == "human" || id.starts_with("human ") || id.starts_with("supervisor");
         self.claims
             .values()
-            .filter(|c| c.mode == "exclusive" && c.expires > now && crate::model::claim_covers(&c.resource, res) && !mine(&c.agent))
+            .filter(|c| c.expires > now && crate::model::claim_covers(&c.resource, res) && lock_binds(c, res) && !mine(&c.agent))
             .filter(|c| operator(&c.agent) || self.agents.get(&c.agent).map(|a| a.status != "ended").unwrap_or(false))
             // a freeze first: it is never negotiable
             .min_by_key(|c| (!operator(&c.agent), c.created))

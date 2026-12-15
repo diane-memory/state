@@ -301,8 +301,26 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 Some("me" | "self") => Some(agent.clone()),
                 Some(a) => Some(engine.read(|s| if s.agents.contains_key(a) || crate::reactor::is_operator(a) { Some(a.to_string()) } else { s.agents.keys().find(|k| s.agent_label(k) == a).cloned() }).ok_or_else(|| format!("no agent {a}: give an agent id from state_status, or \"me\""))?),
             };
-            engine.commit(&agent, None, vec![Body::TaskChanged { id: id.clone(), status, assignee, note: ps(p, "note").map(|s| s.to_string()), by: agent.clone() }])?;
-            Ok(json!({"ok": true}))
+            // a task that ends takes its locks with it: they were for this work, and carried into
+            // the agent's next task they keep others out of files it no longer needs
+            let ending = matches!(status.as_deref(), Some("done" | "open" | "cancelled"));
+            let release: Vec<Body> = if ending {
+                engine.read(|s| {
+                    let Some(holder) = s.tasks.get(&id).and_then(|t| t.assignee.clone()).filter(|a| !a.is_empty()) else { return vec![] };
+                    let busy = s.tasks.values().any(|t| t.id != id && t.status == "claimed" && t.assignee.as_ref().map(|a| s.same_family(a, &holder)).unwrap_or(false));
+                    if busy || crate::reactor::is_operator(&holder) {
+                        return vec![];
+                    }
+                    s.claims.values().filter(|c| c.lease_ms > 0 && s.same_family(&c.agent, &holder)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: c.agent.clone(), reason: format!("task {id} {}", status.clone().unwrap_or_default()), resource: c.resource.clone() }).collect()
+                })
+            } else {
+                vec![]
+            };
+            let freed = release.len();
+            let mut bodies = vec![Body::TaskChanged { id: id.clone(), status, assignee, note: ps(p, "note").map(|s| s.to_string()), by: agent.clone() }];
+            bodies.extend(release);
+            engine.commit(&agent, None, bodies)?;
+            Ok(if freed > 0 { json!({"ok": true, "locks_released": freed}) } else { json!({"ok": true}) })
         }
         "task.list" => Ok(engine.read(|s| {
             let st = ps(p, "status");
@@ -860,6 +878,8 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
                 .claims
                 .values()
                 .filter(|c| !s.same_family(&c.agent, &agent) && c.expires > now && patterns_overlap(&c.resource, r) && (c.mode == "exclusive" || mode == "exclusive"))
+                // on code git merges, a lock tells the others who works there and stops nobody
+                .filter(|c| crate::reactor::is_operator(&c.agent) || crate::model::serial(r) || crate::model::serial(&c.resource))
                 .collect();
             if !blockers.is_empty() && !force {
                 for b in blockers {
@@ -892,7 +912,13 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
         return Ok(json!({"granted": false, "denied": denied, "next": "Work on something else meanwhile: you will be told when it frees. If there is nothing else to do, call state_claim again with wait_s (up to 600) to wait for it. If you cannot proceed without it, ask its holder with state_tell, or tell your human."}));
     }
     let ids: Vec<String> = result.iter().filter_map(|e| if let Body::ClaimAcquired { claim } = &e.body { Some(claim.id.clone()) } else { None }).collect();
-    Ok(json!({"granted": true, "claims": ids, "expires_in_s": ttl, "lease": !operator, "notes": pending_text(engine, &agent)}))
+    let code: Vec<&String> = resources.iter().filter(|r| !crate::model::serial(r)).collect();
+    let mut out = json!({"granted": true, "claims": ids, "expires_in_s": ttl, "lease": !operator, "notes": pending_text(engine, &agent)});
+    if !code.is_empty() && !operator {
+        out["advisory"] = json!(code.iter().map(|r| crate::engine::short(r)).collect::<Vec<_>>());
+        out["note"] = json!("These are code files git merges line by line: your claim tells the others you work there, and it does not stop them or you. You do not need a lock to edit code: pull (git pull --rebase) before you push. Locks keep others out only of what git cannot merge, such as migrations, lockfiles and generated files.");
+    }
+    Ok(out)
 }
 
 fn claim_release(engine: &Arc<Engine>, p: &Value) -> R {
@@ -962,7 +988,12 @@ pub fn task_text(engine: &Engine, agent: &str) -> String {
             match t.status.as_str() {
                 "done" | "cancelled" => done += 1,
                 "claimed" if t.assignee.as_deref() == Some(agent) => mine.push(format!("- {} {}", t.id, t.title)),
-                "claimed" => taken.push(format!("- {} {} → {}", t.id, t.title, t.assignee.as_deref().map(|a| s.agent_label(a)).unwrap_or_default())),
+                // work under way elsewhere is what your own change may have to fit: say what it is
+                "claimed" => {
+                    let what: String = t.detail.split(" Files:").next().unwrap_or("").chars().take(220).collect();
+                    let what = if what.is_empty() || what == t.title { String::new() } else { format!(": {}{}", what.trim(), if t.detail.chars().count() > 220 { "…" } else { "" }) };
+                    taken.push(format!("- {} {} → {}{what}", t.id, t.title, t.assignee.as_deref().map(|a| s.agent_label(a)).unwrap_or_default()))
+                }
                 _ => {
                     let u = undone(t);
                     if u.is_empty() { can.push(format!("- {} {}", t.id, t.title)) } else { waits.push(format!("- {} {} (after {})", t.id, t.title, u.join(", "))) }

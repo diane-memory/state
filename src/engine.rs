@@ -30,6 +30,12 @@ pub fn locks_block() -> bool {
     }
 }
 
+/// How long an agent holds a task before it is asked whether to split it (`STATE_TASK_NUDGE_MIN`,
+/// default 10).
+pub fn task_nudge_ms() -> Ms {
+    std::env::var("STATE_TASK_NUDGE_MIN").ok().and_then(|v| v.parse::<f64>().ok()).map(|m| (m * 60_000.0) as Ms).unwrap_or(10 * 60_000).max(60_000)
+}
+
 pub const IDLE_AFTER: Ms = 15 * 60 * 1000;
 pub const ENDED_AFTER: Ms = 3 * 3600 * 1000;
 const SNAPSHOT_EVERY: usize = 2000;
@@ -618,6 +624,12 @@ impl Engine {
                     continue;
                 }
                 let seen = s.agents.values().filter(|x| s.same_family(&x.id, a)).map(|x| x.last_seen).max().unwrap_or(0);
+                // alive but on it for long: a task bigger than it looked holds up whoever needs it
+                let long = task_nudge_ms();
+                let key = format!("task-long:{}:{a}", t.id);
+                if seen >= now - lease && t.updated < now - long && !s.notifications.values().any(|n| n.key == key && n.agent == a) {
+                    b.push(crate::reactor::notify(a, "task_long", "high", format!("You have held task {} ({}) for over {} min. If it is bigger than it looked, push what is done, mark the task done with a note saying what is left, and create a task for the rest (state_task action=create) so another agent can take it.", t.id, t.title, long / 60_000), vec![], key));
+                }
                 if seen < now - lease && t.updated < now - lease {
                     b.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: Some(String::new()), note: Some(format!("reopened: {} did nothing for {} min", s.agent_label(a), lease / 60_000)), by: "system".into() });
                     b.push(crate::reactor::notify(a, "task_lost", "high", format!("Your task {} ({}) went back to the backlog after {} min without activity. If you are still on it, claim it again (state_task action=claim) before going on.", t.id, t.title, lease / 60_000), vec![], format!("task-lost:{}", t.id)));

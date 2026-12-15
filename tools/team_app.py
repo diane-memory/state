@@ -79,7 +79,8 @@ def backlog():
     return out
 
 
-def write(root):
+def write(root, resources=None):
+    resources = resources or RESOURCES
     def put(path, text):
         p = os.path.join(root, path)
         os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -90,7 +91,7 @@ def write(root):
     put("README.md", "# shop\n\nA small order service. `npm test` runs the tests (Node 20, no dependencies).\n\nEach resource lives in `src/<name>/` (store and routes); `src/shared/` has the types, money helpers and the router; `src/client/api.js` is the client the web app uses.\n")
     typedefs = []
     shapes = []
-    for name, one, fields, _ in RESOURCES:
+    for name, one, fields, _ in resources:
         props = "\n".join(f" * @property {{{t if t != 'array' else 'Array<object>'}}} {'' if r else '['}{f}{'' if r else ']'}" for f, t, r in fields)
         typedefs.append(f"/**\n * @typedef {{object}} {cap(one)}\n * @property {{string}} id\n{props}\n */")
         shapes.append(f"  {name}: {{ " + ", ".join(f"{f}: {{ type: '{t}', required: {str(r).lower()} }}" for f, t, r in fields) + " },")
@@ -163,7 +164,7 @@ export function send(res, status, body) {
 }
 """)
     srv_imports, srv_mounts, client = [], [], ["/** The client the web app uses. `base` is the API's origin. */", "const base = '';", ""]
-    for name, one, fields, _ in RESOURCES:
+    for name, one, fields, _ in resources:
         C = cap(one)
         put(f"src/{name}/store.js", f"""
 /** In-memory store of {name}. */
@@ -259,9 +260,32 @@ test('answers 404 for an unknown {one}', async () => {{
     put("src/client/api.js", "\n".join(client))
 
 
+def task_ids():
+    """Backlog keys to short ids (T001...), in backlog order."""
+    return {t["key"]: f"T{i + 1:03}" for i, t in enumerate(backlog())}
+
+
+def backlog_md():
+    """The backlog as a file in the repository, for a team that coordinates without State: each
+    task has one status line that an agent edits to take it and to finish it."""
+    ids = task_ids()
+    out = ["# Backlog", "", "Each task has a status line: `open`, `taken by <agent>` or `done by <agent>`.",
+           "Take a task by changing its status to `taken by <you>` and pushing that at once; a task can be",
+           "taken only when every task it depends on is done.", ""]
+    for t in backlog():
+        out += [f"## {ids[t['key']]} {t['title']}", "", "status: open"]
+        if t["deps"]:
+            out.append("depends on: " + ", ".join(ids[d] for d in t["deps"]))
+        out += ["files: " + ", ".join(t["resources"]), "", t["detail"], ""]
+    return "\n".join(out)
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--tasks"]:
         for t in backlog():
             print(json.dumps(t))
+    elif sys.argv[1:2] == ["--backlog-md"]:
+        with open(sys.argv[2], "w") as f:
+            f.write(backlog_md())
     else:
         write(sys.argv[1])

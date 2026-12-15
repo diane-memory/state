@@ -109,9 +109,9 @@ fn change_then_dependency() {
 #[test]
 fn claims_are_exclusive_and_survive_restart() {
     let f = fixture("cl");
-    let a = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/auth.ts"]})).unwrap();
+    let a = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
     assert_eq!(a["granted"], json!(true));
-    let b = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/*"]})).unwrap();
+    let b = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/migrations/*"]})).unwrap();
     assert_eq!(b["granted"], json!(false));
     let version = f.engine.version();
     let dir = f.engine.dir.clone();
@@ -564,27 +564,27 @@ fn shell_writes_are_seen() {
 #[test]
 fn locks_block_other_sessions_but_not_their_own_subagents() {
     let f = fixture("lk");
-    let a = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "adding tenantId"})).unwrap();
+    let a = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/migrations/0002_tenant.sql"], "reason": "adding tenantId"})).unwrap();
     assert_eq!(a["granted"], json!(true));
     assert_eq!(a["lease"], json!(true));
     // another session: the edit tool and a shell write are both refused, and it waits for the lock
-    let edit = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/auth.ts", f.u)}));
+    let edit = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/migrations/0002_tenant.sql", f.u)}));
     assert!(edit.contains("\"deny\"") && edit.contains("adding tenantId"), "{edit}");
-    let shell = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "sed -i 's/a/b/' server/auth.ts"}));
+    let shell = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "sed -i 's/a/b/' server/migrations/0002_tenant.sql"}));
     assert!(shell.contains("\"deny\""), "{shell}");
-    let read = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "cat server/auth.ts"}));
+    let read = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "cat server/migrations/0002_tenant.sql"}));
     assert!(!read.contains("\"deny\""), "{read}");
     let other = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/web/src/main.tsx", f.u)}));
     assert!(!other.contains("\"deny\""), "{other}");
     // the holder's own subagent works under its parent's lock
-    let sub = hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PreToolUse", "agent_id": "sub1", "agent_type": "general-purpose", "tool_name": "Edit", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}));
+    let sub = hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PreToolUse", "agent_id": "sub1", "agent_type": "general-purpose", "tool_name": "Edit", "tool_input": {"file_path": format!("{}/server/migrations/0002_tenant.sql", f.a)}}));
     assert!(!sub.contains("\"deny\""), "{sub}");
     // released: the waiting session hears the file is free
     crate::rpc::call(&f.engine, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
     let codex = codex_id();
     let news: Vec<String> = f.engine.read(|s| s.pending_for(&codex).iter().map(|n| n.text.clone()).collect());
     assert!(news.iter().any(|t| t.contains("is free now")), "{news:?}");
-    let edit = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/auth.ts", f.u)}));
+    let edit = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/migrations/0002_tenant.sql", f.u)}));
     assert!(!edit.contains("\"deny\""), "{edit}");
 }
 
@@ -618,11 +618,11 @@ fn a_lease_lives_while_its_owner_works_and_dies_when_it_stops() {
 #[test]
 fn agents_waiting_for_each_others_locks_are_told() {
     let f = fixture("dl");
-    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/auth.ts"]})).unwrap();
-    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["web/src/main.tsx"]})).unwrap();
-    let x = pre(&f, "claude", "s-claude", &f.a, "Edit", json!({"file_path": format!("{}/web/src/main.tsx", f.a)}));
+    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
+    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["web/package-lock.json"]})).unwrap();
+    let x = pre(&f, "claude", "s-claude", &f.a, "Edit", json!({"file_path": format!("{}/web/package-lock.json", f.a)}));
     assert!(x.contains("\"deny\""), "{x}");
-    let y = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "echo x >> server/auth.ts"}));
+    let y = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "echo x >> server/migrations/0002_tenant.sql"}));
     assert!(y.contains("\"deny\""), "{y}");
     assert!(f.engine.read(|s| s.conflicts.values().any(|c| c.kind == "deadlock" && c.status == "open")));
 }
@@ -631,8 +631,8 @@ fn agents_waiting_for_each_others_locks_are_told() {
 fn warn_mode_lets_the_edit_through() {
     let f = fixture("wm");
     f.engine.locks_block.store(false, std::sync::atomic::Ordering::Relaxed);
-    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/auth.ts"]})).unwrap();
-    let edit = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/auth.ts", f.u)}));
+    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
+    let edit = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/migrations/0002_tenant.sql", f.u)}));
     assert!(!edit.contains("\"deny\"") && edit.contains("locked"), "{edit}");
 }
 
@@ -914,4 +914,105 @@ fn a_task_that_can_start_is_announced_to_agents_free_to_take_it() {
     // claude is free now: it hears that d can start
     crate::rpc::call(&f.engine, "task.update", &json!({"agent": codex, "id": a, "status": "done"})).unwrap();
     assert!(told(&claude, &d));
+}
+
+#[test]
+fn a_humans_decision_reaches_agents_on_their_next_step() {
+    let f = fixture("human-decision");
+    let e = &f.engine;
+    // a step first, so the next one is inside the quiet period and only urgent news goes out
+    let read = |id: &str| json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": id, "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.u)}});
+    hook(e, "codex", "s-codex", &f.u, read("r1"));
+    crate::rpc::call(e, "decision.record", &json!({"kind": "human", "title": "DELETE answers 200 with the deleted record", "rationale": "the web app shows what it removed"})).unwrap();
+    let out = hook(e, "codex", "s-codex", &f.u, read("r2"));
+    assert!(out.contains("[act] Your human decided: DELETE answers 200"), "{out}");
+    // an agent's decision does not interrupt the others
+    crate::rpc::call(e, "decision.record", &json!({"agent": crate::hooks::agent_id("claude", "s-claude"), "title": "Use tabs in the client"})).unwrap();
+    let out = hook(e, "codex", "s-codex", &f.u, read("r3"));
+    assert!(!out.contains("tabs"), "{out}");
+}
+
+#[test]
+fn a_lock_on_code_tells_the_others_and_stops_nobody() {
+    let f = fixture("advisory");
+    let e = &f.engine;
+    let a = crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "adding tenantId"})).unwrap();
+    assert_eq!(a["granted"], json!(true));
+    assert!(a["note"].as_str().unwrap_or("").contains("git merges"), "{a}");
+    // another agent may claim it too, and edit it: git merges the two
+    let b = crate::rpc::call(e, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/auth.ts"]})).unwrap();
+    assert_eq!(b["granted"], json!(true), "{b}");
+    let edit = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/auth.ts", f.u)}));
+    assert!(!edit.contains("\"deny\""), "{edit}");
+    std::fs::write(Path::new(&f.u).join("server/auth.ts"), "export interface LoginRequest { email: string; }\n").unwrap();
+    hook(e, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e9", "tool_input": {"file_path": format!("{}/server/auth.ts", f.u)}}));
+    assert!(!e.read(|s| s.conflicts.values().any(|c| c.kind == "claim_violation")), "no violation on code");
+    // a human's freeze still holds on code
+    crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    crate::rpc::call(e, "claim.release", &json!({"kind": "codex", "cwd": f.u})).unwrap();
+    crate::rpc::call(e, "claim.acquire", &json!({"kind": "human", "resources": ["server/auth.ts"], "reason": "release freeze"})).unwrap();
+    let edit = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/auth.ts", f.u)}));
+    assert!(edit.contains("\"deny\"") && edit.contains("frozen"), "{edit}");
+}
+
+#[test]
+fn locks_end_with_the_task_and_stop_renewing_when_someone_waits() {
+    let f = fixture("lockend");
+    let e = &f.engine;
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    let t = crate::rpc::call(e, "task.create", &json!({"kind": "human", "title": "add a migration"})).unwrap()["id"].as_str().unwrap().to_string();
+    crate::rpc::call(e, "task.claim", &json!({"agent": claude, "id": t})).unwrap();
+    // a one-minute lease with five seconds left: the holder's next step would renew it
+    use crate::model::{now_ms, Body, Claim};
+    let res = e.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/migrations/0002_tenant.sql")).unwrap();
+    e.commit(&claude, None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() + 5_000, lease_ms: 60_000, waiters: Default::default() } }]).unwrap();
+    // codex waits: the holder is told, and its activity no longer renews the lock
+    let b = crate::rpc::call(e, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
+    assert_eq!(b["granted"], json!(false));
+    let news: Vec<String> = e.read(|s| s.pending_for(&claude).iter().map(|n| n.text.clone()).collect());
+    assert!(news.iter().any(|n| n.contains("is waiting for") && n.contains("0002_tenant.sql")), "{news:?}");
+    let before = e.read(|s| s.claims.values().map(|c| c.expires).max()).unwrap();
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r1", "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.a)}}));
+    assert_eq!(e.read(|s| s.claims.values().map(|c| c.expires).max()).unwrap(), before, "a waited-for lock is not renewed");
+    // the task done takes the lock with it
+    let r = crate::rpc::call(e, "task.update", &json!({"agent": claude, "id": t, "status": "done"})).unwrap();
+    assert_eq!(r["locks_released"], json!(1), "{r}");
+    assert!(e.read(|s| s.claims.is_empty()));
+}
+
+#[test]
+fn two_migrations_with_one_number_are_caught() {
+    let f = fixture("mig");
+    let e = &f.engine;
+    let write = |kind: &str, sid: &str, dir: &str, name: &str| {
+        let p = Path::new(dir).join("server/migrations");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join(name), "-- x\n").unwrap();
+        hook(e, kind, sid, dir, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_use_id": format!("w-{name}"), "tool_input": {"file_path": p.join(name).to_string_lossy()}}));
+    };
+    write("claude", "s-claude", &f.a, "0002_tenant.sql");
+    write("codex", "s-codex", &f.u, "0002_cents.sql");
+    write("codex", "s-codex", &f.u, "0003_other.sql");
+    // urgent: it went out with codex's very next step, so look at everything it was sent
+    let codex: Vec<String> = e.read(|s| s.notifications.values().filter(|n| n.agent == codex_id()).map(|n| n.text.clone()).collect());
+    assert!(codex.iter().any(|n| n.contains("also created migration 0002") && n.contains("Renumber yours")), "{codex:?}");
+    assert_eq!(codex.iter().filter(|n| n.contains("migration")).count(), 1, "0003 is free: {codex:?}");
+    let claude: Vec<String> = e.read(|s| s.pending_for(&crate::hooks::agent_id("claude", "s-claude")).iter().map(|n| n.text.clone()).collect());
+    assert!(claude.iter().any(|n| n.contains("Keep yours")), "{claude:?}");
+}
+
+#[test]
+fn a_task_held_for_long_is_offered_to_split() {
+    use crate::model::now_ms;
+    let f = fixture("long");
+    let e = &f.engine;
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    let t = crate::rpc::call(e, "task.create", &json!({"kind": "human", "title": "one error shape everywhere"})).unwrap()["id"].as_str().unwrap().to_string();
+    crate::rpc::call(e, "task.claim", &json!({"agent": claude, "id": t})).unwrap();
+    // eleven minutes on, the agent still within its lease: alive, the task unchanged
+    let later = now_ms() + 11 * 60_000;
+    e.tick_at(later);
+    e.tick_at(later + 5_000);
+    let news: Vec<String> = e.read(|s| s.pending_for(&claude).iter().map(|n| n.text.clone()).collect());
+    assert_eq!(news.iter().filter(|n| n.contains("You have held task") && n.contains("create a task for the rest")).count(), 1, "{news:?}");
 }

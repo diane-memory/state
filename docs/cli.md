@@ -146,6 +146,14 @@ and N edges instead of one daemon. Prints latency per call, hooks that would hav
 what State put into each agent's context per hour. `tools/swarm-mixed.sh` adds real Claude Code
 agents to the run. See [100 agents at once](scale.md).
 
+### `state bench chaos [--only a|b|c]`
+
+Fault test with simulated agents at work: (a) the daemon is killed and restarted, (b) a cloud
+server's edges lose it for 15 s, (c) an agent holding a lock and a task vanishes. Checks that
+agents are never held up, that locks and tasks survive a crash, that a lost cloud refuses locks
+with a reason and loses no facts, and that a vanished agent's lock and task pass on within the
+lease. Exits non-zero if a check fails. See [100 agents at once](scale.md#when-something-breaks).
+
 ### `state version`
 
 Prints the version.

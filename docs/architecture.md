@@ -59,6 +59,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `semantic.rs` | slow path: `Decision:` / `Learned:` markers always; optionally `STATE_LLM=claude`, one Haiku call via `claude -p` per turn, with secret redaction |
 | `view.rs`, `web/index.html` | dashboard snapshot, graph, metrics; a no-build SPA embedded in the binary |
 | `swarm.rs` | `state bench swarm`: many simulated agents against a real daemon, for latency and context-load measurements (see [100 agents at once](scale.md)) |
+| `chaos.rs` | `state bench chaos`: kills the daemon, cuts edges off the cloud and makes an agent vanish while simulated agents work, and checks what survives |
 
 ## Reactor: fast path rules
 

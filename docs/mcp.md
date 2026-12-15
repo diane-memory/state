@@ -57,7 +57,7 @@ Announce what you are about to do and which files/resources it will change, so o
 
 ### `state_claim`
 
-Reserve resources before changing them. Exclusive claims are all-or-nothing and fail if another agent holds an overlapping claim; other sessions' edits to what you hold are refused. A claim is a lease: it stays while you keep working and frees itself when you stop (15 min after your last tool call by default). Your own subagents share it.
+Reserve what git cannot merge before changing it: a migration number (migrations/), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test or env:staging. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.
 
 | parameter | type | required | meaning |
 |---|---|---|---|

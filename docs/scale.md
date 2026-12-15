@@ -134,6 +134,30 @@ tasks, all pushing to `main`. Over three runs they spent $2.91. In the best runs
 around 10%. The setup, what State did for them, what each run changed, and every transcript are in
 [Fifty agents, one shop](case-fifty-agents.md).
 
+## When something breaks
+
+`state bench chaos` breaks things on purpose while simulated agents keep working, and checks what
+State promises. It costs nothing to run and takes about three minutes.
+
+```bash
+state bench chaos            # all three; --only a|b|c for one
+```
+
+- **The daemon is killed** (SIGKILL) under 30 agents and started again 10 s later. While it was
+  down, the agents' real `state-hook` answered in 3 ms at most with an empty answer, so Claude
+  Code went on with every edit. 51 ms after the restart the daemon answered again; the lock taken
+  before the crash was still held (another agent was refused), the claimed task still had its
+  agent, and p99 was back under 10 ms.
+- **The cloud goes away for 15 s** with two edges and 20 agents. The edges answered every hook
+  meanwhile, p99 7.2 ms, none failed open. A lock asked for during the outage was refused in 2 ms
+  with an explanation the agent can act on (the server cannot be reached, go on with work that
+  needs no lock, try again in a minute). 15 ms after the cloud came back, a lock was granted
+  through an edge again, and a file written during the outage was in the cloud's log exactly
+  once.
+- **An agent vanishes** while holding a lock and a task (lease set to 30 s). Its lock went to the
+  agent waiting for it after 30 s and its task back to the backlog after 35 s. An agent that ends
+  its session properly frees its lock at once.
+
 ## What the numbers show
 
 - One State daemon serves 100 agents at once with p99 hook latency under 10 ms, and none of their

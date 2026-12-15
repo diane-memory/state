@@ -156,8 +156,21 @@ impl Follower {
         }
     }
 
+    /// A call the cloud decides. When the cloud cannot be reached the agent is told what that
+    /// means for it, not shown a socket error; the cloud's own refusals come through as they are.
     pub fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
-        let v = self.post("/v1/rpc", &json!({"method": method, "params": params}))?;
+        let r = self.http.post(&format!("{}/v1/rpc", self.upstream)).set("Authorization", &format!("Bearer {}", self.token)).set("X-State", "1").send_json(json!({"method": method, "params": params}));
+        let v = match r {
+            Ok(resp) => resp.into_json::<Value>().map_err(|e| e.to_string())?,
+            Err(ureq::Error::Status(code, resp)) => {
+                let body = resp.into_string().unwrap_or_default();
+                match serde_json::from_str::<Value>(&body).ok().and_then(|v| v["error"].as_str().map(|s| s.to_string())) {
+                    Some(e) if code < 500 => return Err(e),
+                    _ => return Err(unreachable_text(&format!("it answered {code}"))),
+                }
+            }
+            Err(e) => return Err(unreachable_text(&e.to_string())),
+        };
         if v["ok"] == json!(true) {
             Ok(v["result"].clone())
         } else {
@@ -658,4 +671,10 @@ pub fn files(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String>
     }
     engine.metrics.index_files.store(idx.file_count() as u64, Relaxed);
     Ok(json!({"ok": true}))
+}
+
+/// What an agent is told when something only the cloud decides (a lock, a task, a decision)
+/// cannot be decided now.
+pub fn unreachable_text(why: &str) -> String {
+    format!("The team's State server cannot be reached right now ({why}), so locks, tasks and decisions are unavailable for the moment. What you do is still recorded on this machine and reaches the team when the connection is back. Go on with work that needs no lock, and try again in a minute.")
 }

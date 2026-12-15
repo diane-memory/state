@@ -29,7 +29,9 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `STATE_URL` | hook | `http://127.0.0.1:7777` | Server the hook client, `state rpc` and the MCP bridge talk to. Set to `https://…/w/<ws>` to send straight to a cloud workspace. |
 | `STATE_DISABLE` | hook | unset | `1` makes the hook do nothing. |
 | `STATE_DEBUG` | hook | unset | If set, hook handling prints debug output. |
-| `STATE_LOCKS` | local, edge | `block` | `block`: an edit (or a shell command that visibly writes) to a file another session locked is refused. `warn`: it goes through with a warning, and a problem is opened for both. The older `STATE_STRICT=0` means `warn`. |
+| `STATE_LOCKS` | local, edge | `block` | `block`: an edit (or a shell command that visibly writes) to a file another session locked is refused. `warn`: it goes through with a warning, and a problem is opened for both. The older `STATE_STRICT=0` means `warn`. Locks bind only on what git cannot merge (migrations, lockfiles, generated and binary files, non-file resources); on code they are advisory. `all`: locks on code bind too. |
+| `STATE_SERIAL` | local, edge | (none) | Comma-separated path fragments whose locks bind like migrations, for files git cannot merge in your project. |
+| `STATE_TASK_NUDGE_MIN` | local, cloud | `10` | Minutes an agent holds one task before it is asked to split off what is left. |
 | `STATE_LEASE_S` | local, cloud, edge | `900` | An agent's lock is a lease: any sign of life from its session (or its subagents) renews it, and it frees itself this many seconds after the session goes quiet. A claimed task goes back to the backlog after the same time. 30 s to 24 h. A human's freeze keeps the time it was given. |
 | `STATE_QUIET_MIN` | local, edge | `10` | News that is neither urgent nor about the files a step works on waits at most this many minutes, then comes as one short digest (also at the next prompt and on `state_sync`). |
 | `STATE_INDEX` | local, edge | tree-sitter | `regex` falls back to the old line-based contract extraction. |
@@ -58,6 +60,7 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `state cloud init NAME`, `state cloud token WS NAME [agent\|operator\|admin]`, `state cloud list` | Manage workspaces and tokens on a server's storage. |
 | `state cloud tokens WS`, `state cloud revoke WS ID\|NAME` | List a workspace's tokens; revoke one. |
 | `state bench swarm [--agents N] [--minutes M] [--edges E]` | Load test: N simulated agents against a real daemon (or a cloud server and E edges). See [100 agents at once](scale.md). |
+| `state bench chaos [--only a\|b\|c]` | Fault test: daemon killed, cloud lost, an agent vanishing with a lock. See [When something breaks](scale.md#when-something-breaks). |
 
 ## Data directory
 

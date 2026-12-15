@@ -22,6 +22,7 @@
 mod api;
 mod auth;
 mod bench;
+mod chaos;
 mod client;
 mod cloud;
 mod docs;
@@ -115,6 +116,7 @@ fn main() {
         }
         Some("install") => install(args.get(1).map(|s| s.as_str()).unwrap_or(".")),
         Some("bench") if args.get(1).map(|s| s == "swarm").unwrap_or(false) => swarm::run(&args[2..]),
+        Some("bench") if args.get(1).map(|s| s == "chaos").unwrap_or(false) => chaos::run(&args[2..]),
         Some("bench") if args.get(1).map(|s| s == "scale").unwrap_or(false) => {
             let n = |i: usize, d: usize| args.get(i).and_then(|x| x.parse().ok()).unwrap_or(d);
             bench::scale(n(2, 3000), n(3, 10), n(4, 30), n(5, 3000))
