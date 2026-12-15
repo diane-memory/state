@@ -11,8 +11,28 @@ curl -fsSL https://github.com/diane-memory/state/releases/latest/download/instal
 The script:
 
 - detects your platform and downloads the matching build;
-- puts `state` and `state-hook` in `~/.local/bin`;
+- checks it against the release's `SHA256SUMS` and stops, installing nothing, if anything does
+  not match;
+- puts `state` and `state-hook` in `~/.local/bin`, and changes nothing else (no service, no
+  agent wiring: `state up` does that when you run it);
 - tells you to add that folder to `PATH` if it is not there yet.
+
+To read it first:
+
+```bash
+curl -fsSLO https://github.com/diane-memory/state/releases/latest/download/install.sh
+less install.sh
+sh install.sh
+```
+
+Each release archive also carries a signed build-provenance attestation, which shows it was
+built by this repository's release workflow:
+
+```bash
+gh attestation verify state-linux-x86_64.tar.gz -R diane-memory/state
+```
+
+`STATE_VERSION=v0.2.0` installs a given release instead of the latest.
 
 Supported platforms:
 
@@ -29,7 +49,7 @@ To install somewhere else, set `STATE_BIN`:
 curl -fsSL https://github.com/diane-memory/state/releases/latest/download/install.sh | STATE_BIN=/usr/local/bin sh
 ```
 
-If the script is served by a State server instead of GitHub, it also falls back to that server's own builds and prints a `state login` line for that server. See [Connect machines](connect.md).
+If the script is served by a State server instead of GitHub, it also falls back to that server's own builds (checked against the server's `/dl/SHA256SUMS`) and prints the `state up` line for that server. See [Connect machines](connect.md).
 
 ## Build from source
 

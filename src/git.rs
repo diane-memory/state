@@ -230,7 +230,7 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
         }
         for (_, res, fi) in batch {
             if let Some(base) = baseline.get(&res) {
-                if base.contract != fi.contract {
+                if base.contract != fi.contract && crate::index::comparable(&base.contract, &fi.contract) {
                     let old: BTreeSet<String> = base.exports.iter().cloned().collect();
                     out.push(contract_body(agent.as_deref(), &res, &info.toplevel, &old, &fi));
                 }
@@ -253,7 +253,18 @@ fn overlay(engine: &Engine, agent: &str, action: &str, res: &str) -> Ms {
     engine.follower.lock().unwrap().as_ref().map(|f| f.recent(agent, action, res)).unwrap_or(0)
 }
 
+/// The new export lines in the same form as the baseline: fingerprints when the baseline came
+/// back from a cloud this machine withholds its API from.
+fn aligned(old: &BTreeSet<String>, new: &BTreeSet<String>) -> BTreeSet<String> {
+    if old.iter().any(|l| l.starts_with("api#")) {
+        new.iter().map(|l| index::api_line(l)).collect()
+    } else {
+        new.clone()
+    }
+}
+
 fn contract_body(agent: Option<&str>, res: &str, wt: &str, old: &BTreeSet<String>, new: &FileInfo) -> Body {
+    let new = &FileInfo { exports: aligned(old, &new.exports), ..new.clone() };
     Body::ContractChanged {
         agent: agent.map(|a| a.to_string()),
         resource: res.to_string(),
@@ -333,7 +344,16 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
         return out;
     }
     let new_contract = new.as_ref().and_then(|n| n.contract.clone());
-    let contract_changed = existed && old_contract.is_some() && old_contract != new_contract;
+    let contract_changed = existed && old_contract.is_some() && old_contract != new_contract && crate::index::comparable(&old_contract, &new_contract);
+    if via == "sync" {
+        // the new baseline, contract included, without a contract-change notice: whoever made
+        // the change was reported when they made it
+        if let Some(agent) = agent {
+            out.push(Body::Touched { agent: agent.to_string(), resource: res.clone(), action: if new.is_none() { "delete".into() } else { "write".into() }, worktree: Some(info.toplevel.clone()), file: new.as_ref().map(filever), via: via.into() });
+        }
+        out.extend(check_dependents(engine, info, rel, &res));
+        return out;
+    }
     if let Some(agent) = agent {
         if now_ms() - recent < WRITE_DEDUP && !contract_changed && new.is_some() && !contested && !shared && base.is_some() {
             engine.metrics.coalesced.fetch_add(1, Relaxed);
@@ -351,7 +371,8 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     out.extend(check_dependents(engine, info, rel, &res));
     if contract_changed {
         let n = new.unwrap_or_default();
-        if old_exports.difference(&n.exports).next().is_some() || n.exports.difference(&old_exports).next().is_some() || new_contract.is_none() {
+        let now_exports = aligned(&old_exports, &n.exports);
+        if old_exports.difference(&now_exports).next().is_some() || now_exports.difference(&old_exports).next().is_some() || new_contract.is_none() {
             out.push(contract_body(agent, &res, &info.toplevel, &old_exports, &n));
         }
     }
@@ -553,9 +574,27 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
     if agent_for_files.is_none() {
         agent_for_files = None;
     }
+    // a file that was changed and now matches the commit again was committed, or replaced by a
+    // pull or a rebase: that moves the baseline, it is nobody's edit
+    let moved = !w.head.is_empty() && !head.is_empty() && w.head != head;
+    // a rebase, merge or cherry-pick in progress: git writes others' work into the files
+    let git_op = git(&root, &["rev-parse", "--git-dir"]).map(|d| {
+        let d = Path::new(&root).join(d.trim());
+        ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].iter().any(|f| d.join(f).exists())
+    }).unwrap_or(false);
+    if moved {
+        // files a pull or a rebase brought in: their new content is the new baseline, so the
+        // agent's next edit is measured against it, not against what others changed
+        if let Some(out) = git(&root, &["diff", "--name-only", &w.head, &head]) {
+            check.extend(out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
+        }
+    }
     for rel in &check {
         let who = shared_writer(engine, &dir, &[file_res(&w.info.repo, rel)]).unwrap_or_else(|| agent_for_files.clone());
-        bodies.extend(observe_write(engine, who.as_deref(), &w.info, rel, "git"));
+        // a file back in line with the commit (committed, pulled, checked out, stashed, reset)
+        // or written by git mid-rebase moved the baseline; nobody edited it
+        let via = if git_op || !now_dirty.contains(rel) { "sync" } else { "git" };
+        bodies.extend(observe_write(engine, who.as_deref(), &w.info, rel, via));
     }
 
     // commits since the last scan
@@ -803,5 +842,26 @@ mod tests {
             assert_eq!(n(u), want, "{u}");
         }
         assert_eq!(n("git@gitlab.example.com:team/sub/app.git"), "gitlab.example.com/team/sub/app");
+    }
+}
+
+/// The background scanner, run by hand: tests drive it between git operations.
+#[cfg(test)]
+pub(crate) struct TestScanner(HashMap<String, WtScan>);
+
+#[cfg(test)]
+impl TestScanner {
+    pub fn new() -> Self {
+        TestScanner(HashMap::new())
+    }
+
+    pub fn scan(&mut self, engine: &Engine, dir: &str) {
+        if !self.0.contains_key(dir) {
+            let info = engine.git_info(dir).expect("a worktree");
+            add_worktree(engine, &mut self.0, info);
+        }
+        for w in self.0.values_mut() {
+            scan_one(engine, w);
+        }
     }
 }

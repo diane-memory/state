@@ -1,4 +1,4 @@
-# Use case: four agents, one game
+# Field test: four agents, one game
 
 In about an hour, four coding agents from four vendors built a small game together: Claude Code, Codex, Grok Build and Antigravity, each on the cheapest model it offers. They worked in parallel, each in its own git worktree, and never talked to each other directly. Everything they knew about one another, they learned from State.
 

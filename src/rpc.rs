@@ -48,7 +48,8 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
         s.agents
             .values()
             .filter(|a| a.kind == kind && a.status != "ended" && (a.cwd == cwd || (wt.is_some() && a.worktree == wt)))
-            .max_by_key(|a| a.last_seen)
+            // an MCP server belongs to the session that started it, never to one of its subagents
+            .max_by_key(|a| (!a.is_subagent(), a.last_seen))
             .map(|a| a.id.clone())
     });
     if let Some(a) = found {
@@ -269,6 +270,10 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             Ok(json!({"id": c.first_id("task"), "duplicate": c.duplicate}))
         }
         "task.claim" => task_claim(engine, p),
+        "task.text" => {
+            let me = caller(engine, p).unwrap_or_default();
+            Ok(json!({"text": task_text(engine, &me)}))
+        }
         "task.update" => {
             let agent = caller(engine, p)?;
             let id = req(p, "id")?.to_string();
@@ -281,7 +286,21 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             if !engine.read(|s| s.tasks.contains_key(&id)) {
                 return Err(format!("no task {id}"));
             }
-            let assignee = if status.as_deref() == Some("open") { Some(String::new()) } else { ps(p, "assignee").map(|s| s.to_string()) };
+            // a second "done" means two agents did the same work: say so instead of recording it
+            if status.as_deref() == Some("done") {
+                if let Some(by) = engine.read(|s| s.tasks.get(&id).filter(|t| t.status == "done").map(|t| t.assignee.clone().map(|a| s.agent_label(&a)).unwrap_or_else(|| "someone".into()))) {
+                    return Err(format!("{id} is already done (by {by}). Check that your change does not duplicate theirs before you push it."));
+                }
+            }
+            // agents name each other by label ("claude · r3") or themselves ("me"): store the id,
+            // or the task belongs to nobody State can follow
+            let assignee = match ps(p, "assignee") {
+                _ if status.as_deref() == Some("open") => Some(String::new()),
+                None => None,
+                Some("") => Some(String::new()),
+                Some("me" | "self") => Some(agent.clone()),
+                Some(a) => Some(engine.read(|s| if s.agents.contains_key(a) || crate::reactor::is_operator(a) { Some(a.to_string()) } else { s.agents.keys().find(|k| s.agent_label(k) == a).cloned() }).ok_or_else(|| format!("no agent {a}: give an agent id from state_status, or \"me\""))?),
+            };
             engine.commit(&agent, None, vec![Body::TaskChanged { id: id.clone(), status, assignee, note: ps(p, "note").map(|s| s.to_string()), by: agent.clone() }])?;
             Ok(json!({"ok": true}))
         }
@@ -408,12 +427,21 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             Ok(json!({"id": id}))
         }
         "note.send" => {
-            // from a human in the dashboard, or from an agent acting for its human ("via claude · x")
+            // from a human in the dashboard or an operator, or from an agent (as itself)
             let (from, actor) = match ps(p, "from") {
                 Some(f) => (f.to_string(), f.to_string()),
                 None => {
                     let who = operator(engine, p)?;
-                    let from = if who == "supervisor" { "the supervisor".to_string() } else if who.starts_with("human via ") { format!("the human ({})", who.trim_start_matches("human ")) } else { who.clone() };
+                    // an agent speaks as itself: State cannot tell whether its human asked for
+                    // the message, so only operators and the dashboard speak for the human
+                    let from = if who == "supervisor" {
+                        "the supervisor".to_string()
+                    } else if ps(p, "by").is_some() {
+                        format!("the human ({})", who.trim_start_matches("human "))
+                    } else {
+                        let me = caller(engine, p)?;
+                        if crate::reactor::is_operator(&me) { format!("the human ({})", who.trim_start_matches("human ")) } else { engine.read(|s| s.agent_label(&me)) }
+                    };
                     (from, who)
                 }
             };
@@ -664,9 +692,6 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             q["agent"] = json!(by);
             q["mode"] = json!("exclusive");
             q["force"] = json!(true);
-            if q.get("ttl_s").is_none() {
-                q["ttl_s"] = json!(4 * 3600);
-            }
             if let Some(a) = ps(p, "as") {
                 // resolve paths against an agent's worktree when given
                 let me = resolve_agents(engine, a).into_iter().next().unwrap_or_default();
@@ -708,6 +733,11 @@ fn report(engine: &Arc<Engine>) -> String {
     let agents: Vec<&Value> = snap["agents"].as_array().map(|a| a.iter().filter(|x| x["status"] != "ended").collect()).unwrap_or_default();
     let label = |id: &Value| snap["labels"][id.as_str().unwrap_or("")].as_str().unwrap_or("?").to_string();
     out.push(format!("\nAgents ({}):", agents.len()));
+    // with many agents, the busiest first and the rest counted: the report must fit a context
+    let mut agents = agents;
+    agents.sort_by_key(|a| (a["status"] != "active", std::cmp::Reverse(a["editing"].as_array().map(|e| e.len()).unwrap_or(0))));
+    let hidden = agents.len().saturating_sub(25);
+    agents.truncate(25);
     for a in &agents {
         let intent = a["intention"]["text"].as_str().unwrap_or("no stated intention");
         let plan = a["intention"]["plan"].as_array().map(|p| {
@@ -716,13 +746,21 @@ fn report(engine: &Arc<Engine>) -> String {
             if p.is_empty() { String::new() } else { format!(" | plan {done}/{}{}", p.len(), if now.is_empty() { String::new() } else { format!(", now: {now}") }) }
         }).unwrap_or_default();
         let editing: Vec<String> = a["editing"].as_array().map(|e| e.iter().take(5).filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-        out.push(format!("- {} [{}] on {}: {}{}{}", label(&a["id"]), a["status"].as_str().unwrap_or(""), a["branch"].as_str().unwrap_or("-"), intent, plan, if editing.is_empty() { String::new() } else { format!(" | editing {}", editing.join(", ")) }));
+        out.push(format!("- {} [{}] on {}: {}{}{}", label(&a["id"]), a["status"].as_str().unwrap_or(""), a["branch"].as_str().unwrap_or("-"), clip(intent, 120), plan, if editing.is_empty() { String::new() } else { format!(" | editing {}", editing.join(", ")) }));
+    }
+    if hidden > 0 {
+        out.push(format!("- … and {hidden} more (the dashboard lists them all)"));
     }
     let links = snap["impact"]["links"].as_array().cloned().unwrap_or_default();
     if !links.is_empty() {
         out.push("\nWhere work meets:".into());
         let mut seen = BTreeSet::new();
+        let total = links.len();
         for l in links {
+            if seen.len() >= 20 {
+                out.push(format!("- … and {} more", total - seen.len()));
+                break;
+            }
             let line = if l["same"] == json!(true) {
                 format!("- {} {} {}; {} {} it", l["a"].as_str().unwrap_or(""), l["how_a"].as_str().unwrap_or(""), l["r"].as_str().unwrap_or(""), l["b"].as_str().unwrap_or(""), if l["via"] == "read" { "has read" } else { "also edits" })
             } else {
@@ -805,23 +843,29 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
     if mode != "exclusive" && mode != "shared" {
         return Err("mode must be exclusive|shared".into());
     }
-    let ttl = p.get("ttl_s").and_then(|v| v.as_i64()).unwrap_or(3600).clamp(30, 24 * 3600);
+    // an agent's lock is a lease renewed by its own activity; a human's freeze runs its time
+    let operator = crate::reactor::is_operator(&agent);
+    let ttl = p.get("ttl_s").and_then(|v| v.as_i64()).unwrap_or(if operator { 4 * 3600 } else { crate::engine::lease_ms() / 1000 }).clamp(30, 24 * 3600);
     let force = p.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
     let reason = ps(p, "reason").unwrap_or("").to_string();
     // all-or-nothing: check and append under the writer lock
     let mut denied = Vec::new();
+    let mut waits = Vec::new();
     let result = engine.commit_if(&agent, |s| {
         let now = now_ms();
         let mut bodies = Vec::new();
         for r in &resources {
+            // the agent's own subagents (and its parent) share its locks
             let blockers: Vec<&Claim> = s
                 .claims
                 .values()
-                .filter(|c| c.agent != agent && c.expires > now && patterns_overlap(&c.resource, r) && (c.mode == "exclusive" || mode == "exclusive"))
+                .filter(|c| !s.same_family(&c.agent, &agent) && c.expires > now && patterns_overlap(&c.resource, r) && (c.mode == "exclusive" || mode == "exclusive"))
                 .collect();
             if !blockers.is_empty() && !force {
                 for b in blockers {
-                    denied.push(json!({"resource": r, "held_by": s.agent_label(&b.agent), "claim": b.id, "mode": b.mode, "reason": b.reason}));
+                    let mins = ((b.expires - now) / 60_000).max(1);
+                    denied.push(json!({"resource": r, "held_by": s.agent_label(&b.agent), "claim": b.id, "mode": b.mode, "reason": b.reason, "expires_in_min": mins, "renewed_while_active": b.lease_ms > 0}));
+                    waits.push(Body::ClaimBlocked { agent: agent.clone(), claim: b.id.clone(), resource: r.clone() });
                 }
                 continue;
             }
@@ -831,7 +875,8 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
                     bodies.push(Body::ClaimReleased { id: c.id.clone(), by: agent.clone(), reason: "renewed".into(), resource: c.resource.clone() });
                 }
             }
-            bodies.push(Body::ClaimAcquired { claim: Claim { id: String::new(), agent: agent.clone(), resource: r.clone(), mode: mode.clone(), reason: reason.clone(), created: now, expires: now + ttl * 1000 } });
+            let lease_ms = if operator { 0 } else { ttl * 1000 };
+            bodies.push(Body::ClaimAcquired { claim: Claim { id: String::new(), agent: agent.clone(), resource: r.clone(), mode: mode.clone(), reason: reason.clone(), created: now, expires: now + ttl * 1000, lease_ms, waiters: Default::default() } });
         }
         if !denied.is_empty() {
             return Vec::new();
@@ -839,10 +884,15 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
         bodies
     })?;
     if !denied.is_empty() {
-        return Ok(json!({"granted": false, "denied": denied}));
+        // remember who waits: they hear when it frees, and a cycle of waits is reported (once,
+        // not on every retry of a waiting claim)
+        if p.get("retry").is_none() {
+            let _ = engine.commit(&agent, None, waits);
+        }
+        return Ok(json!({"granted": false, "denied": denied, "next": "Work on something else meanwhile: you will be told when it frees. If there is nothing else to do, call state_claim again with wait_s (up to 600) to wait for it. If you cannot proceed without it, ask its holder with state_tell, or tell your human."}));
     }
     let ids: Vec<String> = result.iter().filter_map(|e| if let Body::ClaimAcquired { claim } = &e.body { Some(claim.id.clone()) } else { None }).collect();
-    Ok(json!({"granted": true, "claims": ids, "expires_in_s": ttl, "notes": pending_text(engine, &agent)}))
+    Ok(json!({"granted": true, "claims": ids, "expires_in_s": ttl, "lease": !operator, "notes": pending_text(engine, &agent)}))
 }
 
 fn claim_release(engine: &Arc<Engine>, p: &Value) -> R {
@@ -858,7 +908,7 @@ fn claim_release(engine: &Arc<Engine>, p: &Value) -> R {
     let bodies: Vec<Body> = engine.read(|s| {
         s.claims
             .values()
-            .filter(|c| (human || c.agent == agent) && (all || ids.contains(&c.id) || resources.contains(&c.resource)))
+            .filter(|c| (human || s.same_family(&c.agent, &agent)) && (all || ids.contains(&c.id) || resources.contains(&c.resource)))
             .filter(|_| !(human && all && ps(p, "by").is_none())) // operators must name what to release
             .map(|c| Body::ClaimReleased { id: c.id.clone(), by: ps(p, "by").unwrap_or(&agent).to_string(), reason: ps(p, "reason").unwrap_or("released").to_string(), resource: c.resource.clone() })
             .collect()
@@ -891,7 +941,48 @@ fn task_claim(engine: &Arc<Engine>, p: &Value) -> R {
     if ev.is_empty() {
         return Ok(json!({"claimed": false, "reason": why}));
     }
-    Ok(json!({"claimed": true, "id": id}))
+    // the task's full text comes with the claim, so the list can stay short
+    let (title, detail) = engine.read(|s| s.tasks.get(&id).map(|t| (t.title.clone(), t.detail.clone())).unwrap_or_default());
+    Ok(json!({"claimed": true, "id": id, "title": title, "detail": detail}))
+}
+
+/// The task list as an agent needs it: what it can take now, what waits on what, who has what;
+/// one line each, done tasks counted. (The JSON list stays for the dashboard and scripts.)
+pub fn task_text(engine: &Engine, agent: &str) -> String {
+    engine.read(|s| {
+        let mut ts: Vec<&Task> = s.tasks.values().collect();
+        ts.sort_by_key(|t| (t.id.len(), t.id.clone()));
+        let undone = |t: &Task| -> Vec<String> { t.deps.iter().filter(|d| s.tasks.get(*d).map(|x| x.status != "done").unwrap_or(false)).cloned().collect() };
+        let mut can = vec![];
+        let mut waits = vec![];
+        let mut taken = vec![];
+        let mut mine = vec![];
+        let mut done = 0;
+        for t in ts {
+            match t.status.as_str() {
+                "done" | "cancelled" => done += 1,
+                "claimed" if t.assignee.as_deref() == Some(agent) => mine.push(format!("- {} {}", t.id, t.title)),
+                "claimed" => taken.push(format!("- {} {} → {}", t.id, t.title, t.assignee.as_deref().map(|a| s.agent_label(a)).unwrap_or_default())),
+                _ => {
+                    let u = undone(t);
+                    if u.is_empty() { can.push(format!("- {} {}", t.id, t.title)) } else { waits.push(format!("- {} {} (after {})", t.id, t.title, u.join(", "))) }
+                }
+            }
+        }
+        let block = |title: &str, v: &Vec<String>, max: usize| -> Option<String> {
+            if v.is_empty() {
+                return None;
+            }
+            let more = if v.len() > max { format!("\n- … and {} more", v.len() - max) } else { String::new() };
+            Some(format!("{title} ({}):\n{}{more}", v.len(), v[..v.len().min(max)].join("\n")))
+        };
+        let mut out: Vec<String> = [block("Yours", &mine, 20), block("Open, can be claimed now", &can, 40), block("Waiting on other tasks", &waits, 15), block("Taken by others", &taken, 15)].into_iter().flatten().collect();
+        out.push(format!("Done: {done}. Claim one with state_task action=claim id=…; the claim answers its full description."));
+        if can.is_empty() && !(waits.is_empty() && taken.is_empty()) {
+            out.push("Nothing can be claimed right now: what is left waits on tasks others are doing. To wait for one, call state_task action=list with wait_s (up to 600).".into());
+        }
+        out.join("\n")
+    })
 }
 
 fn decision_record(engine: &Arc<Engine>, p: &Value) -> R {
@@ -987,7 +1078,7 @@ fn pending_text(engine: &Engine, agent: &str) -> Vec<String> {
 fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
     // reading must not consume anyone's messages
-    Ok(json!({"text": hooks::briefing_text(engine, &agent), "version": engine.version()}))
+    Ok(json!({"text": hooks::briefing_sized(engine, &agent, 30, 16_000), "version": engine.version()}))
 }
 
 /// Is this event relevant to `agent`? Significant kinds only; raw traces never appear here.
@@ -1027,6 +1118,8 @@ pub fn describe(s: &State, ev: &Event) -> String {
         Body::Touched { agent, resource, action, .. } => format!("{} {} {}", who(agent), match action.as_str() { "read" => "read", "delete" => "deleted", _ => "edited" }, short(resource)),
         Body::ContractChanged { agent, resource, removed, added, .. } => format!("{} changed the public API of {}: {}", agent.as_deref().map(who).unwrap_or("someone".into()), short(resource), crate::reactor::summarize_diff(removed, added)),
         Body::ClaimAcquired { claim } => format!("{} locked {}{}", who(&claim.agent), short(&claim.resource), if claim.reason.is_empty() { String::new() } else { format!(": {}", claim.reason) }),
+        Body::ClaimRenewed { agent, .. } => format!("{} is still working: its lock stays", who(agent)),
+        Body::ClaimBlocked { agent, resource, .. } => format!("{} waits for {}", who(agent), short(resource)),
         Body::ClaimReleased { by, reason, resource, .. } => format!("{} unlocked {} ({reason})", if by == "system" { "Timer".to_string() } else { who(by) }, if resource.is_empty() { "a file".to_string() } else { short(resource) }),
         Body::TaskCreated { task: t } => format!("{} added task \"{}\"{}", who(&t.created_by), t.title, t.assignee.as_ref().map(|a| format!(" for {}", who(a))).unwrap_or_default()),
         Body::TaskChanged { id, status, assignee, by, .. } => match status.as_deref() {
@@ -1116,7 +1209,7 @@ fn events(engine: &Arc<Engine>, p: &Value) -> R {
     let before = p.get("before").and_then(|v| v.as_u64()).unwrap_or(u64::MAX / 2);
     let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(100).min(5000) as usize;
     let since = p.get("since_ms").and_then(|v| v.as_i64()).unwrap_or(0);
-    let hide: Vec<&str> = vec!["acked", "snoozed"];
+    let hide: Vec<&str> = vec!["acked", "snoozed", "claim_renewed"];
     let evs = engine.history_before(before, limit * 2);
     Ok(engine.read(|s| {
         json!(evs

@@ -29,7 +29,14 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `STATE_URL` | hook | `http://127.0.0.1:7777` | Server the hook client, `state rpc` and the MCP bridge talk to. Set to `https://…/w/<ws>` to send straight to a cloud workspace. |
 | `STATE_DISABLE` | hook | unset | `1` makes the hook do nothing. |
 | `STATE_DEBUG` | hook | unset | If set, hook handling prints debug output. |
-| `STATE_STRICT` | local, cloud | unset | `1` turns lock warnings on file edits into blocks (strict mode). |
+| `STATE_LOCKS` | local, edge | `block` | `block`: an edit (or a shell command that visibly writes) to a file another session locked is refused. `warn`: it goes through with a warning, and a problem is opened for both. The older `STATE_STRICT=0` means `warn`. |
+| `STATE_LEASE_S` | local, cloud, edge | `900` | An agent's lock is a lease: any sign of life from its session (or its subagents) renews it, and it frees itself this many seconds after the session goes quiet. A claimed task goes back to the backlog after the same time. 30 s to 24 h. A human's freeze keeps the time it was given. |
+| `STATE_QUIET_MIN` | local, edge | `10` | News that is neither urgent nor about the files a step works on waits at most this many minutes, then comes as one short digest (also at the next prompt and on `state_sync`). |
+| `STATE_INDEX` | local, edge | tree-sitter | `regex` falls back to the old line-based contract extraction. |
+| `STATE_WITHHOLD` | edge | unset | Keep parts of what a connected machine sends to the cloud: `goals`, `plans`, `commits`, `api`, or `all`. See [Security and data](security.md#keeping-some-of-it-on-the-machine). |
+| `STATE_TOKEN_IDLE_DAYS` | cloud | `90` | A token unused this long stops working. |
+| `STATE_RATE_PER_S` | cloud | `200` | Requests a second per credential (burst ten times that). Unauthenticated requests: 1 a second per address. |
+| `STATE_VERSION` | install script | latest | Release tag for `install.sh` to install, e.g. `v0.2.0`. |
 | `STATE_GIT_FETCH` | local, edge | unset (off) | Seconds between background `git fetch --prune origin`; values below 30 are ignored. |
 | `STATE_LLM` | local | unset | `claude` adds a model call per finished turn to extract decisions and notes. Otherwise only explicit markers ("Decision:", "Learned:") are used. |
 | `STATE_CHANNEL` | hook | unset | `1` makes the MCP bridge push news into Claude Code sessions as channel messages. |
@@ -49,6 +56,8 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `state login URL`, `state join 'LINK'` (`--all`) | Save a connection and share the current repository (or all). |
 | `state logout [URL]` | Forget one workspace, or all of them. |
 | `state cloud init NAME`, `state cloud token WS NAME [agent\|operator\|admin]`, `state cloud list` | Manage workspaces and tokens on a server's storage. |
+| `state cloud tokens WS`, `state cloud revoke WS ID\|NAME` | List a workspace's tokens; revoke one. |
+| `state bench swarm [--agents N] [--minutes M] [--edges E]` | Load test: N simulated agents against a real daemon (or a cloud server and E edges). See [100 agents at once](scale.md). |
 
 ## Data directory
 

@@ -185,6 +185,233 @@ fn shell_command(input: &Value) -> Option<String> {
     }
 }
 
+/// Shell words, split on separators: quotes, backslashes and `&&`/`||`/`;`/`|`/newlines handled;
+/// `$(...)`, globs and variables are left as they are (a path we cannot read is not a path).
+fn shell_segments(cmd: &str) -> Vec<Vec<String>> {
+    let mut segs: Vec<Vec<String>> = vec![vec![]];
+    let mut cur = String::new();
+    let mut has = false;
+    let mut chars = cmd.chars().peekable();
+    let (mut sq, mut dq) = (false, false);
+    let push = |segs: &mut Vec<Vec<String>>, cur: &mut String, has: &mut bool| {
+        if *has {
+            segs.last_mut().unwrap().push(std::mem::take(cur));
+            *has = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        if sq {
+            if c == '\'' { sq = false } else { cur.push(c) }
+            continue;
+        }
+        if dq {
+            match c {
+                '"' => dq = false,
+                '\\' => {
+                    if let Some(n) = chars.next() {
+                        cur.push(n)
+                    }
+                }
+                _ => cur.push(c),
+            }
+            continue;
+        }
+        match c {
+            '\'' => {
+                sq = true;
+                has = true
+            }
+            '"' => {
+                dq = true;
+                has = true
+            }
+            '\\' => {
+                if let Some(n) = chars.next() {
+                    if n != '\n' {
+                        cur.push(n);
+                        has = true
+                    }
+                }
+            }
+            ' ' | '\t' => push(&mut segs, &mut cur, &mut has),
+            ';' | '\n' | '|' | '&' | '(' | ')' => {
+                push(&mut segs, &mut cur, &mut has);
+                // `2>&1` and `&>` are redirections, not separators
+                if c == '&' && (chars.peek() == Some(&'>')) {
+                    cur.push('&');
+                    has = true;
+                    continue;
+                }
+                if !segs.last().map(|x| x.is_empty()).unwrap_or(true) {
+                    segs.push(vec![]);
+                }
+            }
+            '>' | '<' => {
+                // `x>f`, `2>f`, `>>f`: the operator becomes its own word
+                let fd = cur.chars().all(|d| d.is_ascii_digit() || d == '&') && has;
+                if !fd {
+                    push(&mut segs, &mut cur, &mut has);
+                }
+                let mut op = std::mem::take(&mut cur);
+                has = false;
+                op.push(c);
+                while let Some(&n) = chars.peek() {
+                    if n == '>' || n == '<' || n == '|' || (n == '&' && c == '>') {
+                        op.push(n);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                segs.last_mut().unwrap().push(op);
+            }
+            _ => {
+                cur.push(c);
+                has = true
+            }
+        }
+    }
+    push(&mut segs, &mut cur, &mut has);
+    segs.retain(|x| !x.is_empty());
+    // `bash -lc "…"`, `sh -c '…'` (Codex runs everything this way): look inside
+    let mut out = Vec::new();
+    for seg in segs {
+        let inner = (seg.len() >= 3 && matches!(seg[0].rsplit('/').next().unwrap_or(""), "bash" | "sh" | "zsh") && seg[1].starts_with('-') && seg[1].contains('c')).then(|| seg[2].clone());
+        match inner {
+            Some(i) if i != cmd => out.extend(shell_segments(&i)),
+            _ => out.push(seg),
+        }
+    }
+    out
+}
+
+/// A here-document's lines are data, not commands.
+fn strip_heredocs(cmd: &str) -> String {
+    let mut out = Vec::new();
+    let mut until: Option<String> = None;
+    for line in cmd.lines() {
+        if let Some(d) = &until {
+            if line.trim() == d {
+                until = None;
+            }
+            continue;
+        }
+        out.push(line);
+        if let Some(pos) = line.find("<<") {
+            let rest = line[pos + 2..].trim_start_matches('-').trim_start();
+            let d: String = rest.trim_start_matches(['\'', '"']).chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            if !d.is_empty() && !rest.starts_with('<') {
+                until = Some(d);
+            }
+        }
+    }
+    out.join("\n")
+}
+
+/// Files a shell command visibly writes: redirections, `tee`, in-place editors, `mv`/`cp`/`rm`/
+/// `touch`/`truncate`/`ln`, `git checkout|restore` of paths. A script that writes on its own
+/// (`python x.py`) is not seen here: the file watcher catches what it changed, after the fact.
+pub fn shell_writes(cmd: &str) -> Vec<String> {
+    let cmd = &strip_heredocs(cmd);
+    let mut out = Vec::new();
+    let path_like = |t: &str| !t.is_empty() && !t.starts_with('-') && !t.starts_with('&') && !t.starts_with("/dev/") && !t.contains('$') && !t.contains('`');
+    for seg in shell_segments(cmd) {
+        // redirections anywhere in the segment
+        let mut i = 0;
+        while i < seg.len() {
+            let t = &seg[i];
+            if t.contains('>') || t.contains('<') {
+                if t.contains('>') && !t.contains('<') && !t.ends_with(">&") {
+                    if let Some(f) = seg.get(i + 1).filter(|f| path_like(f)) {
+                        out.push(f.clone());
+                    }
+                }
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+        // the command and its plain arguments (redirections and their targets removed)
+        let mut words: Vec<&str> = Vec::new();
+        let mut skip = false;
+        for t in &seg {
+            if skip {
+                skip = false;
+                continue;
+            }
+            if t.contains('>') || t.contains('<') {
+                skip = true;
+                continue;
+            }
+            words.push(t);
+        }
+        // leading env assignments, sudo, command, xargs
+        while let Some(w) = words.first() {
+            if w.contains('=') && !w.starts_with('-') || matches!(*w, "sudo" | "command" | "exec" | "nohup" | "time" | "xargs") {
+                words.remove(0);
+            } else {
+                break;
+            }
+        }
+        let Some(cmd0) = words.first().map(|w| w.rsplit('/').next().unwrap_or(w)) else { continue };
+        let args: Vec<&str> = words[1..].to_vec();
+        let plain: Vec<&str> = args.iter().copied().filter(|a| path_like(a)).collect();
+        match cmd0 {
+            "tee" | "rm" | "touch" | "truncate" | "shred" | "unlink" | "rmdir" => out.extend(plain.iter().map(|s| s.to_string())),
+            "mv" => out.extend(plain.iter().map(|s| s.to_string())),
+            "cp" | "ln" | "install" | "rsync" => {
+                if let Some(d) = plain.last() {
+                    out.push(d.to_string());
+                }
+            }
+            "sed" | "gsed" if args.iter().any(|a| *a == "-i" || a.starts_with("-i") || *a == "--in-place" || a.starts_with("--in-place=")) => {
+                // the script is the first plain word unless given with -e/-f (then the word after each)
+                let scripted = args.iter().any(|a| *a == "-e" || *a == "-f" || *a == "--expression");
+                let files: Vec<&str> = if scripted {
+                    let mut v = Vec::new();
+                    let mut skip = false;
+                    for a in &args {
+                        if skip {
+                            skip = false;
+                        } else if *a == "-e" || *a == "-f" || *a == "--expression" {
+                            skip = true;
+                        } else if path_like(a) {
+                            v.push(*a);
+                        }
+                    }
+                    v
+                } else {
+                    plain.iter().skip(1).copied().collect()
+                };
+                out.extend(files.iter().map(|s| s.to_string()));
+            }
+            "perl" if args.iter().any(|a| a.starts_with("-i") || (a.starts_with('-') && !a.starts_with("--") && a.contains('i') && a.contains('p'))) => {
+                // perl -pi -e 'script' files…: words after the script
+                if let Some(e) = args.iter().position(|a| *a == "-e" || a.ends_with('e') && a.starts_with('-')) {
+                    out.extend(args.iter().skip(e + 2).filter(|a| path_like(a)).map(|s| s.to_string()));
+                }
+            }
+            "git" => {
+                let sub = args.first().copied().unwrap_or("");
+                if matches!(sub, "checkout" | "restore") {
+                    if let Some(dd) = args.iter().position(|a| *a == "--") {
+                        out.extend(args.iter().skip(dd + 1).filter(|a| path_like(a)).map(|s| s.to_string()));
+                    } else if sub == "restore" {
+                        out.extend(args.iter().skip(1).filter(|a| path_like(a)).map(|s| s.to_string()));
+                    }
+                } else if sub == "rm" || sub == "mv" {
+                    out.extend(args.iter().skip(1).filter(|a| path_like(a)).map(|s| s.to_string()));
+                }
+            }
+            "dd" => out.extend(args.iter().filter_map(|a| a.strip_prefix("of=")).map(|s| s.to_string())),
+            _ => {}
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Files a shell command obviously reads (cat/head/tail/sed -n/less/bat).
 fn shell_reads(cmd: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -276,9 +503,45 @@ pub fn reply(event: &str, context: &str) -> String {
 
 /// Pending notifications for an agent, rendered compactly, then marked delivered.
 pub fn deliver(engine: &Engine, agent: &str, max: usize) -> String {
+    deliver_for(engine, agent, max, None)
+}
+
+/// How long news that is neither urgent nor about what an agent is doing waits, so that it comes
+/// as one short digest instead of a line on every step (`STATE_QUIET_MIN`, default 10).
+pub fn quiet_ms() -> Ms {
+    std::env::var("STATE_QUIET_MIN").ok().and_then(|v| v.parse::<f64>().ok()).map(|m| (m * 60_000.0) as Ms).unwrap_or(10 * 60_000)
+}
+
+/// Pending news for an agent in a step that works on `focus` (None: a task boundary or an explicit
+/// state_sync, where everything goes). Urgent news ([act]) and news about the files this step
+/// touches go out now; the rest waits for the agent's next digest. With many agents most news is
+/// about someone else's work: delivered on every step, it would crowd out the agent's own.
+pub fn deliver_for(engine: &Engine, agent: &str, max: usize, focus: Option<&[String]>) -> String {
+    let now = now_ms();
+    let due = match focus {
+        None => true,
+        Some(_) => engine.live.lock().unwrap().digest.get(agent).map(|t| now - t >= quiet_ms()).unwrap_or(true),
+    };
     let delivered: std::collections::HashSet<String> = engine.follower.lock().unwrap().as_ref().map(|f| f.delivered.lock().unwrap().clone()).unwrap_or_default();
-    let (lines, ids) = engine.read(|st| {
-        let pending: Vec<&Notification> = st.pending_for(agent).into_iter().filter(|n| !delivered.contains(&n.id)).collect();
+    let recent: std::collections::HashSet<String> = {
+        let live = engine.live.lock().unwrap();
+        live.urgent.iter().filter(|(k, t)| k.starts_with(&format!("{agent}\u{1}")) && now - **t < quiet_ms()).map(|(k, _)| k.split('\u{1}').nth(1).unwrap_or("").to_string()).collect()
+    };
+    // a subject the agent heard about within the quiet period waits for the digest, whether it
+    // went out as urgent or with a step on its file: the agent already knows that file is busy
+    // (so is a file it already heard news about with an earlier step: one heads-up per file per
+    // quiet period, however many branches change it; the rest comes with the digest)
+    let fresh = |n: &Notification| n.key.is_empty() || !recent.contains(&n.key);
+    let urgent = |n: &Notification| n.severity == "high" && fresh(n);
+    let (lines, ids, digest, told) = engine.read(|st| {
+        let about_focus = |n: &Notification| focus.map(|f| n.refs.iter().any(|r| f.contains(r))).unwrap_or(true) && fresh(n) && !n.refs.iter().any(|r| recent.contains(&format!("@{r}")));
+        let pending: Vec<&Notification> = st.pending_for(agent).into_iter().filter(|n| !delivered.contains(&n.id)).filter(|n| due || urgent(n) || about_focus(n)).collect();
+        let mut told: Vec<String> = pending.iter().take(max).filter(|n| !n.key.is_empty()).map(|n| n.key.clone()).collect();
+        if !due {
+            // news that went out with a step on its file: the file has had its heads-up
+            told.extend(pending.iter().take(max).filter(|n| n.severity != "high").flat_map(|n| n.refs.iter().filter(|r| focus.map(|f| f.contains(r)).unwrap_or(false)).map(|r| format!("@{r}"))));
+        }
+        let digest = due && pending.iter().any(|n| n.severity != "high");
         let mut lines = Vec::new();
         let mut ids = Vec::new();
         for n in pending.iter().take(max) {
@@ -293,8 +556,21 @@ pub fn deliver(engine: &Engine, agent: &str, max: usize) -> String {
         if pending.len() > max {
             lines.push(format!("… {} more: call state_sync", pending.len() - max));
         }
-        (lines, ids)
+        (lines, ids, digest, told)
     });
+    {
+        let mut live = engine.live.lock().unwrap();
+        if digest || focus.is_none() {
+            live.digest.insert(agent.to_string(), now);
+        }
+        for k in told {
+            live.urgent.insert(format!("{agent}\u{1}{k}"), now);
+        }
+        if live.urgent.len() > 50_000 {
+            let q = quiet_ms();
+            live.urgent.retain(|_, t| now - *t < q);
+        }
+    }
     if ids.is_empty() {
         return String::new();
     }
@@ -474,10 +750,26 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     }
     let (agent, info, mut bodies) = ensure_agent_as(engine, kind, &session, &cwd, role, hook == "SessionStart" || hook == "UserPromptSubmit");
     let idem = v.get("tool_use_id").and_then(|x| x.as_str()).map(|t| format!("{kind}:{session}:{hook}:{t}"));
+    // every hook is a sign of life: it keeps this session's locks (and its family's) leased
+    if hook != "SessionEnd" {
+        bodies.extend(renewals(engine, &agent, kind, &session));
+    }
 
     // ---- telemetry
     let mut target = String::new();
     let paths = tool_paths(&tool, &input);
+    // what this step works on: news about these goes out now, the rest waits for a digest
+    let focus: Vec<String> = info
+        .as_ref()
+        .map(|i| {
+            let mut f: Vec<String> = paths.iter().map(|(p, _)| p.clone()).collect();
+            if let Some(cmd) = shell_command(&input) {
+                f.extend(shell_writes(&cmd));
+                f.extend(shell_reads(&cmd));
+            }
+            f.iter().filter_map(|p| git::rel_path(i, p, &cwd).map(|r| crate::index::file_res(&i.repo, &r))).collect()
+        })
+        .unwrap_or_default();
     if let Some((p, _)) = paths.first() {
         target = p.clone();
     } else if let Some(c) = shell_command(&input) {
@@ -532,41 +824,62 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                 }
             }
             if let Some(i) = &info {
+                // every file this call would change: the edit tools' paths, and what a shell
+                // command visibly writes (redirections, sed -i, mv, rm, tee…)
+                let mut targets: Vec<String> = paths.iter().filter(|(_, w)| *w).map(|(p, _)| p.clone()).collect();
+                if let Some(cmd) = shell_command(&input) {
+                    targets.extend(shell_writes(&cmd));
+                }
+                let now = now_ms();
                 let mut warn = Vec::new();
-                for (p, w) in &paths {
-                    if !w {
-                        continue;
-                    }
+                for p in &targets {
                     let Some(rel) = git::rel_path(i, p, &cwd) else { continue };
                     let res = crate::index::file_res(&i.repo, &rel);
-                    let mut frozen: Option<String> = None;
-                    engine.read(|st| {
-                        for c in st.claims.values() {
-                            if c.agent != agent && c.mode == "exclusive" && claim_covers(&c.resource, &res) {
-                                if crate::reactor::is_operator(&c.agent) {
-                                    frozen = Some(format!("[state] {} is frozen by the human{}. Do not edit it; work around it or ask.", short(&res), if c.reason.is_empty() { String::new() } else { format!(" ({})", c.reason) }));
-                                } else {
-                                    warn.push(format!("{} is locked by {} ({}). Editing it will open a problem for both of you.", short(&res), st.agent_label(&c.agent), c.reason));
-                                }
-                            }
+                    // (refusal, the claim it waits for)
+                    let refusal: Option<(String, Option<String>)> = engine.read(|st| {
+                        let c = st.blocking_claim_for(&agent, kind, &session, &res, now)?;
+                        let why = if c.reason.is_empty() { String::new() } else { format!(" ({})", c.reason) };
+                        if crate::reactor::is_operator(&c.agent) {
+                            return Some((format!("[state] {} is frozen by {}{why}. Do not change it; work around it or ask.", short(&res), st.agent_label(&c.agent)), None));
                         }
+                        let holder = st.agent_label(&c.agent);
+                        let mins = ((c.expires - now) / 60_000).max(1);
+                        let until = if c.lease_ms > 0 { format!("held while it keeps working, and freed {} min after it stops", c.lease_ms / 60_000) } else { format!("for about {mins} more min") };
+                        if engine.locks_block.load(Relaxed) {
+                            Some((format!("[state] {} is locked by {holder}{why}, {until}. Do not change it now: work on something else (you will be told when it frees); if there is nothing else, wait for it with state_claim and wait_s; or ask {holder} with state_tell.", short(&res)), Some(c.id.clone())))
+                        } else {
+                            warn.push(format!("{} is locked by {holder}{why}. Editing it will open a problem for both of you.", short(&res)));
+                            None
+                        }
+                    });
+                    if let Some((text, claim)) = refusal {
+                        if let Some(claim) = claim {
+                            let _ = engine.commit(&agent, None, vec![Body::ClaimBlocked { agent: agent.clone(), claim, resource: res.clone() }]);
+                        }
+                        engine.metrics.refused.fetch_add(1, Relaxed);
+                        engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
+                        return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
+                    }
+                    engine.read(|st| {
                         if let Some(ts) = st.touches.get(&res) {
-                            for (o, t) in ts {
-                                if *o != agent && t.last_write > now_ms() - crate::engine::OVERLAP_WINDOW && st.agents.get(o).map(|a| a.status != "ended").unwrap_or(false) {
-                                    warn.push(format!("{} was edited recently by {} on another branch — expect a merge conflict.", short(&res), st.agent_label(o)));
-                                }
+                            let mut who: Vec<String> = ts
+                                .iter()
+                                .filter(|(o, t)| **o != agent && !st.same_family(o, &agent) && t.last_write > now - crate::engine::OVERLAP_WINDOW && st.agents.get(*o).map(|a| a.status != "ended").unwrap_or(false))
+                                .map(|(o, _)| st.agent_label(o))
+                                .collect();
+                            if !who.is_empty() {
+                                let n = who.len();
+                                who.truncate(3);
+                                let more = if n > 3 { format!(" and {} more", n - 3) } else { String::new() };
+                                warn.push(format!("{} was edited recently by {}{more} on other branches — expect a merge conflict.", short(&res), who.join(", ")));
                             }
                         }
                     });
-                    if let Some(text) = frozen {
-                        return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
-                    }
                 }
                 // say it once per agent and file, not on every edit (an answer the agent never shows
                 // its model marks nothing: Antigravity and Grok Build would lose the warning)
                 if !hold {
                     let mut live = engine.live.lock().unwrap();
-                    let now = now_ms();
                     warn.retain(|w| {
                         let k = format!("{agent}\u{1}{w}");
                         let fresh = live.warned.get(&k).map(|t| now - t > 10 * 60 * 1000).unwrap_or(true);
@@ -577,15 +890,11 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                     });
                 }
                 if !warn.is_empty() {
-                    let text = format!("[state] {}", warn.join(" "));
-                    if engine.strict && warn.iter().any(|w| w.contains("locked")) {
-                        return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
-                    }
-                    context = text;
+                    context = format!("[state] {}", warn.join(" "));
                 }
             }
             if context.is_empty() && !hold {
-                context = deliver(engine, &agent, 4);
+                context = deliver_for(engine, &agent, 4, Some(&focus));
             }
         }
         "PostToolUse" => {
@@ -624,7 +933,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                 eprintln!("commit failed: {e}");
             }
             if !hold {
-                context = deliver(engine, &agent, 4);
+                context = deliver_for(engine, &agent, 4, Some(&focus));
             }
         }
         "Stop" | "SubagentStop" => {
@@ -649,7 +958,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         "Notify" => {
             let _ = engine.commit(&agent, None, bodies);
             if !hold {
-                context = deliver(engine, &agent, 4);
+                context = deliver_for(engine, &agent, 4, Some(&focus));
             }
         }
         _ => {
@@ -658,6 +967,29 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     }
     engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
     reply(&hook, &context)
+}
+
+/// Leases of this agent's family that are past half their time: renewed from now. Asked at most
+/// once per 30 s per claim from this machine (an edge sees its own renewal only after a round trip).
+fn renewals(engine: &Engine, agent: &str, kind: &str, session: &str) -> Vec<Body> {
+    let now = now_ms();
+    let family = session.split('/').next().unwrap_or(session);
+    let due: Vec<(String, Ms)> = engine.read(|st| st.claims.values().filter(|c| c.lease_ms > 0 && c.expires - now < c.lease_ms / 2 && st.in_family(&c.agent, kind, family)).map(|c| (c.id.clone(), c.lease_ms)).collect());
+    if due.is_empty() {
+        return vec![];
+    }
+    let mut live = engine.live.lock().unwrap();
+    live.renewed.retain(|_, t| now - *t < 10 * 60_000);
+    due.into_iter()
+        .filter(|(id, _)| {
+            let fresh = live.renewed.get(id).map(|t| now - t > 30_000).unwrap_or(true);
+            if fresh {
+                live.renewed.insert(id.clone(), now);
+            }
+            fresh
+        })
+        .map(|(id, lease)| Body::ClaimRenewed { id, agent: agent.to_string(), expires: now + lease })
+        .collect()
 }
 
 /// Agents record decisions themselves; this only reminds them. If during the turn that just ended
@@ -691,26 +1023,52 @@ pub fn briefing(engine: &Engine, agent: &str) -> String {
 
 /// The briefing without delivering anything (safe for anyone to read).
 pub fn briefing_text(engine: &Engine, agent: &str) -> String {
+    briefing_sized(engine, agent, 8, BRIEFING_MAX)
+}
+
+/// The briefing with room for `rows` agents and locks, cut to `max` bytes (state_overview asks
+/// for more than the session-start briefing gets).
+pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> String {
     engine.read(|st| {
         let me = st.agents.get(agent);
         let repo = me.and_then(|a| a.repo.clone());
         let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; before editing shared files → state_claim.", st.version, st.agent_label(agent))];
-        let others: Vec<String> = st
+        // with many agents the briefing names the few that matter to this one (same folder or
+        // branch, the files it said it will work on) and counts the rest: it must stay short
+        let mine: Vec<String> = me.and_then(|a| a.intention.as_ref()).map(|i| i.resources.clone()).unwrap_or_default();
+        let (wt, branch) = (me.and_then(|a| a.worktree.clone()), me.and_then(|a| a.branch.clone()));
+        let mut others: Vec<(u8, Ms, String)> = st
             .active_agents()
-            .filter(|a| a.id != agent && (repo.is_none() || a.repo == repo))
+            .filter(|a| a.id != agent && !st.same_family(&a.id, agent) && (repo.is_none() || a.repo == repo))
             .map(|a| {
+                let near = a.intention.as_ref().map(|i| i.resources.iter().any(|r| mine.contains(r))).unwrap_or(false);
+                let rank = if wt.is_some() && a.worktree == wt { 0 } else if near { 1 } else if branch.is_some() && a.branch == branch { 2 } else { 3 };
                 let what = a.intention.as_ref().map(|i| format!(": \"{}\"", clip(&i.text, 100))).unwrap_or_default();
-                format!("- {} [{}] on {}{}", a.name, a.status, a.branch.clone().unwrap_or_default(), what)
+                (rank, a.last_seen, format!("- {} [{}] on {}{}", a.name, a.status, a.branch.clone().unwrap_or_default(), what))
             })
             .collect();
+        others.sort_by_key(|(rank, seen, _)| (*rank, std::cmp::Reverse(*seen)));
         if !others.is_empty() {
-            out.push(format!("Agents:\n{}", others.join("\n")));
+            let n = others.len();
+            let mut lines: Vec<String> = others.into_iter().take(rows).map(|x| x.2).collect();
+            if n > rows {
+                lines.push(format!("- … and {} more agents ({})", n - rows, if rows < 30 { "state_overview lists more" } else { "the dashboard lists them all" }));
+            }
+            out.push(format!("Agents ({n}):\n{}", lines.join("\n")));
         }
-        let claims: Vec<String> = st.claims.values().filter(|c| c.agent != agent).map(|c| format!("- {} {} by {} ({})", short(&c.resource), c.mode, st.agent_label(&c.agent), c.reason)).collect();
+        let mut claims: Vec<(bool, String)> = st.claims.values().filter(|c| c.agent != agent && !st.same_family(&c.agent, agent)).map(|c| (!mine.contains(&c.resource), format!("- {} {} by {} ({})", short(&c.resource), c.mode, st.agent_label(&c.agent), c.reason))).collect();
+        claims.sort();
         if !claims.is_empty() {
-            out.push(format!("Claimed:\n{}", claims.join("\n")));
+            let n = claims.len();
+            let mut lines: Vec<String> = claims.into_iter().take(rows).map(|x| x.1).collect();
+            if n > rows {
+                lines.push(format!("- … and {} more (an edit to a locked file is refused with who holds it)", n - 8));
+            }
+            out.push(format!("Claimed ({n}):\n{}", lines.join("\n")));
         }
-        let conflicts: Vec<String> = st.conflicts.values().filter(|c| c.status == "open").take(5).map(|c| format!("- {} {}", c.id, c.title)).collect();
+        let mut open: Vec<&Conflict> = st.conflicts.values().filter(|c| c.status == "open").collect();
+        open.sort_by_key(|c| (!c.agents.iter().any(|a| a == agent), std::cmp::Reverse(c.created)));
+        let conflicts: Vec<String> = open.iter().take(5).map(|c| format!("- {} {}", c.id, c.title)).collect();
         if !conflicts.is_empty() {
             out.push(format!("Open conflicts:\n{}", conflicts.join("\n")));
         }
@@ -731,6 +1089,22 @@ pub fn briefing_text(engine: &Engine, agent: &str) -> String {
         if !ms.is_empty() {
             out.push(format!("Knowledge:\n{}", ms.join("\n")));
         }
-        out.join("\n")
+        // Claude Code moves hook context over 10,000 characters to a file and shows the agent a
+        // preview, so the briefing (and the news delivered with it) must stay well under that
+        fit(out.join("\n"), max)
     })
+}
+
+const BRIEFING_MAX: usize = 6_000;
+
+/// Cut text to at most `max` bytes at a line boundary, saying where the rest is.
+fn fit(text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+    let mut cut = text[..max].rfind('\n').unwrap_or(0);
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}\n… (cut to fit; state_overview has the rest)", &text[..cut])
 }

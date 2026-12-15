@@ -114,6 +114,12 @@ tokens. See [Security and data](security.md).
 
 Lists the workspaces on this server.
 
+### `state cloud tokens WORKSPACE`, `state cloud revoke WORKSPACE ID|NAME`
+
+Lists a workspace's tokens (id, name, role, created, last used, expiry; never the token itself)
+and revokes one by id or name, at once. A token unused for `STATE_TOKEN_IDLE_DAYS` (default 90)
+stops working by itself.
+
 ## Inspecting
 
 ### `state rpc METHOD [JSON]`
@@ -129,6 +135,16 @@ state rpc memory.recall '{"query": "login api"}'
 ### `state bench [N]` and `state bench scale [FILES WORKTREES AGENTS OPS]`
 
 In-process benchmarks of the fast path and of a large synthetic workspace.
+
+### `state bench swarm [--agents 100] [--minutes 5] [--pace 4] [--edges 0]`
+
+Load test with many agents at once: each simulated agent has its own worktree of a generated
+repository and reads, edits (sometimes changing an exported API), runs shell commands, commits,
+locks files, takes tasks, records decisions and messages others, a tool call every `--pace`
+seconds, over the same HTTP path and timeouts as the real hook. `--edges N` runs a cloud server
+and N edges instead of one daemon. Prints latency per call, hooks that would have timed out, and
+what State put into each agent's context per hour. `tools/swarm-mixed.sh` adds real Claude Code
+agents to the run. See [100 agents at once](scale.md).
 
 ### `state version`
 

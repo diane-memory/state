@@ -18,9 +18,11 @@ agent, or the dashboard.
 - [Your agent as operator](operator.md) — ask in plain words; pause, freeze, wake; supervisors.
 - [Dashboard](dashboard.md) — what each page shows and what you can do there.
 
-## Use cases
+## Field tests
 
 - [Four agents, one game](use-case-four-agents.md) — Claude Code, Codex, Grok Build and Antigravity build a game together through State, with a handoff in 48 seconds.
+- [Fifty agents, one shop](case-fifty-agents.md) — fifty Claude Code agents build one service on one branch: 74 tasks in four minutes for 88 cents, every test passing; every transcript and commit is in one repository.
+- [100 agents at once](scale.md) — one State on one machine answers every agent's step in under 10 ms, and stays about a tenth of what they read.
 
 ## Reference
 

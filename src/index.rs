@@ -7,7 +7,33 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-pub const CODE_EXT: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "vue", "svelte"];
+pub const CODE_EXT: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "py", "pyi", "rs", "go", "vue", "svelte"];
+
+/// Contracts are hashed under a scheme: a contract computed by another scheme (an older State)
+/// is not comparable, so the first version seen under the new one becomes the baseline instead
+/// of a change everyone hears about. `t1`: syntax trees (tree-sitter); none: regular expressions.
+pub const CONTRACT_SCHEME: &str = "t1";
+
+pub fn contract_scheme(c: &str) -> &str {
+    c.split_once(':').map(|x| x.0).unwrap_or("")
+}
+
+/// An export line as a machine that withholds its API shares it: a stable fingerprint, so
+/// changes still show as lines removed and added, but not what they say.
+pub fn api_line(l: &str) -> String {
+    if l.starts_with("api#") {
+        return l.to_string();
+    }
+    format!("api#{}", &hash_hex(l.as_bytes())[..12])
+}
+
+/// Whether two contract hashes can be compared at all (computed by the same scheme).
+pub fn comparable(a: &Option<String>, b: &Option<String>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => contract_scheme(a) == contract_scheme(b),
+        _ => true,
+    }
+}
 const MAX_FILE: u64 = 512 * 1024;
 
 pub fn fnv64(data: &[u8]) -> u64 {
@@ -375,6 +401,92 @@ fn resolve_rs(rel: &str, root: &str, base: &str, path: &[&str], exists: &dyn Fn(
 }
 
 pub fn analyze(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool) -> FileInfo {
+    let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("");
+    // STATE_INDEX=regex: the older scan by regular expressions, kept as an escape hatch
+    if std::env::var("STATE_INDEX").map(|v| v != "regex").unwrap_or(true) {
+        if let Some(fx) = crate::syntax::facts(ext, content) {
+            return from_syntax(rel, content, fx, exists);
+        }
+    }
+    analyze_regex(rel, content, exists)
+}
+
+fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn Fn(&str) -> bool) -> FileInfo {
+    use crate::syntax::Import;
+    let r = rx();
+    let mut info = FileInfo { hash: hash_hex(content.as_bytes()), ..Default::default() };
+    let mut contract = fx.exports;
+    for i in &fx.imports {
+        match i {
+            Import::Js(spec) => {
+                if let Some(p) = resolve_js(rel, spec, exists) {
+                    info.imports.insert(p);
+                }
+            }
+            Import::Py { dots, module, names } => {
+                for p in resolve_py(rel, dots, module, &names.join(","), exists) {
+                    info.imports.insert(p);
+                }
+            }
+        }
+    }
+    // Rust module paths, scanned outside comments and strings
+    if let Some(code) = fx.code_only.as_deref() {
+        if let Some(root) = rs_crate_root(rel, exists) {
+            for c in r.rs_path.captures_iter(code) {
+                let path: Vec<&str> = c[2].split("::").collect();
+                if let Some(p) = resolve_rs(rel, &root, &c[1], &path, exists) {
+                    info.imports.insert(p);
+                }
+            }
+            for c in r.rs_group.captures_iter(code) {
+                for item in c[2].split(',') {
+                    let path: Vec<&str> = item.trim().split("::").map(|x| x.trim()).filter(|x| !x.is_empty() && !x.starts_with('{')).collect();
+                    if !path.is_empty() {
+                        if let Some(p) = resolve_rs(rel, &root, &c[1], &path, exists) {
+                            info.imports.insert(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (m, p) in &fx.routes {
+        if let Some(p) = norm_api(p) {
+            contract.insert(format!("route {m} {p}"));
+            info.api_provided.insert(p);
+        }
+    }
+    // Next.js app router: app/api/x/route.ts exporting GET/POST
+    if rel.contains("/api/") && Path::new(rel).file_stem().map(|s| s == "route").unwrap_or(false) {
+        let route = format!("/{}", Path::new(rel).parent().and_then(|p| p.to_str()).unwrap_or(""));
+        let route = route.split("/app/").last().map(|s| format!("/{}", s.trim_start_matches('/'))).unwrap_or(route);
+        let route = route.trim_start_matches("/app").to_string();
+        if let Some(p) = norm_api(&route.replace('[', ":").replace(']', "")) {
+            let methods: Vec<String> = contract.iter().filter_map(|e| r.next_method.captures(e).map(|c| c[1].to_string())).collect();
+            for m in methods {
+                contract.insert(format!("route {m} {p}"));
+            }
+            info.api_provided.insert(p);
+        }
+    }
+    for u in &fx.api_used {
+        if let Some(p) = norm_api(u) {
+            if !info.api_provided.contains(&p) {
+                info.api_used.insert(p);
+            }
+        }
+    }
+    info.imports.remove(rel);
+    if !contract.is_empty() {
+        let joined: Vec<&str> = contract.iter().map(|s| s.as_str()).collect();
+        info.contract = Some(format!("{CONTRACT_SCHEME}:{}", hash_hex(joined.join("\n").as_bytes())));
+    }
+    info.exports = contract;
+    info
+}
+
+fn analyze_regex(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool) -> FileInfo {
     let r = rx();
     let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("");
     let mut info = FileInfo { hash: hash_hex(content.as_bytes()), ..Default::default() };

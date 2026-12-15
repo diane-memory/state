@@ -122,10 +122,14 @@ impl Accounts {
         // older databases: tokens gained an owner
         match &acc.db {
             Db::Sqlite(_) => {
-                let _ = acc.exec("ALTER TABLE tokens ADD COLUMN owner TEXT", &[]);
+                for col in ["owner TEXT", "expires INTEGER", "revoked INTEGER", "last_used INTEGER"] {
+                    let _ = acc.exec(&format!("ALTER TABLE tokens ADD COLUMN {col}"), &[]);
+                }
             }
             Db::Pg(_) => {
-                let _ = acc.exec("ALTER TABLE state_tokens ADD COLUMN IF NOT EXISTS owner TEXT", &[]);
+                for col in ["owner TEXT", "expires BIGINT", "revoked BIGINT", "last_used BIGINT"] {
+                    let _ = acc.exec(&format!("ALTER TABLE state_tokens ADD COLUMN IF NOT EXISTS {col}"), &[]);
+                }
             }
         }
         Ok(acc)
@@ -265,6 +269,41 @@ impl Accounts {
         self.create_token_for(ws, name, role, None)
     }
 
+    /// A token that stops working after `days` (0 = only the idle limit applies).
+    pub fn create_token_expiring(&mut self, ws: &str, name: &str, role: &str, days: i64) -> Result<String, String> {
+        let t = self.create_token_plain(ws, name, role)?;
+        if days > 0 {
+            let at = crate::model::now_ms() + days * 86_400_000;
+            self.exec(&format!("UPDATE {} SET expires=$1 WHERE hash=$2", self.tokens_table()), &[Val::I(at), s(&hash(&t))])?;
+        }
+        Ok(t)
+    }
+
+    /// The workspace's tokens, never their secrets: a short id (the start of the hash), name,
+    /// role, owner, and when it was made, last used, expires, was revoked (ms, 0 = never).
+    pub fn list_tokens(&mut self, ws: &str) -> Result<Vec<Value>, String> {
+        let sql = format!(
+            "SELECT substr(hash,1,12), name, role, COALESCE(owner,''), CAST(created AS TEXT), CAST(COALESCE(last_used,0) AS TEXT), CAST(COALESCE(expires,0) AS TEXT), CAST(COALESCE(revoked,0) AS TEXT) FROM {} WHERE ws=$1 ORDER BY created",
+            self.tokens_table()
+        );
+        let n = |x: &str| x.parse::<i64>().unwrap_or(0);
+        Ok(self
+            .rows(&sql, &[s(ws)])?
+            .into_iter()
+            .map(|r| json!({"id": r[0], "name": r[1], "role": r[2], "owner": if r[3].is_empty() { Value::Null } else { json!(r[3]) }, "created": n(&r[4]), "last_used": n(&r[5]), "expires": n(&r[6]), "revoked": n(&r[7])}))
+            .collect())
+    }
+
+    /// Revoke a workspace's token by id (from `list_tokens`) or name. Returns how many stopped.
+    pub fn revoke_token(&mut self, ws: &str, id_or_name: &str) -> Result<usize, String> {
+        let key = id_or_name.trim();
+        if key.len() < 4 {
+            return Err("name a token by its id (at least 4 characters) or its name".into());
+        }
+        let sql = format!("UPDATE {} SET revoked=$1 WHERE ws=$2 AND COALESCE(revoked,0)=0 AND (substr(hash,1,{})=$3 OR name=$3)", self.tokens_table(), key.len().min(64));
+        self.exec(&sql, &[Val::I(crate::model::now_ms()), s(ws), s(key)])
+    }
+
     /// A token that speaks for a person's machine: its agents are that person's.
     pub fn create_token_for(&mut self, ws: &str, name: &str, role: &str, owner: Option<&str>) -> Result<String, String> {
         let t = self.create_token_plain(ws, name, role)?;
@@ -305,18 +344,26 @@ impl Accounts {
         Ok(token)
     }
 
+    /// A token that works: not revoked, not past its expiry, used within the idle limit
+    /// (`STATE_TOKEN_IDLE_DAYS`, default 90; 0 = none). A successful check records the use.
     pub fn check(&mut self, token: &str) -> Option<TokenInfo> {
         let h = hash(token);
-        match &mut self.db {
+        let now = crate::model::now_ms();
+        let idle_days = std::env::var("STATE_TOKEN_IDLE_DAYS").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(90);
+        let idle_since = if idle_days > 0 { now - idle_days * 86_400_000 } else { i64::MIN };
+        let live = "COALESCE(t.revoked,0)=0 AND (COALESCE(t.expires,0)=0 OR t.expires > $2) AND COALESCE(t.last_used, t.created) > $3";
+        let info = match &mut self.db {
             Db::Sqlite(c) => c
-                .query_row("SELECT t.ws, t.name, t.role, t.owner, u.name FROM tokens t LEFT JOIN state_users u ON u.uid = t.owner WHERE t.hash=?1", [h], |r| Ok(TokenInfo { workspace: r.get(0)?, name: r.get(1)?, role: r.get(2)?, owner: r.get(3)?, owner_name: r.get(4)? }))
+                .query_row(&format!("SELECT t.ws, t.name, t.role, t.owner, u.name FROM tokens t LEFT JOIN state_users u ON u.uid = t.owner WHERE t.hash=?1 AND {}", live.replace('$', "?")), rusqlite::params![h, now, idle_since], |r| Ok(TokenInfo { workspace: r.get(0)?, name: r.get(1)?, role: r.get(2)?, owner: r.get(3)?, owner_name: r.get(4)? }))
                 .ok(),
             Db::Pg(c) => c
-                .query_opt("SELECT t.ws, t.name, t.role, t.owner, u.name FROM state_tokens t LEFT JOIN state_users u ON u.uid = t.owner WHERE t.hash=$1", &[&h])
+                .query_opt(&format!("SELECT t.ws, t.name, t.role, t.owner, u.name FROM state_tokens t LEFT JOIN state_users u ON u.uid = t.owner WHERE t.hash=$1 AND {live}"), &[&h, &now, &idle_since])
                 .ok()
                 .flatten()
                 .map(|r| TokenInfo { workspace: r.get(0), name: r.get(1), role: r.get(2), owner: r.get(3), owner_name: r.get(4) }),
-        }
+        }?;
+        let _ = self.exec(&format!("UPDATE {} SET last_used=$1 WHERE hash=$2", self.tokens_table()), &[Val::I(now), s(&h)]);
+        Some(info)
     }
 
     pub fn list(&mut self) -> Vec<(String, String)> {
@@ -340,6 +387,11 @@ pub struct Cloud {
     /// (workspace, agent id) → the token name that speaks for it (agents not on an edge)
     owners: Mutex<HashMap<(String, String), String>>,
     tokens: Mutex<HashMap<String, (TokenInfo, i64)>>,
+    /// hashes of credentials that failed in the last minute: a flood of bad tokens never
+    /// reaches the database
+    bad: Mutex<HashMap<String, i64>>,
+    /// request budgets: credential or client address -> (tokens left, refilled at)
+    budgets: Mutex<HashMap<String, (f64, i64)>>,
     /// Google sign-in (Firebase Auth); None = links and tokens only
     pub firebase: Option<crate::auth::Firebase>,
 }
@@ -357,7 +409,7 @@ impl Cloud {
     pub fn open(dir: PathBuf) -> Result<Arc<Cloud>, String> {
         let db_url = std::env::var("DATABASE_URL").ok().filter(|u| u.starts_with("postgres"));
         let accounts = Accounts::open(&dir, db_url.as_deref())?;
-        Ok(Arc::new(Cloud { dir, db_url, accounts: Mutex::new(accounts), engines: Mutex::new(HashMap::new()), opening: Mutex::new(()), owners: Mutex::new(HashMap::new()), tokens: Mutex::new(HashMap::new()), firebase: crate::auth::Firebase::from_env() }))
+        Ok(Arc::new(Cloud { dir, db_url, accounts: Mutex::new(accounts), engines: Mutex::new(HashMap::new()), opening: Mutex::new(()), owners: Mutex::new(HashMap::new()), tokens: Mutex::new(HashMap::new()), bad: Mutex::new(HashMap::new()), budgets: Mutex::new(HashMap::new()), firebase: crate::auth::Firebase::from_env() }))
     }
 
     /// The workspace's engine, opened (snapshot + replay) on first use and kept warm.
@@ -440,9 +492,43 @@ impl Cloud {
                 return Some(t.clone());
             }
         }
-        let t = self.accounts.lock().unwrap().check(token)?;
+        let h = hash(token);
+        if self.bad.lock().unwrap().get(&h).map(|at| now - at < 60_000).unwrap_or(false) {
+            return None;
+        }
+        let Some(t) = self.accounts.lock().unwrap().check(token) else {
+            let mut bad = self.bad.lock().unwrap();
+            if bad.len() > 10_000 {
+                bad.retain(|_, at| now - *at < 60_000);
+            }
+            bad.insert(h, now);
+            return None;
+        };
         self.tokens.lock().unwrap().insert(token.to_string(), (t.clone(), now));
         Some(t)
+    }
+
+    /// Forget every cached credential: a revoked token stops at its next request, not a minute later.
+    pub fn forget_credentials(&self) {
+        self.tokens.lock().unwrap().clear();
+    }
+
+    /// Token bucket: `rate` requests a second, bursts up to `burst`. False = over budget.
+    pub fn spend(&self, key: &str, rate: f64, burst: f64) -> bool {
+        let now = crate::model::now_ms();
+        let mut b = self.budgets.lock().unwrap();
+        if b.len() > 50_000 {
+            b.retain(|_, (_, at)| now - *at < 600_000);
+        }
+        let (left, at) = b.entry(key.to_string()).or_insert((burst, now));
+        *left = (*left + (now - *at) as f64 / 1000.0 * rate).min(burst);
+        *at = now;
+        if *left >= 1.0 {
+            *left -= 1.0;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -514,7 +600,7 @@ fn gate_sync(c: &Cloud, ws: &str, headers: &HeaderMap, _q: &HashMap<String, Stri
 }
 
 /// Interventions need an operator (or admin) token.
-const OPERATOR_ONLY: &[&str] = &["agent.control", "agent.wake", "lock.freeze", "attention.snooze", "decision.status", "token.create", "hook", "mcp.closed"];
+const OPERATOR_ONLY: &[&str] = &["agent.control", "agent.wake", "lock.freeze", "attention.snooze", "decision.status", "token.create", "token.list", "token.revoke", "hook", "mcp.closed"];
 
 /// Identities only operators (people, or a supervisor they run) may use.
 pub fn reserved(id: &str) -> bool {
@@ -639,11 +725,33 @@ async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
         if role == "admin" && info.role != "admin" {
             return deny(StatusCode::FORBIDDEN, "only an admin can make admin tokens");
         }
-        return match tokio::task::block_in_place(|| c.accounts.lock().unwrap().create_token(&ws, &name, &role)) {
+        let days = p["ttl_days"].as_i64().unwrap_or(0).clamp(0, 3650);
+        return match tokio::task::block_in_place(|| c.accounts.lock().unwrap().create_token_expiring(&ws, &name, &role, days)) {
             Ok(t) => {
                 let join = format!("state join {}/w/{ws}#token={t}", base_url(&headers));
                 Json(json!({"ok": true, "result": {"token": t, "name": name, "role": role, "workspace": ws, "join": join}})).into_response()
             }
+            Err(m) => deny(StatusCode::BAD_REQUEST, &m),
+        };
+    }
+    if method == "token.list" || method == "token.revoke" {
+        if info.role != "admin" {
+            return deny(StatusCode::FORBIDDEN, "only an admin manages tokens");
+        }
+        let p = body["params"].clone();
+        let res = tokio::task::block_in_place(|| {
+            let mut acc = c.accounts.lock().unwrap();
+            if method == "token.list" {
+                acc.list_tokens(&ws).map(|t| json!({"tokens": t}))
+            } else {
+                acc.revoke_token(&ws, p["id"].as_str().or(p["name"].as_str()).unwrap_or("")).map(|n| json!({"revoked": n}))
+            }
+        });
+        if method == "token.revoke" {
+            c.forget_credentials();
+        }
+        return match res {
+            Ok(r) => Json(json!({"ok": true, "result": r})).into_response(),
             Err(m) => deny(StatusCode::BAD_REQUEST, &m),
         };
     }
@@ -976,12 +1084,30 @@ fn text(body: String, ctype: &'static str) -> Response {
 
 /// Prebuilt binaries shipped in the image (STATE_DIST, default /opt/state/dist/<platform>/<name>).
 async fn download(Path(file): Path<String>) -> Response {
+    let dir = std::env::var("STATE_DIST").unwrap_or_else(|_| "/opt/state/dist".into());
+    // the checksums install.sh verifies these downloads against
+    if file == "SHA256SUMS" {
+        let sums = tokio::task::spawn_blocking(move || {
+            let mut out = String::new();
+            for p in ["linux-x86_64", "linux-arm64", "darwin-arm64", "darwin-x86_64"] {
+                for b in ["state", "state-hook"] {
+                    if let Ok(bytes) = std::fs::read(std::path::Path::new(&dir).join(p).join(b)) {
+                        let d = Sha256::digest(&bytes);
+                        out.push_str(&format!("{}  {b}-{p}\n", d.iter().map(|x| format!("{x:02x}")).collect::<String>()));
+                    }
+                }
+            }
+            out
+        })
+        .await
+        .unwrap_or_default();
+        return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=300")], sums).into_response();
+    }
     let ok = ["state", "state-hook"].iter().any(|b| ["linux-x86_64", "linux-arm64", "darwin-arm64", "darwin-x86_64"].iter().any(|p| file == format!("{b}-{p}")));
     if !ok {
         return deny(StatusCode::NOT_FOUND, "no such download");
     }
     let (name, plat) = if let Some(p) = file.strip_prefix("state-hook-") { ("state-hook", p) } else { ("state", file.trim_start_matches("state-")) };
-    let dir = std::env::var("STATE_DIST").unwrap_or_else(|_| "/opt/state/dist".into());
     let path = std::path::Path::new(&dir).join(plat).join(name);
     match tokio::task::spawn_blocking(move || std::fs::read(path)).await.unwrap_or_else(|_| Err(std::io::Error::other("panic"))) {
         Ok(bytes) => ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "public, max-age=300")], bytes).into_response(),
@@ -1027,5 +1153,32 @@ pub fn router(c: St) -> Router {
         .route("/w/:ws/v1/session", post(session))
         .route("/w/:ws/v1/stream", get(stream))
         .route("/w/:ws/mcp", post(mcp))
+        .layer(axum::middleware::from_fn_with_state(c.clone(), limit))
         .with_state(c)
+}
+
+/// The client's address as the proxy in front of us saw it (the last X-Forwarded-For hop: one
+/// the client cannot forge), or "direct".
+fn client_addr(headers: &HeaderMap) -> String {
+    headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).map(|v| v.trim().to_string()).unwrap_or_else(|| "direct".into())
+}
+
+/// Request budgets. A credential (token, session) gets `STATE_RATE_PER_S` requests a second
+/// (default 200) with bursts of ten seconds' worth; anonymous writes (sign-up, sign-in, device
+/// login) get 1 a second per address with bursts of 20. Pages and docs are not limited.
+async fn limit(AxState(c): AxState<St>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let h = req.headers();
+    let rate = std::env::var("STATE_RATE_PER_S").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(200.0);
+    let cred = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).map(|v| format!("t:{}", &hash(v)[..16])).or_else(|| cookie(h, SESSION).map(|v| format!("s:{}", &hash(&v)[..16])));
+    let ok = match cred {
+        Some(k) => c.spend(&k, rate, rate * 10.0),
+        None if req.method() == axum::http::Method::POST => c.spend(&format!("ip:{}", client_addr(h)), 1.0, 20.0),
+        None => true,
+    };
+    if !ok {
+        let mut r = deny(StatusCode::TOO_MANY_REQUESTS, "too many requests: slow down");
+        r.headers_mut().insert(header::RETRY_AFTER, axum::http::HeaderValue::from_static("1"));
+        return r;
+    }
+    next.run(req).await
 }

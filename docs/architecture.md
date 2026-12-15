@@ -49,30 +49,35 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `store.rs` | `state.db` (events, snapshots), `traces.db`; recovery: snapshot + replay, loud failure on unreadable events |
 | `engine.rs` | the single writer: `commit`, `commit_if` (check-and-append under one lock, which makes claims and task grabs atomic), metrics, trace-writer, ticks (claim expiry, idle/ended) |
 | `reactor.rs` | deterministic reactions (see below) |
-| `index.rs` | code index: content hash, **contract** (export surface + HTTP routes), imports, API calls; `dependents` / `dependencies` |
+| `syntax.rs` | tree-sitter parsing (TypeScript/JavaScript, TSX, Vue/Svelte scripts, Python, Rust, Go): exports with their signatures, imports, HTTP routes served and called |
+| `index.rs` | code index: content hash, **contract** (export surface + HTTP routes, versioned so an upgrade of the extractor is not mistaken for an API change), imports, API calls; `dependents` / `dependencies` |
 | `git.rs` | worktrees, branches, commits, dirty files; `observe_write` with a base from persistent state, or from `HEAD` on first encounter |
 | `memory.rs` | notes in the style of the Diane core: fingerprints, dedup, BM25, priorities (importance, confirmations, freshness, status) |
-| `hooks.rs` | Claude Code / Codex hook adapter (one JSON protocol), briefing at session start, notification delivery |
+| `hooks.rs` | Claude Code / Codex hook adapter (one JSON protocol), lock enforcement before writes (edit tools and the files a shell command visibly writes), lease renewal, briefing at session start, notification delivery |
 | `rpc.rs` | internal API shared by HTTP, MCP, and CLI |
 | `mcp.rs` | MCP stdio server: a thin proxy to RPC that attaches fresh notifications to every response |
 | `semantic.rs` | slow path: `Decision:` / `Learned:` markers always; optionally `STATE_LLM=claude`, one Haiku call via `claude -p` per turn, with secret redaction |
 | `view.rs`, `web/index.html` | dashboard snapshot, graph, metrics; a no-build SPA embedded in the binary |
+| `swarm.rs` | `state bench swarm`: many simulated agents against a real daemon, for latency and context-load measurements (see [100 agents at once](scale.md)) |
 
 ## Reactor: fast path rules
 
 | Trigger | Reaction |
 |---|---|
 | write to a file that another agent edited recently | `overlap` conflict, notify both |
-| write to a resource under another agent's exclusive claim | `claim_violation` conflict, notify both; PreToolUse warns in advance (`STATE_STRICT=1` denies) |
-| write to a file that another agent read | notification "changed since you read it" |
-| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges); the diff is computed against the recipient's version; `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
+| write to a resource under another agent's exclusive claim | PreToolUse refuses it (`STATE_LOCKS=warn`: warns); a write that got through anyway (a script, a lagging replica) opens a `claim_violation` conflict and notifies both |
+| an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each |
+| a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |
+| write to a file that another agent in the **same worktree** read | notification "changed since you read it" (another branch's edit does not change the reader's copy) |
+| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges); the diff is computed against the recipient's version; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for; `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
 | decision with the same `topic` but a different `choice` | `contradiction` conflict |
 | decision `supersedes` / withdrawn | the old one → superseded; notes `derived_from` it → `invalid` |
-| task completed / cancelled | dependents are unblocked / `broken_dependency` conflict |
+| task completed / cancelled | dependents are unblocked, and agents without a task of their own are told / `broken_dependency` conflict |
+| agent ended or quiet past the lease | its claimed tasks go back to the backlog |
 | session ended | its claims are released |
-| human directive | notification to all agents or to one |
+| message | a human's message, or one addressed to an agent, is urgent; an agent's message to everyone is news |
 
 ## When a dependency problem counts as resolved
 
@@ -109,13 +114,64 @@ agent works on that machine.
 - **Long-poll `state.wait`** holds a request until new events appear (up to 55 s) and responds
   with the changes and the size of the attention queue.
 
+## How news reaches an agent
+
+Every notification has a severity and a subject (the files it is about). Delivery decides when it
+enters an agent's context, because with many agents most news is about someone else's work:
+
+- **Urgent** (`[act]`: a human's message, a lock taken away, a deadlock, an API change already in
+  the agent's own copy) goes out on the agent's next step. The same subject is urgent once per
+  quiet period; later changes to it wait.
+- **About what the step works on**: news whose subject is a file the current tool call reads or
+  writes (or the code that depends on it) goes out with that step: an API change on another
+  branch arrives when the agent opens the code that calls it.
+- **Everything else** waits for a digest: at the next prompt, on `state_sync`, or after
+  `STATE_QUIET_MIN` minutes (default 10), at most a few lines at a time.
+
+Repeated news about one subject coalesces (a later notice replaces an undelivered earlier one),
+and lists of agents are cut to "A, B, C and 4 more". Measured with 100 simulated agents, this
+keeps what State adds to an agent's context to about 1% of what the agent itself reads (see
+[100 agents at once](scale.md)).
+
+## Consistency
+
+- **One writer per workspace.** Every change is appended by one writer; claims and task grabs
+  are check-and-append under its lock (`commit_if`), so two agents cannot both get a lock.
+- **In cloud mode the cloud decides.** An edge answers hooks from its local replica in well
+  under a millisecond, but anything that must be decided once (claims, tasks, decisions, locks
+  released for others) is forwarded to the cloud and acknowledged only after the log is durable;
+  epoch fencing stops a second server from forking the log.
+- **What a lagging replica can miss.** An edge's replica may be milliseconds to seconds behind.
+  A lock taken on another machine in that window is not yet known to this machine's
+  `PreToolUse` check, so an edit can slip through; the cloud sees the write and opens a
+  `claim_violation` problem for both agents. Locks are a coordination tool with a post-hoc
+  check, not a mutual-exclusion guarantee across machines.
+- **During a network partition** claims and tasks are unavailable (an agent is told so), while
+  the facts a machine observes queue in its durable outbox and arrive, exactly once, when it
+  reconnects.
+
+## What enforcement can and cannot stop
+
+The `PreToolUse` hook refuses, before the tool runs: edits by a paused agent, edits to a frozen
+file, and edits to a file another session locked (`STATE_LOCKS=block`, the default). It refuses
+shell commands whose writes are visible in the command: redirections, `tee`, `sed -i`,
+`perl -pi`, `mv`, `cp`, `rm`, `touch`, `truncate`, `ln`, `install`, `rsync`, `dd of=`, and git
+commands that rewrite files, including inside `bash -c`.
+
+It cannot see what a program does once it runs: `python script.py` or `npm run codegen` may
+write a locked file. Such writes are caught afterwards by the file watcher and opened as a
+`claim_violation` problem for both agents. Hooks fail open: if the daemon is down or slow (over
+1.5 s), the agent goes on without State rather than hang. Agents without hooks (anything that
+only speaks MCP) are told about locks but not stopped. Hard isolation needs one worktree per
+agent, which State encourages, or an OS sandbox.
+
 ## Rationale and alternatives
 
 **Rust.** A hook runs on every tool call an agent makes, so process startup and latency matter.
 A native binary responds in milliseconds, Node in tens of milliseconds. The daemon keeps state in
 memory without GC pauses and uses a few megabytes. For an MVP, Rust is not overkill: thanks to the
-event model and the single writer, there turned out to be little code (~5k lines including the
-UI). Go would give similar speed but types the event schema more weakly. TypeScript is better for
+event model and the single writer, the code stays small (about 15k lines of Rust, tests
+included, plus the UI). Go would give similar speed but types the event schema more weakly. TypeScript is better for
 the UI but loses on the hot path.
 
 **SQLite + in-memory State instead of a "real" event store.** WAL with `synchronous=NORMAL`
@@ -157,8 +213,8 @@ first characters coincide). The MCP server does not know the session and is iden
 ## Difference from Alike
 
 Alike (alike.dev) builds "multiplayer for agents" on the same stigmergy idea: a shared world in
-which agents leave traces. It is currently closed early access. This prototype differs: it is
-local-first (one binary, no cloud), its fast path is deterministic and works at the level of code
+which agents leave traces. It is currently closed early access. State differs: it is
+local-first (one binary; the cloud is optional), its fast path is deterministic and works at the level of code
 contracts (who depends on what, including across worktrees), and raw telemetry is separate from
 the authoritative log.
 

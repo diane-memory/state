@@ -4,8 +4,25 @@
     {
       "name": "landing",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "8791", "--directory", "web"],
-      "port": 8791, "autoPort": false
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8791",
+        "--directory",
+        "web"
+      ],
+      "port": 8791,
+      "autoPort": false
+    },
+    {
+      "name": "docs",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "STATE_DIR=${TMPDIR:-/tmp}/state-docs-preview STATE_ADDR=127.0.0.1:8792 STATE_PUBLIC_URL=http://localhost:8792 exec target/release/state serve --cloud"
+      ],
+      "port": 8792,
+      "autoPort": false
     }
   ]
 }

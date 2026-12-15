@@ -145,6 +145,18 @@ pub enum Body {
         #[serde(default)]
         resource: String,
     },
+    /// The owner is still working: its lease runs to `expires`.
+    ClaimRenewed {
+        id: String,
+        agent: String,
+        expires: Ms,
+    },
+    /// `agent` was refused an edit or a claim because of `claim`: it waits for it.
+    ClaimBlocked {
+        agent: String,
+        claim: String,
+        resource: String,
+    },
     TaskCreated {
         task: Task,
     },
@@ -267,6 +279,8 @@ impl Body {
             Body::ContractChanged { .. } => "contract_changed",
             Body::ClaimAcquired { .. } => "claim_acquired",
             Body::ClaimReleased { .. } => "claim_released",
+            Body::ClaimRenewed { .. } => "claim_renewed",
+            Body::ClaimBlocked { .. } => "claim_blocked",
             Body::TaskCreated { .. } => "task_created",
             Body::TaskChanged { .. } => "task_changed",
             Body::DecisionRecorded { .. } => "decision_recorded",
@@ -361,6 +375,14 @@ pub struct Claim {
     pub reason: String,
     pub created: Ms,
     pub expires: Ms,
+    /// A claim is a lease: while its owner (or one of its subagents) keeps working, every sign of
+    /// life pushes `expires` to `lease_ms` from now; an agent that crashed or hangs loses it after
+    /// one lease. 0 (claims from before leases, human freezes) means a fixed expiry.
+    #[serde(default)]
+    pub lease_ms: Ms,
+    /// Agents refused an edit or a claim because of this one (-> when, last): told when it frees.
+    #[serde(default)]
+    pub waiters: BTreeMap<String, Ms>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -592,6 +614,10 @@ pub struct State {
     /// attention item id -> hidden until
     #[serde(default)]
     pub snoozed: BTreeMap<String, Ms>,
+    /// Claims released by the step being applied, so the reactor can tell their owner and the
+    /// agents waiting for them. Not part of the persisted state.
+    #[serde(skip)]
+    pub released: BTreeMap<String, Claim>,
 }
 
 const MAX_COMMITS: usize = 300;
@@ -672,9 +698,11 @@ impl State {
                     a.last_seen = ts;
                 }
             }
-            Body::Touched { agent, resource, action, worktree, file, .. } => {
+            Body::Touched { agent, resource, action, worktree, file, via } => {
                 let t = self.touches.entry(resource.clone()).or_default().entry(agent.clone()).or_default();
-                if action == "read" {
+                if via == "sync" {
+                    // a pull or a rebase only moves the baseline (below): it is not the agent's edit
+                } else if action == "read" {
                     t.last_read = ts;
                     t.reads += 1;
                 } else {
@@ -717,7 +745,25 @@ impl State {
                 self.claims.insert(claim.id.clone(), claim.clone());
             }
             Body::ClaimReleased { id, .. } => {
-                self.claims.remove(id);
+                if let Some(c) = self.claims.remove(id) {
+                    if self.released.len() > 64 {
+                        self.released.clear();
+                    }
+                    self.released.insert(id.clone(), c);
+                }
+            }
+            Body::ClaimRenewed { id, agent, expires } => {
+                if let Some(c) = self.claims.get_mut(id) {
+                    c.expires = c.expires.max(*expires);
+                }
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.last_seen = a.last_seen.max(ts);
+                }
+            }
+            Body::ClaimBlocked { agent, claim, .. } => {
+                if let Some(c) = self.claims.get_mut(claim) {
+                    c.waiters.insert(agent.clone(), ts);
+                }
             }
             Body::TaskCreated { task } => {
                 self.tasks.insert(task.id.clone(), task.clone());
@@ -850,7 +896,10 @@ impl State {
                         cc.notified.insert(n.agent.clone());
                     }
                 }
-                self.notifications.insert(n.id.clone(), n.clone());
+                // a withdrawal only takes back what was not delivered yet
+                if n.kind != "withdrawn" {
+                    self.notifications.insert(n.id.clone(), n.clone());
+                }
             }
             Body::Acked { ids, .. } => {
                 for id in ids {
@@ -880,6 +929,42 @@ impl State {
     /// Rebuild what is derived from the agents (a snapshot written before `owners` existed).
     pub fn reindex(&mut self) {
         self.owners = self.agents.values().filter_map(|a| a.owner.clone()).collect();
+    }
+
+    /// A session and its own subagents: one task, one working copy, one set of locks.
+    pub fn same_family(&self, a: &str, b: &str) -> bool {
+        a == b
+            || match (self.agents.get(a), self.agents.get(b)) {
+                (Some(x), Some(y)) => x.family() == y.family() && x.kind == y.kind,
+                _ => false,
+            }
+    }
+
+    /// The exclusive claim that stops `agent` from changing `res`: another session's live lock
+    /// or a human's freeze. Its own claims and its family's never do, nor an expired lease or
+    /// the lock of a session that ended.
+    pub fn blocking_claim(&self, agent: &str, res: &str, now: Ms) -> Option<&Claim> {
+        let (kind, session) = self.agents.get(agent).map(|a| (a.kind.as_str(), a.session.as_str())).unwrap_or(("", ""));
+        self.blocking_claim_for(agent, kind, session, res, now)
+    }
+
+    /// Whether `owner` belongs to the session family (`kind`, top-level session) — known even
+    /// before that agent's first event reached the log (an edge's replica lags its own facts).
+    pub fn in_family(&self, owner: &str, kind: &str, family: &str) -> bool {
+        self.agents.get(owner).map(|a| a.kind == kind && a.family() == family).unwrap_or(false)
+    }
+
+    /// `blocking_claim` for an agent known by its kind and session, which may not be in the log yet.
+    pub fn blocking_claim_for(&self, agent: &str, kind: &str, session: &str, res: &str, now: Ms) -> Option<&Claim> {
+        let family = session.split('/').next().unwrap_or(session);
+        let mine = |owner: &str| owner == agent || self.same_family(owner, agent) || (!family.is_empty() && self.in_family(owner, kind, family));
+        let operator = |id: &str| id == "human" || id.starts_with("human ") || id.starts_with("supervisor");
+        self.claims
+            .values()
+            .filter(|c| c.mode == "exclusive" && c.expires > now && crate::model::claim_covers(&c.resource, res) && !mine(&c.agent))
+            .filter(|c| operator(&c.agent) || self.agents.get(&c.agent).map(|a| a.status != "ended").unwrap_or(false))
+            // a freeze first: it is never negotiable
+            .min_by_key(|c| (!operator(&c.agent), c.created))
     }
 
     pub fn agent_label(&self, id: &str) -> String {

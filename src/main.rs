@@ -39,6 +39,8 @@ mod reactor;
 mod rpc;
 mod semantic;
 mod store;
+mod swarm;
+mod syntax;
 mod up;
 mod view;
 mod wake;
@@ -58,7 +60,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
+    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
     std::process::exit(2)
 }
 
@@ -112,6 +114,7 @@ fn main() {
             }
         }
         Some("install") => install(args.get(1).map(|s| s.as_str()).unwrap_or(".")),
+        Some("bench") if args.get(1).map(|s| s == "swarm").unwrap_or(false) => swarm::run(&args[2..]),
         Some("bench") if args.get(1).map(|s| s == "scale").unwrap_or(false) => {
             let n = |i: usize, d: usize| args.get(i).and_then(|x| x.parse().ok()).unwrap_or(d);
             bench::scale(n(2, 3000), n(3, 10), n(4, 30), n(5, 3000))
@@ -312,6 +315,24 @@ fn cloud_cli(args: &[String]) {
                 println!("{id}\t{name}");
             }
         }
+        Some("tokens") => {
+            let Some(ws) = args.get(1) else { usage() };
+            let when = |ms: i64| if ms == 0 { "-".to_string() } else { format!("{}d ago", (crate::model::now_ms() - ms) / 86_400_000) };
+            println!("id\tname\trole\tcreated\tlast used\tstatus");
+            for t in acc.list_tokens(ws).unwrap_or_else(|e| fail(e)) {
+                let n = |k: &str| t[k].as_i64().unwrap_or(0);
+                let status = if n("revoked") > 0 { "revoked".to_string() } else if n("expires") > 0 && n("expires") < crate::model::now_ms() { "expired".to_string() } else if n("expires") > 0 { format!("expires in {}d", (n("expires") - crate::model::now_ms()) / 86_400_000) } else { "active".to_string() };
+                println!("{}\t{}\t{}\t{}\t{}\t{status}", t["id"].as_str().unwrap_or(""), t["name"].as_str().unwrap_or(""), t["role"].as_str().unwrap_or(""), when(n("created")), when(n("last_used")));
+            }
+        }
+        Some("revoke") => {
+            let (Some(ws), Some(id)) = (args.get(1), args.get(2)) else { usage() };
+            match acc.revoke_token(ws, id) {
+                Ok(0) => fail("no active token with that id or name".to_string()),
+                Ok(n) => println!("revoked {n} token(s); a running server stops honouring them within a minute"),
+                Err(e) => fail(e),
+            }
+        }
         _ => usage(),
     }
 }
@@ -493,7 +514,7 @@ fn install(repo: &str) {
     let mut claude = serde_json::Map::new();
     let mut codex = serde_json::Map::new();
     for ev in events {
-        let m = if ev == "PreToolUse" { Some("Write|Edit|MultiEdit|NotebookEdit|apply_patch") } else { None };
+        let m = if ev == "PreToolUse" { Some("Write|Edit|MultiEdit|NotebookEdit|apply_patch|Bash") } else { None };
         claude.insert(ev.into(), serde_json::json!([hook("claude", ev, m)]));
         codex.insert(ev.into(), serde_json::json!([hook("codex", ev, None)]));
     }

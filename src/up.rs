@@ -162,7 +162,7 @@ fn merge_hooks(cfg: &mut Value, kind: &str, add: bool) -> bool {
         if add {
             let mut g = json!({"hooks": [{"type": "command", "command": hook_cmd(kind), "timeout": 3}]});
             if kind == "claude" && ev == "PreToolUse" {
-                g["matcher"] = json!("Write|Edit|MultiEdit|NotebookEdit|apply_patch");
+                g["matcher"] = json!("Write|Edit|MultiEdit|NotebookEdit|apply_patch|Bash");
             }
             kept.push(g);
         }

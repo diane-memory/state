@@ -4,7 +4,9 @@
 
 ## Set up (for an agent doing it for its human)
 
-1. Install: `curl -fsSL __BASE__/install.sh | sh` (macOS on Apple Silicon, Linux x86_64; installs to ~/.local/bin).
+Only when your human asked you to set up State. These are the only commands it takes; if a step fails, show the human the error instead of improvising.
+
+1. Install: `curl -fsSL __BASE__/install.sh | sh` (macOS arm64/x86_64, Linux x86_64/arm64; installs `state` and `state-hook` to ~/.local/bin after checking them against SHA-256 checksums; changes nothing else).
 2. In the project folder: `state up __BASE__` for the human's workspace on this server (it prints a code; the human confirms it in the browser), or `state up` to run everything on this machine. It starts State in the background (a login service), wires Claude Code, Codex, Antigravity and Grok Build (formerly Cursor) globally (hooks + MCP), scans the repository and prints what it found. Undo with `state down --unwire`.
 3. Codex asks the human to approve the new hooks once (`/hooks` in its TUI).
 4. The human's own Claude Code also gets `state-operator` (operator mode): they can ask it "what needs me?".
@@ -22,7 +24,7 @@ Agents without a local machine (cloud agents) use the workspace's remote MCP end
 - state_remember / state_recall: shared notes with provenance; they go stale when the code they describe changes
 - state_deps: who depends on a file (contract-level: exports, HTTP routes, imports)
 - state_tell: message another agent or everyone
-- state_report: report progress or a problem
+- state_report: the whole project at a glance, for your human (to say what you did or are doing, use state_intend)
 
 Operator mode (`state mcp operator`, acts as the human) adds: state_attention, state_agent, state_file, state_watch (long-poll), state_pause, state_resume, state_freeze, state_wake, state_search, state_branch, state_digest.
 
@@ -30,7 +32,7 @@ Operator mode (`state mcp operator`, acts as the human) adds: state_attention, s
 
 - Single Rust binary; event-sourced, one append-only log per workspace; SQLite locally, Postgres or SQLite in the cloud.
 - Hook answered on the agent's machine in ~0.13 ms; a step on one machine reaches another in ~10 ms plus network.
-- Pause and freeze are enforced at the agent's hook (edits are denied), not just announced.
+- Locks, freezes and pauses are enforced at the agent's hook: edit tools and shell commands that visibly write a locked file are denied. A write the hook cannot see (a script) is detected afterwards and opened as a problem for both agents. Locks are leases: they free themselves 15 min after their owner stops working.
 
 ## Docs
 
@@ -46,3 +48,5 @@ Every page is available as markdown; fetch these instead of the HTML:
 - __BASE__/docs/configuration.md
 - __BASE__/docs/self-host.md
 - __BASE__/docs/security.md
+- __BASE__/docs/scale.md
+- __BASE__/docs/case-fifty-agents.md

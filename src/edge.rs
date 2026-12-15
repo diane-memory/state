@@ -166,8 +166,18 @@ impl Follower {
     }
 
     /// Queue a step for the cloud. Called instead of committing locally.
-    pub fn enqueue(&self, actor: &str, idem: Option<String>, bodies: Vec<Body>) {
-        let index = std::mem::take(&mut *self.pending_index.lock().unwrap());
+    pub fn enqueue(&self, actor: &str, idem: Option<String>, mut bodies: Vec<Body>) {
+        let mut index = std::mem::take(&mut *self.pending_index.lock().unwrap());
+        // what this machine keeps to itself never enters the outbox
+        let w = withhold();
+        if w.any() {
+            bodies.iter_mut().for_each(|b| w.body(b));
+            for d in &mut index {
+                if let Some(f) = d.info.as_mut() {
+                    w.file(f);
+                }
+            }
+        }
         let git: Vec<GitInfoAt> = self.pending_git.lock().unwrap().drain().map(|(cwd, info)| GitInfoAt { cwd, info }).collect();
         if bodies.is_empty() && index.is_empty() && git.is_empty() {
             return;
@@ -428,6 +438,72 @@ impl Follower {
     }
 }
 
+// ---------------------------------------------------------------- what stays on this machine
+
+/// What this machine keeps out of the cloud (`STATE_WITHHOLD`, comma-separated, or `all`):
+/// - `goals`: the line taken from each prompt (and from a TASK.md it points to);
+/// - `plans`: the text of plan items (their count and status still go);
+/// - `commits`: commit subjects and authors (sha, branch, files and times still go);
+/// - `api`: export signatures, sent as fingerprints: other machines still learn *that* an API
+///   changed and who depends on it, not what it says.
+/// Paths, branches and the import graph always go: coordination is about them.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Withhold {
+    pub goals: bool,
+    pub plans: bool,
+    pub commits: bool,
+    pub api: bool,
+}
+
+pub fn withhold() -> Withhold {
+    static W: std::sync::OnceLock<Withhold> = std::sync::OnceLock::new();
+    *W.get_or_init(|| Withhold::parse(&std::env::var("STATE_WITHHOLD").unwrap_or_default()))
+}
+
+impl Withhold {
+    pub fn parse(v: &str) -> Withhold {
+        let has = |k: &str| v.split([',', ' ']).any(|x| x.trim().eq_ignore_ascii_case(k) || x.trim().eq_ignore_ascii_case("all"));
+        Withhold { goals: has("goals"), plans: has("plans"), commits: has("commits"), api: has("api") }
+    }
+
+    pub fn any(&self) -> bool {
+        self.goals || self.plans || self.commits || self.api
+    }
+
+    pub fn body(&self, b: &mut Body) {
+        match b {
+            Body::Intention { text, source, plan, .. } => {
+                if self.goals && source == "prompt" && !text.is_empty() {
+                    *text = "(goal kept on its machine)".into();
+                }
+                if self.plans {
+                    for (i, p) in plan.iter_mut().enumerate() {
+                        p.text = format!("step {}", i + 1);
+                    }
+                }
+            }
+            Body::Commit { commit } if self.commits => {
+                commit.subject.clear();
+                commit.author.clear();
+            }
+            Body::WorktreeState { wt } if self.commits => wt.subject.clear(),
+            Body::Touched { file: Some(f), .. } if self.api => f.exports = f.exports.iter().map(|l| crate::index::api_line(l)).collect(),
+            Body::ContractChanged { removed, added, exports, .. } if self.api => {
+                for v in [removed, added, exports] {
+                    *v = v.iter().map(|l| crate::index::api_line(l)).collect();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn file(&self, f: &mut FileInfo) {
+        if self.api {
+            f.exports = f.exports.iter().map(|l| crate::index::api_line(l)).collect();
+        }
+    }
+}
+
 // ---------------------------------------------------------------- cloud side
 
 /// Kinds of facts an edge may report. Interventions (pause, directives, snoozes) need an
@@ -435,7 +511,7 @@ impl Follower {
 fn allowed_from_edge(b: &Body) -> bool {
     match b {
         Body::Wake { phase, .. } => phase != "requested",
-        Body::AgentSeen { .. } | Body::AgentState { .. } | Body::Intention { .. } | Body::Touched { .. } | Body::ContractChanged { .. } | Body::WorktreeState { .. } | Body::Commit { .. } | Body::Acked { .. } | Body::ConflictChecked { .. } => true,
+        Body::AgentSeen { .. } | Body::AgentState { .. } | Body::Intention { .. } | Body::Touched { .. } | Body::ContractChanged { .. } | Body::WorktreeState { .. } | Body::Commit { .. } | Body::Acked { .. } | Body::ConflictChecked { .. } | Body::ClaimRenewed { .. } | Body::ClaimBlocked { .. } => true,
         _ => false,
     }
 }
@@ -463,6 +539,9 @@ fn body_ok(engine: &Engine, prefix: &str, fresh: &mut HashSet<String>, b: &Body)
         Body::WorktreeState { wt } => wt.path.starts_with(prefix) && wt.agent.as_deref().map(|a| speaks_for(engine, prefix, fresh, a)).unwrap_or(true),
         Body::Commit { commit } => commit.worktree.starts_with(prefix) && commit.agent.as_deref().map(|a| speaks_for(engine, prefix, fresh, a)).unwrap_or(true),
         Body::Wake { agent, .. } => speaks_for(engine, prefix, fresh, agent),
+        // an agent renews only its own family's leases, and only says it waits for itself
+        Body::ClaimRenewed { id, agent, .. } => speaks_for(engine, prefix, fresh, agent) && engine.read(|s| s.claims.get(id).map(|c| s.same_family(&c.agent, agent)).unwrap_or(false)),
+        Body::ClaimBlocked { agent, .. } => speaks_for(engine, prefix, fresh, agent),
         // only about a conflict whose dependent agent works on this machine
         Body::ConflictChecked { id, agent, .. } => speaks_for(engine, prefix, fresh, agent) && engine.read(|s| s.conflicts.get(id).map(|c| c.agents.get(1) == Some(agent)).unwrap_or(false)),
         _ => false,

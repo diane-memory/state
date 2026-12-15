@@ -88,21 +88,47 @@ wake, and an edge cannot push a "requested" wake event.
 
 ## What leaves a machine in cloud mode
 
-The edge sends:
+By default nothing does: `state up` runs State on your machine only. A repository goes to a
+cloud workspace only after you connect it (`state up URL`, `state login`, `state join`).
 
-- **Paths** of files and worktrees, prefixed with the machine name.
+For a connected repository, the edge sends:
+
+- **Paths** of files and worktrees, prefixed with the machine name, and the **import graph**
+  (the repo-relative files each file imports).
 - **The public API of files:** exported names and signatures, the routes a file provides or
-  calls, and the repo-relative files it imports, plus a contract marker. The code index is
-  first sent as a manifest of content hashes; only files the cloud does not know are described.
+  calls, plus a contract hash. The code index is first sent as a manifest of content hashes;
+  only files the cloud does not know are described.
 - **Git state:** worktree status (branches, changed files, ahead/behind) and commit records
   (sha, branch, subject line, author, time, files).
-- **The first non-empty line of each prompt**, clipped to 240 characters, as the agent's stated
-  intention. Plan items and tool targets are clipped to short lengths as well.
-- Agent presence and state, touched files, and conflict checks.
+- **Each prompt's goal:** the first non-empty line of the prompt, clipped to 240 characters (or
+  the first line of a task file such as `TASK.md` the prompt points to), as the agent's stated
+  intention.
+- **Plan items** (TodoWrite steps), clipped to 140 characters each.
+- **Tool targets:** which files a step read or wrote, the first 160 characters of a shell
+  command, and the first line of a tool's error.
+- **What agents write to State on purpose:** decisions, notes (`state_remember`), tasks,
+  messages (`state_tell`), reports and locks, with the text they give.
+- Agent presence and state, and the results of conflict checks.
 
 It does not send file contents or transcripts. With `STATE_LLM=claude` set on a local daemon, a
 model summarizes each finished turn into decisions and notes; the transcript text is redacted and
 minimized for that call and is never stored (see the comments in `src/semantic.rs`).
+
+### Keeping some of it on the machine
+
+`STATE_WITHHOLD` on the machine (comma-separated, or `all`) keeps parts of this out of the
+cloud. It applies before anything enters the outbox:
+
+| Value | What stays on the machine | What still goes |
+|---|---|---|
+| `goals` | the line taken from each prompt | that the agent started a task |
+| `plans` | the text of plan items | their number and status |
+| `commits` | commit subjects and authors | sha, branch, files, time |
+| `api` | export signatures: sent as fingerprints (`api#…`) | that an API changed, and who depends on it |
+
+Paths, branches and the import graph always go: coordination is about them. With `api`
+withheld, other machines still learn that a contract changed and who it affects, but notices
+say "the API changed" instead of showing the new signature.
 
 ## Durability
 
@@ -118,10 +144,23 @@ minimized for that call and is never stored (see the comments in `src/semantic.r
   batch numbers are idempotency keys, so every step arrives exactly once (see
   `demo/outbox_kill_test.sh`).
 
+## Tokens
+
+- Tokens are stored as SHA-256 hashes. `state cloud tokens WS` lists them (id, name, role,
+  created, last used, expiry); `state cloud revoke WS ID|NAME` revokes one at once, and the
+  dashboard's admins can do the same through `token.list` / `token.revoke`.
+- A token can expire (`token.create` with `ttl_days`), and one unused for
+  `STATE_TOKEN_IDLE_DAYS` (default 90) stops working.
+- Every credential has a rate limit (`STATE_RATE_PER_S`, default 200 requests a second with a
+  burst of ten times that); unauthenticated requests get 1 a second per address. Rejected
+  tokens are remembered for a minute, so guessing costs no database work.
+
 ## Not done yet
 
-- No token revocation or expiry; no rate limit and no cache of invalid tokens; workspaces are
-  not unloaded from memory; a shared Postgres pool instead of two connections per workspace.
+- Revoking a token does not cut a dashboard stream that is already open; it ends with the
+  stream's next reconnect.
+- Workspaces are not unloaded from memory; a shared Postgres pool instead of two connections
+  per workspace.
 - Reading old history from Postgres runs under the writer lock. It is not a hot path, but under
   load it must be moved out.
 - After a cloud restart the code index comes back as worktrees become active. The manifest

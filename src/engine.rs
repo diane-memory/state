@@ -16,6 +16,20 @@ use tokio::sync::broadcast;
 pub const OVERLAP_WINDOW: Ms = 2 * 3600 * 1000;
 pub const READ_DEDUP: Ms = 30 * 60 * 1000;
 pub const WRITE_DEDUP: Ms = 10 * 60 * 1000;
+/// How long a lock outlives its owner's last sign of life (`STATE_LEASE_S`, default 15 min).
+pub fn lease_ms() -> Ms {
+    std::env::var("STATE_LEASE_S").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(15 * 60).clamp(30, 24 * 3600) * 1000
+}
+
+/// `STATE_LOCKS=warn|block`; the older `STATE_STRICT=0|1` still works.
+pub fn locks_block() -> bool {
+    match std::env::var("STATE_LOCKS").map(|v| v.to_ascii_lowercase()) {
+        Ok(v) if v == "warn" || v == "advisory" => false,
+        Ok(v) if v == "block" || v == "strict" => true,
+        _ => std::env::var("STATE_STRICT").map(|v| v != "0").unwrap_or(true),
+    }
+}
+
 pub const IDLE_AFTER: Ms = 15 * 60 * 1000;
 pub const ENDED_AFTER: Ms = 3 * 3600 * 1000;
 const SNAPSHOT_EVERY: usize = 2000;
@@ -27,6 +41,8 @@ pub struct Metrics {
     pub traces_written: AtomicU64,
     pub traces_merged: AtomicU64,
     pub traces_dropped: AtomicU64,
+    /// edits refused at the hook (a lock or a freeze)
+    pub refused: AtomicU64,
     pub trace_bytes: AtomicU64,
     pub events: AtomicU64,
     pub event_bytes: AtomicU64,
@@ -75,6 +91,13 @@ pub struct Live {
     pub latencies_us: VecDeque<u64>,
     pub commit_us: VecDeque<u64>,
     pub warned: HashMap<String, Ms>,
+    /// claim id -> when this machine last asked to renew it (an edge's replica lags its own asks)
+    pub renewed: HashMap<String, Ms>,
+    /// agent -> when it last got the news that was neither urgent nor about what it was doing
+    pub digest: HashMap<String, Ms>,
+    /// agent + coalescing key -> when it was last delivered as urgent: the same subject is urgent
+    /// once per quiet period, later changes to it wait for the digest
+    pub urgent: HashMap<String, Ms>,
     /// the shape of the last hook payloads (field names and small identifiers, never contents),
     /// to see what each agent actually sends
     pub shapes: VecDeque<serde_json::Value>,
@@ -123,7 +146,8 @@ pub struct Engine {
     pub git_cache: Mutex<HashMap<String, (Ms, Option<crate::git::GitInfo>)>>,
     pub scan_tx: Mutex<Option<tokio::sync::mpsc::Sender<String>>>,
     pub semantic_tx: Mutex<Option<tokio::sync::mpsc::Sender<crate::semantic::Job>>>,
-    pub strict: bool,
+    /// Another session's lock refuses the edit (the default), or only warns (`STATE_LOCKS=warn`).
+    pub locks_block: std::sync::atomic::AtomicBool,
     pub scan_lock: Mutex<()>,
     /// the last dashboard snapshot, serialized: (log version, built at, body)
     pub snap_cache: Mutex<Option<(Seq, Ms, axum::body::Bytes)>>,
@@ -227,7 +251,7 @@ impl Engine {
             git_cache: Mutex::new(HashMap::new()),
             scan_tx: Mutex::new(None),
             semantic_tx: Mutex::new(None),
-            strict: std::env::var("STATE_STRICT").map(|v| v == "1").unwrap_or(false),
+            locks_block: std::sync::atomic::AtomicBool::new(locks_block()),
             scan_lock: Mutex::new(()),
             snap_cache: Mutex::new(None),
             wakes: Mutex::new(Default::default()),
@@ -540,12 +564,16 @@ impl Engine {
 
     /// Periodic housekeeping: expire claims, mark idle agents.
     pub fn tick(&self) {
-        let now = now_ms();
+        self.tick_at(now_ms())
+    }
+
+    pub fn tick_at(&self, now: Ms) {
         let bodies = self.read(|s| {
             let mut b = Vec::new();
             for c in s.claims.values() {
                 if c.expires > 0 && c.expires < now {
-                    b.push(Body::ClaimReleased { id: c.id.clone(), by: "system".into(), reason: "expired".into(), resource: c.resource.clone() });
+                    let reason = if c.lease_ms > 0 { format!("expired: no sign of life from its owner for {} min", c.lease_ms / 60_000) } else { "expired".into() };
+                    b.push(Body::ClaimReleased { id: c.id.clone(), by: "system".into(), reason, resource: c.resource.clone() });
                 }
             }
             // notes nobody stands behind any more leave the working set (they stay in the log and
@@ -569,7 +597,7 @@ impl Engine {
                 if wts.is_empty() {
                     continue;
                 }
-                let carrying = wts.iter().filter(|w| s.worktrees.get(**w).map(|w| w.ahead > 0 || w.dirty.iter().any(|d| d.path == rel)).unwrap_or(true)).count();
+                let carrying = wts.iter().filter(|w| s.worktrees.get(**w).map(|w| w.ahead > 0 || w.unpushed > 0 || w.dirty.iter().any(|d| d.path == rel)).unwrap_or(true)).count();
                 let editing = c.agents.iter().filter_map(|a| s.agents.get(a)).filter(|a| a.status == "active" && a.last_seen > now - 15 * 60_000).count();
                 let note = if wts.len() == 1 && editing < 2 {
                     "Only one session in this folder is still editing the file."
@@ -581,6 +609,19 @@ impl Engine {
                     continue;
                 };
                 b.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: note.into() });
+            }
+            // a task is a lease too: its agent (or its subagents) must keep working on it
+            let lease = lease_ms();
+            for t in s.tasks.values() {
+                let Some(a) = t.assignee.as_deref().filter(|_| t.status == "claimed") else { continue };
+                if crate::reactor::is_operator(a) || !s.agents.contains_key(a) {
+                    continue;
+                }
+                let seen = s.agents.values().filter(|x| s.same_family(&x.id, a)).map(|x| x.last_seen).max().unwrap_or(0);
+                if seen < now - lease && t.updated < now - lease {
+                    b.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: Some(String::new()), note: Some(format!("reopened: {} did nothing for {} min", s.agent_label(a), lease / 60_000)), by: "system".into() });
+                    b.push(crate::reactor::notify(a, "task_lost", "high", format!("Your task {} ({}) went back to the backlog after {} min without activity. If you are still on it, claim it again (state_task action=claim) before going on.", t.id, t.title, lease / 60_000), vec![], format!("task-lost:{}", t.id)));
+                }
             }
             for a in s.agents.values() {
                 if a.status == "active" && a.last_seen < now - IDLE_AFTER {

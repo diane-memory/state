@@ -70,7 +70,7 @@ Agents without a machine of their own use the workspace's remote MCP endpoint
 | traces | every tool call, raw, kept apart from the log |
 | steps | what each agent is doing, its plan, what it did after it was told something |
 | decisions | who chose what and why; contradictions are caught |
-| locks | claimed and frozen files, enforced at the agent's hook (the edit is refused) |
+| locks | claimed and frozen files: edits and shell writes to them are refused at the agent's hook; leases free themselves when their owner stops |
 | dependencies | whose code calls whose API, across branches, repositories and machines |
 | notes | shared knowledge with provenance; goes stale when the code it describes changes, archived when nobody stands behind it |
 | history | one append-only log per workspace: replay any moment |

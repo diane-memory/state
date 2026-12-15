@@ -80,9 +80,12 @@ fn dependency_then_change() {
     assert!(note.contains("gained `tenantId: string`") && note.contains("LoginForm.tsx"), "{note}");
     assert!(conflict.is_some());
     assert_eq!(stale.as_deref(), Some("stale"));
-    // the next hook delivers it; adapting the dependent closes the conflict
+    // it comes from another branch, so it is not urgent: an unrelated step does not carry it, the
+    // next step on the code that depends on it does; adapting the dependent closes the conflict
     let out = hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "b1", "tool_input": {"command": "ls"}}));
-    assert!(out.contains("tenantId"), "{out}");
+    assert!(!out.contains("tenantId"), "{out}");
+    let out = hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r1", "tool_input": {"file_path": format!("{}/web/src/LoginForm.tsx", f.u)}}));
+    assert!(out.contains("tenantId") && out.contains("[check]"), "{out}");
     std::fs::write(Path::new(&f.u).join("web/src/LoginForm.tsx"), "import type { LoginRequest } from '../../server/auth';\nconst tenantId = '';\nfetch('/api/auth/login');\n").unwrap();
     hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_use_id": "w2", "tool_input": {"file_path": format!("{}/web/src/LoginForm.tsx", f.u)}}));
     let open: Vec<String> = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open").map(|c| format!("{} {:?} {:?}", c.title, c.agents, c.resources)).collect());
@@ -533,4 +536,382 @@ fn review_fixes_hold() {
     e.tick();
     let overlaps = e.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count());
     assert_eq!(overlaps, 0, "one editor left: nothing to coordinate");
+}
+
+fn pre(f: &Fixture, kind: &str, sid: &str, cwd: &str, tool: &str, input: serde_json::Value) -> String {
+    hook(&f.engine, kind, sid, cwd, json!({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input}))
+}
+
+#[test]
+fn shell_writes_are_seen() {
+    let w = crate::hooks::shell_writes;
+    assert_eq!(w("echo hi > server/auth.ts"), vec!["server/auth.ts"]);
+    assert_eq!(w("cat a.txt >> b.txt 2>&1"), vec!["b.txt"]);
+    assert_eq!(w("sed -i 's/a/b/' x.ts y.ts"), vec!["x.ts", "y.ts"]);
+    assert_eq!(w("sed -i.bak -e 's/a/b/' x.ts"), vec!["x.ts"]);
+    assert_eq!(w("bash -lc \"cd web && tee src/a.ts < /dev/null\""), vec!["src/a.ts"]);
+    assert_eq!(w("mv old.ts new.ts && rm -f gone.ts"), vec!["gone.ts", "new.ts", "old.ts"]);
+    assert_eq!(w("cp a.ts b/c.ts"), vec!["b/c.ts"]);
+    assert_eq!(w("git checkout -- server/auth.ts"), vec!["server/auth.ts"]);
+    assert_eq!(w("perl -pi -e 's/x/y/' f.rs"), vec!["f.rs"]);
+    assert_eq!(w("FOO=1 sudo truncate -s0 log.txt"), vec!["log.txt"]);
+    // reads, /dev/null and here-document bodies are not writes
+    assert!(w("cat server/auth.ts | grep x > /dev/null").is_empty());
+    assert!(w("rg foo src; ls -la").is_empty());
+    assert_eq!(w("cat > notes.md <<'EOF'\nrm -rf important.ts\necho x > other.ts\nEOF"), vec!["notes.md"]);
+}
+
+#[test]
+fn locks_block_other_sessions_but_not_their_own_subagents() {
+    let f = fixture("lk");
+    let a = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "adding tenantId"})).unwrap();
+    assert_eq!(a["granted"], json!(true));
+    assert_eq!(a["lease"], json!(true));
+    // another session: the edit tool and a shell write are both refused, and it waits for the lock
+    let edit = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/auth.ts", f.u)}));
+    assert!(edit.contains("\"deny\"") && edit.contains("adding tenantId"), "{edit}");
+    let shell = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "sed -i 's/a/b/' server/auth.ts"}));
+    assert!(shell.contains("\"deny\""), "{shell}");
+    let read = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "cat server/auth.ts"}));
+    assert!(!read.contains("\"deny\""), "{read}");
+    let other = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/web/src/main.tsx", f.u)}));
+    assert!(!other.contains("\"deny\""), "{other}");
+    // the holder's own subagent works under its parent's lock
+    let sub = hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PreToolUse", "agent_id": "sub1", "agent_type": "general-purpose", "tool_name": "Edit", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}));
+    assert!(!sub.contains("\"deny\""), "{sub}");
+    // released: the waiting session hears the file is free
+    crate::rpc::call(&f.engine, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    let codex = codex_id();
+    let news: Vec<String> = f.engine.read(|s| s.pending_for(&codex).iter().map(|n| n.text.clone()).collect());
+    assert!(news.iter().any(|t| t.contains("is free now")), "{news:?}");
+    let edit = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/auth.ts", f.u)}));
+    assert!(!edit.contains("\"deny\""), "{edit}");
+}
+
+#[test]
+fn a_lease_lives_while_its_owner_works_and_dies_when_it_stops() {
+    use crate::model::{now_ms, Body, Claim};
+    let f = fixture("ls");
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    let res = f.engine.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/auth.ts")).unwrap();
+    // a one-minute lease with five seconds left
+    let lease = |expires| Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires, lease_ms: 60_000, waiters: Default::default() } };
+    f.engine.commit(&claude, None, vec![lease(now_ms() + 5_000)]).unwrap();
+    let id = f.engine.read(|s| s.claims.keys().next().cloned()).unwrap();
+    // any tool call of the owner renews it to a full minute from now
+    hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}));
+    let expires = f.engine.read(|s| s.claims.get(&id).map(|c| c.expires)).unwrap();
+    assert!(expires > now_ms() + 50_000, "{}", expires - now_ms());
+    // so does its subagent's
+    crate::rpc::call(&f.engine, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    f.engine.commit(&claude, None, vec![lease(now_ms() + 5_000)]).unwrap();
+    let id = f.engine.read(|s| s.claims.keys().next().cloned()).unwrap();
+    hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "agent_id": "sub9", "agent_type": "Explore", "tool_name": "Read", "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.a)}}));
+    assert!(f.engine.read(|s| s.claims.get(&id).map(|c| c.expires)).unwrap() > now_ms() + 50_000);
+    // the owner goes silent: once the lease runs out the tick frees it and tells the owner
+    f.engine.tick_at(now_ms() + 61_000);
+    assert!(f.engine.read(|s| s.claims.is_empty()));
+    let news: Vec<String> = f.engine.read(|s| s.pending_for(&claude).iter().map(|n| n.text.clone()).collect());
+    assert!(news.iter().any(|t| t.contains("Your lock on") && t.contains("no sign of life")), "{news:?}");
+}
+
+#[test]
+fn agents_waiting_for_each_others_locks_are_told() {
+    let f = fixture("dl");
+    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/auth.ts"]})).unwrap();
+    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["web/src/main.tsx"]})).unwrap();
+    let x = pre(&f, "claude", "s-claude", &f.a, "Edit", json!({"file_path": format!("{}/web/src/main.tsx", f.a)}));
+    assert!(x.contains("\"deny\""), "{x}");
+    let y = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "echo x >> server/auth.ts"}));
+    assert!(y.contains("\"deny\""), "{y}");
+    assert!(f.engine.read(|s| s.conflicts.values().any(|c| c.kind == "deadlock" && c.status == "open")));
+}
+
+#[test]
+fn warn_mode_lets_the_edit_through() {
+    let f = fixture("wm");
+    f.engine.locks_block.store(false, std::sync::atomic::Ordering::Relaxed);
+    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/auth.ts"]})).unwrap();
+    let edit = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/auth.ts", f.u)}));
+    assert!(!edit.contains("\"deny\"") && edit.contains("locked"), "{edit}");
+}
+
+#[test]
+fn tokens_can_be_revoked_and_expire() {
+    let dir = std::env::temp_dir().join(format!("state-tokens-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut acc = crate::cloud::Accounts::open(&dir, None).unwrap();
+    let (ws, admin) = acc.create_workspace("team").unwrap();
+    let laptop = acc.create_token(&ws, "laptop", "agent").unwrap();
+    assert!(acc.check(&laptop).is_some());
+    let listed = acc.list_tokens(&ws).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|t| t["last_used"].as_i64().unwrap_or(0) >= 0 && !t.to_string().contains(&laptop)), "secrets never listed");
+    let id = listed.iter().find(|t| t["name"] == "laptop").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(acc.revoke_token(&ws, &id).unwrap(), 1);
+    assert!(acc.check(&laptop).is_none(), "a revoked token stops working");
+    assert!(acc.check(&admin).is_some(), "others keep working");
+    assert_eq!(acc.revoke_token(&ws, &id).unwrap(), 0);
+    // a token with an expiry in the past, and one unused for longer than the idle limit
+    let short = acc.create_token_expiring(&ws, "ci", "agent", 1).unwrap();
+    assert!(acc.check(&short).is_some());
+    let c = rusqlite::Connection::open(dir.join("accounts.db")).unwrap();
+    c.execute("UPDATE tokens SET expires=1 WHERE name='ci'", []).unwrap();
+    assert!(acc.check(&short).is_none(), "an expired token stops working");
+    let idle = acc.create_token(&ws, "old", "agent").unwrap();
+    c.execute("UPDATE tokens SET created=1, last_used=NULL WHERE name='old'", []).unwrap();
+    assert!(acc.check(&idle).is_none(), "a token unused for 90 days stops working");
+}
+
+#[test]
+fn a_machine_can_keep_goals_plans_commits_and_api_to_itself() {
+    use crate::model::*;
+    let w = crate::edge::Withhold::parse("goals, api");
+    let mut b = Body::Intention { agent: "a".into(), text: "refactor the billing secret sauce".into(), resources: vec![], source: "prompt".into(), plan: vec![PlanItem { text: "step text".into(), status: "pending".into() }] };
+    w.body(&mut b);
+    let Body::Intention { text, plan, .. } = &b else { unreachable!() };
+    assert!(!text.contains("billing") && plan[0].text == "step text", "{text} {plan:?}");
+    let mut c = Body::ContractChanged { agent: None, resource: "file:r/a.ts".into(), worktree: None, removed: vec!["export function pay(x: Card)".into()], added: vec![], contract: Some("t1:x".into()), exports: vec![] };
+    w.body(&mut c);
+    let Body::ContractChanged { removed, contract, .. } = &c else { unreachable!() };
+    assert!(removed[0].starts_with("api#") && !removed[0].contains("pay") && contract.as_deref() == Some("t1:x"));
+    // the same line gives the same fingerprint on every machine
+    assert_eq!(crate::index::api_line("export function pay(x: Card)"), removed[0]);
+    let all = crate::edge::Withhold::parse("all");
+    assert!(all.goals && all.plans && all.commits && all.api);
+    assert!(!crate::edge::Withhold::parse("").any());
+}
+
+#[test]
+fn news_is_urgent_once_and_otherwise_waits_for_the_step_it_concerns() {
+    use crate::model::*;
+    let f = fixture("nw");
+    let a = codex_id();
+    let n = |kind: &str, sev: &str, res: &str, key: &str| Body::Notified {
+        n: Notification { id: String::new(), agent: a.clone(), kind: kind.into(), severity: sev.into(), text: format!("{kind} about {res}"), refs: vec![res.into()], created: now_ms(), acked: false, key: key.into() },
+    };
+    // a task boundary (session start) delivers whatever is pending and starts the quiet period
+    crate::hooks::deliver(&f.engine, &a, 5);
+    f.engine.commit("test", None, vec![n("overlap", "warn", "file:r/x.ts", "c:x"), n("decision", "info", "file:r/y.ts", "d:y"), n("lock_lost", "high", "file:r/z.ts", "lost:z")]).unwrap();
+    // an unrelated step carries only the urgent one
+    let out = crate::hooks::deliver_for(&f.engine, &a, 4, Some(&["file:r/other.ts".to_string()]));
+    assert!(out.contains("lock_lost") && !out.contains("overlap") && !out.contains("decision"), "{out}");
+    // the same subject is urgent once per quiet period: a second notice waits
+    f.engine.commit("test", None, vec![n("lock_lost", "high", "file:r/z.ts", "lost:z")]).unwrap();
+    let out = crate::hooks::deliver_for(&f.engine, &a, 4, Some(&["file:r/other.ts".to_string()]));
+    assert!(out.is_empty(), "{out}");
+    // a step on x.ts brings the news about x.ts
+    let out = crate::hooks::deliver_for(&f.engine, &a, 4, Some(&["file:r/x.ts".to_string()]));
+    assert!(out.contains("overlap about file:r/x.ts") && !out.contains("decision"), "{out}");
+    // more news on x.ts within the quiet period waits, even about something else: the agent
+    // knows x.ts is busy
+    f.engine.commit("test", None, vec![n("overlap", "warn", "file:r/x.ts", "c:x"), n("contract_changed", "warn", "file:r/x.ts", "cc:x:2")]).unwrap();
+    let out = crate::hooks::deliver_for(&f.engine, &a, 4, Some(&["file:r/x.ts".to_string()]));
+    assert!(out.is_empty(), "{out}");
+    // state_sync (or the next prompt) brings the rest
+    let out = crate::hooks::deliver(&f.engine, &a, 10);
+    assert!(out.contains("decision") && out.contains("lock_lost") && out.contains("overlap") && out.contains("contract_changed"), "{out}");
+}
+
+#[test]
+fn an_agent_speaks_as_itself_not_as_the_human() {
+    let f = fixture("tell");
+    for (kind, sid, cwd) in [("claude", "s-a", f.a.clone()), ("codex", "s-codex", f.u.clone())] {
+        crate::hooks::handle(&f.engine, kind, json!({"hook_event_name": "SessionStart", "session_id": sid, "cwd": cwd}).to_string().as_bytes());
+    }
+    let me = crate::hooks::agent_id("claude", "s-a");
+    let codex = codex_id();
+    // a worker broadcasting its progress: attributed to it, and news rather than an order
+    crate::rpc::call(&f.engine, "note.send", &json!({"agent": me, "text": "added a route"})).unwrap();
+    let got: Vec<(String, String)> = f.engine.read(|s| s.pending_for(&codex).iter().filter(|n| n.kind == "directive").map(|n| (n.severity.clone(), n.text.clone())).collect());
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "info");
+    assert!(got[0].1.starts_with("Message from claude") && !got[0].1.contains("human"), "{got:?}");
+    // the dashboard speaks for the human, and that is urgent
+    crate::rpc::call(&f.engine, "note.send", &json!({"by": "human", "to": codex, "text": "stop"})).unwrap();
+    assert!(f.engine.read(|s| s.pending_for(&codex).iter().any(|n| n.severity == "high" && n.text.contains("the human"))));
+}
+
+#[test]
+fn the_task_list_is_short_and_a_claim_brings_the_details() {
+    let f = fixture("tasks");
+    let me = codex_id();
+    let a = crate::rpc::call(&f.engine, "task.create", &json!({"kind": "human", "title": "Money in cents", "detail": "every amount in integer cents"})).unwrap();
+    let a = a["id"].as_str().unwrap().to_string();
+    crate::rpc::call(&f.engine, "task.create", &json!({"kind": "human", "title": "Invoices from orders", "detail": "long text", "deps": [a]})).unwrap();
+    let text = crate::rpc::task_text(&f.engine, &me);
+    assert!(text.contains("Open, can be claimed now (1)") && text.contains("Waiting on other tasks (1)") && !text.contains("long text"), "{text}");
+    let got = crate::rpc::call(&f.engine, "task.claim", &json!({"agent": me, "id": a})).unwrap();
+    assert_eq!(got["detail"], json!("every amount in integer cents"));
+    assert!(crate::rpc::task_text(&f.engine, &me).contains("Yours (1)"));
+}
+
+#[test]
+fn a_problem_that_cleared_before_anyone_heard_of_it_is_taken_back() {
+    use crate::model::*;
+    let f = fixture("wd");
+    let a = codex_id();
+    crate::hooks::handle(&f.engine, "codex", json!({"hook_event_name": "SessionStart", "session_id": "s-codex", "cwd": f.u}).to_string().as_bytes());
+    crate::hooks::deliver(&f.engine, &a, 50);
+    let c = Conflict { id: String::new(), key: "ov:x".into(), kind: "overlap".into(), severity: "warn".into(), title: "Same file changed on several branches: x".into(), detail: String::new(), agents: vec![a.clone()], resources: vec![], refs: vec![], status: "open".into(), created: now_ms(), resolved_by: None, resolution: None, resolved_at: None, check: None };
+    f.engine.commit("test", None, vec![Body::ConflictOpened { conflict: c }, crate::reactor::notify(&a, "overlap", "warn", "expect a merge conflict".into(), vec![], "c:ov:x".into())]).unwrap();
+    let id = f.engine.read(|s| s.conflicts.values().find(|c| c.key == "ov:x").map(|c| c.id.clone())).unwrap();
+    f.engine.commit("system", None, vec![Body::ConflictResolved { id, by: "system".into(), note: "only one branch still changes it".into() }]).unwrap();
+    let pending: Vec<String> = f.engine.read(|s| s.pending_for(&a).iter().map(|n| n.text.clone()).collect());
+    assert!(!pending.iter().any(|t| t.contains("merge conflict") || t.contains("closed")), "{pending:?}");
+}
+
+#[test]
+fn a_task_whose_agent_ended_goes_back_to_the_backlog() {
+    use crate::model::*;
+    let f = fixture("taskend");
+    let me = codex_id();
+    crate::hooks::handle(&f.engine, "codex", json!({"hook_event_name": "SessionStart", "session_id": "s-codex", "cwd": f.u}).to_string().as_bytes());
+    let t = crate::rpc::call(&f.engine, "task.create", &json!({"kind": "human", "title": "errors helper"})).unwrap()["id"].as_str().unwrap().to_string();
+    let dep = crate::rpc::call(&f.engine, "task.create", &json!({"kind": "human", "title": "validate", "deps": [t]})).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(crate::rpc::call(&f.engine, "task.claim", &json!({"agent": me, "id": t})).unwrap()["claimed"], json!(true));
+    // the agent runs out of budget and its session ends
+    f.engine.commit(&me, None, vec![Body::AgentState { agent: me.clone(), status: "ended".into() }]).unwrap();
+    let (st, who) = f.engine.read(|s| (s.tasks[&t].status.clone(), s.tasks[&t].assignee.clone()));
+    assert_eq!((st.as_str(), who), ("open", None));
+    // and what depends on it is still waiting for it to be done, not for a dead session
+    assert!(crate::rpc::task_text(&f.engine, "someone").contains(&format!("(after {t})")), "{dep}");
+}
+
+#[test]
+fn pulling_someone_elses_change_is_not_your_edit() {
+    let f = fixture("sync");
+    let codex = codex_id();
+    let git = |dir: &str, args: &[&str]| sh(Path::new(dir), &[&["-c", "user.email=t@t", "-c", "user.name=t"][..], args].concat());
+    let mut scan = crate::git::TestScanner::new();
+    // claude edits auth.ts (a comment at the top) and the scanner sees it
+    let pa = Path::new(&f.a).join("server/auth.ts");
+    std::fs::write(&pa, format!("// auth types\n{}", std::fs::read_to_string(&pa).unwrap())).unwrap();
+    hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e0", "tool_input": {"file_path": pa.to_string_lossy()}}));
+    scan.scan(&f.engine, &f.a);
+    // codex locks auth.ts, adds a field and commits
+    crate::rpc::call(&f.engine, "claim.acquire", &json!({"agent": codex, "resources": ["server/auth.ts"], "cwd": f.u, "reason": "tenant work"})).unwrap();
+    let pu = Path::new(&f.u).join("server/auth.ts");
+    std::fs::write(&pu, std::fs::read_to_string(&pu).unwrap().replace("password: string;\n}", "password: string;\n  tenantId: string;\n}")).unwrap();
+    hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e1", "tool_input": {"file_path": pu.to_string_lossy()}}));
+    git(&f.u, &["commit", "-qam", "tenantId"]);
+    // claude commits its comment and merges codex's work in one go, before the scanner looks:
+    // the file it edited changes again, with codex's field
+    git(&f.a, &["commit", "-qam", "comment"]);
+    git(&f.a, &["merge", "-q", "--no-edit", "u"]);
+    assert!(std::fs::read_to_string(&pa).unwrap().contains("tenantId"));
+    scan.scan(&f.engine, &f.a);
+    let viol = f.engine.read(|s| s.conflicts.values().filter(|c| c.kind == "claim_violation").map(|c| c.title.clone()).collect::<Vec<_>>());
+    assert!(viol.is_empty(), "{viol:?}");
+    // and the API change stays codex's
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    assert!(!f.engine.read(|s| s.contract_changes.values().any(|c| c.agent.as_deref() == Some(claude.as_str()))));
+}
+
+#[test]
+fn a_task_assigned_by_label_belongs_to_that_agent() {
+    let f = fixture("assign");
+    let codex = codex_id();
+    let t = crate::rpc::call(&f.engine, "task.create", &json!({"kind": "human", "title": "x"})).unwrap()["id"].as_str().unwrap().to_string();
+    let label = f.engine.read(|s| s.agent_label(&codex));
+    crate::rpc::call(&f.engine, "task.update", &json!({"agent": codex, "id": t, "status": "claimed", "assignee": label})).unwrap();
+    assert_eq!(f.engine.read(|s| s.tasks[&t].assignee.clone()), Some(codex.clone()));
+    assert!(crate::rpc::call(&f.engine, "task.update", &json!({"agent": codex, "id": t, "assignee": "nobody"})).is_err());
+}
+
+#[test]
+fn clones_of_one_branch_are_told_to_pull_not_to_negotiate() {
+    let tmp = std::env::temp_dir().join(format!("state-e2e-trunk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let seed = tmp.join("seed");
+    std::fs::create_dir_all(seed.join("src")).unwrap();
+    std::fs::write(seed.join("src/api.js"), "export function a() {}\nexport function b() {}\n").unwrap();
+    std::fs::write(seed.join("src/other.js"), "export const x = 1;\n").unwrap();
+    let id = ["-c", "user.email=t@t", "-c", "user.name=t"];
+    sh(&seed, &["init", "-q", "-b", "main"]);
+    sh(&seed, &["add", "."]);
+    sh(&seed, &[&id[..], &["commit", "-qm", "init"]].concat());
+    let run = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&tmp).output().unwrap().status.success(), "{args:?}");
+    run(&["clone", "-q", "--bare", "seed", "origin.git"]);
+    for c in ["c1", "c2", "c3"] {
+        run(&["clone", "-q", "origin.git", c]);
+    }
+    let dir = |c: &str| std::fs::canonicalize(tmp.join(c)).unwrap().to_string_lossy().to_string();
+    let (c1, c2, c3) = (dir("c1"), dir("c2"), dir("c3"));
+    let engine = Engine::open(&tmp.join("data")).unwrap();
+    for (sid, cwd) in [("s1", &c1), ("s2", &c2), ("s3", &c3)] {
+        hook(&engine, "claude", sid, cwd, json!({"hook_event_name": "SessionStart"}));
+    }
+    let edit = |sid: &str, cwd: &str, file: &str, line: &str| {
+        let p = Path::new(cwd).join(file);
+        std::fs::write(&p, format!("{}{line}\n", std::fs::read_to_string(&p).unwrap())).unwrap();
+        hook(&engine, "claude", sid, cwd, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": format!("{sid}{line}"), "tool_input": {"file_path": p.to_string_lossy()}}));
+    };
+    let told = |sid: &str| {
+        let me = crate::hooks::agent_id("claude", sid);
+        engine.read(|s| s.notifications.values().filter(|n| n.agent == me && n.kind == "overlap").map(|n| n.text.clone()).collect::<Vec<_>>())
+    };
+    let mut scan = crate::git::TestScanner::new();
+    scan.scan(&engine, &c1);
+    // r2 changes api.js, commits and pushes: its change is on main now, not a second copy
+    edit("s2", &c2, "src/api.js", "export function c() {}");
+    sh(Path::new(&c2), &[&id[..], &["commit", "-qam", "c"]].concat());
+    sh(Path::new(&c2), &["push", "-q", "origin", "HEAD:main"]);
+    scan.scan(&engine, &c2);
+    // r3 changes it and has not pushed yet
+    edit("s3", &c3, "src/api.js", "export function d() {}");
+    scan.scan(&engine, &c3);
+    // r1 changes it too: only r3's copy is news, and the advice is to pull, not to negotiate
+    edit("s1", &c1, "src/api.js", "export function e() {}");
+    let t = told("s1");
+    let r3 = engine.read(|s| s.agent_label(&crate::hooks::agent_id("claude", "s3")));
+    let r2 = engine.read(|s| s.agent_label(&crate::hooks::agent_id("claude", "s2")));
+    assert!(t.iter().any(|x| x.contains(&r3) && x.contains("copy of main") && x.contains("pull --rebase")), "{t:?}");
+    assert!(!t.iter().any(|x| x.contains(&r2)), "r2 already pushed: {t:?}");
+    assert!(!t.iter().any(|x| x.contains("agree who keeps")), "{t:?}");
+}
+
+#[test]
+fn putting_a_file_back_is_not_an_edit_and_a_task_is_done_once() {
+    let f = fixture("revert");
+    let codex = codex_id();
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    let mut scan = crate::git::TestScanner::new();
+    // claude starts on auth.ts, then codex locks it; claude gives up and puts the file back
+    let pa = Path::new(&f.a).join("server/auth.ts");
+    std::fs::write(&pa, format!("// wip\n{}", std::fs::read_to_string(&pa).unwrap())).unwrap();
+    hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e0", "tool_input": {"file_path": pa.to_string_lossy()}}));
+    scan.scan(&f.engine, &f.a);
+    crate::rpc::call(&f.engine, "claim.acquire", &json!({"agent": codex, "resources": ["server/auth.ts"], "cwd": f.u, "reason": "tenant work"})).unwrap();
+    let pu = Path::new(&f.u).join("server/auth.ts");
+    std::fs::write(&pu, format!("{}// tenant\n", std::fs::read_to_string(&pu).unwrap())).unwrap();
+    hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e1", "tool_input": {"file_path": pu.to_string_lossy()}}));
+    sh(Path::new(&f.a), &["checkout", "--", "server/auth.ts"]);
+    scan.scan(&f.engine, &f.a);
+    assert!(!f.engine.read(|s| s.conflicts.values().any(|c| c.kind == "claim_violation")));
+    // a task finished by one agent cannot be finished again by another
+    let t = crate::rpc::call(&f.engine, "task.create", &json!({"kind": "human", "title": "x"})).unwrap()["id"].as_str().unwrap().to_string();
+    crate::rpc::call(&f.engine, "task.claim", &json!({"agent": codex, "id": t})).unwrap();
+    crate::rpc::call(&f.engine, "task.update", &json!({"agent": codex, "id": t, "status": "done"})).unwrap();
+    let again = crate::rpc::call(&f.engine, "task.update", &json!({"agent": claude, "id": t, "status": "done"}));
+    assert!(again.unwrap_err().contains("already done"));
+}
+
+#[test]
+fn a_task_that_can_start_is_announced_to_agents_free_to_take_it() {
+    let f = fixture("unblock");
+    let codex = codex_id();
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    let mk = |title: &str, deps: Vec<String>| crate::rpc::call(&f.engine, "task.create", &json!({"kind": "human", "title": title, "deps": deps})).unwrap()["id"].as_str().unwrap().to_string();
+    let (a, c) = (mk("a", vec![]), mk("c", vec![]));
+    let (b, d) = (mk("b", vec![c.clone()]), mk("d", vec![a.clone()]));
+    let told = |who: &str, t: &str| f.engine.read(|s| s.notifications.values().any(|n| n.agent == who && n.kind == "task" && n.text.contains(&format!("({t})"))));
+    crate::rpc::call(&f.engine, "task.claim", &json!({"agent": codex, "id": a})).unwrap();
+    crate::rpc::call(&f.engine, "task.claim", &json!({"agent": claude, "id": c})).unwrap();
+    crate::rpc::call(&f.engine, "task.update", &json!({"agent": claude, "id": c, "status": "done"})).unwrap();
+    // codex is busy with a: it hears about b when it looks at the backlog, not now
+    assert!(!told(&codex, &b));
+    // claude is free now: it hears that d can start
+    crate::rpc::call(&f.engine, "task.update", &json!({"agent": codex, "id": a, "status": "done"})).unwrap();
+    assert!(told(&claude, &d));
 }

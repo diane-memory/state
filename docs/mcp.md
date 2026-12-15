@@ -33,17 +33,17 @@ No parameters.
 
 ### `state_report`
 
-The state of the whole project for the human you work with: every active agent and what it does, where their work meets, open conflicts, claims, tasks, decisions, notes to verify, uncommitted work, recent changes. Use it when the user asks what is going on.
+The state of the whole project for the human you work with: active agents and what they do, where their work meets, open conflicts, claims, tasks, decisions, notes to verify, uncommitted work, recent changes. Use it when the user asks what is going on. To say what you did or are doing, use state_intend.
 
 No parameters.
 
 ### `state_tell`
 
-Send a directive from the user to other agents (they see it on their next step). Use only when the user asks you to tell, stop, redirect or coordinate other agents.
+Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that).
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `text` | string | yes | the directive, in the user's words |
+| `text` | string | yes | the message |
 | `to` | string |  | agent id or part of its name, e.g. codex or shop-ui; omit for everyone |
 
 ### `state_intend`
@@ -57,14 +57,15 @@ Announce what you are about to do and which files/resources it will change, so o
 
 ### `state_claim`
 
-Reserve resources before changing them. Exclusive claims are all-or-nothing and fail if another agent holds an overlapping claim.
+Reserve resources before changing them. Exclusive claims are all-or-nothing and fail if another agent holds an overlapping claim; other sessions' edits to what you hold are refused. A claim is a lease: it stays while you keep working and frees itself when you stop (15 min after your last tool call by default). Your own subagents share it.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `mode` | string (exclusive \| shared) |  |  |
 | `reason` | string |  | why |
 | `resources` | string[] | yes | paths or ids; a trailing * claims a prefix |
-| `ttl_s` | integer |  |  |
+| `ttl_s` | integer |  | lease length in seconds (renewed by your activity) |
+| `wait_s` | integer |  | if it is held, wait up to this many seconds (max 600) for it to free instead of failing at once; use it when you have nothing else to do |
 
 ### `state_release`
 
@@ -92,6 +93,7 @@ Shared task list. action=create\|claim\|update\|list. Claiming is atomic and fai
 | `resources` | string[] |  | files it touches |
 | `status` | string (open \| claimed \| done \| cancelled \| blocked) |  |  |
 | `title` | string |  |  |
+| `wait_s` | integer |  | with action=list: if nothing can be claimed yet because the tasks left wait on others' tasks, wait up to this many seconds (max 600) for one to become claimable |
 
 ### `state_decide`
 

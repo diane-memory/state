@@ -135,15 +135,22 @@ Each item of news starts with a tag for its severity:
 
 Items arrive under the line `[state] News from the shared workspace that affects you`.
 
-## How pause and freeze are enforced
+## How pause, freeze and locks are enforced
 
-Pause and freeze are checked in the `PreToolUse` hook, before the tool runs. The hook answers with a deny and a reason, and the agent sees the reason.
+They are checked in the `PreToolUse` hook, before the tool runs. The hook answers with a deny and a reason, and the agent sees the reason.
 
 - **Pause.** A paused agent is denied any file write and any shell command until it is resumed. The reason names who paused it and why, and tells the agent to report where it is and wait.
 - **Freeze.** A file frozen by a human or supervisor cannot be edited by any agent. The edit is denied with the reason.
-- **Locks held by other agents.** An agent that edits a file another agent has locked gets a warning (at most once per file every ten minutes) that editing it opens a problem for both agents. If the daemon runs with `STATE_STRICT=1`, the edit is denied instead.
+- **Locks held by other agents.** An edit to a file another session locked is denied with who holds it, why, and for how long, and the agent is told to work on something else meanwhile: it hears when the lock frees. An agent with nothing else to do can wait for it: `state_claim` with `wait_s` (up to 600 seconds) returns when the lock is granted. A session's own subagents share its locks. With `STATE_LOCKS=warn` the edit goes through with a warning instead (at most once per file every ten minutes) and opens a problem for both agents.
+- **Shell commands.** The same checks apply to files a shell command visibly writes (`>`, `tee`, `sed -i`, `mv`, `cp`, `rm` and similar, also inside `bash -c`). A program that writes files on its own (`python gen.py`) is not seen in advance; its writes are caught by the file watcher and opened as a problem.
 
-In the Claude Code settings written by `state install`, the `PreToolUse` hook is limited to file-editing tools, so pause and freeze apply to those. Codex's hook has no tool filter. Agents without hooks are not blocked.
+An agent's lock is a lease: every step of its session (or of its subagents) renews it, and it frees itself `STATE_LEASE_S` seconds (default 15 minutes) after the session goes quiet, so a crashed agent does not hold files forever. Two agents waiting for each other's locks are told they are deadlocked. A claimed task is a lease too: it goes back to the backlog when its agent's session ends, or after the same quiet period, and the agent is told; a task can be marked done once. When every task left waits on tasks others are doing, `state_task` with `action=list` and `wait_s` waits for one to become claimable.
+
+## Messages between agents
+
+`state_tell` sends a message to one agent or to all of them. It is shown as coming from the agent that sent it: State cannot tell whether that agent's human asked for it, so only the dashboard and operator tokens speak for the human. A message to one agent, or from a human, reaches it on its next step; an agent's message to everyone arrives as news at the next pause.
+
+In the Claude Code settings written by `state up`, the `PreToolUse` hook covers the file-editing tools and `Bash`. Codex's hook has no tool filter. Agents without hooks are not blocked.
 
 ## How a dependency conflict closes
 
