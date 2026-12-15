@@ -827,6 +827,19 @@ async fn session(AxState(c): AxState<St>, Path(ws): Path<String>, headers: Heade
     }
 }
 
+/// Sign out of a workspace opened through a link: this browser forgets the link's token.
+async fn end_session(Path(ws): Path<String>, headers: HeaderMap) -> Response {
+    if headers.get("x-state").is_none() {
+        return deny(StatusCode::FORBIDDEN, "missing x-state header");
+    }
+    // the id goes into a header: only ids a workspace can have
+    if !ws.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+        return deny(StatusCode::NOT_FOUND, "no such workspace");
+    }
+    let cookie = format!("{}=; HttpOnly; SameSite=Strict; Path=/w/{}/; Max-Age=0{}", cookie_name(&ws), ws, secure(&headers));
+    ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response()
+}
+
 async fn stream(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
     match tokio::task::block_in_place(|| gate_sync(&c, &ws, &headers, &q, true)) {
         Ok((e, _)) => crate::api::sse(e).into_response(),
@@ -1150,7 +1163,7 @@ pub fn router(c: St) -> Router {
         .route("/w/:ws/v1/rpc", post(rpc))
         .route("/w/:ws/v1/hook/:kind", post(hook))
         .route("/w/:ws/v1/edge/:what", post(edge_call).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
-        .route("/w/:ws/v1/session", post(session))
+        .route("/w/:ws/v1/session", post(session).delete(end_session))
         .route("/w/:ws/v1/stream", get(stream))
         .route("/w/:ws/mcp", post(mcp))
         .layer(axum::middleware::from_fn_with_state(c.clone(), limit))

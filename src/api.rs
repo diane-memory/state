@@ -34,6 +34,9 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(bod
     }
     let mut body = body;
     if !is_operator(&hub, &headers) {
+        if from_browser(&headers) && body["method"] != "whoami" {
+            return signed_out();
+        }
         if let Err(e) = agent_only(&mut body) {
             return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": e}))).into_response();
         }
@@ -54,6 +57,17 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(bod
         return Json(json!({"ok": true, "result": {"machine": machine, "owner": owner, "local": true, "operator": is_operator(&hub, &headers)}})).into_response();
     }
     rpc_body(e, body).await
+}
+
+/// A page in a browser. Browsers always send this header and a page cannot change it; agents,
+/// hooks and the CLI do not send it.
+fn from_browser(h: &axum::http::HeaderMap) -> bool {
+    h.contains_key("sec-fetch-site")
+}
+
+/// A browser without the key sees nothing of the workspace: the dashboard asks to sign in.
+fn signed_out() -> Response {
+    (StatusCode::UNAUTHORIZED, Json(json!({"ok": false, "error": "signed out: run `state open` in your terminal"}))).into_response()
 }
 
 /// Whether the human is calling: the operator key in `X-State-Operator`, or the cookie
@@ -93,6 +107,16 @@ async fn session(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap) -> R
     }
     let cookie = format!("{}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000", crate::localauth::COOKIE, hub.operator_key);
     ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true, "operator": true}))).into_response()
+}
+
+/// Sign out: this browser forgets the key and the dashboard asks to sign in. The key itself
+/// stays valid for other browsers and the terminal.
+async fn end_session(headers: axum::http::HeaderMap) -> Response {
+    if headers.get("x-state").is_none() {
+        return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "missing x-state header"}))).into_response();
+    }
+    let cookie = format!("{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0", crate::localauth::COOKIE);
+    ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true, "operator": false}))).into_response()
 }
 
 /// The RPC dispatcher shared by the local daemon and every cloud workspace.
@@ -173,8 +197,11 @@ async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, body: Bytes) 
     ([(header::CONTENT_TYPE, "application/json")], out).into_response()
 }
 
-async fn stream(AxState(hub): AxState<Hb>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    sse(hub.pick(q.get("ws").map(|s| s.as_str()), None))
+async fn stream(AxState(hub): AxState<Hb>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>, headers: axum::http::HeaderMap) -> Response {
+    if from_browser(&headers) && !is_operator(&hub, &headers) {
+        return signed_out();
+    }
+    sse(hub.pick(q.get("ws").map(|s| s.as_str()), None)).into_response()
 }
 
 pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
@@ -199,7 +226,7 @@ pub fn router(hub: Hb) -> Router {
     Router::new()
         .route("/", get(|| async { Html(INDEX) }))
         .route("/v1/rpc", post(rpc))
-        .route("/v1/session", post(session))
+        .route("/v1/session", post(session).delete(end_session))
         .route("/v1/hook/:kind", post(hook))
         .route("/v1/stream", get(stream))
         .route("/v1/health", get(health))
@@ -233,5 +260,45 @@ mod tests {
         for mut b in allowed {
             assert!(super::agent_only(&mut b).is_ok(), "{b}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_signed_out_browser_gets_no_data_but_agents_do() {
+        use axum::{extract::State, Json};
+        let dir = std::env::temp_dir().join(format!("state-signin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let key = format!("op_{}", "k".repeat(40));
+        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&dir).unwrap(), spaces: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: key.clone() });
+        let call = |browser: bool, cookie: Option<String>, method: &str| {
+            let mut h = axum::http::HeaderMap::new();
+            h.insert("x-state", "1".parse().unwrap());
+            if browser {
+                h.insert("sec-fetch-site", "same-origin".parse().unwrap());
+            }
+            if let Some(c) = cookie {
+                h.insert("cookie", c.parse().unwrap());
+            }
+            let (hub, body) = (hub.clone(), Json(json!({"method": method, "params": {}})));
+            async move {
+                let stream = super::stream(State(hub.clone()), axum::extract::Query(Default::default()), h.clone()).await.status().as_u16();
+                (super::rpc(State(hub), h, body).await.status().as_u16(), stream)
+            }
+        };
+        assert_eq!(call(true, None, "state.snapshot").await, (401, 401));
+        assert_eq!(call(true, Some("state_op=op_wrong".into()), "state.snapshot").await, (401, 401));
+        assert_eq!(call(true, None, "whoami").await.0, 200, "the page asks whether it is signed in");
+        assert_eq!(call(true, Some(format!("state_op={key}")), "state.snapshot").await, (200, 200));
+        assert_eq!(call(false, None, "state.snapshot").await, (200, 200), "agents and the CLI are not browsers");
+    }
+
+    #[tokio::test]
+    async fn signing_out_clears_the_dashboards_cookie() {
+        let mut h = axum::http::HeaderMap::new();
+        assert_eq!(super::end_session(h.clone()).await.status(), 403, "a web page cannot sign the human out");
+        h.insert("x-state", "1".parse().unwrap());
+        let r = super::end_session(h).await;
+        let c = r.headers()["set-cookie"].to_str().unwrap().to_string();
+        // same name and path as the cookie `session` sets, or the browser would keep that one
+        assert!(r.status() == 200 && c.starts_with("state_op=; Path=/;") && c.contains("Max-Age=0"), "{c}");
     }
 }

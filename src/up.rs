@@ -546,7 +546,7 @@ pub fn up(args: &[String]) {
         println!("Run `state up` to do it.");
     } else {
         println!("Start your agents as usual; they share one state from their next step.");
-        println!("Dashboard: state open (signs your browser in as you; http://{} alone is view-only)   Undo: state down", addr());
+        println!("Dashboard: state open (signs your browser in as you, at http://{})   Undo: state down", addr());
     }
 }
 

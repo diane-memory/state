@@ -126,8 +126,8 @@ stops working by itself.
 
 Opens the dashboard signed in as you. The link carries the operator key from
 `$STATE_DIR/operator.token` in its `#fragment`, which the browser never sends anywhere; the page
-trades it for a cookie at once. Without it the dashboard is view-only. Refused inside an agent's
-shell. On a cloud workspace it prints the workspace address.
+trades it for a cookie at once. A browser without it sees only the sign-in screen; "Sign out" is at
+the bottom of the sidebar. Refused inside an agent's shell. On a cloud workspace it prints the workspace address.
 
 ### `state value [DAYS]`
 

@@ -46,7 +46,7 @@ state up
 It starts State in the background (and at login), wires Claude Code, Codex, Antigravity and Grok
 Build (the editor previously called Cursor) with hooks + MCP for every repository at once, scans the repository and shows what it
 already sees. It only adds its own entries to agent configs and keeps a backup of each file it
-changes; `state down --unwire` removes them. Dashboard: `state open` (signs your browser in as you; `http://127.0.0.1:7777` alone is view-only).
+changes; `state down --unwire` removes them. Dashboard: `state open` (signs your browser in as you, at `http://127.0.0.1:7777`).
 
 **Your own agent as the way in:** `state up` also registers `state-operator` for Claude Code. Ask in plain words: "what needs me?", "pause codex until I review its branch",
 "freeze server/billing/*".

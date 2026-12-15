@@ -12,8 +12,10 @@ attention list, changing a decision's status, issuing tokens, and speaking as "h
 - **The key** is a random secret in `$STATE_DIR/operator.token`, made on first start with mode
   0600. A call carries it in the `X-State-Operator` header, or as the dashboard's cookie.
 - **Who has it.** `state rpc` in your own terminal, an MCP server you configured as `state mcp
-  operator` or `state mcp supervisor`, and the dashboard after `state open`. The dashboard
-  opened by its plain address is view-only.
+  operator` or `state mcp supervisor`, and the dashboard after `state open`. A browser
+  without the key gets no data, only the sign-in screen. "Sign out" makes a browser forget the
+  key; the key itself stays the same. Programs on this machine, agents included, still read the
+  state through the API: that is how they coordinate.
 - **Who does not.** A call without the key is an agent's: the human's methods are refused, and
   so is any `kind`, `agent`, `by` or `from` that names the human or the supervisor. `state rpc`
   and `state open` refuse to use the key inside an agent's shell (Claude Code, Codex, Gemini

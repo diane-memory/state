@@ -70,6 +70,9 @@ nav a .count { margin-left: auto; color: var(--faint); font-size: 12px; font-var
 nav a .count.hot { color: var(--red); font-weight: 500; }
 nav .group { padding: 16px 10px 4px; color: var(--faint); font-size: 12px; font-weight: 500; }
 nav .spacer { flex: 1; }
+.app.out nav, .app.out .reopen, .app.out .topbar { display: none; }
+.signin { max-width: 420px; margin: 18vh auto 0; }
+.signin .cmd { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 12px; padding: 8px 8px 8px 12px; border-radius: 6px; background: var(--soft); font: 13px ui-monospace, Menlo, monospace; }
 nav .foot { padding: 4px 10px; color: var(--faint); font-size: 12px; display: flex; align-items: center; gap: 6px; }
 nav .foot a { padding: 0; display: inline; color: var(--faint); }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
@@ -374,20 +377,20 @@ const rel = (path, wt) => { path = short(path); const name = (wt || "").split("/
 // couplings that still need someone: an open problem, or a change not yet looked at
 const unhandled = () => { const k = new Set(); for (const l of S.impact.links || []) { const open = (l.conflicts || []).some(c => c.status === "open"); const done = (l.conflicts || []).length && !open; if (!done && (open || l.change)) k.add(l.b + "|" + l.r + "|" + l.a); } return k.size; };
 
-// local dashboard opened without `state open`: it can look, not act as the human
-function viewOnly() {
-  if (!ME.local || ME.operator !== false || document.getElementById("view-only")) return;
-  const d = document.createElement("div");
-  d.id = "view-only";
-  d.style.cssText = "padding:6px 12px;font-size:13px;background:var(--warn-bg,#fff4d6);color:var(--warn-fg,#6b4e00);text-align:center";
-  d.innerHTML = "View only. To pause, wake or freeze, run <code>state open</code> in your terminal: it signs this browser in as you.";
-  document.body.prepend(d);
+const canSignOut = () => BASE !== "/" || !!(ME && ME.operator);
+// this browser forgets its access: locally it shows the sign-in screen, on a server it leaves
+async function signOut() {
+  const req = (url, method) => fetch(url, {method, headers: {"content-type": "application/json", "x-state": "1"}, body: method === "POST" ? "{}" : undefined}).then(r => r.ok, () => false);
+  const left = await Promise.all([req(BASE + "v1/session", "DELETE"), ...(BASE !== "/" ? [req("/v1/auth/logout", "POST")] : [])]);
+  if (left.includes(false)) { toast("Could not sign out. Is State running?"); return; }
+  if (BASE !== "/") { location.href = "/"; return; }
+  signedOut();
 }
 async function rpc(method, params = {}) {
   const headers = {"content-type": "application/json", "x-state": "1"};
   if (WS) headers["x-state-workspace"] = WS;
   const r = await fetch(BASE + "v1/rpc", {method: "POST", headers, body: JSON.stringify({method, params})});
-  if (r.status === 401 && BASE !== "/") { signedOut(); throw new Error("signed out"); }
+  if (r.status === 401) { signedOut(); throw new Error("signed out"); }
   const j = await r.json();
   if (!j.ok) { toast(j.error || "error"); throw new Error(j.error); }
   return j.result;
@@ -404,9 +407,17 @@ async function addMachine() {
   document.getElementById("join-close").onclick = () => document.getElementById("join-box").remove();
 }
 function signedOut() {
+  signedOut.on = true; S = null; if (ES) { ES.close(); ES = null; }
+  document.title = "State"; document.getElementById("overlay").classList.remove("on"); app().classList.add("out"); drawer(false);
+  if (BASE === "/") {
+    document.getElementById("page").innerHTML = `<div class="signin"><h1>Sign in to State</h1><div class="sub">Run this in your terminal. It opens the dashboard signed in as you.</div><div class="cmd"><span>state open</span><button class="btn" id="si-copy">Copy</button></div></div>`;
+    document.getElementById("si-copy").onclick = () => navigator.clipboard.writeText("state open").then(() => toast("Copied"), () => {});
+    return;
+  }
   document.getElementById("page").innerHTML = `<h1>Open your workspace link</h1><div class="sub">This browser has no valid access to this workspace. Open the link you were given (it ends with <span class="mono">#token=…</span>), or ask the workspace admin for a new one: <span class="mono">state cloud token &lt;workspace&gt; &lt;your name&gt; operator</span>.</div>`;
-  signedOut.on = true;
 }
+// `state open` signs the browser in from a new tab: this one follows when you come back to it
+document.addEventListener("visibilitychange", () => { if (signedOut.on && !document.hidden && BASE === "/") rpc("whoami").then(m => { if (m && m.operator) location.reload(); }).catch(() => {}); });
 function toast(t) { const el = document.getElementById("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("on"), 1800); }
 
 // ------------------------------------------------------------------ data
@@ -419,9 +430,10 @@ async function load() {
   if (r.page === "branch" && r.arg) jobs.push(rpc("branch.log", {worktree: r.arg}).catch(e => ({error: String(e.message || e)})));
   if (r.page === "activity") { const span = PERIODS.find(x => x[0] === actPeriod)[2]; jobs.push(Promise.all([rpc("events", {limit: 3000, since_ms: Date.now() - span}), rpc("digest", {period: actPeriod})]).then(([events, digest]) => ({events, digest}))); }
   const [snap, evs, extra] = await Promise.all(jobs);
+  if (signedOut.on) return;
   const before = S ? new Set(S.attention.map(a => a.id)) : null;
   S = snap; EVENTS = evs;
-  if (ME === null) { ME = {}; rpc("whoami").then(m => { ME = m || {}; viewOnly(); render(); }).catch(() => {}); }
+  if (ME === null) { ME = {}; rpc("whoami").then(m => { ME = m || {}; if (ME.local && ME.operator === false) return signedOut(); render(); }).catch(() => {}); }
   if (r.page === "agent") AGENT = extra; if (r.page === "file") FILE = extra; if (r.page === "diff") DIFF = extra; if (r.page === "branch") BRANCH = extra; if (r.page === "activity") ACT = extra;
   if (seen === null) { seen = {v: S.version, t: Date.now()}; store.set("seen", seen); }
   if (before) notifyNew(before);
@@ -429,8 +441,10 @@ async function load() {
 }
 let pending = null;
 function schedule() { if (pending) return; pending = setTimeout(() => { pending = null; load().catch(() => {}); }, 150); }
+let ES = null;
 function connect() {
-  const es = new EventSource(BASE + "v1/stream" + (WS ? "?ws=" + encodeURIComponent(WS) : ""));
+  if (signedOut.on) return;
+  const es = ES = new EventSource(BASE + "v1/stream" + (WS ? "?ws=" + encodeURIComponent(WS) : ""));
   if (BASE === "/") rpc("workspaces").then(l => { SPACES = l || []; if (WS && !SPACES.some(x => x.key === WS)) { WS = ""; store.set("workspace", ""); } renderNav(); }).catch(() => {});
   es.onopen = () => { live = true; renderNav(); };
   es.onmessage = () => schedule();
@@ -463,14 +477,14 @@ function renderNav() {
     ${activeAgents.length ? activeAgents.map(a => `<a class="${route.page === "agent" && route.arg === a.id ? "on" : ""}" data-agent-link="${a.id}"><span class="dot ${agentStatus(a)}"></span><span class="clip">${esc(who(a.id))}</span>${attOf(a.id) ? `<span class="count hot">${attOf(a.id)}</span>` : ""}</a>`).join("") : `<div class="foot">None yet</div>`}
     <div class="spacer"></div>
     <div class="foot"><span class="dot ${live ? "live" : "off"}"></span>${live ? "Live" : "Reconnecting…"}</div>
-    ${BASE !== "/" ? `<div class="foot"><a class="link" id="add-machine">Add machine</a> · <a class="link" href="/app">All workspaces</a> · <a class="link" id="sign-out">Sign out</a></div>` : ""}
+    ${BASE !== "/" ? `<div class="foot"><a class="link" id="add-machine">Add machine</a> · <a class="link" href="/app">All workspaces</a> · <a class="link" id="sign-out">Sign out</a></div>` : ME && ME.operator ? `<div class="foot">Signed in as you · <a class="link" id="sign-out">Sign out</a></div>` : ""}
     <div class="foot"><a data-p="system" class="link">System</a> · <a class="link" id="toggle-notify">${notifyOn ? "Desktop alerts on" : "Desktop alerts off"}</a></div>`;
   document.querySelectorAll("nav [data-p]").forEach(a => a.onclick = () => go(a.dataset.p));
   document.querySelectorAll("nav [data-proj]").forEach(a => a.onclick = () => { PROJ = a.dataset.proj; store.set("project", PROJ); render(); });
   const sw = document.getElementById("switch"); if (sw) sw.onclick = e => { e.stopPropagation(); SW ? closeSwitcher() : openSwitcher(sw); };
   document.getElementById("fold").onclick = () => fold(true);
   const am = document.getElementById("add-machine"); if (am) am.onclick = addMachine;
-  const so = document.getElementById("sign-out"); if (so) so.onclick = async () => { await fetch("/v1/auth/logout", {method: "POST", headers: {"content-type": "application/json", "x-state": "1"}, body: "{}"}).catch(() => {}); location.href = "/"; };
+  const so = document.getElementById("sign-out"); if (so) so.onclick = signOut;
   document.getElementById("open-pal").onclick = () => openPalette();
   document.getElementById("toggle-notify").onclick = async () => {
     if (!notifyOn && "Notification" in window && Notification.permission !== "granted") await Notification.requestPermission();
@@ -1425,6 +1439,7 @@ function paletteItems(q) {
   if (!q || "pause an agent".includes(q)) out.push({k: "Command", label: "Pause an agent…", run: () => setTimeout(() => openPalette("pause "), 0)});
   if (!q || "freeze a file".includes(q)) out.push({k: "Command", label: "Freeze a file…", run: () => setTimeout(() => openPalette("freeze "), 0)});
   if (!q || "message everyone".includes(q)) out.push({k: "Command", label: "Message everyone…", run: () => { go("home"); setTimeout(() => { const t = document.getElementById("note-text"); if (t) t.focus(); }, 120); }});
+  if (canSignOut() && q && "sign out log out logout".includes(q)) out.unshift({k: "Command", label: "Sign out", run: signOut});
   return out.slice(0, 40);
 }
 function drawPalette() {

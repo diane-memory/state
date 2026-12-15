@@ -36,7 +36,7 @@ in that repository; a new worktree only gets them once they are committed, or ru
 
 ## 2. Open the dashboard
 
-Run `state open`. It opens `http://127.0.0.1:7777` in your browser, signed in as you, so you can pause, wake and freeze from there. Agents appear as soon as they start. The same address opened by hand is view-only.
+Run `state open`. It opens `http://127.0.0.1:7777` in your browser, signed in as you, so you can pause, wake and freeze from there. Agents appear as soon as they start. A browser that is not signed in shows only the sign-in screen.
 
 ## 3. Give each agent its own worktree
 
