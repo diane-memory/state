@@ -1231,3 +1231,75 @@ fn an_mcp_only_operator_hears_it_in_tool_replies() {
     let third = tool("state_report");
     assert!(!third.contains("For your human"), "once: {third}");
 }
+
+#[test]
+fn a_branch_that_stops_merging_is_told_and_cleared() {
+    let f = fixture("diverged");
+    let git = |dir: &str, args: &[&str]| sh(Path::new(dir), &[&["-c", "user.email=t@t", "-c", "user.name=t"][..], args].concat());
+    let repo = f._tmp.join("shop").to_string_lossy().to_string();
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    let mut scan = crate::git::TestScanner::new();
+    let mut look = |e: &Arc<Engine>| {
+        for _ in 0..2 {
+            scan.scan(e, &f.a);
+            crate::git::try_merges(e);
+            // the daemon waits longer after a slow try; here every look counts
+            e.trials.lock().unwrap().values_mut().for_each(|t| t.forget_when());
+        }
+        scan.scan(e, &f.a);
+    };
+    let trial = |e: &Engine| e.read(|s| s.worktrees[&f.a].trial.clone()).unwrap_or_default().files;
+    let told = |e: &Engine| e.read(|s| s.notifications.values().filter(|n| n.agent == claude && n.kind == "diverged").map(|n| n.text.clone()).collect::<Vec<_>>());
+    // claude edits one line of auth.ts and has not committed
+    let pa = Path::new(&f.a).join("server/auth.ts");
+    let auth = std::fs::read_to_string(&pa).unwrap();
+    std::fs::write(&pa, auth.replace("email: string", "email: Email")).unwrap();
+    look(&f.engine);
+    assert!(trial(&f.engine).is_empty() && told(&f.engine).is_empty());
+    // main changes another file: behind, and still mergeable
+    std::fs::write(Path::new(&repo).join("web/src/main.tsx"), "export const App = 2;\n").unwrap();
+    git(&repo, &["commit", "-qam", "app"]);
+    look(&f.engine);
+    assert!(trial(&f.engine).is_empty() && told(&f.engine).is_empty());
+    // main changes the same line: told once, with the file and what to run
+    std::fs::write(Path::new(&repo).join("server/auth.ts"), auth.replace("email: string", "email: string | null")).unwrap();
+    git(&repo, &["commit", "-qam", "null"]);
+    look(&f.engine);
+    assert_eq!(trial(&f.engine), ["server/auth.ts"]);
+    let t = told(&f.engine);
+    assert!(t.len() == 1 && t[0].contains("server/auth.ts") && t[0].contains("`git merge main` settles it, once your work is committed"), "{t:?}");
+    look(&f.engine);
+    assert_eq!(told(&f.engine).len(), 1);
+    let v = crate::rpc::call(&f.engine, "branch.report", &json!({"branch": "a"})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(v.contains("collides with main on server/auth.ts"), "{v}");
+    // a session that starts there later hears it in its briefing
+    let brief = hook(&f.engine, "claude", "s-late", &f.a, json!({"hook_event_name": "SessionStart"}));
+    assert!(brief.contains("does not merge cleanly into main"), "{brief}");
+    // main takes the change back before anyone read the news: so is the news
+    git(&repo, &["revert", "--no-edit", "HEAD"]);
+    look(&f.engine);
+    assert!(trial(&f.engine).is_empty());
+    assert!(f.engine.read(|s| !s.notifications.values().any(|n| n.agent == claude && n.kind == "diverged" && !n.acked)));
+}
+
+#[test]
+fn an_edit_on_top_of_a_change_in_the_same_folder_is_not_an_old_version() {
+    let f = fixture("samecopy");
+    let mut scan = crate::git::TestScanner::new();
+    let pa = Path::new(&f.a).join("server/auth.ts");
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    scan.scan(&f.engine, &f.a);
+    // a change with no known author (made by a script while the daemon was down), then claude's own
+    let res = f.engine.read(|s| crate::index::file_res(&s.worktrees[&f.a].repo, "server/auth.ts"));
+    let t = std::fs::read_to_string(&pa).unwrap() + "export const one = 1;\n";
+    std::fs::write(&pa, &t).unwrap();
+    let info = f.engine.git_info(&f.a).unwrap();
+    let b = crate::git::observe_write(&f.engine, None, &info, "server/auth.ts", "git");
+    f.engine.commit("git", None, b).unwrap();
+    assert!(f.engine.read(|s| s.contract_changes[&res].agent.is_none()));
+    std::fs::write(&pa, t + "export const two = 2;\n").unwrap();
+    hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e1", "tool_input": {"file_path": pa.to_string_lossy()}}));
+    let bad = f.engine.read(|s| s.notifications.values().filter(|n| n.agent == claude && n.text.contains("removed")).map(|n| n.text.clone()).collect::<Vec<_>>());
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(f.engine.read(|s| !s.conflicts.values().any(|c| c.kind == "dependency" && c.status == "open" && c.agents.contains(&claude))));
+}

@@ -167,6 +167,8 @@ pub struct Engine {
     /// Another session's lock refuses the edit (the default), or only warns (`STATE_LOCKS=warn`).
     pub locks_block: std::sync::atomic::AtomicBool,
     pub scan_lock: Mutex<()>,
+    /// the last merge into the base tried for each worktree
+    pub trials: Mutex<HashMap<String, crate::git::TrialRun>>,
     /// the last dashboard snapshot, serialized: (log version, built at, body)
     pub snap_cache: Mutex<Option<(Seq, Ms, axum::body::Bytes)>>,
     pub wakes: Mutex<crate::wake::Wakes>,
@@ -268,6 +270,7 @@ impl Engine {
             replayed,
             git_cache: Mutex::new(HashMap::new()),
             scan_tx: Mutex::new(None),
+            trials: Default::default(),
             semantic_tx: Mutex::new(None),
             locks_block: std::sync::atomic::AtomicBool::new(locks_block()),
             scan_lock: Mutex::new(()),

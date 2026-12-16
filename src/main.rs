@@ -44,6 +44,7 @@ mod secrets;
 mod semantic;
 mod store;
 mod swarm;
+mod trial;
 mod syntax;
 mod up;
 mod view;
@@ -149,6 +150,7 @@ fn value(days: f64) {
         ("API changes told to the agents that use them", n("api_changes_delivered"), format!("{} acted on within 30 min", n("api_changes_acted_on"))),
         ("Merge conflicts seen coming (same file, different branches)", n("merge_conflicts_foreseen"), String::new()),
         ("Same file changed in several copies of one branch", n("same_file_same_branch"), "told to pull first".into()),
+        ("Branches told that they stopped merging into the base", n("branches_diverged"), String::new()),
         ("Two migrations with one number", n("migration_collisions"), String::new()),
         ("Human decisions delivered to agents", n("decisions_delivered"), String::new()),
         ("Waits for a lock on something git cannot merge", n("lock_waits"), format!("{} holders asked to finish", n("lock_holders_asked"))),
@@ -172,7 +174,7 @@ fn value(days: f64) {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  open    value [DAYS]    watch [--until] [--json] [--every MIN]\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
+    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  open    value [DAYS]    watch [--until] [--json] [--every MIN]\n  check [FOLDER] [--base BRANCH] [--all] [--json]\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
     std::process::exit(2)
 }
 
@@ -210,6 +212,7 @@ fn main() {
         Some("mcp") => mcp::serve(args.get(1).map(|s| s.as_str()).unwrap_or("agent")),
         Some("open") => open_dashboard(),
         Some("watch") => watch(&args[1..]),
+        Some("check") => trial::run(&args[1..]),
         Some("value") => value(args.get(1).and_then(|d| d.parse().ok()).unwrap_or(7.0)),
         Some("rpc") => {
             let method = args.get(1).cloned().unwrap_or_else(|| usage());
@@ -568,6 +571,7 @@ fn serve(cfg: hub::Config) {
             *e.scan_tx.lock().unwrap() = Some(scan_tx);
             tokio::spawn(git::run_scanner(e.clone(), scan_rx));
             tokio::spawn(git::run_fetcher(e.clone()));
+            tokio::spawn(git::run_trials(e.clone()));
         }
         let (sem_tx, sem_rx) = tokio::sync::mpsc::channel::<semantic::Job>(64);
         *engine.semantic_tx.lock().unwrap() = Some(sem_tx);

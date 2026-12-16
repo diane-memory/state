@@ -1087,6 +1087,10 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
             }
             out.push(format!("Agents ({n}):\n{}", lines.join("\n")));
         }
+        // news may have come before this session did: the state of its own branch is always current
+        if let Some(w) = wt.as_ref().and_then(|w| st.worktrees.get(w)).filter(|w| w.trial.as_ref().map(|t| !t.files.is_empty()).unwrap_or(false)) {
+            out.push(crate::reactor::diverged(w));
+        }
         let mut claims: Vec<(bool, String)> = st.claims.values().filter(|c| c.agent != agent && !st.same_family(&c.agent, agent))
             // what is not a file (a database, a staging slot) is shared by every repository
             .filter(|c| !c.resource.starts_with("file:") || here(std::slice::from_ref(&c.resource), &[]))

@@ -206,7 +206,7 @@ h2 .act { margin-left: auto; font-weight: 400; display: flex; gap: 4px; }
 .tgroup { color: var(--faint); font-size: 12px; font-weight: 500; margin: 14px 0 2px; }
 mark { background: var(--t-yellow); color: var(--t-yellow-f); border-radius: 2px; padding: 0 1px; }
 .btable { margin-top: 6px; }
-.bhead, .brow { display: grid; grid-template-columns: 14px minmax(140px, 1.3fr) minmax(110px, 1fr) 80px 96px 100px minmax(110px, 1.4fr); gap: 12px; align-items: center; padding: 6px 8px; margin: 0 -8px; }
+.bhead, .brow { display: grid; grid-template-columns: 14px minmax(140px, 1.3fr) minmax(110px, 1fr) 80px 84px 96px 100px minmax(110px, 1.4fr); gap: 12px; align-items: center; padding: 6px 8px; margin: 0 -8px; }
 .bhead { color: var(--faint); font-size: 12px; }
 .brow { border-radius: 4px; cursor: pointer; }
 .brow:hover { background: var(--soft); }
@@ -268,7 +268,7 @@ mark { background: var(--t-yellow); color: var(--t-yellow-f); border-radius: 2px
   .app.drawer .scrim { display: block; position: fixed; inset: 0; z-index: 7; background: rgba(0,0,0,.25); }
   .app.folded .reopen, .ws .collapse { display: none; }
   .drow { grid-template-columns: 1fr; gap: 2px; }
-  .bhead { display: none; } .brow { grid-template-columns: 14px 1fr auto auto; } .brow > span:nth-child(3), .brow > span:nth-child(5), .brow > span:nth-child(7) { display: none; }
+  .bhead { display: none; } .brow { grid-template-columns: 14px 1fr auto auto auto; } .brow > span:nth-child(3), .brow > span:nth-child(6), .brow > span:nth-child(8) { display: none; }
   .page { padding: 28px 16px 80px; }
   .kv, .stats { grid-template-columns: repeat(2, 1fr); }
   .item { flex-wrap: wrap; } .item .actions { max-width: none; justify-content: flex-start; }
@@ -942,10 +942,13 @@ function work() {
 }
 
 // ---- Branches: one compact line each; click for the branch's story
+const collides = w => (w.trial && w.trial.files) || [];
 function readiness(w) {
   const reasons = [];
   if (w.dirty.length) reasons.push(`${plural(w.dirty.length, "file")} not committed`);
-  if (w.behind) reasons.push(`${plural(w.behind, "commit")} behind ${w.base} — update it first`);
+  const hit = collides(w);
+  if (hit.length) reasons.push(`collides with ${w.base} on ${hit.slice(0, 3).join(", ")}${hit.length > 3 ? ` and ${hit.length - 3} more` : ""}`);
+  else if (w.behind && !w.trial) reasons.push(`${plural(w.behind, "commit")} behind ${w.base} — update it first`);
   for (const c of S.conflicts.filter(c => c.status === "open" && (c.agents || []).includes(w.agent))) reasons.push(c.title);
   const others = new Set();
   for (const l of S.impact.links || []) if (l.same && l.a === who(w.agent) && l.via !== "read") others.add(`${l.r} is also changed by ${l.b}`);
@@ -959,22 +962,23 @@ function branches() {
   const wts = (brAll ? every : busy).filter(w => !q || (w.branch + " " + pname(w.repo) + " " + (w.agent ? who(w.agent) : "") + " " + w.path).toLowerCase().includes(q));
   return `
   <h1>Branches</h1>
-  <div class="sub">Each agent works in its own copy of the repository. One line per branch: who works there, how far it is from ${esc((wts.find(w => w.base) || {}).base || "main")}, what is not committed, and whether it looks safe to merge. Click a branch for its full story.</div>
+  <div class="sub">Each agent works in its own copy of the repository. One line per branch: who works there, how far it is from ${esc((wts.find(w => w.base) || {}).base || "main")}, whether it still merges into it, and what is not committed. Click a branch for its full story.</div>
   ${every.length ? `<div class="toolbar list-tools"><span class="seg"><button class="${!brAll ? "on" : ""}" data-br-all="0">With work <span class="faint">${busy.length}</span></button><button class="${brAll ? "on" : ""}" data-br-all="1">All <span class="faint">${every.length}</span></button></span><input id="br-q" class="search-in" placeholder="Filter branches or agents" value="${esc(brQ)}" autocomplete="off"></div>` : ""}
   ${!wts.length && every.length ? `<div class="empty">${q ? "No branch matches." : `No branch has uncommitted or unmerged work. <a class="link" id="br-more">Show all ${every.length}</a>`}</div>` : ""}
   ${wts.length ? `<div class="btable">
-    <div class="bhead"><span></span><span>Branch</span><span>Agent</span><span>vs base</span><span>Not committed</span><span>Remote</span><span>Last commit</span></div>
+    <div class="bhead"><span></span><span>Branch</span><span>Agent</span><span>vs base</span><span>Merge</span><span>Not committed</span><span>Remote</span><span>Last commit</span></div>
     ${wts.map(w => { const r = readiness(w); const isBase = w.branch === w.base; return `<div class="brow" data-branch="${esc(w.path)}">
       <span class="dot ${isBase ? "ended" : r.length ? "paused" : "active"}" title="${isBase ? "base branch" : r.length ? "check before merging" : "looks safe to merge"}"></span>
       <span class="mono clip">${projects().length > 1 && !PROJ ? `<span class="faint">${esc(pname(w.repo))} / </span>` : ""}${esc(w.branch)}${machine(w.path) ? ` <span class="faint" style="font-family:inherit;font-size:12px">on ${esc(machine(w.path))}</span>` : ""}</span>
       <span class="clip">${w.agent ? esc(who(w.agent)) : `<span class="faint">—</span>`}</span>
       <span class="small">${isBase ? `<span class="faint">base</span>` : `${w.ahead ? `<span class="plus">↑${w.ahead}</span>` : `<span class="faint">↑0</span>`} ${w.behind ? `<span class="minus">↓${w.behind}</span>` : `<span class="faint">↓0</span>`}`}</span>
+      <span class="small">${isBase || !w.trial ? `<span class="faint">—</span>` : collides(w).length ? `<span style="color:var(--orange)" title="${esc(collides(w).join("\n"))}">${plural(collides(w).length, "conflict")}</span>` : `<span class="faint">merges</span>`}</span>
       <span class="small">${w.dirty.length ? `<span style="color:var(--orange)">${plural(w.dirty.length, "file")}</span>` : `<span class="faint">clean</span>`}</span>
       <span class="small">${remote(w)}</span>
       <span class="clip faint small">${esc(w.subject || "")}</span>
     </div>`; }).join("")}
   </div>
-  <div class="faint small" style="margin-top:6px">↑ commits this branch has that the base doesn't · ↓ commits it is missing · Remote: what is pushed to ${esc((wts.find(w => w.origin) || {}).origin || "the remote")} · green dot: looks safe to merge, orange: check first.</div>` : `${every.length ? "" : `<div class="empty">No repositories seen yet.</div>`}`}
+  <div class="faint small" style="margin-top:6px">↑ commits this branch has that the base doesn't · ↓ commits it is missing · Merge: what git would say if you merged it now, uncommitted work included (it says nothing about tests) · Remote: what is pushed to ${esc((wts.find(w => w.origin) || {}).origin || "the remote")} · green dot: looks safe to merge, orange: check first.</div>` : `${every.length ? "" : `<div class="empty">No repositories seen yet.</div>`}`}
   <h2>Recent commits <span class="n">${S.commits.length}</span></h2>
   ${S.commits.filter(inProj).length ? S.commits.filter(inProj).slice(0, 15).map(c => `<div class="row"><span class="mono faint" style="width:64px;flex:none">${esc(c.sha.slice(0, 7))}</span><div class="main"><span class="title">${esc(c.subject)}</span><div class="meta"><span class="mono">${esc(c.branch)}</span>${c.agent ? `<span>${agentLink(c.agent)}</span>` : `<span>${esc(c.author)}</span>`}<span>${c.files.slice(0, 4).map(esc).join(", ")}${c.files.length > 4 ? ` +${c.files.length - 4}` : ""}</span></div></div><span class="side">${ago(c.ts)}</span></div>`).join("") : `<div class="empty">No commits seen yet.</div>`}`;
 }
@@ -996,7 +1000,8 @@ function branchPage() {
     ${agent && agent.status !== "active" && w.dirty.length ? `<button class="btn primary" data-wake-commit="${esc(agent.id)}" data-branch="${esc(w.branch)}">Wake to commit…</button>` : ""}
   </div>
   ${agent && openInput && openInput.item === "wc:" + agent.id ? inlineBox() : ""}
-  ${w.branch !== w.base ? `<div class="banner" style="display:block"><span class="verdict ${r.length ? "check" : "ok"}">${r.length ? "Check before merging" : "Looks safe to merge"}</span>${r.length ? `<div class="muted small" style="margin-top:4px">${r.map(x => "· " + esc(x)).join("<br>")}</div>` : `<div class="muted small">Everything is committed, nothing is missing from ${esc(b.base)}, and no open problems involve it.</div>`}</div>` : ""}
+  ${w.branch !== w.base ? `<div class="banner" style="display:block"><span class="verdict ${r.length ? "check" : "ok"}">${r.length ? "Check before merging" : "Looks safe to merge"}</span>${r.length ? `<div class="muted small" style="margin-top:4px">${r.map(x => "· " + esc(x)).join("<br>")}</div>` : `<div class="muted small">Everything is committed, it merges into ${esc(b.base)} without conflicts, and no open problems involve it.</div>`}</div>` : ""}
+  ${collides(w).length ? `<h2>Collides with ${esc(w.base)} <span class="n">${collides(w).length}</span></h2><div class="files">${collides(w).map(f => `<div><a class="link mono" data-file-link="${esc(f)}">${esc(f)}</a></div>`).join("")}</div><div class="faint small" style="margin-top:6px">Both changed the same lines. <span class="mono">git merge ${esc(w.base)}</span> in this branch settles it${w.trial.since ? `; first seen ${ago(w.trial.since)}` : ""}.</div>` : ""}
   ${w.dirty.length ? `<h2>Not committed <span class="n">${w.dirty.length}</span></h2><div class="files">${w.dirty.map(f => `<div><span class="st">${esc(f.status)}</span><a class="link mono" data-file-link="${esc(f.path)}">${esc(f.path)}</a>${f.add || f.del ? `<span class="plus">+${f.add}</span><span class="minus">−${f.del}</span>` : ""}</div>`).join("")}</div>` : ""}
   ${b.ahead.length ? `<h2>Its commits <span class="n">not in ${esc(b.base)} yet</span></h2>${commits(b.ahead)}` : ""}
   ${b.behind.length ? `<h2>Missing from this branch <span class="n">new in ${esc(b.base)} since it branched</span></h2>${commits(b.behind)}` : ""}

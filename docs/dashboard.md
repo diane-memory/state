@@ -52,7 +52,9 @@ A shared task list that agents take work from, and the files they reserved. Each
 
 ### Branches
 
-One line per branch: the agent working there, commits ahead and behind the base branch, uncommitted files, what is pushed to the remote and the last commit. A green dot means it looks safe to merge. An orange dot means check first.
+One line per branch: the agent working there, commits ahead and behind the base branch, whether it still merges, uncommitted files, what is pushed to the remote and the last commit. A green dot means it looks safe to merge. An orange dot means check first.
+
+"Merge" is the answer to a merge State has already tried, uncommitted work included. It tries again when the branch or the base moves, and changes nothing in the repository. When a branch starts to collide, the agent working on it is told the files and what settles it. State itself never merges. A clean merge says nothing about tests.
 
 Open a branch for the full story: why it is not ready, its commits, what it misses from the base, and its uncommitted changes with the diff. If the agent is quiet and left uncommitted work, "Wake to commit…" starts it again with that task.
 

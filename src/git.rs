@@ -463,7 +463,7 @@ fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
 }
 
 /// The branch work is merged into: origin's default if known, else main, else master.
-fn base_branch(dir: &str) -> String {
+pub fn base_branch(dir: &str) -> String {
     if let Some(r) = git(dir, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]) {
         let r = r.trim();
         if !r.is_empty() {
@@ -476,6 +476,80 @@ fn base_branch(dir: &str) -> String {
         }
     }
     String::new()
+}
+
+/// A rebase, merge or cherry-pick is in progress: what the files hold now is git's, half done.
+fn git_busy(root: &str) -> bool {
+    git(root, &["rev-parse", "--git-dir"]).map(|d| {
+        let d = Path::new(root).join(d.trim());
+        ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].iter().any(|f| d.join(f).exists())
+    }).unwrap_or(false)
+}
+
+/// One worktree's last trial merge: what it was tried on, and what came out.
+#[derive(Clone, Default)]
+pub struct TrialRun {
+    commits: String,
+    edits: u64,
+    at: Ms,
+    took: Ms,
+    pub branch: String,
+    /// files that collide; None = it could not be tried
+    pub files: Option<Vec<String>>,
+}
+
+#[cfg(test)]
+impl TrialRun {
+    pub fn forget_when(&mut self) {
+        self.at = 0;
+    }
+}
+
+/// Tries to merge every worktree with work in it into its base, when either side moved since the
+/// last try. It writes nothing to the repository (see `trial`). A branch that starts to collide is
+/// told so the same minute, while it is one file and its agent still has the change in mind.
+/// New commits are tried at once; edits at most once a minute, and less often where a try is slow.
+pub fn try_merges(engine: &Engine) {
+    let wts = engine.read(|s| s.worktrees.values().filter(|w| !w.base.is_empty() && w.base != w.branch).map(|w| (w.path.clone(), w.branch.clone(), w.base.clone(), w.dirty.iter().map(|d| d.path.clone()).collect::<Vec<_>>())).collect::<Vec<_>>());
+    for (path, branch, base, dirty) in wts {
+        let root = engine.real(&path);
+        if !Path::new(&root).is_dir() {
+            continue;
+        }
+        let Some(commits) = git(&root, &["rev-parse", "--verify", &format!("{base}^{{commit}}")]).zip(git(&root, &["rev-parse", "--verify", "HEAD"])).map(|(b, h)| format!("{} {}", b.trim(), h.trim())) else { continue };
+        let edits = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for f in &dirty {
+                let m = std::fs::symlink_metadata(Path::new(&root).join(f)).ok();
+                (f, m.as_ref().map(|m| m.len()), m.and_then(|m| m.modified().ok())).hash(&mut h);
+            }
+            h.finish()
+        };
+        let last = engine.trials.lock().unwrap().get(&path).cloned().unwrap_or_default();
+        let wait = if last.commits != commits || last.branch != branch { last.took * 20 } else if last.edits != edits { (last.took * 50).max(60_000) } else { continue };
+        let now = now_ms();
+        if now - last.at < wait || git_busy(&root) {
+            continue;
+        }
+        let (b, h) = commits.split_once(' ').unwrap_or_default();
+        let files = crate::trial::collisions(Path::new(&root), b, h, &dirty).ok();
+        let changed = files != last.files || branch != last.branch;
+        engine.trials.lock().unwrap().insert(path.clone(), TrialRun { commits, edits, at: now, took: now_ms() - now, branch, files });
+        if changed {
+            engine.request_scan(&path);
+        }
+    }
+}
+
+pub async fn run_trials(engine: Arc<Engine>) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let e = engine.clone();
+        let _ = tokio::task::spawn_blocking(move || try_merges(&e)).await;
+    }
 }
 
 fn numstat(dir: &str) -> HashMap<String, (i64, i64)> {
@@ -581,10 +655,7 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
     // pull or a rebase: that moves the baseline, it is nobody's edit
     let moved = !w.head.is_empty() && !head.is_empty() && w.head != head;
     // a rebase, merge or cherry-pick in progress: git writes others' work into the files
-    let git_op = git(&root, &["rev-parse", "--git-dir"]).map(|d| {
-        let d = Path::new(&root).join(d.trim());
-        ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].iter().any(|f| d.join(f).exists())
-    }).unwrap_or(false);
+    let git_op = git_busy(&root);
     if moved {
         // files a pull or a rebase brought in: their new content is the new baseline, so the
         // agent's next edit is measured against it, not against what others changed
@@ -643,12 +714,30 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
         })
         .collect();
     let name = Path::new(&dir).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    // what the merge into the base would give (found by `try_merges`, beside this scan). Another
+    // branch in the same folder starts over.
+    let before = engine.read(|s| s.worktrees.get(&dir).filter(|o| o.branch == branch).and_then(|o| o.trial.clone()));
+    let tried = engine.trials.lock().unwrap().get(&dir).filter(|t| t.branch == branch).and_then(|t| t.files.clone());
+    let now = now_ms();
+    let trial = if base.is_empty() || base == branch {
+        None
+    } else {
+        match (tried, before) {
+            // the first look at this branch: a collision it already had is a fact, not news
+            (Some(files), None) => Some(Trial { files, since: 0 }),
+            (Some(files), Some(old)) => {
+                let since = if files.is_empty() { 0 } else if files.iter().all(|f| old.files.contains(f)) { old.since } else { now };
+                Some(Trial { files, since })
+            }
+            (None, before) => before,
+        }
+    };
     let changed = engine.read(|s| match s.worktrees.get(&dir) {
-        Some(o) => o.head != head || o.branch != branch || o.dirty != dirty || (agent.is_some() && o.agent != agent) || o.ahead != ahead || o.behind != behind || o.base != base || o.upstream != upstream || o.unpushed != unpushed || o.unpulled != unpulled,
+        Some(o) => o.head != head || o.branch != branch || o.dirty != dirty || (agent.is_some() && o.agent != agent) || o.ahead != ahead || o.behind != behind || o.base != base || o.upstream != upstream || o.unpushed != unpushed || o.unpulled != unpulled || o.trial != trial,
         None => true,
     });
     if changed {
-        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: now_ms(), base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled } });
+        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: now, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial } });
     }
     w.head = head;
     w.dirty = now_dirty;

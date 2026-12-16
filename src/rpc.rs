@@ -583,7 +583,15 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let behind = w["behind"].as_u64().unwrap_or(0);
             let mut why = Vec::new();
             if !dirty.is_empty() { why.push(format!("{} uncommitted file(s): {}", dirty.len(), dirty.join(", "))); }
-            if behind > 0 { why.push(format!("{behind} commit(s) behind {}", log["base"].as_str().unwrap_or("base"))); }
+            let trial = w["trial"]["files"].as_array().map(|f| f.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>());
+            let base = log["base"].as_str().unwrap_or("base");
+            match &trial {
+                Some(f) if !f.is_empty() => why.push(format!("collides with {base} on {}", f.join(", "))),
+                // tried, and git can merge it: being behind is no reason to wait
+                Some(_) => {}
+                None if behind > 0 => why.push(format!("{behind} commit(s) behind {base}")),
+                None => {}
+            }
             why.extend(open.iter().map(|t| format!("open problem: {t}")));
             let commits = |k: &str| log[k].as_array().map(|a| a.iter().map(|c| format!("  {} {}", &c["sha"].as_str().unwrap_or("")[..7.min(c["sha"].as_str().unwrap_or("").len())], c["subject"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
             let agent = w["agent"].as_str().map(|a| engine.read(|s| s.agent_label(a))).unwrap_or("nobody".into());

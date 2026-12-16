@@ -27,6 +27,15 @@ fn few(names: &[String]) -> String {
     format!("{} and {} more", names[..3].join(", "), names.len() - 3)
 }
 
+/// What to tell an agent whose branch no longer merges into its base.
+pub fn diverged(wt: &Worktree) -> String {
+    let files = wt.trial.as_ref().map(|t| t.files.clone()).unwrap_or_default();
+    // the agent may not be the one who decides when to commit or merge: say what is true and what
+    // settles it, not "do it now"
+    let dirty = if wt.dirty.is_empty() { "" } else { ", once your work is committed" };
+    format!("Branch {} does not merge cleanly into {}: both changed the same lines of {}. `git merge {}` settles it{dirty}, and it is easiest while the change is fresh. If committing or merging is not yours to decide, tell your human; leave others' changes alone.", wt.branch, wt.base, few(&files), wt.base)
+}
+
 fn live(s: &State, agent: &str) -> bool {
     // humans and supervisors are not sessions, but their locks and messages are always current
     is_operator(agent) || s.agents.get(agent).map(|a| a.status != "ended").unwrap_or(false)
@@ -612,6 +621,21 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 out.push(notify(agent, "resumed", "high", format!("Resumed by {from}. You can continue{}.", if reason.is_empty() { String::new() } else { format!(" ({reason})") }), vec![], format!("pause:{agent}")));
             }
         }
+        // the branch stopped merging into its base, or collides on one more file: the agents in
+        // that folder hear it once, and the news is taken back if it merges again before they do
+        Body::WorktreeState { wt } => {
+            let key = format!("diverged:{}", wt.path);
+            let Some(t) = &wt.trial else { return out };
+            if t.files.is_empty() {
+                let unheard = s.notifications.values().filter(|n| n.key == key && !n.acked).map(|n| n.agent.clone());
+                out.extend(unheard.map(|a| notify(&a, "withdrawn", "info", String::new(), vec![], key.clone())));
+            } else if t.since >= wt.updated {
+                let refs: Vec<String> = t.files.iter().map(|f| crate::index::file_res(&wt.repo, f)).collect();
+                for a in s.agents.values().filter(|a| a.status != "ended" && !a.is_subagent() && a.worktree.as_deref() == Some(wt.path.as_str())) {
+                    out.push(notify(&a.id, "diverged", "warn", diverged(wt), refs.clone(), key.clone()));
+                }
+            }
+        }
         Body::ConflictResolved { id, by, note } => {
             if let Some(c) = s.conflicts.get(id) {
                 let key = format!("c:{}", c.key);
@@ -654,9 +678,17 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     if out.iter().any(|b| matches!(b, Body::Notified { n } if n.agent == recipient && n.kind == "contract_changed" && n.refs.first().map(|r| r == res).unwrap_or(false))) {
         return;
     }
+    let same_copy = cc.worktree.is_some() && s.agents.get(recipient).and_then(|a| a.worktree.as_ref()) == cc.worktree.as_ref();
+    // one folder holds one copy of the file: whoever edits it edits the changed version
+    if same_copy && dep == res && how == "edits" {
+        return;
+    }
     let mine = view_of(s, idx, res, recipient);
     let theirs: BTreeSet<String> = cc.exports.iter().cloned().collect();
     let (removed, added): (Vec<String>, Vec<String>) = match &mine {
+        // the recipient's copy is the changed one, and may have moved on since: the news is what
+        // of that change still stands there, not how the old version differs from today's
+        Some(v) if same_copy => (cc.removed.iter().filter(|l| !v.contains(*l)).cloned().collect(), cc.added.iter().filter(|l| v.contains(*l)).cloned().collect()),
         Some(v) => (v.difference(&theirs).cloned().collect(), theirs.difference(v).cloned().collect()),
         None => (cc.removed.clone(), cc.added.clone()),
     };
@@ -677,12 +709,11 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     } else {
         format!("Your {} depends on that file", short(dep))
     };
-    let same_copy = cc.worktree.is_some() && s.agents.get(recipient).and_then(|a| a.worktree.as_ref()) == cc.worktree.as_ref();
     // urgent only once it is in the recipient's own copy; from another branch it is a merge to
     // prepare for (their code cannot match an API their branch does not have yet), and it arrives
     // when they next touch the file or the code that depends on it
     let severity = if same_copy { "high" } else { "warn" };
-    out.push(notify(recipient, "contract_changed", severity, format!("{by} changed the public API of {} {place} (not merged into yours): {diff}. {link}.", short(res)), vec![res.to_string(), dep.to_string()], format!("file:{res}")));
+    out.push(notify(recipient, "contract_changed", severity, format!("{by} changed the public API of {} {place}{}: {diff}. {link}.", short(res), if same_copy { "" } else { " (not merged into yours)" }), vec![res.to_string(), dep.to_string()], format!("file:{res}")));
     if how == "edits" || how == "claims" || how == "plans to change" {
         let key = format!("dep:{res}:{recipient}");
         if s.open_conflict_by_key(&key).is_none() {

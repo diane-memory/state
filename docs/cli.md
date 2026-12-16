@@ -129,6 +129,26 @@ Opens the dashboard signed in as you. The link carries the operator key from
 trades it for a cookie at once. A browser without it sees only the sign-in screen; "Sign out" is at
 the bottom of the sidebar. Refused inside an agent's shell. On a cloud workspace it prints the workspace address.
 
+### `state check [FOLDER] [--base BRANCH] [--all] [--json]`
+
+Tries the merges before you make them. Every worktree and recent branch with work that is not in
+the base (the remote's main branch, or `--base`) is merged in memory, what is not committed yet
+included, and you get:
+
+- the branches that merge cleanly all together, and in what order;
+- those that collide, with which branch or with the base itself, and on what files;
+- those that bring nothing new, because another branch or the base already has it all.
+
+The repository is only read: the trial's objects go to a temporary folder that is removed at the
+end. It does not fetch, so it says how old the last fetch is. Branches without a worktree count for
+30 days after their last commit; `--all` takes every one. A clean merge means git can combine the
+text, not that the tests pass. It needs git 2.38 or newer, and no running daemon.
+
+The daemon makes the same check by itself for every worktree against its base, whenever either of
+them moves. The agent on a branch that starts to collide is told the files, and the
+[Branches](dashboard.md#branches) page shows it. "The base" is what this machine last fetched: set
+`STATE_GIT_FETCH` to keep it fresh.
+
 ### `state value [DAYS]`
 
 What State did for the team over the last `DAYS` (default 7) and what it cost the agents, from

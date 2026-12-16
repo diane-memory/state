@@ -521,6 +521,19 @@ pub struct Worktree {
     pub unpushed: u32,
     #[serde(default)]
     pub unpulled: u32,
+    /// the merge into `base`, tried without making it; None = not tried (yet)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<Trial>,
+}
+
+/// What merging a worktree into its base would give, uncommitted work included.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Trial {
+    /// files git could not merge by itself; empty = it merges cleanly
+    pub files: Vec<String>,
+    /// when the last of them started to collide
+    #[serde(default)]
+    pub since: Ms,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

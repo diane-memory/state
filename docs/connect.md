@@ -187,6 +187,8 @@ not commit, push or pull and does not touch branches.
   the clone are fresh. Set `STATE_GIT_FETCH=300` to run a background `git fetch --prune origin`
   every 300 seconds (values below 30 are ignored). It changes only `refs/remotes/*`, never asks
   for a password, and is off by default because it uses the network with your keys.
+- **Still mergeable?** Each machine tries the merge of its branches into their base, without making
+  it, whenever either side moves. The agent on a branch that starts to collide is told the files.
 - **Next (planned):** GitHub webhooks (push, PR, merge) straight to the cloud, so that "merged
   into main" and open PRs are visible without a fetch on the machines, and a link between an
   agent's branch and a PR.

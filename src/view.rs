@@ -925,6 +925,7 @@ pub fn value(engine: &Engine, days: f64) -> Value {
                         }
                         "decision" => bump("decisions_delivered"),
                         "migration_number" if n.severity == "high" => bump("migration_collisions"),
+                        "diverged" => bump("branches_diverged"),
                         "lock_wanted" => bump("lock_holders_asked"),
                         "task_long" => bump("long_tasks_flagged"),
                         _ => {}
@@ -968,6 +969,7 @@ pub fn value(engine: &Engine, days: f64) -> Value {
             "api_changes_acted_on": acted,
             "merge_conflicts_foreseen": n("merge_conflicts_foreseen"),
             "same_file_same_branch": n("same_file_same_branch"),
+            "branches_diverged": n("branches_diverged"),
             "migration_collisions": n("migration_collisions"),
             "decisions_delivered": n("decisions_delivered"),
             "lock_waits": n("lock_waits"),
