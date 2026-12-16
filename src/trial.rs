@@ -433,7 +433,10 @@ mod tests {
     use super::*;
 
     fn sh(dir: &Path, args: &[&str]) -> String {
-        let o = Command::new("git").arg("-C").arg(dir).args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        // a commit may start git's maintenance in the background, whose lock file would come and go
+        // between the two listings below
+        let quiet = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
+        let o = Command::new("git").arg("-C").arg(dir).args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]).args(quiet).args(args).output().unwrap();
         assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8_lossy(&o.stdout).to_string()
     }
