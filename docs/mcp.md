@@ -39,12 +39,12 @@ No parameters.
 
 ### `state_tell`
 
-Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that).
+Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that). to="human" reaches the person running the agents, through their own assistant: only for a question only they can answer, or something they must know now.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `text` | string | yes | the message |
-| `to` | string |  | agent id or part of its name, e.g. codex or shop-ui; omit for everyone |
+| `to` | string |  | agent id or part of its name, e.g. codex or shop-ui; "human" for the person; omit for everyone |
 
 ### `state_intend`
 
@@ -163,7 +163,7 @@ Close something by id: a conflict (x…) as resolved, a note (m…) as verified/
 
 Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Each item lists the exact actions (method + params) that resolve it. What work that stopped left behind is one line per repository; all=true lists it item by item.
 
-| Parameter | Type | Required | Description |
+| parameter | type | required | meaning |
 |---|---|---|---|
 | `all` | boolean |  | list leftovers of stopped work item by item |
 

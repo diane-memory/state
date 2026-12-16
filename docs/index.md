@@ -15,7 +15,7 @@ agent, or the dashboard.
 ## Use
 
 - [Agents](agents.md) — how Claude Code, Codex and any MCP client take part, and how news reaches them.
-- [Your agent as operator](operator.md) — ask in plain words; pause, freeze, wake; supervisors.
+- [Your agent as operator](operator.md) — ask in plain words; kept posted while you work; pause, freeze, wake; supervisors.
 - [Dashboard](dashboard.md) — what each page shows and what you can do there.
 
 ## Field tests

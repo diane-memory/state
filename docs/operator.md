@@ -28,6 +28,44 @@ The operator gets all the worker tools plus the operator tools below. For Codex 
 
 Your assistant picks the tools. It is told to intervene only when you ask or when an item clearly needs it, and to always give a reason.
 
+## Kept posted while you work
+
+You do not have to ask. Once your assistant has called one of the operator tools (it is told to
+call `state_attention` when you start or ask about the agents), State keeps it posted on what
+happened among the others, and it passes that on to you as a short aside in its next message:
+
+> FYI: 3 tasks are done, claude-2 changed the login API and State told the two agents that use
+> it, and codex-7 asks whether totals are in cents or decimals.
+
+State is a shared layer of state, not an orchestrator: the agents settle things among themselves
+from what it tells them, and State does not judge what you must deal with. So your assistant
+hears facts, and it only reports them; it does not act on them unless you ask.
+
+- **At once**: only what an agent itself chose to write to you, with `state_tell` to `human`
+  (a question only you can answer, or something you must know now).
+- **Everything else**, at most once every `STATE_FEED_MIN` minutes (default 10) in the middle of
+  its own work, and whatever piled up when you next write: tasks done, blocked or cancelled, API
+  changes and who State told, edits State held back because the file was locked (and whether the
+  agent got it afterwards), the problems State saw between agents and told them about, the ones
+  that settled, decisions, what a woken agent reported. Commits and agents that finished ride
+  along as counts. Many of one kind fold into one line.
+
+Each thing goes out once. Your assistant's session, the MCP server it started and `state watch`
+in the same folder share one place in the log, so the same news does not come twice by different
+ways. The lines say what happened and what State did (told, held back, checked); they never claim
+time or conflicts "saved".
+
+How it reaches the assistant depends on what the harness offers:
+
+| Harness | While it works | When you write | While everyone is idle |
+|---|---|---|---|
+| Claude Code (CLI and desktop) | after its tool calls (hooks) | with your message (hooks) | channels (`STATE_CHANNEL=1`, see [Agents](agents.md#channels)), or `state watch --until` as a background command |
+| Codex, Antigravity, Grok Build | after its tool calls (hooks) | with your message, where the harness passes hook context on a prompt | — |
+| Any other MCP client | in the replies to its `state_*` calls | in the replies to its `state_*` calls | it can loop on `state_watch` |
+
+A session that never calls an operator tool is a worker like any other and gets none of this.
+`state watch` prints the same news in a terminal; see [CLI](cli.md#state-watch---until---json---every-min).
+
 ## What it can do
 
 | Tool | Use |

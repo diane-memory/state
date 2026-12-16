@@ -28,6 +28,7 @@ mod cloud;
 mod docs;
 mod edge;
 mod engine;
+mod feed;
 mod git;
 mod hooks;
 mod hub;
@@ -89,6 +90,49 @@ fn open_dashboard() {
 }
 
 /// What State did for the team and what it cost them, in plain lines.
+/// What the agents did, as the human's assistant hears it (feed.rs), for this folder's seat.
+/// `--until` stops after the first news: run in the background by an assistant (Claude Code
+/// calls it back when a background command ends), it wakes it when there is something to say.
+fn watch(args: &[String]) {
+    let until = args.iter().any(|a| a == "--until");
+    let as_json = args.iter().any(|a| a == "--json");
+    let every = args.iter().position(|a| a == "--every").and_then(|i| args.get(i + 1)).and_then(|m| m.parse::<f64>().ok());
+    let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    let mut q = serde_json::json!({"cwd": cwd, "mode": "due"});
+    if let Some(m) = every {
+        q["every_min"] = serde_json::json!(m);
+    }
+    let mut since = 0u64;
+    loop {
+        match client::rpc("feed.take", q.clone()) {
+            Ok(v) => {
+                since = since.max(v["version"].as_u64().unwrap_or(0));
+                if let Some(t) = v["text"].as_str().filter(|t| !t.is_empty()) {
+                    if as_json {
+                        println!("{v}");
+                    } else {
+                        println!("{t}\n");
+                    }
+                    use std::io::Write;
+                    let _ = std::io::stdout().flush();
+                    if until {
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                continue;
+            }
+        }
+        match client::rpc_timeout("state.wait", serde_json::json!({"since": since, "timeout_s": 50}), 60_000) {
+            Ok(v) => since = v["version"].as_u64().unwrap_or(since),
+            Err(_) => std::thread::sleep(std::time::Duration::from_secs(5)),
+        }
+    }
+}
+
 fn value(days: f64) {
     let v = match client::rpc("state.value", serde_json::json!({"days": days})) {
         Ok(v) => v,
@@ -128,7 +172,7 @@ fn value(days: f64) {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  open    value [DAYS]\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
+    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  open    value [DAYS]    watch [--until] [--json] [--every MIN]\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
     std::process::exit(2)
 }
 
@@ -165,6 +209,7 @@ fn main() {
         Some("hook") => hook(args.get(1).map(|s| s.as_str()).unwrap_or("claude")),
         Some("mcp") => mcp::serve(args.get(1).map(|s| s.as_str()).unwrap_or("agent")),
         Some("open") => open_dashboard(),
+        Some("watch") => watch(&args[1..]),
         Some("value") => value(args.get(1).and_then(|d| d.parse().ok()).unwrap_or(7.0)),
         Some("rpc") => {
             let method = args.get(1).cloned().unwrap_or_else(|| usage());

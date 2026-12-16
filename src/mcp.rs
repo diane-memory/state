@@ -18,8 +18,8 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}}},
         {"name": "state_report", "description": "The state of the whole project for the human you work with: active agents and what they do, where their work meets, open conflicts, claims, tasks, decisions, notes to verify, uncommitted work, recent changes. Use it when the user asks what is going on. To say what you did or are doing, use state_intend.",
          "inputSchema": {"type": "object", "properties": {}}},
-        {"name": "state_tell", "description": "Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that).",
-         "inputSchema": {"type": "object", "properties": {"text": s("the message"), "to": s("agent id or part of its name, e.g. codex or shop-ui; omit for everyone")}, "required": ["text"]}},
+        {"name": "state_tell", "description": "Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that). to=\"human\" reaches the person running the agents, through their own assistant: only for a question only they can answer, or something they must know now.",
+         "inputSchema": {"type": "object", "properties": {"text": s("the message"), "to": s("agent id or part of its name, e.g. codex or shop-ui; \"human\" for the person; omit for everyone")}, "required": ["text"]}},
         {"name": "state_intend", "description": "Announce what you are about to do and which files/resources it will change, so other agents can avoid or adapt.",
          "inputSchema": {"type": "object", "properties": {"text": s("the plan in one sentence"), "resources": a("repo-relative file paths, globs ending in *, or ids like api:/api/login")}, "required": ["text"]}},
         {"name": "state_claim", "description": "Reserve what git cannot merge before changing it: a migration number (migrations/), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test or env:staging. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.",
@@ -108,15 +108,9 @@ fn agent_text(v: &Value) -> String {
 }
 
 /// Wait for changes (long-poll) and push what concerns this session as channel events:
-/// a worker gets its notifications, an operator gets new "needs you" items.
+/// a worker gets its notifications, an operator what its human has not heard yet (feed.rs).
 fn push_loop(out: std::sync::Arc<std::sync::Mutex<std::io::Stdout>>, kind: &str, cwd: &str, operator: bool) {
     let mut since = client::rpc("state.snapshot", json!({})).ok().and_then(|v| v["version"].as_u64()).unwrap_or(0);
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if operator {
-        if let Ok(a) = client::rpc("attention", json!({})) {
-            seen.extend(a["items"].as_array().into_iter().flatten().filter_map(|i| i["id"].as_str().map(|s| s.to_string())));
-        }
-    }
     let emit = |content: String, meta: Value| {
         let msg = json!({"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": {"content": content, "meta": meta}});
         let mut o = out.lock().unwrap();
@@ -131,13 +125,10 @@ fn push_loop(out: std::sync::Arc<std::sync::Mutex<std::io::Stdout>>, kind: &str,
         };
         since = v["version"].as_u64().unwrap_or(since);
         if operator {
-            let Ok(a) = client::rpc("attention", json!({})) else { continue };
-            for i in a["items"].as_array().into_iter().flatten() {
-                let id = i["id"].as_str().unwrap_or("").to_string();
-                if id.is_empty() || !seen.insert(id) || i["severity"] == "info" {
-                    continue;
-                }
-                emit(format!("Needs the human: {} — {}{}", i["kind"].as_str().unwrap_or(""), i["title"].as_str().unwrap_or(""), i["detail"].as_str().filter(|d| !d.is_empty()).map(|d| format!(". {d}")).unwrap_or_default()), json!({"severity": i["severity"], "kind": "attention"}));
+            // what an agent wrote to the human at once, the rest folded into one aside every few minutes
+            let Ok(f) = client::rpc("feed.take", json!({"cwd": cwd, "mode": "due"})) else { continue };
+            if let Some(t) = f["text"].as_str().filter(|t| !t.is_empty()) {
+                emit(t.to_string(), json!({"kind": "feed", "messages": f["messages"], "fyi": f["fyi"]}));
             }
         } else {
             let Ok(list) = client::rpc("notify.list", json!({"kind": kind, "cwd": cwd})) else { continue };
@@ -307,7 +298,7 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
             "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": if ctx.channel { json!({"tools": {"listChanged": false}, "experimental": {"claude/channel": {}}}) } else { json!({"tools": {"listChanged": false}}) },
             "serverInfo": {"name": "state", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": if ctx.operator { "You oversee a workspace where several AI agents work in parallel. state_report for the big picture, state_attention for what needs action (each item lists the exact actions), state_agent / state_file for detail, state_watch to wait for changes. Intervene only when asked or when an item clearly needs it, always with a reason: state_tell, state_pause/state_resume, state_freeze, state_release (others=true), state_resolve." } else { "Shared state of a multi-agent workspace. Other agents work in parallel on the same repository. Call state_sync at the start of a task and after finishing; state_intend before changing shared code (code needs no lock: pull before you push); state_claim only for what git cannot merge (migrations, lockfiles, generated files, a shared database); state_decide for decisions; state_remember for durable facts (anchored to files)." }
+            "instructions": if ctx.operator { "You oversee a workspace where several AI agents work in parallel, for the person you talk to. Call state_attention once when the user starts or asks about the agents: from then on, news about the others comes to you on your own steps, marked \"[state] For your human\". Pass it on as a short aside (one to three lines, in the user's language) in your next message to them, and keep doing what they asked; pass on a message an agent wrote to them as it is. The agents settle things among themselves: only report, do not act on the news unless the user asks. state_report for the big picture, state_attention for what needs action (each item lists the exact actions), state_agent / state_file for detail, state_watch to wait for changes while the user waits on the agents. Intervene only when asked or when an item clearly needs it, always with a reason: state_tell, state_pause/state_resume, state_freeze, state_release (others=true), state_resolve." } else { "Shared state of a multi-agent workspace. Other agents work in parallel on the same repository. Call state_sync at the start of a task and after finishing; state_intend before changing shared code (code needs no lock: pull before you push); state_claim only for what git cannot merge (migrations, lockfiles, generated files, a shared database); state_decide for decisions; state_remember for durable facts (anchored to files)." }
         }))),
         "ping" => Some(Ok(json!({}))),
         "tools/list" => {
@@ -371,6 +362,15 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
                 Ok(v) => (text_of(&v), false),
                 Err(e) => (format!("error: {e}"), true),
             };
+            // the human's assistant hears what happened among the agents, to pass on
+            if ctx.operator && !is_error {
+                if let Ok(f) = call("feed.take", ident(json!({"mode": "due"})), 5_000) {
+                    if let Some(t) = f["text"].as_str().filter(|t| !t.is_empty()) {
+                        text.push_str("\n\n");
+                        text.push_str(t);
+                    }
+                }
+            }
             // workers get fresh news on every reply
             if !ctx.operator && !["state_sync", "state_overview", "state_report"].contains(&name) && !is_error {
                 if let Ok(s) = call("state.sync", ident(json!({})), 5_000) {

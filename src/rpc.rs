@@ -241,6 +241,19 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "state.sync" => sync(engine, p),
         "events" => events(engine, p),
         "metrics" => Ok(crate::view::metrics(engine)),
+        // what an operator seat has not heard yet (feed.rs): `mode` "all" when its human just
+        // wrote, otherwise what needs them now and the rest once per `every_min`
+        "feed.take" => {
+            let key = match ps(p, "seat") {
+                Some(k) => k.to_string(),
+                None => crate::feed::seat_key(engine, ps(p, "cwd").ok_or("missing 'cwd' (or 'seat')")?),
+            };
+            let mode = match ps(p, "mode") {
+                Some("all") => crate::feed::Mode::All,
+                _ => crate::feed::Mode::Due(p.get("every_min").and_then(|v| v.as_f64()).map(|m| (m * 60_000.0) as Ms).unwrap_or_else(crate::feed::every_ms)),
+            };
+            Ok(crate::feed::take(engine, &key, mode, None).unwrap_or_else(|| json!({"text": "", "needs": 0, "fyi": 0, "version": engine.version()})))
+        }
         "state.value" => Ok(crate::view::value(engine, p.get("days").and_then(|v| v.as_f64()).unwrap_or(7.0))),
         "agent.whoami" => Ok(json!({"agent": caller(engine, p)?})),
         "agents.list" => Ok(engine.read(|s| json!(s.agents.values().collect::<Vec<_>>()))),
@@ -481,6 +494,9 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let text = req(p, "text")?.to_string();
             let targets: Vec<Option<String>> = match ps(p, "to") {
                 None | Some("all") | Some("everyone") => vec![None],
+                // a question only the person can answer: it reaches them through their assistant
+                // and the dashboard (feed.rs), never as an agent's notification
+                Some(t) if ["human", "the human", "user", "the user", "operator"].contains(&t.to_lowercase().as_str()) => vec![Some("human".to_string())],
                 Some(t) => {
                     let found = resolve_agents(engine, t);
                     if found.is_empty() {

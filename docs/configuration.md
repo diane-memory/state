@@ -34,6 +34,7 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `STATE_TASK_NUDGE_MIN` | local, cloud | `10` | Minutes an agent holds one task before it is asked to split off what is left. |
 | `STATE_LEASE_S` | local, cloud, edge | `900` | An agent's lock is a lease: any sign of life from its session (or its subagents) renews it, and it frees itself this many seconds after the session goes quiet. A claimed task goes back to the backlog after the same time. 30 s to 24 h. A human's freeze keeps the time it was given. |
 | `STATE_QUIET_MIN` | local, edge | `10` | News that is neither urgent nor about the files a step works on waits at most this many minutes, then comes as one short digest (also at the next prompt and on `state_sync`). |
+| `STATE_FEED_MIN` | local, edge | `10` | How often, at most, the human's own assistant hears what happened among the agents in the middle of its work; what piled up also goes out when the human next writes, and a message an agent wrote to the human goes out at once. See [Kept posted while you work](operator.md#kept-posted-while-you-work). |
 | `STATE_INDEX` | local, edge | tree-sitter | `regex` falls back to the old line-based contract extraction. |
 | `STATE_WITHHOLD` | edge | unset | Keep parts of what a connected machine sends to the cloud: `goals`, `plans`, `commits`, `api`, or `all`. See [Security and data](security.md#keeping-some-of-it-on-the-machine). |
 | `STATE_TOKEN_IDLE_DAYS` | cloud | `90` | A token unused this long stops working. |

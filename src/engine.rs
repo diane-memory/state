@@ -115,6 +115,10 @@ pub struct Live {
     /// the shape of the last hook payloads (field names and small identifiers, never contents),
     /// to see what each agent actually sends
     pub shapes: VecDeque<serde_json::Value>,
+    /// operator seat (one per folder) -> where it is in the log (see feed.rs)
+    pub seats: HashMap<String, crate::feed::Seat>,
+    /// session agent id -> its operator seat, for sessions that act as the human's assistant
+    pub operators: HashMap<String, String>,
 }
 
 impl Live {

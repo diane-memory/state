@@ -516,7 +516,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 Some(a) => vec![a.clone()],
                 None => s.active_agents().filter(|a| a.id != *from && s.agent_label(&a.id) != *from).map(|a| a.id.clone()).collect(),
             };
-            for a in targets {
+            for a in targets.into_iter().filter(|a| !is_operator(a)) {
                 out.push(notify(&a, "directive", severity, format!("Message from {from}: {text}"), vec![], format!("note:{}", ev.seq)));
             }
         }

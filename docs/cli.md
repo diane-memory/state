@@ -155,6 +155,17 @@ daemon started.
 proof. Most notes wait for a digest rather than interrupt; "urgent" ones go out on the agent's
 next step. The same numbers as JSON: `state rpc state.value '{"days": 7}'`.
 
+### `state watch [--until] [--json] [--every MIN]`
+
+Prints what happened among the agents as your own assistant hears it (see
+[Kept posted while you work](operator.md#kept-posted-while-you-work)): what an agent wrote to
+you at once, the rest folded into a few lines at most every `MIN` minutes (default
+`STATE_FEED_MIN`, 10). It
+shares the place in the log of an assistant working in the same folder, so each thing is told
+once. `--until` stops after the first news: run in the background by an assistant (Claude Code
+calls it back when a background command ends), it wakes it when there is something to say.
+`--json` prints one JSON object per batch, for an orchestrator to show.
+
 ### `state rpc METHOD [JSON]`
 
 Calls the daemon's API directly, for scripts and debugging (`$STATE_URL`, `$STATE_TOKEN`). In

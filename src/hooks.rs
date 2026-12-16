@@ -976,6 +976,15 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             let _ = engine.commit(&agent, None, bodies);
         }
     }
+    // the human's own assistant also hears what happened among the others, to pass on
+    if !hold {
+        let news = crate::feed::for_hook(engine, &agent, &hook, &tool, &cwd);
+        if !news.is_empty() {
+            context = if context.is_empty() { news } else { format!("{context}\n\n{news}") };
+        }
+    } else if crate::feed::is_operator_tool(&tool) {
+        crate::feed::register(engine, &agent, &cwd);
+    }
     engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
     reply(&hook, &context)
 }

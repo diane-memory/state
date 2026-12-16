@@ -1112,3 +1112,111 @@ fn an_unchanged_task_list_is_not_repeated() {
     let v = crate::rpc::call(e, "state.value", &json!({"days": 1})).unwrap();
     assert!(v["caught"].is_object() && v["cost"]["notes_per_agent_hour"].is_number(), "{v}");
 }
+
+/// The human's own assistant is kept posted: it becomes the operator by calling an operator tool,
+/// hears at once only what an agent itself wrote to its human, the rest when the human next writes
+/// or once its interval has passed, each thing once,
+/// whichever way it goes out (hook, MCP reply, `state watch`); workers never get this feed.
+#[test]
+fn the_operator_hears_what_happened_among_the_agents() {
+    let f = fixture("feed");
+    let e = &f.engine;
+    let root = std::fs::canonicalize(Path::new(&f.a).parent().unwrap().join("shop")).unwrap().to_string_lossy().to_string();
+    let op = |body: serde_json::Value| hook(e, "codex", "s-op", &root, body);
+    op(json!({"hook_event_name": "SessionStart"}));
+    op(json!({"hook_event_name": "UserPromptSubmit", "prompt": "start the agents on the shop"}));
+    // not an operator yet: nothing about the others
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    let t = crate::rpc::call(e, "task.create", &json!({"kind": "human", "title": "tenant field in login"})).unwrap()["id"].as_str().unwrap().to_string();
+    crate::rpc::call(e, "task.claim", &json!({"agent": claude, "id": t})).unwrap();
+    let out = op(json!({"hook_event_name": "UserPromptSubmit", "prompt": "how is it going?"}));
+    assert!(!out.contains("For your human"), "{out}");
+    // the session calls an operator tool (Codex and Claude Code prefix MCP tools differently)
+    op(json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__state__state_attention", "tool_use_id": "o1", "tool_input": {}}));
+    let out = op(json!({"hook_event_name": "PostToolUse", "tool_name": "mcp__state__state_attention", "tool_use_id": "o1", "tool_input": {}}));
+    assert!(!out.contains("For your human"), "what was there before is state_report's job: {out}");
+
+    // the workers: an API change that reaches codex, a lock codex has to wait for, a task done
+    write_form(&f);
+    change_contract(&f);
+    crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/migrations/0002_tenant.sql"], "reason": "adding tenantId"})).unwrap();
+    let refused = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/server/migrations/0002_tenant.sql", f.u)}));
+    assert!(refused.contains("\"deny\""), "{refused}");
+    crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
+    std::fs::create_dir_all(Path::new(&f.u).join("server/migrations")).unwrap();
+    std::fs::write(Path::new(&f.u).join("server/migrations/0002_tenant.sql"), "alter table users add tenant_id text;\n").unwrap();
+    hook(e, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_use_id": "m1", "tool_input": {"file_path": format!("{}/server/migrations/0002_tenant.sql", f.u)}}));
+    crate::rpc::call(e, "task.update", &json!({"agent": claude, "id": t, "status": "done"})).unwrap();
+    // State does not judge what the human must deal with: a breaking change is for the agents to
+    // settle, so in the middle of its work the operator hears nothing yet
+    let quiet = op(json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "o1b", "tool_input": {"command": "ls"}}));
+    assert!(!quiet.contains("For your human"), "{quiet}");
+    // an agent writes to the human
+    crate::rpc::call(e, "note.send", &json!({"kind": "codex", "cwd": f.u, "to": "human", "text": "LoginForm needs a tenant picker: which tenant by default?"})).unwrap();
+
+    // a worker's own steps never carry the operator's feed
+    let w = hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "c1", "tool_input": {"command": "ls"}}));
+    assert!(!w.contains("For your human"), "{w}");
+
+    // what an agent wrote to the human goes out at once, and takes the rest along
+    let mid = op(json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "o2", "tool_input": {"command": "ls"}}));
+    assert!(mid.contains("For your human") && mid.contains("Agents wrote to them"), "{mid}");
+    assert!(mid.contains("writes to you") && mid.contains("tenant picker"), "{mid}");
+    assert!(mid.contains("changed the public API of server/auth.ts") && mid.contains("State told codex"), "{mid}");
+    // a problem between agents is a fact among the others, whatever its severity
+    assert!(mid.contains("State saw 1 new problem") && mid.contains("breaking change(s) (server/auth.ts)") && !mid.contains("Breaking change:"), "{mid}");
+    assert!(mid.contains("1 task done") && mid.contains("tenant field in login"), "{mid}");
+    assert!(mid.contains("locked file 1 time") && mid.contains("then got it"), "{mid}");
+    // each thing once: the human's next message brings nothing new, nor does the MCP side
+    let again = op(json!({"hook_event_name": "UserPromptSubmit", "prompt": "ok, and now?"}));
+    assert!(!again.contains("tenant picker") && !again.contains("public API"), "{again}");
+    let mcp = crate::rpc::call(e, "feed.take", &json!({"cwd": root, "mode": "all"})).unwrap();
+    assert_eq!(mcp["text"], json!(""), "{mcp}");
+    // codex adapts: the problem settles itself, and that is news;
+    // in the middle of work it waits for the aside, when the human writes it comes
+    std::fs::write(Path::new(&f.u).join("web/src/LoginForm.tsx"), "import type { LoginRequest } from '../../server/auth';\nconst tenantId = '';\nfetch('/api/auth/login');\n").unwrap();
+    hook(e, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_use_id": "w2", "tool_input": {"file_path": format!("{}/web/src/LoginForm.tsx", f.u)}}));
+    let mid = op(json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "o3", "tool_input": {"command": "ls"}}));
+    assert!(!mid.contains("Settled"), "news waits for its time: {mid}");
+    let next = op(json!({"hook_event_name": "UserPromptSubmit", "prompt": "status?"}));
+    assert!(next.contains("Settled between the agents") && !next.contains("Agents wrote to them"), "{next}");
+    // `state watch` and Claude Code channels ask on their own schedule: news
+    // goes out once its interval has passed
+    let t2 = crate::rpc::call(e, "task.create", &json!({"kind": "human", "title": "dark mode"})).unwrap()["id"].as_str().unwrap().to_string();
+    crate::rpc::call(e, "task.update", &json!({"agent": claude, "id": t2, "status": "cancelled"})).unwrap();
+    let watch = crate::rpc::call(e, "feed.take", &json!({"cwd": root, "every_min": 0})).unwrap();
+    assert!(watch["text"].as_str().unwrap().contains("cancelled task \"dark mode\"") && watch["messages"] == json!(0), "{watch}");
+}
+
+#[test]
+fn operator_tools_are_recognized_under_any_server_name() {
+    use crate::feed::is_operator_tool;
+    for t in ["state_attention", "mcp__state__state_attention", "mcp__state-supervisor__state_pause", "state.state_watch", "state/state_wake"] {
+        assert!(is_operator_tool(t), "{t}");
+    }
+    for t in ["state_sync", "mcp__state__state_report", "Bash", "mystate_attention", "state_attentions"] {
+        assert!(!is_operator_tool(t), "{t}");
+    }
+}
+
+/// An assistant with State over MCP only (no hooks) hears the same news in its tool replies, from
+/// its own folder's seat.
+#[test]
+fn an_mcp_only_operator_hears_it_in_tool_replies() {
+    let f = fixture("feedmcp");
+    let e = f.engine.clone();
+    let root = std::fs::canonicalize(Path::new(&f.a).parent().unwrap().join("shop")).unwrap().to_string_lossy().to_string();
+    let ctx = crate::mcp::Ctx { kind: "human".into(), cwd: root.clone(), agent: None, operator: true, channel: false };
+    let call = |m: &str, p: serde_json::Value, _ms: u64| crate::rpc::call(&e, m, &p);
+    let tool = |name: &str| {
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}}});
+        crate::mcp::handle_message(&msg, &ctx, &call).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    let first = tool("state_attention");
+    assert!(!first.contains("For your human"), "{first}");
+    crate::rpc::call(&e, "note.send", &json!({"kind": "codex", "cwd": f.u, "to": "human", "text": "cents or decimals?"})).unwrap();
+    let next = tool("state_report");
+    assert!(next.contains("For your human") && next.contains("writes to you: cents or decimals?"), "{next}");
+    let third = tool("state_report");
+    assert!(!third.contains("For your human"), "once: {third}");
+}
