@@ -19,14 +19,16 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-/// The tools only an operator or a supervisor has: a session that calls one is the human's
-/// assistant (a worker's MCP server does not list them).
-pub const OPERATOR_TOOLS: &[&str] = &["state_attention", "state_search", "state_branch", "state_agent", "state_file", "state_watch", "state_pause", "state_resume", "state_wake", "state_freeze"];
+/// The tools a session calls to look over the other agents: one that calls them is the human's
+/// assistant. Only these two: `state up` gives every Claude Code and Codex session the operator
+/// server, so a worker may well call `state_file` or `state_agent` to read, and must not start
+/// getting news meant for a person.
+pub const SEAT_TOOLS: &[&str] = &["state_attention", "state_watch"];
 
-/// `state_attention`, `mcp__state__state_attention`, `state.state_attention`…: whatever the
-/// harness calls the MCP server, the tool's own name ends it.
-pub fn is_operator_tool(tool: &str) -> bool {
-    OPERATOR_TOOLS.iter().any(|t| tool == *t || [b'_', b'.', b'/', b':'].iter().any(|sep| tool.len() > t.len() && tool.ends_with(t) && tool.as_bytes()[tool.len() - t.len() - 1] == *sep))
+/// `state_attention`, `mcp__state-operator__state_attention`, `state.state_attention`…: whatever
+/// the harness calls the MCP server, the tool's own name ends it.
+pub fn opens_seat(tool: &str) -> bool {
+    SEAT_TOOLS.iter().any(|t| tool == *t || [b'_', b'.', b'/', b':'].iter().any(|sep| tool.len() > t.len() && tool.ends_with(t) && tool.as_bytes()[tool.len() - t.len() - 1] == *sep))
 }
 
 /// Where one operator is in the log.
@@ -52,7 +54,7 @@ pub fn seat_key(engine: &Engine, cwd: &str) -> String {
     format!("seat:{}", p.trim_end_matches('/'))
 }
 
-/// A session that called an operator tool is the human's assistant: from now on it is kept posted.
+/// A session that looked over the agents is the human's assistant: from now on it is kept posted.
 pub fn register(engine: &Engine, agent: &str, cwd: &str) {
     let key = seat_key(engine, cwd);
     let fresh = !engine.live.lock().unwrap().operators.contains_key(agent);
@@ -289,9 +291,12 @@ fn few(names: &[String]) -> String {
 }
 
 /// What this seat has not heard yet, if anything is worth saying, and the seat moved past it.
-/// `me` is the operator's own agent id, when the seat belongs to a known session.
-pub fn take(engine: &Engine, key: &str, mode: Mode, me: Option<&str>) -> Option<Value> {
-    open_seat(engine, key);
+/// `me` is the operator's own agent id, when the seat belongs to a known session. Without `open`,
+/// a folder whose session never looked over the agents gets nothing.
+pub fn take(engine: &Engine, key: &str, mode: Mode, me: Option<&str>, open: bool) -> Option<Value> {
+    if open {
+        open_seat(engine, key);
+    }
     let now = now_ms();
     let seat = engine.live.lock().unwrap().seats.get(key).cloned()?;
     let due = match mode {
@@ -340,10 +345,10 @@ pub fn take(engine: &Engine, key: &str, mode: Mode, me: Option<&str>) -> Option<
     Some(json!({"text": text.join("\n"), "messages": messages.len(), "fyi": fyi.len(), "version": last}))
 }
 
-/// The operator's share of a hook: register it when it calls an operator tool, then hand it what
+/// The operator's share of a hook: register it when it looks over the agents, then hand it what
 /// its human has not heard yet.
 pub fn for_hook(engine: &Engine, agent: &str, hook: &str, tool: &str, cwd: &str) -> String {
-    if is_operator_tool(tool) {
+    if opens_seat(tool) {
         register(engine, agent, cwd);
     }
     if !matches!(hook, "UserPromptSubmit" | "PostToolUse" | "Notify") {
@@ -351,5 +356,5 @@ pub fn for_hook(engine: &Engine, agent: &str, hook: &str, tool: &str, cwd: &str)
     }
     let Some(key) = engine.live.lock().unwrap().operators.get(agent).cloned() else { return String::new() };
     let mode = if hook == "UserPromptSubmit" { Mode::All } else { Mode::Due(every_ms()) };
-    take(engine, &key, mode, Some(agent)).and_then(|v| v["text"].as_str().map(str::to_string)).unwrap_or_default()
+    take(engine, &key, mode, Some(agent), true).and_then(|v| v["text"].as_str().map(str::to_string)).unwrap_or_default()
 }

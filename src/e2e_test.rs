@@ -1113,7 +1113,8 @@ fn an_unchanged_task_list_is_not_repeated() {
     assert!(v["caught"].is_object() && v["cost"]["notes_per_agent_hour"].is_number(), "{v}");
 }
 
-/// The human's own assistant is kept posted: it becomes the operator by calling an operator tool,
+/// The human's own assistant is kept posted: it becomes the operator by looking over the agents
+/// (state_attention or state_watch),
 /// hears at once only what an agent itself wrote to its human, the rest when the human next writes
 /// or once its interval has passed, each thing once,
 /// whichever way it goes out (hook, MCP reply, `state watch`); workers never get this feed.
@@ -1131,7 +1132,10 @@ fn the_operator_hears_what_happened_among_the_agents() {
     crate::rpc::call(e, "task.claim", &json!({"agent": claude, "id": t})).unwrap();
     let out = op(json!({"hook_event_name": "UserPromptSubmit", "prompt": "how is it going?"}));
     assert!(!out.contains("For your human"), "{out}");
-    // the session calls an operator tool (Codex and Claude Code prefix MCP tools differently)
+    // reading about one agent through the operator server does not make it the operator
+    op(json!({"hook_event_name": "PostToolUse", "tool_name": "mcp__state-operator__state_agent", "tool_use_id": "o0", "tool_input": {"agent": "claude"}}));
+    assert!(!e.live.lock().unwrap().operators.contains_key(&crate::hooks::agent_id("codex", "s-op")));
+    // the session looks over the agents (Codex and Claude Code prefix MCP tools differently)
     op(json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__state__state_attention", "tool_use_id": "o1", "tool_input": {}}));
     let out = op(json!({"hook_event_name": "PostToolUse", "tool_name": "mcp__state__state_attention", "tool_use_id": "o1", "tool_input": {}}));
     assert!(!out.contains("For your human"), "what was there before is state_report's job: {out}");
@@ -1154,7 +1158,9 @@ fn the_operator_hears_what_happened_among_the_agents() {
     // an agent writes to the human
     crate::rpc::call(e, "note.send", &json!({"kind": "codex", "cwd": f.u, "to": "human", "text": "LoginForm needs a tenant picker: which tenant by default?"})).unwrap();
 
-    // a worker's own steps never carry the operator's feed
+    // a worker's own steps never carry the operator's feed, even when it reads through the
+    // operator server (`state up` gives every session both)
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "mcp__state-operator__state_agent", "tool_use_id": "c0", "tool_input": {"agent": "codex"}}));
     let w = hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "c1", "tool_input": {"command": "ls"}}));
     assert!(!w.contains("For your human"), "{w}");
 
@@ -1189,13 +1195,14 @@ fn the_operator_hears_what_happened_among_the_agents() {
 }
 
 #[test]
-fn operator_tools_are_recognized_under_any_server_name() {
-    use crate::feed::is_operator_tool;
-    for t in ["state_attention", "mcp__state__state_attention", "mcp__state-supervisor__state_pause", "state.state_watch", "state/state_wake"] {
-        assert!(is_operator_tool(t), "{t}");
+fn looking_over_the_agents_is_recognized_under_any_server_name() {
+    use crate::feed::opens_seat;
+    for t in ["state_attention", "mcp__state__state_attention", "mcp__state-operator__state_attention", "state.state_watch", "state/state_watch"] {
+        assert!(opens_seat(t), "{t}");
     }
-    for t in ["state_sync", "mcp__state__state_report", "Bash", "mystate_attention", "state_attentions"] {
-        assert!(!is_operator_tool(t), "{t}");
+    // what a worker may call to read or to act does not make it the human's assistant
+    for t in ["state_sync", "mcp__state__state_report", "mcp__state-operator__state_file", "mcp__state-operator__state_agent", "mcp__state-supervisor__state_pause", "Bash", "mystate_attention", "state_attentions"] {
+        assert!(!opens_seat(t), "{t}");
     }
 }
 
@@ -1212,6 +1219,10 @@ fn an_mcp_only_operator_hears_it_in_tool_replies() {
         let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}}});
         crate::mcp::handle_message(&msg, &ctx, &call).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
     };
+    // a worker with the operator server that only reads gets nothing, even with news waiting
+    crate::rpc::call(&e, "note.send", &json!({"kind": "codex", "cwd": f.u, "to": "human", "text": "tabs or spaces?"})).unwrap();
+    let read = tool("state_report");
+    assert!(!read.contains("For your human"), "{read}");
     let first = tool("state_attention");
     assert!(!first.contains("For your human"), "{first}");
     crate::rpc::call(&e, "note.send", &json!({"kind": "codex", "cwd": f.u, "to": "human", "text": "cents or decimals?"})).unwrap();

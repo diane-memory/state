@@ -242,7 +242,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "events" => events(engine, p),
         "metrics" => Ok(crate::view::metrics(engine)),
         // what an operator seat has not heard yet (feed.rs): `mode` "all" when its human just
-        // wrote, otherwise what needs them now and the rest once per `every_min`
+        // wrote, otherwise what an agent wrote to them now and the rest once per `every_min`
         "feed.take" => {
             let key = match ps(p, "seat") {
                 Some(k) => k.to_string(),
@@ -252,7 +252,9 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 Some("all") => crate::feed::Mode::All,
                 _ => crate::feed::Mode::Due(p.get("every_min").and_then(|v| v.as_f64()).map(|m| (m * 60_000.0) as Ms).unwrap_or_else(crate::feed::every_ms)),
             };
-            Ok(crate::feed::take(engine, &key, mode, None).unwrap_or_else(|| json!({"text": "", "needs": 0, "fyi": 0, "version": engine.version()})))
+            // `open: false` (the MCP server, for its replies): only a seat that is already open
+            let open = p.get("open").and_then(|v| v.as_bool()).unwrap_or(true);
+            Ok(crate::feed::take(engine, &key, mode, None, open).unwrap_or_else(|| json!({"text": "", "messages": 0, "fyi": 0, "version": engine.version()})))
         }
         "state.value" => Ok(crate::view::value(engine, p.get("days").and_then(|v| v.as_f64()).unwrap_or(7.0))),
         "agent.whoami" => Ok(json!({"agent": caller(engine, p)?})),

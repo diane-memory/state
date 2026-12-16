@@ -126,7 +126,7 @@ fn push_loop(out: std::sync::Arc<std::sync::Mutex<std::io::Stdout>>, kind: &str,
         since = v["version"].as_u64().unwrap_or(since);
         if operator {
             // what an agent wrote to the human at once, the rest folded into one aside every few minutes
-            let Ok(f) = client::rpc("feed.take", json!({"cwd": cwd, "mode": "due"})) else { continue };
+            let Ok(f) = client::rpc("feed.take", json!({"cwd": cwd, "mode": "due", "open": false})) else { continue };
             if let Some(t) = f["text"].as_str().filter(|t| !t.is_empty()) {
                 emit(t.to_string(), json!({"kind": "feed", "messages": f["messages"], "fyi": f["fyi"]}));
             }
@@ -298,7 +298,7 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
             "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": if ctx.channel { json!({"tools": {"listChanged": false}, "experimental": {"claude/channel": {}}}) } else { json!({"tools": {"listChanged": false}}) },
             "serverInfo": {"name": "state", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": if ctx.operator { "You oversee a workspace where several AI agents work in parallel, for the person you talk to. Call state_attention once when the user starts or asks about the agents: from then on, news about the others comes to you on your own steps, marked \"[state] For your human\". Pass it on as a short aside (one to three lines, in the user's language) in your next message to them, and keep doing what they asked; pass on a message an agent wrote to them as it is. The agents settle things among themselves: only report, do not act on the news unless the user asks. state_report for the big picture, state_attention for what needs action (each item lists the exact actions), state_agent / state_file for detail, state_watch to wait for changes while the user waits on the agents. Intervene only when asked or when an item clearly needs it, always with a reason: state_tell, state_pause/state_resume, state_freeze, state_release (others=true), state_resolve." } else { "Shared state of a multi-agent workspace. Other agents work in parallel on the same repository. Call state_sync at the start of a task and after finishing; state_intend before changing shared code (code needs no lock: pull before you push); state_claim only for what git cannot merge (migrations, lockfiles, generated files, a shared database); state_decide for decisions; state_remember for durable facts (anchored to files)." }
+            "instructions": if ctx.operator { "You oversee a workspace where several AI agents work in parallel, for the person you talk to. When the person you talk to asks about the other agents, call state_attention once: from then on, news about the others comes to you on your own steps, marked \"[state] For your human\". Pass it on as a short aside (one to three lines, in the user's language) in your next message to them, and keep doing what they asked; pass on a message an agent wrote to them as it is. The agents settle things among themselves: only report, do not act on the news unless the user asks. state_report for the big picture, state_attention for what needs action (each item lists the exact actions), state_agent / state_file for detail, state_watch to wait for changes while the user waits on the agents. Intervene only when asked or when an item clearly needs it, always with a reason: state_tell, state_pause/state_resume, state_freeze, state_release (others=true), state_resolve." } else { "Shared state of a multi-agent workspace. Other agents work in parallel on the same repository. Call state_sync at the start of a task and after finishing; state_intend before changing shared code (code needs no lock: pull before you push); state_claim only for what git cannot merge (migrations, lockfiles, generated files, a shared database); state_decide for decisions; state_remember for durable facts (anchored to files)." }
         }))),
         "ping" => Some(Ok(json!({}))),
         "tools/list" => {
@@ -362,9 +362,10 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
                 Ok(v) => (text_of(&v), false),
                 Err(e) => (format!("error: {e}"), true),
             };
-            // the human's assistant hears what happened among the agents, to pass on
+            // the human's assistant hears what happened among the agents, to pass on, once it has
+            // looked over them (a worker with the operator server that only reads gets nothing)
             if ctx.operator && !is_error {
-                if let Ok(f) = call("feed.take", ident(json!({"mode": "due"})), 5_000) {
+                if let Ok(f) = call("feed.take", ident(json!({"mode": "due", "open": crate::feed::opens_seat(name)})), 5_000) {
                     if let Some(t) = f["text"].as_str().filter(|t| !t.is_empty()) {
                         text.push_str("\n\n");
                         text.push_str(t);

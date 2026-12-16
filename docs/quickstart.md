@@ -18,7 +18,7 @@ It does everything in one go and prints what it did:
   `http://127.0.0.1:7777`, with data in `~/.state`;
 - finds the agents on this machine and wires them **globally**, for every repository and worktree:
   Claude Code, Codex, Antigravity and Grok Build (the editor previously called Cursor) get hooks and the MCP server
-  `state`; your own Claude Code also gets `state-operator`;
+  `state`; your own Claude Code and Codex also get `state-operator`;
 - scans the repository (all its worktrees) and shows a few links it already understands, such as
   `web/src/LoginForm.tsx → POST /api/auth/login → server/auth.ts`.
 
@@ -72,7 +72,7 @@ To see this flow without spending tokens, run `demo/scenario.sh` from the State 
 
 ## 5. Ask your own Claude
 
-`state up` registered `state-operator` for Claude Code. In any Claude Code session ask in plain words: "what needs me?", "pause codex until I review its branch", "freeze server/billing/*". See [Operator](operator.md).
+`state up` registered `state-operator` for Claude Code and Codex. In any Claude Code or Codex session ask in plain words: "what needs me?", "pause codex until I review its branch", "freeze server/billing/*". See [Operator](operator.md).
 
 ## Where to look
 

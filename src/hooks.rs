@@ -982,7 +982,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         if !news.is_empty() {
             context = if context.is_empty() { news } else { format!("{context}\n\n{news}") };
         }
-    } else if crate::feed::is_operator_tool(&tool) {
+    } else if crate::feed::opens_seat(&tool) {
         crate::feed::register(engine, &agent, &cwd);
     }
     engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);

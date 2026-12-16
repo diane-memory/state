@@ -10,8 +10,8 @@ agents run on every tool call. Run `state` with no arguments for a short summary
 
 The one command to start: runs the daemon in the background (a login service on macOS and Linux;
 `--no-service` for a plain background process), wires every agent it finds on this machine
-globally (Claude Code and Codex: hooks + MCP `state`, plus `state-operator` for your own Claude
-Code; Antigravity and Grok Build: hooks + MCP), scans the repository in the current folder and prints what it
+globally (Claude Code and Codex: hooks + MCP `state`, plus `state-operator` for your own
+Claude Code or Codex; Antigravity and Grok Build: hooks + MCP), scans the repository in the current folder and prints what it
 sees. With `URL` it first connects this machine to a workspace on that server (`state login`, or
 `state join` for a link with `#token=`) and shares the current repository with it; `--all` shares
 every repository. It prints where this repository goes and every workspace with its repositories.

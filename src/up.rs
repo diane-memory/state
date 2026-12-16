@@ -266,18 +266,22 @@ fn wire_agents(o: &Opts, add: bool) -> Vec<Wired> {
             }
             Err(e) => w.note = Some(e),
         }
+        // the operator server too, so that a person who runs the agents from Codex hears about them
         let toml = std::fs::read_to_string(h.join(".codex/config.toml")).unwrap_or_default();
-        let present = toml.contains("[mcp_servers.state]");
-        if add && !present {
-            if on_path("codex") && (o.dry || run(Command::new("codex").args(["mcp", "add", "state", "--", &es, "mcp", "codex"]))) {
-                w.what.push("MCP".into());
-            } else {
-                w.note = Some(format!("add the MCP server with: codex mcp add state -- {es} mcp codex"));
+        for (name, mode, wanted) in [("state", "codex", true), ("state-operator", "operator", o.operator)] {
+            let present = toml.contains(&format!("[mcp_servers.{name}]")) || toml.contains(&format!("[mcp_servers.\"{name}\"]"));
+            let label = if mode == "operator" { "operator MCP" } else { "MCP" };
+            if add && wanted && !present {
+                if on_path("codex") && (o.dry || run(Command::new("codex").args(["mcp", "add", name, "--", &es, "mcp", mode]))) {
+                    w.what.push(label.into());
+                } else {
+                    w.note = Some(format!("add the MCP server with: codex mcp add {name} -- {es} mcp {mode}"));
+                }
+            } else if add && wanted {
+                w.what.push(label.into());
+            } else if !add && present && on_path("codex") && !o.dry {
+                run(Command::new("codex").args(["mcp", "remove", name]));
             }
-        } else if add {
-            w.what.push("MCP".into());
-        } else if present && on_path("codex") && !o.dry {
-            run(Command::new("codex").args(["mcp", "remove", "state"]));
         }
         out.push(w);
     }

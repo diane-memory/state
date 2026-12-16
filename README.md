@@ -48,7 +48,7 @@ Build (the editor previously called Cursor) with hooks + MCP for every repositor
 already sees. It only adds its own entries to agent configs and keeps a backup of each file it
 changes; `state down --unwire` removes them. Dashboard: `state open` (signs your browser in as you, at `http://127.0.0.1:7777`).
 
-**Your own agent as the way in:** `state up` also registers `state-operator` for Claude Code. Ask in plain words: "what needs me?", "pause codex until I review its branch",
+**Your own agent as the way in:** `state up` also registers `state-operator` for Claude Code and Codex. Ask in plain words: "what needs me?", "pause codex until I review its branch",
 "freeze server/billing/*".
 
 **Several machines, one workspace.** Run `state serve --cloud` on a server (Docker image and

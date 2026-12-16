@@ -12,7 +12,7 @@ claude mcp add --scope user state -- state mcp operator
 
 The daemon (`state serve`) must be running on the same machine, or the machine must be connected to a workspace. See [Connect machines](connect.md).
 
-The operator gets all the worker tools plus the operator tools below. For Codex or another MCP client, register `state mcp operator` as a stdio server in the same way.
+The operator gets all the worker tools plus the operator tools below. `state up` registers it for Codex too (`codex mcp add state-operator -- state mcp operator`). For another MCP client, register `state mcp operator` as a stdio server in the same way.
 
 ## What to ask
 
@@ -30,8 +30,8 @@ Your assistant picks the tools. It is told to intervene only when you ask or whe
 
 ## Kept posted while you work
 
-You do not have to ask. Once your assistant has called one of the operator tools (it is told to
-call `state_attention` when you start or ask about the agents), State keeps it posted on what
+You do not have to ask. Once your assistant has looked over the agents with `state_attention` or
+`state_watch` (it is told to when you ask about them), State keeps it posted on what
 happened among the others, and it passes that on to you as a short aside in its next message:
 
 > FYI: 3 tasks are done, claude-2 changed the login API and State told the two agents that use
@@ -63,7 +63,7 @@ How it reaches the assistant depends on what the harness offers:
 | Codex, Antigravity, Grok Build | after its tool calls (hooks) | with your message, where the harness passes hook context on a prompt | — |
 | Any other MCP client | in the replies to its `state_*` calls | in the replies to its `state_*` calls | it can loop on `state_watch` |
 
-A session that never calls an operator tool is a worker like any other and gets none of this.
+A session that never looks over the agents is a worker like any other and gets none of this, even when it reads through the operator server (`state up` gives every session both).
 `state watch` prints the same news in a terminal; see [CLI](cli.md#state-watch---until---json---every-min).
 
 ## What it can do
