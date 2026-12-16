@@ -19,7 +19,7 @@ On Team, a person is a member of a hosted workspace: someone who signs in to it 
 
 ## The license
 
-State is source-available under [FSL-1.1-ALv2](../LICENSE.md). You can use, modify and self-host it freely, including at work. You may not offer it to others as a competing commercial service. Each version becomes Apache-2.0 two years after its release.
+State is open source under the [Apache License 2.0](../LICENSE). You can use, modify, self-host and redistribute it freely, including at work and in commercial products. The plans above pay for the hosted cloud, not for the software: everything in State runs on your own machine or server without them.
 
 ## Questions
 

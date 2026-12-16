@@ -3,7 +3,7 @@ name = "state"
 version = "0.1.0"
 edition = "2021"
 description = "One shared state for every AI agent on a project: code, traces, steps, decisions, locks, dependencies, notes"
-license-file = "LICENSE.md"
+license = "Apache-2.0"
 repository = "https://github.com/diane-memory/state"
 
 [[bin]]

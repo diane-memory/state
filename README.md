@@ -109,6 +109,5 @@ Full documentation: [docs/](docs/index.md) — install, quickstart, connecting m
 
 ## License
 
-[FSL-1.1-ALv2](LICENSE.md): use, modify and self-host it freely, including at work; you may not
-offer it as a competing commercial service. Each version becomes Apache-2.0 two years after its
-release.
+[Apache License 2.0](LICENSE): use, modify, self-host and redistribute it freely, including at work
+and in commercial products.
