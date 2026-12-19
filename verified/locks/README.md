@@ -6,7 +6,9 @@ functions in [`src/model.rs`](../../src/model.rs), `claim_covers` and `patterns_
 proves, in [Rattle](https://github.com/anthropics/rattle), that they decide it exactly. It does not
 verify State as a whole: State's lock conflict logic is formally proved, and nothing else is.
 
-RESULT_PLACEHOLDER
+**Result (2026-12-19):** `bazel build //:locks //as_is //compare` exits with 0 under Rattle commit
+`3237c14` (2026-12-17), with a compiler bootstrapped on this machine (`build/rattle`, SHA-256
+`f33002fb…47e0`). Every proof checked, no axiom was used, and the comparison program got its verdict.
 
 ## What is proved
 
@@ -66,9 +68,11 @@ Theorem 1 in both directions:
   The proof's witness is one of `a` and `b`, or what comes before the `*` of one of them.
 
 The resource `r` ranges over all byte strings, valid UTF-8 or not. For ⇐ that is stronger than
-needed. For ⇒ it means the contract doesn't itself say that the witness is valid UTF-8, though the
-witnesses the proof uses (listed above) are, whenever `a` and `b` are; that last step is argued here,
-not checked.
+needed. For ⇒ it means the contract doesn't itself say that the witness is valid UTF-8. The
+witnesses that the proof uses (listed above) are valid whenever `a` and `b` are, since cutting off a
+final ASCII byte leaves valid UTF-8, but that step is argued here, not checked: Rattle's goals don't
+give a function the UTF-8 invariant of its `&str` arguments, only their length bounds, so proving it
+would mean changing the bodies.
 
 The edge cases hold because the theorem is about the functions as they are: `*` has the empty prefix
 and covers every resource, the empty pattern covers only the empty resource, and a resource that
@@ -81,7 +85,8 @@ prefixes (if a list starts with both `p` and `q`, one of `p` and `q` starts with
 directions of each of the four cases of `patterns_overlap` (each side ends in `*` or not).
 [`proofs/Lib.antt`](proofs/Lib.antt) connects those lemmas to the goals that Rattle generates from
 the code and from the standard library's contracts for `str::strip_suffix`, `str::starts_with` and
-`==` on `&str`.
+`==` on `&str`. Rattle's default tactic proves `overlap_is_symmetric` from `patterns_overlap`'s
+contract by itself, and the memory-safety and termination goals of all three functions too.
 
 ## How it ties to State
 
@@ -92,8 +97,21 @@ the code and from the standard library's contracts for `str::strip_suffix`, `str
   `a`, `b`, `/`, `*` (116,281 pairs), against every resource of that size. For these inputs the
   witness is no longer than the patterns, so this decides `∃ r` exactly.
 - `theorems_hold_on_random_strings`: 20,000 random pairs up to 12 characters, with the two-byte `é`.
+- `edge_cases`: `*`, the empty string, a resource that ends in `*`, and their neighbours.
 - `rattle_agrees_with_rust` (ignored unless asked for): runs the Rattle executable from
-  [`compare/`](compare) on COMPARE_COUNT_PLACEHOLDER inputs and checks that it answers as the Rust code does.
+  [`compare/`](compare) on 17,225 inputs and checks that it answers as the Rust code does.
+
+Breaking the code on purpose makes the build fail, as it should: `||` turned into `&&` in the
+two-pattern case, `starts_with` with its arguments swapped in `claim_covers`, and `==` turned into
+`!=` in `overlap_is_symmetric` were each refused.
+
+## Speed
+
+Not a goal, but measured once: the same program (read `a<TAB>b` lines, print both answers) built by
+rustc 1.100.1 at `opt-level = 3` and by Rattle at O3, on 2,000,000 random lines (38 MB), on this
+x86-64 machine. Their outputs were identical. Five runs each: Rust 0.13 s, Rattle 0.09 to 0.10 s,
+with 45 MB and 75 MB of peak memory. This times reading, UTF-8 checking and printing as well as the
+two functions, so it shows parity at least; it doesn't show that Rattle is faster in general.
 
 ## Reproducing it
 
@@ -103,7 +121,7 @@ You need x86-64 Linux with AVX2, 32 GiB of memory, about 10 GB of disk, gcc, rus
 ```sh
 git clone https://github.com/anthropics/rattle ~/rattle-work/rattle
 cd ~/rattle-work/rattle/antt && rustup target add x86_64-unknown-linux-musl
-cd ../rattle && ./bootstrap.sh        # BOOTSTRAP_TIME_PLACEHOLDER
+cd ../rattle && ./bootstrap.sh        # 1 h 37 min on 24 cores here; Rattle says 4–6 h on 12
 ```
 
 Then, in this folder:
@@ -141,6 +159,17 @@ x86 and Linux. These are trusted, not proved (see Rattle's
   on the comparison inputs (checked by a test), not a proof.
 
 Rattle is a research preview with known holes in its trusted base; this result is as strong as that.
+
+## Where the plan was off
+
+- Rattle is one repository: `antt/` and `x86-model/` come with `rattle/`, so there is nothing else to clone.
+- No rewrite over `&[u8]` was needed: the standard library has functional contracts for
+  `str::strip_suffix` with a `char`, `str::starts_with` with a `&str`, and `==` on `&str`, so the
+  proof is over State's own `&str` code.
+- Rattle doesn't print "proved". A proved build prints nothing but its axioms (none here) and is
+  judged by its exit status.
+- The bootstrap took 1 h 37 min, not 4–6 h.
+- Theorem 2 is a function of its own (`overlap_is_symmetric`), since a contract speaks of one call.
 
 ## Layout
 
