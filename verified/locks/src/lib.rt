@@ -18,13 +18,10 @@ pub fn claim_covers(pattern: &str, resource: &str) -> bool
     }
 }
 
-/// Whether two claims overlap. Theorem 1 (`exact`): exactly when some resource is covered by both.
-/// Theorem 2 follows from `exact` and `swapped`: the result for `(a, b)` and for `(b, a)` are both
-/// true exactly when `specs.Overlap b a` holds, so they are equal (`lemmas/Lib.antt`).
+/// Whether two claims overlap. Theorem 1: exactly when some resource is covered by both.
 #[total]
 pub fn patterns_overlap(a: &str, b: &str) -> bool
-    ensures exact { (result ≡ true) ↔ specs.Overlap a.now b.now }
-    ensures swapped { (result ≡ true) ↔ specs.Overlap b.now a.now }
+    ensures { (result ≡ true) ↔ specs.Overlap a.now b.now }
 {
     let pa = a.strip_suffix('*');
     let pb = b.strip_suffix('*');
@@ -34,4 +31,13 @@ pub fn patterns_overlap(a: &str, b: &str) -> bool
         (None, Some(p)) => a.starts_with(p),
         (Some(p), Some(q)) => p.starts_with(q) || q.starts_with(p),
     }
+}
+
+/// Theorem 2, about the code: `patterns_overlap` gives the same answer with its arguments swapped.
+/// State never calls this; it is here so that the build proves its contract.
+#[total]
+pub fn overlap_is_symmetric(a: &str, b: &str) -> bool
+    ensures { result ≡ true }
+{
+    patterns_overlap(a, b) == patterns_overlap(b, a)
 }

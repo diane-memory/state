@@ -1,0 +1,106 @@
+-- The mathematics of theorems 1 and 2, over lists: the prefix lemma, both directions of each case
+-- of `patterns_overlap`, and why two answers to the same question are equal. `p` and `q` are what
+-- comes before a `*`.
+
+from Prim.Native.Nat use ℕ
+from Rattle.locks.specs use Covers, Overlap
+from native.List use drop, length, take, take-append-drop, take_left
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌, append-nil, append_cancel_right, head-eq_of_cons-eq, tail-eq_of_cons-eq
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+-- If one list starts with both p and q, one of p and q starts with the other.
+pub prefix_cases : (p q s t : List ℕ) → p ++ s ≡ q ++ t
+    → ((u : List ℕ) × (q ≡ p ++ u)) ⊎ ((u : List ℕ) × (p ≡ q ++ u))
+prefix_cases [] q s t e = inl (q, refl)
+prefix_cases (x ∷ xs) [] s t e = inr (x ∷ xs, refl)
+prefix_cases (x ∷ xs) (y ∷ ys) s t e =
+    let hd : x ≡ y = head-eq_of_cons-eq e in
+    elim (prefix_cases xs ys s t (tail-eq_of_cons-eq e)) [
+      | inl it ↦ inl (it.0, λ i. sym hd i ∷ it.1 i)
+      | inr it ↦ inr (it.0, λ i. hd i ∷ it.1 i)
+    ]
+
+pub taken : (p r : List ℕ) → take (length p) r ≡ p → r ≡ p ++ drop (length p) r
+taken p r e = sym (take-append-drop (length p) r) ∙ ap (λ x. x ++ drop (length p) r) e
+
+pub not_taken : (p r rest : List ℕ) → take (length p) r ≢ p → r ≢ p ++ rest
+not_taken p r rest ne e = ne (ap (take (length p)) e ∙ take_left p rest)
+
+pub snoc_cancel : (p q : List ℕ) (c : ℕ) → p ++ [ c ] ≡ q ++ [ c ] → p ≡ q
+snoc_cancel p q c = append_cancel_right p q [ c ]
+
+-- ---- What a claim covers
+
+abbrev pub NoStar : List ℕ → Type 0
+NoStar pattern = (prefix : List ℕ) → pattern ≢ prefix ++ [ 42 ]
+
+pub covers_star : (pattern prefix resource rest : List ℕ)
+    → pattern ≡ prefix ++ [ 42 ] → resource ≡ prefix ++ rest → Covers pattern resource
+covers_star pattern prefix resource rest e f = inl (prefix, rest, e, f)
+
+pub covers_star_back : (pattern prefix resource : List ℕ)
+    → pattern ≡ prefix ++ [ 42 ] → Covers pattern resource → (rest : List ℕ) × (resource ≡ prefix ++ rest)
+covers_star_back pattern prefix resource e c = elim c [
+  | inl it ↦ (it.1, it.3 ∙ ap (λ x. x ++ it.1) (snoc_cancel it.0 prefix 42 (sym it.2 ∙ e)))
+  | inr it ↦ absurd (it.0 prefix e)
+]
+
+pub covers_plain : (pattern resource : List ℕ) → NoStar pattern → pattern ≡ resource → Covers pattern resource
+covers_plain pattern resource n e = inr (n, e)
+
+pub covers_plain_back : (pattern resource : List ℕ) → NoStar pattern → Covers pattern resource → pattern ≡ resource
+covers_plain_back pattern resource n c = elim c [
+  | inl it ↦ absurd (n it.0 it.2)
+  | inr it ↦ it.1
+]
+
+pub overlap_swap : (a b : List ℕ) → Overlap a b → Overlap b a
+overlap_swap a b o = (o.0, o.2, o.1)
+
+-- ---- The four cases of patterns_overlap. `p` and `q` are what comes before a `*`.
+
+pub plain_plain_yes : (a b : List ℕ) → NoStar a → NoStar b → a ≡ b → Overlap a b
+plain_plain_yes a b na nb e = (b, covers_plain a b na e, covers_plain b b nb refl)
+
+pub plain_plain_no : (a b : List ℕ) → NoStar a → NoStar b → a ≢ b → Overlap a b → ⊥
+plain_plain_no a b na nb ne o =
+    ne (covers_plain_back a o.0 na o.1 ∙ sym (covers_plain_back b o.0 nb o.2))
+
+pub star_plain_yes : (a p b rest : List ℕ) → a ≡ p ++ [ 42 ] → NoStar b → b ≡ p ++ rest → Overlap a b
+star_plain_yes a p b rest ea nb e = (b, covers_star a p b rest ea e, covers_plain b b nb refl)
+
+pub star_plain_no : (a p b : List ℕ) → a ≡ p ++ [ 42 ] → NoStar b
+    → ((rest : List ℕ) → b ≢ p ++ rest) → Overlap a b → ⊥
+star_plain_no a p b ea nb h o =
+    let r = covers_star_back a p o.0 ea o.1 in h r.0 (covers_plain_back b o.0 nb o.2 ∙ r.1)
+
+pub star_star_left : (a p b q u : List ℕ) → a ≡ p ++ [ 42 ] → b ≡ q ++ [ 42 ] → p ≡ q ++ u → Overlap a b
+star_star_left a p b q u ea eb e =
+    (p, covers_star a p p [] ea (sym (append-nil p)), covers_star b q p u eb e)
+
+pub star_star_right : (a p b q u : List ℕ) → a ≡ p ++ [ 42 ] → b ≡ q ++ [ 42 ] → q ≡ p ++ u → Overlap a b
+star_star_right a p b q u ea eb e =
+    (q, covers_star a p q u ea e, covers_star b q q [] eb (sym (append-nil q)))
+
+pub star_star_no : (a p b q : List ℕ) → a ≡ p ++ [ 42 ] → b ≡ q ++ [ 42 ]
+    → ((u : List ℕ) → p ≢ q ++ u) → ((u : List ℕ) → q ≢ p ++ u) → Overlap a b → ⊥
+star_star_no a p b q ea eb h1 h2 o =
+    let ra = covers_star_back a p o.0 ea o.1 in
+    let rb = covers_star_back b q o.0 eb o.2 in
+    elim (prefix_cases p q ra.0 rb.0 (sym ra.1 ∙ rb.1)) [
+      | inl it ↦ h2 it.0 it.1
+      | inr it ↦ h1 it.0 it.1
+    ]
+
+-- ---- Theorem 2
+
+-- Two answers that are each true exactly when the same thing holds are equal.
+pub same_answer : (P : Type 0) (x y : Bool) → ((x ≡ true) ↔ P) → ((y ≡ true) ↔ P) → x ≡ y
+same_answer P true true hx hy = refl
+same_answer P true false hx hy = absurd (false≢true (hy.1 (hx.0 refl)))
+same_answer P false true hx hy = absurd (false≢true (hx.1 (hy.0 refl)))
+same_answer P false false hx hy = refl
