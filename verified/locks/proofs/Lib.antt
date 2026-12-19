@@ -2,5 +2,148 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Covering
 from Rattle.core.specs.Lemmas.Auto use auto
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use lengths
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.locks.crate.needs use claim_covers-returns-goal, patterns_overlap-returns-goal
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Text.Utf8 use IsLast, encode
+from Rattle.locks.crate.proofs.Covering use
+    NoStar, covers_plain, covers_plain_back, covers_star, covers_star_back, not_taken, overlap_swap,
+    plain_plain_yes, star_plain_no, star_plain_yes, star_star_left, star_star_no, star_star_right, starts,
+    stripped
+from Rattle.locks.specs use Overlap
+from std.Bool use false≢true
 
 pub ruleset default_tactic = (auto)
+
+
+-- A test's answer is true or false, and the equation says which.
+answer : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+answer true = inl refl
+answer false = inr refl
+
+-- `strip_suffix('*')` gave `Some prefix`: the pattern is `prefix`, then `*`.
+star_found : (pattern prefix : List ℕ)
+    → (len : ℕ) × ((c : ℕ) × (r : List ℕ) × IsLast pattern c r × c ≡ 42 × len ≡ length (encode c))
+      × prefix ≡ take (length pattern - len) pattern
+    → pattern ≡ prefix ++ [ 42 ]
+star_found pattern prefix f =
+    let e : pattern ≡ f.1.1 ++ [ 42 ] = subst (λ x. pattern ≡ f.1.1 ++ encode x) f.1.3 f.1.2.1 in
+    let one : f.0 ≡ 1 = f.1.4 ∙ ap (λ x. length (encode x)) f.1.3 in
+    stripped pattern f.1.1 prefix f.0 e one f.2
+
+-- It gave `None`: the pattern doesn't end in `*`.
+no_star : (pattern : List ℕ) → ((c : ℕ) (rest : List ℕ) → IsLast pattern c rest → c ≡ 42 → ⊥) → NoStar pattern
+no_star pattern f prefix e = f 42 prefix (inl omega, e) refl
+
+pub claim_covers-returns {𝓁} : claim_covers-returns-goal {𝓁}
+claim_covers-returns known =
+    let pattern = known.args.pattern.now in
+    let resource = known.args.resource.now in
+    elim known.after-match-strip_suffix.branch [
+      | inl way ↦
+          let prefix = way.in-Some.field-0.now in
+          let star = star_found pattern prefix (rw way.in-Some.is at known.strip_suffix.ensures.value) in
+          elim (answer way.starts_with.result) [
+            | inl holds ↦
+                let said = rw holds at way.starts_with.ensures.value in
+                let s = starts prefix resource said.0 said.1.0 said.1.1 in
+                (λ _. covers_star pattern prefix resource s.0 star s.1, λ _. way.value-is ∙ holds)
+            | inr fails ↦
+                let said = rw fails at way.starts_with.ensures.value in
+                ( λ t. absurd (false≢true (sym fails ∙ sym way.value-is ∙ t))
+                , λ c. let r = covers_star_back pattern prefix resource star c in
+                    absurd (not_taken prefix resource r.0 said r.1) )
+          ]
+      | inr way ↦
+          let plain = no_star pattern (rw way.in-None.is at known.strip_suffix.ensures.value) in
+          let same = way.value-is ∙ way.eq.ensures.value in
+          ( λ t. covers_plain pattern resource plain ((text_eq-eq pattern resource).0 (sym same ∙ t))
+          , λ c. same ∙ (text_eq-eq pattern resource).1 (covers_plain_back pattern resource plain c) )
+    ]
+
+-- ---- Assembling an answer
+
+-- The result is the test's answer, which is true exactly when `P` holds.
+through : {v x : Bool} {P : Type 0} → v ≡ x → ((x ≡ true) ↔ P) → ((v ≡ true) ↔ P)
+through e h = (λ t. h.0 (sym e ∙ t), λ p. e ∙ h.1 p)
+
+said_yes : {x : Bool} {P : Type 0} → x ≡ true → P → ((x ≡ true) ↔ P)
+said_yes e p = (λ _. p, λ _. e)
+
+said_no : {x : Bool} {P : Type 0} → x ≡ false → (P → ⊥) → ((x ≡ true) ↔ P)
+said_no e n = (λ t. absurd (false≢true (sym e ∙ t)), λ p. absurd (n p))
+
+pub patterns_overlap-returns {𝓁} : patterns_overlap-returns-goal {𝓁}
+patterns_overlap-returns known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    elim known.match.branch [
+      | inl w1 ↦
+          let plain_a = no_star a (rw w1.in-None.is at known.strip_suffix-pa.ensures.value) in
+          through w1.value-is (elim w1.match-in-None.branch [
+            -- (None, None) => a == b
+            | inl w2 ↦
+                let plain_b = no_star b (rw w2.in-None-2.is at known.strip_suffix-pb.ensures.value) in
+                let same = text_eq-eq a b in
+                through (w2.value-is ∙ w2.eq.ensures.value)
+                  ( λ t. plain_plain_yes a b plain_a plain_b (same.0 t)
+                  , λ o. same.1 (covers_plain_back a o.0 plain_a o.1 ∙ sym (covers_plain_back b o.0 plain_b o.2)) )
+            -- (None, Some(p)) => a.starts_with(p)
+            | inr w2 ↦
+                let p = w2.in-Some.field-0.now in
+                let star_b = star_found b p (rw w2.in-Some.is at known.strip_suffix-pb.ensures.value) in
+                through w2.value-is (elim (answer w2.starts_with.result) [
+                  | inl holds ↦
+                      let said = rw holds at w2.starts_with.ensures.value in
+                      let s = starts p a said.0 said.1.0 said.1.1 in
+                      said_yes holds (overlap_swap b a (star_plain_yes b p a s.0 star_b plain_a s.1))
+                  | inr fails ↦
+                      let said = rw fails at w2.starts_with.ensures.value in
+                      said_no fails (λ o. star_plain_no b p a star_b plain_a (λ rest. not_taken p a rest said) (overlap_swap a b o))
+                ])
+          ])
+      | inr w1 ↦
+          let p = w1.in-Some-2.field-0.now in
+          let star_a = star_found a p (rw w1.in-Some-2.is at known.strip_suffix-pa.ensures.value) in
+          through w1.value-is (elim w1.match-in-Some.branch [
+            -- (Some(p), None) => b.starts_with(p)
+            | inl w2 ↦
+                let plain_b = no_star b (rw w2.in-None-3.is at known.strip_suffix-pb.ensures.value) in
+                through w2.value-is (elim (answer w2.starts_with-in-None.result) [
+                  | inl holds ↦
+                      let said = rw holds at w2.starts_with-in-None.ensures.value in
+                      let s = starts p b said.0 said.1.0 said.1.1 in
+                      said_yes holds (star_plain_yes a p b s.0 star_a plain_b s.1)
+                  | inr fails ↦
+                      let said = rw fails at w2.starts_with-in-None.ensures.value in
+                      said_no fails (star_plain_no a p b star_a plain_b (λ rest. not_taken p b rest said))
+                ])
+            -- (Some(p), Some(q)) => p.starts_with(q) || q.starts_with(p)
+            | inr w2 ↦
+                let q = w2.in-Some-3.field-0.now in
+                let star_b = star_found b q (rw w2.in-Some-3.is at known.strip_suffix-pb.ensures.value) in
+                through w2.value-is (elim w2.after-if-starts_with.branch [
+                  | inl w3 ↦
+                      said_yes w3.value-is (elim w3.after-if-starts_with-in-Some.branch [
+                        | inl w4 ↦
+                            let said = rw w4.if-starts_with.is at w2.starts_with-in-Some.ensures.value in
+                            let s = starts q p said.0 said.1.0 said.1.1 in
+                            star_star_left a p b q s.0 star_a star_b s.1
+                        | inr w4 ↦
+                            let said = rw w4.if-starts_with-else-starts_with.is at w4.starts_with-else-starts_with.ensures.value in
+                            let s = starts p q said.0 said.1.0 said.1.1 in
+                            star_star_right a p b q s.0 star_a star_b s.1
+                      ])
+                  | inr w3 ↦
+                      let first = rw w3.if-starts_with.is at w2.starts_with-in-Some.ensures.value in
+                      let second = rw w3.if-starts_with-else-starts_with.is at w3.starts_with-else-starts_with.ensures.value in
+                      said_no w3.value-is (star_star_no a p b q star_a star_b (λ u. not_taken q p u first) (λ u. not_taken p q u second))
+                ])
+          ])
+    ]

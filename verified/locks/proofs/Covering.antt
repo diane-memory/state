@@ -1,10 +1,10 @@
 -- The mathematics of theorems 1 and 2, over lists: the prefix lemma, both directions of each case
--- of `patterns_overlap`, and why two answers to the same question are equal. `p` and `q` are what
--- comes before a `*`.
+-- of `patterns_overlap`, the facts that the library's contracts give in the shape the cases need,
+-- and why two answers to the same question are equal. `p` and `q` are what comes before a `*`.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌-◌
 from Rattle.locks.specs use Covers, Overlap
-from native.List use drop, length, take, take-append-drop, take_left
+from native.List use drop, length, lengths, take, take-append-drop, take_left
 from std.Bool use Bool, false, false≢true, true
 from std.List use List, [], ◌++◌, ◌∷◌, append-nil, append_cancel_right, head-eq_of_cons-eq, tail-eq_of_cons-eq
 from std.Logic use inl, inr, ◌↔◌, ◌⊎◌, ◌≢◌
@@ -104,3 +104,19 @@ same_answer P true true hx hy = refl
 same_answer P true false hx hy = absurd (false≢true (hy.1 (hx.0 refl)))
 same_answer P false true hx hy = absurd (false≢true (hx.1 (hy.0 refl)))
 same_answer P false false hx hy = refl
+
+-- ---- In the shapes that the library's contracts give
+
+-- `strip_suffix('*')` found the `*`: what it left is what comes before it.
+pub stripped : (pattern before rest : List ℕ) (len : ℕ)
+    → pattern ≡ before ++ [ 42 ] → len ≡ 1 → rest ≡ take (length pattern - len) pattern
+    → pattern ≡ rest ++ [ 42 ]
+stripped pattern before rest len e one cut =
+    let short : length pattern - len ≡ length before = grind only (lengths, e, one) in
+    let same : rest ≡ before = cut ∙ ap (λ n. take n pattern) short ∙ ap (take (length before)) e ∙ take_left before [ 42 ] in
+    e ∙ ap (λ x. x ++ [ 42 ]) (sym same)
+
+-- `starts_with` said yes.
+pub starts : (needle text : List ℕ) (len : ℕ)
+    → len ≡ length needle → take len text ≡ needle → (rest : List ℕ) × (text ≡ needle ++ rest)
+starts needle text len e t = (drop (length needle) text, taken needle text (ap (λ n. take n text) (sym e) ∙ t))
