@@ -37,7 +37,7 @@ pre { font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; background
 .cmd { position: relative; }
 .cmd .copy { position: absolute; top: 6px; right: 6px; }
 .note { color: var(--muted); font-size: 14px; }
-.ok { color: var(--green); } .err { color: var(--red); font-size: 14px; min-height: 1em; margin-top: 8px; }
+.ok { color: var(--green); } .err { color: var(--red); font-size: 14px; min-height: 1em; margin-top: 8px; } .err.sent { color: var(--text); }
 .code { font: 600 28px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; margin: 8px 0 16px; }
 @media (max-width: 640px) { h1 { font-size: 25px; } .row { flex-wrap: wrap; } }
 </style>
@@ -68,9 +68,12 @@ function signedOut() {
   $("who").innerHTML = "";
   $("page").innerHTML = `<h1>${isDevice ? "Connect a machine" : "Sign in"}</h1>
     <p class="sub">${isDevice ? "Sign in to connect this machine to one of your workspaces." : "Sign in to see your workspaces."}</p>
-    ${CONFIG.firebase ? `<button class="btn primary" id="signin">Sign in with Google</button>` : `<p class="note">Sign-in is not enabled on this server. Open the workspace link you were given, or ask its admin for one (<code>state cloud token &lt;workspace&gt; &lt;name&gt; operator</code>).</p>`}
+    ${CONFIG.firebase ? `<div class="inline"><button class="btn primary" id="signin">Sign in with Google</button><button class="btn" id="signin-gh">Sign in with GitHub</button></div>
+    <p class="note">By signing in you accept the <a href="/terms">Terms</a> and the <a href="/privacy">Privacy policy</a>.</p>` : `<p class="note">Sign-in is not enabled on this server. Open the workspace link you were given, or ask its admin for one (<code>state cloud token &lt;workspace&gt; &lt;name&gt; operator</code>).</p>`}
     <div class="err" id="err"></div>`;
-  if ($("signin")) $("signin").onclick = () => signIn().catch(e => $("err").textContent = e.message || String(e));
+  const fail = e => { $("err").textContent = e.message || String(e); $("err").classList.toggle("sent", !!e.note); };
+  if ($("signin")) $("signin").onclick = () => signIn("google").catch(fail);
+  if ($("signin-gh")) $("signin-gh").onclick = () => signIn("github").catch(fail);
 }
 
 function whoBar() {
@@ -131,11 +134,39 @@ function loadFirebase() {
   fbReady = add("https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js").then(() => add("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js")).then(() => firebase.initializeApp(CONFIG.firebase));
   return fbReady;
 }
-async function signIn() {
+const AUTH_ERRORS = {
+  "auth/popup-closed-by-user": "", "auth/cancelled-popup-request": "",
+  "auth/popup-blocked": "The sign-in window was blocked. Allow pop-ups for this site and try again.",
+  "auth/operation-not-allowed": "This way of signing in is not switched on for this server. Try the other one.",
+  "auth/unauthorized-domain": "This domain is not authorized for sign-in yet.",
+  "auth/account-exists-with-different-credential": "This email already signs in another way. Use the button you used before.",
+  "auth/network-request-failed": "No connection. Check your network and try again.",
+};
+// Google or GitHub through Firebase Auth; returns a Firebase ID token, or null if the person closed the window.
+// GitHub does not vouch for the email address, so a new GitHub account first confirms it by email.
+async function firebaseToken(kind) {
   await loadFirebase();
-  const cred = await firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider());
-  await api("/v1/auth/session", {id_token: await cred.user.getIdToken()});
-  await firebase.auth().signOut();
+  const auth = firebase.auth();
+  const provider = kind === "github" ? new firebase.auth.GithubAuthProvider() : new firebase.auth.GoogleAuthProvider();
+  if (kind === "github") provider.addScope("user:email");
+  let cred;
+  try { cred = await auth.signInWithPopup(provider); }
+  catch (e) { const m = AUTH_ERRORS[e.code]; if (m === "") return null; throw new Error(m || e.message || String(e)); }
+  const u = cred.user;
+  if (!u.email) { await auth.signOut(); throw new Error("This account has no email address. Add one to it, or sign in another way."); }
+  if (!u.emailVerified) {
+    try { await u.sendEmailVerification({url: location.href}); } finally { await auth.signOut(); }
+    const e = new Error(`We sent a link to ${u.email} to confirm the address. Open it, then sign in with GitHub again.`); e.note = true; throw e;
+  }
+  const t = await u.getIdToken();
+  await auth.signOut();  // our own session cookie from here on
+  return t;
+}
+async function signIn(kind) {
+  $("err").textContent = "";
+  const id_token = await firebaseToken(kind);
+  if (!id_token) return;
+  await api("/v1/auth/session", {id_token});
   boot();
 }
 

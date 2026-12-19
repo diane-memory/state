@@ -18,7 +18,7 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `STATE_COOKIE_SECURE` | cloud | unset | If set (any value), cookies get `Secure`. They also get it automatically behind `X-Forwarded-Proto: https`. |
 | `STATE_SIGNUP` | cloud | unset | `open` lets anyone create a workspace with `POST /v1/workspaces`. |
 | `STATE_ADMIN_KEY` | cloud | unset | Key (at least 16 characters) that permits `POST /v1/workspaces` as `Authorization: Bearer <key>`. |
-| `STATE_FIREBASE_PROJECT` | cloud | unset | Firebase project id. Setting it enables Google sign-in, the `/app` and `/device` pages and `state login`. |
+| `STATE_FIREBASE_PROJECT` | cloud | unset | Firebase project id. Setting it enables Google and GitHub sign-in, the `/app` and `/device` pages and `state login`. |
 | `STATE_FIREBASE_API_KEY` | cloud | empty | The Firebase project's public web API key. |
 | `STATE_FIREBASE_AUTH_DOMAIN` | cloud | `<project>.firebaseapp.com` | Firebase auth domain. |
 | `STATE_DEV_LOGIN` | cloud | unset | `1` allows a test login (`dev:<email>`) for local development. The server refuses to start with it if `STATE_PUBLIC_URL` is not localhost. |

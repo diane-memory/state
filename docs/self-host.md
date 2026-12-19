@@ -77,7 +77,11 @@ STATE_FIREBASE_AUTH_DOMAIN=…
 
 Setup in the Firebase console: create a project, turn on the Google provider under
 Authentication, add your server's domain to Authorized domains, and copy the web API key from the
-project settings. The server checks the signature of the Firebase ID token itself (Google's
+project settings. To offer "Sign in with GitHub" too, create an OAuth App on GitHub (Settings →
+Developer settings → OAuth Apps) with the callback URL the Firebase console shows for the GitHub
+provider, and turn that provider on with the app's client ID and secret. A GitHub account whose
+email Firebase cannot vouch for gets a confirmation link first; the button only fails with a
+message when the provider is off. The server checks the signature of the Firebase ID token itself (Google's
 published keys, audience and issuer) and issues its own HttpOnly cookie for 30 days, so no
 Firebase SDK is needed on the server. People whose email is not verified are refused. Without
 `STATE_FIREBASE_PROJECT`, sign-in is off and `state login` is unavailable: use
