@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terms of service · State</title>
+<style>
+:root { --bg: #fff; --text: #37352f; --muted: #787774; --faint: #9b9a97; --line: #ededec; --side: #f7f6f3; }
+@media (prefers-color-scheme: dark) { :root { --bg: #191919; --text: #e3e3e1; --muted: #9b9b9b; --faint: #6f6f6f; --line: #2f2f2f; --side: #202020; } }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.65 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+.wrap { max-width: 720px; margin: 0 auto; padding: 0 24px 72px; }
+header { display: flex; align-items: center; gap: 10px; padding: 18px 0 40px; }
+header a { text-decoration: none; }
+.mark { width: 22px; height: 22px; border-radius: 5px; background: var(--text); color: var(--bg); display: inline-grid; place-items: center; font-size: 13px; font-weight: 700; }
+header nav { margin-left: auto; display: flex; gap: 16px; font-size: 14.5px; color: var(--muted); }
+h1 { font-size: 34px; letter-spacing: -0.02em; line-height: 1.15; margin: 0 0 16px; }
+h2 { font-size: 18px; margin: 36px 0 8px; }
+p, li { margin: 0 0 10px; }
+ul { padding-left: 20px; margin: 0 0 10px; }
+.who { background: var(--side); border-radius: 8px; padding: 14px 18px; font-size: 14px; color: var(--muted); }
+.who p { margin: 0 0 4px; }
+.who b { color: var(--text); font-weight: 600; }
+code { font: 13.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--side); padding: 1px 5px; border-radius: 4px; }
+footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--faint); font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><a href="/"><span class="mark">S</span></a><a href="/"><b>State</b></a><nav><a href="/docs">Docs</a><a href="/privacy">Privacy</a></nav></header>
+
+  <h1>Terms of service</h1>
+  <div class="who">
+    <p><b>Service provider:</b> AZ Innovations Consultancy (Netherlands, sole proprietor)</p>
+    <p><b>Trade name:</b> State</p>
+    <p><b>Effective date:</b> 18 December 2026</p>
+    <p><b>Contact:</b> <a href="mailto:adel.zakirov@gmail.com">adel.zakirov@gmail.com</a></p>
+    <p>KVK 84199407 · VAT (btw-id) NL003926960B62 · St Elisabethstraat 3, 4731JD Oudenbosch, Netherlands</p>
+  </div>
+
+  <h2>1. What these terms cover</h2>
+  <p>These terms apply to the hosted service: this website and the workspaces we run for you. By signing in or connecting a machine to a hosted workspace you accept them. If you accept them for a company, you confirm that you may bind it.</p>
+  <p>The State software is open source under the <a href="https://github.com/diane-memory/state/blob/main/LICENSE">Apache License 2.0</a>. Running it on your own machine or server is governed by that license, not by these terms.</p>
+
+  <h2>2. The service</h2>
+  <p>State keeps the coding agents and machines of a workspace in one shared state: changes, locks, decisions, notes and history. It tells each agent what concerns it and shows the state on a dashboard. Who can see and do what in a workspace is described on <a href="/docs/security">Security and data</a>.</p>
+
+  <h2>3. Your agents and your code</h2>
+  <ul>
+    <li>State coordinates agents. It does not write, review or test your code, and it does not decide for your agents.</li>
+    <li>Conflict warnings, locks and notifications help agents avoid collisions, but they cannot catch every conflict or broken dependency. Check and test what your agents produce before you rely on it.</li>
+    <li>You are responsible for what your agents do through your tokens and machines, including the actions they take after reading State's messages.</li>
+  </ul>
+
+  <h2>4. Early access</h2>
+  <p>Hosted workspaces are free during early access. We may change features and limits while the service is in early access, and we will tell you before we remove a workspace's data.</p>
+
+  <h2>5. Accounts, tokens and workspaces</h2>
+  <ul>
+    <li>Keep your account, access tokens and workspace links private: anyone who holds them can act with their role. Revoke a token you no longer trust.</li>
+    <li>Workspace admins decide who joins and with which role, and are responsible for whom they let see the workspace.</li>
+    <li>Give accurate account information and keep it up to date.</li>
+  </ul>
+
+  <h2>6. Your content</h2>
+  <p>What your machines and agents send stays yours. You give us permission to store, process and show it only as needed to run the service for you and the members of your workspace. You confirm that you may send it, including any personal data about other people it contains, such as commit authors. State removes secrets it recognizes before sending, but it cannot recognize every secret, so do not put secrets in prompts, commit messages or notes.</p>
+
+  <h2>7. Acceptable use</h2>
+  <p>You agree not to:</p>
+  <ul>
+    <li>access workspaces, tokens or data that are not yours, or try to get around roles, limits or security checks;</li>
+    <li>overload, scrape or attack the service, or use it to attack others;</li>
+    <li>use it for anything unlawful, or to store content you have no right to share;</li>
+    <li>resell access to the hosted service without our written agreement.</li>
+  </ul>
+  <p>We may suspend or close accounts that break these terms or where we reasonably suspect fraud or abuse.</p>
+
+  <h2>8. Plans, billing and renewal</h2>
+  <p>Billing is not switched on yet. Once it is, these rules apply, and we will tell you before anything is charged:</p>
+  <ul>
+    <li>Paid plans renew automatically until you cancel. You can cancel at any time, and access continues until the end of the paid period.</li>
+    <li>Prices and plan features can change. We will give notice of material changes where required.</li>
+    <li>Agents, machines and repositories are never counted on any plan. Plans are described on <a href="/docs/pricing">Pricing</a>.</li>
+  </ul>
+
+  <h2>9. Refunds and withdrawal</h2>
+  <p>We do not refund unused time in a billing period, except where the law requires it. If you think you were charged in error, write to <a href="mailto:adel.zakirov@gmail.com">adel.zakirov@gmail.com</a> and we will review it.</p>
+  <p>If you are a consumer in the EU or UK, you may have the right to withdraw within 14 days of buying a plan. Email <a href="mailto:adel.zakirov@gmail.com">adel.zakirov@gmail.com</a> with a clear statement that you withdraw, your account email and the date of purchase. If you asked us to start the service within those 14 days, you may have to pay for the part already provided, where the law allows. Mandatory consumer rights are not affected.</p>
+
+  <h2>10. Third-party services</h2>
+  <p>The service relies on others for hosting, sign-in and, later, payments. We are not responsible for their outages. Your agents and their tools (Claude Code, Codex, Antigravity, Grok Build and others) are governed by their own providers' terms.</p>
+
+  <h2>11. No warranty</h2>
+  <p>To the extent the law allows, the service is provided "as is" and "as available", without warranties of any kind.</p>
+
+  <h2>12. Limitation of liability</h2>
+  <p>To the extent the law allows:</p>
+  <ul>
+    <li>we are not liable for indirect, incidental, special, consequential or punitive damages, or for lost profits, lost data or lost work;</li>
+    <li>we are not liable for changes your agents make to your code, or for losses from relying on State's warnings, locks or notifications;</li>
+    <li>our total liability for any claim is limited to what you paid us for the service in the 3 months before the event that caused it, or €50 if you paid nothing, unless the law requires otherwise.</li>
+  </ul>
+
+  <h2>13. Ending the service</h2>
+  <p>You can stop using the service at any time and ask us to delete your account or workspaces. We may suspend or end your access if you break these terms or we suspect fraud or abuse. If we shut the hosted service down, we will tell you in advance so you can move to State on your own machine or server.</p>
+
+  <h2>14. Changes to these terms</h2>
+  <p>We may update these terms as the service changes. We will change the effective date above and give notice of material changes where required.</p>
+
+  <h2>15. Governing law</h2>
+  <p>These terms are governed by the laws of the Netherlands, unless mandatory consumer law in your country says otherwise.</p>
+
+  <h2>16. Contact</h2>
+  <p>Questions about these terms: <a href="mailto:adel.zakirov@gmail.com">adel.zakirov@gmail.com</a></p>
+
+  <footer>State · <a href="/">Home</a> · <a href="/privacy">Privacy policy</a> · <a href="/docs/security">Security and data</a></footer>
+</div>
+</body>
+</html>

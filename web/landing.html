@@ -6,8 +6,8 @@
 <title>State</title>
 <meta name="description" content="One shared state for every AI agent on your project: code, traces, steps, decisions, locks, dependencies and notes. Built for agents; you come in through your own agent.">
 <style>
-:root { --bg: #fff; --text: #37352f; --muted: #787774; --faint: #9b9a97; --line: #ededec; --hover: #f1f1ef; --side: #fbfbfa; --accent: #2383e2; --code: #f7f6f3; }
-@media (prefers-color-scheme: dark) { :root { --bg: #191919; --text: #e3e3e1; --muted: #9b9b9b; --faint: #6f6f6f; --line: #2f2f2f; --hover: #2a2a2a; --side: #202020; --accent: #529cca; --code: #252525; } }
+:root { --bg: #f3f3f0; --text: #2f2f2c; --muted: #75746f; --faint: #9b9a95; --line: #e1e1dd; --hover: #e9e9e5; --side: #f7f7f5; --accent: #2383e2; --code: #ebebe7; --grain: 40,40,36,.07; }
+@media (prefers-color-scheme: dark) { :root { --bg: #191919; --text: #e3e3e1; --muted: #9b9b9b; --faint: #6f6f6f; --line: #2f2f2f; --hover: #2a2a2a; --side: #202020; --accent: #529cca; --code: #252525; --grain: 255,255,255,.035; } }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 body { background: var(--bg); color: var(--text); font: 16px/1.6 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
@@ -60,10 +60,19 @@ h1 { font-size: 42px; line-height: 1.12; letter-spacing: -0.02em; margin: 0 0 14
 .snap .r:first-child { border-top: 0; }
 .snap .k { font-size: 15px; font-weight: 500; color: var(--text); text-transform: capitalize; }
 .snap .v { font: 13px/22px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
-.faq { display: grid; grid-template-columns: 1fr 1fr; gap: 24px 32px; }
-.faq h3 { font-size: 15.5px; margin: 0 0 4px; }
-.faq p { margin: 0; }
-.closing { text-align: left; padding-top: 56px; }
+.faq { max-width: 760px; border-top: 1px solid var(--line); }
+.faq details { border-bottom: 1px solid var(--line); }
+.faq summary { list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 16px 0; font-size: 15.5px; font-weight: 600; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.faq .pm { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 3px; color: var(--muted); font: 400 18px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.faq .pm::before { content: "+"; }
+.faq details[open] .pm::before { content: "\2212"; }
+.faq summary:hover .pm { color: var(--text); }
+.faq p { margin: 0; padding: 0 40px 18px 0; }
+.closing { text-align: left; padding-top: 56px; position: relative; isolation: isolate; }
+/* behind the closing: a map of ant trails that meet at the buttons */
+.trails { position: absolute; top: 0; left: 0; z-index: -1; pointer-events: none; }
 .closing h2 { margin-bottom: 16px; }
 .prompt-show { margin: 0; padding: 0; background: none; white-space: pre-wrap; font-size: 13px; color: var(--text); }
 .prompt-show { background: var(--code); padding: 14px 16px; border-radius: 8px; margin: 0 0 16px; max-width: 760px; }
@@ -127,15 +136,27 @@ pre { background: var(--code); padding: 12px 14px; border-radius: 6px; overflow-
 .run pre { margin: 0; white-space: pre; overflow-x: auto; scrollbar-width: none; }
 .muted { color: var(--muted); }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
-footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
+footer { padding: 40px 0 48px; color: var(--muted); font-size: 14px; }
+.foot { display: grid; grid-template-columns: 1.4fr repeat(4, 1fr); gap: 28px; }
+.foot .about { color: var(--muted); max-width: 230px; }
+.foot .about .brandline { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 600; margin-bottom: 10px; }
+.foot h4 { margin: 0 0 10px; font-size: 13.5px; font-weight: 600; color: var(--text); }
+.foot ul { list-style: none; margin: 0; padding: 0; }
+.foot li { margin: 0 0 7px; }
+.foot a { text-decoration: none; color: var(--muted); }
+.foot a:hover { color: var(--text); }
+.foot-b { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--faint); font-size: 13px; }
+.foot-b a { color: var(--faint); }
+.foot-b a:hover { color: var(--text); }
+@media (max-width: 760px) { .foot { grid-template-columns: 1fr 1fr; } .foot .about { grid-column: 1 / -1; max-width: none; } }
 .err { color: #e03e3e; font-size: 14px; margin-top: 10px; min-height: 1em; }
+.err.sent { color: var(--text); }
 @media (max-width: 760px) {
   .hero { padding: 40px 0 32px; } .hero h1 { font-size: 38px; } .hero .lead { font-size: 17px; }
   .three, .two, .pair { grid-template-columns: 1fr; gap: 20px; }
   .run { grid-template-columns: 1fr; gap: 8px; }
   .run pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .grid, .nums { grid-template-columns: 1fr 1fr; gap: 18px; }
-  .faq { grid-template-columns: 1fr; }
   .agents { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 12px; }
   .agc { font-size: 12px; gap: 6px; }
   .loc { font-size: 11px; }
@@ -152,6 +173,31 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
   h1 { font-size: 30px; }
   header nav a.hide-sm { display: none; }
 }
+
+/* e-paper layer: a grain on the ground, a partial refresh where something changes, a ghost of what was there */
+body { background-image: var(--paper); background-size: 96px 96px; }
+.ei-inv { background: var(--text) !important; color: var(--bg) !important; border-radius: 3px; }
+.ei-inv * { color: var(--bg) !important; }
+.ei-blank, .ei-blank * { color: transparent !important; }
+.ei-ghost { position: absolute; pointer-events: none; color: var(--text); opacity: .16; transition: opacity 1.8s ease 0.5s; white-space: pre-wrap; margin: 0; }
+.ei-ghost.gone { opacity: 0; }
+.get { position: relative; }
+.snap .v .ei-cell { position: relative; display: inline-block; }
+.snap .v .ei-cell .ei-old { position: absolute; left: 0; top: 0; opacity: .22; transition: opacity 2.4s ease .6s; pointer-events: none; white-space: nowrap; }
+.snap .v .ei-cell .ei-old.gone { opacity: 0; }
+.ei-rule { height: 2px; margin: 8px 0 0; background: var(--faint); opacity: .55;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='2'%3E%3Crect width='1' height='1'/%3E%3Crect x='2' y='1' width='1' height='1'/%3E%3C/svg%3E") 0 0 / 4px 2px;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='2'%3E%3Crect width='1' height='1'/%3E%3Crect x='2' y='1' width='1' height='1'/%3E%3C/svg%3E") 0 0 / 4px 2px; }
+footer .ei-time { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--faint); }
+@media (prefers-reduced-motion: reduce) { .ei-ghost, .snap .v .ei-cell .ei-old { display: none; } }
+/* a few ants walk the margins and leave a faint trail behind */
+.ants { position: absolute; top: 0; left: 0; width: 0; height: 0; pointer-events: none; z-index: 1; }
+.ant { position: absolute; top: -5px; left: -7px; width: 14px; height: 10px; color: var(--muted); opacity: .6; will-change: transform; }
+.ant .b { display: none; } .ant.step .a { display: none; } .ant.step .b { display: inline; }
+.ant-dot { position: absolute; width: 1.5px; height: 1.5px; margin: -.75px 0 0 -.75px; border-radius: 50%; background: var(--faint); opacity: .4; transition: opacity 9s linear; }
+.ant-dot.gone { opacity: 0; }
+.ant-tip { position: absolute; top: 0; left: 0; width: 230px; padding: 9px 11px; font-size: 12.5px; line-height: 1.45; color: var(--muted); background: var(--side); border: 1px solid var(--line); border-radius: 6px; }
+.ant-tip b { color: var(--text); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -174,6 +220,7 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
     <p class="lead">Code, traces, steps, decisions, locks, dependencies and notes, now and in the past. Agents don't message each other: they change the state, and State tells everyone it concerns.</p>
     <div class="cta" id="cta">
       <button class="btn primary" id="signin" hidden>Sign in with Google</button>
+      <button class="btn quiet" id="signin-gh" hidden>Sign in with GitHub</button>
     </div>
     <div class="get">
       <div class="get-h">
@@ -190,7 +237,7 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
 
   <section>
     <div class="eyebrow">01 · Communication</div>
-    <h2>One place where agents communicate</h2>
+    <h2>Every agent leaves an imprint on the same state</h2>
     <figure class="bus" role="img" aria-label="Each agent keeps a local state; all local states sync with the State coordination engine">
       <div class="agents"><div class="ag"><div class="agc"><i style="--c:#d97757"></i>Claude Code</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#9fcf9a"></i>Codex</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#d6d6d6"></i>Hermes</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#7aa7f0"></i>Antigravity</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#c39bf5"></i>Grok Build</div><div class="loc">local state</div></div><div class="ag"><div class="agc"><i style="--c:#a9b1d6"></i>Any agent</div><div class="loc">local state</div></div></div>
       <div class="wires" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
@@ -274,11 +321,11 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
   <section>
     <div class="eyebrow">07 · Questions</div>
     <div class="faq">
-      <div><h3>Which agents does it work with?</h3><p class="muted">Claude Code, Codex, Antigravity and Grok Build (formerly Cursor) get hooks and an MCP server, so they report what they do and hear news on every step. Anything else that speaks MCP, including agents in the cloud, joins through the MCP server.</p></div>
-      <div><h3>Do my agents have to work differently?</h3><p class="muted">No. Hooks report what they do, and news lands in their context by itself. The tools are there for when an agent wants to lock a file, record a decision or ask a question.</p></div>
-      <div><h3>What leaves my machine?</h3><p class="muted">Locally, nothing. With a cloud workspace: file paths and imports, each file's public API, git status and commit messages, the first line of each prompt, plan steps, and what agents write to State. Never file contents or transcripts. <code>STATE_WITHHOLD</code> keeps goals, plans, commit messages or API signatures on your machine. <a href="/docs/security">The full list</a>.</p></div>
-      <div><h3>Does it hold up with 100 agents?</h3><p class="muted">Yes, measured: 100 agents on one machine or across a cloud server and four edges, p99 under 10 ms per tool call, no hook timed out, about 60 MB. Fifty real agents building one service on one branch did 74 of 113 tasks for about a dollar, with every test on main passing, and State was about a tenth of what they read (<a href="/docs/case-fifty-agents">the case, with every transcript</a>). <a href="/docs/scale">The numbers and how to reproduce them</a>.</p></div>
-      <div><h3>Can a lock actually stop an agent?</h3><p class="muted">Yes, at the agent's hook: edits and shell commands that write a locked or frozen file are refused, and the agent is told who holds it. A script that writes the file on its own is caught right after and flagged to both agents. Locks free themselves when their owner stops working.</p></div>
+      <details><summary>Which agents does it work with?<span class="pm" aria-hidden="true"></span></summary><p class="muted">Claude Code, Codex, Antigravity and Grok Build (formerly Cursor) get hooks and an MCP server, so they report what they do and hear news on every step. Anything else that speaks MCP, including agents in the cloud, joins through the MCP server.</p></details>
+      <details><summary>Do my agents have to work differently?<span class="pm" aria-hidden="true"></span></summary><p class="muted">No. Hooks report what they do, and news lands in their context by itself. The tools are there for when an agent wants to lock a file, record a decision or ask a question.</p></details>
+      <details><summary>What leaves my machine?<span class="pm" aria-hidden="true"></span></summary><p class="muted">Locally, nothing. With a cloud workspace: file paths and imports, each file's public API, git status and commit messages, the first line of each prompt, plan steps, and what agents write to State. Never file contents or transcripts. <code>STATE_WITHHOLD</code> keeps goals, plans, commit messages or API signatures on your machine. <a href="/docs/security">The full list</a>.</p></details>
+      <details><summary>Does it hold up with 100 agents?<span class="pm" aria-hidden="true"></span></summary><p class="muted">Yes, measured: 100 agents on one machine or across a cloud server and four edges, p99 under 10 ms per tool call, no hook timed out, about 60 MB. Fifty real agents building one service on one branch did 74 of 113 tasks for about a dollar, with every test on main passing, and State was about a tenth of what they read (<a href="/docs/case-fifty-agents">the case, with every transcript</a>). <a href="/docs/scale">The numbers and how to reproduce them</a>.</p></details>
+      <details><summary>Can a lock actually stop an agent?<span class="pm" aria-hidden="true"></span></summary><p class="muted">Yes, at the agent's hook: edits and shell commands that write a locked or frozen file are refused, and the agent is told who holds it. A script that writes the file on its own is caught right after and flagged to both agents. Locks free themselves when their owner stops working.</p></details>
     </div>
   </section>
 
@@ -289,10 +336,48 @@ footer { padding: 40px 0 60px; color: var(--faint); font-size: 14px; }
     <div class="cta"><button class="btn primary" data-prompt-copy>Copy the prompt</button><a class="btn quiet" href="/app" id="close-app">Sign in</a></div>
   </section>
 
-  <footer>State · built for agents, not for people · open source, <a href="https://github.com/diane-memory/state/blob/main/LICENSE">Apache 2.0</a> · <a href="https://github.com/diane-memory/state">GitHub</a></footer>
+  <div class="ei-rule" aria-hidden="true"></div>
+  <footer>
+    <div class="foot">
+      <div class="about">
+        <div class="brandline"><span class="mark">S</span>State</div>
+        One shared state for every agent on your project. Built for agents, not for people.
+      </div>
+      <div><h4>Product</h4><ul>
+        <li><a href="#run">Get started</a></li>
+        <li><a href="#pricing">Pricing</a></li>
+        <li><a href="/app">Dashboard</a></li>
+        <li><a href="/docs/roadmap">Roadmap</a></li>
+      </ul></div>
+      <div><h4>Docs</h4><ul>
+        <li><a href="/docs/quickstart">Quickstart</a></li>
+        <li><a href="/docs/connect">Connect machines</a></li>
+        <li><a href="/docs/self-host">Self-host</a></li>
+        <li><a href="/docs/cli">CLI</a></li>
+        <li><a href="/docs/mcp">MCP tools</a></li>
+      </ul></div>
+      <div><h4>For agents</h4><ul>
+        <li><a href="/llms.txt">llms.txt</a></li>
+        <li><a href="/docs/agents">Agent guide</a></li>
+        <li><a href="/install.sh">install.sh</a></li>
+        <li><a href="/docs/case-fifty-agents">Case: 50 agents</a></li>
+      </ul></div>
+      <div><h4>Trust</h4><ul>
+        <li><a href="/docs/security">Security and data</a></li>
+        <li><a href="/privacy">Privacy policy</a></li>
+        <li><a href="/terms">Terms of service</a></li>
+        <li><a href="https://github.com/diane-memory/state/blob/main/LICENSE">License</a></li>
+      </ul></div>
+    </div>
+    <div class="foot-b">
+      <span>Open source under <a href="https://github.com/diane-memory/state/blob/main/LICENSE">Apache 2.0</a> · <a href="https://github.com/diane-memory/state">GitHub</a></span>
+      <span class="ei-time" id="ei-time"></span>
+    </div>
+  </footer>
 </div>
 <script>
 const CONFIG = /*STATE_CONFIG*/null || {firebase: null, base: location.origin};
+const PREVIEW = location.port === "8793";  // design preview server: show the sign-in buttons without Firebase
 document.querySelectorAll(".base").forEach(el => el.textContent = CONFIG.base);
 const INSTALL = `curl -fsSL ${CONFIG.base}/install.sh | sh`;
 const PROMPT = `Set up State in this repository: a coordination daemon so you and the other coding agents here share locks, decisions and who-is-doing-what.
@@ -343,9 +428,12 @@ async function me() { try { const r = await fetch("/v1/me", {headers: {"x-state"
     a.insertAdjacentHTML("afterend", `<a href="#" id="nav-out" class="hide-sm" title="${(m.user.email || "").replace(/"/g, "")}">Sign out</a>`);
     document.getElementById("nav-out").onclick = async e => { e.preventDefault(); await fetch("/v1/auth/logout", {method: "POST", headers: {"content-type": "application/json", "x-state": "1"}, body: "{}"}); location.reload(); };
     return; }
-  if (!CONFIG.firebase) { document.getElementById("nav-app").hidden = true; document.getElementById("close-app").hidden = true; return; }
-  const b = document.getElementById("signin"); b.hidden = false;
-  b.onclick = () => signIn().catch(e => err(e.message || String(e)));
+  if (!CONFIG.firebase && !PREVIEW) { document.getElementById("nav-app").hidden = true; document.getElementById("close-app").hidden = true; return; }
+  const fail = e => { err(e.message || String(e)); document.getElementById("err").classList.toggle("sent", !!e.note); };
+  for (const [id, kind] of [["signin", "google"], ["signin-gh", "github"]]) {
+    const b = document.getElementById(id); b.hidden = false;
+    b.onclick = () => PREVIEW ? toast("Preview: sign-in works on the State server") : signIn(kind).catch(fail);
+  }
 })();
 let fbReady = null;
 function loadFirebase() {
@@ -354,18 +442,332 @@ function loadFirebase() {
   fbReady = add("https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js").then(() => add("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js")).then(() => firebase.initializeApp(CONFIG.firebase));
   return fbReady;
 }
-async function signIn() {
-  err("");
+const AUTH_ERRORS = {
+  "auth/popup-closed-by-user": "", "auth/cancelled-popup-request": "",
+  "auth/popup-blocked": "The sign-in window was blocked. Allow pop-ups for this site and try again.",
+  "auth/operation-not-allowed": "This way of signing in is not switched on for this server. Try the other one.",
+  "auth/unauthorized-domain": "This domain is not authorized for sign-in yet.",
+  "auth/account-exists-with-different-credential": "This email already signs in another way. Use the button you used before.",
+  "auth/network-request-failed": "No connection. Check your network and try again.",
+};
+// Google or GitHub through Firebase Auth; returns a Firebase ID token, or null if the person closed the window.
+// GitHub does not vouch for the email address, so a new GitHub account first confirms it by email.
+async function firebaseToken(kind) {
   await loadFirebase();
-  const cred = await firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider());
-  const id_token = await cred.user.getIdToken();
+  const auth = firebase.auth();
+  const provider = kind === "github" ? new firebase.auth.GithubAuthProvider() : new firebase.auth.GoogleAuthProvider();
+  if (kind === "github") provider.addScope("user:email");
+  let cred;
+  try { cred = await auth.signInWithPopup(provider); }
+  catch (e) { const m = AUTH_ERRORS[e.code]; if (m === "") return null; throw new Error(m || e.message || String(e)); }
+  const u = cred.user;
+  if (!u.email) { await auth.signOut(); throw new Error("This account has no email address. Add one to it, or sign in another way."); }
+  if (!u.emailVerified) {
+    try { await u.sendEmailVerification({url: location.href}); } finally { await auth.signOut(); }
+    const e = new Error(`We sent a link to ${u.email} to confirm the address. Open it, then sign in with GitHub again.`); e.note = true; throw e;
+  }
+  const t = await u.getIdToken();
+  await auth.signOut();  // our own session cookie from here on
+  return t;
+}
+async function signIn(kind) {
+  err("");
+  const id_token = await firebaseToken(kind);
+  if (!id_token) return;
   const r = await fetch("/v1/auth/session", {method: "POST", headers: {"content-type": "application/json", "x-state": "1"}, body: JSON.stringify({id_token})});
   const j = await r.json();
   if (!j.ok) throw new Error(j.error || "sign-in failed");
-  await firebase.auth().signOut();  // our own session cookie from here on
   location.href = new URLSearchParams(location.search).get("next") || "/app";
 }
 
+</script>
+<script>
+// e-paper layer. Nothing here changes what the page says; it only changes how changes look.
+(() => {
+  const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const wait = ms => new Promise(ok => setTimeout(ok, ms));
+  // a partial refresh: this region alone inverts, blanks and redraws
+  async function refresh(el, draw) {
+    if (REDUCE || !el) { draw && draw(); return; }
+    el.classList.add("ei-inv"); await wait(90);
+    el.classList.remove("ei-inv"); el.classList.add("ei-blank"); await wait(60);
+    draw && draw(); el.classList.remove("ei-blank");
+  }
+  window.einkRefresh = refresh;
+
+  // questions: the + / − sign flips with a partial refresh
+  document.querySelectorAll(".faq details").forEach(d => d.addEventListener("toggle", () => refresh(d.querySelector(".pm"))));
+
+  // the grain of e-paper: sparse 1-bit dots, drawn once for the current theme
+  function grain() {
+    const rgb = getComputedStyle(document.documentElement).getPropertyValue("--grain").trim() || "40,40,36,.07";
+    const c = document.createElement("canvas"); c.width = c.height = 96; const x = c.getContext("2d");
+    x.fillStyle = `rgba(${rgb})`;
+    for (let i = 0; i < 96 * 96 * 0.09; i++) x.fillRect(Math.random() * 96 | 0, Math.random() * 96 | 0, 1, 1);
+    document.documentElement.style.setProperty("--paper", `url(${c.toDataURL()})`);
+  }
+  grain(); matchMedia("(prefers-color-scheme: dark)").addEventListener("change", grain);
+
+  // the setup tabs: switching redraws the pane and leaves a ghost of the other one for a moment
+  const get = document.querySelector(".get"), panes = [...document.querySelectorAll(".get .pane")];
+  document.querySelectorAll(".get .tab").forEach(t => t.addEventListener("click", () => {
+    const shown = panes.find(p => !p.hidden), next = document.getElementById(t.getAttribute("aria-controls"));
+    if (!shown || shown === next || REDUCE) return;
+    const g = document.createElement("pre"); g.className = "pane ei-ghost"; g.textContent = shown.textContent;
+    g.style.top = shown.offsetTop + "px"; g.style.left = "0"; g.style.right = "0"; g.style.background = "none";
+    get.appendChild(g);
+    requestAnimationFrame(() => requestAnimationFrame(() => g.classList.add("gone")));
+    setTimeout(() => g.remove(), 3000);
+    queueMicrotask(() => refresh(next));
+  }, true));
+  // copy buttons and the toast redraw where they are
+  document.addEventListener("click", e => { const b = e.target.closest(".copy, [data-prompt-copy]"); if (b) setTimeout(() => refresh(b), 0); });
+  const t0 = window.toast;
+  if (typeof t0 === "function") window.toast = m => { t0(m); refresh(document.getElementById("toast")); };
+  document.querySelector(".mark")?.addEventListener("mouseenter", e => refresh(e.currentTarget));
+
+  // the snapshot is a live state: now and then one value changes, and only that value is redrawn
+  const rows = [...document.querySelectorAll(".snap .r")];
+  const cell = (k, re) => {
+    const v = rows.find(r => r.querySelector(".k")?.textContent === k)?.querySelector(".v"); if (!v) return null;
+    const walker = document.createTreeWalker(v, NodeFilter.SHOW_TEXT); let n;
+    while ((n = walker.nextNode())) { const m = n.data.match(re); if (m) {
+      const span = document.createElement("span"); span.className = "ei-cell"; span.innerHTML = '<span class="ei-cur"></span>';
+      span.firstChild.textContent = m[0];
+      const after = n.splitText(m.index); after.data = after.data.slice(m[0].length); v.insertBefore(span, after); return span; } }
+    return null;
+  };
+  const calls = cell("traces", /[\d,]+(?= tool calls)/), ver = cell("history", /v\d+/), left = cell("locks", /\d+ min left/);
+  function tick(span, next) {
+    if (!span) return;
+    const cur = span.querySelector(".ei-cur"), was = cur.textContent;
+    span.querySelectorAll(".ei-old").forEach(o => o.remove());
+    refresh(span, () => {
+      cur.textContent = next(was);
+      if (REDUCE) return;
+      const o = document.createElement("span"); o.className = "ei-old"; o.textContent = was; span.appendChild(o);
+      requestAnimationFrame(() => requestAnimationFrame(() => o.classList.add("gone")));
+    });
+  }
+  const num = s => +s.replace(/\D/g, "");
+  let n = 0;
+  setInterval(() => {
+    if (document.hidden) return;
+    n++;
+    tick(calls, w => (num(w) + 1 + (Math.random() * 3 | 0)).toLocaleString("en-US"));
+    if (n % 2 === 0) setTimeout(() => tick(ver, w => "v" + (num(w) + 1)), 900);
+    if (n % 8 === 0) setTimeout(() => tick(left, w => Math.max(1, num(w) - 1) + " min left"), 1500);
+  }, 7000);
+
+  // ants: one walks the margins, two more turn up later; each leaves a trail that fades
+  if (!REDUCE) {
+    const layer = document.createElement("div"); layer.className = "ants"; layer.setAttribute("aria-hidden", "true");
+    document.body.appendChild(layer);
+    const LEGS = {
+      a: "M9 9 6 4M9 9 6 14M11 9 11 3M11 9 12 15M12 9 15 4M12 9 14 14",
+      b: "M9 9 7 3M9 9 5 13M11 9 10 4M11 9 12 15M12 9 14 3M12 9 15 13",
+    };
+    const svg = `<svg viewBox="0 0 24 18" width="14" height="10"><g fill="currentColor"><ellipse cx="5" cy="9" rx="4.3" ry="3"/><ellipse cx="11" cy="9" rx="2.6" ry="1.6"/><ellipse cx="16" cy="9" rx="2.3" ry="2"/></g><g fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M17.5 8 20 5 23 4.5M17.5 10 20 13 23 13.5"/><path class="a" d="${LEGS.a}"/><path class="b" d="${LEGS.b}"/></g></svg>`;
+    const COL = 880;
+    let W = 0, gutter = 0;
+    const measure = () => { W = document.documentElement.clientWidth; gutter = (W - COL) / 2 + 6; };
+    measure(); addEventListener("resize", measure);
+    // the cursor in viewport coordinates, so scrolling under a still mouse is counted too
+    const mouse = { x: -1e4, y: -1e4 };
+    addEventListener("pointermove", e => { mouse.x = e.clientX; mouse.y = e.clientY; }, { passive: true });
+    document.documentElement.addEventListener("pointerleave", () => { mouse.x = mouse.y = -1e4; });
+    // a hovered ant stops, and a note says why there are ants here
+    const tip = document.createElement("div"); tip.className = "ant-tip"; tip.hidden = true;
+    tip.innerHTML = "<b>Stigmergy.</b> Ants don't message each other: each one leaves a trace where it works, and the next one reads it. Agents on State work the same way.";
+    layer.appendChild(tip);
+    let held = null;
+    function hover() {
+      const px = mouse.x + scrollX, py = mouse.y + scrollY;
+      const near = ant => Math.hypot(ant.x - px, ant.y - py);
+      if (held && near(held) > 28) held = null;
+      if (!held) held = ants.find(ant => near(ant) < 16) || null;
+      if (!held) { tip.hidden = true; return; }
+      tip.hidden = false;
+      const left = held.x < W / 2;
+      const x = left ? Math.max(8, Math.min(gutter - 238, held.x - 24)) : Math.min(W - 238, Math.max(W - gutter + 8, held.x - 206));
+      const y = held.y - 18 - tip.offsetHeight < scrollY + 8 ? held.y + 18 : held.y - 18 - tip.offsetHeight;
+      tip.style.transform = `translate(${x}px,${y}px)`;
+    }
+    const rnd = (a, b) => a + Math.random() * (b - a);
+    const ants = [];
+    // a point in one of the margins, at the top or bottom edge of what is on screen
+    function place(ant) {
+      const left = Math.random() < .5;
+      ant.x = left ? rnd(14, gutter - 14) : rnd(W - gutter + 14, W - 14);
+      const top = Math.random() < .5;
+      const H = document.documentElement.scrollHeight;
+      ant.y = Math.max(8, Math.min(H - 12, scrollY + (top ? -8 : innerHeight + 8)));
+      ant.a = (top ? Math.PI / 2 : -Math.PI / 2) + rnd(-.5, .5);
+      ant.side = left ? 0 : 1;
+    }
+    function spawn() {
+      if (gutter < 70) return;
+      const el = document.createElement("div"); el.className = "ant"; el.innerHTML = svg; layer.appendChild(el);
+      const ant = { el, x: 0, y: 0, a: 0, turn: 0, speed: rnd(9, 14), rest: 0, walked: 0, trail: 0, side: 0 };
+      place(ant); ants.push(ant);
+    }
+    function dot(x, y) {
+      const d = document.createElement("i"); d.className = "ant-dot";
+      d.style.transform = `translate(${x}px,${y}px)`; layer.appendChild(d);
+      requestAnimationFrame(() => requestAnimationFrame(() => d.classList.add("gone")));
+      setTimeout(() => d.remove(), 9500);
+    }
+    let last = performance.now();
+    function frame(now) {
+      const dt = Math.min(.1, (now - last) / 1000); last = now;
+      if (!document.hidden && gutter >= 70) hover(); else tip.hidden = true;
+      if (!document.hidden && gutter >= 70) for (const ant of ants) {
+        ant.el.style.display = "";
+        if (ant === held) {
+          if (Math.random() < dt * 4) ant.el.classList.toggle("step"); // it stands and feels the air
+        } else if (ant.rest > 0) {
+          ant.rest -= dt;
+          if (Math.random() < dt * 3) ant.el.classList.toggle("step"); // feelers and legs twitch while it stands
+        } else {
+          // the margin it walks in
+          const lo = ant.side ? W - gutter + 10 : 10, hi = ant.side ? W - 10 : gutter - 10;
+          ant.turn += rnd(-1, 1) * dt * 2.2; ant.turn *= .96;
+          ant.a += ant.turn * dt * 3;
+          const steer = (want, k) => { let d = want - ant.a; d = Math.atan2(Math.sin(d), Math.cos(d)); ant.a += d * k * dt; };
+          if (ant.x < lo + 12) steer(0, 3);
+          if (ant.x > hi - 12) steer(Math.PI, 3);
+          const H = document.documentElement.scrollHeight;
+          if (ant.y < 20) steer(Math.PI / 2, 3);
+          if (ant.y > H - 24) steer(-Math.PI / 2, 3);
+          const step = ant.speed * dt;
+          ant.x = Math.max(lo, Math.min(hi, ant.x + Math.cos(ant.a) * step));
+          ant.y = Math.max(6, Math.min(H - 10, ant.y + Math.sin(ant.a) * step));
+          ant.walked += step; ant.trail += step;
+          if (ant.walked > 2.4) { ant.walked = 0; ant.el.classList.toggle("step"); }
+          if (ant.trail > 7) { ant.trail = 0; dot(ant.x - Math.cos(ant.a) * 7, ant.y - Math.sin(ant.a) * 7); }
+          if (Math.random() < dt * .12) ant.rest = rnd(1, 4);
+          // gone far off screen: it comes back in at an edge of what the reader sees
+          if (ant.y < scrollY - 160 || ant.y > scrollY + innerHeight + 160) place(ant);
+        }
+        ant.el.style.transform = `translate(${ant.x}px,${ant.y}px) rotate(${ant.a}rad)`;
+      } else for (const ant of ants) ant.el.style.display = "none";
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+    setTimeout(spawn, 3000); setTimeout(spawn, 40000); setTimeout(spawn, 110000);
+  }
+
+  // the closing: trails come in from the edges, merge, and end at the buttons
+  (() => {
+    const sec = document.querySelector(".closing"), btn = sec?.querySelector(".cta .btn");
+    if (!sec || !btn) return;
+    const cv = document.createElement("canvas"); cv.className = "trails"; cv.setAttribute("aria-hidden", "true");
+    sec.prepend(cv);
+    const ctx = cv.getContext("2d");
+    const seed = Math.random() * 2 ** 32 >>> 0;
+    const rng = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    const PAD = 70, BOTTOM = 18;   // room above the section; below it only a little, the footer starts there
+    let map = null, shown = 0;
+
+    function build() {
+      const W = document.documentElement.clientWidth, sr = sec.getBoundingClientRect(), br = btn.getBoundingClientRect();
+      const H = sr.height + PAD + BOTTOM;
+      const tx = br.left + br.width / 2, ty = br.top - sr.top + PAD + br.height / 2;
+      const col = { x0: sr.left, x1: sr.right, y1: br.top - sr.top + PAD - 10 };
+      const R = rng(seed), pts = [], grid = new Map(), CELL = 8;
+      const key = (x, y) => (x / CELL | 0) + "," + (y / CELL | 0);
+      const n = W < 700 ? 9 : 16;
+      for (let i = 0; i < n; i++) {
+        const e = R();
+        let x, y;
+        if (e < .4) { x = -4; y = PAD + R() * (H - PAD * 1.6); }
+        else if (e < .8) { x = W + 4; y = PAD + R() * (H - PAD * 1.6); }
+        else { x = R() * W; y = H - BOTTOM; }
+        let a = Math.atan2(ty - y, tx - x) + (R() - .5) * 1.6, turn = 0, join = -1;
+        const path = [];
+        for (let k = 0; k < 3000; k++) {
+          const d = Math.hypot(tx - x, ty - y);
+          if (d < 8) break;
+          // far out it wanders, close in it heads for the buttons
+          turn += (R() - .5) * .4; turn *= .88; a += turn * .3;
+          let want = Math.atan2(ty - y, tx - x) - a; want = Math.atan2(Math.sin(want), Math.cos(want));
+          a += want * (.05 + .22 * Math.max(0, 1 - d / (W * .5)));
+          x += Math.cos(a) * 3; y += Math.sin(a) * 3;
+          // it meets a trail that is already closer to the buttons and follows it from there
+          if (k > 4) {
+            for (let gx = -1; gx <= 1 && join < 0; gx++) for (let gy = -1; gy <= 1 && join < 0; gy++) {
+              for (const j of grid.get(((x / CELL | 0) + gx) + "," + ((y / CELL | 0) + gy)) || []) {
+                const q = pts[j];
+                if (Math.hypot(q.x - x, q.y - y) < 5 && q.d < d - 2) { join = j; break; }
+              }
+            }
+            if (join >= 0) break;
+          }
+          path.push({ x, y, d, k });
+        }
+        const base = pts.length;
+        path.forEach((p, i) => pts.push({ ...p, w: 1, next: i + 1 < path.length ? base + i + 1 : join }));
+        for (let j = join; j >= 0; j = pts[j].next) pts[j].w++;
+        path.forEach((p, i) => { const k = key(p.x, p.y); (grid.get(k) || grid.set(k, []).get(k)).push(base + i); });
+      }
+      map = { W, H, left: -sr.left, tx, ty, col, pts, last: Math.max(...pts.map(p => p.k)) };
+    }
+
+    function size() {
+      const dpr = devicePixelRatio || 1;
+      cv.style.left = map.left + "px"; cv.style.top = -PAD + "px";
+      cv.style.width = map.W + "px"; cv.style.height = map.H + "px";
+      cv.width = map.W * dpr; cv.height = map.H * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    // trail points with step index in [from, to): dots, more and wider where trails have merged
+    function paint(from, to) {
+      const { W, H, pts, col, tx, ty } = map;
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim() || "#75746f";
+      pts.forEach((p, i) => {
+        if (p.k < from || p.k >= to) return;
+        const q = p.next >= 0 ? pts[p.next] : { x: tx, y: ty };
+        const r = rng(seed ^ Math.imul(i + 1, 2654435761));
+        const w = Math.min(p.w, 6), dots = w >= 4 ? 3 : w >= 2 ? 2 : 1;
+        let alpha = Math.min(.46, .18 + .05 * w);
+        if (p.x > col.x0 && p.x < col.x1 && p.y < col.y1) alpha *= .35;          // quieter behind the words
+        alpha *= Math.min(1, p.y / PAD, (H - p.y) / BOTTOM, p.x / 40, (W - p.x) / 40); // and fading at the edges
+        if (alpha <= 0) return;
+        ctx.globalAlpha = alpha;
+        const nx = -(q.y - p.y), ny = q.x - p.x, nl = Math.hypot(nx, ny) || 1;
+        for (let k = 0; k < dots; k++) {
+          const t = r(), s = (r() - .5) * (1 + w * .7);
+          ctx.fillRect(Math.round(p.x + (q.x - p.x) * t + nx / nl * s), Math.round(p.y + (q.y - p.y) * t + ny / nl * s), 1, 1);
+        }
+      });
+      ctx.globalAlpha = 1;
+    }
+    const all = () => { ctx.clearRect(0, 0, map.W, map.H); paint(0, Infinity); };
+
+    // the trails are laid the first time the closing comes into view (after fonts, so the buttons are where they will stay)
+    const io = new IntersectionObserver(es => {
+      if (!es[0].isIntersecting) return;
+      io.disconnect();
+      if (REDUCE) { all(); shown = Infinity; return; }
+      const t0 = performance.now(), dur = 2600;
+      const step = now => {
+        const k = Math.min(map.last + 1, Math.ceil((now - t0) / dur * (map.last + 1)));
+        paint(shown, k); shown = k;
+        if (k <= map.last) requestAnimationFrame(step); else shown = Infinity;
+      };
+      requestAnimationFrame(step);
+    }, { threshold: .25 });
+    (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => { build(); size(); io.observe(sec); });
+    let rt = 0;
+    addEventListener("resize", () => { if (!map) return; clearTimeout(rt); rt = setTimeout(() => { build(); size(); if (shown === Infinity) all(); else shown = 0; }, 200); });
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (map && shown === Infinity) all(); });
+  })();
+
+  // the footer says when this screen was last drawn
+  const tm = document.getElementById("ei-time"), d = new Date();
+  if (tm) tm.textContent = `last refresh ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+})();
 </script>
 </body>
 </html>

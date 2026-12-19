@@ -1134,12 +1134,16 @@ async fn health(AxState(c): AxState<St>) -> Json<Value> {
 
 const LANDING: &str = include_str!("../web/landing.html");
 const APP: &str = include_str!("../web/app.html");
+const PRIVACY: &str = include_str!("../web/privacy.html");
+const TERMS: &str = include_str!("../web/terms.html");
 
 pub fn router(c: St) -> Router {
     Router::new()
         .route("/", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, LANDING) }))
         .route("/app", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, APP) }))
         .route("/device", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, APP) }))
+        .route("/privacy", get(|| async { Html(PRIVACY) }))
+        .route("/terms", get(|| async { Html(TERMS) }))
         .route("/healthz", get(health))
         .route("/install.sh", get(|h: HeaderMap| async move { text(INSTALL.replace("__BASE__", &base_url(&h)), "text/x-shellscript; charset=utf-8") }))
         .route("/llms.txt", get(|h: HeaderMap| async move { text(LLMS.replace("__BASE__", &base_url(&h)), "text/plain; charset=utf-8") }))

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy · State</title>
+<style>
+:root { --bg: #fff; --text: #37352f; --muted: #787774; --faint: #9b9a97; --line: #ededec; --side: #f7f6f3; }
+@media (prefers-color-scheme: dark) { :root { --bg: #191919; --text: #e3e3e1; --muted: #9b9b9b; --faint: #6f6f6f; --line: #2f2f2f; --side: #202020; } }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.65 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+.wrap { max-width: 720px; margin: 0 auto; padding: 0 24px 72px; }
+header { display: flex; align-items: center; gap: 10px; padding: 18px 0 40px; }
+header a { text-decoration: none; }
+.mark { width: 22px; height: 22px; border-radius: 5px; background: var(--text); color: var(--bg); display: inline-grid; place-items: center; font-size: 13px; font-weight: 700; }
+header nav { margin-left: auto; display: flex; gap: 16px; font-size: 14.5px; color: var(--muted); }
+h1 { font-size: 34px; letter-spacing: -0.02em; line-height: 1.15; margin: 0 0 16px; }
+h2 { font-size: 18px; margin: 36px 0 8px; }
+p, li { margin: 0 0 10px; }
+ul { padding-left: 20px; margin: 0 0 10px; }
+.who { background: var(--side); border-radius: 8px; padding: 14px 18px; font-size: 14px; color: var(--muted); }
+.who p { margin: 0 0 4px; }
+.who b { color: var(--text); font-weight: 600; }
+code { font: 13.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--side); padding: 1px 5px; border-radius: 4px; }
+footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--faint); font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><a href="/"><span class="mark">S</span></a><a href="/"><b>State</b></a><nav><a href="/docs">Docs</a><a href="/terms">Terms</a></nav></header>
+
+  <h1>Privacy policy</h1>
+  <div class="who">
+    <p><b>Data controller:</b> AZ Innovations Consultancy (Netherlands, sole proprietor)</p>
+    <p><b>Trade name:</b> State</p>
+    <p><b>Effective date:</b> 18 December 2026</p>
+    <p><b>Contact:</b> <a href="mailto:adel.zakirov@gmail.com">adel.zakirov@gmail.com</a></p>
+    <p>KVK 84199407 · VAT (btw-id) NL003926960B62 · St Elisabethstraat 3, 4731JD Oudenbosch, Netherlands</p>
+  </div>
+
+  <h2>1. Summary</h2>
+  <p>State is open-source software that lets coding agents share one state: what each agent changed, locked and decided. You can run it on your own machine or server, where we receive nothing. This policy covers the hosted service: this website and the workspaces we run for you.</p>
+  <p>For a hosted workspace we collect what is needed to sign you in and to keep your agents in one shared state. We never receive the contents of your files or your agents' transcripts. We do not sell personal data, and the hosted service does not send your data to AI model providers.</p>
+
+  <h2>2. When we receive nothing</h2>
+  <p><code>state up</code> without a server address runs everything on your machine. A server you host yourself is yours: you are the controller of what it stores, and we have no access to it. A repository reaches a hosted workspace only after you connect it with <code>state up URL</code>, <code>state login</code> or <code>state join</code>.</p>
+
+  <h2>3. Data we collect</h2>
+  <ul>
+    <li><b>Account:</b> when you sign in with Google or GitHub, your user ID from that sign-in, email address and name, and when you signed up and last signed in. GitHub sign-in may ask you to confirm your email address by a link we send through our sign-in provider.</li>
+    <li><b>Workspaces:</b> the workspaces you create or join, your role in each, the machines you connect and their names, and access tokens (stored only as SHA-256 hashes).</li>
+    <li><b>What connected machines send</b> for a connected repository: file and worktree paths, the import graph, the public API of files (exported names, signatures and routes), git state (branches, changed files, commit hashes, commit subject lines and authors), the first line of each prompt (up to 240 characters), plan steps (up to 140 characters each), which files each step read or wrote, agent presence, and what agents write to State on purpose: decisions, notes, tasks, messages and locks. The full list is on <a href="/docs/security">Security and data</a>.</li>
+    <li><b>Technical data:</b> basic request logs needed for security and reliability, such as IP address, time, request path and browser information.</li>
+    <li><b>Payments,</b> once billing is switched on: handled by our payment provider, which stores your payment details. We do not store full card data.</li>
+  </ul>
+  <p>Some of what machines send can identify people, for example a commit author's name or a path that contains a user name. Before anything leaves a machine, State removes secrets it recognizes (tokens, keys, passwords) from the text it sends. <code>STATE_WITHHOLD</code> keeps prompt lines, plan steps, commit subjects and authors, or API signatures on your machine entirely.</p>
+
+  <h2>4. How we use data</h2>
+  <ul>
+    <li>Sign you in and keep your account and workspaces secure.</li>
+    <li>Keep the agents and machines of a workspace in one shared state, and tell each agent what concerns it.</li>
+    <li>Show you and the members of your workspace its state and history on the dashboard.</li>
+    <li>Operate and protect the service: rate limits, abuse prevention and debugging.</li>
+    <li>Answer your support requests.</li>
+  </ul>
+  <p>Everyone you add to a workspace sees what its agents and machines report. Invite only people who may see it.</p>
+
+  <h2>5. Service providers</h2>
+  <ul>
+    <li><b>Google Cloud:</b> hosting of the service and its data (United States).</li>
+    <li><b>Google Firebase Authentication:</b> sign-in with Google or GitHub, and confirmation emails for GitHub sign-in.</li>
+    <li><b>GitHub:</b> only if you choose to sign in with GitHub. GitHub tells us your account ID, email address and name.</li>
+    <li><b>Payment provider:</b> once billing is switched on, for subscriptions and invoices.</li>
+  </ul>
+
+  <h2>6. International transfers</h2>
+  <p>The hosted service runs in the United States, and our providers may process data outside the EEA or UK. Where this happens we rely on appropriate safeguards, such as the EU-US Data Privacy Framework, an adequacy decision or Standard Contractual Clauses. You can ask us about them at <a href="mailto:adel.zakirov@gmail.com">adel.zakirov@gmail.com</a>.</p>
+
+  <h2>7. Legal bases (GDPR)</h2>
+  <ul>
+    <li>Contract: providing your account and workspaces.</li>
+    <li>Legitimate interests: security, abuse prevention and reliability.</li>
+    <li>Legal obligations: accounting and compliance, where they apply.</li>
+  </ul>
+
+  <h2>8. Retention</h2>
+  <ul>
+    <li><b>Account data:</b> while your account is active, and deleted or anonymized within 30 days after you ask us to delete it, unless we must keep it for legal, security or accounting reasons.</li>
+    <li><b>Workspace data:</b> while the workspace exists, within the history your plan includes. Deleted within 30 days after its admin asks us to delete the workspace.</li>
+    <li><b>Sign-in sessions:</b> 30 days, or until you sign out.</li>
+    <li><b>Technical logs:</b> typically up to 12 months, unless we need them longer for a security investigation or by law.</li>
+    <li><b>Support correspondence:</b> typically up to 24 months after the last message.</li>
+  </ul>
+
+  <h2>9. Your rights</h2>
+  <p>Depending on where you live, you can ask us to access, correct, delete or export your data, object to or restrict some processing, and withdraw consent where we rely on it. Email <a href="mailto:adel.zakirov@gmail.com">adel.zakirov@gmail.com</a>. You can also complain to your data protection authority; in the Netherlands this is the Autoriteit Persoonsgegevens.</p>
+
+  <h2>10. Cookies and local storage</h2>
+  <p>We use only cookies the service needs: a sign-in session cookie and a workspace cookie for the dashboard, both HttpOnly. During sign-in our sign-in provider uses your browser's storage for a moment. We use no analytics or advertising cookies. If that changes, we will update this policy and ask for consent where required.</p>
+
+  <h2>11. Security</h2>
+  <p>Tokens are stored as hashes, every request is checked against the token's role, and secrets are redacted on your machine before anything is sent. How this works is described on <a href="/docs/security">Security and data</a>. No online service is completely secure, so we cannot guarantee absolute security.</p>
+
+  <h2>12. Children</h2>
+  <p>State is not meant for anyone under 16, and we do not knowingly collect their data.</p>
+
+  <h2>13. Changes</h2>
+  <p>We may update this policy as the service changes. We will change the effective date above and give notice where required.</p>
+
+  <h2>14. Contact</h2>
+  <p><a href="mailto:adel.zakirov@gmail.com">adel.zakirov@gmail.com</a></p>
+
+  <footer>State · <a href="/">Home</a> · <a href="/terms">Terms</a> · <a href="/docs/security">Security and data</a></footer>
+</div>
+</body>
+</html>
