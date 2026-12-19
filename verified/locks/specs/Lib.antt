@@ -1,0 +1,19 @@
+-- What a claim covers, over the UTF-8 bytes of the strings. `*` is the byte 42. It is ASCII, so
+-- it is never part of a longer character, and a string ends in the character `*` exactly when it
+-- ends in the byte 42.
+
+from Prim.Native.Nat use ℕ
+from std.List use List, ◌++◌, ◌∷◌, []
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- A pattern that ends in `*` covers every resource that starts with what comes before the `*`.
+-- Any other pattern covers only the resource that is the same string.
+abbrev pub Covers : (pattern resource : List ℕ) → Type 0
+Covers pattern resource =
+    ((prefix rest : List ℕ) × (pattern ≡ prefix ++ [ 42 ]) × (resource ≡ prefix ++ rest))
+    ⊎ (((prefix : List ℕ) → pattern ≢ prefix ++ [ 42 ]) × (pattern ≡ resource))
+
+-- Two claims overlap when some resource is covered by both.
+abbrev pub Overlap : (a b : List ℕ) → Type 0
+Overlap a b = (resource : List ℕ) × Covers a resource × Covers b resource

@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Reads `a<TAB>b` lines and prints, for each, claim_covers(a, b) and patterns_overlap(a, b) as two
+# bits. State's `rattle_agrees_with_rust` test feeds it the same inputs as the Rust code.
+rattle_binary(
+    name = "compare",
+    o3 = True,
+    deps = [
+        "//:locks",
+        "@rattle//library/std",
+    ],
+)

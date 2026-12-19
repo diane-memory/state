@@ -1,0 +1,2 @@
+# Where Rattle is, and any other options of yours. Copy user.bazelrc.example to user.bazelrc.
+try-import %workspace%/user.bazelrc

@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The two functions with their theorems as contracts. Building it checks every proof.
+rattle_library(
+    name = "locks",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)
