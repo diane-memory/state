@@ -46,7 +46,7 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 17 | Any agent can take, hand on or close a task another agent holds | open to misuse | 0906f3d |
 | 18 | Of several deadlocks a new wait closes, only one is told | wrong result | d24e542 |
 | 19 | An edge checks the worktree an event names for some kinds only | rule not exact | 6398004 |
-| 20 | The table takes any claim an event carries | relies on every writer | LOCKTABLE_COMMIT |
+| 20 | The table takes any claim an event carries | relies on every writer | 561c8ad |
 
 ## The findings
 
@@ -278,7 +278,7 @@ sessions held the migration.
 *Fix.* The table is a type, `locktable::LockTable`, whose map only its own four steps change; its
 `acquire` asks `takes` (the claim is the human's or the supervisor's, or `admits` lets it in)
 against the table as it is. The theorem now names the freeze: a claim set over another is no
-conflict when it is the human's or the supervisor's (LOCKTABLE_COMMIT).
+conflict when it is the human's or the supervisor's (561c8ad).
 
 ## Smaller notes, no fix needed
 
