@@ -365,9 +365,10 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   edge is this token (by name); for any other agent, only if no token spoke for it before or this
   one did. The first token to speak for an agent binds it; the binding MUST survive a restart of
   the server, and an agent bound to a token that was revoked, expired or went idle is free again.
-- **[AUTH-C5]** For an allowed agent-token call the server MUST remove `by`, `from`, `force` and
-  `others` from `params`, set `params.agent` to the agent it speaks as, and for `note.send` set
-  `from` to that agent's label.
+- **[AUTH-C5]** For an allowed agent-token call the server MUST remove `by`, `force` and `others`
+  from `params`, and `from` from a `note.send` (the note is then signed with the agent's label,
+  M-NOTE-2), and set `params.agent` to the agent it speaks as. Other methods' `from` (such as
+  `edge.add`'s source resource) stays.
 - **[AUTH-C6]** An operator token's call acts as `human via <token name>` unless it names an agent
   or a non-human kind. An operator (not an admin) MAY pause or wake only agents whose owner is the
   token's owner (or agents with no owner when the token has none); the pause then acts on exactly

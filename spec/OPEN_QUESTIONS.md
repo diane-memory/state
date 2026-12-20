@@ -90,19 +90,6 @@ events than it expected.
 **Recommendation.** Make `state.wait` and the stream wait for durability before answering, as
 `log.after` does.
 
-## Q15. Removing `from` from agent calls breaks `edge.add` in the cloud
-
-**Code.** For an agent token the cloud removes `by`, `from`, `force` and `others` from every
-call (AUTH-C5), so that an agent cannot speak as someone else. `edge.add` and `edge.remove` use
-`from` as the source resource of the dependency, so an agent token's call always fails with
-"missing 'from'", and the MCP tool `state_link` with it. Operators can still add edges.
-
-**Spec could say.** Remove `from` only from `note.send`, where it names the sender; or rename the
-edge parameters (`source`, `target`).
-
-**Recommendation.** Strip `from` only for `note.send`. The conformance suite adds edges as an
-operator in the cloud until then.
-
 ## Q16. Cloud hooks bind the agent of a missing or ignored session
 
 **Code.** A cloud hook checks the token's right to the agent (AUTH-C4) before the payload is

@@ -140,15 +140,13 @@ def memory(srv):
     expect(srv.rpc("memory.status", {"id": r["id"], "status": "gone"}, a, validate=False).status == 400, "bad status")
 
 
-@check("M-EDGE-1")
+@check("M-EDGE-1", "AUTH-C5")
 def edges(srv):
-    """In the cloud an agent token's `from` is removed (AUTH-C5), so an operator adds the edge (OPEN_QUESTIONS Q15)."""
-    a = srv.agent() if srv.profile == "local" else Operator(srv)
+    a = srv.agent()
     x, y = srv.uniq("api:svc"), srv.uniq("api:client")
     srv.ok("edge.add", {"from": y, "to": x, "rel": "uses"}, a)
     edges = srv.snapshot()["state"]["edges"]
-    by = a.id if srv.profile == "local" else "human"
-    expect({"from": y, "rel": "uses", "to": x, "by": by} in edges, f"{[e for e in edges if e['from'] == y]}")
+    expect({"from": y, "rel": "uses", "to": x, "by": a.id} in edges, f"{[e for e in edges if e['from'] == y]}")
     srv.ok("edge.remove", {"from": y, "to": x, "rel": "uses"}, a)
     edges = srv.snapshot()["state"]["edges"]
     expect(not [e for e in edges if e["from"] == y and e["to"] == x and e["rel"] == "uses"], "edge.remove")

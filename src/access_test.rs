@@ -360,6 +360,11 @@ fn authorize_decides_as_before() {
             if let (true, Some(o)) = (info.role == "agent" && method == "note.send", a.as_object_mut()) {
                 o.remove("from");
             }
+            // on purpose (spec AUTH-C5): `from` is dropped only from a note; elsewhere it is a
+            // resource (edge.add) and stays
+            if let (true, Some(o), Some(f)) = (info.role == "agent" && method != "note.send", a.as_object_mut(), params.get("from")) {
+                o.insert("from".into(), f.clone());
+            }
             assert_eq!(a, b, "step {step}: {} {method} {params}", info.name);
             allowed += 1;
         } else {

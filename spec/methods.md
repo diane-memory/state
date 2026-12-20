@@ -214,8 +214,7 @@ Errors: bad status; unknown note.
 
 ### `edge.add`, `edge.remove` — caller. Durable.
 Params: `from`, `to` (resources, required), `rel` (default `depends_on`). Result `{ok: true}`.
-Appends `edge_set`. In the cloud an agent token's `from` is removed before the call (AUTH-C5), so
-only operators can add or remove edges there (OPEN_QUESTIONS Q15).
+Appends `edge_set`.
 - **[M-EDGE-1]** After `edge.add` the state's edges hold `{from, rel, to, by: caller}`; after
   `edge.remove`, none with that `from`, `rel`, `to`.
 

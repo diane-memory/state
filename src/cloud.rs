@@ -752,10 +752,13 @@ impl Cloud {
                 }
                 drop(bindings);
                 p.remove("by");
-                p.remove("from");
                 p.remove("force");
                 p.remove("others");
-                // without `from`, a note is signed with the agent's own label (spec M-NOTE-2)
+                // `from` names a note's sender: without it, the agent signs with its own label
+                // (spec M-NOTE-2). Elsewhere it is a resource (edge.add's source) and stays.
+                if method == "note.send" {
+                    p.remove("from");
+                }
                 p.insert("agent".into(), json!(agent));
                 Ok(())
             }
