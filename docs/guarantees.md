@@ -13,7 +13,7 @@ those are proved; the code around them is tested.
 |---|---|---|
 | Lock overlap | Two locks conflict exactly when some file is covered by both. No conflict is missed, and none is invented | Proved |
 | Access isolation | An agent's token can't act as you, use your controls, or speak for another machine's agent | Proved; the code that gathers its inputs is tested |
-| The lock table | Two sessions never both hold a lock that binds, such as a migration or a lockfile | Proved; the table is a type that changes only through the proved steps |
+| The lock table | Two sessions never both hold a lock that binds, such as a migration or a lockfile | Proved; the table is a type that changes only through the proved steps, and a table read back from a snapshot is taken only if those steps could have built it |
 | Who hears of a change | When a file's API changes, State tells the agents working on that file or on files that import it, once | Proved, from how a session's work links it to a file to who is told; the import graph that feeds it is tested |
 | Replay | The same event log always folds to the same state | Tested on a recorded log of every release that changed one, not proved |
 | What a machine may report | A machine's edge reports only its own sessions and worktrees, and never pauses, directs or locks anything | Proved; the code that gathers its inputs is tested |
@@ -52,11 +52,14 @@ expiries, no two sessions of different families both hold a live binding lock on
 resources. The one exception is yours: a freeze you set is set over what is there. A lease that ran
 out is never renewed.
 
-State's lock table is a type of its own whose map no other code can reach. It changes in four
+State's lock table is a type of its own whose map no other code can reach. It changes in five
 steps only, each made by a function the proof covers: a claim joins if no claim keeps it out (or
 it is your freeze), checked again as the event is applied, whoever wrote the event; a claim
-leaves; a live lease is renewed; and a session is noted as waiting. So the theorem holds by
-construction, not because nothing else happens to touch the table. 4,000 random steps on State's
+leaves; a live lease is renewed; a session is noted as waiting; and a table read back from a
+snapshot, on start or by a machine from the cloud, joins only if those steps could have built it,
+claim by claim in the order they joined. A snapshot that fails the check is not used: State folds
+its log from the start instead. So the theorem holds by construction, not because nothing else
+happens to touch the table. 4,000 random steps on State's
 real table, some of them claims written past the usual check, are checked after each one.
 
 ## Who hears of a change

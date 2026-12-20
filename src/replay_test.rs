@@ -145,7 +145,7 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
     // a snapshot taken at any point, written and read back, then the rest of the log
     for k in [1, 17, 500, events.len() / 2, events.len() - 3] {
         let first = fold(&events[..k], State::default());
-        let restored: State = serde_json::from_slice(&serde_json::to_vec(&first).unwrap()).unwrap();
+        let restored = serde_json::from_slice::<State>(&serde_json::to_vec(&first).unwrap()).unwrap().loaded(now_ms()).expect("the table a snapshot holds is one the steps built");
         assert!(state_json(&fold(&events[k..], restored)) == live, "a snapshot at event {k} gives another state");
     }
     // a second engine opened on the same log

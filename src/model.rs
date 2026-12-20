@@ -1064,6 +1064,18 @@ impl State {
         self.agents.values().filter(|a| a.status != "ended")
     }
 
+    /// A state read from a snapshot, ready to use: its lock table taken only if the proved steps
+    /// could have built it (`LockTable::load`, at `now`), and what is derived rebuilt. None when
+    /// they couldn't: the caller rebuilds the state from the log, from its start.
+    pub fn loaded(mut self, now: Ms) -> Option<State> {
+        let agents = &self.agents;
+        if !self.claims.load(now, |a| family_key(agents, a)) {
+            return None;
+        }
+        self.reindex();
+        Some(self)
+    }
+
     /// Rebuild what is derived from the agents (a snapshot written before `owners` existed).
     pub fn reindex(&mut self) {
         self.owners = self.agents.values().filter_map(|a| a.owner.clone()).collect();

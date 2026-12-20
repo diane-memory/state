@@ -392,7 +392,12 @@ impl Follower {
                 match self.rpc("log.snapshot", json!({})) {
                     Ok(v) => {
                         if let Ok(s) = serde_json::from_value::<State>(v["state"].clone()) {
-                            engine.replace_state(s);
+                            // a lock table State's proved steps could not have built is not taken:
+                            // the replica then folds the cloud's log from its start
+                            engine.replace_state(s.loaded(now_ms()).unwrap_or_else(|| {
+                                eprintln!("state edge: the cloud's snapshot holds a lock table State's steps could not have built; following its log from the start");
+                                State::default()
+                            }));
                             break;
                         }
                     }

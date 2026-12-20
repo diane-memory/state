@@ -3,8 +3,9 @@
 //! renews its lease (`renews`), and what a renewal does to a claim in the fold (`renewed`).
 //! `verified/guarantees/locktable` proves in Rattle, from a copy of these bodies, that every step
 //! State takes with them keeps the table free of two live claims of different sessions on one
-//! resource where one is exclusive and the lock binds; `locktable_test.rs` checks that the copy is
-//! verbatim and that the invariant holds on State's own table.
+//! resource where one is exclusive and the lock binds, and that a table read from a snapshot is
+//! taken only when those steps could have built it (`loads`); `locktable_test.rs` checks that the
+//! copy is verbatim and that the invariant holds on State's own table.
 
 use crate::model::{patterns_overlap, Claim};
 use std::collections::BTreeMap;
@@ -74,13 +75,46 @@ pub fn takes(table: &[Held], claim: &Held, now: i64) -> bool {
     claim.operator || admits(table, claim, now)
 }
 
+/// Whether a table read from a snapshot, its claims in the order they joined, is one the fold's
+/// steps could have built by `now`: each claim is the human's or the supervisor's, or no claim
+/// before it keeps it out, as `takes` asks. State takes a snapshot's table only when this says so.
+pub fn loads(table: &[Held], now: i64) -> bool {
+    let mut i = 0;
+    while i < table.len() {
+        if !table[i].operator {
+            let mut j = 0;
+            while j < i {
+                if keeps_out(&table[j], &table[i], now) {
+                    return false;
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
 /// State's lock table: its claims, by id. Anyone reads it (it derefs to the map); it changes only
-/// through the four steps below, each made by a proved function, so no other code can put a claim
-/// in, change one, or take one out. Snapshots store it as the map.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
+/// through the five steps below, each made by a proved function, so no other code can put a claim
+/// in, change one, or take one out. Snapshots store it as the map; a map read back waits outside
+/// the table until `load` checks it.
+#[derive(Clone, Debug, Default)]
 pub struct LockTable {
     claims: BTreeMap<String, Claim>,
+    unchecked: BTreeMap<String, Claim>,
+}
+
+impl serde::Serialize for LockTable {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&self.claims, s)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for LockTable {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(LockTable { claims: BTreeMap::new(), unchecked: serde::Deserialize::deserialize(d)? })
+    }
 }
 
 impl std::ops::Deref for LockTable {
@@ -113,6 +147,28 @@ impl LockTable {
         };
         if ok {
             self.claims.insert(claim.id.clone(), claim);
+        }
+        ok
+    }
+
+    /// A table read from a snapshot joins if `loads` says the steps above could have built it: its
+    /// claims in the order they joined (the log position in their ids, `id_seq`), with their
+    /// holders' families now, at `now`. Says whether it did; if not, the table stays empty and the
+    /// caller rebuilds the state from the log, through the steps.
+    pub fn load(&mut self, now: i64, family: impl Fn(&str) -> String) -> bool {
+        let read = std::mem::take(&mut self.unchecked);
+        if read.is_empty() {
+            return true;
+        }
+        let ok = {
+            let mut order: Vec<&Claim> = read.values().collect();
+            order.sort_by_key(|c| (crate::model::id_seq(&c.id), c.id.clone()));
+            let fams: Vec<String> = order.iter().map(|c| family(&c.agent)).collect();
+            let table: Vec<Held> = order.iter().zip(&fams).map(|(c, f)| held(c, f)).collect();
+            loads(&table, now)
+        };
+        if ok {
+            self.claims = read;
         }
         ok
     }

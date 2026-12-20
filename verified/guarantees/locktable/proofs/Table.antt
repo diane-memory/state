@@ -5,8 +5,9 @@
 from RattleGenerated.Prelude use Bool, List, [], false, true, ◌∷◌, ◌++◌, inl, inr, refl, ℤ, ◌<ℤ◌, ◌≤ℤ◌, ◌≡◌, ◌⊎◌
 from std.Path use subst, sym, ◌∙◌
 from std.Bool use false≢true
-from Rattle.locktable.specs use Admits, Claim, Conflict, Exclusive, KeepsOut, Live, Mem
-from Rattle.locktable.crate.proofs.Lists use mem_mid, mem_skip, mem_snoc, mem_swap
+from Rattle.locktable.specs use Admits, Claim, Conflict, Exclusive, KeepsOut, Live, Loads, Mem
+from Prim.Native.Nat use suc, zero
+from Rattle.locktable.crate.proofs.Lists use mem_at, mem_mid, mem_skip, mem_snoc, mem_swap
 
 -- A claim that no claim in the table keeps out joins it without a conflict.
 pub admitted_keeps : (now : ℤ) (t : List Claim) (c : Claim)
@@ -89,3 +90,14 @@ takes_keeps now t c ex said = elim said [
     | inl op ↦ forced_keeps now t c ex op
     | inr adm ↦ admitted_keeps now t c ex adm
   ]
+
+-- A table read from a snapshot that `loads` takes keeps the invariant: each claim, oldest first,
+-- is one no older claim keeps out, or the human's or the supervisor's, as the fold's steps build it.
+pub loaded_keeps : (now : ℤ) (t : List Claim) → Loads t now → Exclusive now t
+loaded_keeps now [] l = tt
+loaded_keeps now (c ∷ rest) l =
+    ( λ d m lc ld cf.
+        let k = mem_at d rest m in
+        l (suc k.0) zero d c omega k.1 refl cf.4 (cf.0, lc, cf.1, cf.2, cf.3)
+    , loaded_keeps now rest (λ i j newer older lt gi gj op ko. l (suc i) (suc j) newer older omega gi gj op ko)
+    )

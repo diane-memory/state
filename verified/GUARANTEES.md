@@ -11,7 +11,7 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 |---|---|---|
 | 0 | [Two claims conflict exactly when some file is covered by both](#0-lock-overlap) | Proved |
 | 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
-| 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State can take on its table: the table is a type whose only changes are the proved steps |
+| 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State can take on its table, a table read from a snapshot included: the table is a type whose only changes are the proved steps |
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions and for how an agent's work links it to a file; what feeds them (the index's dependents, State's records) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
 | 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
@@ -114,12 +114,17 @@ who works there, so two sessions may hold it; a session shares its locks with it
 The human's or the supervisor's freeze is set over what is there, on purpose.
 
 **Where.** State's table is [`locktable::LockTable`](../src/locktable.rs), a type whose map is
-private to that module: other code reads it (it derefs to the map) and can't change it. It has four
+private to that module: other code reads it (it derefs to the map) and can't change it. It has five
 steps, the only methods that change it, and the fold (`State::apply`) takes each event through
-one: `acquire`, which lets a claim in only if `takes` says so against the table as it is (the
+one of the first four: `acquire`, which lets a claim in only if `takes` says so against the table as it is (the
 human's or the supervisor's claim, or one `admits` lets in), whoever wrote the event; `release`
 (a release, the tick); `renew`, which sets the expiry `renewed` says; and `wait`, which notes who
-waits and nothing the check reads. `claim.acquire` (`rpc::claim_bodies`) asks `admits` first, to
+waits and nothing the check reads. The fifth, `load`, takes a table read from a snapshot: a map
+read back holds nothing until then, and `load` lets it in only if `loads` says the steps above
+could have built it, its claims in the order they joined (the log position in their ids) at the
+time it is read; `State::loaded` asks it wherever State reads a snapshot (the store on start, an
+edge from the cloud), and when it says no, State folds its log from the start instead.
+`claim.acquire` (`rpc::claim_bodies`) asks `admits` first, to
 answer the caller and to append all of a call's claims or none, and a session's activity renews
 its lease only if `renews` says so (`hooks::renewals`). The proof is in
 [`guarantees/locktable`](guarantees/locktable).
@@ -153,27 +158,33 @@ table conflict while both live at `now` (expiry after `now`).
 | `renewal_keeps` | a claim that lives at `now` gets any new expiry: `Exclusive now` still holds |
 | `removal_keeps` | taking any claim out (a release, the tick) keeps `Exclusive now` |
 | `later_keeps` | `Exclusive now t` and `now ≤ later` → `Exclusive later t` |
+| `loads` | true exactly when every claim of the table read back, in the order they joined, is the human's or the supervisor's, or kept out by no claim before it at `now` (`Loads`) |
+| `loaded_keeps` | `Loads t now` → `Exclusive now t`: a table `load` takes holds no conflict |
 
-So from an empty table, every step State can take on its claims keeps the invariant, whatever
-the events say: State's table never holds a conflict between two live claims.
+So from an empty table, or from one read back from a snapshot, every step State can take on its
+claims keeps the invariant, whatever the events and the snapshot say: State's table never holds a
+conflict between two live claims.
 
 **Proved.** `bazel build //locktable` exits with 0, with no axioms. Refused on purpose: a check
 without the liveness test, one that needs both claims exclusive, one where the human's lock
 doesn't bind, one that compares families the wrong way round (in `blocks`, and in `keeps_out`), a
 loop that skips the last claim; `renews` without its liveness test or for a lease ending at this
 very moment; `renewed` extending a claim that ran out, or one ending at this very moment; `takes`
-refusing the human's freeze, letting everyone in, or asking for an operator who is also admitted.
+refusing the human's freeze, letting everyone in, or asking for an operator who is also admitted;
+`loads` checking a freeze like any claim, checking only freezes, skipping the last claim or the
+last claim before it, asking whether the newer keeps the older out, or taking a table with a
+conflict.
 Four broken versions of the table's steps each fail `states_table_keeps_the_invariant`: `acquire`
 putting any claim in, `renew` setting the asked expiry, the table seeing nobody as an operator, or
 everyone as one family.
 
 **Tested** (`src/locktable_test.rs`, `src/e2e_test.rs`):
 
-- `rattle_copy_is_verbatim`: `blocks`, `keeps_out`, `admits`, `takes`, `renews`, `renewed` and
-  `Held` are State's.
+- `rattle_copy_is_verbatim`: `blocks`, `keeps_out`, `admits`, `takes`, `loads`, `renews`,
+  `renewed` and `Held` are State's.
 - `the_table_changes_only_through_its_steps`: `LockTable`'s map is private, nothing hands out a
-  mutable reference to it, its only methods taking `&mut self` are the four steps, and `acquire`
-  and `renew` call `takes` and `renewed`.
+  mutable reference to it, its only methods taking `&mut self` are the five steps, `acquire`,
+  `renew` and `load` call `takes`, `renewed` and `loads`, and a table read back starts empty.
 - `states_table_keeps_the_invariant`: 4,000 random steps over five agents (two sessions of one
   kind, a subagent, one session id under another kind), the human, the supervisor and an agent
   State hasn't seen, on serial files, code files, patterns over both and a resource that is no
@@ -187,15 +198,28 @@ everyone as one family.
   `State::same_family`; State grants a claim exactly when the statement of the check says so; and
   a renewal extends exactly the live claims. A run grants about 1,670 claims, refuses about 760,
   renews about 130 live leases and turns down about 90 that ran out, and has about 500 moments
-  where two sessions share a code file, which is allowed. The fold extending any claim, a check
-  where every lock binds, or `admits` skipping the last claim makes it fail.
+  where two sessions share a code file, which is allowed. Every tenth step, State's table is written
+  to a snapshot and read back: `State::loaded` takes it as it was. The fold extending any claim, a
+  check where every lock binds, `admits` skipping the last claim, or `load` reading the claims
+  newest first or with the agent for its family makes it fail.
+- `a_table_the_steps_could_not_build_is_not_taken`: a snapshot of State's table is taken; one with
+  a second session's claim on the same migration, or with a claim that joined over the human's
+  freeze, is not, while a freeze over a claim and a claim after one that ran out are. A forged
+  table written over State's latest snapshot is not taken on start: the table State has then is
+  the one its log folds to. `load` taking a table unchecked, keeping one it refused, ordering
+  claims by their ids as text, or checking them at the end of time makes it fail.
+- `every_snapshot_read_is_checked`: every place State reads a state from JSON takes it through
+  `State::loaded`.
 - `a_lease_that_ran_out_is_not_revived_over_a_newer_claim`: a lease that ran out a second ago
   isn't renewed by its owner's next tool call once another session took the migration.
 
 **What stays trusted.**
 
-- A table read from a snapshot: snapshots are State's own fold, written by State, and are loaded
-  as they are. Replaying the log (guarantee 4) rebuilds the same table.
+- That a table's claims joined in the order of the log positions in their ids: State gives a claim
+  its id from the position of the event that acquires it. A table read back is checked at the
+  time it is read, which is after every claim joined on that machine's clock; an edge whose clock
+  is behind the cloud's may refuse a table the cloud built, and then folds the cloud's log from
+  its start.
 - How State builds a `Held`: `State::family_key` (tested to be equal exactly when `same_family`
   says so), `serial` and `is_operator`. A claim's family is read when it is checked. Families only
   ever merge (an agent State didn't know joins its session's family when it is seen; agents are

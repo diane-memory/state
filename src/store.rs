@@ -132,7 +132,16 @@ impl Log {
     /// state lacks their effects. Starting anyway keeps an upgrade from locking users out; the
     /// count is logged at start and shown in the health check and on the dashboard.
     pub fn recover_counted(&mut self) -> Res<(State, usize, usize)> {
-        let mut state = self.latest_snapshot()?.and_then(|d| serde_json::from_slice::<State>(&d).ok()).unwrap_or_default();
+        // a snapshot's lock table counts only if State's proved steps could have built it; if not,
+        // the whole log is replayed, through those steps
+        let mut state = match self.latest_snapshot()?.and_then(|d| serde_json::from_slice::<State>(&d).ok()).map(|s| s.loaded(crate::model::now_ms())) {
+            Some(Some(s)) => s,
+            Some(None) => {
+                eprintln!("state: the latest snapshot holds a lock table State's steps could not have built; replaying the log from its start");
+                State::default()
+            }
+            None => State::default(),
+        };
         let from = state.version;
         let mut replayed = 0;
         let last = self.last_seq()?;

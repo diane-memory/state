@@ -17,7 +17,7 @@ const RUST: &str = include_str!("locktable.rs");
 
 #[test]
 fn rattle_copy_is_verbatim() {
-    for name in ["blocks", "renews", "renewed", "keeps_out", "admits", "takes"] {
+    for name in ["blocks", "renews", "renewed", "keeps_out", "admits", "takes", "loads"] {
         assert_eq!(body(RUST, name, false), body(RATTLE, name, true), "`{name}` differs from State's");
     }
     let fields = |t: &str| t[t.find("pub struct Held<'a> {").unwrap()..].split("\n}\n").next().unwrap().to_string();
@@ -25,17 +25,20 @@ fn rattle_copy_is_verbatim() {
 }
 
 /// The table is a type whose map no other module can reach: it derefs to it for reading, and the
-/// only methods that change it are the four steps the proof covers (`acquire` through `takes`,
-/// `release`, `renew` through `renewed`, and `wait`, which touches only who waits).
+/// only methods that change it are the five steps the proof covers (`acquire` through `takes`,
+/// `release`, `renew` through `renewed`, `wait`, which touches only who waits, and `load`, which
+/// takes a table read from a snapshot through `loads`). A table read back holds nothing until then.
 #[test]
 fn the_table_changes_only_through_its_steps() {
     let start = RUST.find("pub struct LockTable {").unwrap();
     let def = &RUST[start..RUST[start..].find("\n}\n").unwrap() + start];
-    assert!(def.contains("\n    claims: BTreeMap<String, Claim>,") && !def.contains("pub claims"), "{def}");
+    assert!(def.contains("\n    claims: BTreeMap<String, Claim>,") && !def.contains("pub claims") && !def.contains("pub unchecked"), "{def}");
+    assert!(RUST.contains("Ok(LockTable { claims: BTreeMap::new(), unchecked: serde::Deserialize::deserialize(d)? })"));
+    assert!(RUST.contains("            loads(&table, now)\n        };\n        if ok {\n            self.claims = read;"));
     assert!(!RUST.contains("DerefMut") && !RUST.contains("BorrowMut") && !RUST.contains("AsMut"));
-    let mut steps: Vec<&str> = RUST.match_indices("(&mut self").map(|(i, _)| RUST[..i].rsplit("pub fn ").next().unwrap()).collect();
+    let mut steps: Vec<&str> = RUST.match_indices("(&mut self").filter(|(i, m)| matches!(RUST.as_bytes()[i + m.len()], b',' | b')')).map(|(i, _)| RUST[..i].rsplit("pub fn ").next().unwrap()).collect();
     steps.sort();
-    assert_eq!(steps, ["acquire", "release", "renew", "wait"]);
+    assert_eq!(steps, ["acquire", "load", "release", "renew", "wait"]);
     assert!(RUST.contains("        if ok {\n            self.claims.insert(claim.id.clone(), claim);") && RUST.contains("takes(&table, &held(&claim, &mine), now)"));
     assert!(RUST.contains("c.expires = renewed(c.expires, asked, now);"));
 }
@@ -102,7 +105,7 @@ fn states_table_keeps_the_invariant() {
     };
     let mut now: i64 = 1_900_000_000_000;
     let (mut granted, mut refused, mut advisory, mut renewed, mut not_revived) = (0, 0, 0, 0, 0);
-    let (mut frozen_over, mut written_in, mut turned_away) = (0, 0, 0);
+    let (mut frozen_over, mut written_in, mut turned_away, mut loaded) = (0, 0, 0, 0);
     for step in 0..4000 {
         now += rand(90_000) as i64;
         crate::model::TEST_NOW.with(|c| c.set(Some(now)));
@@ -182,6 +185,13 @@ fn states_table_keeps_the_invariant() {
             _ => engine.tick_at(now),
         }
         assert!(engine.read(|s| exclusive(s, now)), "step {step}: two live claims conflict");
+        // the table State built, written to a snapshot and read back, is taken as it was
+        if step % 10 == 0 {
+            let (back, held) = engine.read(|s| (serde_json::from_value::<State>(serde_json::to_value(s).unwrap()).unwrap().loaded(now), s.claims.clone()));
+            let back = back.unwrap_or_else(|| panic!("step {step}: State's own table, read back from a snapshot, was not taken"));
+            assert_eq!(serde_json::to_value(&back.claims).unwrap(), serde_json::to_value(&held).unwrap(), "step {step}");
+            loaded += 1;
+        }
         // on code that git merges, locks tell and stop nobody: such overlaps are allowed
         advisory += engine.read(|s| {
             let t = table(s);
@@ -190,6 +200,74 @@ fn states_table_keeps_the_invariant() {
     }
     crate::model::TEST_NOW.with(|c| c.set(None));
     assert!(granted > 1000 && refused > 300 && advisory > 100 && renewed > 50 && not_revived > 20, "granted {granted}, refused {refused}, advisory {advisory}, renewed {renewed}, not revived {not_revived}");
-    assert!(frozen_over > 20 && written_in > 100 && turned_away > 50, "frozen over {frozen_over}, written in {written_in}, turned away {turned_away}");
+    assert!(frozen_over > 20 && written_in > 100 && turned_away > 50 && loaded == 400, "frozen over {frozen_over}, written in {written_in}, turned away {turned_away}, loaded {loaded}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A snapshot whose lock table State's steps could not have built is not taken: two sessions on
+/// one migration, or a claim that joined over the human's freeze. State then folds its log from
+/// the start, through the steps; the table it builds is taken from a snapshot as it is.
+#[test]
+fn a_table_the_steps_could_not_build_is_not_taken() {
+    let dir = std::env::temp_dir().join(format!("state-loads-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let now: i64 = 1_900_000_000_000;
+    crate::model::TEST_NOW.with(|c| c.set(Some(now)));
+    let engine = crate::engine::Engine::open(&dir).unwrap();
+    let (a, b) = (crate::hooks::agent_id("claude", "s1"), crate::hooks::agent_id("claude", "s2"));
+    for (id, session) in [(&a, "s1"), (&b, "s2")] {
+        engine.commit(id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
+    }
+    let migration = "file:/r/server/migrations/0001.sql";
+    let claim = |id: &str, agent: &str| crate::model::Claim { id: id.into(), agent: agent.into(), resource: migration.into(), mode: "exclusive".into(), reason: String::new(), created: now, expires: now + 60_000, lease_ms: 0, waiters: Default::default() };
+    let first = engine.commit(&a, None, vec![Body::ClaimAcquired { claim: claim("", &a) }]).unwrap().first_id("claim").unwrap();
+    engine.snapshot_now();
+    let snap = engine.read(|s| serde_json::to_value(s).unwrap());
+    let read = |v: &serde_json::Value| serde_json::from_value::<State>(v.clone()).unwrap().loaded(now);
+    assert_eq!(read(&snap).map(|s| s.claims.keys().cloned().collect::<Vec<_>>()), Some(vec![first.clone()]), "the table State built");
+    // nothing is in the table until it is checked
+    assert!(serde_json::from_value::<State>(snap.clone()).unwrap().claims.is_empty());
+    // the second session on the same migration, after the first: no step takes it
+    let mut two = snap.clone();
+    two["claims"]["czz"] = serde_json::to_value(claim("czz", &b)).unwrap();
+    assert!(read(&two).is_none(), "two sessions on one migration");
+    // the human's freeze over it, later (`c10` is the log's 36th event, after the claim, though
+    // it sorts first as text): taken; the first session's claim after the freeze: not
+    assert!(first.len() == 2 && first.as_str() > "c10", "{first}");
+    let mut frozen = snap.clone();
+    frozen["claims"]["c10"] = serde_json::to_value(claim("c10", "human")).unwrap();
+    assert!(read(&frozen).is_some(), "a freeze over a claim");
+    let mut under = snap.clone();
+    under["claims"]["c0"] = serde_json::to_value(claim("c0", "human")).unwrap();
+    assert!(read(&under).is_none(), "a claim that joined over a freeze");
+    // one that ran out before the other joined does not stand in its way
+    let mut gone = snap.clone();
+    gone["claims"]["c0"] = serde_json::to_value(crate::model::Claim { expires: now - 1, ..claim("c0", &b) }).unwrap();
+    assert!(read(&gone).is_some(), "a claim that ran out");
+    // the log: the forged table over State's latest snapshot; reopened, State folds the log instead
+    let version = engine.version();
+    drop(engine);
+    let conn = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    conn.execute("INSERT OR REPLACE INTO snapshots(seq, ts, data) VALUES(?1, ?2, ?3)", rusqlite::params![version as i64, now, serde_json::to_vec(&two).unwrap()]).unwrap();
+    drop(conn);
+    let again = crate::engine::Engine::open(&dir).unwrap();
+    assert_eq!(again.read(|s| s.claims.keys().cloned().collect::<Vec<_>>()), vec![first], "the log, folded from its start");
+    crate::model::TEST_NOW.with(|c| c.set(None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every place State reads a state from a snapshot (the store on start, an edge from the cloud)
+/// takes it through `State::loaded`.
+#[test]
+fn every_snapshot_read_is_checked() {
+    let mut reads = 0;
+    for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "rs")) {
+        let text = std::fs::read_to_string(f.path()).unwrap();
+        for line in text.lines().filter(|l| l.contains("::<State>(") && !l.trim_start().starts_with("//")) {
+            reads += 1;
+            let checked = line.contains(".loaded(") || text[text.find(line).unwrap()..].lines().take(5).any(|l| l.contains(".loaded("));
+            assert!(checked || f.path().ends_with("locktable_test.rs"), "{}: {line}", f.path().display());
+        }
+    }
+    assert!(reads >= 4, "{reads}");
 }

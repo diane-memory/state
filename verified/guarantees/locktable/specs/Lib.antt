@@ -1,5 +1,6 @@
 from Prim.Native.Nat use suc, zero
 from std.List use map
+from native.List use get_elem?
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], cond, false, inl, inr, length, not, refl, true, ℕ, ℤ,
     ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌<ℤ◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
@@ -68,3 +69,12 @@ abbrev pub Exclusive : ℤ → List Claim → Type 0
 Exclusive now [] = ⊤
 Exclusive now (c ∷ rest) =
     ((d : Claim) → Mem d rest → Live now c → Live now d → Conflict c d → ⊥) × Exclusive now rest
+
+-- ---- A table read from a snapshot
+
+-- Its claims, in the order they joined, are each the human's or the supervisor's, or kept out by
+-- no claim before them: what the fold's steps build, one `takes` at a time.
+abbrev pub Loads : List Claim → ℤ → Type 0
+Loads table now =
+    (i j : ℕ) (newer older : Claim) → j < i → get_elem? table i ≡ Some newer → get_elem? table j ≡ Some older
+    → newer.operator ≡ false → KeepsOut older newer now → ⊥
