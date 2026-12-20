@@ -1,0 +1,32 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, Some, true, length, ℕ, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌, ◌↔◌
+from Prim.Native.Nat use suc
+from native.List use get_elem?
+from Rattle.deadlocks.crate.given use ends_at-given, marks-given
+from Rattle.deadlocks.specs use Ends, Marks
+
+-- None of the marked waits before `j` is held by the family.
+abbrev pub ends_at {𝓁} : ends_at-given {𝓁, _}
+ends_at = record {
+  loop-j = λ st. (j : ℕ) → j < st.j → (w : _) → get_elem? st.waits.now j ≡ Some w
+      → get_elem? st.marked.now j ≡ Some true → w.holder.now ≡ st.family.now → ⊥;
+  loop-j-measure = λ st. length st.waits - st.j;
+}
+
+-- `marked` grows by one unmarked wait at a time; then each round marks the waits that chains one
+-- wait longer can end with, into `next`, one wait at a time.
+abbrev pub marks {𝓁} : marks-given {𝓁, _}
+marks = record {
+  loop-k = λ st. (length st.marked ≡ st.k) × (st.k ≤ length st.waits.now)
+      × ((j : ℕ) → get_elem? st.marked j ≡ Some true → ⊥);
+  loop-k-measure = λ st. length st.waits - st.k;
+  loop-round = λ st. (st.round ≤ st.steps) × Marks st.waits.now st.from.now st.round st.marked;
+  loop-round-measure = λ st. st.steps - st.round;
+  loop-i = λ st. (length st.next ≡ st.i) × (st.i ≤ length st.waits.now) × (st.round < st.steps)
+      × Marks st.waits.now st.from.now st.round st.marked
+      × ((j : ℕ) → j < st.i → (w : _) → get_elem? st.waits.now j ≡ Some w
+          → (get_elem? st.next j ≡ Some true) ↔ Ends st.waits.now st.from.now (suc st.round) w);
+  loop-i-measure = λ st. length st.waits - st.i;
+}

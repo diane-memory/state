@@ -17,6 +17,7 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 | 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
 | 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Tested with generated keys of every format State knows; not proved (regular expressions) |
 | 7 | [A claimed task has one holder, and is done at most once](#7-tasks-one-holder-done-at-most-once) | Proved, with the code that gathers its inputs tested |
+| 8 | [Sessions stuck waiting for each other's locks are told, and nobody else](#8-deadlocks-those-stuck-are-told-and-nobody-else) | Proved, with the code that gathers the waits tested |
 
 ## 0. Lock overlap
 
@@ -556,6 +557,68 @@ or went idle, and open a blocked one whose dependencies are done. The tests cove
 **What it doesn't cover.** Whether the work is done: an agent can mark its own task done without
 finishing it. The human and the supervisor can reassign or end any task but a done one.
 
+## 8. Deadlocks: those stuck are told, and nobody else
+
+**What it means.** When sessions wait for each other's locks in a cycle (A waits for B's lock, B
+for A's, or longer), none can go on, and each keeps working on something else meanwhile. When the
+wait that closes such a cycle happens, State tells every session stuck in it, once, and opens one
+problem for them. A session that waits for one of them, but that none of them waits for, isn't
+told: it isn't in the deadlock, and is told when the lock frees.
+
+**Where.** When a session is refused a lock (`claim_blocked`), the reactor (`src/reactor.rs`)
+gathers the waits of the last 30 minutes between live session families, each a family waiting for
+a lock another family holds, and asks [`deadlock::told`](../src/deadlock.rs) of each family in
+them. `told` asks `waits_on` twice, which builds with `marks` the waits a chain of waits from a
+family can end with, one wait longer each round, and asks `ends_at`. The proof is in
+[`guarantees/deadlocks`](guarantees/deadlocks).
+
+**The exact statement.** When `blocked` starts waiting for `holder`, a family is told exactly when
+`holder` waits for it and it waits for `blocked`, each through a chain of at most as many waits as
+there are: the three are then in one cycle of waits, closed by the new one. A family "waits for"
+itself through no wait.
+
+**Proved** (`bazel build //deadlocks`, exit 0, no axioms):
+
+| Statement | |
+|---|---|
+| `same` | true exactly when the two names are equal |
+| `ends_at` | true exactly when a marked wait is held by the family |
+| `marks` | marks exactly the waits a chain of at most `steps` waits from the start can end with |
+| `waits_on` | true exactly when a chain of at most `steps` waits leads from one family to the other (`Reach`) |
+| `told` | true exactly when the statement above holds (`Told`) |
+| `both_told` | when `holder` also waits for `blocked`, the two of them are told |
+
+Refused on purpose (13): `same` that compares nothing; `ends_at` that ignores the marks, looks
+at the waiter instead of the holder, or skips the last wait; `marks` that starts with every wait
+marked, forgets the start in a round, doesn't lengthen the chains, or runs one round fewer;
+`waits_on` that doesn't count a family as reaching itself; `told` that checks one side only,
+either side, or chains of one wait.
+
+**Tested** (`src/deadlock_test.rs`):
+
+- `rattle_copy_is_verbatim`: the five functions and `Wait` are State's.
+- `told_are_exactly_those_in_a_cycle_with_the_new_wait`: 20,000 random sets of waits among up to
+  seven families: `told` is true exactly of the families in a cycle with the new wait, found by a
+  plain search with no bound on the chain's length. So the bound in the statement loses nothing
+  here: a shortest chain never uses a wait twice, so it has at most as many waits as there are.
+  The test also checks that the path the reactor reported before is among those told.
+- `a_cycle_of_three_is_told_and_a_bystander_is_not`: through the reactor, three sessions waiting
+  for each other in a cycle are told, once, and a fourth that waits for one of them isn't.
+
+The same 13 broken versions of `src/deadlock.rs` each fail a test. Two of them (one round fewer,
+and a family not reaching itself) change nothing when the new wait is among those gathered: a
+chain that doesn't use the new wait has at most one wait fewer than there are, and both ends are
+on the cycle anyway. The random test therefore also leaves the new wait out of the list a quarter
+of the time, as the reactor does when its session no longer counts as live.
+
+**What stays trusted.** Which waits the reactor gathers (recent, live, between different session
+families), and which session it tells for each family. The tests cover them. That a shortest chain
+uses no wait twice is the one step argued above, not proved: it is why the bound of the statement
+is no bound.
+
+**What it doesn't cover.** A cycle that a wait older than 30 minutes, or a session that ended,
+would close isn't reported. And being told doesn't free anyone: one of them still has to release.
+
 ## Building the proofs
 
 You need what [`locks/README.md`](locks/README.md#reproducing-it) lists: a Rattle checkout,
@@ -564,7 +627,7 @@ bootstrapped. Then:
 ```sh
 cd verified/guarantees
 cp user.bazelrc.example user.bazelrc   # and point it at your rattle/rattle
-bazel build //isolation //locktable //routing //pushing //tasks
+bazel build //isolation //locktable //routing //pushing //tasks //deadlocks
 ```
 
 Exit status 0 means every proof checked. `bazel run //isolation:isolation.dev` (or `//locktable:locktable.dev`) rechecks only what

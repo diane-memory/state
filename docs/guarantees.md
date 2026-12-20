@@ -19,6 +19,7 @@ those are proved; the code around them is tested.
 | What a machine may report | A machine's edge reports only its own sessions and worktrees, and never pauses, directs or locks anything | Proved; the code that gathers its inputs is tested |
 | Secrets stay out | Keys agents paste into commands, prompts and errors are replaced before anything is stored | Tested with generated keys of every format State knows, not proved |
 | Tasks | A task an agent claimed is its own until it is done or put back, and a task is done once | Proved; the code that gathers its inputs is tested |
+| Deadlocks | Sessions waiting for each other's locks are all told, and nobody else is | Proved; the code that gathers the waits is tested |
 
 Every proved function also has no undefined behavior, never panics and always returns.
 
@@ -122,6 +123,19 @@ a held task is changed only by its holder, the human or the supervisor. A test m
 task calls by several agents and checks every change recorded; another races eight agents for the
 same task 200 times.
 
+## Deadlocks
+
+When sessions wait for each other's locks in a cycle, none of them can go on. When the wait that
+closes the cycle happens, State tells every session in it, once. A session that waits for one of
+them, but that none of them waits for, isn't told: it isn't stuck in the cycle, and hears when the
+lock it wants frees.
+
+The decision is a pure function, `deadlock::told`, that State asks of each session family when one
+is refused a lock. It is proved: a family is told exactly when it is in a cycle of waits with the
+new one, and when two sessions wait for each other, both are told. A test compares it with a plain
+search on 20,000 random sets of waits; another runs a cycle of three with a bystander through
+State's reactor.
+
 ## How Rattle improves State
 
 A theorem has to say what the code does for every input, including the ones no test tried. Writing
@@ -141,6 +155,8 @@ changed to match the rule, with the proof now covering it. What proving made exa
 - A plan links its session to changes while the session is active, and a lock while it lives.
 - A task finished by two agents at once is recorded as done once; before, about one in seventy
   such races recorded it twice. And an agent can't take or close a task another agent holds.
+- Every session stuck in a deadlock is told. Before, State told the sessions along one path of the
+  cycle it found; when more than one cycle went through the new wait, the others weren't told.
 
 The large random runs that hold State to the proved models also pointed at the fold of the event
 log, which slowed down with many broad locks. It is now 66 times faster on an 81,908-event log.

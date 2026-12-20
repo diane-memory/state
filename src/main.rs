@@ -27,6 +27,7 @@ mod chaos;
 mod client;
 mod cloud;
 mod docs;
+mod deadlock;
 mod edge;
 mod engine;
 mod feed;
@@ -76,6 +77,8 @@ mod push_test;
 mod secrets_test;
 #[cfg(test)]
 mod tasks_test;
+#[cfg(test)]
+mod deadlock_test;
 
 use std::io::Read;
 

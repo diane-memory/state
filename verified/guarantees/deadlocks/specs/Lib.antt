@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, true, ℕ, ⊤, length, ◌↔◌, ◌∷◌, ◌≡◌, ◌⊎◌, ◌<◌
+from native.List use get_elem?
+from Prim.Native.Nat use suc, zero
+from Rattle.deadlocks.types use Wait
+
+-- `b` is reached from `a` through at most `k` waits of `ws`: `b` is `a`, or `b` holds a lock that
+-- someone reached through at most `k - 1` waits waits for.
+abbrev pub Reach : List Wait → List ℕ → List ℕ → ℕ → Type 0
+Reach ws a b zero = a ≡ b
+Reach ws a b (suc k) = (a ≡ b) ⊎ ((j : ℕ) × (w : Wait) × (get_elem? ws j ≡ Some w) × Reach ws a w.waiter.now k × (w.holder.now ≡ b))
+
+-- One wait of `ws` is `a` waiting for `b`.
+abbrev pub WaitsFor : List Wait → List ℕ → List ℕ → Type 0
+WaitsFor ws a b = (j : ℕ) × (w : Wait) × (get_elem? ws j ≡ Some w) × (w.waiter.now ≡ a) × (w.holder.now ≡ b)
+
+-- When `blocked` starts waiting for `holder`, `who` is told: `holder` waits for `who` and `who`
+-- waits for `blocked`, each through chains of at most as many waits as there are, so the three
+-- are in one cycle of waits closed by the new one.
+abbrev pub Told : List Wait → List ℕ → List ℕ → List ℕ → Type 0
+Told ws blocked holder who = Reach ws holder who (length ws) × Reach ws who blocked (length ws)
+
+-- What the functions that compute it work with: marks on the waits, one per wait.
+
+-- One of the marked waits is held by `family`.
+abbrev pub EndsAt : List Wait → List Bool → List ℕ → Type 0
+EndsAt ws marked family = (j : ℕ) × (w : Wait) × (get_elem? ws j ≡ Some w) × (get_elem? marked j ≡ Some true) × (w.holder.now ≡ family)
+
+-- A chain of at most `k` waits from `a` can end with the wait `w`.
+abbrev pub Ends : List Wait → List ℕ → ℕ → Wait → Type 0
+Ends ws a zero w = ⊥
+Ends ws a (suc k) w = Reach ws a w.waiter.now k
+
+-- `marked` marks exactly the waits a chain of at most `k` waits from `a` can end with.
+abbrev pub Marks : List Wait → List ℕ → ℕ → List Bool → Type 0
+Marks ws a k marked = (length marked ≡ length ws)
+    × ((j : ℕ) → (w : Wait) → get_elem? ws j ≡ Some w → (get_elem? marked j ≡ Some true) ↔ Ends ws a k w)

@@ -1,0 +1,161 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use Bool, List, None, Some, false, inl, inr, length, refl, true, ℕ, ◌↔◌, ◌≡◌, ◌⊎◌, ◌<◌, ◌≤◌, ◌++◌, ◌∷◌, []
+from Prim.Native.Nat use suc, zero
+from std.Path use ap, subst, sym, ◌∙◌
+from std.Bool use false≢true
+from native.List use get_elem?, get_elem?-eq-none, length-append, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_end
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.deadlocks.types use Wait
+from Rattle.deadlocks.specs use Reach, Ends, EndsAt, Marks, WaitsFor
+from Rattle.deadlocks.crate.needs use same-returns-goal, ends_at-returns-goal, marks-loop-k-preserved-goal,
+    marks-loop-i-preserved-goal, marks-loop-round-preserved-goal, told-returns-clause-both_told-goal
+
+pub ruleset default_tactic = (auto)
+
+said_no : {x : Bool} {P : Type 0} → x ≡ false → (P → ⊥) → ((x ≡ true) ↔ P)
+said_no e n = (λ t. absurd (false≢true (sym e ∙ t)), λ p. absurd (n p))
+
+-- `==` on text is equality of the bytes.
+pub same-returns {𝓁} : same-returns-goal {𝓁}
+same-returns known =
+    let e = text_eq-eq known.args.a.now known.args.b.now in
+    (λ t. e.0 (sym known.eq.ensures.value ∙ t), λ x. known.eq.ensures.value ∙ e.1 x)
+
+-- ---- Chains of waits
+
+-- A family reaches itself, through any number of waits.
+pub reach_self : (ws : List Wait) (a b : List ℕ) (k : ℕ) → a ≡ b → Reach ws a b k
+reach_self ws a b zero e = e
+reach_self ws a b (suc k) e = inl e
+
+-- The heart of it: with the waits marked that chains of at most `k` waits end with, `b` is reached
+-- through at most `k` waits exactly when it is the start, or holds the lock of a marked wait.
+pub step : (ws : List Wait) (a b : List ℕ) (k : ℕ) (marked : List Bool) → Marks ws a k marked
+    → ((a ≡ b) ⊎ EndsAt ws marked b) ↔ Reach ws a b k
+step ws a b zero marked m =
+    ( λ h. elim h [ inl e ↦ e | inr t ↦ absurd ((m.1 t.0 t.1 t.2).0 t.3) ]
+    , λ e. inl e )
+step ws a b (suc k) marked m =
+    ( λ h. elim h [ inl e ↦ inl e | inr t ↦ inr (t.0, t.1, t.2, (m.1 t.0 t.1 t.2).0 t.3, t.4) ]
+    , λ r. elim r [ inl e ↦ inl e | inr t ↦ inr (t.0, t.1, t.2, (m.1 t.0 t.1 t.2).1 t.3, t.4) ] )
+
+-- A list with no waits has none.
+no_wait : (ws : List Wait) (j : ℕ) (w : Wait) → length ws ≡ 0 → get_elem? ws j ≡ Some w → ⊥
+no_wait ws j w empty e =
+    let past : length ws ≤ j = omega in
+    grind_qf only (get_elem?-eq-none ws past, e)
+
+-- One wait from `a` to `b` is a chain of at most as many waits as there are.
+pub one_wait : (ws : List Wait) (a b : List ℕ) → WaitsFor ws a b → Reach ws a b (length ws)
+one_wait [] a b f = absurd (no_wait [] f.0 f.1 refl f.2)
+one_wait (x ∷ xs) a b f = inr (f.0, f.1, f.2, reach_self (x ∷ xs) a f.1.waiter.now (length xs) (sym f.3), f.4)
+
+-- ---- The goals
+
+-- The loop ran past the last wait, and none of the marked ones is held by the family.
+pub ends_at-returns {𝓁} : ends_at-returns-goal {𝓁}
+ends_at-returns known =
+    said_no refl (λ h.
+      let cases : (h.0 < known.loop-j.j) ⊎ (known.loop-j.j ≤ h.0) = omega in
+      elim cases [
+        | inl before ↦ known.loop-j.invariant h.0 before h.1 h.2 h.3 h.4
+        | inr after ↦
+            let past : length known.args.waits.now ≤ h.0 = omega in
+            grind_qf only (get_elem?-eq-none known.args.waits.now past, h.2)
+      ])
+
+-- One more unmarked wait.
+pub marks-loop-k-preserved {𝓁} : marks-loop-k-preserved-goal {𝓁}
+marks-loop-k-preserved known =
+    let old = known.loop-k.marked in
+    let new = known.push.ensures.value in
+    ( grind (new, length-append old [ false ], known.loop-k.invariant.0, known.k.is)
+    , omega
+    , λ j got.
+        let cases : (j < length old) ⊎ (length old ≤ j) = omega in
+        elim cases [
+          | inl before ↦ known.loop-k.invariant.2 j (sym (at_front old [ false ] j before) ∙ ap (λ l. get_elem? l j) (sym new) ∙ got)
+          | inr after ↦
+              let at_or_past : (j ≡ length old) ⊎ (length old < j) = omega in
+              elim at_or_past [
+                | inl here ↦ grind_qf only (at_end old false, here, new, got)
+                | inr past ↦
+                    let out : length (old ++ [ false ]) ≤ j = grind (past, lengths) in
+                    grind_qf only (get_elem?-eq-none (old ++ [ false ]) out, new, got)
+              ]
+        ] )
+
+-- The next wait is marked exactly when a chain one wait longer can end with it.
+pub marks-loop-i-preserved {𝓁} : marks-loop-i-preserved-goal {𝓁}
+marks-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let ws = known.args.waits.now in
+    let a = known.args.from.now in
+    let next = known.loop-i.next in
+    let new = known.push-2.ensures.value in
+    let v = known.after-if-same.value in
+    let w = known.element-waits.value in
+    -- what was pushed says whether `w`'s waiter is reached through at most `round` waits
+    let says : (v ≡ true) ↔ Reach ws a w.waiter.now known.loop-round.round =
+        let both = step ws a w.waiter.now known.loop-round.round known.loop-round.marked inv.3 in
+        elim known.after-if-same.branch [
+          | inl way ↦ (λ _. both.0 (elim way.after-if-same-2.branch [
+                | inl w2 ↦ inl (sym (known.same.ensures.value.0 w2.if-same.is))
+                | inr w2 ↦ inr (subst (λ m. EndsAt ws m w.waiter.now) w2.deref.ensures.value (w2.ends_at.ensures.value.0 w2.if-ends_at.is))
+              ]), λ _. way.value-is)
+          | inr way ↦ said_no way.value-is (λ r. elim (both.1 r) [
+                | inl e ↦ false≢true (sym way.if-same.is ∙ known.same.ensures.value.1 (sym e))
+                | inr t ↦ false≢true (sym way.if-ends_at.is ∙ way.ends_at.ensures.value.1 (subst (λ m. EndsAt ws m w.waiter.now) (sym way.deref.ensures.value) t))
+              ])
+        ] in
+    ( grind (new, length-append next [ v ], inv.0, known.i.is)
+    , omega
+    , inv.2
+    , inv.3
+    , λ j lt u got.
+        let cases : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i) = omega in
+        elim cases [
+          | inl before ↦
+              let same_place : get_elem? (next ++ [ v ]) j ≡ get_elem? next j = at_front next [ v ] j (grind (before, inv.0)) in
+              rw (ap (λ l. get_elem? l j) new ∙ same_place) (inv.4 j before u got)
+          | inr here ↦
+              let at : get_elem? (next ++ [ v ]) j ≡ Some v = grind (at_end next v, here, inv.0) in
+              let is_w : u ≡ w = grind_qf only (got, known.element-waits.is, here) in
+              rw (ap (λ l. get_elem? l j) new ∙ at, is_w) (grind (says))
+        ] )
+
+-- After a round, `next` marks the waits chains one wait longer end with.
+pub marks-loop-round-preserved {𝓁} : marks-loop-round-preserved-goal {𝓁}
+marks-loop-round-preserved known =
+    let inv = known.loop-i.invariant in
+    let done : known.loop-i.i ≡ length known.args.waits.now = omega in
+    ( omega
+    , ( grind (inv.0, done)
+      , λ j u got.
+          let cases : (j < length known.args.waits.now) ⊎ (length known.args.waits.now ≤ j) = omega in
+          let below : j < known.loop-i.i = elim cases [
+              | inl lt ↦ grind (lt, done)
+              | inr past ↦ absurd (grind_qf only (get_elem?-eq-none known.args.waits.now past, got)) ] in
+          let next_round : known.round.result ≡ suc known.loop-round.round = grind (known.round.is) in
+          rw next_round (inv.4 j below u got) ) )
+
+-- Two families waiting for each other: both are told.
+pub told-returns-clause-both_told {𝓁} : told-returns-clause-both_told-goal {𝓁}
+told-returns-clause-both_told known = λ f whom.
+    let ws = known.args.waits.now in
+    let b = known.args.blocked.now in
+    let h = known.args.holder.now in
+    let w = known.args.who.now in
+    let to_blocked : Reach ws h b (length ws) = one_wait ws h b f in
+    let first : Reach ws h w (length ws) = elim whom [ inl e ↦ subst (λ x. Reach ws h x (length ws)) (sym e) to_blocked | inr e ↦ reach_self ws h w (length ws) (sym e) ] in
+    let second : Reach ws w b (length ws) = elim whom [ inl e ↦ reach_self ws w b (length ws) e | inr e ↦ subst (λ x. Reach ws x b (length ws)) (sym e) to_blocked ] in
+    elim known.after-if-waits_on.branch [
+      | inl way ↦ way.value-is
+      | inr way ↦ absurd (elim way.not-then-waits_on.branch [
+          | inl w2 ↦ false≢true (sym w2.if-waits_on.is ∙ known.waits_on.ensures.value.1 (subst (λ n. Reach ws h w n) (sym known.len.ensures.value) first))
+          | inr w2 ↦ false≢true (sym w2.if-waits_on-then-waits_on.is ∙ w2.waits_on-then-waits_on.ensures.value.1 (subst (λ n. Reach ws w b n) (sym w2.len-then-waits_on.ensures.value) second))
+        ])
+    ]

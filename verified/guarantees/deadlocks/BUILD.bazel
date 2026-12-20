@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantee 8: the sessions stuck in a cycle of waits with a new one are told, and nobody else.
+# Building it checks every proof.
+rattle_library(
+    name = "deadlocks",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

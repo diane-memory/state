@@ -574,42 +574,25 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 let mins = ((c.expires - now) / 60_000).max(1);
                 out.push(notify(&c.agent, "lock_wanted", "high", format!("{} is waiting for {}, which you hold. Finish what needs it and release it (state_release); it is no longer renewed and frees itself in about {mins} min.", s.agent_label(agent), short(&c.resource)), vec![c.resource.clone(), c.id.clone()], format!("wanted:{}:{agent}", c.id)));
             }
-            // agents waiting for each other's locks wait forever while both keep working: find
-            // the cycle (waits within the last 30 min) and say who it involves
+            // agents waiting for each other's locks wait forever while both keep working: gather
+            // the waits between session families (within the last 30 min) and tell those stuck in
+            // a cycle with this one (`deadlock::told`)
             let fam = |a: &str| s.agents.get(a).map(|x| format!("{}:{}", x.kind, x.family())).unwrap_or_else(|| a.to_string());
-            let mut waits: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
             let mut who: BTreeMap<String, String> = BTreeMap::new();
             for cl in s.claims.values() {
                 for (w, t) in &cl.waiters {
                     if *t >= now - 30 * 60_000 && live(s, w) && !s.same_family(w, &cl.agent) {
-                        waits.entry(fam(w)).or_default().insert(fam(&cl.agent));
+                        pairs.insert((fam(w), fam(&cl.agent)));
                         who.entry(fam(w)).or_insert_with(|| w.clone());
                         who.entry(fam(&cl.agent)).or_insert_with(|| cl.agent.clone());
                     }
                 }
             }
-            let (start, goal) = (fam(&c.agent), fam(agent));
-            // depth-first from the holder: does it (transitively) wait for the blocked agent?
-            let mut stack = vec![(start.clone(), vec![start.clone()])];
-            let mut seen = BTreeSet::new();
-            let mut cycle: Option<Vec<String>> = None;
-            while let Some((n, path)) = stack.pop() {
-                if n == goal {
-                    cycle = Some(path);
-                    break;
-                }
-                if !seen.insert(n.clone()) {
-                    continue;
-                }
-                for m in waits.get(&n).into_iter().flatten() {
-                    let mut p = path.clone();
-                    p.push(m.clone());
-                    stack.push((m.clone(), p));
-                }
-            }
-            if let Some(mut members) = cycle {
-                members.sort();
-                members.dedup();
+            let waits: Vec<crate::deadlock::Wait> = pairs.iter().map(|(w, h)| crate::deadlock::Wait { waiter: w, holder: h }).collect();
+            let (holder, blocked) = (fam(&c.agent), fam(agent));
+            let members: Vec<String> = who.keys().filter(|f| crate::deadlock::told(&waits, &blocked, &holder, f)).cloned().collect();
+            if !members.is_empty() {
                 let ids: Vec<String> = members.iter().filter_map(|f| who.get(f).cloned()).collect();
                 let key = format!("deadlock:{}", members.join(","));
                 if s.open_conflict_by_key(&key).is_none() && ids.len() > 1 {
