@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantee 6: no secret of a known format survives `secrets::redact`. Building it checks every
+# proof.
+rattle_library(
+    name = "redaction",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

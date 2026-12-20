@@ -54,8 +54,11 @@ lookup, and one rule for whether a token works. What is left, each tested and no
 Done in the fifth round (`REPORT.md`), guarantees 5 to 9: what an edge may push, secrets (a
 property test: Rattle has no regular expressions), tasks, deadlocks and wake. What is left of them:
 
-- **Secrets:** a proof would need `redact` written without regular expressions, as a scanner over
-  bytes that Rattle can take; the 17 formats are simple enough for that.
+- **Secrets:** done in the sixth round: `redact` is a scanner over bytes, proved to replace every
+  secret of the 17 formats. Left: `reading` and `hidden`, which turn characters into bytes and
+  back, tested on every Unicode character; and whether random-looking words should be judged
+  across a key in them (fewer differences from the regular expressions on jumbled text, but a
+  name hidden with its key).
 - **Wake:** done in the sixth round: the request is its own event kind holding an `Operator`,
   which only a proved check makes; what is left is where `agent.wake` sits, a test over the source.
 - **Edge pushes and wake:** what `edge::admitted` and `edge::wakes_to_start` gather from State

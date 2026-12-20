@@ -17,7 +17,7 @@ those are proved; the code around them is tested.
 | Who hears of a change | When a file's API changes, State tells the agents working on that file or on files that import it, once | Proved, from how a session's work links it to a file to who is told; the import graph that feeds it is tested |
 | Replay | The same event log always folds to the same state | Tested on a recorded log of every release that changed one, not proved |
 | What a machine may report | A machine's edge reports only its own sessions and worktrees, and never pauses, directs or locks anything | Proved; the code that gathers its inputs is tested |
-| Secrets stay out | Keys agents paste into commands, prompts and errors are replaced before anything is stored | Tested with generated keys of every format State knows, not proved |
+| Secrets stay out | Keys agents paste into commands, prompts and errors are replaced before anything is stored | Proved for every key of the formats State knows; how characters are read is tested on every Unicode character |
 | Tasks | A task an agent claimed is its own until it is done or put back, and a task is done once | Proved; the code that gathers its inputs is tested |
 | Deadlocks | Sessions waiting for each other's locks are all told, and nobody else is | Proved; the code that gathers the waits is tested |
 | Wake | An agent's CLI is restarted only when you or a supervisor ask | Proved for the machine's decision and the check of who asks; that every start names you or a supervisor is held by the types |
@@ -109,10 +109,13 @@ authorization headers, passwords in URLs, values of names like `API_KEY` or `--p
 key blocks, and long random-looking words. Ordinary text, file paths, git hashes and ids pass
 unchanged.
 
-This is tested, not proved: it is built on regular expressions, which Rattle can't take today. A
-property test puts 20,000 generated keys of every format into random surroundings, alone and in
-JSON, and checks that none survives; another checks that 5,000 lines of ordinary text pass
-unchanged. A short password with nothing before it that says so (`hunter2` alone) isn't caught.
+This is proved. `redact` is a scanner over the text's bytes, with no regular expressions, and the
+proof says that every byte of every key that matches one of its formats, each spelled out byte by
+byte, is replaced, and every other byte kept. How it reads characters beyond ASCII (Unicode spaces
+as spaces, and the two letters that case-fold to ASCII ones) is tested on every Unicode character.
+It hides at least what the regular expressions it replaced did on every key and real-looking line
+tried; the few places it differs on jumbled text are listed in `verified/GUARANTEES.md`. A short
+password with nothing before it that says so (`hunter2` alone) isn't caught.
 
 ## Tasks
 

@@ -15,7 +15,7 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions and for how an agent's work links it to a file; what feeds them (the index's dependents, State's records) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
 | 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
-| 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Tested with generated keys of every format State knows; not proved (regular expressions) |
+| 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Proved for every secret of the formats State knows; how characters are read, tested on every Unicode character |
 | 7 | [A claimed task has one holder, and is done at most once](#7-tasks-one-holder-done-at-most-once) | Proved, with the code that gathers its inputs tested |
 | 8 | [Sessions stuck waiting for each other's locks are told, and nobody else](#8-deadlocks-those-stuck-are-told-and-nobody-else) | Proved, with the code that gathers the waits tested |
 | 9 | [An agent's CLI is started only on a request of the human or a supervisor](#9-wake-only-on-a-persons-request) | Proved for the edge's decision and the operator check; that a start and a request name an operator is held by the types; the local daemon's key tested |
@@ -471,45 +471,129 @@ agent's machine before any of it is stored, so it reaches neither the local log 
 
 **Where.** [`secrets::redact`](../src/secrets.rs) on text, and `secrets::redact_json` on every
 string of an RPC call's parameters (`rpc::call`). The hooks call `redact` on each command, prompt,
-plan item and error they keep (`src/hooks.rs`), and `git` on commit subjects.
+plan item and error they keep (`src/hooks.rs`), and `git` on commit subjects. Since the sixth
+round `redact` is a scanner over bytes, with no regular expressions: `reading` turns the text into
+the bytes the formats look at, `covered` marks the bytes of every secret, `hidden` maps the marks
+back onto the text's characters, and `assemble` writes the text with each run of marked bytes
+replaced by `[redacted]`. The proof is in [`guarantees/redaction`](guarantees/redaction).
 
-**The exact statement.** For each of these, put anywhere in a line of text (in a command, a
-header, JSON, quotes, brackets, after an error message, across lines), no stretch of eight
-characters of the key is left after `redact`, nor after `redact_json` on JSON holding the text:
+**What "matching a format" means.** The spec (`specs/Lib.antt`) says, for each of the 63 rules,
+when the bytes from `p` to `e` of the text as read are a secret the rule finds at `i`
+(`Secret r b i p e`). "At a word start" means the byte before `i` isn't an ASCII letter, digit,
+`_`, `ſ` or `K`, or there is none; "any case" means ASCII letters compared case-folded, with `ſ`
+as `s` and `K` as `k`:
 
-- keys of known formats: Anthropic and OpenAI (`sk-…`), Stripe (`sk_live_`, `rk_`, `pk_`), GitHub
-  (`ghp_` and the others, `github_pat_`), GitLab, AWS access key ids, Slack, Google API keys and
-  OAuth tokens, npm, Hugging Face, Doppler, JWTs;
-- the value of an `Authorization` header, whatever its scheme, and a `Bearer` token anywhere;
-- the password in a URL (`scheme://user:password@host`);
-- the value of a name that says secret (`API_KEY=`, `"client_secret": "…"`, `password:`, and
-  the like), and of a flag that does (`--password`, `--token=`, …);
-- a private key block;
-- any word of 32 or more characters that mixes upper and lower case and has three digits.
+- **33 key formats** (`TokenAt`): at a word start, a prefix exactly (`sk-ant-`, `sk-`, `sk-proj-`,
+  `sk_live_`, `ghp_`, `github_pat_`, `glpat-`, `AKIA`, `xoxb-`, `AIza`, `ya29.`, `npm_`, `hf_`,
+  `dp.st.` and the others in `token`), then at least a given number of bytes of a given class;
+  the secret is the prefix and the whole run of that class (for `AKIA` and `ASIA`, exactly 16).
+- **JWT** (`JwtAt`): at a word start, `eyJ`, 8 or more of `[A-Za-z0-9_-]`, `.eyJ`, 8 or more, `.`,
+  8 or more; the whole.
+- **Bearer** (`BearerAt`): at a word start, `bearer` in any case, one or more spaces, then 8 or
+  more of `[A-Za-z0-9._~+/=-]`; that run.
+- **Authorization** (`AuthAt`): at a word start, `authorization` in any case, spaces, `:` or `=`,
+  spaces, maybe a quote, spaces; then, if one of `bearer`, `basic`, `token`, `bot` (any case),
+  spaces and a non-empty run of bytes other than white space, quotes, `,` and `;` follow, that
+  run; otherwise that run from right there.
+- **Password in a URL** (`UrlAt`): `://`, one or more bytes other than white space, `:`, `/` and
+  `@`, then `:`, one or more bytes other than white space, `@` and `/`, then `@`; the password.
+- **A named value** (`NamedAt`, 17 words): one of `password`, `passwd`, `pwd`, `secret`, `token`,
+  `apikey`, `api_key`, `api-key`, `access_key`, `access-key`, `accesskey`, `private_key`,
+  `private-key`, `privatekey`, `credential`, `credentials`, `auth` in any case, the rest of the
+  name (`[A-Za-z0-9_.-]`), maybe a quote, spaces, `=` or `:`, spaces, maybe a quote, then 3 or more
+  bytes other than white space, quotes, `,`, `;`, `&`, `|` and `)`; that run.
+- **A flag's value** (`FlagAt`, 8 words): `--` and one of `password`, `passwd`, `token`,
+  `api-key`, `apikey`, `secret`, `access-key`, `auth` in any case, `=` or a space, maybe a quote,
+  then one or more bytes other than white space and quotes; that run.
+- **A private key block** (`PemAt`): `-----BEGIN `, upper case letters and spaces ending in
+  `PRIVATE KEY-----`, through the first such `-----END ` line after it, or to the end of the text.
+- **A random-looking word** (`RandomAt`): a whole run, 32 bytes or more, of `[A-Za-z0-9_+/=-]`
+  bytes that no format took, with an upper and a lower case letter, three digits, and 32 bytes in
+  a row with no `/`.
 
-And text of the kinds agents write (commands, file paths, git hashes, UUIDs, prose that mentions
-tokens and passwords) passes unchanged.
+The text as read (`reading`): each Unicode white space character as a space, `ſ` and the Kelvin
+sign `K` as one byte each (which case folding reads as `s` and `k`), every other byte as it is.
 
-**Tested, not proved.** `redact` is built on regular expressions, which Rattle can't take today, so
-this is a property test with generated secrets (`src/secrets_test.rs`):
+**Proved** (`bazel build //redaction`, exit 0, no axioms), on the text as read:
 
-- `generated_secrets_never_survive`: 20,000 keys of the 17 kinds above, with random bodies of
-  random lengths, in random surroundings, alone and inside JSON.
-- `ordinary_text_passes_unchanged`: 5,000 lines of ordinary text.
+| Statement | |
+|---|---|
+| `covered` | marks exactly the bytes in a secret of some rule, or in a random-looking word (`Marks b result (Hidden b)`) |
+| `formats` | marks exactly the bytes in a secret of some rule (`Taken`), by trying every rule at every place |
+| `span` | for each rule and place, a range holding every secret that rule finds there, and one of them when it isn't empty (`Exact`) |
+| the rules | `prefixed`, `jwt`, `bearer`, `auth`, `url`, `named`, `flag` and `pem`, each against its predicate above, `Exact` too: the secrets a format finds at a place are all one, and the function returns it or nothing |
+| `random` | from where a word starts, its end if it is a random-looking word, else nothing |
+| `looks_random`, `next`, `run`, `starts`, `bound`, `fold`, `is` | what their names say, against the spec's words |
+| `mark` | marks exactly the range asked, and keeps every other mark |
+| `assemble` | gives `Assemble b m`: each unmarked byte as it is, in order, and one `[redacted]` for each run of marked bytes |
 
-Broken versions of `redact`, each caught by one of the two (14): each rule dropped in turn (private
-keys, authorization headers, bearer tokens, URL passwords, AWS, Slack, Doppler, JWTs, secret names,
-secret flags, random words), hashes treated as random, everything redacted, and JSON strings
-skipped. Dropping the `sk-ant-` format changes nothing: every such key is also an `sk-` key of 20
-or more characters, which the next format covers. The first run of these broken versions found two
-rules the generator never isolated, the `Authorization` header with a scheme other than `Bearer`
-and a `Bearer` token outside a header; the generator makes both now.
+So no secret survives: every byte of every range that matches a format (or is a random-looking
+word) is marked, and `Assemble`, by its definition, keeps no marked byte. Like every proved
+function, these have no undefined behavior, never panic and always return.
 
-`e2e_test::secrets_never_reach_the_log` checks the whole path: keys in a hook's command, its error
-output, a prompt and a note are in neither the log nor the live traces.
+Refused on purpose (23), one change in each function: a word start that lets `ſ` and `K` start a
+word; `ſ` read as `f`; case always ignored; a key one byte short; a table entry changed (`ghp_`
+needing 21, `apikey` misspelled); a JWT without the dot before its signature; `Bearer` with no
+space; three `Authorization` schemes of four; an empty URL user; no quote after a name's sign; a
+flag's space separator dropped; a key block's footer looked for from its start, or ending where
+it starts; two digits of three; slashes not counted; a byte a format took counted for a random
+word; words of 31 bytes; a word looked for from its middle; the last byte of a range left
+unmarked; the last rule skipped; every other place skipped; a mark per byte.
 
-**What stays trusted.** That every place State keeps an agent's own text calls `redact`; the end-to-end
-test covers the hooks and notes.
+**Tested** (`src/secrets_test.rs`):
+
+- `rattle_copy_is_verbatim`: every function (30) and constant (18) of the scanner is in the crate,
+  character for character, and the crate has no other.
+- `every_character_is_read_as_the_regular_expressions_read_it`: for every Unicode character,
+  `reading` reads it as its documentation says; what it reads as a space is exactly what the old
+  regular expressions' `\s` took; nothing but `ſ` and `K` matches an ASCII letter when case is
+  ignored. Then, for each kind of character (how `reading` reads it, and whether `\w` and `\s` take
+  it, which is all the scanner and the regular expressions tell characters apart by), in 22 places
+  where a format looks at the characters around it, `redact` hides every byte the regular
+  expressions hid.
+- `redact_hides_at_least_what_the_regular_expressions_hid`: `redact` against the regular
+  expressions it replaced (State 0.1.0, copied into the test), byte by byte, on 60,000 texts
+  (400,000 with `STATE_DIFF_N`): a key of each of the 17 kinds in random surroundings, real-looking
+  lines (commands, `.env` lines, headers, JSON, URLs, logs), and jumbles of pieces of every format,
+  separators, quotes and spaces of every kind.
+  Where the two hide the same bytes, outside the jumbles, `redact` writes the same text too (one
+  `[redacted]` for a run of marks, where they could write two side by side).
+- `near_misses_come_out_as_before` and `keys_after_letters_beyond_ascii_are_hidden`: text right
+  next to a format (a 31-byte word, two digits of three, a long path, an empty URL user, a JWT
+  without its last dot, a key block's header and footer run together) comes out as the regular
+  expressions wrote it, and the keys of finding 21 are hidden.
+- `generated_secrets_never_survive` and `ordinary_text_passes_unchanged`, from the fifth round:
+  20,000 keys of the 17 kinds leave no eight characters, and 5,000 lines of ordinary text pass
+  unchanged.
+
+Of the 23 broken versions, the tests catch 20. Two change no output: a word looked for from its
+middle finds only what the word that holds it already hid, and a 31-byte word can't have the 32
+bytes without `/` that `looks_random` asks for. The third only hides more: `ſ` and `K` not counted
+as part of a word, so a key right after one is hidden, where `\b` saw none.
+
+**Where it differs from the regular expressions.** On the keys of the 17 kinds and on the
+real-looking lines, the two hide the same bytes (400,000 texts, none differ). Elsewhere:
+
+- *It hides more* (1,482 of 200,000 jumbles, and 141 of the character places): a key right after a
+  letter or digit beyond ASCII (`日本AKIAIOSFODNN7EXAMPLE`: to `\b` that was inside a word, so no
+  key began there; finding 21), since the scanner counts no character beyond ASCII but `ſ` and `K`
+  as part of a word (Unicode's word characters also differ between Rust's tables and the regex
+  crate's); and secrets they missed because an earlier rule had already replaced part of the text.
+- *It keeps bytes they hid* (317 of 200,000 jumbles, none elsewhere), of two kinds, both next to a
+  secret, which the scanner hides: a stretch they hid with a key as one random-looking word because
+  no key began there for them (`ésk-abcdefghijklmnopqrstu+PiRwuZ2CDw5DG0b_arbPTGObz`: they hid
+  the whole word after `é`; the scanner hides the `sk-` key, and the 26 bytes after it are too
+  short to look random); and bytes right after a secret, which they hid because a later rule read
+  their own `[redacted]` as part of a value. None of these bytes is part of a secret of any format:
+  the proof covers every one. Judging random-looking words over all bytes, taken or not, leaves 1
+  such text in 200,000 but hides the name with the key (`export OPENAI_API_KEY=sk-…` becomes
+  `export [redacted]`) in 30% of real-looking lines; the scanner keeps names, as the regular
+  expressions did.
+
+**What stays trusted.** `reading` and `hidden`, which turn characters into the bytes the scanner
+reads and its marks back into characters: tested on every Unicode character. That every place
+State keeps an agent's own text calls `redact`; `e2e_test::secrets_never_reach_the_log` checks
+the hooks' and notes' path.
 
 **What it doesn't cover.** A secret of a format State doesn't know that is short or doesn't look
 random (`hunter2` on its own, a password typed as a command's argument without a name or flag
@@ -745,7 +829,7 @@ bootstrapped. Then:
 ```sh
 cd verified/guarantees
 cp user.bazelrc.example user.bazelrc   # and point it at your rattle/rattle
-bazel build //isolation //locktable //routing //pushing //tasks //deadlocks //waking
+bazel build //isolation //locktable //routing //pushing //tasks //deadlocks //waking //redaction
 ```
 
 Exit status 0 means every proof checked. `bazel run //isolation:isolation.dev` (or `//locktable:locktable.dev`) rechecks only what

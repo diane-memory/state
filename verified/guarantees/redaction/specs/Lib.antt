@@ -1,0 +1,348 @@
+from Prim.Native.Nat use suc, zero
+from native.List use drop, get_elem?, get_or
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ⊤,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+
+-- What `secrets::redact` hides, as a statement about the bytes it reads (`b`, the text as
+-- `reading` gives it): which stretches of bytes are a secret of a known format, written the way
+-- the regular expressions `redact` once used read them, and the long random-looking words among
+-- the rest. Bytes are numbers; words are lists of their UTF-8 bytes.
+
+-- ---- Bytes
+
+abbrev pub digit : ℕ → Bool
+digit c = leb 48 c && leb c 57
+
+abbrev pub upper : ℕ → Bool
+upper c = leb 65 c && leb c 90
+
+abbrev pub lower : ℕ → Bool
+lower c = leb 97 c && leb c 122
+
+abbrev pub letter : ℕ → Bool
+letter c = upper c || lower c
+
+-- ASCII white space (`reading` reads each Unicode one as a space).
+abbrev pub space : ℕ → Bool
+space c = eqb c 32 || (leb 9 c && leb c 13)
+
+abbrev pub quote : ℕ → Bool
+quote c = eqb c 34 || eqb c 39
+
+-- The classes of bytes the formats are made of, numbered as in `secrets.rs`: 0 `[A-Za-z0-9_]`,
+-- 1 `[A-Za-z0-9]`, 2 `[A-Za-z0-9_-]`, 3 `[0-9A-Z]`, 4 `[A-Za-z0-9-]`, 5 `[A-Za-z0-9_.-]`,
+-- 6 `[A-Za-z0-9._~+/=-]` with `ſ` and `K`, 7 `[A-Za-z0-9_+/=-]`, 8 `[A-Z ]`, 9 white space,
+-- 10 `[^\s"',;]`, 11 `[^\s:/@]`, 12 `[^\s@/]`, 13 `[^\s"',;&|)]`, 14 `[^\s"']`, and 15
+-- `[A-Za-z0-9_.-]` with `ſ` and `K` (which `reading` reads as 254 and 253).
+abbrev pub Class : ℕ → ℕ → Bool
+Class k c = cond (eqb k 0) (digit c || letter c || eqb c 95)
+  (cond (eqb k 1) (digit c || letter c)
+  (cond (eqb k 2) (digit c || letter c || eqb c 95 || eqb c 45)
+  (cond (eqb k 3) (digit c || upper c)
+  (cond (eqb k 4) (digit c || letter c || eqb c 45)
+  (cond (eqb k 5) (digit c || letter c || eqb c 95 || eqb c 46 || eqb c 45)
+  (cond (eqb k 6) (digit c || letter c || eqb c 46 || eqb c 95 || eqb c 126 || eqb c 43 || eqb c 47 || eqb c 61 || eqb c 45 || eqb c 253 || eqb c 254)
+  (cond (eqb k 7) (digit c || letter c || eqb c 95 || eqb c 43 || eqb c 47 || eqb c 61 || eqb c 45)
+  (cond (eqb k 8) (upper c || eqb c 32)
+  (cond (eqb k 9) (space c)
+  (cond (eqb k 10) (not (space c) && not (quote c) && not (eqb c 44) && not (eqb c 59))
+  (cond (eqb k 11) (not (space c) && not (eqb c 58) && not (eqb c 47) && not (eqb c 64))
+  (cond (eqb k 12) (not (space c) && not (eqb c 64) && not (eqb c 47))
+  (cond (eqb k 13) (not (space c) && not (quote c) && not (eqb c 44) && not (eqb c 59) && not (eqb c 38) && not (eqb c 124) && not (eqb c 41))
+  (cond (eqb k 14) (not (space c) && not (quote c))
+  (digit c || letter c || eqb c 95 || eqb c 46 || eqb c 45 || eqb c 253 || eqb c 254)))))))))))))))
+
+-- A byte as text in any case matches it: a capital letter as its lower case, `ſ` (254) as `s`
+-- and the Kelvin sign (253) as `k`.
+abbrev pub Fold : ℕ → ℕ
+Fold c = cond (leb 65 c && leb c 90) (c + 32) (cond (eqb c 254) 115 (cond (eqb c 253) 107 c))
+
+-- Byte `k` of `b` is `x`.
+abbrev pub Byte : List ℕ → ℕ → ℕ → Type 0
+Byte b k x = get_elem? b k ≡ Some x
+
+-- `w` is in `b` at `i`; with `f`, in any case (`w` is in lower case).
+abbrev pub Word : List ℕ → ℕ → List ℕ → Bool → Type 0
+Word b i w f = (i + length w ≤ length b) × ((k : ℕ) → k < length w → (x : ℕ) × Byte b (i + k) x × Byte w k (cond f (Fold x) x))
+
+-- A word may start at `i` (the regular expressions' `\b` before a letter or digit): the byte
+-- before, if any, is neither of class 0 nor a letter or digit beyond ASCII (read as 253 to 255).
+abbrev pub Start : List ℕ → ℕ → Type 0
+Start b i = (i ≡ 0) ⊎ ((x : ℕ) × Byte b (i - 1) x × ((Class 0 x || leb 253 x) ≡ false))
+
+-- Byte `k` of `b` is of class `c`.
+abbrev pub In : List ℕ → ℕ → ℕ → Type 0
+In b c k = (x : ℕ) × Byte b k x × (Class c x ≡ true)
+
+-- The bytes from `p` to `e` are all of class `c` (the regular expressions' `[…]*`).
+abbrev pub AllIn : List ℕ → ℕ → ℕ → ℕ → Type 0
+AllIn b c p e = (p ≤ e) × ((k : ℕ) → p ≤ k → k < e → In b c k)
+
+-- The run of class `c` from `p` ends at `e`.
+abbrev pub Run : List ℕ → ℕ → ℕ → ℕ → Type 0
+Run b c p e = AllIn b c p e × (In b c e → ⊥)
+
+abbrev pub QuoteAt : List ℕ → ℕ → Type 0
+QuoteAt b q = (x : ℕ) × Byte b q x × (quote x ≡ true)
+
+-- Maybe a quote at `q`: what follows starts at `r` (the regular expressions' `["']?`).
+abbrev pub OptQuote : List ℕ → ℕ → ℕ → Type 0
+OptQuote b q r = (r ≡ q) ⊎ (QuoteAt b q × (r ≡ q + 1))
+
+-- ---- The formats
+
+-- The 33 key formats: a prefix, the class of what follows, how many bytes of it at least, and
+-- whether exactly that many.
+abbrev pub Token : ℕ → (List ℕ × ℕ × ℕ × Bool)
+Token j =
+  cond (eqb j 0) ([ 115, 107, 45, 97, 110, 116, 45 ], 2, 16, false)
+  (  cond (eqb j 1) ([ 115, 107, 45 ], 2, 20, false)
+  (  cond (eqb j 2) ([ 115, 107, 45, 112, 114, 111, 106, 45 ], 2, 20, false)
+  (  cond (eqb j 3) ([ 115, 107, 45, 108, 105, 118, 101, 45 ], 2, 20, false)
+  (  cond (eqb j 4) ([ 115, 107, 45, 116, 101, 115, 116, 45 ], 2, 20, false)
+  (  cond (eqb j 5) ([ 115, 107, 95, 108, 105, 118, 101, 95 ], 1, 16, false)
+  (  cond (eqb j 6) ([ 115, 107, 95, 116, 101, 115, 116, 95 ], 1, 16, false)
+  (  cond (eqb j 7) ([ 114, 107, 95, 108, 105, 118, 101, 95 ], 1, 16, false)
+  (  cond (eqb j 8) ([ 114, 107, 95, 116, 101, 115, 116, 95 ], 1, 16, false)
+  (  cond (eqb j 9) ([ 112, 107, 95, 108, 105, 118, 101, 95 ], 1, 16, false)
+  (  cond (eqb j 10) ([ 112, 107, 95, 116, 101, 115, 116, 95 ], 1, 16, false)
+  (  cond (eqb j 11) ([ 103, 104, 112, 95 ], 1, 20, false)
+  (  cond (eqb j 12) ([ 103, 104, 111, 95 ], 1, 20, false)
+  (  cond (eqb j 13) ([ 103, 104, 117, 95 ], 1, 20, false)
+  (  cond (eqb j 14) ([ 103, 104, 115, 95 ], 1, 20, false)
+  (  cond (eqb j 15) ([ 103, 104, 114, 95 ], 1, 20, false)
+  (  cond (eqb j 16) ([ 103, 105, 116, 104, 117, 98, 95, 112, 97, 116, 95 ], 0, 20, false)
+  (  cond (eqb j 17) ([ 103, 108, 112, 97, 116, 45 ], 2, 16, false)
+  (  cond (eqb j 18) ([ 65, 75, 73, 65 ], 3, 16, true)
+  (  cond (eqb j 19) ([ 65, 83, 73, 65 ], 3, 16, true)
+  (  cond (eqb j 20) ([ 120, 111, 120, 97, 45 ], 4, 10, false)
+  (  cond (eqb j 21) ([ 120, 111, 120, 98, 45 ], 4, 10, false)
+  (  cond (eqb j 22) ([ 120, 111, 120, 112, 45 ], 4, 10, false)
+  (  cond (eqb j 23) ([ 120, 111, 120, 114, 45 ], 4, 10, false)
+  (  cond (eqb j 24) ([ 120, 111, 120, 115, 45 ], 4, 10, false)
+  (  cond (eqb j 25) ([ 65, 73, 122, 97 ], 2, 30, false)
+  (  cond (eqb j 26) ([ 121, 97, 50, 57, 46 ], 2, 20, false)
+  (  cond (eqb j 27) ([ 110, 112, 109, 95 ], 1, 30, false)
+  (  cond (eqb j 28) ([ 104, 102, 95 ], 1, 30, false)
+  (  cond (eqb j 29) ([ 100, 112, 46, 115, 116, 46 ], 5, 20, false)
+  (  cond (eqb j 30) ([ 100, 112, 46, 112, 116, 46 ], 5, 20, false)
+  (  cond (eqb j 31) ([ 100, 112, 46, 99, 116, 46 ], 5, 20, false)
+  (([ 100, 112, 46, 115, 97, 46 ], 5, 20, false)))))))))))))))))))))))))))))))))
+
+-- The 17 words that make a name a secret's (`API_KEY=…`), in lower case.
+abbrev pub Keyword : ℕ → List ℕ
+Keyword j =
+  cond (eqb j 0) [ 112, 97, 115, 115, 119, 111, 114, 100 ]
+  (  cond (eqb j 1) [ 112, 97, 115, 115, 119, 100 ]
+  (  cond (eqb j 2) [ 112, 119, 100 ]
+  (  cond (eqb j 3) [ 115, 101, 99, 114, 101, 116 ]
+  (  cond (eqb j 4) [ 116, 111, 107, 101, 110 ]
+  (  cond (eqb j 5) [ 97, 112, 105, 107, 101, 121 ]
+  (  cond (eqb j 6) [ 97, 112, 105, 95, 107, 101, 121 ]
+  (  cond (eqb j 7) [ 97, 112, 105, 45, 107, 101, 121 ]
+  (  cond (eqb j 8) [ 97, 99, 99, 101, 115, 115, 107, 101, 121 ]
+  (  cond (eqb j 9) [ 97, 99, 99, 101, 115, 115, 95, 107, 101, 121 ]
+  (  cond (eqb j 10) [ 97, 99, 99, 101, 115, 115, 45, 107, 101, 121 ]
+  (  cond (eqb j 11) [ 112, 114, 105, 118, 97, 116, 101, 107, 101, 121 ]
+  (  cond (eqb j 12) [ 112, 114, 105, 118, 97, 116, 101, 95, 107, 101, 121 ]
+  (  cond (eqb j 13) [ 112, 114, 105, 118, 97, 116, 101, 45, 107, 101, 121 ]
+  (  cond (eqb j 14) [ 99, 114, 101, 100, 101, 110, 116, 105, 97, 108 ]
+  (  cond (eqb j 15) [ 99, 114, 101, 100, 101, 110, 116, 105, 97, 108, 115 ]
+  ([ 97, 117, 116, 104 ]))))))))))))))))
+
+-- The 8 words that make a `--flag` a secret's (`--token=…`), in lower case.
+abbrev pub FlagWord : ℕ → List ℕ
+FlagWord j =
+  cond (eqb j 0) [ 112, 97, 115, 115, 119, 111, 114, 100 ]
+  (  cond (eqb j 1) [ 112, 97, 115, 115, 119, 100 ]
+  (  cond (eqb j 2) [ 116, 111, 107, 101, 110 ]
+  (  cond (eqb j 3) [ 97, 112, 105, 45, 107, 101, 121 ]
+  (  cond (eqb j 4) [ 97, 112, 105, 107, 101, 121 ]
+  (  cond (eqb j 5) [ 115, 101, 99, 114, 101, 116 ]
+  (  cond (eqb j 6) [ 97, 99, 99, 101, 115, 115, 45, 107, 101, 121 ]
+  ([ 97, 117, 116, 104 ])))))))
+
+-- The 4 schemes an `Authorization` value may begin with, in lower case.
+abbrev pub Scheme : ℕ → List ℕ
+Scheme j =
+  cond (eqb j 0) [ 98, 101, 97, 114, 101, 114 ]
+  (  cond (eqb j 1) [ 98, 97, 115, 105, 99 ]
+  (  cond (eqb j 2) [ 116, 111, 107, 101, 110 ]
+  ([ 98, 111, 116 ])))
+
+-- The words the formats name.
+abbrev pub EYJ : List ℕ
+EYJ = [ 101, 121, 74 ]
+abbrev pub DOT_EYJ : List ℕ
+DOT_EYJ = [ 46, 101, 121, 74 ]
+abbrev pub BEARER : List ℕ
+BEARER = [ 98, 101, 97, 114, 101, 114 ]
+abbrev pub AUTHORIZATION : List ℕ
+AUTHORIZATION = [ 97, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110 ]
+abbrev pub COLON_SLASH_SLASH : List ℕ
+COLON_SLASH_SLASH = [ 58, 47, 47 ]
+abbrev pub DASH_DASH : List ℕ
+DASH_DASH = [ 45, 45 ]
+abbrev pub BEGIN : List ℕ
+BEGIN = [ 45, 45, 45, 45, 45, 66, 69, 71, 73, 78, 32 ]
+abbrev pub END : List ℕ
+END = [ 45, 45, 45, 45, 45, 69, 78, 68, 32 ]
+abbrev pub PRIVATE_KEY_DASHES : List ℕ
+PRIVATE_KEY_DASHES = [ 80, 82, 73, 86, 65, 84, 69, 32, 75, 69, 89, 45, 45, 45, 45, 45 ]
+abbrev pub MARK : List ℕ
+MARK = [ 91, 114, 101, 100, 97, 99, 116, 101, 100, 93 ]
+
+-- Each format as a statement about a secret from `p` to `e`, found at `i`.
+
+-- A key: its prefix `w` at the start of a word, then at least `n` bytes of class `c` (with `x`,
+-- exactly `n`).
+abbrev pub TokenAt : List ℕ → ℕ → ℕ → Bool → List ℕ → ℕ → ℕ → ℕ → Type 0
+TokenAt w c n x b i p e = Start b i × Word b i w false × (p ≡ i) × AllIn b c (i + length w) e
+    × (i + length w + n ≤ e) × (x ≡ true → e ≡ i + length w + n)
+
+-- A JSON web token: `eyJ` at the start of a word, 8 or more bytes of class 2, `.eyJ`, 8 or more,
+-- `.`, and 8 or more.
+abbrev pub JwtAt : List ℕ → ℕ → ℕ → ℕ → Type 0
+JwtAt b i p e = Start b i × Word b i EYJ false × (p ≡ i)
+    × (a : ℕ) × AllIn b 2 (i + 3) a × (i + 11 ≤ a) × Word b a DOT_EYJ false
+    × (c : ℕ) × AllIn b 2 (a + 4) c × (a + 12 ≤ c) × Byte b c 46 × AllIn b 2 (c + 1) e × (c + 9 ≤ e)
+
+-- `Bearer` (any case) at the start of a word, white space, then 8 or more bytes of class 6: those.
+abbrev pub BearerAt : List ℕ → ℕ → ℕ → ℕ → Type 0
+BearerAt b i p e = Start b i × Word b i BEARER true × AllIn b 9 (i + 6) p × (i + 6 < p) × AllIn b 6 p e × (p + 8 ≤ e)
+
+-- After an `Authorization`'s `:` and spaces, at `d`: a scheme (any case), spaces, then the value.
+abbrev pub SchemeValue : List ℕ → ℕ → ℕ → ℕ → Type 0
+SchemeValue b d p e = (j : ℕ) × (j < 4) × Word b d (Scheme j) true × AllIn b 9 (d + length (Scheme j)) p
+    × AllIn b 10 p e × (p < e)
+
+-- The value: past a scheme if a value follows one (the regular expression tries that first), or
+-- else from `d`.
+abbrev pub AuthValue : List ℕ → ℕ → ℕ → ℕ → Type 0
+AuthValue b d p e = SchemeValue b d p e ⊎ (((p2 e2 : ℕ) → SchemeValue b d p2 e2 → ⊥) × (p ≡ d) × AllIn b 10 d e × (d < e))
+
+-- `Authorization` (any case) at the start of a word, spaces, `:` or `=`, spaces, maybe a quote,
+-- spaces, then its value.
+abbrev pub AuthAt : List ℕ → ℕ → ℕ → ℕ → Type 0
+AuthAt b i p e = Start b i × Word b i AUTHORIZATION true
+    × (a : ℕ) × AllIn b 9 (i + 13) a × (Byte b a 58 ⊎ Byte b a 61)
+    × (q : ℕ) × AllIn b 9 (a + 1) q × (r : ℕ) × OptQuote b q r × (d : ℕ) × AllIn b 9 r d × AuthValue b d p e
+
+-- `://`, a user name of class 11, `:`, then the password, of class 12, which `@` ends.
+abbrev pub UrlAt : List ℕ → ℕ → ℕ → ℕ → Type 0
+UrlAt b i p e = Word b i COLON_SLASH_SLASH false × (u : ℕ) × AllIn b 11 (i + 3) u × (i + 3 < u) × Byte b u 58
+    × (p ≡ u + 1) × AllIn b 12 p e × (p < e) × Byte b e 64
+
+-- `w` (any case) in a name, the rest of the name (class 15), maybe a quote, spaces, `=` or `:`,
+-- spaces, maybe a quote, then 3 or more bytes of class 13.
+abbrev pub NamedAt : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+NamedAt w b i p e = Word b i w true × (n : ℕ) × AllIn b 15 (i + length w) n × (q : ℕ) × OptQuote b n q
+    × (s : ℕ) × AllIn b 9 q s × (Byte b s 61 ⊎ Byte b s 58) × (t : ℕ) × AllIn b 9 (s + 1) t × OptQuote b t p
+    × AllIn b 13 p e × (p + 3 ≤ e)
+
+-- `--`, `w` (any case), `=` or a space, maybe a quote, then bytes of class 14.
+abbrev pub FlagAt : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+FlagAt w b i p e = Word b i DASH_DASH false × Word b (i + 2) w true
+    × (Byte b (i + 2 + length w) 61 ⊎ Byte b (i + 2 + length w) 32) × OptQuote b (i + 3 + length w) p
+    × AllIn b 14 p e × (p < e)
+
+-- `w` (`-----BEGIN ` or `-----END `), bytes of class 8, then `PRIVATE KEY-----`, ending at `e`.
+abbrev pub Armor : List ℕ → ℕ → List ℕ → ℕ → Type 0
+Armor b i w e = Word b i w false × (r : ℕ) × AllIn b 8 (i + length w) r × Word b r PRIVATE_KEY_DASHES false × (e ≡ r + 16)
+
+-- A private key block: its header, then to the end of the first footer after it, or else to the
+-- end of the text.
+abbrev pub PemAt : List ℕ → ℕ → ℕ → ℕ → Type 0
+PemAt b i p e = (p ≡ i) × (h : ℕ) × Armor b i BEGIN h
+    × (((f : ℕ) × (h ≤ f) × Armor b f END e × ((f2 e2 : ℕ) → h ≤ f2 → f2 < f → Armor b f2 END e2 → ⊥))
+      ⊎ (((f2 e2 : ℕ) → h ≤ f2 → Armor b f2 END e2 → ⊥) × (e ≡ length b)))
+
+-- How many rules there are: the 33 key formats, a JSON web token, a `Bearer` token, an
+-- `Authorization` value, a password in a URL, a value named by each of the 17 words, a `--flag`
+-- value for each of the 8 words, and a private key block.
+abbrev pub RULES : ℕ
+RULES = 63
+
+-- Bytes `p` to `e` are a secret by rule `r`, found at `i`.
+abbrev pub Secret : ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+Secret r b i p e = cond (ltb r 33) (TokenAt (Token r).0 (Token r).1 (Token r).2 (Token r).3 b i p e)
+  (cond (eqb r 33) (JwtAt b i p e)
+  (cond (eqb r 34) (BearerAt b i p e)
+  (cond (eqb r 35) (AuthAt b i p e)
+  (cond (eqb r 36) (UrlAt b i p e)
+  (cond (ltb r 54) (NamedAt (Keyword (r - 37)) b i p e)
+  (cond (ltb r 62) (FlagAt (FlagWord (r - 54)) b i p e)
+  (PemAt b i p e)))))))
+
+-- Byte `k` is in a secret by one of the first `n` rules.
+abbrev pub TakenBefore : List ℕ → ℕ → ℕ → Type 0
+TakenBefore b n k = (r : ℕ) × (r < n) × (i : ℕ) × (p : ℕ) × (e : ℕ) × Secret r b i p e × (p ≤ k) × (k < e)
+
+-- Byte `k` is in a secret of a known format.
+abbrev pub Taken : List ℕ → ℕ → Type 0
+Taken b k = TakenBefore b RULES k
+
+-- ---- Long random-looking words, among the bytes no format took
+
+abbrev pub Free : List ℕ → ℕ → Type 0
+Free b k = In b 7 k × (Taken b k → ⊥)
+
+-- A byte from `p` to `e` is between `lo` and `hi`.
+abbrev pub Occurs : List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Occurs b p e lo hi = (k : ℕ) × (p ≤ k) × (k < e) × (x : ℕ) × Byte b k x × ((leb lo x && leb x hi) ≡ true)
+
+-- Three digits from `p` to `e`.
+abbrev pub Digits : List ℕ → ℕ → ℕ → Type 0
+Digits b p e = (k1 : ℕ) × (k2 : ℕ) × (k3 : ℕ) × (p ≤ k1) × (k1 < k2) × (k2 < k3) × (k3 < e)
+    × ((x : ℕ) × Byte b k1 x × (digit x ≡ true))
+    × ((x : ℕ) × Byte b k2 x × (digit x ≡ true)) × ((x : ℕ) × Byte b k3 x × (digit x ≡ true))
+
+-- 32 bytes in a row from `p` to `e` with no `/`.
+abbrev pub Long : List ℕ → ℕ → ℕ → Type 0
+Long b p e = (q : ℕ) × (p ≤ q) × (q + 32 ≤ e) × ((k : ℕ) → q ≤ k → k < q + 32 → Byte b k 47 → ⊥)
+
+-- Bytes `p` to `e` look random: an upper and a lower case letter, three digits, and 32 bytes in a
+-- row with no `/` (a path of short names doesn't count).
+abbrev pub Looks : List ℕ → ℕ → ℕ → Type 0
+Looks b p e = Occurs b p e 65 90 × Occurs b p e 97 122 × Digits b p e × Long b p e
+
+-- A random-looking word: a whole run of free bytes of class 7, 32 or more.
+abbrev pub RandomAt : List ℕ → ℕ → ℕ → Type 0
+RandomAt b p e = ((p ≡ 0) ⊎ (Free b (p - 1) → ⊥)) × ((k : ℕ) → p ≤ k → k < e → Free b k) × (Free b e → ⊥)
+    × (p + 32 ≤ e) × Looks b p e
+
+-- What `redact` hides: each byte of a secret of a known format, and of a random-looking word.
+abbrev pub Hidden : List ℕ → ℕ → Type 0
+Hidden b k = Taken b k ⊎ ((p : ℕ) × (e : ℕ) × RandomAt b p e × (p ≤ k) × (k < e))
+
+-- ---- What the functions that compute it work with
+
+-- `(from, to)` is where a rule's secrets at one place are: each lies in it, and it is one or empty.
+abbrev pub Exact : (ℕ → ℕ → Type 0) → ℕ → ℕ → Type 0
+Exact S from to = (from ≤ to) × (from < to → S from to) × ((p e : ℕ) → S p e → p < e → (from ≤ p) × (e ≤ to))
+
+-- `m` marks, one mark per byte of `b`, exactly the bytes `P` holds of.
+abbrev pub Marks : List ℕ → List Bool → (ℕ → Type 0) → Type 0
+Marks b m P = (length m ≡ length b) × ((k : ℕ) → k < length b → (get_elem? m k ≡ Some true) ↔ P k)
+
+-- The text `redact` gives: each run of marked bytes replaced by `[redacted]`, every other byte
+-- kept. `prev` says whether the byte before was marked.
+abbrev pub Assemble : List ℕ → List Bool → Bool → List ℕ
+Assemble [] _ _ = []
+Assemble (x ∷ xs) [] _ = []
+Assemble (x ∷ xs) (true ∷ ms) prev = cond prev [] MARK ++ Assemble xs ms true
+Assemble (x ∷ xs) (false ∷ ms) _ = x ∷ Assemble xs ms false
+
+-- A random-looking word that starts at `i`.
+abbrev pub RandomFrom : List ℕ → ℕ → ℕ → ℕ → Type 0
+RandomFrom b i p e = (p ≡ i) × RandomAt b p e
+
+-- `new` is `old` with the bytes from `from` to `to` marked.
+abbrev pub Marked : List Bool → List Bool → ℕ → ℕ → Type 0
+Marked old new from to = (length new ≡ length old)
+    × ((k : ℕ) → (get_elem? new k ≡ Some true) ↔ ((get_elem? old k ≡ Some true) ⊎ ((from ≤ k) × (k < to))))
+
+-- Whether the byte before byte `k` is marked.
+abbrev pub Prev : List Bool → ℕ → Bool
+Prev m k = cond (eqb k 0) false (get_or m (k - 1) false)

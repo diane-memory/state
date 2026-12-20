@@ -48,8 +48,9 @@ It replaces with `[redacted]`:
   key, credentials or auth;
 - long random-looking words (32 or more characters mixing upper case, lower case and digits).
 
-Paths, ids, UUIDs and git hashes pass unchanged. A redactor cannot know every secret format: a
-short password with no telltale name (`mysql -p hunter2`) gets through. `STATE_WITHHOLD` (below)
+Paths, ids, UUIDs and git hashes pass unchanged. That every key of these formats is replaced is
+proved in Rattle ([guarantees](guarantees.md#secrets-stay-out)). A redactor cannot know every
+secret format: a short password with no telltale name (`mysql -p hunter2`) gets through. `STATE_WITHHOLD` (below)
 keeps whole categories off a team server.
 
 ## Roles

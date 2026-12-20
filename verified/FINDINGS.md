@@ -47,6 +47,7 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 18 | Of several deadlocks a new wait closes, only one is told | wrong result | d24e542 |
 | 19 | An edge checks the worktree an event names for some kinds only | rule not exact | 6398004 |
 | 20 | The table takes any claim an event carries | relies on every writer | 561c8ad |
+| 21 | A key right after a letter beyond ASCII was kept | secret kept | sixth round |
 
 ## The findings
 
@@ -279,6 +280,25 @@ sessions held the migration.
 `acquire` asks `takes` (the claim is the human's or the supervisor's, or `admits` lets it in)
 against the table as it is. The theorem now names the freeze: a claim set over another is no
 conflict when it is the human's or the supervisor's (561c8ad).
+
+### 21. A key right after a letter beyond ASCII was kept
+
+The regular expressions found a key only where `\b` saw a word start, and to `\b` a letter or
+digit beyond ASCII is part of a word. So a key written straight after one (a Japanese or Russian
+word, an accented letter, with no space between) began mid-word to them and wasn't found; it was
+hidden only when it was also long and random-looking enough as a whole word, which an AWS key
+(20 bytes) never is.
+
+*Input.* `日本AKIAIOSFODNN7EXAMPLE` and `éghp_abcdefghijklmnopqrstuvwxyz0123` came out of `redact`
+unchanged (`secrets_test::keys_after_letters_beyond_ascii_are_hidden` now checks they don't).
+
+*Fix.* The scanner reads every character beyond ASCII as bytes that are never part of a word
+(but `ſ` and `K`, which `\w` and case folding take as `s` and `k`), so a word starts after one. It
+hides every key there, proved, and on the 22 places around a key it hides at least what the
+regular expressions did for every kind of character (sixth round). Writing the scanner found the
+other half first: reading letters beyond ASCII as word bytes, as `\w` does, kept keys after `²`,
+which Rust calls alphanumeric and `\w` doesn't; Unicode's letters also differ between Rust's
+tables and the regex crate's (17,495 of them). The every-character test caught it before commit.
 
 ## Smaller notes, no fix needed
 
