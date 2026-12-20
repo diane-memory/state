@@ -125,6 +125,7 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
         let mut rebuilt = s.clone();
         rebuilt.reindex();
         assert!(!s.unacked.is_empty() && s.unacked == rebuilt.unacked, "the notification index drifted");
+        assert!(!s.open.is_empty() && s.open == rebuilt.open, "the open-conflict index drifted");
     });
     let mut log = Log::open_cfg(&dir, &StoreCfg::Sqlite).unwrap();
     let events = log.events_after(0, 1_000_000).unwrap();
@@ -222,6 +223,11 @@ fn the_recorded_log_folds_to_the_recorded_state() {
             let ev: crate::model::Event = serde_json::from_str(line).unwrap_or_else(|e| panic!("{vintage}: recorded event {} no longer reads ({e}): its shape changed; see this test's doc", i + 1));
             kinds.insert(ev.body.kind());
             state.apply(&ev);
+            // the index of open conflicts answers as a scan of every conflict would
+            for c in state.conflicts.values() {
+                let scan = state.conflicts.values().find(|x| x.key == c.key && x.status == "open").map(|x| &x.id);
+                assert_eq!(state.open_conflict_by_key(&c.key).map(|x| &x.id), scan, "{vintage}: event {}", i + 1);
+            }
         }
         assert!(kinds.len() >= 30, "{vintage}: the recording has {} kinds of event: {kinds:?}", kinds.len());
         let got = state_json(&state);

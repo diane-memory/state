@@ -36,7 +36,7 @@ fn deps(idx: &Index, s: &State, res: &str) -> BTreeSet<String> {
     d
 }
 
-fn files(root: &std::path::Path, rel: &str, out: &mut Vec<String>) {
+pub(crate) fn files(root: &std::path::Path, rel: &str, out: &mut Vec<String>) {
     for e in std::fs::read_dir(root.join(rel)).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
@@ -71,10 +71,14 @@ struct Tally {
     added_new_and_wrote: usize,
 }
 
-fn run(dir: &std::path::Path) -> Tally {
+/// A run's recorded log.
+pub(crate) fn case_events(dir: &std::path::Path) -> Vec<Event> {
     let raw = std::fs::read_to_string(dir.join("events.jsonl")).expect("run-N/events.jsonl (gunzip the recorded log)");
-    let events: Vec<Event> = raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    // the repository id the log uses, and State's index of the run's final code under it
+    raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+/// State's index of a run's final code, under the repository id its log uses.
+pub(crate) fn case_index(dir: &std::path::Path, events: &[Event]) -> Index {
     let repo = events.iter().find_map(|e| match &e.body {
         Body::ContractChanged { resource, .. } => resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(r, _)| r.to_string()),
         _ => None,
@@ -87,6 +91,12 @@ fn run(dir: &std::path::Path) -> Tally {
             idx.put(file_res(&repo, rel), "final", Arc::new(info));
         }
     }
+    idx
+}
+
+fn run(dir: &std::path::Path) -> Tally {
+    let events = case_events(dir);
+    let idx = case_index(dir, &events);
     // who wrote which file when, and which files changed their API when
     let mut touches: Vec<(i64, String, String, bool)> = Vec::new();
     let mut api_changes: Vec<(i64, String)> = Vec::new();

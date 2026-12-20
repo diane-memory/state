@@ -649,6 +649,23 @@ pub struct State {
     pub unacked: BTreeMap<(String, String), std::collections::BTreeSet<String>>,
     #[serde(skip)]
     pub unacked_built: bool,
+    /// The open conflicts by key: the reactor asks for one on every overlapping touch, claim and
+    /// change, and the conflicts, resolved ones included, only grow. Derived from `conflicts`, so
+    /// not persisted; built by the first `apply` after the state is made or loaded
+    /// (`open_built`), and until then `open_conflict_by_key` scans.
+    #[serde(skip)]
+    pub open: BTreeMap<String, std::collections::BTreeSet<String>>,
+    #[serde(skip)]
+    pub open_built: bool,
+}
+
+/// `State::open`, from the conflicts.
+fn open_by_key(conflicts: &BTreeMap<String, Conflict>) -> BTreeMap<String, std::collections::BTreeSet<String>> {
+    let mut out: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    for c in conflicts.values().filter(|c| c.status == "open") {
+        out.entry(c.key.clone()).or_default().insert(c.id.clone());
+    }
+    out
 }
 
 /// `State::unacked`, from the notifications.
@@ -723,6 +740,10 @@ impl State {
     pub fn apply(&mut self, ev: &Event) {
         self.version = ev.seq;
         let ts = ev.ts;
+        if !self.open_built {
+            self.open = open_by_key(&self.conflicts);
+            self.open_built = true;
+        }
         match &ev.body {
             Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch } => {
                 let a = self.agents.entry(agent.clone()).or_insert_with(|| Agent {
@@ -916,7 +937,17 @@ impl State {
                 }
             }
             Body::ConflictOpened { conflict } => {
-                self.conflicts.insert(conflict.id.clone(), conflict.clone());
+                if let Some(old) = self.conflicts.insert(conflict.id.clone(), conflict.clone()) {
+                    if let Some(ids) = self.open.get_mut(&old.key) {
+                        ids.remove(&old.id);
+                        if ids.is_empty() {
+                            self.open.remove(&old.key);
+                        }
+                    }
+                }
+                if conflict.status == "open" {
+                    self.open.entry(conflict.key.clone()).or_default().insert(conflict.id.clone());
+                }
             }
             Body::ConflictJoined { id, agent } => {
                 if let Some(c) = self.conflicts.get_mut(id) {
@@ -949,6 +980,12 @@ impl State {
             }
             Body::ConflictResolved { id, by, note } => {
                 if let Some(c) = self.conflicts.get_mut(id) {
+                    if let Some(ids) = self.open.get_mut(&c.key) {
+                        ids.remove(&c.id);
+                        if ids.is_empty() {
+                            self.open.remove(&c.key);
+                        }
+                    }
                     c.status = "resolved".into();
                     c.resolved_by = Some(by.clone());
                     c.resolution = Some(note.clone());
@@ -1021,6 +1058,8 @@ impl State {
         self.owners = self.agents.values().filter_map(|a| a.owner.clone()).collect();
         self.unacked = unacked_by_key(&self.notifications);
         self.unacked_built = true;
+        self.open = open_by_key(&self.conflicts);
+        self.open_built = true;
     }
 
     /// A session and its own subagents: one task, one working copy, one set of locks.
@@ -1114,7 +1153,10 @@ impl State {
     }
 
     pub fn open_conflict_by_key(&self, key: &str) -> Option<&Conflict> {
-        self.conflicts.values().find(|c| c.key == key && c.status == "open")
+        if !self.open_built {
+            return self.conflicts.values().find(|c| c.key == key && c.status == "open");
+        }
+        self.open.get(key).and_then(|ids| ids.first()).and_then(|id| self.conflicts.get(id))
     }
 
     pub fn pending_for(&self, agent: &str) -> Vec<&Notification> {

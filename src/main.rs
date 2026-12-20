@@ -66,6 +66,8 @@ mod routing_test;
 mod replay_test;
 #[cfg(test)]
 mod two_step_test;
+#[cfg(test)]
+mod profile_test;
 
 use std::io::Read;
 
