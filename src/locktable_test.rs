@@ -4,7 +4,7 @@
 //! `claim.acquire` makes against each claim it holds, keeps out exactly the claims it should; and,
 //! over a model of the table (a list of claims, oldest first), that no two claims of different
 //! sessions conflict while both live, from one step to the next: a claim the table admits joins
-//! it, time passes, a claim leaves, a live claim's lease is renewed. These tests tie that model to
+//! it, time passes, a claim leaves, a lease is renewed by State's rule (which renews only live ones). These tests tie that model to
 //! State: the copies are verbatim, and on random runs the model's table and answers are the ones
 //! State's own `claim_bodies`, events and fold give, and the invariant holds there.
 
@@ -50,7 +50,9 @@ pub fn admits(table: &[Held], claim: &Held, now: i64) -> bool {
 
 #[test]
 fn rattle_copy_is_verbatim() {
-    assert_eq!(body(RUST, "blocks", false), body(RATTLE, "blocks", true), "`blocks` differs from State's");
+    for name in ["blocks", "renews"] {
+        assert_eq!(body(RUST, name, false), body(RATTLE, name, true), "`{name}` differs from State's");
+    }
     // the model that the test runs is the model that Rattle proves
     for name in ["keeps_out", "admits"] {
         assert_eq!(body(MODEL, name, false), body(RATTLE, name, true), "`{name}` differs");
@@ -148,7 +150,7 @@ fn the_model_is_states_table_and_the_invariant_holds() {
     let mut names = Vec::new();
     let mut model: Vec<Row> = Vec::new();
     let mut now: i64 = 1_900_000_000_000;
-    let (mut granted, mut refused, mut advisory) = (0, 0, 0);
+    let (mut granted, mut refused, mut advisory, mut renewed, mut not_revived) = (0, 0, 0, 0, 0);
     for step in 0..4000 {
         now += rand(90_000) as i64;
         match rand(10) {
@@ -187,15 +189,19 @@ fn the_model_is_states_table_and_the_invariant_holds() {
                 let id = engine.read(|s| s.claims.values().find(|c| c.agent == gone.agent && c.resource == gone.resource).map(|c| c.id.clone())).unwrap();
                 engine.commit(&gone.agent, None, vec![Body::ClaimReleased { id, by: gone.agent.clone(), reason: "done".into(), resource: gone.resource.clone() }]).unwrap();
             }
-            // a live claim's lease is renewed
-            7 => {
-                let live: Vec<usize> = (0..model.len()).filter(|&i| model[i].expires > now).collect();
-                if let Some(&i) = live.get(rand(live.len().max(1) as u64) as usize) {
-                    let r = &mut model[i];
-                    let id = engine.read(|s| s.claims.values().find(|c| c.agent == r.agent && c.resource == r.resource).map(|c| c.id.clone())).unwrap();
-                    let expires = now + 60_000;
-                    engine.commit(&r.agent, None, vec![Body::ClaimRenewed { id, agent: r.agent.clone(), expires }]).unwrap();
-                    r.expires = r.expires.max(expires);
+            // the holder's activity renews a lease, by State's own rule (`locktable::renews`), also
+            // when it ran out and the tick hasn't freed it yet: then it must not be renewed
+            7 if !model.is_empty() => {
+                let i = rand(model.len() as u64) as usize;
+                let r = &mut model[i];
+                let (id, lease_ms, expires) = engine.read(|s| s.claims.values().find(|c| c.agent == r.agent && c.resource == r.resource).map(|c| (c.id.clone(), c.lease_ms, c.expires))).unwrap();
+                if crate::locktable::renews(lease_ms, expires, now, false) {
+                    assert!(expires > now, "step {step}: a lease that ran out is renewed");
+                    engine.commit(&r.agent, None, vec![Body::ClaimRenewed { id, agent: r.agent.clone(), expires: now + lease_ms }]).unwrap();
+                    r.expires = r.expires.max(now + lease_ms);
+                    renewed += 1;
+                } else if lease_ms > 0 && expires <= now {
+                    not_revived += 1;
                 }
             }
             // the tick frees what ran out
@@ -209,6 +215,6 @@ fn the_model_is_states_table_and_the_invariant_holds() {
         // on code that git merges, locks tell and stop nobody: such overlaps are allowed
         advisory += model.iter().enumerate().filter(|(i, a)| model[i + 1..].iter().any(|b| a.family != b.family && a.expires > now && b.expires > now && patterns_overlap(&a.resource, &b.resource) && !serial(&a.resource) && !serial(&b.resource) && !is_operator(&a.agent))).count();
     }
-    assert!(granted > 1000 && refused > 300 && advisory > 100, "granted {granted}, refused {refused}, advisory {advisory}");
+    assert!(granted > 1000 && refused > 300 && advisory > 100 && renewed > 50 && not_revived > 20, "granted {granted}, refused {refused}, advisory {advisory}, renewed {renewed}, not revived {not_revived}");
     let _ = std::fs::remove_dir_all(&dir);
 }

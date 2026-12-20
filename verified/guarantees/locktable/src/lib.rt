@@ -20,6 +20,16 @@ pub fn blocks(same_family: bool, held_expires: i64, now: i64, held_resource: &st
     !same_family && held_expires > now && patterns_overlap(held_resource, resource) && (held_mode == "exclusive" || mode == "exclusive") && binds
 }
 
+/// Whether a lease is renewed at `now` by its session's activity. Only a live lease is: that is
+/// what `renewal_keeps` needs. `now` is the clock, after 1970.
+#[total]
+pub fn renews(lease_ms: i64, expires: i64, now: i64, waited: bool) -> bool
+    requires { pos 0 ≤ℤ now }
+    ensures { (result ≡ true) → specs.Live now (record { family = 0; resource = []; mode = []; serial = false; operator = false; expires = expires; }) }
+{
+    lease_ms > 0 && expires > now && expires - now < lease_ms / 2 && !waited
+}
+
 /// A claim in the table, as the model sees it: its holder's session family, its resource and mode,
 /// whether that resource is serial, whether its holder is the human or the supervisor, and when it
 /// expires.

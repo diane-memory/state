@@ -994,9 +994,10 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
 fn renewals(engine: &Engine, agent: &str, kind: &str, session: &str) -> Vec<Body> {
     let now = now_ms();
     let family = session.split('/').next().unwrap_or(session);
-    // a lock someone is waiting for is not renewed: it runs out unless its holder releases it first
+    // a lock someone is waiting for is not renewed: it runs out unless its holder releases it first;
+    // nor is one that ran out (`locktable::renews`)
     let waited = |c: &crate::model::Claim| c.waiters.values().any(|t| now - *t < 10 * 60_000);
-    let due: Vec<(String, Ms)> = engine.read(|st| st.claims.values().filter(|c| c.lease_ms > 0 && c.expires - now < c.lease_ms / 2 && st.in_family(&c.agent, kind, family) && !waited(c)).map(|c| (c.id.clone(), c.lease_ms)).collect());
+    let due: Vec<(String, Ms)> = engine.read(|st| st.claims.values().filter(|c| st.in_family(&c.agent, kind, family) && crate::locktable::renews(c.lease_ms, c.expires, now, waited(c))).map(|c| (c.id.clone(), c.lease_ms)).collect());
     if due.is_empty() {
         return vec![];
     }
