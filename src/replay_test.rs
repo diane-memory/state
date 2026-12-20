@@ -177,49 +177,106 @@ fn a_skipped_event_is_counted_and_shown() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The recorded log of `testdata/replay`: a few hundred events of every kind State has, written by
-/// an earlier build, and the state that build folded them to.
-const RECORDED_EVENTS: &str = include_str!("../testdata/replay/events.jsonl");
-const RECORDED_STATE: &str = include_str!("../testdata/replay/state.json");
+/// The recorded logs in `testdata/replay`, one folder per vintage, named by the version of the
+/// build that wrote it: a few hundred events of every kind that build had, and the state it folded
+/// them to. See `testdata/replay/README.md` for when to record one.
+fn recordings() -> Vec<(String, String, Value)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/replay");
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(&root).unwrap().flatten() {
+        if e.path().is_dir() {
+            let events = std::fs::read_to_string(e.path().join("events.jsonl")).unwrap();
+            let state = serde_json::from_str(&std::fs::read_to_string(e.path().join("state.json")).unwrap()).unwrap();
+            out.push((e.file_name().to_string_lossy().to_string(), events, state));
+        }
+    }
+    out.sort_by_key(|(v, _, _)| v.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>());
+    assert!(!out.is_empty(), "no recording in {}", root.display());
+    out
+}
+
+/// The kinds of event this build has, as `Body::kind` names them.
+fn kinds_of_this_build() -> std::collections::BTreeSet<&'static str> {
+    let f = &MODEL[MODEL.find("pub fn kind(&self) -> &'static str {").unwrap()..];
+    let f = &f[..f.find("\n    }\n").unwrap()];
+    f.lines().filter_map(|l| l.split("=> \"").nth(1)).map(|k| k.trim_end_matches("\",")).collect()
+}
 
 /// A log written by an older build must fold to the same state in this one. Replay is
 /// deterministic within one build (the tests above); across builds, a change to `State::apply` or
 /// to an event's shape changes what an existing log folds to, and nothing else would notice.
 ///
-/// When this fails, read the difference before touching the recording:
+/// When this fails, read the difference before touching a recording:
 /// - an event no longer reads: its shape changed. Give the new field a `#[serde(default)]`, or
 ///   keep reading the old shape (a migration), so that users' logs still load;
 /// - it reads, but the state differs: `apply` now does something else with an old event. If that
-///   is not meant, fix `apply`. If it is meant (a new rule, a new field of the state), check that a user's log
-///   folds to what they should see, and only then record anew:
-///   `STATE_RECORD=1 cargo test record_the_replay_log -- --ignored`, and commit both files.
+///   is not meant, fix `apply`. If it is meant (a new rule, a new field of the state), check that a
+///   user's log folds to what they should see, and only then fold the recordings anew, keeping
+///   their events: `STATE_RECORD=refold cargo test record_the_replay_log -- --ignored`.
 #[test]
 fn the_recorded_log_folds_to_the_recorded_state() {
-    let mut state = State::default();
-    let mut kinds = std::collections::BTreeSet::new();
-    for (i, line) in RECORDED_EVENTS.lines().enumerate() {
-        let ev: crate::model::Event = serde_json::from_str(line).unwrap_or_else(|e| panic!("recorded event {} no longer reads ({e}): its shape changed; see this test's doc", i + 1));
-        kinds.insert(ev.body.kind());
-        state.apply(&ev);
-    }
-    assert!(kinds.len() >= 30, "the recording has {} kinds of event: {kinds:?}", kinds.len());
-    let want: Value = serde_json::from_str(RECORDED_STATE).unwrap();
-    let got = state_json(&state);
-    if got != want {
-        let (g, w) = (got.as_object().unwrap(), want.as_object().unwrap());
-        let differ: std::collections::BTreeSet<&String> = g.keys().chain(w.keys()).filter(|k| g.get(*k) != w.get(*k)).collect();
-        panic!("the recorded log folds to another state; these parts differ: {differ:?}. See this test's doc.");
+    for (vintage, events, want) in recordings() {
+        let mut state = State::default();
+        let mut kinds = std::collections::BTreeSet::new();
+        for (i, line) in events.lines().enumerate() {
+            let ev: crate::model::Event = serde_json::from_str(line).unwrap_or_else(|e| panic!("{vintage}: recorded event {} no longer reads ({e}): its shape changed; see this test's doc", i + 1));
+            kinds.insert(ev.body.kind());
+            state.apply(&ev);
+        }
+        assert!(kinds.len() >= 30, "{vintage}: the recording has {} kinds of event: {kinds:?}", kinds.len());
+        let got = state_json(&state);
+        if got != want {
+            let (g, w) = (got.as_object().unwrap(), want.as_object().unwrap());
+            let differ: std::collections::BTreeSet<&String> = g.keys().chain(w.keys()).filter(|k| g.get(*k) != w.get(*k)).collect();
+            panic!("{vintage}: the recorded log folds to another state; these parts differ: {differ:?}. See this test's doc.");
+        }
     }
 }
 
-/// Writes `testdata/replay`: a workload through the engine (the reactor included), and an event of
-/// each kind the workload doesn't produce. Run it only to record anew (see above).
+/// The newest recording has every kind of event this build has, each in the shape this build
+/// writes. Run before each release (`release.yml` does): when it fails, the release changes what
+/// a log looks like, so record a new vintage before tagging (`testdata/replay/README.md`).
 #[test]
-#[ignore = "records testdata/replay; run with STATE_RECORD=1"]
-fn record_the_replay_log() {
-    if std::env::var("STATE_RECORD").as_deref() != Ok("1") {
-        return;
+#[ignore = "run before a release: cargo test newest_recording -- --ignored"]
+fn the_newest_recording_has_this_builds_event_shapes() {
+    let (vintage, events, _) = recordings().pop().unwrap();
+    let mut kinds = std::collections::BTreeSet::new();
+    for (i, line) in events.lines().enumerate() {
+        let ev: crate::model::Event = serde_json::from_str(line).unwrap();
+        kinds.insert(ev.body.kind());
+        let written: Value = serde_json::to_value(&ev).unwrap();
+        let recorded: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(written, recorded, "event {} of {vintage} ({}) is written in another shape now: record a new vintage", i + 1, ev.body.kind());
     }
+    assert!(kinds_of_this_build().len() >= 30, "Body::kind no longer reads as expected: {:?}", kinds_of_this_build());
+    let missing: Vec<_> = kinds_of_this_build().into_iter().filter(|k| !kinds.contains(k)).collect();
+    assert!(missing.is_empty(), "{vintage} has no event of the kinds {missing:?}: record a new vintage that does");
+}
+
+/// Records `testdata/replay` (see its README):
+/// - `STATE_RECORD=new`: a new vintage, `testdata/replay/<this version>/`, from a workload through
+///   the engine (the reactor included) and an event of each kind the workload doesn't produce. It
+///   never overwrites a vintage: bump the version first.
+/// - `STATE_RECORD=refold`: every vintage's `state.json` folded anew from its unchanged events,
+///   for a change of `apply` that is meant.
+#[test]
+#[ignore = "records testdata/replay; run with STATE_RECORD=new or STATE_RECORD=refold"]
+fn record_the_replay_log() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/replay");
+    match std::env::var("STATE_RECORD").as_deref() {
+        Ok("refold") => {
+            for (vintage, events, _) in recordings() {
+                let events: Vec<crate::model::Event> = events.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+                std::fs::write(root.join(&vintage).join("state.json"), serde_json::to_string_pretty(&fold(&events, State::default())).unwrap() + "\n").unwrap();
+                eprintln!("folded {vintage} anew");
+            }
+            return;
+        }
+        Ok("new") => {}
+        _ => return,
+    }
+    let out = root.join(env!("CARGO_PKG_VERSION"));
+    assert!(!out.exists(), "{} is recorded already: bump the version in Cargo.toml first", out.display());
     use crate::model::{Anchor, CommitRec, Worktree};
     let dir = std::env::temp_dir().join(format!("state-record-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -306,11 +363,12 @@ fn record_the_replay_log() {
     let mut log = Log::open_cfg(&dir, &StoreCfg::Sqlite).unwrap();
     let events = log.events_after(0, 1_000_000).unwrap();
     let kinds: std::collections::BTreeSet<&str> = events.iter().map(|e| e.body.kind()).collect();
-    assert!(kinds.len() >= 30, "{} kinds: {kinds:?}", kinds.len());
+    let missing: Vec<_> = kinds_of_this_build().into_iter().filter(|k| !kinds.contains(k)).collect();
+    assert!(missing.is_empty(), "the workload makes no event of the kinds {missing:?}: add them above");
     let lines: Vec<String> = events.iter().map(|e| serde_json::to_string(e).unwrap()).collect();
-    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/replay");
+    std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join("events.jsonl"), lines.join("\n") + "\n").unwrap();
     std::fs::write(out.join("state.json"), serde_json::to_string_pretty(&fold(&events, State::default())).unwrap() + "\n").unwrap();
-    eprintln!("recorded {} events of {} kinds", events.len(), kinds.len());
+    eprintln!("recorded {} events of {} kinds in {}", events.len(), kinds.len(), out.display());
     let _ = std::fs::remove_dir_all(&dir);
 }

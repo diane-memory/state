@@ -12,7 +12,7 @@ verified as a whole: it lists which parts of its logic are formally proved, and 
 | 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
 | 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State takes on its table, by the functions it runs; that there are no other steps is tested |
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions and for how an agent's work links it to a file; what feeds them (the index's dependents, State's records) tested; reaches direct dependents only |
-| 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a log recorded by an earlier build; not proved |
+| 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
 
 ## 0. Lock overlap
 
@@ -334,10 +334,17 @@ snapshots as stored, which is serialization, not logic. Every function proved in
   the log; and a second engine opened on the same log. The clock read planted in `apply` fails it
   too. It also checks that the index of unacknowledged notifications kept step by step is
   the one a rebuild gives.
-- `the_recorded_log_folds_to_the_recorded_state`: `testdata/replay` holds 380 events of all
-  30 kinds, recorded by an earlier build, and the state that build folded them to. This build must
-  read every event and fold them to the same state. `apply` writing an owner's name wrongly fails
-  it, and so does an event renamed in the recording. Its doc says what to do when it fails.
+- `the_recorded_log_folds_to_the_recorded_state`: `testdata/replay` holds one recording per
+  vintage of the log (today `0.1.0`: 380 events of all 30 kinds), each written by the build of that
+  version, with the state that build folded it to. This build must read every event of every
+  vintage and fold them to the same state. `apply` writing an owner's name wrongly fails it, and
+  so does an event renamed in the recording. Its doc says what to do when it fails.
+- `the_newest_recording_has_this_builds_event_shapes` (run by the release workflow before it
+  builds): the newest vintage has every kind of event the build has, and the build writes each of
+  them as recorded. A field added to an event, or a kind the recording lacks, fails it, so a
+  release that changes what a log looks like can't be tagged without a new vintage.
+  [`testdata/replay/README.md`](../testdata/replay/README.md) says when and how to record one;
+  older vintages are kept, so logs of every release stay covered.
 - `a_skipped_event_is_counted_and_shown`: a damaged row is skipped, counted, and the count
   reaches the dashboard's metrics.
 
@@ -354,8 +361,9 @@ serde's JSON round trip of the types, which the test exercises but doesn't prove
   notifications, rebuilt from them on first use.
 - *An event that no longer decodes is skipped,* and the state then lacks its effect. It is counted
   and shown: in the start log, `/v1/health` and the dashboard.
-- *Across builds,* the statement is tested, not proved: a log recorded by an earlier build is
-  replayed on every test run, so a build that folds it differently is noticed.
+- *Across builds,* the statement is tested, not proved: a log of every vintage is replayed on every
+  test run, so a build that folds one differently is noticed. A vintage covers the events its
+  workload made; an old event in a shape no recording has is not covered.
 - *What is not in the log* is lost on restart: the renewal throttle of the leases
   (`Engine::live`).
 

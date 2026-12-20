@@ -11,7 +11,14 @@ permissions:
   id-token: write
   attestations: write
 jobs:
+  # A release that changes what a log looks like needs a new recording first (testdata/replay/README.md).
+  recorded-logs:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked newest_recording -- --ignored
   build:
+    needs: recorded-logs
     strategy:
       matrix:
         include:
