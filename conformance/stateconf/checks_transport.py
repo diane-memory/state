@@ -45,10 +45,11 @@ def errors_are_400_with_a_sentence(srv):
     expect(r.status == 400 and isinstance(r.error, str) and r.error, f"missing parameter: {r!r}")
 
 
-@check("HTTP-6", "G-REPLAY-2")
+@check("HTTP-6", "HTTP-9", "G-REPLAY-2")
 def health(srv):
     r = srv.health()
     expect(r.status == 200 and r.json.get("ok") is True, f"{r!r}")
+    expect(r.json.get("protocol") == srv.cfg.version, f"the server speaks protocol {r.json.get('protocol')!r}, not {srv.cfg.version}")
     expect(isinstance(r.json.get("skipped_events"), int), f"no skipped_events count: {r!r}")
     if srv.profile == "local":
         expect(isinstance(r.json.get("version"), int) and isinstance(r.json.get("workspaces"), int), f"{r!r}")

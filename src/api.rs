@@ -23,6 +23,9 @@ pub const INDEX: &str = include_str!("../web/index.html");
 type St = Arc<Engine>;
 type Hb = Arc<crate::hub::Hub>;
 
+/// The version of the State protocol this server speaks (spec/README.md), reported by its health checks.
+pub const PROTOCOL: &str = "0.1";
+
 fn hv<'a>(h: &'a axum::http::HeaderMap, k: &str) -> Option<&'a str> {
     h.get(k).and_then(|v| v.to_str().ok())
 }
@@ -235,7 +238,7 @@ pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
 }
 
 async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
-    Json(json!({"ok": true, "version": hub.local.version(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped}))
+    Json(json!({"ok": true, "protocol": PROTOCOL, "version": hub.local.version(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped}))
 }
 
 pub fn router(hub: Hb) -> Router {

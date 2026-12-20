@@ -32,8 +32,8 @@ Versioning rules:
   fields, new event kinds that older readers may skip) and a major version may remove or change.
 - The event schema has its own integer version, carried in every event as `v`. Protocol 0.1 uses
   event schema version **1**.
-- A server announces nothing about its protocol version in 0.1 (see OPEN_QUESTIONS Q1). The
-  conformance suite takes the version it checks as an argument.
+- A server announces its protocol version as `protocol` in its health answer (HTTP-9). The
+  conformance suite checks that it is the version the suite was asked to check.
 
 ## Scope of 0.1
 

@@ -284,11 +284,14 @@ starting with `-`.
 - **[HTTP-5]** A refusal of the credential, the role or the header (401, 403) MUST append no
   event. A call the method refuses (400) SHOULD append none; State may already have registered
   the caller as an agent (see OPEN_QUESTIONS Q6).
-- **[HTTP-6]** `GET /v1/health` *(local)* answers 200 with `{"ok": true, "version": <seq>,
-  "workspaces": <n>, "skipped_events": <n>}`, where `version` is the local workspace's version
-  and `skipped_events` counts events the server could not decode at start (LOG-3). *(cloud)*
-  `GET /healthz` answers 200 with `{"ok": true, "workspaces_open": <n>, "skipped_events": <n>,
-  "storage": <string>}`.
+- **[HTTP-6]** `GET /v1/health` *(local)* answers 200 with `{"ok": true, "protocol": "0.1",
+  "version": <seq>, "workspaces": <n>, "skipped_events": <n>}`, where `version` is the local
+  workspace's version and `skipped_events` counts events the server could not decode at start
+  (LOG-3). *(cloud)* `GET /healthz` answers 200 with `{"ok": true, "protocol": "0.1",
+  "workspaces_open": <n>, "skipped_events": <n>, "storage": <string>}`.
+- **[HTTP-9]** Every health answer MUST carry `protocol`, the `MAJOR.MINOR` version of this
+  specification the server implements. A client SHOULD refuse to work with a server whose major
+  version it does not know.
 - **[HTTP-7]** `/v1/stream` sends one server-sent event per step with data
   `{"v": <version>, "kinds": [<event kinds of the step>]}`. A client MUST NOT rely on getting
   every step (a slow reader may miss some); it reads the log with `log.after` for that.

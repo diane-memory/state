@@ -5,18 +5,6 @@ part ways. Protocol 0.1 describes State as it is; each question says what the co
 specification could say instead, and a recommendation. None of them changes State's behavior
 here: that is the owner's call.
 
-## Q1. A server does not announce its protocol version
-
-**Code.** No endpoint names the protocol version. `/v1/health` (local) and `/healthz` (cloud)
-report the log version, which is a sequence number, not the protocol's. Events carry `v: 1`, the
-event schema's version.
-
-**Spec could say.** `GET /v1/health` MUST include `"protocol": "0.1"`, and a client SHOULD refuse
-a major version it does not know.
-
-**Recommendation.** Add the field in the next release; it costs one line and lets the
-conformance suite and edges check what they talk to.
-
 ## Q3. Reads are workspace-wide
 
 **Code.** Any credential that may call a method may read the whole workspace: an agent token in

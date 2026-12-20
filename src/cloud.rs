@@ -1218,7 +1218,7 @@ async fn health(AxState(c): AxState<St>) -> Json<Value> {
         let engines = c.engines.lock().unwrap();
         (engines.len(), engines.values().map(|e| e.skipped).sum::<usize>())
     };
-    Json(json!({"ok": true, "workspaces_open": open, "skipped_events": skipped, "storage": if c.db_url.is_some() { "postgres" } else { "sqlite" }}))
+    Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "workspaces_open": open, "skipped_events": skipped, "storage": if c.db_url.is_some() { "postgres" } else { "sqlite" }}))
 }
 
 const LANDING: &str = include_str!("../web/landing.html");
