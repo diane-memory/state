@@ -94,6 +94,19 @@ def a_decision(srv):
     expect(srv.rpc("decision.record", {"title": "x", "supersedes": "dzzzzzzzz"}, a, validate=False).status == 400, "unknown supersedes")
 
 
+@check("M-DEC-2")
+def decision_statuses(srv):
+    op = Operator(srv)
+    a = srv.agent()
+    d = srv.ok("decision.record", {"title": srv.uniq("Use tabs")}, a)["id"]
+    before = srv.version()
+    r = srv.rpc("decision.status", {"id": d, "status": "maybe"}, op, validate=False)
+    expect(r.status == 400 and r.json.get("code") == "bad_param" and srv.version() == before, f"a bad status: {r!r}")
+    for st in ["revoked", "active", "rejected"]:
+        srv.ok("decision.status", {"id": d, "status": st}, op)
+        expect(srv.snapshot()["state"]["decisions"][d]["status"] == st, f"status {st}")
+
+
 @check("M-DEC-1")
 def superseding_and_contradicting(srv):
     a, b = srv.agent(), srv.agent()

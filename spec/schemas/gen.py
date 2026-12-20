@@ -204,7 +204,7 @@ METHODS = {
     # decisions
     "decision.record": m({"title": S}, {"rationale": S, "topic": S, "choice": S, "scope": LIST, "evidence": LIST, "supersedes": S},
                          {"anyOf": [obj({"id": opt(S), "conflicts": arr()}), obj({"id": S, "duplicate": {"const": True}})]}, caller=True),
-    "decision.status": m({"id": S, "status": S}, {"by": S}, OKR, caller=True),
+    "decision.status": m({"id": S, "status": {"enum": ["active", "superseded", "revoked", "rejected"]}}, {"by": S}, OKR, caller=True),
     "decision.list": m(None, {"all": B}, arr(ref("Decision"))),
     # memory
     "memory.remember": m({"title": S}, {"body": S, "keywords": LIST, "kind": S, "anchors": LIST, "derived_from": LIST, "importance": I},

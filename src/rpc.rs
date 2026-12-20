@@ -364,6 +364,9 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let agent = caller(engine, p)?;
             let id = req(p, "id")?.to_string();
             let status = req(p, "status")?.to_string();
+            if !["active", "superseded", "revoked", "rejected"].contains(&status.as_str()) {
+                return Err("status must be active|superseded|revoked|rejected".into());
+            }
             if !engine.read(|s| s.decisions.contains_key(&id)) {
                 return Err(format!("no decision {id}"));
             }

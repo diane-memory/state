@@ -172,8 +172,10 @@ another choice. Errors: `title` missing; `supersedes` unknown.
   with `duplicate: true` and appends nothing.
 
 ### `decision.status` — operator. Durable.
-Params: `id`, `status` (required; State does not restrict the value, see OPEN_QUESTIONS Q9).
-Result `{ok: true}`. Appends `decision_status`. Errors: unknown decision.
+Params: `id`, `status` (required: `active`, `superseded`, `revoked` or `rejected`). Result
+`{ok: true}`. Appends `decision_status`. Errors: bad status; unknown decision.
+- **[M-DEC-2]** A status outside those four is refused (`bad_param`) and appends nothing; an
+  allowed one becomes the decision's status.
 
 ### `decision.list`
 Params: `all` (bool; default only `active`). Result: array of Decision, in reverse order of

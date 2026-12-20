@@ -11,7 +11,12 @@
      "type": "string"
     },
     "status": {
-     "type": "string"
+     "enum": [
+      "active",
+      "superseded",
+      "revoked",
+      "rejected"
+     ]
     },
     "agent": {
      "type": "string"

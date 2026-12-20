@@ -44,15 +44,6 @@ task; others get 403 or 400.
 **Recommendation.** Add the check for `status` and `assignee` changes and keep `note` open to
 everyone.
 
-## Q9. `decision.status` accepts any status
-
-**Code.** The operator method stores whatever string it is given. Readers treat `active` as
-binding and anything else as not.
-
-**Spec could say.** `status` MUST be one of `active`, `superseded`, `revoked`, `rejected`.
-
-**Recommendation.** Restrict it as `memory.status` and `task.update` already are.
-
 ## Q10. Claims by unknown agents block claims but not edits
 
 **Code.** `claim.acquire` checks every held claim (LOCK-1). The edit check in `PreToolUse`
