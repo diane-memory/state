@@ -897,7 +897,8 @@ fn operator(engine: &Engine, p: &Value) -> Result<String, String> {
 }
 
 fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
-    let wt = engine.read(|s| s.agents.get(agent).and_then(|a| a.worktree.clone()));
+    // a caller met in this call is registered with its step: its worktree is in the staged events
+    let wt = engine.read(|s| s.agents.get(agent).map(|a| a.worktree.clone())).or_else(|| engine.staged_place(agent).map(|(_, wt)| wt)).flatten();
     // the note must record the contract it was written against, so index the worktree first
     if let Some(info) = wt.as_deref().and_then(|w| engine.git_info(w)) {
         let missed = crate::git::index_worktree(engine, &info);
@@ -912,10 +913,12 @@ fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
 
 fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
-    // a claim holds for an operator or a live session (spec LOCK-12): one for an id no session
-    // registered would keep the others out of nothing, since the edit check ignores it
-    if !crate::reactor::is_operator(&agent) && !engine.read(|s| s.agents.get(&agent).map(|a| a.status != "ended").unwrap_or(false)) {
-        return Err(format!("unknown agent {agent}: no live session registered it, so its claims would hold nothing. Claim from a session State knows (its hooks or MCP server, or with your working directory as `cwd`)."));
+    // a claim holds for an operator or a live session (spec LOCK-11): one for an id no session
+    // registered would keep the others out of nothing, since the edit check ignores it. A caller
+    // met in this call (`kind` and `cwd`) counts: its registration goes in with the claim
+    let live = engine.read(|s| s.agents.get(&agent).map(|a| a.status != "ended").unwrap_or(false)) || engine.staged_place(&agent).is_some();
+    if !crate::reactor::is_operator(&agent) && !live {
+        return Err(format!("unknown agent {agent}: no live session registered it, so its claims would hold nothing. Claim as a session State knows: its hooks or MCP server, or `kind` with your working directory as `cwd` (not `agent`)."));
     }
     let resources = res_list(engine, &agent, p, "resources");
     if resources.is_empty() {

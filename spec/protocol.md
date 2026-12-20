@@ -233,7 +233,9 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
 - **[LOCK-11]** Both checks (LOCK-1, LOCK-6) count the same claims: those of live holders, an
   operator identity or a known agent that has not ended. To keep it so, `claim.acquire` MUST
   refuse a caller that is neither (an `agent` id no session registered, an ended one, or a
-  default identity such as State's `<kind>-anon`) with `not_found`, appending nothing, and the
+  default identity such as State's `<kind>-anon`) with `not_found`, appending nothing. A caller
+  met for the first time in this call (RPC-2: `kind` and `cwd`, as an MCP-only agent's first
+  `state_claim`) is a known agent: it is registered in the claim's step (HTTP-5). The
   step that ends an agent MUST release its claims (`claim_released`, reason `session ended`).
   A server MAY ignore holders that are not live in LOCK-1 as well; State need not, since its
   table holds none.

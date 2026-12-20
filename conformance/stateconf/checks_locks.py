@@ -354,3 +354,27 @@ def only_live_holders_claim(srv):
     expect(released and released[0]["body"]["reason"] == "session ended", f"an ended agent's claim stayed: {released}")
     r = srv.rpc("claim.acquire", {"resources": [srv.uniq("db:")]}, a, validate=False)
     expect(r.status == 400 and r.json.get("code") == "not_found", f"an ended agent claimed: {r!r}")
+
+
+@check("LOCK-11", "HTTP-5")
+def a_first_call_can_be_a_claim(srv):
+    """An agent with no hooks (MCP only) whose first call is a claim is registered with it."""
+    res = srv.uniq("db:first")
+    before = srv.version()
+    if srv.profile == "local":
+        r = srv.ok("claim.acquire", {"kind": "cursor", "cwd": f"/conformance/{srv.uniq('mcp-only')}", "resources": [res]})
+        expect(r["granted"] is True, f"a first contact's claim: {r}")
+    else:
+        from .checks_remote import mcp
+
+        t, _ = srv.token("mcp-only", "agent")
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "state_claim", "arguments": {"resources": [res]}}}
+        r = mcp(srv, t, call, kind="cursor")
+        res_ = (r.json or {}).get("result") or {}
+        expect(r.status == 200 and not res_.get("isError"), f"a first contact's claim over MCP: {r!r}")
+    evs = srv.events_since(before)
+    got = [e for e in evs if e["body"]["type"] == "claim_acquired" and e["body"]["claim"]["resource"] == res]
+    expect(got, f"no claim for a first contact: {[e['body']['type'] for e in evs]}")
+    holder = got[0]["body"]["claim"]["agent"]
+    seen = [e for e in evs if e["body"]["type"] == "agent_seen" and e["body"]["agent"] == holder]
+    expect(seen and seen[0]["seq"] < got[0]["seq"], f"the claimant {holder} was not registered before its claim")
