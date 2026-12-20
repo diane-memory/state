@@ -44,19 +44,6 @@ task; others get 403 or 400.
 **Recommendation.** Add the check for `status` and `assignee` changes and keep `note` open to
 everyone.
 
-## Q10. Claims by unknown agents block claims but not edits
-
-**Code.** `claim.acquire` checks every held claim (LOCK-1). The edit check in `PreToolUse`
-(LOCK-6) counts only claims held by an operator or by an agent that is known and not ended. A
-claim taken through RPC with an `agent` id that no hook ever registered therefore keeps other
-claims out but lets edits through.
-
-**Spec could say.** The two checks use the same set of claims: either both ignore claims of
-unknown or ended holders, or both count them until they expire.
-
-**Recommendation.** Have both ignore holders that are not live (an ended agent's claims are
-released anyway), and have `claim.acquire` refuse an `agent` id that no session registered.
-
 ## Q11. Health and identity answers differ between profiles
 
 **Code.** Local: `GET /v1/health` → `{ok, version, workspaces, skipped_events, …}`; `whoami` →

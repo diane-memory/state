@@ -61,6 +61,9 @@ pub fn run(n: usize) {
     println!("  -> {:.0} hooks/s end-to-end in-process, {} coordination events from {} hooks", n as f64 / el.as_secs_f64(), engine.version(), n);
 
     // atomic claims: acquire + release on distinct resources, plus contention
+    for (kind, id) in [("claude", "claude-bench"), ("codex", "codex-bench")] {
+        engine.commit(id, None, vec![crate::model::Body::AgentSeen { agent: id.into(), kind: kind.into(), name: kind.into(), session: id.into(), cwd: "/bench".into(), repo: None, worktree: None, branch: None }]).unwrap();
+    }
     let mut lat = Vec::new();
     for i in 0..5000 {
         let t = Instant::now();

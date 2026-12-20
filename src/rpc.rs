@@ -910,6 +910,11 @@ fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
 
 fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
+    // a claim holds for an operator or a live session (spec LOCK-12): one for an id no session
+    // registered would keep the others out of nothing, since the edit check ignores it
+    if !crate::reactor::is_operator(&agent) && !engine.read(|s| s.agents.get(&agent).map(|a| a.status != "ended").unwrap_or(false)) {
+        return Err(format!("unknown agent {agent}: no live session registered it, so its claims would hold nothing. Claim from a session State knows (its hooks or MCP server, or with your working directory as `cwd`)."));
+    }
     let resources = res_list(engine, &agent, p, "resources");
     if resources.is_empty() {
         return Err("missing 'resources'".into());

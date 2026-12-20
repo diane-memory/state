@@ -213,7 +213,7 @@ fn postgres_log_round_trip() {
     let t = crate::rpc::call(&engine, "task.create", &json!({"agent": "human", "title": "two", "idem": "k1"})).unwrap();
     let dup = crate::rpc::call(&engine, "task.create", &json!({"agent": "human", "title": "two", "idem": "k1"})).unwrap();
     assert_eq!(dup["duplicate"], json!(true), "{t} {dup}");
-    let claim = crate::rpc::call(&engine, "claim.acquire", &json!({"agent": "a", "resources": ["doc:x"]})).unwrap();
+    let claim = crate::rpc::call(&engine, "claim.acquire", &json!({"agent": "human", "resources": ["doc:x"]})).unwrap();
     assert_eq!(claim["granted"], json!(true));
     let version = engine.version();
     drop(engine);

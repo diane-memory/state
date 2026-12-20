@@ -336,3 +336,21 @@ def an_expired_lease_frees_the_resource(srv):
     expect(rel and rel[0]["body"]["by"] == "system", f"the expired claim was not released by the system: {rel}")
     ren = [e for e in srv.events_since(start - 5) if e["body"]["type"] == "claim_renewed" and e["body"]["id"] == cid]
     expect(all(x["ts"] < c["expires"] for x in ren), f"an expired lease was renewed: {ren}")
+
+
+@check("LOCK-11", "HTTP-5")
+def only_live_holders_claim(srv):
+    a = srv.agent(kind="claude")
+    # an id no session registered (in the cloud, named through the agent's own token)
+    before = srv.version()
+    r = srv.rpc("claim.acquire", {"agent": srv.uniq("nobody"), "resources": [srv.uniq("db:")]}, a, validate=False)
+    expect(r.status == 400 and r.json.get("code") == "not_found" and srv.version() == before, f"a claim by an unknown agent: {r!r}")
+    # an agent's claims go in the step that ends it
+    res = srv.uniq("db:")
+    expect(srv.ok("claim.acquire", {"resources": [res]}, a)["granted"], "a live agent's claim")
+    before = srv.version()
+    a.hook("SessionEnd")
+    released = [e for e in srv.events_since(before) if e["body"]["type"] == "claim_released" and e["body"]["resource"] == res]
+    expect(released and released[0]["body"]["reason"] == "session ended", f"an ended agent's claim stayed: {released}")
+    r = srv.rpc("claim.acquire", {"resources": [srv.uniq("db:")]}, a, validate=False)
+    expect(r.status == 400 and r.json.get("code") == "not_found", f"an ended agent claimed: {r!r}")

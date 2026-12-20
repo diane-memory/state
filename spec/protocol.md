@@ -223,9 +223,16 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   and the waiter is told when it frees.
 - **[LOCK-6]** An agent's edit of a resource is refused (hook `PreToolUse`, section 9.3) while a
   live exclusive claim of another family binds it, held by an operator identity or by an agent
-  that is known and not ended (claim.acquire counts every holder: OPEN_QUESTIONS Q10). A server
+  that is known and not ended (LOCK-11 makes these every holder in the table). A server
   MAY run in advisory mode (State: `STATE_LOCKS=warn`), where
   the edit is allowed with a warning; freezes by operators are refused in either mode.
+- **[LOCK-11]** Both checks (LOCK-1, LOCK-6) count the same claims: those of live holders, an
+  operator identity or a known agent that has not ended. To keep it so, `claim.acquire` MUST
+  refuse a caller that is neither (an `agent` id no session registered, an ended one, or a
+  default identity such as State's `<kind>-anon`) with `not_found`, appending nothing, and the
+  step that ends an agent MUST release its claims (`claim_released`, reason `session ended`).
+  A server MAY ignore holders that are not live in LOCK-1 as well; State need not, since its
+  table holds none.
 
 ### 4.4 Leases and expiry
 
