@@ -189,7 +189,8 @@ their ids as strings.
 | `title` | string, required | Clipped to 120 characters |
 | `body` | string | Clipped to 1200 |
 | `keywords` | list | |
-| `kind` | string | Default `fact` (but see OPEN_QUESTIONS Q4) |
+| `note_kind` | string | The note's kind (`fact`, `gotcha`, …). Default `fact` |
+| `kind` | string | *Deprecated* as the note's kind, used when `note_kind` is absent; it also names the caller's kind (RPC-2). Removed in 0.2 |
 | `anchors` | list of resources | Anchored to their current contract |
 | `derived_from` | list | |
 | `importance` | 0–5 | Default 3 |
@@ -204,6 +205,8 @@ Params: `query`, `limit` (default 8), `all` (include invalid and archived). Resu
 `{memories: [{id, title, body, status, why_stale, score, by, anchors}], decisions: [{id, title,
 rationale}]}`.
 - **[M-MEM-2]** A live note whose title shares words with the query is found.
+- **[M-MEM-3]** The note's kind is `note_kind` when given, else the deprecated `kind`, else `fact`.
+  A server MUST accept both names in 0.1. A client SHOULD send `note_kind`.
 
 ### `memory.status` — caller. Durable.
 Params: `id`, `status` (`active`, `stale`, `invalid`, `archived`; required), `reason`. `active`
@@ -254,9 +257,10 @@ several and `all_matching` is not set.
 ## 8. Conflicts
 
 ### `conflict.open` — caller. Durable.
-Params: `title` (required), `detail`, `kind` (default `issue`; but see OPEN_QUESTIONS Q4),
-`severity` (default `warn`), `agents` (others involved), `resources`, `refs`. The key is
-`manual:<kind>:<refs joined by ,>`. Result `{id}`, or `{id, duplicate: true}` when a conflict with
+Params: `title` (required), `detail`, `conflict_kind` (default `issue`; `kind` is accepted in its
+place and *deprecated*, since it also names the caller's kind), `severity` (default `warn`),
+`agents` (others involved), `resources`, `refs`. The key is `manual:<conflict kind>:<refs joined
+by ,>`. Result `{id}`, or `{id, duplicate: true}` when a conflict with
 that key is open. Appends `conflict_opened`.
 - **[M-CONF-1]** The id is `x<base36 seq>`; opening the same kind and refs while it is open
   answers the same id with `duplicate: true`.
@@ -265,6 +269,8 @@ that key is open. Appends `conflict_opened`.
 Params: `id` (required), `note`. Result `{ok: true}`, or `{ok: true, already: true}` if it was
 not open. Appends `conflict_resolved`. Errors: unknown conflict.
 - **[M-CONF-2]** Afterwards the conflict's status is `resolved`, with `resolved_by` the caller.
+- **[M-CONF-3]** The conflict's kind is `conflict_kind` when given, else the deprecated `kind`,
+  else `issue`. A server MUST accept both names in 0.1.
 
 ## 9. Interventions (operator)
 

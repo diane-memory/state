@@ -22,6 +22,9 @@
     "detail": {
      "type": "string"
     },
+    "conflict_kind": {
+     "type": "string"
+    },
     "severity": {
      "type": "string"
     },

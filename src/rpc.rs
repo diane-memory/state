@@ -454,7 +454,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "conflict.open" => {
             let agent = caller(engine, p)?;
             let refs = list(p, "refs");
-            let key = format!("manual:{}:{}", ps(p, "kind").unwrap_or("issue"), refs.join(","));
+            let kind = ps(p, "conflict_kind").or_else(|| ps(p, "kind")).unwrap_or("issue").to_string();
+            let key = format!("manual:{kind}:{}", refs.join(","));
             if let Some(c) = engine.read(|s| s.open_conflict_by_key(&key).map(|c| c.id.clone())) {
                 return Ok(json!({"id": c, "duplicate": true}));
             }
@@ -463,7 +464,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let c = Conflict {
                 id: String::new(),
                 key,
-                kind: ps(p, "kind").unwrap_or("issue").to_string(),
+                kind,
                 severity: ps(p, "severity").unwrap_or("warn").to_string(),
                 title: req(p, "title")?.to_string(),
                 detail: ps(p, "detail").unwrap_or("").to_string(),
@@ -1138,7 +1139,8 @@ fn remember(engine: &Arc<Engine>, p: &Value) -> R {
         title,
         body,
         keywords: list(p, "keywords"),
-        kind: ps(p, "kind").unwrap_or("fact").to_string(),
+        // `kind` here is deprecated (spec M-MEM-2): it also names the caller's kind
+        kind: ps(p, "note_kind").or_else(|| ps(p, "kind")).unwrap_or("fact").to_string(),
         anchors,
         derived_from: list(p, "derived_from"),
         status: "active".into(),

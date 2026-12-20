@@ -234,7 +234,13 @@ fn route(name: &str, args: &Value) -> (String, Value) {
             (format!("task.{action}"), p)
         }
         "state_decide" => ("decision.record".into(), p),
-        "state_remember" => ("memory.remember".into(), p),
+        "state_remember" => {
+            // the caller's `kind` (filled in for every call) is not the note's
+            if p.get("note_kind").is_none() {
+                p["note_kind"] = json!("fact");
+            }
+            ("memory.remember".into(), p)
+        }
         "state_recall" => ("memory.recall".into(), p),
         "state_deps" => ("deps.of".into(), p),
         "state_link" => ("edge.add".into(), p),
@@ -458,5 +464,8 @@ mod tests {
         assert_eq!((&p["text"], &p["resources"]), (&json!("rename f10"), &json!(["src/m10.ts"])));
         let (_, p) = route("state_remember", &json!({"text": "f10 is now computeTen. Importers updated."}));
         assert_eq!(p["title"], json!("f10 is now computeTen"));
+        // the caller's kind, filled in for every call, does not become the note's (spec M-MEM-3)
+        let (_, p) = route("state_remember", &json!({"title": "t", "body": "b", "kind": "claude"}));
+        assert_eq!(p["note_kind"], json!("fact"));
     }
 }

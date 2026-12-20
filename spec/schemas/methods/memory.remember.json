@@ -35,6 +35,9 @@
       }
      ]
     },
+    "note_kind": {
+     "type": "string"
+    },
     "anchors": {
      "anyOf": [
       {

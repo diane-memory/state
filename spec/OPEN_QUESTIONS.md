@@ -18,20 +18,6 @@ concerns it.
 **Recommendation.** Keep it for 0.1 and state it plainly (done in protocol.md §12); revisit when
 workspaces mix people who should not read each other's notes.
 
-## Q4. `kind` means two things in `memory.remember` and `conflict.open`
-
-**Code.** `kind` is the caller's agent kind (RPC-2) and also the kind of a memory note (`fact`,
-`gotcha`, …) or of a conflict (`issue`, …). The MCP server fills in the caller's identity,
-including `kind: "claude"`, so a note remembered through MCP gets the kind `claude` and a
-conflict opened through MCP gets `manual:claude:…` as its key; a caller who passes `kind: "gotcha"`
-with `cwd` is resolved as an agent of kind `gotcha`.
-
-**Spec could say.** Name the note's and the conflict's kind differently (`note_kind`,
-`conflict_kind`) and keep `kind` for the caller only.
-
-**Recommendation.** Add the new names, accept the old ones when `agent` is given, and deprecate
-the overloaded use in 0.2.
-
 ## Q8. `task.update` has no ownership check
 
 **Code.** Any caller may change any task's status or assignee, including a task claimed by

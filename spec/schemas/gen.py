@@ -207,7 +207,7 @@ METHODS = {
     "decision.status": m({"id": S, "status": {"enum": ["active", "superseded", "revoked", "rejected"]}}, {"by": S}, OKR, caller=True),
     "decision.list": m(None, {"all": B}, arr(ref("Decision"))),
     # memory
-    "memory.remember": m({"title": S}, {"body": S, "keywords": LIST, "kind": S, "anchors": LIST, "derived_from": LIST, "importance": I},
+    "memory.remember": m({"title": S}, {"body": S, "keywords": LIST, "note_kind": S, "kind": S, "anchors": LIST, "derived_from": LIST, "importance": I},
                          {"anyOf": [obj({"id": opt(S), "merged": {"const": False}}), obj({"id": S, "merged": {"const": True}, "similarity": N})]}, caller=True),
     "memory.recall": m(None, {"query": S, "limit": I, "all": B}, obj({
         "memories": arr(obj({"id": S, "title": S, "body": S, "status": S, "score": N, "by": arr(), "anchors": arr()}, {"why_stale": opt(S)})),
@@ -223,7 +223,7 @@ METHODS = {
     "notify.ack": m(None, {"ids": LIST}, obj({"acked": I}), caller=True),
     "note.send": m({"text": S}, {"to": S, "all_matching": B, "from": S, "by": S}, obj({"ok": {"const": True}, "text": S}), caller=True),
     # conflicts
-    "conflict.open": m({"title": S}, {"detail": S, "severity": S, "agents": LIST, "resources": LIST, "refs": LIST},
+    "conflict.open": m({"title": S}, {"detail": S, "conflict_kind": S, "kind": S, "severity": S, "agents": LIST, "resources": LIST, "refs": LIST},
                        obj({"id": opt(S)}, {"duplicate": B}), caller=True),
     "conflict.resolve": m({"id": S}, {"note": S}, obj({"ok": {"const": True}}, {"already": B}), caller=True),
     # interventions

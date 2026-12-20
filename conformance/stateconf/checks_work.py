@@ -140,6 +140,22 @@ def memory(srv):
     expect(srv.rpc("memory.status", {"id": r["id"], "status": "gone"}, a, validate=False).status == 400, "bad status")
 
 
+@check("M-MEM-3", "M-CONF-3")
+def object_kinds_apart_from_the_callers(srv):
+    a = srv.agent(kind="claude")
+    mems = lambda: srv.snapshot()["state"]["memories"]
+    m1 = srv.ok("memory.remember", {"title": srv.uniq("A gotcha about tabs"), "body": "x", "note_kind": "gotcha"}, a)["id"]
+    m2 = srv.ok("memory.remember", {"title": srv.uniq("An old-style gotcha"), "body": "y", "kind": "gotcha"}, a)["id"]
+    m3 = srv.ok("memory.remember", {"title": srv.uniq("A plain fact"), "body": "z"}, a)["id"]
+    got = mems()
+    expect([got[m]["kind"] for m in (m1, m2, m3)] == ["gotcha", "gotcha", "fact"], f"note kinds: {[got[m]['kind'] for m in (m1, m2, m3)]}")
+    for params, want in [({"conflict_kind": "schema"}, "schema"), ({"kind": "legacy"}, "legacy"), ({}, "issue")]:
+        refs = [srv.uniq("ref")]
+        x = srv.ok("conflict.open", dict(params, title="t", refs=refs), a)["id"]
+        c = srv.snapshot()["state"]["conflicts"][x]
+        expect(c["kind"] == want and c["key"] == f"manual:{want}:{refs[0]}", f"conflict kind {params}: {c}")
+
+
 @check("M-EDGE-1", "AUTH-C5")
 def edges(srv):
     a = srv.agent()

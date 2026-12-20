@@ -149,7 +149,7 @@ fn process(engine: &Arc<Engine>, job: Job, offsets: &mut HashMap<String, u64>, l
     }
     for k in ks {
         let title = clip(&k, 80);
-        let _ = call("memory.remember", json!({"agent": agent, "title": title, "body": k, "kind": "fact"}));
+        let _ = call("memory.remember", json!({"agent": agent, "title": title, "body": k, "note_kind": "fact"}));
     }
     if llm_mode().is_none() {
         return;
@@ -191,12 +191,12 @@ Transcript:\n{delta}"
         );
         if let (Ok(r), Some(contra)) = (r, d["contradicts"].as_array()) {
             for c in contra.iter().filter_map(|c| c.as_str()) {
-                let _ = call("conflict.open", json!({"agent": agent, "kind": "contradiction", "title": format!("{} may contradict {c}", r["id"].as_str().unwrap_or("?")), "detail": d["title"], "refs": [r["id"], c]}));
+                let _ = call("conflict.open", json!({"agent": agent, "conflict_kind": "contradiction", "title": format!("{} may contradict {c}", r["id"].as_str().unwrap_or("?")), "detail": d["title"], "refs": [r["id"], c]}));
             }
         }
     }
     for k in v["knowledge"].as_array().cloned().unwrap_or_default() {
-        let _ = call("memory.remember", json!({"agent": agent, "title": k["title"], "body": k["body"], "keywords": k["keywords"], "anchors": k["files"], "kind": "fact"}));
+        let _ = call("memory.remember", json!({"agent": agent, "title": k["title"], "body": k["body"], "keywords": k["keywords"], "anchors": k["files"], "note_kind": "fact"}));
     }
 }
 
