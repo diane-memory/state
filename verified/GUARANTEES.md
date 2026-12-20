@@ -12,7 +12,7 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 | 0 | [Two claims conflict exactly when some file is covered by both](#0-lock-overlap) | Proved |
 | 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
 | 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State can take on its table, a table read from a snapshot included: the table is a type whose only changes are the proved steps |
-| 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions and for how an agent's work links it to a file; what feeds them (the index's dependents, State's records) tested; reaches direct dependents only |
+| 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions, for how an agent's work links it to a file, for the claims it holds and for the session family keys; what else feeds them (the index's dependents, touch times, plans) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
 | 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
 | 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Proved for every secret of the formats State knows; how characters are read, tested on every Unicode character |
@@ -220,8 +220,10 @@ everyone as one family.
   time it is read, which is after every claim joined on that machine's clock; an edge whose clock
   is behind the cloud's may refuse a table the cloud built, and then folds the cloud's log from
   its start.
-- How State builds a `Held`: `State::family_key` (tested to be equal exactly when `same_family`
-  says so), `serial` and `is_operator`. A claim's family is read when it is checked. Families only
+- How State builds a `Held`: `serial`, `is_operator` and `Agent::family`. The family key itself
+  is proved (guarantee 3, `guarantees/families`): two are equal exactly when the kinds and the
+  top-level sessions are; before finding 22 a NUL in a kind or a session
+  could make two families share one. A claim's family is read when it is checked. Families only
   ever merge (an agent State didn't know joins its session's family when it is seen; agents are
   never removed, and an agent's id comes from its kind and session), and a merge can't make two
   claims conflict.
@@ -242,12 +244,15 @@ where it differs from the everyday reading.
 **Where.** The reactor's `ContractChanged` arm (`src/reactor.rs`) gathers the files that depend on
 the changed one (from the index, declared `depends_on`/`uses` edges, and the APIs it serves). For
 every agent on each file and on the changed file itself, `agents_on` asks
-[`routing.rs`](../src/routing.rs) how the agent's work links it there: `holds` (a live claim
-covering the file), `plans` (a stated plan that overlaps it) and `link` (the strongest link, by the
+[`routing.rs`](../src/routing.rs) how the agent's work links it there: `holds` (a live claim of the
+agent's in the lock table covering the file), `plans` (a stated plan that overlaps it) and `link` (the strongest link, by the
 time rule). Then `reaches` decides whether the agent's links reach the change at all,
 `offered_for_the_file` which link to the changed file counts, and `tells` (in `contract_notice`)
 whether it is told. These are pure functions State runs; the proof is in
-[`guarantees/routing`](guarantees/routing).
+[`guarantees/routing`](guarantees/routing). Who is of the author's session family is decided by
+comparing family keys, `State::family_key`, which [`families.rs`](../src/families.rs) builds: the
+proof that two keys are equal exactly when the families are one is in
+[`guarantees/families`](guarantees/families), and `State::same_family` is that equality.
 
 **The exact statement** (tested on State, `src/routing_test.rs`). A change to `res` by `author`
 tells an agent at that moment exactly when all of these hold:
@@ -265,16 +270,20 @@ tells an agent at that moment exactly when all of these hold:
 Later, an agent that reads or edits `res` or a file that depends on it hears of a change from the
 last two hours on that touch.
 
-**Proved** (`bazel build //routing`, exit 0, no axioms):
+**Proved** (`bazel build //routing //families`, exit 0, no axioms):
 
 | Statement | |
 |---|---|
-| `holds` | true exactly when one of the agent's claims lives at `now` and covers the file (`Covers`, guarantee 0) |
+| `holds` | true exactly when one of the claims in the lock table is the agent's, lives at `now` and covers the file (`Covers`, guarantee 0) |
 | `plans` | true exactly when one of the files the agent said it is about to change overlaps the file (`Overlap`) |
 | `link` | a live claim, else an edit since `since`, else a read since then, else a plan while the session is active, else none: exactly one case of `LinkIs` holds, and the answer is its link |
 | `reaches` | true exactly when some dependent links the agent, or the changed file does and the agent is offered the news through it (`Reaches`) |
 | `offered_for_the_file` | true for every link but an edit in the very copy where the file changed |
 | `tells` | true exactly when the recipient isn't of the author's session family, wasn't told yet, is live, and doesn't edit the changed file in the copy where it changed |
+| `kept` | an agent's id keeps of its kind exactly its first 20 ASCII letters, digits and `_` (`Kept`, protocol ID-2) |
+| `known`, `stranger` | a known agent's family key is a 2 for each byte of its kind, a NUL, its kind and its top-level session; an unknown agent's is the byte 1 and its id |
+| `known_keys` | two known agents' keys are equal exactly when their kinds and their top-level sessions are (protocol ID-4) |
+| `known_not_stranger`, `stranger_keys` | a known agent's key is never an unknown one's; two unknown agents' keys are equal exactly when they are the same agent |
 | `link_does_not_matter` | for every link the reactor offers, `tells` is the same as for any other: which link is picked as the strongest decides what the notice says, never whether the agent is told |
 
 So, for each agent the reactor finds on the changed file or a dependent, whether it is told is the
@@ -283,14 +292,18 @@ statement above, but for what stays trusted below.
 Refused on purpose: the author compared the wrong way round, the "told already" check left out,
 the check on the copy that doesn't ask whether the link is the changed file; only readers and
 planners offered the file, no one in the changed copy offered, the same-copy editor offered too;
-`holds` without its liveness test, skipping the last claim, or asking for an overlap instead of
-cover; `plans` skipping the last file; `link` putting a read before an edit, not counting an edit
+`holds` without its liveness test, skipping the last claim, asking for an overlap instead of
+cover, not asking whose the claim is, or asking for anyone's but the agent's; `kept` keeping a dash,
+every byte or 21 of them, or skipping the first; a key without its NUL, with the kind and the
+session swapped, or a stranger's without its mark; `plans` skipping the last file; `link` putting a read before an edit, not counting an edit
 at `since`, or counting the plan of a session that isn't active; `reaches` skipping the last
 dependent, or letting the file reach an agent that isn't offered the news through it.
 
 **Tested** (`src/routing_test.rs`):
 
-- `rattle_copy_is_verbatim`: the six functions and `Claimed` are State's.
+- `rattle_copy_is_verbatim`: the six functions and `Claimed` are State's;
+  `rattle_copy_of_the_family_keys_is_verbatim`: `id_byte`, `kept`, `known` and `stranger` are,
+  and `State::family_key` and `same_family` are built on them.
 - `link_and_reaches_are_the_statement`: `link` and `reaches` on every input over small sets.
 - `the_link_never_decides_who_is_told`: `link_does_not_matter` on every input.
 - `state_tells_exactly_whom_the_statement_says`: 120 workspaces, each with seven sessions (some
@@ -305,15 +318,22 @@ dependent, or letting the file reach an agent that isn't offered the news throug
 - `a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family`: the claimer
   and the editor in another copy are told, each with its own text; the editor in the changed copy
   and the author's subagent are not.
-- `family_keys_are_equal_exactly_for_one_family`: the strings `tells` compares are equal exactly
-  when `same_family` says so, on every pair of a mixed set.
+- `family_keys_are_equal_exactly_for_one_family`: on every pair of a mixed set, kinds and sessions
+  with a NUL, a 1 or a dash among them, the keys, `same_family` and `in_family` (for an agent not in
+  the log yet) agree with the statement: both known with the same kind and top-level session,
+  or the same unknown agent.
+- `an_id_keeps_what_it_kept`: `kept` keeps what agent ids kept before it, on 20,000 random kinds and
+  around every Unicode character, so the ids State gave its agents stay theirs.
+- `a_nul_in_a_kind_makes_no_one_family`: finding 22; a session whose kind holds a NUL is kept out
+  of another family's migration.
 - `a_claim_that_ran_out_or_a_quiet_plan_links_no_one`: a claim whose lease ran out, and a plan
   of a session gone idle, link no one to a change.
 
 **What stays trusted.** What the reactor feeds the proved functions: the index's dependents (the
-import graph and the APIs a file serves or calls, which come from parsing the code), each agent's
-touch times, claims, stated plan and status as State holds them, `live`, `State::family_key`, and
-the diff of export surfaces that decides whether a copy has the new version. The tests cover
+import graph and the APIs a file serves or calls, which come from parsing the code), which agents
+it asks (those who touched the file, hold a claim or stated a plan), each agent's touch times,
+stated plan and status as State holds them, `live`, `Agent::family` (the session before its first
+`/`), and the diff of export surfaces that decides whether a copy has the new version. The tests cover
 them; Rattle doesn't. The time rule and a change made from the recipient's own copy are in the targeted tests,
 not in the random one (every touch there is recent; changes come from no copy).
 

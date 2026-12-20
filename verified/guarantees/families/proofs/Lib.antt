@@ -1,0 +1,149 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Keys
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use Bool, List, Some, cond, false, inl, inr, length, refl, true, ℕ, [], ◌++◌, ◌∷◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Prim.Native.Nat use suc, zero
+from native.List use drop, get_elem?
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+from Rattle.families.crate.needs use kept-loop-i-preserved-goal, kept-returns-goal, known-returns-goal, known-loop-i-preserved-goal
+from Rattle.families.specs use IdByte, Kept, Twos
+
+pub ruleset default_tactic = (auto)
+
+-- ---- Lists
+
+pub app_snoc : {A : Type 0} (xs : List A) (c : A) (ys : List A) → xs ++ (c ∷ ys) ≡ (xs ++ (c ∷ [])) ++ ys
+app_snoc [] c ys = refl
+app_snoc (x ∷ xs) c ys = ap (λ z. x ∷ z) (app_snoc xs c ys)
+
+pub app_assoc : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+app_assoc [] ys zs = refl
+app_assoc (x ∷ xs) ys zs = ap (λ z. x ∷ z) (app_assoc xs ys zs)
+
+pub app_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+app_nil [] = refl
+app_nil (x ∷ xs) = ap (λ z. x ∷ z) (app_nil xs)
+
+pub length_snoc : {A : Type 0} (xs : List A) (c : A) → length (xs ++ (c ∷ [])) ≡ suc (length xs)
+length_snoc [] c = refl
+length_snoc (x ∷ xs) c = ap suc (length_snoc xs c)
+
+-- The byte at `i` starts what is left after dropping `i`.
+pub drop_at : (xs : List ℕ) (i c : ℕ) → get_elem? xs i ≡ Some c → drop i xs ≡ c ∷ drop (suc i) xs
+drop_at [] i c at = absurd (grind_qf only (at))
+drop_at (x ∷ xs) zero c at = ap (λ z. z ∷ xs) (grind_qf only (at))
+drop_at (x ∷ xs) (suc j) c at = drop_at xs j c at
+
+-- Dropping all of a list leaves nothing.
+pub drop_past : (xs : List ℕ) (i : ℕ) → length xs ≤ i → drop i xs ≡ []
+drop_past [] zero le = refl
+drop_past (x ∷ xs) zero le = absurd (omega le)
+drop_past [] (suc j) le = refl
+drop_past (x ∷ xs) (suc j) le = drop_past xs j (omega le)
+
+-- ---- What an id keeps
+
+pub kept_nil : (n : ℕ) → Kept n [] ≡ []
+kept_nil zero = refl
+kept_nil (suc n) = refl
+
+pub kept_id : (n c : ℕ) (r : List ℕ) → 0 < n → IdByte c ≡ true → Kept n (c ∷ r) ≡ c ∷ Kept (n - 1) r
+kept_id zero c r lt e = absurd (omega lt)
+kept_id (suc k) c r lt e =
+    let one : k ≡ suc k - 1 = omega in
+    ap (λ z. cond z (c ∷ Kept k r) (Kept (suc k) r)) e ∙ ap (λ z. c ∷ Kept z r) one
+
+pub kept_skip : (n c : ℕ) (r : List ℕ) → IdByte c ≡ false → Kept n (c ∷ r) ≡ Kept n r
+kept_skip zero c r e = refl
+kept_skip (suc k) c r e = ap (λ z. cond z (c ∷ Kept k r) (Kept (suc k) r)) e
+
+-- An id's bytes are ASCII.
+pub id_small : (c : ℕ) → IdByte c ≡ true → c < 0x80
+id_small c e = grind only (e)
+
+-- ---- The goals
+
+pub kept-loop-i-preserved {𝓁} : kept-loop-i-preserved-goal {𝓁}
+kept-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let b = known.as_bytes-b.result.now in
+    let out = known.loop-i.out in
+    let i = known.loop-i.i in
+    let c = known.element-b.value in
+    let at = drop_at b i c known.element-b.is in
+    let lt : length out < 20 = omega (known.if-len-lt20.is, known.len-then-i-len.ensures.value) in
+    let next : suc i ≡ known.i.result = omega (known.i.is) in
+    let within : known.i.result ≤ length b = omega (known.i.is, known.if-i-len.is, known.len.ensures.value) in
+    let said = known.id_byte.ensures.value in
+    elim known.if-id_byte.branch [
+      | inl way ↦
+          let e : IdByte c ≡ true = sym said ∙ way.if-id_byte.is in
+          let enc = encode_ascii (id_small c e) in
+          let grown : known.if-id_byte.out ≡ out ++ (c ∷ []) =
+              way.out-is ∙ way.push.ensures.value ∙ ap (λ z. out ++ z) enc in
+          let room : 20 - length out - 1 ≡ 20 - length (out ++ (c ∷ [])) = omega (length_snoc out c) in
+          let h : Kept 20 b ≡ (out ++ (c ∷ [])) ++ Kept (20 - length (out ++ (c ∷ []))) (drop known.i.result b) =
+              inv.0 ∙ ap (λ z. out ++ Kept (20 - length out) z) at
+                ∙ ap (λ z. out ++ z) (kept_id (20 - length out) c (drop (suc i) b) (omega lt) e)
+                ∙ app_snoc out c (Kept (20 - length out - 1) (drop (suc i) b))
+                ∙ ap (λ z. (out ++ (c ∷ [])) ++ Kept z (drop (suc i) b)) room
+                ∙ ap (λ z. (out ++ (c ∷ [])) ++ Kept (20 - length (out ++ (c ∷ []))) (drop z b)) next in
+          subst (λ o. (Kept 20 b ≡ o ++ Kept (20 - length o) (drop known.i.result b)) × (length o ≤ 20) × (known.i.result ≤ length b))
+            (sym grown) (h, omega (length_snoc out c, lt), within)
+      | inr way ↦
+          let e : IdByte c ≡ false = sym said ∙ way.if-id_byte.is in
+          let h : Kept 20 b ≡ out ++ Kept (20 - length out) (drop known.i.result b) =
+              inv.0 ∙ ap (λ z. out ++ Kept (20 - length out) z) at
+                ∙ ap (λ z. out ++ z) (kept_skip (20 - length out) c (drop (suc i) b) e)
+                ∙ ap (λ z. out ++ Kept (20 - length out) (drop z b)) next in
+          subst (λ o. (Kept 20 b ≡ o ++ Kept (20 - length o) (drop known.i.result b)) × (length o ≤ 20) × (known.i.result ≤ length b))
+            (sym way.out-is) (h, inv.1, within)
+    ]
+
+pub kept-returns {𝓁} : kept-returns-goal {𝓁}
+kept-returns known =
+    let inv = known.loop-i.invariant in
+    let b = known.as_bytes-b.result.now in
+    let out = known.loop-i.out in
+    let rest : Kept (20 - length out) (drop known.loop-i.i b) ≡ [] = elim known.not-then-i-len.branch [
+        | inl way ↦
+            ap (λ z. Kept (20 - length out) z) (drop_past b known.loop-i.i (omega (way.if-i-len.is, known.len.ensures.value)))
+              ∙ kept_nil (20 - length out)
+        | inr way ↦
+            let none : 20 - length out ≡ 0 = omega (way.if-len-lt20.is, way.len-then-i-len.ensures.value, inv.1) in
+            ap (λ z. Kept z (drop known.loop-i.i b)) none
+      ] in
+    sym (sym (ap (λ z. Kept 20 z) known.as_bytes-b.ensures.same) ∙ inv.0 ∙ ap (λ z. out ++ z) rest ∙ app_nil out)
+
+-- A 2 after `n` of them is `n + 1` of them.
+pub twos_snoc : (n : ℕ) → Twos n ++ (2 ∷ []) ≡ Twos (suc n)
+twos_snoc zero = refl
+twos_snoc (suc n) = ap (λ z. 2 ∷ z) (twos_snoc n)
+
+pub known-loop-i-preserved {𝓁} : known-loop-i-preserved-goal {𝓁}
+known-loop-i-preserved known =
+    let small : 2 < 0x80 = omega in
+    let inv = known.loop-i.invariant in
+    let grown : known.borrow-push.new ≡ Twos known.i.result =
+        known.push.ensures.value ∙ ap (λ z. z ++ Rattle.core.specs.Text.Utf8.encode 2) inv.0
+          ∙ ap (λ z. Twos known.loop-i.i ++ z) (encode_ascii small) ∙ twos_snoc known.loop-i.i
+          ∙ ap Twos (let n : suc known.loop-i.i ≡ known.i.result = omega (known.i.is) in n) in
+    (grown, omega (known.i.is, known.loop-i-test.is, known.len.ensures.value))
+
+pub known-returns {𝓁} : known-returns-goal {𝓁}
+known-returns known =
+    let small : 0 < 0x80 = omega in
+    let inv = known.loop-i.invariant in
+    let k = known.args.kind.now in
+    let f = known.args.family.now in
+    let all : known.loop-i.i ≡ length k = omega (inv.1, known.loop-i-test.is, known.len.ensures.value) in
+    let key : known.loop-i.key ≡ Twos (length k) = inv.0 ∙ ap Twos all in
+    known.push_str-2.ensures.value
+      ∙ ap (λ z. z ++ f) (known.push_str.ensures.value)
+      ∙ app_assoc known.borrow-push-2.new k f
+      ∙ ap (λ z. z ++ (k ++ f)) (known.push-2.ensures.value ∙ ap (λ z. known.loop-i.key ++ z) (encode_ascii small))
+      ∙ sym (app_snoc known.loop-i.key 0 (k ++ f))
+      ∙ ap (λ z. z ++ (0 ∷ (k ++ f))) key

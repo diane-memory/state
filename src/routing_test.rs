@@ -288,14 +288,99 @@ fn family_keys_are_equal_exactly_for_one_family() {
         s.agents.insert(id.clone(), crate::model::Agent { id: id.clone(), kind: kind.into(), session: session.into(), ..Default::default() });
         ids.push(id);
     }
-    // an unknown agent named like a known one's family
+    // kinds and sessions holding a NUL or a 1, which once made two families share a key (finding 22)
+    for (kind, session) in [("claude", "x\0y"), ("claude\0x", "y"), ("\u{1}claude", "s1"), ("claude\u{1}", "s1"), ("cl-aude", "s1"), ("claude", "s1\0")] {
+        let id = format!("{kind}-{session}");
+        s.agents.insert(id.clone(), crate::model::Agent { id: id.clone(), kind: kind.into(), session: session.into(), ..Default::default() });
+        ids.push(id);
+    }
+    // an unknown agent named like a known one's family or key
     ids.push("s1".into());
     ids.push("\0s1".into());
+    ids.push("claude\0s1".into());
+    ids.push("\u{1}claude\0s1".into());
+    // one family exactly when both are known with the same kind and top-level session (protocol
+    // ID-4), or both are the same unknown agent
+    let one = |a: &str, b: &str| match (s.agents.get(a), s.agents.get(b)) {
+        (Some(x), Some(y)) => x.kind == y.kind && x.family() == y.family(),
+        (None, None) => a == b,
+        _ => false,
+    };
     for a in &ids {
         for b in &ids {
-            assert_eq!(s.family_key(a) == s.family_key(b), s.same_family(a, b), "{a:?} {b:?}");
+            assert_eq!(s.family_key(a) == s.family_key(b), one(a, b), "{a:?} {b:?}");
+            assert_eq!(s.same_family(a, b), one(a, b), "{a:?} {b:?}");
+            // and an agent not in the log yet, known by its kind and session (`in_family`)
+            if let Some(y) = s.agents.get(b) {
+                assert_eq!(s.in_family(a, &y.kind, y.family()), s.agents.contains_key(a.as_str()) && one(a, b), "{a:?} {b:?}");
+            }
         }
     }
+}
+
+const FAMILIES_RATTLE: &str = include_str!("../verified/guarantees/families/src/lib.rt");
+const FAMILIES_RUST: &str = include_str!("families.rs");
+
+#[test]
+fn rattle_copy_of_the_family_keys_is_verbatim() {
+    for name in ["id_byte", "kept", "known", "stranger"] {
+        assert_eq!(crate::access_test::body(FAMILIES_RUST, name, false), crate::access_test::body(FAMILIES_RATTLE, name, true), "`{name}` differs from State's");
+    }
+    // and `State::family_key` and `same_family` are those keys
+    let model = include_str!("model.rs");
+    assert!(model.contains("        Some(a) => crate::families::known(&a.kind, a.family()),\n        None => crate::families::stranger(agent),"));
+    assert!(model.contains("        a == b || self.family_key(a) == self.family_key(b)"));
+}
+
+/// An agent's id keeps the same part of its kind as before `families::kept`, on every kind: ids
+/// State gave its agents stay theirs.
+#[test]
+fn an_id_keeps_what_it_kept() {
+    let old = |kind: &str| -> String { kind.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(20).collect() };
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let pieces = ["claude", "codex", "_", "-", " ", "\0", "\u{1}", "é", "日本", "K", "ſ", "abcdefghijklmnopqrstuvwxyz", "0123456789", "Z", "\u{10ffff}"];
+    for _ in 0..20_000 {
+        let mut kind = String::new();
+        for _ in 0..(seed % 6) {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            kind.push_str(pieces[(seed % pieces.len() as u64) as usize]);
+        }
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        assert_eq!(crate::families::kept(&kind), old(&kind), "{kind:?}");
+    }
+    for c in (0..=0x10ffffu32).filter_map(char::from_u32) {
+        let kind = format!("a{c}b");
+        assert_eq!(crate::families::kept(&kind), old(&kind), "{c:?}");
+    }
+}
+
+/// Finding 22: a kind or a session holding a NUL let an agent take another family's key, and with
+/// it a migration that family held. Now it is a family of its own.
+#[test]
+fn a_nul_in_a_kind_makes_no_one_family() {
+    let dir = std::env::temp_dir().join(format!("state-family-nul-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let engine = crate::engine::Engine::open(&dir).unwrap();
+    let mut ids = Vec::new();
+    for (kind, session) in [("claude", "x\0y"), ("claude\0x", "y")] {
+        let a = crate::hooks::agent_id(kind, session);
+        engine.commit(&a, None, vec![Body::AgentSeen { agent: a.clone(), kind: kind.into(), name: "claude".into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
+        ids.push(a);
+    }
+    assert!(!engine.read(|s| s.same_family(&ids[0], &ids[1])));
+    let migration = "file:/r/server/migrations/0001.sql".to_string();
+    let now = crate::model::now_ms();
+    let mut denied = Vec::new();
+    for a in &ids {
+        let (mut d, mut w) = (Vec::new(), Vec::new());
+        engine.commit_if(a, |s| crate::rpc::claim_bodies(s, a, std::slice::from_ref(&migration), "exclusive", 300, false, false, "", now, &mut d, &mut w)).unwrap();
+        denied.push(!d.is_empty());
+    }
+    assert_eq!(denied, [false, true], "the second family is kept out of the first's migration");
+    assert_eq!(engine.read(|s| s.claims.len()), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// One rule for what links an agent to a change. A read or an edit counts for two hours; a claim
@@ -329,3 +414,4 @@ fn a_claim_that_ran_out_or_a_quiet_plan_links_no_one() {
     assert_eq!(told, [holds.clone(), planning.clone()].into_iter().collect::<BTreeSet<_>>(), "ran out {ran_out}, quiet {quiet}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+

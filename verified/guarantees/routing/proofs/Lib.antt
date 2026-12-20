@@ -7,10 +7,11 @@ from RattleGenerated.Prelude use Bool, false, inl, inr, refl, true, ◌↔◌, �
 from std.Path use sym, ◌∙◌
 from std.Bool use false≢true
 from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
-from Rattle.routing.crate.needs use tells-returns-goal, holds-returns-goal, plans-returns-goal, reaches-returns-goal
-from Rattle.routing.specs use EDITS, Theirs
+from Rattle.routing.crate.needs use tells-returns-goal, holds-returns-goal, holds-returns-then-claim_covers-goal, holds-loop-i-preserved-goal, plans-returns-goal, reaches-returns-goal
+from std.Path use subst
+from Rattle.routing.specs use Covers, EDITS, Theirs
 from native.List use get_elem?, get_elem?-eq-none
-from RattleGenerated.Prelude use length, ◌<◌, ◌≤◌, ◌⊎◌, []
+from RattleGenerated.Prelude use Some, length, ◌<◌, ◌<ℤ◌, ◌≤◌, ◌⊎◌, []
 
 pub ruleset default_tactic = (auto)
 
@@ -47,13 +48,40 @@ tells-returns known =
           ])
     ]
 
--- The loop ran past the last claim, and none lives and covers the file.
+-- The claim at `i` is the agent's, lives and covers the file.
+pub holds-returns-then-claim_covers {𝓁} : holds-returns-then-claim_covers-goal {𝓁}
+holds-returns-then-claim_covers known =
+    let e = text_eq-eq known.element-claims.value.holder.now known.args.agent.now in
+    said_yes refl
+      ( known.loop-i.i, known.element-claims.value, known.element-claims.is
+      , e.0 (sym known.eq.ensures.value ∙ known.if-eq.is)
+      , known.if-expires-now.is
+      , known.claim_covers.ensures.value.0 known.if-claim_covers.is )
+
+-- The claim at `i` is another's, ran out, or doesn't cover the file: none before `i + 1` holds it.
+pub holds-loop-i-preserved {𝓁} : holds-loop-i-preserved-goal {𝓁}
+holds-loop-i-preserved known = λ j lt c gc hc lc cc.
+    let cases : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i) = omega (lt, known.i.is) in
+    elim cases [
+      | inl before ↦ known.loop-i.invariant j before c gc hc lc cc
+      | inr same ↦
+          let g : get_elem? known.args.claims.now known.loop-i.i ≡ Some c = subst (λ z. get_elem? known.args.claims.now z ≡ Some c) same gc in
+          let is : c ≡ known.element-claims.value = grind_qf only (g, known.element-claims.is) in
+          let e = text_eq-eq known.element-claims.value.holder.now known.args.agent.now in
+          elim known.not-then-eq.branch [
+            | inl way ↦ false≢true (sym way.if-eq.is ∙ known.eq.ensures.value ∙ e.1 (subst (λ z. z.holder.now ≡ known.args.agent.now) is hc))
+            | inr (inl way) ↦ absurd (omega (way.if-expires-now.is, subst (λ z. known.args.now <ℤ z.expires) is lc))
+            | inr (inr way) ↦ false≢true (sym way.if-claim_covers.is ∙ way.claim_covers.ensures.value.1 (subst (λ z. Covers z.resource.now known.args.res.now) is cc))
+          ]
+    ]
+
+-- The loop ran past the last claim, and none is the agent's, lives and covers the file.
 pub holds-returns {𝓁} : holds-returns-goal {𝓁}
 holds-returns known =
     said_no refl (λ h.
       let cases : (h.0 < known.loop-i.i) ⊎ (known.loop-i.i ≤ h.0) = omega in
       elim cases [
-        | inl before ↦ known.loop-i.invariant h.0 before h.1 h.2 h.3 h.4
+        | inl before ↦ known.loop-i.invariant h.0 before h.1 h.2 h.3 h.4 h.5
         | inr after ↦
             let past : length known.args.claims.now ≤ h.0 = omega in
             grind_qf only (get_elem?-eq-none known.args.claims.now past, h.2)

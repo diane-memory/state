@@ -31,21 +31,22 @@ pub fn tells(author: Option<&str>, recipient: &str, already: bool, live: bool, s
     !theirs && !already && live && !(same_copy && dep_is_res && how == "edits")
 }
 
-/// A claim an agent holds, as the routing sees it: what it covers, and until when.
+/// A claim in the lock table, as the routing sees it: who holds it, what it covers, and until when.
 #[derive(Clone, Copy)]
 pub struct Claimed<'a> {
+    pub holder: &'a str,
     pub resource: &'a str,
     pub expires: i64,
 }
 
-/// Whether one of an agent's `claims` lives at `now` and covers `res`.
+/// Whether one of the `claims` in the table is `agent`'s, lives at `now` and covers `res`.
 #[total]
-pub fn holds(claims: &[Claimed], res: &str, now: i64) -> bool
-    ensures { (result ≡ true) ↔ specs.Holds claims.now res.now now }
+pub fn holds(claims: &[Claimed], agent: &str, res: &str, now: i64) -> bool
+    ensures { (result ≡ true) ↔ specs.Holds claims.now agent.now res.now now }
 {
     let mut i = 0;
     while i < claims.len() {
-        if claims[i].expires > now && claim_covers(claims[i].resource, res) {
+        if claims[i].holder == agent && claims[i].expires > now && claim_covers(claims[i].resource, res) {
             return true;
         }
         i += 1;

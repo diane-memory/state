@@ -13,8 +13,7 @@ use std::sync::Arc;
 pub fn agent_id(kind: &str, session: &str) -> String {
     // hash the whole id: time-prefixed session ids (UUIDv7) share their first characters; 10 hex
     // digits keep ids unique across many machines sharing one workspace
-    let kind: String = kind.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(20).collect();
-    format!("{kind}-{}", &crate::index::hash_hex(session.as_bytes())[..10])
+    format!("{}-{}", crate::families::kept(kind), &crate::index::hash_hex(session.as_bytes())[..10])
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {

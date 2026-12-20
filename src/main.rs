@@ -31,6 +31,7 @@ mod deadlock;
 mod edge;
 mod engine;
 mod errors;
+mod families;
 mod feed;
 mod git;
 mod hooks;
