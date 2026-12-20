@@ -64,15 +64,3 @@ readable payload gets an explicit allow. An unreadable one gets `{}` for `antigr
 
 **Recommendation.** Check what Antigravity does with `{}`; if it is not an allow, answer the
 explicit allow there too. The conformance suite checks only the native kinds.
-
-## Q14. Two meanings of `version`
-
-**Code.** `log.after` and `log.snapshot` report the last *durable* seq; `state.wait` (without
-`events`) and the stream report the last *applied* seq, which may be ahead for a moment. A client
-that waits with `state.wait` and then reads `log.after` from the version it got may see fewer
-events than it expected.
-
-**Spec could say.** Every `version` a server reports is the last durable seq.
-
-**Recommendation.** Make `state.wait` and the stream wait for durability before answering, as
-`log.after` does.

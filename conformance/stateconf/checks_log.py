@@ -73,6 +73,18 @@ def durable_answers_and_the_snapshot(srv):
     expect(isinstance(snap["boot"], int) and snap["boot"] == srv.log_after(v, 1)["boot"], "boot differs between calls")
 
 
+@check("LOG-10")
+def reported_versions_are_in_the_log(srv):
+    a = srv.agent()
+    for _ in range(5):
+        a.claim(srv.uniq("db:durable"))
+        for v in [srv.ok("state.wait", {"since": 0, "timeout_s": 1}, a)["version"], (srv.health().json or {}).get("version")]:
+            if v is None:
+                continue
+            evs = srv.log_after(v - 1, 1)["events"]
+            expect(evs and evs[0]["seq"] == v, f"version {v} is not in the log: {evs}")
+
+
 @check("M-WAIT-1")
 def waiting_for_the_next_step(srv):
     a = srv.agent()

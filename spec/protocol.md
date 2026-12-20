@@ -88,6 +88,10 @@ The **state** of a workspace is the fold of its log: `state = fold(apply, empty,
   own `seq` and `ts`, never the clock, the environment, randomness, the file system or the
   network, and iterates containers in a fixed order. (Guarantee 4, section 11.5.)
 - **[LOG-9]** After `apply`, the state's `version` MUST equal the event's `seq`.
+- **[LOG-10]** Every `version` a server reports (in answers, health and the stream) MUST be one
+  the durable log holds: a client that reads `log.after` from it never misses events below it.
+  `state.wait` counts only durable steps as passing `since`, and the stream announces a step
+  once it is durable.
 
 ### 2.4 Ids
 

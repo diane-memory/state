@@ -313,8 +313,7 @@ notifications, touches, files, notes, contract_changes, snoozed`), after waiting
 Params: `since` (default 0), `timeout_s` (default 25, max 55; remote MCP: max 10), `events`
 (bool). Holds the request until the version passes `since` or the timeout. Result with
 `events`: as `log.after`; else `{version, changes: [string], total, attention: n}`.
-The `version` it reports is the last applied seq, which may briefly be ahead of the last durable
-one that `log.after` reports (OPEN_QUESTIONS Q14).
+The `version` it reports is durable ([LOG-10]): `log.after` holds every event up to it.
 - **[M-WAIT-1]** If the version is already past `since`, it answers at once; otherwise it answers
   within a bounded time after the next step, or at the timeout.
 

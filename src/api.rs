@@ -174,9 +174,12 @@ pub async fn rpc_body(e: St, body: Value) -> Response {
         }
         let e2 = e.clone();
         let res = tokio::task::spawn_blocking(move || {
+            // the version answered is one the log holds (spec LOG-10)
+            e2.wait_durable(e2.version(), 2_000);
+            let version = e2.durable_seq();
             let changes = crate::rpc::call(&e2, "state.changes", &params)?;
             let attention = crate::view::attention(&e2);
-            Ok::<Value, String>(json!({"version": e2.version(), "changes": changes["changes"], "total": changes["total"], "attention": attention.len()}))
+            Ok::<Value, String>(json!({"version": version, "changes": changes["changes"], "total": changes["total"], "attention": attention.len()}))
         })
         .await;
         return match res {
@@ -229,10 +232,18 @@ async fn stream(AxState(hub): AxState<Hb>, axum::extract::Query(q): axum::extrac
 
 pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
     let rx = e.bus.subscribe();
-    let s = futures_util::stream::unfold(rx, |mut rx| async move {
+    let s = futures_util::stream::unfold((rx, e), |(mut rx, e)| async move {
         loop {
             match rx.recv().await {
-                Ok(msg) => return Some((Ok(SseEvent::default().data(msg)), rx)),
+                Ok(msg) => {
+                    // a step is announced once the log holds it (spec LOG-10)
+                    let v = serde_json::from_str::<Value>(&msg).ok().and_then(|m| m["v"].as_u64()).unwrap_or(0);
+                    if e.durable_seq() < v {
+                        let e2 = e.clone();
+                        let _ = tokio::task::spawn_blocking(move || e2.wait_durable(v, 5_000)).await;
+                    }
+                    return Some((Ok(SseEvent::default().data(msg)), (rx, e)));
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return None,
             }
@@ -242,7 +253,7 @@ pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
 }
 
 async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
-    Json(json!({"ok": true, "protocol": PROTOCOL, "version": hub.local.version(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped}))
+    Json(json!({"ok": true, "protocol": PROTOCOL, "version": hub.local.durable_seq(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped}))
 }
 
 pub fn router(hub: Hb) -> Router {

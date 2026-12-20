@@ -229,11 +229,12 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "state.wait" => {
             let since = p.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
             let until = std::time::Instant::now() + std::time::Duration::from_secs(p.get("timeout_s").and_then(|v| v.as_u64()).unwrap_or(25).min(55));
-            while engine.version() <= since && std::time::Instant::now() < until {
+            // only what the log holds counts as a change (spec LOG-10)
+            while engine.durable_seq() <= since && std::time::Instant::now() < until {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             let c = changes(engine, &json!({"agent": p.get("agent"), "kind": p.get("kind"), "cwd": p.get("cwd"), "since": since}))?;
-            Ok(json!({"version": engine.version(), "changes": c["changes"], "total": c["total"], "attention": crate::view::attention(engine).len()}))
+            Ok(json!({"version": engine.durable_seq(), "changes": c["changes"], "total": c["total"], "attention": crate::view::attention(engine).len()}))
         }
         "state.graph" => {
             let idx = engine.index.read().unwrap();
@@ -257,7 +258,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             };
             // `open: false` (the MCP server, for its replies): only a seat that is already open
             let open = p.get("open").and_then(|v| v.as_bool()).unwrap_or(true);
-            Ok(crate::feed::take(engine, &key, mode, None, open).unwrap_or_else(|| json!({"text": "", "messages": 0, "fyi": 0, "version": engine.version()})))
+            Ok(crate::feed::take(engine, &key, mode, None, open).unwrap_or_else(|| json!({"text": "", "messages": 0, "fyi": 0, "version": engine.durable_seq()})))
         }
         "state.value" => Ok(crate::view::value(engine, p.get("days").and_then(|v| v.as_f64()).unwrap_or(7.0))),
         "agent.whoami" => Ok(json!({"agent": caller(engine, p)?})),
@@ -1178,7 +1179,7 @@ fn pending_text(engine: &Engine, agent: &str) -> Vec<String> {
 fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
     // reading must not consume anyone's messages
-    Ok(json!({"text": hooks::briefing_sized(engine, &agent, 30, 16_000), "version": engine.version()}))
+    Ok(json!({"text": hooks::briefing_sized(engine, &agent, 30, 16_000), "version": engine.durable_seq()}))
 }
 
 /// Is this event relevant to `agent`? Significant kinds only; raw traces never appear here.
@@ -1302,7 +1303,7 @@ fn sync(engine: &Arc<Engine>, p: &Value) -> R {
     if text.is_empty() {
         text.push("No new changes affecting you.".into());
     }
-    Ok(json!({"version": engine.version(), "agent": agent, "text": text.join("\n")}))
+    Ok(json!({"version": engine.durable_seq(), "agent": agent, "text": text.join("\n")}))
 }
 
 fn events(engine: &Arc<Engine>, p: &Value) -> R {
