@@ -4,6 +4,7 @@ The routing checks build a git repository with worktrees in a temporary folder a
 server to read it (option --shared-fs, on by default for a local server on this machine). They
 run `git`, the one outside program the suite uses.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -249,3 +250,25 @@ def a_binding_claim_refuses_edits(srv):
         expect(not denied(r), f"an ended agent's claim still refuses edits: {r!r}")
     finally:
         repo.close()
+
+
+@check("HOOK-1")
+def foreign_kinds_are_allowed_by_default(srv):
+    tok = srv.token("machine", "agent")[0] if srv.profile == "cloud" else None
+    cwd = f"/conformance/{srv.run}"
+    before = srv.version()
+
+    def answer(kind, payload=None, raw=None):
+        r = srv.hook(kind, payload, tok, raw=raw)
+        expect(r.status == 200, f"{kind}: {r!r}")
+        try:
+            return json.loads(r.raw or "null")
+        except ValueError:
+            raise AssertionError(f"{kind}: not JSON: {r.raw!r}")
+
+    for raw in [b"this is not json", None]:
+        g = answer("grok", {"hook_event_name": "preToolUse", "conversation_id": "", "tool_name": "Shell", "cwd": cwd} if raw is None else None, raw)
+        expect(isinstance(g, dict) and g.get("permission") == "allow", f"grok preToolUse default: {g}")
+        a = answer("antigravity", {"hookEventName": "PreToolUse", "conversationId": "", "toolCall": {"name": "run_command", "args": {}}, "cwd": cwd} if raw is None else None, raw)
+        expect(isinstance(a, dict) and a.get("decision", "allow") == "allow", f"antigravity PreToolUse default: {a}")
+    expect(srv.version() == before, "ignored foreign hooks appended events")

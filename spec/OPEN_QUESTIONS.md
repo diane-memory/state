@@ -29,13 +29,3 @@ task; others get 403 or 400.
 
 **Recommendation.** Add the check for `status` and `assignee` changes and keep `note` open to
 everyone.
-
-## Q13. The default answer to an unreadable Antigravity payload
-
-**Code.** For kinds whose tools treat a missing answer as a refusal (`antigravity`, `grok`), a
-readable payload gets an explicit allow. An unreadable one gets `{}` for `antigravity`.
-
-**Spec could say.** HOOK-1 asks for "an explicit allow" in every case.
-
-**Recommendation.** Check what Antigravity does with `{}`; if it is not an allow, answer the
-explicit allow there too. The conformance suite checks only the native kinds.

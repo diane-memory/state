@@ -625,14 +625,18 @@ pub fn session_of(kind: &str, raw: &[u8]) -> Option<String> {
     (!session.is_empty() && !session.starts_with('/')).then(|| session.to_string())
 }
 
-/// What a foreign agent must get when State has nothing to say (or is unsure): permission hooks
-/// in Antigravity and Grok Build treat a missing or malformed answer as a refusal.
+/// What a foreign agent must get when State has nothing to say (or is unsure): Grok Build's
+/// permission hooks treat a missing or malformed answer as a refusal. Antigravity reads `{}` as an
+/// allow (its hook docs: `decision` defaults to allow, and a failed hook fails open); its
+/// PreToolUse still gets the explicit allow (spec HOOK-1).
 pub fn foreign_default(kind: &str, event: &str) -> String {
     match (kind, event) {
         ("antigravity", "PreToolUse") => json!({"decision": "allow"}).to_string(),
         ("antigravity", _) => "{}".into(),
         ("grok" | "cursor", "preToolUse" | "beforeShellExecution" | "beforeMCPExecution" | "beforeReadFile") => json!({"permission": "allow"}).to_string(),
         ("grok" | "cursor", "beforeSubmitPrompt") => json!({"continue": true}).to_string(),
+        // an unreadable payload names no event: allow whichever it was
+        ("grok" | "cursor", "") => json!({"permission": "allow", "continue": true}).to_string(),
         ("grok" | "cursor", _) => "{}".into(),
         _ => String::new(),
     }

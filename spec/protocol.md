@@ -471,9 +471,12 @@ it is, to `/v1/hook/<kind>` (cloud: `/w/<ws>/v1/hook/<kind>` with a token) and p
 for the tool. State's `state-hook` binary does this in one loopback request.
 
 - **[HOOK-1]** The server MUST answer every hook with 200 and a body the tool accepts: for the
-  native format, an empty body or a JSON object (below); for kinds whose tools treat a missing
-  answer as a refusal (`antigravity`, `grok`), an explicit allow. An unreadable payload MUST get
-  that same default answer and append nothing. *(cloud)* Such a payload, and one whose session is
+  native format, an empty body or a JSON object (below); for `grok` (`cursor`), whose permission
+  hooks treat a missing answer as a refusal, an explicit allow (`{"permission": "allow"}`). For
+  `antigravity` a server SHOULD answer `PreToolUse` with `{"decision": "allow"}` and MAY answer
+  `{}`, which Antigravity reads as an allow (its hook documentation: `decision` "defaults to
+  `allow` when omitted", and a failed hook fails open). An unreadable payload MUST get that same
+  default answer and append nothing. *(cloud)* Such a payload, and one whose session is
   empty or starts with `/`, speaks for no agent: it binds no agent to the token (AUTH-C4) and gets
   the default answer whatever token sends it.
 - **[HOOK-2]** The hook command MUST never block or fail the agent: if the server cannot be
