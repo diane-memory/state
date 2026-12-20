@@ -70,24 +70,6 @@ of event, is replayed on every test run, so a change that would fold old logs di
 An event the daemon can't read is counted, reported at start and shown in the health check and on
 the dashboard.
 
-## What proving found
-
-Proving these rules turned up twelve problems in State, all fixed before this page was written,
-each with a test that failed before the fix:
-
-- a lease that had run out could be renewed after another session took the file, so two sessions
-  held one migration;
-- a session holding a lock on a file wasn't told when another session changed that file's API;
-- on the local daemon, an agent could skip the lock check with `force`;
-- unreadable events were skipped on replay with one line on stderr, although the docs promised a
-  loud failure;
-- in the cloud, which token an agent belongs to was forgotten on restart;
-- a role `authorize` didn't know would have acted as an admin;
-- and six smaller ones: notices to the author's own subagents, plans that linked to changes
-  forever, a pause checked on one reading of the state and done on another, the landing page
-  promising more than the routing did, no check that new builds fold old logs the same way, and a
-  fold that slowed down sharply with many broad locks (now 66 times faster on an 81,908-event log).
-
 ## What stays trusted
 
 A Rattle proof ends where Rattle's own trust does: its front end, the AnTT proof checker, the
@@ -105,4 +87,4 @@ answers on the same inputs.
 State's code; CI runs them on every commit. To rerun the proofs you need x86-64 Linux with 32 GB of
 memory and a Rattle build (1 h 37 min on 24 cores). The steps, every theorem and its exact
 statement are in [`verified/`](https://github.com/diane-memory/state/tree/main/verified) in the
-repository: `GUARANTEES.md` has the full page, `REPORT.md` the story of how it was done.
+repository: `GUARANTEES.md` has the full page, `REPORT.md` how the proofs were built.
