@@ -15,7 +15,7 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions, for how an agent's work links it to a file, for the claims it holds and for the session family keys; what else feeds them (the index's dependents, touch times, plans) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
 | 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
-| 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Proved for every secret of the formats State knows; how characters are read, tested on every Unicode character |
+| 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Proved for every secret of the formats State knows, from the text's characters to the bytes hidden |
 | 7 | [A claimed task has one holder, and is done at most once](#7-tasks-one-holder-done-at-most-once) | Proved, with the code that gathers its inputs tested |
 | 8 | [Sessions stuck waiting for each other's locks are told, and nobody else](#8-deadlocks-those-stuck-are-told-and-nobody-else) | Proved, with the code that gathers the waits tested |
 | 9 | [An agent's CLI is started only on a request of the human or a supervisor](#9-wake-only-on-a-persons-request) | Proved for the edge's decision and the operator check; that a start and a request name an operator is held by the types; the local daemon's key tested |
@@ -557,8 +557,11 @@ as `s` and `K` as `k`:
 
 The text as read (`reading`): each Unicode white space character as a space, `ſ` and the Kelvin
 sign `K` as one byte each (which case folding reads as `s` and `k`), every other byte as it is.
+In the spec (since the seventh round): the characters `cs` that spell the text (`Spelled`, UTF-8),
+each read as `Mapped` says (`Read cs`), and where each byte read comes from (`From 0 cs`).
 
-**Proved** (`bazel build //redaction`, exit 0, no axioms), on the text as read:
+**Proved** (`bazel build //redaction`, exit 0, no axioms), on the text as read, and from the text
+to it and back:
 
 | Statement | |
 |---|---|
@@ -570,9 +573,12 @@ sign `K` as one byte each (which case folding reads as `s` and `k`), every other
 | `looks_random`, `next`, `run`, `starts`, `bound`, `fold`, `is` | what their names say, against the spec's words |
 | `mark` | marks exactly the range asked, and keeps every other mark |
 | `assemble` | gives `Assemble b m`: each unmarked byte as it is, in order, and one `[redacted]` for each run of marked bytes |
+| `reading` | for any text, there are characters `cs` that spell it, and it gives `Read cs` and, for each byte read, where in the text its character's bytes start (`From 0 cs`), and the text's length last: ASCII as itself, `ſ` as 254, `K` as 253, other Unicode white space as a space (the `char::is_whitespace` table), every other character as its bytes |
+| `hidden` | marks exactly the bytes of the text that lie in a character with a byte read in a secret (`Source`, through `covered`'s `Hidden`), one mark per byte of the text |
 
 So no secret survives: every byte of every range that matches a format (or is a random-looking
-word) is marked, and `Assemble`, by its definition, keeps no marked byte. Like every proved
+word) in the text as read is marked, every byte of the text that character came from is hidden,
+and `Assemble`, by its definition, keeps no marked byte. Like every proved
 function, these have no undefined behavior, never panic and always return.
 
 Refused on purpose (23), one change in each function: a word start that lets `ſ` and `K` start a
@@ -582,12 +588,16 @@ space; three `Authorization` schemes of four; an empty URL user; no quote after 
 flag's space separator dropped; a key block's footer looked for from its start, or ending where
 it starts; two digits of three; slashes not counted; a byte a format took counted for a random
 word; words of 31 bytes; a word looked for from its middle; the last byte of a range left
-unmarked; the last rule skipped; every other place skipped; a mark per byte.
+unmarked; the last rule skipped; every other place skipped; a mark per byte. And 9 in `reading`
+and `hidden` (seventh round): `ſ` read as `s`; the no-break space kept as its bytes; a character's
+place one late; a byte's place that of its character; a character's first byte skipped; one byte
+past a character hidden; the last byte read left unchecked; unmarked characters hidden; marked
+ones kept.
 
 **Tested** (`src/secrets_test.rs`):
 
-- `rattle_copy_is_verbatim`: every function (30) and constant (18) of the scanner is in the crate,
-  character for character, and the crate has no other.
+- `rattle_copy_is_verbatim`: every function (32, `reading` and `hidden` among them) and constant
+  (18) of the scanner is in the crate, character for character, and the crate has no other.
 - `every_character_is_read_as_the_regular_expressions_read_it`: for every Unicode character,
   `reading` reads it as its documentation says; what it reads as a space is exactly what the old
   regular expressions' `\s` took; nothing but `ſ` and `K` matches an ASCII letter when case is
@@ -634,8 +644,11 @@ real-looking lines, the two hide the same bytes (400,000 texts, none differ). El
   `export [redacted]`) in 30% of real-looking lines; the scanner keeps names, as the regular
   expressions did.
 
-**What stays trusted.** `reading` and `hidden`, which turn characters into the bytes the scanner
-reads and its marks back into characters: tested on every Unicode character. That every place
+**What stays trusted.** Rattle's contracts for `char_indices`, `char::is_whitespace` and
+`len_utf8` (that its white space table is Unicode's, `every_character_is_read_as_the_regular_expressions_read_it`
+checks on every character against the regular expressions'). `redact`'s last step, which turns the
+bytes `assemble` gives back into a `String` (`from_utf8_lossy`): a secret starts and ends next to
+an ASCII byte or an end, so what is kept is whole characters. That every place
 State keeps an agent's own text calls `redact`; `e2e_test::secrets_never_reach_the_log` checks
 the hooks' and notes' path.
 

@@ -1,5 +1,8 @@
 from Prim.Native.Nat use suc, zero
 from native.List use drop, get_elem?, get_or
+from Rattle.core.specs.Text.Utf8 use encode, encode_all
+pub from Rattle.core.specs.Text.Utf8 use encode_all as Spelled
+from Rattle.core.specs.Text.Char use is_whitespace
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ⊤,
     ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
@@ -346,3 +349,46 @@ Marked old new from to = (length new ≡ length old)
 -- Whether the byte before byte `k` is marked.
 abbrev pub Prev : List Bool → ℕ → Bool
 Prev m k = cond (eqb k 0) false (get_or m (k - 1) false)
+
+-- ---- Characters as `reading` reads them
+
+-- The one byte a character is read as, if it is read as one: ASCII as itself (no), `ſ` as 254,
+-- the Kelvin sign as 253, other white space as a space; other characters as their bytes (no).
+abbrev pub Mapped : ℕ → Option ℕ
+Mapped c = cond (ltb c 128) None (cond (eqb c 383) (Some 254) (cond (eqb c 8490) (Some 253) (cond (is_whitespace c) (Some 32) None)))
+
+abbrev pub ReadOne : Option ℕ → ℕ → List ℕ
+ReadOne (Some x) c = [ x ]
+ReadOne None c = encode c
+
+-- `n` positions from `p` on.
+abbrev pub Upto : ℕ → ℕ → List ℕ
+Upto p zero = []
+Upto p (suc n) = p ∷ Upto (p + 1) n
+
+abbrev pub FromOne : Option ℕ → ℕ → ℕ → List ℕ
+FromOne (Some x) p c = [ p ]
+FromOne None p c = Upto p (length (encode c))
+
+-- The bytes the formats read for the characters `cs`.
+abbrev pub Read : List ℕ → List ℕ
+Read [] = []
+Read (c ∷ cs) = ReadOne (Mapped c) c ++ Read cs
+
+-- Where each of them starts, the characters starting at `p`.
+abbrev pub From : ℕ → List ℕ → List ℕ
+From p [] = []
+From p (c ∷ cs) = FromOne (Mapped c) p c ++ From (p + length (encode c)) cs
+
+-- The byte `b` of the text lies in a character with a byte read that is a secret's: of the first
+-- `n` bytes read, `j` is (`Hidden`), and the character it was read from spans `p` to `q`.
+abbrev pub Source : ℕ → List ℕ → List ℕ → ℕ → Type 0
+Source n read from b =
+    (j : ℕ) × (p : ℕ) × (q : ℕ) × (j < n) × Hidden read j × (get_elem? from j ≡ Some p) × (get_elem? from (suc j) ≡ Some q)
+      × (p ≤ b) × (b < q)
+
+-- The byte `b` lies in the character the `j`th byte read came from, and `covered` marked that one.
+abbrev pub Lit : List Bool → List ℕ → ℕ → ℕ → Type 0
+Lit marked from j b =
+    (p : ℕ) × (q : ℕ) × (get_elem? marked j ≡ Some true) × (get_elem? from j ≡ Some p) × (get_elem? from (suc j) ≡ Some q)
+      × (p ≤ b) × (b < q)
