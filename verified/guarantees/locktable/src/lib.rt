@@ -1,0 +1,57 @@
+//! Guarantee 2: the lock table. `blocks` is State's check, from `src/locktable.rs`, with its body
+//! character for character (`src/locktable_test.rs` in State checks this). `Held`, `keeps_out` and
+//! `admits` are the model's: a claim in the table, and the check of a new claim against each.
+
+#![targets("x86_64-linux")]
+
+use locks::patterns_overlap;
+
+ghost { from native.List use get_elem? };
+ghost { from std.List use map };
+
+/// Whether a claim someone holds keeps out a new claim on `resource` in `mode`.
+#[total]
+pub fn blocks(same_family: bool, held_expires: i64, now: i64, held_resource: &str, resource: &str, held_mode: &str, mode: &str, binds: bool) -> bool
+    ensures {
+        (result ≡ true)
+        ↔ specs.Blocks same_family held_expires now held_resource.now resource.now held_mode.now mode.now binds
+    }
+{
+    !same_family && held_expires > now && patterns_overlap(held_resource, resource) && (held_mode == "exclusive" || mode == "exclusive") && binds
+}
+
+/// A claim in the table, as the model sees it: its holder's session family, its resource and mode,
+/// whether that resource is serial, whether its holder is the human or the supervisor, and when it
+/// expires.
+#[derive(Clone, Copy)]
+pub struct Held<'a> {
+    pub family: u64,
+    pub resource: &'a str,
+    pub mode: &'a str,
+    pub serial: bool,
+    pub operator: bool,
+    pub expires: i64,
+}
+
+/// Whether `held` keeps `claim` out at `now`, as `claim.acquire` asks it of each claim it holds.
+#[total]
+pub fn keeps_out(held: &Held, claim: &Held, now: i64) -> bool
+    ensures { (result ≡ true) ↔ specs.KeepsOut (specs.view held.now) (specs.view claim.now) now }
+{
+    blocks(held.family == claim.family, held.expires, now, held.resource, claim.resource, held.mode, claim.mode, held.operator || claim.serial || held.serial)
+}
+
+/// Whether a new claim gets in at `now`: no claim in the table keeps it out.
+#[total]
+pub fn admits(table: &[Held], claim: &Held, now: i64) -> bool
+    ensures { (result ≡ true) ↔ specs.Admits (map specs.view table.now) (specs.view claim.now) now }
+{
+    let mut i = 0;
+    while i < table.len() {
+        if keeps_out(&table[i], claim, now) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}

@@ -911,40 +911,7 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
     // all-or-nothing: check and append under the writer lock
     let mut denied = Vec::new();
     let mut waits = Vec::new();
-    let result = engine.commit_if(&agent, |s| {
-        let now = now_ms();
-        let mut bodies = Vec::new();
-        for r in &resources {
-            // the agent's own subagents (and its parent) share its locks
-            let blockers: Vec<&Claim> = s
-                .claims
-                .values()
-                .filter(|c| !s.same_family(&c.agent, &agent) && c.expires > now && patterns_overlap(&c.resource, r) && (c.mode == "exclusive" || mode == "exclusive"))
-                // on code git merges, a lock tells the others who works there and stops nobody
-                .filter(|c| crate::reactor::is_operator(&c.agent) || crate::model::serial(r) || crate::model::serial(&c.resource))
-                .collect();
-            if !blockers.is_empty() && !force {
-                for b in blockers {
-                    let mins = ((b.expires - now) / 60_000).max(1);
-                    denied.push(json!({"resource": r, "held_by": s.agent_label(&b.agent), "claim": b.id, "mode": b.mode, "reason": b.reason, "expires_in_min": mins, "renewed_while_active": b.lease_ms > 0}));
-                    waits.push(Body::ClaimBlocked { agent: agent.clone(), claim: b.id.clone(), resource: r.clone() });
-                }
-                continue;
-            }
-            // refresh my own claim on the same resource instead of stacking
-            for c in s.claims.values() {
-                if c.agent == agent && c.resource == *r {
-                    bodies.push(Body::ClaimReleased { id: c.id.clone(), by: agent.clone(), reason: "renewed".into(), resource: c.resource.clone() });
-                }
-            }
-            let lease_ms = if operator { 0 } else { ttl * 1000 };
-            bodies.push(Body::ClaimAcquired { claim: Claim { id: String::new(), agent: agent.clone(), resource: r.clone(), mode: mode.clone(), reason: reason.clone(), created: now, expires: now + ttl * 1000, lease_ms, waiters: Default::default() } });
-        }
-        if !denied.is_empty() {
-            return Vec::new();
-        }
-        bodies
-    })?;
+    let result = engine.commit_if(&agent, |s| claim_bodies(s, &agent, &resources, &mode, ttl, operator, force, &reason, now_ms(), &mut denied, &mut waits))?;
     if !denied.is_empty() {
         // remember who waits: they hear when it frees, and a cycle of waits is reported (once,
         // not on every retry of a waiting claim)
@@ -961,6 +928,43 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
         out["note"] = json!("These are code files git merges line by line: your claim tells the others you work there, and it does not stop them or you. You do not need a lock to edit code: pull (git pull --rebase) before you push. Locks keep others out only of what git cannot merge, such as migrations, lockfiles and generated files.");
     }
     Ok(out)
+}
+
+/// The events of a claim by `agent` on `resources` at `now`, all or nothing: none if a claim that
+/// another session holds keeps any of them out (`locktable::blocks`), unless `force`. Each refusal
+/// goes to `denied`, and the claim it waits for to `waits`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn claim_bodies(s: &State, agent: &str, resources: &[String], mode: &str, ttl: i64, operator: bool, force: bool, reason: &str, now: Ms, denied: &mut Vec<Value>, waits: &mut Vec<Body>) -> Vec<Body> {
+    let mut bodies = Vec::new();
+    for r in resources {
+        // the agent's own subagents (and its parent) share its locks; on code git merges, a lock
+        // tells the others who works there and stops nobody
+        let blockers: Vec<&Claim> = s
+            .claims
+            .values()
+            .filter(|c| crate::locktable::blocks(s.same_family(&c.agent, agent), c.expires, now, &c.resource, r, &c.mode, mode, crate::reactor::is_operator(&c.agent) || crate::model::serial(r) || crate::model::serial(&c.resource)))
+            .collect();
+        if !blockers.is_empty() && !force {
+            for b in blockers {
+                let mins = ((b.expires - now) / 60_000).max(1);
+                denied.push(json!({"resource": r, "held_by": s.agent_label(&b.agent), "claim": b.id, "mode": b.mode, "reason": b.reason, "expires_in_min": mins, "renewed_while_active": b.lease_ms > 0}));
+                waits.push(Body::ClaimBlocked { agent: agent.to_string(), claim: b.id.clone(), resource: r.clone() });
+            }
+            continue;
+        }
+        // refresh my own claim on the same resource instead of stacking
+        for c in s.claims.values() {
+            if c.agent == agent && c.resource == *r {
+                bodies.push(Body::ClaimReleased { id: c.id.clone(), by: agent.to_string(), reason: "renewed".into(), resource: c.resource.clone() });
+            }
+        }
+        let lease_ms = if operator { 0 } else { ttl * 1000 };
+        bodies.push(Body::ClaimAcquired { claim: Claim { id: String::new(), agent: agent.to_string(), resource: r.clone(), mode: mode.to_string(), reason: reason.to_string(), created: now, expires: now + ttl * 1000, lease_ms, waiters: Default::default() } });
+    }
+    if !denied.is_empty() {
+        return Vec::new();
+    }
+    bodies
 }
 
 fn claim_release(engine: &Arc<Engine>, p: &Value) -> R {

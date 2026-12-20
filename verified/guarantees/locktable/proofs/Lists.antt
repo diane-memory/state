@@ -1,0 +1,53 @@
+-- Membership in lists: by index, through `map`, and through `++`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from RattleGenerated.Prelude use length
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌≡◌
+from std.Option use some
+from Rattle.locktable.specs use Mem
+
+-- The element at an index is a member, and so is its image.
+pub index_mem : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) (x : A)
+    → get_elem? xs i ≡ some x → Mem (f x) (map f xs)
+index_mem f [] i x at = absurd (grind_qf only (at))
+index_mem f (y ∷ ys) zero x at = inl (ap f (grind_qf only (at)))
+index_mem f (y ∷ ys) (suc j) x at = inr (index_mem f ys j x at)
+
+-- A member of an image is the image of an element at some index.
+pub mem_index : {A B : Type 0} (f : A → B) (xs : List A) (y : B) → Mem y (map f xs)
+    → (i : ℕ) × (x : A) × (get_elem? xs i ≡ some x) × (i < length xs) × (y ≡ f x)
+mem_index f [] y m = absurd m
+mem_index f (x ∷ xs) y m = elim m [
+    | inl e ↦ (zero, x, refl, omega, e)
+    | inr r ↦ let k = mem_index f xs y r in (suc k.0, k.1, k.2, omega k.3, k.4)
+  ]
+
+-- A member of `xs ++ [c]` is in `xs` or is `c`.
+pub mem_snoc : {A : Type 0} (d : A) (xs : List A) (c : A) → Mem d (xs ++ (c ∷ [])) → Mem d xs ⊎ (d ≡ c)
+mem_snoc d [] c m = elim m [ | inl e ↦ inr e | inr r ↦ absurd r ]
+mem_snoc d (x ∷ xs) c m = elim m [
+    | inl e ↦ inl (inl e)
+    | inr r ↦ elim (mem_snoc d xs c r) [ | inl h ↦ inl (inr h) | inr e ↦ inr e ]
+  ]
+
+-- Taking `c` out of a list leaves only members it had.
+pub mem_skip : {A : Type 0} (d : A) (xs ys : List A) (c : A) → Mem d (xs ++ ys) → Mem d (xs ++ (c ∷ ys))
+mem_skip d [] ys c m = inr m
+mem_skip d (x ∷ xs) ys c m = elim m [ | inl e ↦ inl e | inr r ↦ inr (mem_skip d xs ys c r) ]
+
+-- A member of a list where `c'` replaced `c` is `c'`, or a member of the list with `c`.
+pub mem_swap : {A : Type 0} (d : A) (xs ys : List A) (c c' : A)
+    → Mem d (xs ++ (c' ∷ ys)) → (d ≡ c') ⊎ Mem d (xs ++ (c ∷ ys))
+mem_swap d [] ys c c' m = elim m [ | inl e ↦ inl e | inr r ↦ inr (inr r) ]
+mem_swap d (x ∷ xs) ys c c' m = elim m [
+    | inl e ↦ inr (inl e)
+    | inr r ↦ elim (mem_swap d xs ys c c' r) [ | inl e ↦ inl e | inr h ↦ inr (inr h) ]
+  ]
+
+-- `c` is a member of a list that has it.
+pub mem_mid : {A : Type 0} (xs ys : List A) (c : A) → Mem c (xs ++ (c ∷ ys))
+mem_mid [] ys c = inl refl
+mem_mid (x ∷ xs) ys c = inr (mem_mid xs ys c)

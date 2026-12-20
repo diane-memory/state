@@ -10,6 +10,7 @@ verified as a whole: it lists which parts of its logic are formally proved, and 
 |---|---|---|
 | 0 | [Two claims conflict exactly when some file is covered by both](#0-lock-overlap) | Proved |
 | 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
+| 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Partly: proved over a model that is tested against State; one gap |
 
 ## 0. Lock overlap
 
@@ -94,6 +95,90 @@ instead of an admin exempt from the admin check, the proof no longer fits.
   matches, then `rpc` finds them again. An agent that appears in between, matching the same name,
   could be paused without its owner being checked.
 
+## 2. The lock table
+
+**What it means.** A lock that binds keeps everyone else out while it lives: two sessions never
+both hold a migration, a lockfile, a generated or binary file, a resource that is no file, or
+anything the human or the supervisor froze. On code that git merges a lock only tells the others
+who works there, so two sessions may hold it; a session shares its locks with its own subagents.
+
+**Where.** `claim.acquire` checks a new claim against every claim in the table with
+[`locktable::blocks`](../src/locktable.rs), and either appends all of the call's claims or none
+(`rpc::claim_bodies`, pulled out of `claim_acquire` unchanged). The fold (`State::apply`) inserts
+what it is given and checks nothing: the invariant is kept by the one place that makes claims, not
+by the table. The proof is in [`guarantees/locktable`](guarantees/locktable).
+
+**Approach: a model.** Rattle can't state the invariant over `State` itself: its `claims` is a
+`BTreeMap` of structs with `String`s and a map of waiters, and the steps that change it are spread
+over `rpc`, `hooks`, the engine's tick and the fold. So the proof is about a model: the table as a
+list of claims, oldest first, each with its session family, resource, mode, expiry, whether its
+resource is serial and whether its holder is the human or the supervisor. The check is State's own
+`blocks` (verbatim); the model's `keeps_out` and `admits` call it as `claim_bodies` does. A test
+runs the model next to State's real `claim_bodies`, events, fold and tick.
+
+**The theorems** (`locktable/src/lib.rt`, `locktable/specs/Lib.antt`, `locktable/proofs/Table.antt`).
+Two claims *conflict*, the older first, when their families differ, some resource is covered by
+both (`Overlap`, guarantee 0), one is exclusive, and the lock binds: the older's holder is the
+human or the supervisor, or either resource is serial. `Exclusive now table`: no two claims in the
+table conflict while both live at `now` (expiry after `now`).
+
+| Statement | |
+|---|---|
+| `blocks` | true exactly when the holder is of another family, its claim lives, the resources overlap, one is exclusive and the lock binds |
+| `keeps_out`, `admits` | `admits` is true exactly when no claim in the table keeps the new one out |
+| `admitted_keeps` | `Exclusive now t` and `Admits t c now` → `Exclusive now (t ++ [c])` |
+| `later_keeps` | `Exclusive now t` and `now ≤ later` → `Exclusive later t` |
+| `removal_keeps` | taking any claim out (a release, the tick) keeps `Exclusive now` |
+| `renewal_keeps` | a claim that lives at `now` gets any new expiry: `Exclusive now` still holds |
+
+So from an empty table, every run of these steps keeps the invariant: State's claims, as the model
+sees them, never hold a conflict between two live claims.
+
+**Proved.** `bazel build //locktable` exits with 0, with no axioms. Refused on purpose: a check
+without the liveness test, one that needs both claims exclusive, one where the human's lock
+doesn't bind, one that compares families the wrong way round, and a loop that skips the last claim.
+
+**Tested** (`src/locktable_test.rs`, `src/e2e_test.rs`):
+
+- `rattle_copy_is_verbatim`: `blocks` is State's; `Held`, `keeps_out` and `admits` in the test are
+  the ones Rattle proves.
+- `the_model_is_states_table_and_the_invariant_holds`: 4,000 random steps over five agents (two
+  sessions of one kind, a subagent, one session id under another kind), the human, the
+  supervisor and an agent State hasn't seen, on serial files, code files, patterns over both and a
+  resource that is no file. Claims go through State's `claim_bodies` and `commit_if`; releases,
+  renewals of live leases and ticks through State's events. After every step the model's table is
+  State's, claim for claim with its expiry; the model admits exactly what State grants; and the
+  invariant holds. The run grants about 1,600 claims, refuses about 700, and has about 450 moments
+  where two sessions share a code file, which is allowed. Changing the model's check, or the
+  invariant, makes it fail.
+- `a_lease_that_ran_out_is_not_revived_over_a_newer_claim` (ignored, it fails today): the gap below.
+
+**What stays trusted.**
+
+- That the model's step is State's: claims made only by `claim_bodies` (also for `lock.freeze`),
+  and the table otherwise changed only by releases, the tick and renewals. The random test checks
+  this for those paths; it is not proved.
+- `same_family` as an equivalence: the model gives each agent a family, State compares two agents
+  (`a == b`, or the same session family and kind). They agree while agents don't change family.
+- `serial` and `is_operator`, which the model takes as facts of each claim.
+- Rattle's trusted base, as for guarantee 0.
+
+**Gaps found in State's code.**
+
+- *A renewal can revive a lease that ran out.* A lease that ran out stays in the table until the
+  next tick (every 5 s) and keeps out nobody. If another session takes the resource in that window,
+  the old owner's next tool call renews its lease anyway (`hooks::renewals` doesn't check that the
+  lease still lives), and two sessions hold one serial file. `renewal_keeps` needs the claim to be
+  live, which is what `renewals` doesn't check; the ignored test shows it on State's own code.
+- *`force` skips the check.* `lock.freeze` uses it so the human always gets the lock; the older
+  claims stay, so the table can hold a conflict with the human's lock. In the cloud `authorize`
+  strips `force` from agents' calls; on the local daemon nothing does, so an agent can pass
+  `force: true` to `claim.acquire`.
+- *Families can change.* A claim's family is read when it is checked. An agent first seen after
+  it claimed, or one State doesn't know, is its own family; once known, it may share its session's.
+- *`serial` reads `STATE_LOCKS`.* With `STATE_LOCKS=all` every lock binds; changing it while claims
+  are held changes which pairs conflict.
+
 ## Building the proofs
 
 You need what [`locks/README.md`](locks/README.md#reproducing-it) lists: a Rattle checkout,
@@ -102,8 +187,8 @@ bootstrapped. Then:
 ```sh
 cd verified/guarantees
 cp user.bazelrc.example user.bazelrc   # and point it at your rattle/rattle
-bazel build //isolation
+bazel build //isolation //locktable
 ```
 
-Exit status 0 means every proof checked. `bazel run //isolation:isolation.dev` rechecks only what
+Exit status 0 means every proof checked. `bazel run //isolation:isolation.dev` (or `//locktable:locktable.dev`) rechecks only what
 changed and gives no verdict.

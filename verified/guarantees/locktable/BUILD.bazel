@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantee 2: no two live claims of different sessions conflict in the lock table.
+rattle_library(
+    name = "locktable",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "@state_verified_locks//:locks",
+    ],
+)

@@ -1,0 +1,36 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Lists
+pub mod Table
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use Bool, false, refl, true, ◌↔◌, ◌≡◌
+from std.Path use subst, sym, ◌∙◌
+from std.Bool use false≢true
+from Rattle.locktable.crate.needs use admits-returns-goal, admits-returns-then-keeps_out-goal
+from Rattle.locktable.specs use KeepsOut, view
+from Rattle.locktable.crate.proofs.Lists use index_mem, mem_index
+
+pub ruleset default_tactic = (auto)
+
+said_yes : {x : Bool} {P : Type 0} → x ≡ true → P → ((x ≡ true) ↔ P)
+said_yes e p = (λ _. p, λ _. e)
+
+said_no : {x : Bool} {P : Type 0} → x ≡ false → (P → ⊥) → ((x ≡ true) ↔ P)
+said_no e n = (λ t. absurd (false≢true (sym e ∙ t)), λ p. absurd (n p))
+
+-- A claim keeps the new one out: the table doesn't admit it.
+pub admits-returns-then-keeps_out {𝓁} : admits-returns-then-keeps_out-goal {𝓁}
+admits-returns-then-keeps_out known =
+    said_no refl (λ adm.
+      adm (view known.element-table.value)
+        (index_mem view known.args.table.now known.loop-i.i known.element-table.value known.element-table.is)
+        (known.keeps_out.ensures.value.0 known.if-keeps_out.is))
+
+-- The loop ran past the last claim, and none kept the new one out.
+pub admits-returns {𝓁} : admits-returns-goal {𝓁}
+admits-returns known =
+    said_yes refl (λ held m k.
+      let f = mem_index view known.args.table.now held m in
+      known.loop-i.invariant f.0 (omega (f.3, known.loop-i-test.is, known.len.ensures.value)) f.1 f.2
+        (subst (λ z. KeepsOut z (view known.args.claim.now) known.args.now) f.4 k))

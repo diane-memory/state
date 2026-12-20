@@ -1,0 +1,52 @@
+-- The lock table invariant holds from one step to the next: a claim that is admitted, time that
+-- passes, a claim that leaves, and a live claim whose lease is renewed all keep it.
+
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌++◌, inl, inr, refl, ℤ, ◌<ℤ◌, ◌≤ℤ◌, ◌≡◌, ◌⊎◌
+from std.Path use subst, sym
+from Rattle.locktable.specs use Admits, Claim, Conflict, Exclusive, KeepsOut, Live, Mem
+from Rattle.locktable.crate.proofs.Lists use mem_mid, mem_skip, mem_snoc, mem_swap
+
+-- A claim that no claim in the table keeps out joins it without a conflict.
+pub admitted_keeps : (now : ℤ) (t : List Claim) (c : Claim)
+    → Exclusive now t → Admits t c now → Exclusive now (t ++ (c ∷ []))
+admitted_keeps now [] c ex adm = (λ d m. absurd m, tt)
+admitted_keeps now (x ∷ xs) c ex adm =
+    ( λ d m lx ld cf. elim (mem_snoc d xs c m) [
+          | inl r ↦ ex.0 d r lx ld cf
+          | inr e ↦
+              let cf' : Conflict x c = subst (λ z. Conflict x z) e cf in
+              adm x (inl refl) (cf'.0, lx, cf'.1, cf'.2, cf'.3)
+        ]
+    , admitted_keeps now xs c ex.1 (λ held m k. adm held (inr m) k)
+    )
+
+-- Time passes: a claim live later was live before.
+pub later_keeps : (now later : ℤ) → now ≤ℤ later → (t : List Claim) → Exclusive now t → Exclusive later t
+later_keeps now later le [] ex = tt
+later_keeps now later le (c ∷ rest) ex =
+    ( λ d m lc ld cf. ex.0 d m (omega (le, lc)) (omega (le, ld)) cf
+    , later_keeps now later le rest ex.1
+    )
+
+-- A claim leaves the table: released, or expired.
+pub removal_keeps : (now : ℤ) (xs ys : List Claim) (c : Claim)
+    → Exclusive now (xs ++ (c ∷ ys)) → Exclusive now (xs ++ ys)
+removal_keeps now [] ys c ex = ex.1
+removal_keeps now (x ∷ xs) ys c ex =
+    ( λ d m lx ld cf. ex.0 d (mem_skip d xs ys c m) lx ld cf
+    , removal_keeps now xs ys c ex.1
+    )
+
+-- A claim live now gets a new expiry: nothing else about it changes.
+pub renewal_keeps : (now e : ℤ) (xs ys : List Claim) (c : Claim) → Live now c
+    → Exclusive now (xs ++ (c ∷ ys)) → Exclusive now (xs ++ (record c { expires = e } ∷ ys))
+renewal_keeps now e [] ys c lc ex = (λ d m _ ld cf. ex.0 d m lc ld cf, ex.1)
+renewal_keeps now e (x ∷ xs) ys c lc ex =
+    ( λ d m lx ld cf. elim (mem_swap d xs ys c (record c { expires = e }) m) [
+          | inl same ↦
+              let cf' : Conflict x (record c { expires = e }) = subst (λ z. Conflict x z) same cf in
+              ex.0 c (mem_mid xs ys c) lx lc cf'
+          | inr r ↦ ex.0 d r lx ld cf
+        ]
+    , renewal_keeps now e xs ys c lc ex.1
+    )

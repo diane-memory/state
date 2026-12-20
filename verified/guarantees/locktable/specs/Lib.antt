@@ -1,0 +1,68 @@
+from Prim.Native.Nat use suc, zero
+from std.List use map
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, false, inl, inr, length, not, refl, true, ℕ, ℤ,
+    ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌<ℤ◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+pub from Rattle.locks.specs use Overlap
+from Rattle.locktable.types use Held
+
+abbrev pub EXCLUSIVE : List ℕ
+EXCLUSIVE = [ 101, 120, 99, 108, 117, 115, 105, 118, 101 ]
+
+-- A claim held until `held_expires` on `held_resource` keeps a new claim on `resource` out at
+-- `now`: another session holds it, it is live, some resource is covered by both, one of the two is
+-- exclusive, and the lock binds.
+abbrev pub Blocks : Bool → ℤ → ℤ → List ℕ → List ℕ → List ℕ → List ℕ → Bool → Type 0
+Blocks same_family held_expires now held_resource resource held_mode mode binds =
+    (same_family ≡ false) × (now <ℤ held_expires) × Overlap held_resource resource
+    × ((held_mode ≡ EXCLUSIVE) ⊎ (mode ≡ EXCLUSIVE)) × (binds ≡ true)
+
+
+-- A claim, as the theorem sees it.
+pub record Claim : Type 0 where
+  pub family : ℕ
+  pub resource : List ℕ
+  pub mode : List ℕ
+  pub serial : Bool
+  pub operator : Bool
+  pub expires : ℤ
+
+abbrev pub view : Held → Claim
+view h = record { family = h.family; resource = h.resource.now; mode = h.mode.now; serial = h.serial; operator = h.operator; expires = h.expires; }
+
+-- What binds a lock: the older claim's holder is the human or the supervisor, or either resource
+-- is serial.
+abbrev pub Binds : Claim → Claim → Type 0
+Binds older newer = (older.operator ≡ true) ⊎ ((newer.serial ≡ true) ⊎ (older.serial ≡ true))
+
+-- `held` keeps a new `claim` out at `now`, as `claim.acquire` decides.
+abbrev pub KeepsOut : Claim → Claim → ℤ → Type 0
+KeepsOut held claim now =
+    (held.family ≡ claim.family → ⊥) × (now <ℤ held.expires) × Overlap held.resource claim.resource
+    × ((held.mode ≡ EXCLUSIVE) ⊎ (claim.mode ≡ EXCLUSIVE)) × Binds held claim
+
+abbrev pub Mem : {A : Type 0} → A → List A → Type 0
+Mem x [] = ⊥
+Mem x (y ∷ ys) = (x ≡ y) ⊎ Mem x ys
+
+-- No claim in `table` keeps `claim` out at `now`.
+abbrev pub Admits : List Claim → Claim → ℤ → Type 0
+Admits table claim now = (held : Claim) → Mem held table → KeepsOut held claim now → ⊥
+
+-- ---- The invariant
+
+abbrev pub Live : ℤ → Claim → Type 0
+Live now c = now <ℤ c.expires
+
+-- Two claims, the older first, that two sessions may not hold at once: different sessions, some
+-- resource covered by both, one of them exclusive, and a lock that binds.
+abbrev pub Conflict : Claim → Claim → Type 0
+Conflict older newer =
+    (older.family ≡ newer.family → ⊥) × Overlap older.resource newer.resource
+    × ((older.mode ≡ EXCLUSIVE) ⊎ (newer.mode ≡ EXCLUSIVE)) × Binds older newer
+
+-- The lock table invariant: no two claims in the table, oldest first, conflict while both live.
+abbrev pub Exclusive : ℤ → List Claim → Type 0
+Exclusive now [] = ⊤
+Exclusive now (c ∷ rest) =
+    ((d : Claim) → Mem d rest → Live now c → Live now d → Conflict c d → ⊥) × Exclusive now rest

@@ -5,3 +5,7 @@ module(name = "state_verified_guarantees")
 # Rattle lives outside this repository. `user.bazelrc` points this at its `rattle/` folder with
 # `common --override_module=rattle=/path/to/rattle/rattle`; see user.bazelrc.example.
 bazel_dep(name = "rattle")
+
+# The proved lock overlap logic, which guarantee 2 builds on.
+bazel_dep(name = "state_verified_locks")
+local_path_override(module_name = "state_verified_locks", path = "../locks")

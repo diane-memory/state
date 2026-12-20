@@ -667,6 +667,32 @@ fn a_lease_lives_while_its_owner_works_and_dies_when_it_stops() {
     assert!(news.iter().any(|t| t.contains("Your lock on") && t.contains("no sign of life")), "{news:?}");
 }
 
+/// The gap in guarantee 2 (`verified/GUARANTEES.md`): a lease that ran out stays in the table
+/// until the next tick (every 5 s), and keeps out nobody meanwhile. If someone else takes the
+/// resource in that window, the old owner's next tool call renews the lease all the same, and two
+/// sessions hold one serial file. Ignored while the gap is open: `cargo test -- --ignored` shows it.
+#[test]
+#[ignore = "gap: a renewal can revive a lease that ran out after someone else took the resource"]
+fn a_lease_that_ran_out_is_not_revived_over_a_newer_claim() {
+    use crate::model::{now_ms, patterns_overlap, Body, Claim};
+    let f = fixture("rv");
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    let res = f.engine.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/migrations/0002_tenant.sql")).unwrap();
+    // claude's one-minute lease on a migration ran out a second ago; the tick hasn't run yet
+    let lease = Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms() - 61_000, expires: now_ms() - 1_000, lease_ms: 60_000, waiters: Default::default() };
+    f.engine.commit(&claude, None, vec![Body::ClaimAcquired { claim: lease }]).unwrap();
+    // codex takes the migration: the lease that ran out keeps nobody out
+    let got = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
+    assert_eq!(got["granted"], json!(true), "{got}");
+    // claude makes a tool call
+    hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}));
+    // the invariant: no two live claims of different sessions on one serial file
+    let now = now_ms();
+    let live: Vec<(String, String)> = f.engine.read(|s| s.claims.values().filter(|c| c.expires > now).map(|c| (c.agent.clone(), c.resource.clone())).collect());
+    let clash = live.iter().enumerate().any(|(i, a)| live[i + 1..].iter().any(|b| a.0 != b.0 && patterns_overlap(&a.1, &b.1)));
+    assert!(!clash, "two sessions hold {res}: {live:?}");
+}
+
 #[test]
 fn agents_waiting_for_each_others_locks_are_told() {
     let f = fixture("dl");
