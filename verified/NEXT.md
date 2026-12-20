@@ -1,11 +1,10 @@
 # Rattle: next steps
 
-Where things stand on 2026-12-20: guarantees 0 to 3 are proved in Rattle on the functions State
-runs (2 for every step State takes on its lock table, 3 from how a session's work links it to a
-file to who is told), and 4 is tested on a recorded log of each vintage. `main` has guarantees 0 to
-3 as of the third round plus a public page, `docs/guarantees.md`, and a section on the landing page
-("Features proved on the code that runs"); branch `rattle/gaps` has the fourth round. Nothing is
-pushed yet. The steps below are in the order to take them; each says what done looks like.
+Where things stand on 2026-12-20: guarantees 0 to 3 and 5 to 9 are proved in Rattle on the
+functions State runs (2 for every step State takes on its lock table, 3 from how a session's work
+links it to a file to who is told, 6 for every secret of the formats State knows), and 4 is tested
+on a recorded log of each vintage. The sixth round is on branch `rattle/sixth`, for a pull request
+into `dev`. The steps below are in the order to take them; each says what done looks like.
 
 ## 1. Publish what is done
 

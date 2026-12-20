@@ -4,7 +4,8 @@ Date: 2026-12-19 to 2026-12-20. The lock proof first, then four more guarantees
 ([below](#second-round-four-guarantees)), then the proofs extended to cover more of State's rules
 ([third round](#third-round-wider-statements)), then moved from models and decisions onto the
 functions State runs ([fourth round](#fourth-round-the-code-that-runs)), then five more of State's
-rules ([fifth round](#fifth-round-five-more-of-states-rules)). This report covers the
+rules ([fifth round](#fifth-round-five-more-of-states-rules)), then three parts left tested
+proved ([sixth round](#sixth-round-from-tested-to-proved)). This report covers the
 proofs; what proving found in State's code, and how it was fixed, is in [`FINDINGS.md`](FINDINGS.md).
 
 ## Why
@@ -234,6 +235,68 @@ test of State.
 - The wake guarantee depends on more than its decision: that the cloud records the sender a token
   speaks for, and on a local daemon that the human's key stays the human's. Those stay tested and
   trusted, and are written down as such.
+
+## Sixth round: from tested to proved
+
+On 2026-12-20 three of the parts that the earlier rounds left tested were proved, one commit each,
+on branch `rattle/sixth`:
+
+- **The lock table is a type** (guarantee 2, 561c8ad). State's claims live in
+  `locktable::LockTable`, whose map only its own four steps change: `acquire`, which lets a claim
+  in only when the new proved `takes` says so against the table as it is, `release`, `renew` and
+  `wait`. The fold takes every event through one of them, so "State takes no other steps on its
+  table" holds by the type, where before a claim written past `claim.acquire` went in unchecked
+  (finding 20). The theorem now names the human's freeze. Proved: `takes`, and that it keeps the
+  invariant (`takes_keeps`, `forced_keeps`). 3 broken versions of `takes` refused; 7 broken
+  versions of the table caught by the tests.
+- **Secrets never enter the log** (guarantee 6, 19d4dfd). `redact` is a scanner over bytes,
+  with no regular expressions, covering the same 17 formats as 63 rules. Proved: `covered` marks
+  exactly the bytes of every secret of every rule and of every random-looking word, each format
+  spelled out byte by byte in the spec, and `assemble` replaces each run of marked bytes with
+  `[redacted]` and keeps every other byte, so no range matching a format survives. 23 broken
+  versions refused; the tests catch 20 (two change no output, one only hides more). What stays tested is `reading`, which turns characters into bytes: on every
+  Unicode character. Against the regular expressions, byte by byte on 400,000 texts: the same on
+  every generated key and real-looking line; on jumbled text it hides more in 1,482 of 200,000,
+  and keeps bytes next to a secret that they hid in 317, listed in `GUARANTEES.md`.
+- **A wake-up request is its own event** (guarantee 9, c5a1ea6). `agent.wake` in a cloud workspace
+  writes `wake_requested`, holding a request whose `by` is an `Operator`, a type only the proved
+  `Operator::check` makes, also when an event is read; `wake::wake` takes one. So every start of a
+  CLI names an operator by type, where before a test over the source said so. The edge acts on
+  `wake_requested` only. Protocol: 31 event kinds, [M-WAKE-1], checks on both profiles, replay
+  vintage 0.1.1. 5 broken versions refused; 7 broken versions of State's code caught by the tests.
+
+`tools/prove.sh` builds all eight crates of `guarantees/` and the locks crate, with no axioms, and
+writes the receipt `verified/PROVED`.
+
+**What each now proves, and what stays tested.**
+
+| | Proved | Tested |
+|---|---|---|
+| 2 | `takes` lets a claim in only when it keeps the table free of conflicts, or it is the human's or the supervisor's; the type lets the table change only through its steps | how State builds a claim's family (`family_key`, `serial`, `is_operator`); a table loaded from a snapshot is taken as it is |
+| 6 | every byte of every secret of the 17 formats, and of every random-looking word, is replaced, and no other byte | `reading` and `hidden` (characters to bytes and back), on every Unicode character; that every place State keeps an agent's text calls `redact` |
+| 9 | an edge starts a CLI only for a request an operator sent; only `check` makes an `Operator` | that a request's sender is the cloud's record of the token used; what `edge::wakes_to_start` gathers; on a local daemon, that the human's key stays the human's |
+
+**Where the plan was off.**
+
+- The old regular expressions kept a key right after a letter beyond ASCII
+  (`日本AKIAIOSFODNN7EXAMPLE`): to `\b` it began mid-word. The scanner hides it (finding 21). Writing
+  the scanner first read such letters as part of a word, as `\w` does, and kept keys after `²`,
+  which Rust counts as alphanumeric and `\w` doesn't; the test over every Unicode character caught
+  it before the commit.
+- Random-looking words: the regular expressions judged them on the text after replacing keys, the
+  scanner among the bytes no format took. Where the scanner finds a key they didn't (after a letter
+  beyond ASCII), it hides the key, and what follows in the same word may be too short to look
+  random, where they hid the whole word.
+  Judging words across keys removes that, but hides a name with its key in 30% of real-looking
+  lines (`export OPENAI_API_KEY=…` becomes `export [redacted]`). The scanner keeps names; the
+  317 jumbles are listed. Which to prefer is open (`NEXT.md`).
+- Tests of what `redact` hides missed 9 of the 23 broken versions at first: those that hide more
+  than they should, and one writing a `[redacted]` per byte. A test of text right next to each
+  format, and of the exact text written, now catches 6 of them.
+- The secrets proof is the largest so far: 30 functions, 11 of them with loops, and a spec that
+  writes the formats' tables out as byte lists, which the proof holds `token`, `keyword`,
+  `flag_word` and `scheme` to. Each rule's proof turns on one fact: the function's answer is the
+  only secret the rule finds at that place (`Exact`).
 
 ## Next
 

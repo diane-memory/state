@@ -47,7 +47,7 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 18 | Of several deadlocks a new wait closes, only one is told | wrong result | d24e542 |
 | 19 | An edge checks the worktree an event names for some kinds only | rule not exact | 6398004 |
 | 20 | The table takes any claim an event carries | relies on every writer | 561c8ad |
-| 21 | A key right after a letter beyond ASCII was kept | secret kept | sixth round |
+| 21 | A key right after a letter beyond ASCII was kept | secret kept | 19d4dfd |
 
 ## The findings
 
@@ -295,7 +295,7 @@ unchanged (`secrets_test::keys_after_letters_beyond_ascii_are_hidden` now checks
 *Fix.* The scanner reads every character beyond ASCII as bytes that are never part of a word
 (but `ſ` and `K`, which `\w` and case folding take as `s` and `k`), so a word starts after one. It
 hides every key there, proved, and on the 22 places around a key it hides at least what the
-regular expressions did for every kind of character (sixth round). Writing the scanner found the
+regular expressions did for every kind of character (19d4dfd). Writing the scanner found the
 other half first: reading letters beyond ASCII as word bytes, as `\w` does, kept keys after `²`,
 which Rust calls alphanumeric and `\w` doesn't; Unicode's letters also differ between Rust's
 tables and the regex crate's (17,495 of them). The every-character test caught it before commit.
