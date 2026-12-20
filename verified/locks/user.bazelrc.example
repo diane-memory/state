@@ -1,0 +1,2 @@
+# The `rattle/` folder of a checkout of https://github.com/anthropics/rattle, after ./bootstrap.sh.
+common --override_module=rattle=/home/you/rattle-work/rattle/rattle

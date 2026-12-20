@@ -1,0 +1,7 @@
+"""State's lock overlap logic, proved in Rattle. README.md says how to build it."""
+
+module(name = "state_verified_locks")
+
+# Rattle lives outside this repository. `user.bazelrc` points this at its `rattle/` folder with
+# `common --override_module=rattle=/path/to/rattle/rattle`; see user.bazelrc.example.
+bazel_dep(name = "rattle")

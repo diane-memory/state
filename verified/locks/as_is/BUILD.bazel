@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The two functions as State has them, in the Rust dialect: memory safety only.
+rattle_library(
+    name = "as_is",
+    deps = ["@rattle//library/std"],
+)

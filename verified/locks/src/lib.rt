@@ -1,0 +1,43 @@
+//! State's lock overlap logic, from `src/model.rs`, with its theorems as contracts.
+//!
+//! The bodies are State's, character for character (`src/locks_test.rs` in State checks this).
+//! Contracts see a `&str` as the list of its UTF-8 bytes, in which `*` is the byte 42.
+
+#![targets("x86_64-linux")]
+
+/// Whether a claim on `pattern` covers `resource`: a pattern that ends in `*` covers every
+/// resource that starts with what comes before the `*`, and any other pattern only itself.
+#[total]
+pub fn claim_covers(pattern: &str, resource: &str) -> bool
+    ensures { (result ≡ true) ↔ specs.Covers pattern.now resource.now }
+{
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        resource.starts_with(prefix)
+    } else {
+        pattern == resource
+    }
+}
+
+/// Whether two claims overlap. Theorem 1: exactly when some resource is covered by both.
+#[total]
+pub fn patterns_overlap(a: &str, b: &str) -> bool
+    ensures { (result ≡ true) ↔ specs.Overlap a.now b.now }
+{
+    let pa = a.strip_suffix('*');
+    let pb = b.strip_suffix('*');
+    match (pa, pb) {
+        (None, None) => a == b,
+        (Some(p), None) => b.starts_with(p),
+        (None, Some(p)) => a.starts_with(p),
+        (Some(p), Some(q)) => p.starts_with(q) || q.starts_with(p),
+    }
+}
+
+/// Theorem 2, about the code: `patterns_overlap` gives the same answer with its arguments swapped.
+/// State never calls this; it is here so that the build proves its contract.
+#[total]
+pub fn overlap_is_symmetric(a: &str, b: &str) -> bool
+    ensures { result ≡ true }
+{
+    patterns_overlap(a, b) == patterns_overlap(b, a)
+}

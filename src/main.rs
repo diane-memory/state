@@ -51,6 +51,8 @@ mod view;
 mod wake;
 #[cfg(test)]
 mod e2e_test;
+#[cfg(test)]
+mod locks_test;
 
 use std::io::Read;
 
