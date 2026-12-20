@@ -271,6 +271,25 @@ not in the random one (every touch there is recent; changes come from no copy).
 - *One step only, on purpose.* Only files that depend on `res` directly count. A session working on
   a file that imports a file that imports `res` isn't told; if that file's own API changes as a
   result, that is a change of its own. The landing page and `docs/agents.md` say so.
+
+  Measured on the recorded fifty-agent case
+  ([fifty-shades-of-agents](https://github.com/diane-memory/fifty-shades-of-agents), three runs,
+  519 public API changes), by replaying each run's event log through State's fold and building
+  State's index from the run's code (`src/two_step_test.rs`, no new agent runs):
+
+  | | Run 1 | Run 2 | Run 3 | All |
+  |---|---|---|---|---|
+  | Public API changes | 187 | 186 | 146 | 519 |
+  | Sessions the one-step rule links | 1,386 | 889 | 838 | 3,113 |
+  | of them, edited the changed file or theirs within two hours | 665 | 632 | 630 | 1,927 (62%) |
+  | Sessions a two-step rule would add | 35 | 29 | 7 | 71 |
+  | of them, told by the one-step rule within two hours anyway | 27 | 26 | 5 | 58 (82%) |
+  | of the rest, edited anything on the path | 0 | 0 | 0 | 0 |
+
+  A second step would add a notice to one change in seven, and none of them carried news its
+  recipient used and didn't get otherwise. The limits: the index is built from each run's final
+  code, not the code at each change, and the shop's imports are shallow (routes, stores, shared
+  helpers); a codebase with deeper chains could differ, and the same test can be run on its log.
 - *Ended sessions aren't told at the change.* One that resumes hears on its next touch of the file
   or a dependent, within two hours.
 

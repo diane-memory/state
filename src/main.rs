@@ -64,6 +64,8 @@ mod locktable_test;
 mod routing_test;
 #[cfg(test)]
 mod replay_test;
+#[cfg(test)]
+mod two_step_test;
 
 use std::io::Read;
 
