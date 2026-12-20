@@ -430,17 +430,13 @@ impl Follower {
             if let Some(last) = events.last() {
                 self.replica_lag_ms.store((now_ms() - last.ts).max(0) as u64, Relaxed);
             }
-            // wake-ups asked of this machine's agents run here
-            for e in &events {
-                if let Body::Wake { agent, by, text, phase, .. } = &e.body {
-                    // starting a process here is only ever on a person's (or supervisor's) word
-                    if phase == "requested" && crate::reactor::is_operator(by) && e.actor == *by && engine.read(|s| s.agents.get(agent).map(|a| a.cwd.starts_with(&format!("{}:", self.name))).unwrap_or(false)) {
-                        let (eng, agent, text, by) = (engine.clone(), agent.clone(), text.clone(), by.clone());
-                        rt.spawn(async move {
-                            let _ = tokio::task::spawn_blocking(move || crate::wake::wake(&eng, &agent, &text, &by)).await;
-                        });
-                    }
-                }
+            // wake-ups asked of this machine's agents run here, only on a person's (or a
+            // supervisor's) word
+            for (agent, text, by) in wakes_to_start(&engine, &format!("{}:", self.name), &events) {
+                let eng = engine.clone();
+                rt.spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || crate::wake::wake(&eng, &agent, &text, &by)).await;
+                });
             }
             engine.apply_remote(events);
             // the replica now has what we sent: retire overlay entries older than its view
@@ -524,6 +520,22 @@ impl Withhold {
 /// under its prefix. `fresh` holds agents this push itself introduces.
 fn speaks_for(engine: &Engine, prefix: &str, fresh: &HashSet<String>, agent: &str) -> bool {
     fresh.contains(agent) || engine.read(|s| s.agents.get(agent).map(|a| a.cwd.starts_with(prefix)).unwrap_or(false))
+}
+
+/// The wake-ups among `events` that the edge whose paths start with `prefix` carries out, as
+/// `(agent, text, by)`: those `wakes::starts` allows, from what State knows of each agent.
+pub(crate) fn wakes_to_start(engine: &Engine, prefix: &str, events: &[Event]) -> Vec<(String, String, String)> {
+    events
+        .iter()
+        .filter_map(|e| match &e.body {
+            Body::Wake { agent, by, text, phase, .. } => {
+                let home = engine.read(|s| s.agents.get(agent).map(|a| a.cwd.clone()));
+                let asked = crate::wakes::Asked { phase, by, actor: &e.actor, home: home.as_deref() };
+                crate::wakes::starts(&asked, prefix).then(|| (agent.clone(), text.clone(), by.clone()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// May the edge push `b`? This gathers what State knows about the event (where its agent works,

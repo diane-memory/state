@@ -47,6 +47,7 @@ mod routing;
 mod rpc;
 mod secrets;
 mod tasks;
+mod wakes;
 mod semantic;
 mod store;
 mod swarm;
@@ -79,6 +80,8 @@ mod secrets_test;
 mod tasks_test;
 #[cfg(test)]
 mod deadlock_test;
+#[cfg(test)]
+mod wakes_test;
 
 use std::io::Read;
 

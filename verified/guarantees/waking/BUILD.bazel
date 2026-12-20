@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantee 9: an agent's CLI is started only on a request of the human or a supervisor. Building
+# it checks every proof.
+rattle_library(
+    name = "waking",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

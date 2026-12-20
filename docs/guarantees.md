@@ -20,6 +20,7 @@ those are proved; the code around them is tested.
 | Secrets stay out | Keys agents paste into commands, prompts and errors are replaced before anything is stored | Tested with generated keys of every format State knows, not proved |
 | Tasks | A task an agent claimed is its own until it is done or put back, and a task is done once | Proved; the code that gathers its inputs is tested |
 | Deadlocks | Sessions waiting for each other's locks are all told, and nobody else is | Proved; the code that gathers the waits is tested |
+| Wake | An agent's CLI is restarted only when you or a supervisor ask | Proved for the machine's decision; that nothing else starts a CLI is tested |
 
 Every proved function also has no undefined behavior, never panics and always returns.
 
@@ -135,6 +136,17 @@ is refused a lock. It is proved: a family is told exactly when it is in a cycle 
 new one, and when two sessions wait for each other, both are told. A test compares it with a plain
 search on 20,000 random sets of waits; another runs a cycle of three with a bystander through
 State's reactor.
+
+## Wake
+
+State can restart an agent's CLI that stopped, so that it goes on with its work. That starts a
+process on someone's machine, so only you can ask for it, or a supervisor you run: an agent can't
+wake another or itself, and can't get a machine to start one by writing into the event log.
+
+In a cloud workspace, each machine decides for itself with a pure function, `wakes::starts`, which
+is proved: it starts a CLI only for a wake-up that you or a supervisor asked for and sent, for an
+agent working on that machine. Tests check it on 20,000 random events, and check State's source:
+only that decision and the operator's own `agent.wake` call reach the code that starts a CLI.
 
 ## How Rattle improves State
 

@@ -18,6 +18,7 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 | 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Tested with generated keys of every format State knows; not proved (regular expressions) |
 | 7 | [A claimed task has one holder, and is done at most once](#7-tasks-one-holder-done-at-most-once) | Proved, with the code that gathers its inputs tested |
 | 8 | [Sessions stuck waiting for each other's locks are told, and nobody else](#8-deadlocks-those-stuck-are-told-and-nobody-else) | Proved, with the code that gathers the waits tested |
+| 9 | [An agent's CLI is started only on a request of the human or a supervisor](#9-wake-only-on-a-persons-request) | Proved for the edge's decision; that nothing else starts a CLI, and the local daemon's key, tested |
 
 ## 0. Lock overlap
 
@@ -619,6 +620,66 @@ is no bound.
 **What it doesn't cover.** A cycle that a wait older than 30 minutes, or a session that ended,
 would close isn't reported. And being told doesn't free anyone: one of them still has to release.
 
+## 9. Wake: only on a person's request
+
+**What it means.** State can restart an agent's CLI that stopped (`state_wake`, the dashboard's
+"Wake it" buttons) to have it go on with its work. That starts a process on someone's machine, so
+it is the human's to do, or a supervisor's they run: an agent can't wake another, or itself, and
+can't get a machine to start one by writing into the log.
+
+**Where.** [`wake::wake`](../src/wake.rs) starts the CLI. State calls it in two places. On a local
+daemon, `agent.wake` (`src/rpc.rs`), which an agent can't call: without the human's key the
+daemon refuses it (`api::agent_only`, `localauth::OPERATOR_ONLY`). In a cloud workspace, the
+human's call records a `wake` event in phase `requested` (the cloud takes it only from an
+operator's token, guarantee 1), and the edge of the agent's machine reads it from the log and asks
+[`wakes::starts`](../src/wakes.rs) whether to start the CLI (`edge::wakes_to_start`). `starts`
+asks `reactor::is_operator`. The proof is in [`guarantees/waking`](guarantees/waking).
+
+**The exact statement.** The edge whose paths start with `<edge>:` starts an agent's CLI for a
+`wake` event exactly when the event is the request (phase `requested`), it says it was asked by
+the human, a person (`human <name>`) or a supervisor (`supervisor…`), the cloud recorded that same
+one as its sender, and State has the agent working on the machine.
+
+**Proved** (`bazel build //waking`, exit 0, no axioms):
+
+| Statement | |
+|---|---|
+| `same` | true exactly when the two names are equal |
+| `is_operator` | true exactly when the name is `human`, begins with `human ` or begins with `supervisor` |
+| `starts` | true exactly when the statement above holds (`Starts`) |
+| `only_on_request` | a CLI is started only for the request, sent by the human, a person or a supervisor |
+
+Refused on purpose (10): any phase starting a CLI, or a report (`started`) instead of the
+request; an agent as the one who asks; a sender other than the one named; an agent of another
+machine, or one State doesn't know; `same` that compares nothing; `is_operator` that takes any
+name beginning with `human` (`humane`), or no supervisor; `push::on` with the path and the prefix
+swapped.
+
+**Tested** (`src/wakes_test.rs`):
+
+- `rattle_copy_is_verbatim`: `same`, `starts`, `Asked` and `reactor::is_operator` are State's.
+- `an_edge_starts_a_cli_only_on_a_persons_request`: 20,000 random events, wake-ups in every phase
+  asked and sent by people, supervisors, agents and look-alikes (`humane`, `Human`, `super`), for
+  agents on the machine, on another (`m10:` beside `m1:`) or unknown, among notes: the edge starts
+  a CLI for exactly those the statement names, written in the test from the rule.
+- `only_a_persons_request_reaches_the_code_that_starts_a_cli`: in all of State's source, `wake::wake`
+  is called in `agent.wake` and in the edge's loop over the wake-ups `starts` allows, nowhere
+  else; a wake-up in phase `requested` is written in `agent.wake` only; and `agent.wake` is an
+  operator's method, locally and in the cloud.
+- `api::tests::without_the_key_an_agent_cannot_act_as_the_human`: the local daemon refuses
+  `agent.wake` from a caller without the human's key.
+
+The same 10 broken versions of State's code each fail `an_edge_starts_a_cli_only_on_a_persons_request`.
+
+**What stays trusted.** A request enters a cloud's log in two ways only: through `agent.wake`,
+which only an operator's token may call (guarantee 1), and so is sent by the human or a supervisor;
+or pushed by an edge, which may never push one (guarantee 5). That nothing else writes one is the
+source test above. Also trusted: what `edge::wakes_to_start` gathers; and, on a local daemon,
+that the human's key stays the human's: agents run as the same OS user, so a program set on it
+could read the key's file (`src/localauth.rs` says what keeps them from doing so by accident).
+
+**What it doesn't cover.** What the woken CLI then does: it runs with the agent's own permissions.
+
 ## Building the proofs
 
 You need what [`locks/README.md`](locks/README.md#reproducing-it) lists: a Rattle checkout,
@@ -627,7 +688,7 @@ bootstrapped. Then:
 ```sh
 cd verified/guarantees
 cp user.bazelrc.example user.bazelrc   # and point it at your rattle/rattle
-bazel build //isolation //locktable //routing //pushing //tasks //deadlocks
+bazel build //isolation //locktable //routing //pushing //tasks //deadlocks //waking
 ```
 
 Exit status 0 means every proof checked. `bazel run //isolation:isolation.dev` (or `//locktable:locktable.dev`) rechecks only what

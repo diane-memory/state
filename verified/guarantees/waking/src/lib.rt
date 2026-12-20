@@ -1,0 +1,68 @@
+//! Guarantee 9: when an edge starts an agent's CLI, from State's `src/wakes.rs`,
+//! `reactor::is_operator` and `push::on`, with the bodies character for character (`src/wakes_test.rs` checks it).
+
+#![targets("x86_64-linux")]
+
+// State's `reactor::is_operator`, at the path `starts` calls it by.
+pub mod reactor {
+/// Whether `id` names the human (or a person, "human <name>") or a supervisor.
+#[total]
+pub fn is_operator(id: &str) -> bool
+    ensures { (result ≡ true) ↔ specs.Operator id.now }
+{
+    id == "human" || id.starts_with("human ") || id.starts_with("supervisor")
+}
+}
+
+// State's `push::on`, at the path `starts` calls it by.
+pub mod push {
+/// Whether `path` is on the machine whose paths start with `prefix` ("<edge>:").
+#[total]
+pub fn on(prefix: &str, path: &str) -> bool
+    ensures { (result ≡ true) ↔ specs.Begins prefix.now path.now }
+{
+    path.starts_with(prefix)
+}
+}
+
+/// A wake-up an edge reads from the cloud's log, as the decision sees it.
+#[derive(Clone, Copy)]
+pub struct Asked<'a> {
+    /// The event's phase.
+    pub phase: &'a str,
+    /// Who the event says asked for it.
+    pub by: &'a str,
+    /// Who sent the event, as the cloud recorded it from the token used.
+    pub actor: &'a str,
+    /// Where State has the agent working (its working directory); None if State doesn't know it.
+    pub home: Option<&'a str>,
+}
+
+/// Whether two names are the same.
+#[total]
+pub fn same(a: &str, b: &str) -> bool
+    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+{
+    a == b
+}
+
+/// Whether the edge whose paths start with `prefix` starts the agent's CLI for this event.
+#[total]
+pub fn starts(w: &Asked, prefix: &str) -> bool
+    ensures { (result ≡ true) ↔ specs.Starts (specs.view w.now) prefix.now }
+    ensures only_on_request { (result ≡ true) → specs.OnRequest (specs.view w.now) }
+{
+    // only the request starts a CLI; the other phases report how a wake-up went
+    if !same(w.phase, "requested") {
+        return false;
+    }
+    // asked by the human or a supervisor, who also sent it
+    if !crate::reactor::is_operator(w.by) || !same(w.actor, w.by) {
+        return false;
+    }
+    // for an agent of this machine
+    match w.home {
+        Some(home) => crate::push::on(prefix, home),
+        None => false,
+    }
+}
