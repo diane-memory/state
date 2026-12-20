@@ -11,7 +11,7 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 |---|---|---|
 | 0 | [Two claims conflict exactly when some file is covered by both](#0-lock-overlap) | Proved |
 | 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
-| 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State takes on its table, by the functions it runs; that there are no other steps is tested |
+| 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State can take on its table: the table is a type whose only changes are the proved steps |
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions and for how an agent's work links it to a file; what feeds them (the index's dependents, State's records) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
 | 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
@@ -111,26 +111,32 @@ role.
 both hold a migration, a lockfile, a generated or binary file, a resource that is no file, or
 anything the human or the supervisor froze. On code that git merges a lock only tells the others
 who works there, so two sessions may hold it; a session shares its locks with its own subagents.
+The human's or the supervisor's freeze is set over what is there, on purpose.
 
-**Where.** The lock table's rules are pure functions in [`locktable.rs`](../src/locktable.rs),
-and State runs them: `claim.acquire` (`rpc::claim_bodies`) sees the table as a list of `Held`
-claims and lets a claim in only if `admits` says so, then appends all of the call's claims or none;
-a session's activity renews its lease only if `renews` says so (`hooks::renewals`); and the fold
-(`State::apply`) changes a claim's expiry on a renewal only through `renewed`, whoever sent the
-renewal. Claims otherwise leave the table (a release, the tick). The proof is in
+**Where.** State's table is [`locktable::LockTable`](../src/locktable.rs), a type whose map is
+private to that module: other code reads it (it derefs to the map) and can't change it. It has four
+steps, the only methods that change it, and the fold (`State::apply`) takes each event through
+one: `acquire`, which lets a claim in only if `takes` says so against the table as it is (the
+human's or the supervisor's claim, or one `admits` lets in), whoever wrote the event; `release`
+(a release, the tick); `renew`, which sets the expiry `renewed` says; and `wait`, which notes who
+waits and nothing the check reads. `claim.acquire` (`rpc::claim_bodies`) asks `admits` first, to
+answer the caller and to append all of a call's claims or none, and a session's activity renews
+its lease only if `renews` says so (`hooks::renewals`). The proof is in
 [`guarantees/locktable`](guarantees/locktable).
 
 **What Rattle sees.** The functions above, copied character for character, with `Held` as State
 builds it: the holder's session family (`State::family_key`), the resource and mode, whether the
 resource is serial, whether the holder is the human or the supervisor, and the expiry. The
 invariant is stated over the table as a list of claims, oldest first. State keeps its claims in a
-`BTreeMap` by id, which Rattle can't hold with State's own claim type (strings, a map of waiters);
-what the proof covers is every step State takes on it, each made by a proved function.
+`BTreeMap` by id inside `LockTable`, which Rattle can't hold with State's own claim type (strings,
+a map of waiters); what the proof covers is each of the type's steps, and the type allows no
+other.
 
 **The theorems** (`locktable/src/lib.rt`, `locktable/specs/Lib.antt`, `locktable/proofs/Table.antt`).
 Two claims *conflict*, the older first, when their families differ, some resource is covered by
 both (`Overlap`, guarantee 0), one is exclusive, and the lock binds: the older's holder is the
-human or the supervisor, or either resource is serial. `Exclusive now table`: no two claims in the
+human or the supervisor, or either resource is serial; and the newer isn't the human's or the
+supervisor's (their freeze is set over what is there). `Exclusive now table`: no two claims in the
 table conflict while both live at `now` (expiry after `now`).
 
 | Statement | |
@@ -138,32 +144,45 @@ table conflict while both live at `now` (expiry after `now`).
 | `blocks`, `keeps_out` | a held claim keeps a new one out exactly when its holder is of another family, it lives, the resources overlap, one is exclusive and the lock binds |
 | `admits` | true exactly when no claim in the table keeps the new one out (`Admits`) |
 | `acquire_keeps` | a claim that `admits` let in against the table as it was joins the table as it is when the call's events are folded (by then the call may have released the claimant's own claim on that resource and added its other claims) without a conflict |
+| `takes` | true exactly when the claim is the human's or the supervisor's, or `admits` lets it in |
+| `takes_keeps` | `Exclusive now t` and `takes` says yes → `Exclusive now (t ++ [c])`: the fold's step for a claim |
 | `admitted_keeps` | `Exclusive now t` and `Admits t c now` → `Exclusive now (t ++ [c])` |
+| `forced_keeps` | `Exclusive now t` and the claim is the human's or the supervisor's → `Exclusive now (t ++ [c])` |
 | `renews` | the rule for renewing a lease on its session's activity says yes only for a lease that lives at `now` (for a clock after 1970; otherwise `expires - now` could overflow) |
 | `renewed` | the fold changes a claim's expiry only if the claim lives at the renewal's time |
 | `renewal_keeps` | a claim that lives at `now` gets any new expiry: `Exclusive now` still holds |
 | `removal_keeps` | taking any claim out (a release, the tick) keeps `Exclusive now` |
 | `later_keeps` | `Exclusive now t` and `now ≤ later` → `Exclusive later t` |
 
-So from an empty table, every step State takes on its claims keeps the invariant: State's table
-never holds a conflict between two live claims.
+So from an empty table, every step State can take on its claims keeps the invariant, whatever
+the events say: State's table never holds a conflict between two live claims.
 
 **Proved.** `bazel build //locktable` exits with 0, with no axioms. Refused on purpose: a check
 without the liveness test, one that needs both claims exclusive, one where the human's lock
 doesn't bind, one that compares families the wrong way round (in `blocks`, and in `keeps_out`), a
 loop that skips the last claim; `renews` without its liveness test or for a lease ending at this
-very moment; `renewed` extending a claim that ran out, or one ending at this very moment.
+very moment; `renewed` extending a claim that ran out, or one ending at this very moment; `takes`
+refusing the human's freeze, letting everyone in, or asking for an operator who is also admitted.
+Four broken versions of the table's steps each fail `states_table_keeps_the_invariant`: `acquire`
+putting any claim in, `renew` setting the asked expiry, the table seeing nobody as an operator, or
+everyone as one family.
 
 **Tested** (`src/locktable_test.rs`, `src/e2e_test.rs`):
 
-- `rattle_copy_is_verbatim`: `blocks`, `keeps_out`, `admits`, `renews`, `renewed` and `Held` are
-  State's.
+- `rattle_copy_is_verbatim`: `blocks`, `keeps_out`, `admits`, `takes`, `renews`, `renewed` and
+  `Held` are State's.
+- `the_table_changes_only_through_its_steps`: `LockTable`'s map is private, nothing hands out a
+  mutable reference to it, its only methods taking `&mut self` are the four steps, and `acquire`
+  and `renew` call `takes` and `renewed`.
 - `states_table_keeps_the_invariant`: 4,000 random steps over five agents (two sessions of one
   kind, a subagent, one session id under another kind), the human, the supervisor and an agent
   State hasn't seen, on serial files, code files, patterns over both and a resource that is no
   file, on a clock the test sets. Claims go through State's `claim_bodies` and `commit_if`;
   releases, ticks and renewals through State's events, renewals of any lease, live or run out,
-  either by State's rule or sent as is (as an edge's arrive). After every step State's own table,
+  either by State's rule or sent as is (as an edge's arrive). The human and the supervisor
+  sometimes freeze with `force`, and claims are sometimes written as is, past `claim.acquire`:
+  the table takes such a claim exactly when the check would, or it is an operator's. After every
+  step State's own table,
   oldest first, satisfies the invariant as Rattle states it, with families compared by
   `State::same_family`; State grants a claim exactly when the statement of the check says so; and
   a renewal extends exactly the live claims. A run grants about 1,670 claims, refuses about 760,
@@ -175,9 +194,8 @@ very moment; `renewed` extending a claim that ran out, or one ending at this ver
 
 **What stays trusted.**
 
-- That these are the only steps on the table: claims are made only by `claim_bodies` (also for
-  `lock.freeze`), between the check and the append nothing else commits (`commit_if` holds the
-  writer lock), and otherwise claims only leave. The tests check it; it is not proved.
+- A table read from a snapshot: snapshots are State's own fold, written by State, and are loaded
+  as they are. Replaying the log (guarantee 4) rebuilds the same table.
 - How State builds a `Held`: `State::family_key` (tested to be equal exactly when `same_family`
   says so), `serial` and `is_operator`. A claim's family is read when it is checked. Families only
   ever merge (an agent State didn't know joins its session's family when it is seen; agents are
@@ -185,9 +203,9 @@ very moment; `renewed` extending a claim that ran out, or one ending at this ver
   claims conflict.
 - That `STATE_LOCKS` doesn't change while claims are held: with `STATE_LOCKS=all` every lock binds,
   and `serial` reads it.
-- The human's freeze (`lock.freeze`) takes its lock with `force`, on purpose: the human gets the
-  lock, and older claims stay beside it. No agent can pass `force`: without the operator key it is
-  dropped, locally and in the cloud.
+- That only the human and the supervisor are operators: an agent can't speak as either
+  (guarantee 1), so it can't set a freeze over another's claim. No agent can pass `force` either:
+  without the operator key it is dropped, locally and in the cloud.
 - Rattle's trusted base, as for guarantee 0.
 
 ## 3. Who hears of a change

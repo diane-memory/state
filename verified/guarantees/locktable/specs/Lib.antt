@@ -55,11 +55,13 @@ abbrev pub Live : ℤ → Claim → Type 0
 Live now c = now <ℤ c.expires
 
 -- Two claims, the older first, that two sessions may not hold at once: different sessions, some
--- resource covered by both, one of them exclusive, and a lock that binds.
+-- resource covered by both, one of them exclusive, and a lock that binds; unless the newer is the
+-- human's or the supervisor's, whose freeze is set over what is there on purpose.
 abbrev pub Conflict : Claim → Claim → Type 0
 Conflict older newer =
     (older.family ≡ newer.family → ⊥) × Overlap older.resource newer.resource
     × ((older.mode ≡ EXCLUSIVE) ⊎ (newer.mode ≡ EXCLUSIVE)) × Binds older newer
+    × (newer.operator ≡ false)
 
 -- The lock table invariant: no two claims in the table, oldest first, conflict while both live.
 abbrev pub Exclusive : ℤ → List Claim → Type 0

@@ -43,9 +43,8 @@ Done in the fourth round (`REPORT.md`): guarantee 2 on State's own steps, guaran
 links on, the one-step rule kept on data, a recorded log per vintage, the reactor's open-conflict
 lookup, and one rule for whether a token works. What is left, each tested and not proved:
 
-- **Guarantee 2:** that State takes no steps on its table but the proved ones. The claims live in a
-  `BTreeMap` inside `State`, and the steps are spread over `rpc`, the fold and the hooks. Moving the
-  table into one type whose only methods are the proved functions would make it a matter of types.
+- **Guarantee 2:** done in the sixth round: the table is a type whose only changes are the proved
+  steps. Left: a table loaded from a snapshot is taken as it is.
 - **Guarantee 3:** the index's import graph, which comes from parsing code in many languages, and
   State's records of touches, claims and plans that feed the proved functions.
 - **Guarantee 4:** not provable while `apply` works on `BTreeMap`s and serde.

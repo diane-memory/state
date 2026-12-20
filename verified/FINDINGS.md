@@ -46,6 +46,7 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 17 | Any agent can take, hand on or close a task another agent holds | open to misuse | 0906f3d |
 | 18 | Of several deadlocks a new wait closes, only one is told | wrong result | d24e542 |
 | 19 | An edge checks the worktree an event names for some kinds only | rule not exact | 6398004 |
+| 20 | The table takes any claim an event carries | relies on every writer | LOCKTABLE_COMMIT |
 
 ## The findings
 
@@ -261,6 +262,23 @@ name none today, so nothing could slip through, but the rule wasn't the one stat
 
 *Fix.* `push::admits` checks the worktree for every kind, proved; it admits exactly what the old
 checks did on 20,000 random events (6398004).
+
+### 20. The table takes any claim an event carries
+
+The lock table was checked once, by `claim.acquire`, before it wrote its events; the fold then put
+any `ClaimAcquired` it read into the table. That every claim in the log had been checked held
+because every writer happened to go through `claim.acquire`; nothing in the table enforced it. And
+the human's freeze, which `force` sets over an agent's claim on purpose, was outside the theorem,
+noted as trusted.
+
+*Input* (`locktable_test::states_table_keeps_the_invariant`, as it now runs): a `ClaimAcquired`
+for a migration another session holds, written straight to the log; the fold put it in, and two
+sessions held the migration.
+
+*Fix.* The table is a type, `locktable::LockTable`, whose map only its own four steps change; its
+`acquire` asks `takes` (the claim is the human's or the supervisor's, or `admits` lets it in)
+against the table as it is. The theorem now names the freeze: a claim set over another is no
+conflict when it is the human's or the supervisor's (LOCKTABLE_COMMIT).
 
 ## Smaller notes, no fix needed
 
