@@ -245,7 +245,7 @@ pub enum Body {
     },
     /// An agent's CLI was started again with a message (see wake.rs).
     /// A wake-up asked of an agent's machine, by an operator (`wakes::Request`): its edge starts the
-    /// agent's CLI. Logs from before 0.1.1 have the request as a `wake` in phase `requested`, which
+    /// agent's CLI. Logs from before 0.2.0 have the request as a `wake` in phase `requested`, which
     /// starts nothing now.
     WakeRequested(crate::wakes::Request),
     Wake {

@@ -263,7 +263,7 @@ on branch `rattle/sixth`:
   `Operator::check` makes, also when an event is read; `wake::wake` takes one. So every start of a
   CLI names an operator by type, where before a test over the source said so. The edge acts on
   `wake_requested` only. Protocol: 31 event kinds, [M-WAKE-1], checks on both profiles, replay
-  vintage 0.1.1. 5 broken versions refused; 7 broken versions of State's code caught by the tests.
+  vintage 0.2.0. 5 broken versions refused; 7 broken versions of State's code caught by the tests.
 
 `tools/prove.sh` builds all eight crates of `guarantees/` and the locks crate, with no axioms, and
 writes the receipt `verified/PROVED`.

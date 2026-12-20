@@ -362,7 +362,7 @@ snapshots as stored, which is serialization, not logic. Every function proved in
   too. It also checks that the index of unacknowledged notifications kept step by step is
   the one a rebuild gives.
 - `the_recorded_log_folds_to_the_recorded_state`: `testdata/replay` holds one recording per
-  vintage of the log (today `0.1.0`: 380 events of all 30 kinds, and `0.1.1`: 381 of all 31), each written by the build of that
+  vintage of the log (today `0.1.0`: 380 events of all 30 kinds, and `0.2.0`: 381 of all 31), each written by the build of that
   version, with the state that build folded it to. This build must read every event of every
   vintage and fold them to the same state. `apply` writing an owner's name wrongly fails it, and
   so does an event renamed in the recording. Its doc says what to do when it fails.
@@ -417,7 +417,7 @@ exactly when it is one of:
   supervisor;
 - an `agent_state`, `intention`, `acked` or `claim_blocked` of the machine's agent;
 - a `wake` of the machine's agent in any phase but `requested` (a `wake_requested`, the request
-  since State 0.1.1, is none of these kinds);
+  since State 0.2.0, is none of these kinds);
 - a `touched` of the machine's agent, in a worktree on the machine;
 - a `contract_changed`, `worktree_state` or `commit` in a worktree on the machine, of no agent or
   of the machine's;
@@ -753,7 +753,7 @@ token only, guarantee 1) writes a request, the event `wake_requested`, whose `by
 `starts` asks `reactor::is_operator` and `push::on`. The proof is in
 [`guarantees/waking`](guarantees/waking).
 
-Until State 0.1.1 the request was a `wake` event in phase `requested`, built from plain strings.
+Until State 0.2.0 the request was a `wake` event in phase `requested`, built from plain strings.
 Logs with one still fold the same (a `wake` changes nothing in the state), and such an event now
 starts nothing.
 

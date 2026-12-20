@@ -34,7 +34,7 @@ fn rattle_copy_is_verbatim() {
 /// Whether the statement has the edge of machine `m1` start a CLI for this event, written from the
 /// rule rather than the code: a request (`wake_requested`), named as asked by the human, a person
 /// ("human …") or a supervisor, sent by that same one, for an agent State has working on `m1`.
-/// A `wake` in phase `requested`, as logs before 0.1.1 have it, starts nothing.
+/// A `wake` in phase `requested`, as logs before 0.2.0 have it, starts nothing.
 fn statement(e: &Engine, ev: &Event) -> bool {
     let Body::WakeRequested(r) = &ev.body else { return false };
     let by = r.by.as_str();
