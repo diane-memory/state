@@ -17,21 +17,6 @@ a major version it does not know.
 **Recommendation.** Add the field in the next release; it costs one line and lets the
 conformance suite and edges check what they talk to.
 
-## Q2. The local hook and stream endpoints do not require `X-State`
-
-**Code.** `/v1/rpc` refuses a request without `X-State` (HTTP-2), which keeps a web page from
-calling it through the user's browser. `/v1/hook/<kind>` and `/v1/stream` do not: a page can POST
-a hook with `Content-Type: text/plain` (no CORS preflight), and State reads the body as JSON. A
-hostile page can thus register fake sessions, mark intentions, or deliver (and so acknowledge)
-an agent's notifications. The stream is read-only, and a browser without the key gets 401 there.
-
-**Spec could say.** Every POST endpoint of the local profile MUST require `X-State` or
-`Content-Type: application/json`. State's hook command (`state-hook`) can send either; Claude
-Code's HTTP hooks would need the header configured.
-
-**Recommendation.** Require `Content-Type: application/json` on `/v1/hook` (a simple CORS request
-cannot set it), which breaks no supported client.
-
 ## Q3. Reads are workspace-wide
 
 **Code.** Any credential that may call a method may read the whole workspace: an agent token in

@@ -90,6 +90,18 @@ def the_stream_sends_one_event_per_step(srv):
     expect(hit and isinstance(hit[0].get("v"), int), f"no stream event for the claim: {got}")
 
 
+@check("HTTP-8", "HTTP-5", profiles=("local",))
+def hooks_come_from_hook_clients(srv):
+    payload = json.dumps({"hook_event_name": "SessionStart", "session_id": srv.uniq("page"), "cwd": "/x"}).encode()
+    before = srv.version()
+    for h in [{"Content-Type": "text/plain"}, {"Content-Type": "application/x-www-form-urlencoded"}, {"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"}]:
+        r = http("POST", srv.url + "/v1/hook/claude", payload, h)
+        expect(r.status == 403, f"a hook with {h}: {r!r}")
+    no_new_events(srv, before, "refused hooks")
+    r = http("POST", srv.url + "/v1/hook/claude", payload, {"Content-Type": "application/json"})
+    expect(r.status == 200, f"a JSON hook: {r!r}")
+
+
 # ------------------------------------------------------------------ local: the operator key
 
 

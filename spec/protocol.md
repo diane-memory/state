@@ -253,7 +253,7 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
 | Profile | Endpoint | Method | Purpose |
 |---|---|---|---|
 | local | `/v1/rpc` | POST | RPC (section 7) |
-| local | `/v1/hook/<kind>` | POST | Hook payloads (section 9). No `X-State` needed (OPEN_QUESTIONS Q2) |
+| local | `/v1/hook/<kind>` | POST | Hook payloads (section 9); JSON from a hook client only (HTTP-8) |
 | local | `/v1/health` | GET | Health |
 | local | `/v1/session` | POST, DELETE | Trade the operator key for a cookie; forget it |
 | local | `/v1/stream` | GET | Server-sent events, one per step |
@@ -292,6 +292,10 @@ starting with `-`.
 - **[HTTP-7]** `/v1/stream` sends one server-sent event per step with data
   `{"v": <version>, "kinds": [<event kinds of the step>]}`. A client MUST NOT rely on getting
   every step (a slow reader may miss some); it reads the log with `log.after` for that.
+- **[HTTP-8]** *(local)* A hook request MUST carry `Content-Type: application/json` and MUST NOT
+  carry `Sec-Fetch-Site`; otherwise the server refuses it with 403 and appends nothing. A web page
+  can send neither a JSON body without a CORS preflight nor a request without that header, so a
+  page cannot speak for an agent through the user's browser.
 - *(local)* A request MAY name the workspace it means with `X-State-Workspace` (`local`, or the
   key or URL of a connected cloud workspace) and the caller's folder with `X-State-Cwd`; the
   server routes by these, else by `params.cwd`.
