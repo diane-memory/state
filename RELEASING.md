@@ -3,6 +3,29 @@
 A merge into `main` is a release. Work comes together on `dev` ([CONTRIBUTING.md](CONTRIBUTING.md));
 when `dev` is ready, it goes into `main` by a pull request, and the release workflow does the rest.
 
+## Versions and tags
+
+The version lives in one place, `version` in `Cargo.toml`. Nobody tags by hand: the release
+workflow tags `v<version>` on the merge commit in `main` when it publishes the release, so every
+tag is a release, every release has a tag, and every tagged commit passed the release checks.
+Tags `v*` can't be moved or deleted on GitHub (a ruleset): `install.sh`, `SHA256SUMS` and the
+build attestations point at them.
+
+Which number to bump, while State is before 1.0:
+
+| Change | Bump | Example |
+|---|---|---|
+| Fixes only: nothing a client or a user could notice changes | patch | 0.2.0 → 0.2.1 |
+| Anything new, or anything a client could notice (a method, an answer, an access rule, a page) | minor | 0.2.1 → 0.3.0 |
+| The protocol is frozen and kept backward compatible from then on | 1.0.0 | |
+
+The protocol has a version of its own (`protocol` in the health answer, [spec/README.md](spec/README.md)),
+which changes only when `spec/` does.
+
+Release notes are generated from the pull requests merged since the last release, grouped by
+label ([.github/release.yml](.github/release.yml)): `feature`, `fix`, `proofs`, `protocol`,
+`docs`, `breaking`. Give each pull request into `dev` one of them.
+
 ## 1. Get `dev` ready
 
 On a branch from `dev`, merged into `dev` by a pull request like any change:
