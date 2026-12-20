@@ -687,7 +687,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "agent.control" => {
             let by = operator(engine, p)?;
             let id = req(p, "id")?;
-            let target = resolve_agents(engine, id);
+            let target = pause_targets(engine, p, id);
             let target = match target.len() {
                 1 => target[0].clone(),
                 0 => return Err(format!("no active agent matches '{id}'")),
@@ -700,10 +700,10 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "agent.wake" => {
             let by = operator(engine, p)?;
             let id = req(p, "id")?;
-            let target = resolve_agents(engine, id);
+            let target = pause_targets(engine, p, id);
             let target = match target.len() {
                 1 => target[0].clone(),
-                0 => engine.read(|s| s.agents.contains_key(id).then(|| id.to_string())).ok_or(format!("no agent matches '{id}'"))?,
+                0 => engine.read(|s| (p.get("targets").is_none() && s.agents.contains_key(id)).then(|| id.to_string())).ok_or(format!("no agent matches '{id}'"))?,
                 _ => return Err(format!("'{id}' matches several agents: {}; use an exact id", target.join(", "))),
             };
             if engine.remote {
@@ -770,6 +770,15 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
 }
 
 /// Active agents matching an id or a piece of their name ("codex", "shop-ui").
+/// The agents a pause or wake acts on: in the cloud, exactly those `Cloud::authorize` checked
+/// (`targets`); else those `id` matches now.
+fn pause_targets(engine: &Engine, p: &Value, id: &str) -> Vec<String> {
+    match p.get("targets").and_then(|t| t.as_array()) {
+        Some(checked) => checked.iter().filter_map(|a| a.as_str().map(str::to_string)).filter(|a| engine.read(|s| s.agents.contains_key(a))).collect(),
+        None => resolve_agents(engine, id),
+    }
+}
+
 pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
     let q = q.to_lowercase();
     engine.read(|s| {

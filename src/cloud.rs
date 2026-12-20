@@ -657,11 +657,15 @@ impl Cloud {
             None => format!("{}-{}", crate::model::slug_kind(&kind), crate::model::slug_kind(&info.name)),
         };
         let edge = if agent_token { e.read(|s| s.agents.get(&agent).and_then(|a| edge_of(&a.cwd).map(str::to_string))) } else { None };
-        // the agents an operator's pause or wake would reach, and the people they belong to
-        let (targets, owners): (Vec<String>, Vec<Option<String>>) = if access::checks_owners(&info.role, method) {
+        // the agents a pause or wake would reach, and the people they belong to; the call then acts
+        // on exactly these (`targets`), not on what the name matches by the time it runs
+        let pause = !agent_token && (method == "agent.control" || method == "agent.wake");
+        let (targets, owners): (Vec<String>, Vec<Option<String>>) = if pause {
             let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let mut targets = crate::rpc::resolve_agents(e, id);
             targets.push(id.to_string());
+            let mut seen = std::collections::BTreeSet::new();
+            targets.retain(|a| seen.insert(a.clone()));
             e.read(|s| targets.into_iter().filter_map(|a| s.agents.get(&a).map(|ag| (a, ag.owner.clone()))).unzip())
         } else {
             (Vec::new(), Vec::new())
@@ -695,6 +699,9 @@ impl Cloud {
                 Ok(())
             }
             Access::Operator => {
+                if pause {
+                    p.insert("targets".into(), json!(targets));
+                }
                 // operators act as "the human (via <token name>)" unless they speak as an agent or the supervisor
                 let by = p.get("by").and_then(|v| v.as_str()).unwrap_or("");
                 let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("human");

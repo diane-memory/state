@@ -284,7 +284,8 @@ impl Rng {
 
 /// Random calls from every kind of token, in a workspace with agents on edges, agents owned by
 /// two people and agents nobody owns: the new `authorize` answers each as the old one did, with
-/// the same parameters afterwards and the same bindings.
+/// the same parameters afterwards (but for the checked `targets` of a pause, finding F10) and the
+/// same bindings.
 #[test]
 fn authorize_decides_as_before() {
     let tmp = std::env::temp_dir().join(format!("state-access-{}", std::process::id()));
@@ -345,6 +346,15 @@ fn authorize_decides_as_before() {
         let new = c.authorize(&e, &ws, &info, method, &mut b);
         assert_eq!(old, new, "step {step}: {} ({}) {method} {params}", info.name, info.role);
         if new.is_ok() {
+            // the one change on purpose (F10): a pause or wake carries the agents that were checked
+            if info.role != "agent" && (method == "agent.control" || method == "agent.wake") {
+                let id = b["id"].as_str().unwrap_or("").to_string();
+                let mut checked = crate::rpc::resolve_agents(&e, &id);
+                checked.dedup();
+                checked.retain(|x| e.read(|s| s.agents.contains_key(x)));
+                assert_eq!(b["targets"], json!(checked), "step {step}");
+                b.as_object_mut().unwrap().remove("targets");
+            }
             assert_eq!(a, b, "step {step}: {} {method} {params}", info.name);
             allowed += 1;
         } else {
@@ -352,5 +362,29 @@ fn authorize_decides_as_before() {
         }
     }
     assert!(allowed > 500 && refused > 500, "{allowed} allowed, {refused} refused");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Finding F10: a pause acts on exactly the agents `authorize` checked. An agent that appears
+/// between the check and the pause, and matches the same name, is not paused unchecked.
+#[test]
+fn a_pause_acts_on_the_agents_that_were_checked() {
+    let tmp = std::env::temp_dir().join(format!("state-access-f10-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
+    let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+    let e = c.engine(&ws).unwrap();
+    let artem = TokenInfo { workspace: ws.clone(), name: "artem".into(), role: "operator".into(), owner: Some("u-artem".into()), owner_name: Some("artem".into()) };
+    for method in ["agent.control", "agent.wake"] {
+        let id = format!("claude-{method}");
+        let mut p = json!({"id": id, "paused": true, "text": "go"});
+        assert!(c.authorize(&e, &ws, &artem, method, &mut p).is_ok());
+        // between the check and the pause, someone else's agent of that name appears
+        e.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session: format!("s-{method}"), cwd: "mac-d:/repo".into(), repo: None, worktree: None, branch: None }]).unwrap();
+        e.commit("system", None, vec![Body::AgentOwner { agent: id.clone(), owner: "u-dana".into(), owner_name: "dana".into() }]).unwrap();
+        let r = crate::rpc::call(&e, method, &p);
+        assert!(r.is_err(), "{method} acted on an agent nobody checked: {r:?}");
+        assert!(e.read(|s| s.agents[&id].paused.is_none()), "{method}");
+    }
     let _ = std::fs::remove_dir_all(&tmp);
 }
