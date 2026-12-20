@@ -15,6 +15,7 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions and for how an agent's work links it to a file; what feeds them (the index's dependents, State's records) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
 | 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
+| 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Tested with generated keys of every format State knows; not proved (regular expressions) |
 
 ## 0. Lock overlap
 
@@ -438,6 +439,60 @@ event of a push goes through it. The tests cover them.
 didn't happen, a commit with another subject): the token is the machine's, and the guarantee is
 that it speaks only for the machine. What an edge pushes besides events (git facts and index
 entries) is checked by prefix in `edge::push` and `edge::manifest`, tested, not proved.
+
+## 6. Secrets never enter the log
+
+**What it means.** Agents paste keys into shell commands, prompts and error messages. State keeps
+the first line of what they run, their prompts, plans and error messages, and they can send notes.
+A key of a format State knows, or one that looks random, is replaced by `[redacted]` on the
+agent's machine before any of it is stored, so it reaches neither the local log nor a team server.
+
+**Where.** [`secrets::redact`](../src/secrets.rs) on text, and `secrets::redact_json` on every
+string of an RPC call's parameters (`rpc::call`). The hooks call `redact` on each command, prompt,
+plan item and error they keep (`src/hooks.rs`), and `git` on commit subjects.
+
+**The exact statement.** For each of these, put anywhere in a line of text (in a command, a
+header, JSON, quotes, brackets, after an error message, across lines), no stretch of eight
+characters of the key is left after `redact`, nor after `redact_json` on JSON holding the text:
+
+- keys of known formats: Anthropic and OpenAI (`sk-…`), Stripe (`sk_live_`, `rk_`, `pk_`), GitHub
+  (`ghp_` and the others, `github_pat_`), GitLab, AWS access key ids, Slack, Google API keys and
+  OAuth tokens, npm, Hugging Face, Doppler, JWTs;
+- the value of an `Authorization` header, whatever its scheme, and a `Bearer` token anywhere;
+- the password in a URL (`scheme://user:password@host`);
+- the value of a name that says secret (`API_KEY=`, `"client_secret": "…"`, `password:`, and
+  the like), and of a flag that does (`--password`, `--token=`, …);
+- a private key block;
+- any word of 32 or more characters that mixes upper and lower case and has three digits.
+
+And text of the kinds agents write (commands, file paths, git hashes, UUIDs, prose that mentions
+tokens and passwords) passes unchanged.
+
+**Tested, not proved.** `redact` is built on regular expressions, which Rattle can't take today, so
+this is a property test with generated secrets (`src/secrets_test.rs`):
+
+- `generated_secrets_never_survive`: 20,000 keys of the 17 kinds above, with random bodies of
+  random lengths, in random surroundings, alone and inside JSON.
+- `ordinary_text_passes_unchanged`: 5,000 lines of ordinary text.
+
+Broken versions of `redact`, each caught by one of the two (14): each rule dropped in turn (private
+keys, authorization headers, bearer tokens, URL passwords, AWS, Slack, Doppler, JWTs, secret names,
+secret flags, random words), hashes treated as random, everything redacted, and JSON strings
+skipped. Dropping the `sk-ant-` format changes nothing: every such key is also an `sk-` key of 20
+or more characters, which the next format covers. The first run of these broken versions found two
+rules the generator never isolated, the `Authorization` header with a scheme other than `Bearer`
+and a `Bearer` token outside a header; the generator makes both now.
+
+`e2e_test::secrets_never_reach_the_log` checks the whole path: keys in a hook's command, its error
+output, a prompt and a note are in neither the log nor the live traces.
+
+**What stays trusted.** That every place State keeps an agent's own text calls `redact`; the end-to-end
+test covers the hooks and notes.
+
+**What it doesn't cover.** A secret of a format State doesn't know that is short or doesn't look
+random (`hunter2` on its own, a password typed as a command's argument without a name or flag
+before it). A key split across what State keeps, or one an agent writes into a file: State records
+the file's path, not its contents.
 
 ## Building the proofs
 

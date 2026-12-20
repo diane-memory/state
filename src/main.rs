@@ -71,6 +71,8 @@ mod two_step_test;
 mod profile_test;
 #[cfg(test)]
 mod push_test;
+#[cfg(test)]
+mod secrets_test;
 
 use std::io::Read;
 
