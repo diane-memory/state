@@ -1,0 +1,67 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, false, inl, inr, length, not, refl, true, ℕ,
+    ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.isolation.types use Refusal, OtherMachine, OtherToken
+
+-- The names that the decision compares, as the UTF-8 bytes that a contract sees.
+abbrev pub AGENT : List ℕ
+AGENT = [ 97, 103, 101, 110, 116 ]
+abbrev pub OPERATOR : List ℕ
+OPERATOR = [ 111, 112, 101, 114, 97, 116, 111, 114 ]
+abbrev pub ADMIN : List ℕ
+ADMIN = [ 97, 100, 109, 105, 110 ]
+abbrev pub TOKEN_CREATE : List ℕ
+TOKEN_CREATE = [ 116, 111, 107, 101, 110, 46, 99, 114, 101, 97, 116, 101 ]
+abbrev pub AGENT_CONTROL : List ℕ
+AGENT_CONTROL = [ 97, 103, 101, 110, 116, 46, 99, 111, 110, 116, 114, 111, 108 ]
+abbrev pub AGENT_WAKE : List ℕ
+AGENT_WAKE = [ 97, 103, 101, 110, 116, 46, 119, 97, 107, 101 ]
+
+-- The methods that only operators and admins may call: agent.control, agent.wake, lock.freeze,
+-- attention.snooze, decision.status, token.create, token.list, token.revoke, hook, mcp.closed.
+abbrev pub OPERATOR_ONLY : List (List ℕ)
+OPERATOR_ONLY =
+    [ AGENT_CONTROL
+    , AGENT_WAKE
+    , [ 108, 111, 99, 107, 46, 102, 114, 101, 101, 122, 101 ]
+    , [ 97, 116, 116, 101, 110, 116, 105, 111, 110, 46, 115, 110, 111, 111, 122, 101 ]
+    , [ 100, 101, 99, 105, 115, 105, 111, 110, 46, 115, 116, 97, 116, 117, 115 ]
+    , TOKEN_CREATE
+    , [ 116, 111, 107, 101, 110, 46, 108, 105, 115, 116 ]
+    , [ 116, 111, 107, 101, 110, 46, 114, 101, 118, 111, 107, 101 ]
+    , [ 104, 111, 111, 107 ]
+    , [ 109, 99, 112, 46, 99, 108, 111, 115, 101, 100 ]
+    ]
+
+abbrev pub In : List ℕ → List (List ℕ) → Type 0
+In _ [] = ⊥
+In m (x ∷ xs) = (m ≡ x) ⊎ In m xs
+
+-- `method` needs an operator or an admin token.
+abbrev pub OperatorOnly : List ℕ → Type 0
+OperatorOnly method = In method OPERATOR_ONLY
+
+-- An operator's pause or wake, which is checked against the owners of the agents it targets.
+abbrev pub ChecksOwners : List ℕ → List ℕ → Type 0
+ChecksOwners role method = (role ≡ OPERATOR) × ((method ≡ AGENT_CONTROL) ⊎ (method ≡ AGENT_WAKE))
+
+-- An agent whose person is `theirs` is someone else's, for a token whose person is `mine`: it
+-- has a person, and the token has none or another.
+abbrev pub Foreign : {S : Type 0} → (S → List ℕ) → Option S → Option S → Type 0
+Foreign text (Some theirs) (Some mine) = text theirs ≡ text mine → ⊥
+Foreign text (Some _) None = ⊤
+Foreign text None _ = ⊥
+
+-- The token `token` speaks for an agent: the agent is on that token's machine, or it is bound to
+-- that token, or to none yet, and then `bind` says to bind it now.
+abbrev pub Speaks : {S : Type 0} → (S → List ℕ) → List ℕ → Option S → Option S → Bool → Type 0
+Speaks text token (Some edge) _ bind = (text edge ≡ token) × (bind ≡ false)
+Speaks text token None None bind = bind ≡ true
+Speaks text token None (Some owner) bind = (text owner ≡ token) × (bind ≡ false)
+
+-- And why it doesn't.
+abbrev pub Silenced : {S : Type 0} → (S → List ℕ) → List ℕ → Option S → Option S → Refusal → Type 0
+Silenced text token (Some edge) _ refusal = (text edge ≡ token → ⊥) × (refusal ≡ OtherMachine)
+Silenced text token None None _ = ⊥
+Silenced text token None (Some owner) refusal = (text owner ≡ token → ⊥) × (refusal ≡ OtherToken)

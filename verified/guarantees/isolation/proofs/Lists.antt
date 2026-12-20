@@ -1,0 +1,28 @@
+-- Lists of texts: which element a search over a list finds.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌, map
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Bool use Bool, true
+from std.Option use some
+from Rattle.core.specs.Sequences.Search use HasAny
+from Rattle.isolation.specs use In
+
+-- A search with a test that holds exactly for the elements whose text is `m` finds one exactly
+-- when `m` is among the texts.
+pub has_any_in : {A : Type 0} (t : A → Bool) (f : A → List ℕ) (m : List ℕ)
+    → ((x : A) → (t x ≡ true) ↔ (f x ≡ m)) → (list : List A) → HasAny t list ↔ In m (map f list)
+has_any_in t f m ok [] = (λ h. grind_qf only (h.2), λ i. absurd i)
+has_any_in t f m ok (y ∷ ys) =
+    let rest = has_any_in t f m ok ys in
+    ( λ h. elim h.0 as (λ i. get_elem? (y ∷ ys) i ≡ some h.1 → In m (map f (y ∷ ys))) [
+          | zero ↦ λ at. inl (sym ((ok y).0 (grind_qf only (at, h.3))))
+          | suc j ↦ λ at. inr (rest.0 (j, h.1, at, h.3))
+        ] h.2
+    , λ i. elim i [
+          | inl e ↦ (zero, y, refl, (ok y).1 (sym e))
+          | inr r ↦ let found = rest.1 r in (suc found.0, found.1, found.2, found.3)
+        ]
+    )

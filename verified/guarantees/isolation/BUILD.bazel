@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantee 1: who may do what with a token. Building it checks every proof.
+rattle_library(
+    name = "isolation",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

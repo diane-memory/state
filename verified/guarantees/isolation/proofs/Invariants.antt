@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, false, inl, inr, length, not, refl, true, ℕ,
+    ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+from Rattle.isolation.crate.given use first_foreign-given
+from Rattle.isolation.specs use Foreign
+
+-- None of the owners before `i` is someone else's.
+abbrev pub first_foreign {𝓁} : first_foreign-given {𝓁, _}
+first_foreign = record {
+  loop-i = λ now. (j : ℕ) → j < now.i → (o : _) → get_elem? now.owners.now j ≡ Some o → Foreign (λ s. s.now) o now.mine → ⊥;
+  loop-i-measure = λ now. length now.owners - now.i;
+}

@@ -1,0 +1,164 @@
+//! Guarantee 1: who may do what with a token. The decision inside State's `Cloud::authorize`,
+//! from `src/access.rs`, with its theorems as contracts. The bodies are State's, character for
+//! character (`src/access_test.rs` in State checks this).
+
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? };
+
+/// Interventions need an operator (or admin) token.
+pub const OPERATOR_ONLY: &[&str] = &["agent.control", "agent.wake", "lock.freeze", "attention.snooze", "decision.status", "token.create", "token.list", "token.revoke", "hook", "mcp.closed"];
+
+/// Why a call is refused.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// An agent token asked for a method that needs an operator.
+    NeedsOperator,
+    /// An agent token tried to act as the human or the supervisor.
+    Reserved,
+    /// The agent lives on a machine whose token is another one.
+    OtherMachine,
+    /// The agent belongs to another token.
+    OtherToken,
+    /// An operator tried to pause or wake someone else's agent: the target at this index.
+    NotYours(usize),
+    /// Only an admin makes admin tokens.
+    AdminOnly,
+}
+
+/// What `decide` allows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Refused(Refusal),
+    /// An agent token, speaking as its agent. `bind`: no token had used that agent, so from now on
+    /// it belongs to this one.
+    Agent { bind: bool },
+    /// An operator or an admin token.
+    Operator,
+}
+
+/// Whether only operator and admin tokens may call `method`.
+#[total]
+pub fn operator_only(method: &str) -> bool
+    ensures { (result ≡ true) ↔ specs.OperatorOnly method.now }
+{
+    OPERATOR_ONLY.contains(&method)
+}
+
+/// Whether a call must be checked against the owners of the agents it targets: in a shared
+/// workspace an operator stops or wakes only their own agents; an admin, anyone's.
+#[total]
+pub fn checks_owners(role: &str, method: &str) -> bool
+    ensures { (result ≡ true) ↔ specs.ChecksOwners role.now method.now }
+{
+    role == "operator" && (method == "agent.control" || method == "agent.wake")
+}
+
+/// Whether an agent whose person is `theirs` is someone else's, for a token whose person is `mine`.
+#[total]
+pub fn foreign(theirs: Option<&str>, mine: Option<&str>) -> bool
+    ensures { (result ≡ true) ↔ specs.Foreign (λ s. s.now) theirs mine }
+{
+    match (theirs, mine) {
+        (Some(theirs), Some(mine)) => theirs != mine,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// The first of `owners`, the people of the agents that a call targets, that is someone else's.
+#[total]
+pub fn first_foreign(owners: &[Option<&str>], mine: Option<&str>) -> Option<usize>
+    ensures found {
+        (i : ℕ) → result ≡ Some i → (o : _) × (get_elem? owners.now i ≡ Some o) × specs.Foreign (λ s. s.now) o mine
+    }
+    ensures none {
+        result ≡ None → (i : ℕ) → (o : _) → get_elem? owners.now i ≡ Some o → ¬ specs.Foreign (λ s. s.now) o mine
+    }
+{
+    let mut i = 0;
+    while i < owners.len() {
+        if foreign(owners[i], mine) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// May the token `token` speak for an agent? An agent on an edge (`edge`, from its working
+/// directory) belongs to that edge's token; any other agent belongs to the first token that used
+/// it (`bound_to`). `Ok(true)`: none has, so it becomes this token's.
+#[total]
+pub fn speaks_for(token: &str, edge: Option<&str>, bound_to: Option<&str>) -> Result<bool, Refusal>
+    ensures {
+        elim result [
+          | Ok bind ↦ specs.Speaks (λ s. s.now) token.now edge bound_to bind
+          | Err refusal ↦ specs.Silenced (λ s. s.now) token.now edge bound_to refusal
+        ]
+    }
+{
+    if let Some(edge) = edge {
+        return if edge == token { Ok(false) } else { Err(Refusal::OtherMachine) };
+    }
+    match bound_to {
+        None => Ok(true),
+        Some(owner) => {
+            if owner == token {
+                Ok(false)
+            } else {
+                Err(Refusal::OtherToken)
+            }
+        }
+    }
+}
+
+/// The decision of `Cloud::authorize`, for a token with `role` and name `token` calling `method`.
+/// For an agent token: whether the call's kind and the agent it speaks as are reserved for the
+/// human or the supervisor, that agent's edge and the token it is bound to. For an operator's
+/// pause or wake: the person behind the token (`mine`) and those of the targets. `admin_token`:
+/// the call asks for a token with the role admin.
+#[total]
+pub fn decide(role: &str, token: &str, method: &str, kind_reserved: bool, agent_reserved: bool, edge: Option<&str>, bound_to: Option<&str>, mine: Option<&str>, target_owners: &[Option<&str>], admin_token: bool) -> Access
+    ensures no_operator_methods_for_agents {
+        role.now ≡ specs.AGENT → specs.OperatorOnly method.now → result ≡ types.Refused types.NeedsOperator
+    }
+    ensures agents_never_operate { role.now ≡ specs.AGENT → result ≢ types.Operator }
+    ensures only_agents_speak_as_agents { (bind : Bool) → result ≡ types.Agent bind → role.now ≡ specs.AGENT }
+    ensures agents_are_never_the_human {
+        (bind : Bool) → result ≡ types.Agent bind → (kind_reserved ≡ false) × (agent_reserved ≡ false)
+    }
+    ensures agents_speak_for_their_own {
+        (bind : Bool) → result ≡ types.Agent bind → specs.Speaks (λ s. s.now) token.now edge bound_to bind
+    }
+    ensures operators_stop_only_their_own {
+        specs.ChecksOwners role.now method.now → result ≡ types.Operator
+        → (i : ℕ) → (o : _) → get_elem? target_owners.now i ≡ Some o → ¬ specs.Foreign (λ s. s.now) o mine
+    }
+    ensures only_admins_make_admins {
+        method.now ≡ specs.TOKEN_CREATE → ¬ (role.now ≡ specs.ADMIN) → admin_token ≡ true
+        → (refusal : _) × (result ≡ types.Refused refusal)
+    }
+{
+    if role == "agent" {
+        if operator_only(method) {
+            return Access::Refused(Refusal::NeedsOperator);
+        }
+        if kind_reserved || agent_reserved {
+            return Access::Refused(Refusal::Reserved);
+        }
+        return match speaks_for(token, edge, bound_to) {
+            Ok(bind) => Access::Agent { bind },
+            Err(refusal) => Access::Refused(refusal),
+        };
+    }
+    if checks_owners(role, method) {
+        if let Some(i) = first_foreign(target_owners, mine) {
+            return Access::Refused(Refusal::NotYours(i));
+        }
+    }
+    if method == "token.create" && role != "admin" && admin_token {
+        return Access::Refused(Refusal::AdminOnly);
+    }
+    Access::Operator
+}

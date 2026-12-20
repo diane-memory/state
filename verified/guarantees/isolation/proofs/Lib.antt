@@ -1,0 +1,118 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Lists
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, false, inl, inr, length, not, refl, true, ℕ,
+    ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from std.Bool use false≢true
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.isolation.crate.contracts use OPERATOR_ONLY-value
+from Rattle.isolation.crate.needs use
+    first_foreign-returns-clause-none-goal, foreign-returns-goal, speaks_for-returns-goal,
+    speaks_for-returns-in-Some-goal, operator_only-returns-goal,
+    decide-returns-clause-only_admins_make_admins-goal
+from native.List use get_elem?, get_elem?-eq-none
+from Rattle.isolation.specs use ADMIN, Foreign, TOKEN_CREATE
+from Rattle.isolation.crate.proofs.Lists use has_any_in
+
+pub ruleset default_tactic = (auto)
+
+-- A test's answer is true or false, and the equation says which.
+answer : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+answer true = inl refl
+answer false = inr refl
+
+said_yes : {x : Bool} {P : Type 0} → x ≡ true → P → ((x ≡ true) ↔ P)
+said_yes e p = (λ _. p, λ _. e)
+
+said_no : {x : Bool} {P : Type 0} → x ≡ false → (P → ⊥) → ((x ≡ true) ↔ P)
+said_no e n = (λ t. absurd (false≢true (sym e ∙ t)), λ p. absurd (n p))
+
+pub foreign-returns {𝓁} : foreign-returns-goal {𝓁}
+foreign-returns known =
+    elim known.after-match.branch [
+      | inl way ↦
+          let t = way.in-Some.field-0.now in
+          let m = way.in-Some-2.field-0.now in
+          rw (way.in-Some.is, way.in-Some-2.is) (
+            elim (answer way.eq.result) [
+              | inl same ↦
+                  said_no (way.value-is ∙ ap not same)
+                    (λ f. f ((text_eq-eq t m).0 (sym way.eq.ensures.value ∙ same)))
+              | inr other ↦
+                  said_yes (way.value-is ∙ ap not other)
+                    (λ e. false≢true (sym other ∙ way.eq.ensures.value ∙ (text_eq-eq t m).1 e))
+            ])
+      | inr (inl way) ↦ rw (way.in-Some.is, way.in-None.is) (said_yes way.value-is tt)
+      | inr (inr way) ↦ rw way.in-None-2.is (said_no way.value-is (λ f. f))
+    ]
+
+-- The loop ran past the end: no owner is someone else's.
+pub first_foreign-returns-clause-none {𝓁} : first_foreign-returns-clause-none-goal {𝓁}
+first_foreign-returns-clause-none known _ i o found is_foreign =
+    let cases : (i < known.loop-i.i) ⊎ (known.loop-i.i ≤ i) = omega in
+    elim cases [
+      | inl before ↦ known.loop-i.invariant i before o found is_foreign
+      | inr after ↦
+          let past : length known.args.owners.now ≤ i = omega in
+          let gone = get_elem?-eq-none known.args.owners.now past in
+          grind_qf only (gone, found)
+    ]
+
+-- The agent is on a machine: its token is that machine's.
+pub speaks_for-returns-in-Some {𝓁} : speaks_for-returns-in-Some-goal {𝓁}
+speaks_for-returns-in-Some known =
+    let e = known.in-Some.field-0.now in
+    let token = known.args.token.now in
+    elim known.if-eq.branch [
+      | inl way ↦
+          rw (known.in-Some.is, way.value-is)
+            ((text_eq-eq e token).0 (sym known.eq.ensures.value ∙ way.if-eq.is), refl)
+      | inr way ↦
+          rw (known.in-Some.is, way.value-is)
+            (λ same. false≢true (sym way.if-eq.is ∙ known.eq.ensures.value ∙ (text_eq-eq e token).1 same), refl)
+    ]
+
+-- It is not: it is bound to this token, to another, or to none yet.
+pub speaks_for-returns {𝓁} : speaks_for-returns-goal {𝓁}
+speaks_for-returns known =
+    let token = known.args.token.now in
+    elim known.match-bound_to.branch [
+      | inl way ↦ rw (known.in-None.is, way.in-None-bound_to.is, way.value-is) refl
+      | inr way ↦
+          let o = way.in-Some-bound_to.field-0.now in
+          elim way.if-eq-in-Some.branch [
+            | inl w ↦
+                rw (known.in-None.is, way.in-Some-bound_to.is, way.value-is, w.value-is)
+                  ((text_eq-eq o token).0 (sym way.eq-in-Some.ensures.value ∙ w.if-eq-in-Some.is), refl)
+            | inr w ↦
+                rw (known.in-None.is, way.in-Some-bound_to.is, way.value-is, w.value-is)
+                  ( λ same. false≢true (sym w.if-eq-in-Some.is ∙ way.eq-in-Some.ensures.value ∙ (text_eq-eq o token).1 same)
+                  , refl )
+          ]
+    ]
+
+pub operator_only-returns {𝓁} : operator_only-returns-goal {𝓁}
+operator_only-returns known =
+    let method = known.args.method.now in
+    let found = known.contains.ensures.value in
+    let same = has_any_in (λ x. text_eq x.now method) (λ x. x.now) method (λ x. text_eq-eq x.now method) (OPERATOR_ONLY-value {𝓁}).now in
+    (λ t. same.0 (found.0 t), λ i. found.1 (same.1 i))
+
+-- The call reached the end as an operator's: it isn't a request for an admin token by a non-admin.
+pub decide-returns-clause-only_admins_make_admins {𝓁} : decide-returns-clause-only_admins_make_admins-goal {𝓁}
+decide-returns-clause-only_admins_make_admins known is_create not_admin wants =
+    let method = known.args.method.now in
+    let role = known.args.role.now in
+    absurd (elim known.not-then-eq.branch [
+      | inl way ↦
+          false≢true (sym way.if-eq-2.is ∙ known.eq-2.ensures.value ∙ (text_eq-eq method TOKEN_CREATE).1 is_create)
+      | inr (inl way) ↦
+          not_admin ((text_eq-eq role ADMIN).0 (sym way.eq-then-eq.ensures.value ∙ way.if-not-eq.is))
+      | inr (inr way) ↦ false≢true (sym way.if-admin_token.is ∙ wants)
+    ])

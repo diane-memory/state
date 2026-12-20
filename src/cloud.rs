@@ -6,6 +6,7 @@
 //!   admin    — operator + managing tokens
 //! Tokens are stored only as SHA-256 hashes.
 
+use crate::access::{self, Access, Refusal};
 use crate::engine::Engine;
 use crate::model::Body;
 use crate::store::StoreCfg;
@@ -599,9 +600,6 @@ fn gate_sync(c: &Cloud, ws: &str, headers: &HeaderMap, _q: &HashMap<String, Stri
     Ok((e, info))
 }
 
-/// Interventions need an operator (or admin) token.
-const OPERATOR_ONLY: &[&str] = &["agent.control", "agent.wake", "lock.freeze", "attention.snooze", "decision.status", "token.create", "token.list", "token.revoke", "hook", "mcp.closed"];
-
 /// Identities only operators (people, or a supervisor they run) may use.
 pub fn reserved(id: &str) -> bool {
     let id = id.trim().to_ascii_lowercase();
@@ -615,21 +613,22 @@ fn edge_of(cwd: &str) -> Option<&str> {
 
 impl Cloud {
     /// May this token speak for `agent`? An agent on an edge belongs to that edge's token; any
-    /// other agent belongs to the first token that used it.
+    /// other agent belongs to the first token that used it (`access::speaks_for` decides).
     pub fn bind_agent(&self, e: &Engine, ws: &str, token_name: &str, agent: &str) -> Result<(), String> {
         if reserved(agent) {
-            return Err("an agent token cannot act as the human or the supervisor".into());
+            return Err(refusal_text(Refusal::Reserved, agent));
         }
-        let cwd = e.read(|s| s.agents.get(agent).map(|a| a.cwd.clone()));
-        if let Some(edge) = cwd.as_deref().and_then(edge_of) {
-            return if edge == token_name { Ok(()) } else { Err(format!("{agent} belongs to another machine")) };
-        }
+        let edge = e.read(|s| s.agents.get(agent).and_then(|a| edge_of(&a.cwd).map(str::to_string)));
         let mut owners = self.owners.lock().unwrap();
-        let owner = owners.entry((ws.to_string(), agent.to_string())).or_insert_with(|| token_name.to_string());
-        if owner == token_name {
-            Ok(())
-        } else {
-            Err(format!("{agent} belongs to another token"))
+        let key = (ws.to_string(), agent.to_string());
+        match access::speaks_for(token_name, edge.as_deref(), owners.get(&key).map(String::as_str)) {
+            Ok(bind) => {
+                if bind {
+                    owners.insert(key, token_name.to_string());
+                }
+                Ok(())
+            }
+            Err(r) => Err(refusal_text(r, agent)),
         }
     }
 
@@ -649,59 +648,74 @@ impl Cloud {
             *params = json!({});
         }
         let p = params.as_object_mut().unwrap();
-        if info.role == "agent" {
-            if OPERATOR_ONLY.contains(&method) {
-                return Err("this needs an operator token".into());
-            }
-            p.remove("by");
-            p.remove("from");
-            p.remove("force");
-            p.remove("others");
-            let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("agent").to_string();
-            if reserved(&kind) {
-                return Err("an agent token cannot act as the human or the supervisor".into());
-            }
-            let agent = match p.get("agent").and_then(|v| v.as_str()) {
-                Some(a) => a.to_string(),
-                // no agent named: the token itself is the speaker
-                None => format!("{}-{}", crate::model::slug_kind(&kind), crate::model::slug_kind(&info.name)),
-            };
-            self.bind_agent(e, ws, &info.name, &agent)?;
-            if method == "note.send" {
-                p.insert("from".into(), json!(e.read(|s| s.agent_label(&agent))));
-            }
-            p.insert("agent".into(), json!(agent));
-            return Ok(());
-        }
-        // in a shared workspace an operator stops or wakes only their own agents; an admin, anyone's
-        if info.role == "operator" && (method == "agent.control" || method == "agent.wake") {
+        // the facts `access::decide` needs. An agent token speaks as the agent the call names, or
+        // else as the token itself, never as what the request claims otherwise
+        let agent_token = info.role == "agent";
+        let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("agent").to_string();
+        let agent = match p.get("agent").and_then(|v| v.as_str()) {
+            Some(a) => a.to_string(),
+            None => format!("{}-{}", crate::model::slug_kind(&kind), crate::model::slug_kind(&info.name)),
+        };
+        let edge = if agent_token { e.read(|s| s.agents.get(&agent).and_then(|a| edge_of(&a.cwd).map(str::to_string))) } else { None };
+        // the agents an operator's pause or wake would reach, and the people they belong to
+        let (targets, owners): (Vec<String>, Vec<Option<String>>) = if access::checks_owners(&info.role, method) {
             let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let mut targets = crate::rpc::resolve_agents(e, id);
             targets.push(id.to_string());
-            let foreign = e.read(|s| {
-                targets.iter().find_map(|a| {
-                    let ag = s.agents.get(a)?;
-                    match (&ag.owner, &info.owner) {
-                        (Some(theirs), Some(mine)) if theirs != mine => Some(s.agent_label(a)),
-                        (Some(_), None) => Some(s.agent_label(a)),
-                        _ => None,
-                    }
-                })
-            });
-            if let Some(who) = foreign {
-                return Err(format!("{who} is someone else's agent: only its owner or an admin can pause or wake it. Send it a note instead (note.send)."));
+            e.read(|s| targets.into_iter().filter_map(|a| s.agents.get(&a).map(|ag| (a, ag.owner.clone()))).unzip())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let owners: Vec<Option<&str>> = owners.iter().map(|o| o.as_deref()).collect();
+        let admin_token = p.get("role").and_then(|v| v.as_str()) == Some("admin");
+        // checked and bound under one lock, so that two tokens can't both take a new agent
+        let mut bindings = agent_token.then(|| self.owners.lock().unwrap());
+        let key = (ws.to_string(), agent.clone());
+        let bound_to = bindings.as_ref().and_then(|b| b.get(&key)).map(String::as_str);
+        let verdict = access::decide(&info.role, &info.name, method, reserved(&kind), reserved(&agent), edge.as_deref(), bound_to, info.owner.as_deref(), &owners, admin_token);
+        match verdict {
+            Access::Refused(Refusal::NotYours(i)) => {
+                let who = e.read(|s| s.agent_label(&targets[i]));
+                Err(format!("{who} is someone else's agent: only its owner or an admin can pause or wake it. Send it a note instead (note.send)."))
+            }
+            Access::Refused(r) => Err(refusal_text(r, &agent)),
+            Access::Agent { bind } => {
+                if let (true, Some(b)) = (bind, bindings.as_mut()) {
+                    b.insert(key, info.name.clone());
+                }
+                drop(bindings);
+                p.remove("by");
+                p.remove("from");
+                p.remove("force");
+                p.remove("others");
+                if method == "note.send" {
+                    p.insert("from".into(), json!(e.read(|s| s.agent_label(&agent))));
+                }
+                p.insert("agent".into(), json!(agent));
+                Ok(())
+            }
+            Access::Operator => {
+                // operators act as "the human (via <token name>)" unless they speak as an agent or the supervisor
+                let by = p.get("by").and_then(|v| v.as_str()).unwrap_or("");
+                let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("human");
+                if p.get("agent").is_none() && (by.is_empty() || by == "human") && kind == "human" {
+                    p.insert("by".into(), json!(format!("human via {}", info.name)));
+                }
+                Ok(())
             }
         }
-        if method == "token.create" && info.role != "admin" && p.get("role").and_then(|v| v.as_str()) == Some("admin") {
-            return Err("only an admin can make admin tokens".into());
-        }
-        // operators act as "the human (via <token name>)" unless they speak as an agent or the supervisor
-        let by = p.get("by").and_then(|v| v.as_str()).unwrap_or("");
-        let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("human");
-        if p.get("agent").is_none() && (by.is_empty() || by == "human") && kind == "human" {
-            p.insert("by".into(), json!(format!("human via {}", info.name)));
-        }
-        Ok(())
+    }
+}
+
+/// What a refusal says.
+fn refusal_text(r: Refusal, agent: &str) -> String {
+    match r {
+        Refusal::NeedsOperator => "this needs an operator token".into(),
+        Refusal::Reserved => "an agent token cannot act as the human or the supervisor".into(),
+        Refusal::OtherMachine => format!("{agent} belongs to another machine"),
+        Refusal::OtherToken => format!("{agent} belongs to another token"),
+        Refusal::NotYours(_) => "someone else's agent: only its owner or an admin can pause or wake it".into(),
+        Refusal::AdminOnly => "only an admin can make admin tokens".into(),
     }
 }
 

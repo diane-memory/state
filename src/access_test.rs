@@ -1,0 +1,351 @@
+//! Guarantee 1, access isolation, checked on State's own code.
+//!
+//! `verified/guarantees/isolation` proves in Rattle that `access::decide`, the decision inside
+//! `Cloud::authorize`, never lets an agent token call an operator's method, act as the human or
+//! the supervisor, or speak for an agent bound to another token; never lets an operator pause or
+//! wake someone else's agent; and never lets anyone but an admin make an admin token. These tests
+//! tie that proof to the code State runs: the Rattle copy has the same bodies, the theorems hold
+//! on every input over small domains, and `authorize` decides as it did before the decision was
+//! pulled out of it.
+
+use crate::access::{decide, foreign, operator_only, Access, Refusal, OPERATOR_ONLY};
+use crate::cloud::TokenInfo;
+use crate::model::Body;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+const RATTLE: &str = include_str!("../verified/guarantees/isolation/src/lib.rt");
+const RUST: &str = include_str!("access.rs");
+
+/// The text of the item that starts with `head`: one line for a `const`, else up to the line
+/// that closes it.
+pub fn item<'a>(text: &'a str, head: &str) -> &'a str {
+    let start = text.find(head).unwrap_or_else(|| panic!("no `{head}`"));
+    let rest = &text[start..];
+    let end = if head.starts_with("pub const") { rest.find('\n').unwrap() + 1 } else { rest.find("\n}\n").unwrap_or_else(|| panic!("no end to `{head}`")) + 3 };
+    &rest[..end]
+}
+
+/// The body of the function `name`. In Rust it opens at the end of the signature; in Rattle the
+/// contract sits between the two, and the body opens on a line of its own.
+pub fn body<'a>(text: &'a str, name: &str, rattle: bool) -> &'a str {
+    let f = item(text, &format!("pub fn {name}("));
+    let opener = if rattle { "\n{\n" } else { " {\n" };
+    let open = f.find(opener).unwrap_or_else(|| panic!("no body for `{name}`"));
+    &f[open + opener.len()..]
+}
+
+#[test]
+fn rattle_copy_is_verbatim() {
+    for name in ["operator_only", "checks_owners", "foreign", "first_foreign", "speaks_for", "decide"] {
+        assert_eq!(body(RUST, name, false), body(RATTLE, name, true), "`{name}` differs");
+    }
+    assert_eq!(item(RUST, "pub const OPERATOR_ONLY"), item(RATTLE, "pub const OPERATOR_ONLY"));
+    // the enums, without their derives
+    for e in ["pub enum Refusal", "pub enum Access"] {
+        assert_eq!(item(RUST, e), item(RATTLE, e), "`{e}` differs");
+    }
+}
+
+const ROLES: [&str; 4] = ["agent", "operator", "admin", "guest"];
+const TOKENS: [&str; 2] = ["mac-a", "mac-b"];
+
+fn methods() -> Vec<&'static str> {
+    let mut m = OPERATOR_ONLY.to_vec();
+    m.extend(["note.send", "claim.acquire", "agent.controls", "", "token"]);
+    m
+}
+
+fn options<'a>(xs: &[&'a str]) -> Vec<Option<&'a str>> {
+    std::iter::once(None).chain(xs.iter().map(|x| Some(*x))).collect()
+}
+
+/// Every list of owners up to two long over `None`, `u1` and `u2`.
+fn owner_lists() -> Vec<Vec<Option<&'static str>>> {
+    let one = options(&["u1", "u2"]);
+    let mut out = vec![vec![]];
+    for a in &one {
+        out.push(vec![*a]);
+        for b in &one {
+            out.push(vec![*a, *b]);
+        }
+    }
+    out
+}
+
+/// The theorems of `verified/guarantees/isolation`, on every input over small domains.
+#[test]
+fn theorems_hold_exhaustively() {
+    let mut cases = 0u64;
+    let edges = options(&TOKENS);
+    let mines = options(&["u1", "u2"]);
+    let lists = owner_lists();
+    for role in ROLES {
+        for token in TOKENS {
+            for method in methods() {
+                for (kind_reserved, agent_reserved) in [(false, false), (true, false), (false, true), (true, true)] {
+                    for &edge in &edges {
+                        for &bound_to in &edges {
+                            for &mine in &mines {
+                                for owners in &lists {
+                                    for admin_token in [false, true] {
+                                        let v = decide(role, token, method, kind_reserved, agent_reserved, edge, bound_to, mine, owners, admin_token);
+                                        let refused = matches!(v, Access::Refused(_));
+                                        if role == "agent" {
+                                            // 1. an agent token never gets an operator's method or an operator's powers
+                                            assert!(!matches!(v, Access::Operator));
+                                            if operator_only(method) {
+                                                assert_eq!(v, Access::Refused(Refusal::NeedsOperator));
+                                            }
+                                            if let Access::Agent { bind } = v {
+                                                // 2. never the human or the supervisor
+                                                assert!(!kind_reserved && !agent_reserved);
+                                                // 3. only an agent that is this token's, or no token's yet
+                                                match edge {
+                                                    Some(e) => assert_eq!(e, token),
+                                                    None => assert!(bound_to.is_none() || bound_to == Some(token)),
+                                                }
+                                                assert_eq!(bind, edge.is_none() && bound_to.is_none());
+                                            }
+                                        } else {
+                                            assert!(!matches!(v, Access::Agent { .. }));
+                                        }
+                                        // 4. an operator never pauses or wakes someone else's agent
+                                        if role == "operator" && (method == "agent.control" || method == "agent.wake") && !refused {
+                                            for o in owners {
+                                                if let Some(t) = o {
+                                                    assert_eq!(mine, Some(*t));
+                                                }
+                                            }
+                                        }
+                                        // 5. only an admin makes an admin token
+                                        if method == "token.create" && role != "admin" && admin_token {
+                                            assert!(refused);
+                                        }
+                                        // 6. and a refusal always has its reason
+                                        if let Access::Refused(r) = v {
+                                            let holds = match r {
+                                                Refusal::NeedsOperator => role == "agent" && operator_only(method),
+                                                Refusal::Reserved => role == "agent" && (kind_reserved || agent_reserved),
+                                                Refusal::OtherMachine => role == "agent" && edge.is_some() && edge != Some(token),
+                                                Refusal::OtherToken => role == "agent" && edge.is_none() && bound_to.is_some() && bound_to != Some(token),
+                                                Refusal::NotYours(i) => role == "operator" && foreign(owners[i], mine),
+                                                Refusal::AdminOnly => method == "token.create" && role != "admin" && admin_token,
+                                            };
+                                            assert!(holds, "{r:?} for {role} {method}");
+                                        }
+                                        cases += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 336_960);
+}
+
+/// `reserved` is what `decide` is told, so the identities it lets through are never the ones
+/// State treats as the human or the supervisor (`reactor::is_operator`), on every string of up
+/// to six characters over letters, spaces and case that matter.
+#[test]
+fn what_is_not_reserved_is_no_operator() {
+    let alphabet = ['h', 'H', 'u', 'm', 'a', 'n', 's', 'p', 'e', 'r', 'v', 'i', 'o', ' ', '-'];
+    let mut layer = vec![String::new()];
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for s in &layer {
+            for c in alphabet {
+                next.push(format!("{s}{c}"));
+            }
+        }
+        for s in &next {
+            for id in [s.clone(), format!("human{s}"), format!("supervisor{s}"), format!(" {s}")] {
+                if crate::reactor::is_operator(&id) {
+                    assert!(crate::cloud::reserved(&id), "{id:?}");
+                }
+            }
+        }
+        layer = next;
+    }
+}
+
+// ---- `authorize` decides as before ------------------------------------------------------------
+
+/// `edge_of` and `authorize` from before `access.rs`, with the bindings in `owners`.
+fn edge_of(cwd: &str) -> Option<&str> {
+    cwd.split_once(":/").map(|(e, _)| e).filter(|e| !e.is_empty() && !e.contains('/'))
+}
+
+const OLD_OPERATOR_ONLY: &[&str] = &["agent.control", "agent.wake", "lock.freeze", "attention.snooze", "decision.status", "token.create", "token.list", "token.revoke", "hook", "mcp.closed"];
+
+fn old_bind_agent(owners: &Mutex<HashMap<(String, String), String>>, e: &crate::engine::Engine, ws: &str, token_name: &str, agent: &str) -> Result<(), String> {
+    use crate::cloud::reserved;
+    if reserved(agent) {
+        return Err("an agent token cannot act as the human or the supervisor".into());
+    }
+    let cwd = e.read(|s| s.agents.get(agent).map(|a| a.cwd.clone()));
+    if let Some(edge) = cwd.as_deref().and_then(edge_of) {
+        return if edge == token_name { Ok(()) } else { Err(format!("{agent} belongs to another machine")) };
+    }
+    let mut owners = owners.lock().unwrap();
+    let owner = owners.entry((ws.to_string(), agent.to_string())).or_insert_with(|| token_name.to_string());
+    if owner == token_name {
+        Ok(())
+    } else {
+        Err(format!("{agent} belongs to another token"))
+    }
+}
+
+fn old_authorize(owners: &Mutex<HashMap<(String, String), String>>, e: &crate::engine::Engine, ws: &str, info: &TokenInfo, method: &str, params: &mut Value) -> Result<(), String> {
+    use crate::cloud::reserved;
+    if !params.is_object() {
+        *params = json!({});
+    }
+    let p = params.as_object_mut().unwrap();
+    if info.role == "agent" {
+        if OLD_OPERATOR_ONLY.contains(&method) {
+            return Err("this needs an operator token".into());
+        }
+        p.remove("by");
+        p.remove("from");
+        p.remove("force");
+        p.remove("others");
+        let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("agent").to_string();
+        if reserved(&kind) {
+            return Err("an agent token cannot act as the human or the supervisor".into());
+        }
+        let agent = match p.get("agent").and_then(|v| v.as_str()) {
+            Some(a) => a.to_string(),
+            None => format!("{}-{}", crate::model::slug_kind(&kind), crate::model::slug_kind(&info.name)),
+        };
+        old_bind_agent(owners, e, ws, &info.name, &agent)?;
+        if method == "note.send" {
+            p.insert("from".into(), json!(e.read(|s| s.agent_label(&agent))));
+        }
+        p.insert("agent".into(), json!(agent));
+        return Ok(());
+    }
+    if info.role == "operator" && (method == "agent.control" || method == "agent.wake") {
+        let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let mut targets = crate::rpc::resolve_agents(e, id);
+        targets.push(id.to_string());
+        let foreign = e.read(|s| {
+            targets.iter().find_map(|a| {
+                let ag = s.agents.get(a)?;
+                match (&ag.owner, &info.owner) {
+                    (Some(theirs), Some(mine)) if theirs != mine => Some(s.agent_label(a)),
+                    (Some(_), None) => Some(s.agent_label(a)),
+                    _ => None,
+                }
+            })
+        });
+        if let Some(who) = foreign {
+            return Err(format!("{who} is someone else's agent: only its owner or an admin can pause or wake it. Send it a note instead (note.send)."));
+        }
+    }
+    if method == "token.create" && info.role != "admin" && p.get("role").and_then(|v| v.as_str()) == Some("admin") {
+        return Err("only an admin can make admin tokens".into());
+    }
+    let by = p.get("by").and_then(|v| v.as_str()).unwrap_or("");
+    let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("human");
+    if p.get("agent").is_none() && (by.is_empty() || by == "human") && kind == "human" {
+        p.insert("by".into(), json!(format!("human via {}", info.name)));
+    }
+    Ok(())
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+        &xs[(self.next() % xs.len() as u64) as usize]
+    }
+
+    fn coin(&mut self) -> bool {
+        self.next() % 2 == 0
+    }
+}
+
+/// Random calls from every kind of token, in a workspace with agents on edges, agents owned by
+/// two people and agents nobody owns: the new `authorize` answers each as the old one did, with
+/// the same parameters afterwards and the same bindings.
+#[test]
+fn authorize_decides_as_before() {
+    let tmp = std::env::temp_dir().join(format!("state-access-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
+    let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+    let e = c.engine(&ws).unwrap();
+    let seen = |agent: &str, kind: &str, cwd: &str| Body::AgentSeen { agent: agent.into(), kind: kind.into(), name: agent.into(), session: format!("s-{agent}"), cwd: cwd.into(), repo: None, worktree: None, branch: None };
+    let agents = [("claude-1", "claude", "mac-a:/repo"), ("codex-2", "codex", "mac-b:/repo"), ("claude-3", "claude", "/tmp/x"), ("codex-4", "codex", ":/odd"), ("claude-5", "claude", "a/b:/c")];
+    for (a, k, cwd) in agents {
+        e.commit(a, None, vec![seen(a, k, cwd)]).unwrap();
+    }
+    for (a, owner) in [("claude-1", "u-artem"), ("codex-2", "u-dana"), ("claude-3", "u-dana")] {
+        e.commit("system", None, vec![Body::AgentOwner { agent: a.into(), owner: owner.into(), owner_name: owner.into() }]).unwrap();
+    }
+    let token = |name: &str, role: &str, owner: Option<&str>| TokenInfo { workspace: ws.clone(), name: name.into(), role: role.into(), owner: owner.map(str::to_string), owner_name: owner.map(str::to_string) };
+    let tokens = [
+        token("mac-a", "agent", None),
+        token("mac-b", "agent", None),
+        token("ci", "agent", Some("u-artem")),
+        token("artem", "operator", Some("u-artem")),
+        token("dana", "operator", Some("u-dana")),
+        token("anon", "operator", None),
+        token("boss", "admin", Some("u-boss")),
+    ];
+    let mut methods = methods();
+    methods.retain(|m| !m.is_empty());
+    let names = ["claude-1", "codex-2", "claude-3", "codex-4", "claude-5", "new-agent", "human", "Human via x", " supervisor", "the human", "claude-mac-a", "codex-ci"];
+    let kinds = ["claude", "codex", "human", "Supervisor", "agent", " the supervisor", "humanoid"];
+    let ids = ["claude-1", "codex-2", "claude-3", "codex-4", "nobody", "claude", ""];
+    let old_owners = Mutex::new(HashMap::new());
+    let mut rng = Rng(0xacce_55ed_1234_5678);
+    let (mut allowed, mut refused) = (0, 0);
+    for step in 0..6_000 {
+        let info = rng.pick(&tokens).clone();
+        let method = *rng.pick(&methods);
+        let mut p = json!({});
+        if rng.coin() {
+            p["agent"] = json!(rng.pick(&names));
+        }
+        if rng.coin() {
+            p["kind"] = json!(rng.pick(&kinds));
+        }
+        if rng.coin() {
+            p["id"] = json!(rng.pick(&ids));
+        }
+        for key in ["by", "from", "force", "others"] {
+            if rng.next() % 4 == 0 {
+                p[key] = json!(if key == "by" { *rng.pick(&["human", "x", ""]) } else { "x" });
+            }
+        }
+        if rng.coin() {
+            p["role"] = json!(rng.pick(&["admin", "agent", "operator"]));
+        }
+        let params = if rng.next() % 50 == 0 { json!("not an object") } else { p };
+        let (mut a, mut b) = (params.clone(), params.clone());
+        let old = old_authorize(&old_owners, &e, &ws, &info, method, &mut a);
+        let new = c.authorize(&e, &ws, &info, method, &mut b);
+        assert_eq!(old, new, "step {step}: {} ({}) {method} {params}", info.name, info.role);
+        if new.is_ok() {
+            assert_eq!(a, b, "step {step}: {} {method} {params}", info.name);
+            allowed += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(allowed > 500 && refused > 500, "{allowed} allowed, {refused} refused");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

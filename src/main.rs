@@ -19,6 +19,7 @@
 //!   state bench                 benchmark the fast path in-process
 //!   state version               print the version
 
+mod access;
 mod api;
 mod auth;
 mod bench;
@@ -53,6 +54,8 @@ mod wake;
 mod e2e_test;
 #[cfg(test)]
 mod locks_test;
+#[cfg(test)]
+mod access_test;
 
 use std::io::Read;
 

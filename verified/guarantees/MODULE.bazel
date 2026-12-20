@@ -1,0 +1,7 @@
+"""State's guarantees, proved in Rattle. ../GUARANTEES.md says what each one means and how to build them."""
+
+module(name = "state_verified_guarantees")
+
+# Rattle lives outside this repository. `user.bazelrc` points this at its `rattle/` folder with
+# `common --override_module=rattle=/path/to/rattle/rattle`; see user.bazelrc.example.
+bazel_dep(name = "rattle")
