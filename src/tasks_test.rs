@@ -34,13 +34,14 @@ fn engine(name: &str) -> (Arc<Engine>, std::path::PathBuf) {
 
 /// What a task change recorded by State may be, from the statement rather than the code: a done
 /// task doesn't change again; a task an agent holds changes hands or ends only by that agent (or
-/// its family), the human or the supervisor; a claimed task has someone holding it.
+/// its family), the task's creator (or its family), the human or the supervisor; a claimed task
+/// has someone holding it.
 fn check(s: &State, before: &Task, after: &Task, by: &str, call: &Value) {
     let holder = before.assignee.clone().filter(|a| !a.is_empty());
     let changed = before.status != after.status || before.assignee.clone().filter(|a| !a.is_empty()) != after.assignee.clone().filter(|a| !a.is_empty());
     assert!(!(before.status == "done" && changed), "a done task changed: {call} {before:?} -> {after:?}");
     let held = holder.is_some() && (before.status == "claimed" || before.status == "blocked");
-    let theirs = held && !s.same_family(holder.as_deref().unwrap(), by) && !crate::reactor::is_operator(by);
+    let theirs = held && !s.same_family(holder.as_deref().unwrap(), by) && !s.same_family(&before.created_by, by) && !crate::reactor::is_operator(by);
     assert!(!(theirs && changed), "{by} changed a task {holder:?} holds: {call} {before:?} -> {after:?}");
 }
 
@@ -59,7 +60,7 @@ fn allowed(s: &State, t: &Task, by: &str, q: &Value) -> bool {
     let operator = crate::reactor::is_operator(by);
     let changes = to.is_some() || named.is_some();
     let held = holder.is_some() && (t.status == "claimed" || t.status == "blocked");
-    let theirs = held && !s.same_family(holder.as_deref().unwrap(), by) && !operator;
+    let theirs = held && !s.same_family(holder.as_deref().unwrap(), by) && !s.same_family(&t.created_by, by) && !operator;
     let held_after = named.map(|a| !a.is_empty()).unwrap_or(held || holder.is_some());
     let ready = t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true));
     if t.status == "done" || theirs {
@@ -166,3 +167,42 @@ fn racing_agents_finish_a_task_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+/// A task `codex-b` created and `claude-c` holds: another agent may add a note but can't close it
+/// or take it; `codex-b` may hand it on, and the holder's family (`claude-a2` is `claude-a`'s
+/// subagent) may close it once it holds it.
+#[test]
+fn a_held_task_is_changed_by_its_holder_its_creator_or_an_operator() {
+    let (e, dir) = engine("creator");
+    let call = |by: &str, q: Value| {
+        let mut q = q;
+        q["agent"] = json!(by);
+        crate::rpc::call(&e, "task.update", &q)
+    };
+    let t = crate::rpc::call(&e, "task.create", &json!({"agent": "codex-b", "title": "x", "assignee": "claude-c", "status": "claimed"})).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(e.read(|s| s.tasks[&t].assignee.clone()), Some("claude-c".into()));
+    // a stranger: a note only
+    assert!(call("claude-a", json!({"id": t, "note": "I can help"})).is_ok());
+    let err = call("claude-a", json!({"id": t, "status": "done"})).unwrap_err();
+    assert!(err.contains("codex-b") && err.contains("note"), "{err}");
+    assert!(call("claude-a", json!({"id": t, "assignee": "me"})).is_err());
+    assert_eq!(e.read(|s| (s.tasks[&t].status.clone(), s.tasks[&t].assignee.clone(), s.tasks[&t].note.clone())), ("claimed".into(), Some("claude-c".into()), Some("I can help".into())));
+    // the creator hands it on
+    assert!(call("codex-b", json!({"id": t, "assignee": "claude-a"})).is_ok());
+    assert!(call("claude-c", json!({"id": t, "status": "done"})).is_err(), "the old holder no longer holds it");
+    // the new holder's subagent ends it
+    assert!(call("claude-a2", json!({"id": t, "status": "done"})).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `task.update` always names a holder for a claim (an empty assignee is no assignee, and a claim
+/// naming nobody goes to the caller), so the random test can't reach `allows` with a claim nobody
+/// holds after. The rule refuses it all the same, for the human too.
+#[test]
+fn a_claim_that_leaves_nobody_holding_the_task_is_refused() {
+    for (operator, ready) in [(false, true), (true, true), (true, false)] {
+        let a = crate::tasks::Asked { status: "open", held: false, mine: false, created: true, operator, ready, to: Some("claimed"), names_holder: true, held_after: false };
+        assert!(!crate::tasks::allows(&a));
+        assert!(crate::tasks::allows(&crate::tasks::Asked { held_after: true, ..a }));
+    }
+}

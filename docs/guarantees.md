@@ -114,13 +114,14 @@ unchanged. A short password with nothing before it that says so (`hunter2` alone
 
 An agent that claims a task from the shared list holds it until it finishes or puts it back, or
 until State puts it back because its session ended or went idle. Meanwhile no other agent can take
-it, hand it on or close it; the human and the supervisor can. A task is done once: when two agents
+it, hand it on or close it; the agent that created the task, the human and the supervisor can, and
+anyone may add a note. A task is done once: when two agents
 finish the same task at the same moment, one of them is told it is already done, and a done task
 isn't reopened.
 
 The rule is a pure function, `tasks::allows`, that State asks in the same step that records a
 change. It is proved equal to the rule, with two theorems: a done task's status never changes, and
-a held task is changed only by its holder, the human or the supervisor. A test makes 6,000 random
+a held task is changed only by its holder, its creator, the human or the supervisor. A test makes 6,000 random
 task calls by several agents and checks every change recorded; another races eight agents for the
 same task 200 times.
 

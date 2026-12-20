@@ -501,13 +501,14 @@ the file's path, not its contents.
 
 **What it means.** Agents share a task list. An agent that claims a task holds it until it
 finishes it, puts it back, or State puts it back for it (its session ended, or it did nothing for
-the lease). Meanwhile no other agent can take it, give it away, or end it: only the human or the
-supervisor can. And a task is done once: two agents that finish the same task at the same moment
+the lease). Meanwhile no other agent can take it, give it away, or end it: only the agent that
+created the task, the human or the supervisor can; anyone may add a note. And a task is done once: two agents that finish the same task at the same moment
 can't both get "done" recorded, and a done task isn't reopened.
 
 **Where.** `task.update` (`src/rpc.rs`) gathers what State knows about the task and the caller
 into an `Asked` (the task's status, whether an agent holds it and whether that is the caller's
-session family, whether the caller is the human or the supervisor, whether the tasks it waits on
+session family, whether the caller is of the task's creator's session family, whether the caller
+is the human or the supervisor, whether the tasks it waits on
 are done, and the change asked for) and asks [`tasks::allows`](../src/tasks.rs), in the same step
 that records the change (`Engine::commit_if`). `task.claim` takes only an open task whose
 dependencies are done, in one step too. The proof is in [`guarantees/tasks`](guarantees/tasks).
@@ -516,8 +517,8 @@ dependencies are done, in one step too. The proof is in [`guarantees/tasks`](gua
 
 - if the task is done, the change leaves its status and holder as they are (a note may be added);
 - if an agent holds it (it is claimed or blocked, and assigned) and the caller is neither of that
-  agent's session family nor the human or the supervisor, the change leaves its status and holder
-  as they are;
+  agent's session family, nor of the session family that created the task, nor the human or the
+  supervisor, the change leaves its status and holder as they are (a note may be added);
 - if the change claims it, someone holds it afterwards, and the tasks it waits on are done or the
   caller is the human or the supervisor.
 
@@ -528,12 +529,13 @@ dependencies are done, in one step too. The proof is in [`guarantees/tasks`](gua
 | `same` | true exactly when the two words are equal |
 | `allows` | true exactly when the statement above holds (`Allows`) |
 | `done_once` | an allowed change to a done task doesn't change its status |
-| `one_holder` | an allowed change by anyone but the holder's family, the human or the supervisor changes neither the status nor the holder of a held task |
+| `one_holder` | an allowed change by anyone but the holder's family, the creator's family, the human or the supervisor changes neither the status nor the holder of a held task |
 
-Refused on purpose (9): a done task allowed to be done again, or to change at all; another agent
-allowed to take a held task; the holder's own family refused, or the human and the supervisor; a
-claim with nobody holding it, or before the tasks it waits on are done; a change of holder alone
-not counted as a change; `same` that compares nothing.
+Refused on purpose (12): a done task allowed to be done again, or to change at all; another
+agent allowed to take a held task, or anyone allowed to change one; the holder's own family
+refused, the task's creator, or the human and the supervisor; a note counted as a change; a claim
+with nobody holding it, or before the tasks it waits on are done; a change of holder alone not
+counted as a change; `same` that compares nothing.
 
 **Tested** (`src/tasks_test.rs`):
 
@@ -543,20 +545,29 @@ not counted as a change; `same` that compares nothing.
   supervisor, on a backlog with dependencies, with sessions ending now and then: every change State
   records keeps the statement (written in the test, from the rule), no claimed task is without a
   holder, and no task is done twice in the log.
+- `a_held_task_is_changed_by_its_holder_its_creator_or_an_operator`: a task `codex-b` created and
+  `claude-c` holds: another agent adds a note but can't close it or take it, and is told who can;
+  `codex-b` hands it on; the old holder then can't close it, and the new holder's subagent can.
+- `a_claim_that_leaves_nobody_holding_the_task_is_refused`: `allows` refuses it, for the human
+  too, though `task.update` never asks.
 - `racing_agents_finish_a_task_once`: eight agents finish the same task at once, 200 times: one
   "done" is recorded each time. Before `task.update` decided and recorded in one step, 3 of 200
   tasks were done twice.
 
-The same 9 broken versions of `src/tasks.rs` each fail `random_task_calls_keep_one_holder_and_one_done`,
-which checks both ways: what the rule forbids isn't recorded, and what it allows is. Its first
-version checked only the first, and missed the three that refuse too much.
+The same 12 broken versions of `src/tasks.rs` each fail a test. Eleven fail
+`random_task_calls_keep_one_holder_and_one_done`, which checks both ways: what the rule forbids
+isn't recorded, and what it allows is (its first version checked only the first, and missed the
+three that refuse too much). The twelfth, a claim with nobody holding it, can't be reached through
+`task.update`, which always names a holder for a claim; `a_claim_that_leaves_nobody_holding_the_task_is_refused`
+asks `allows` directly.
 
 **What stays trusted.** What `task.update` gathers into `Asked`, and that it records only the change
 it asked about; that State's own changes to tasks only put back a claimed task whose holder ended
 or went idle, and open a blocked one whose dependencies are done. The tests cover them.
 
 **What it doesn't cover.** Whether the work is done: an agent can mark its own task done without
-finishing it. The human and the supervisor can reassign or end any task but a done one.
+finishing it. The human and the supervisor can reassign or end any task but a done one, and an
+agent any task its session family created.
 
 ## 8. Deadlocks: those stuck are told, and nobody else
 

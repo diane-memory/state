@@ -338,6 +338,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                     status: &t.status,
                     held: holder.is_some() && (t.status == "claimed" || t.status == "blocked"),
                     mine: holder.as_ref().map(|h| s.same_family(h, &agent)).unwrap_or(false),
+                    created: s.same_family(&t.created_by, &agent),
                     operator: crate::reactor::is_operator(&agent),
                     ready: t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true)),
                     to: status.as_deref(),
@@ -355,8 +356,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                         format!("{id} is already done (by {}). Check that your change does not duplicate theirs before you push it.", label(&holder))
                     } else if t.status == "done" {
                         format!("{id} is done: a done task stays done. Create a new task for what is left.")
-                    } else if asked.held && !asked.mine && !asked.operator {
-                        format!("{id} is held by {}: only it, the human or the supervisor can end it or give it to someone else.", label(&holder))
+                    } else if asked.held && !asked.mine && !asked.created && !asked.operator {
+                        format!("{id} is held by {}: only it, {}, the human or the supervisor can end it or give it to someone else. You can add a note.", label(&holder), s.agent_label(&t.created_by))
                     } else if !asked.held_after {
                         format!("a claimed task needs someone to hold it: give assignee \"me\" or an agent id")
                     } else {

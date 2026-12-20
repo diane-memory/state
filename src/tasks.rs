@@ -14,6 +14,8 @@ pub struct Asked<'a> {
     pub held: bool,
     /// The caller is that agent, or of its session family.
     pub mine: bool,
+    /// The caller created the task, or is of its creator's session family.
+    pub created: bool,
     /// The caller is the human or the supervisor.
     pub operator: bool,
     /// Every task it depends on is done.
@@ -41,8 +43,9 @@ pub fn allows(a: &Asked) -> bool {
     if same(a.status, "done") {
         return !changes;
     }
-    // a task an agent holds changes hands, or ends, only by that agent, the human or the supervisor
-    if a.held && !a.mine && !a.operator && changes {
+    // a task an agent holds changes hands, or ends, only by that agent, the one who created the
+    // task, the human or the supervisor; anyone may add a note
+    if a.held && !a.mine && !a.created && !a.operator && changes {
         return false;
     }
     match a.to {
