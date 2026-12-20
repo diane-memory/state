@@ -299,7 +299,7 @@ def main():
         "title": "State protocol 0.1: RPC request and response",
         "$defs": {
             "request": obj({"method": S}, {"params": {"type": "object"}}),
-            "response": {"oneOf": [obj({"ok": {"const": True}, "result": ANY}), obj({"ok": {"const": False}, "error": S})]},
+            "response": {"oneOf": [obj({"ok": {"const": True}, "result": ANY}), obj({"ok": {"const": False}, "error": S, "code": {"type": "string", "description": "HTTP-10: unauthenticated, forbidden, unknown_method, bad_param, not_found, conflict, unavailable, internal; unknown codes mean bad_param"}})]},
         },
     })
     print(f"wrote event.schema.json, envelope.schema.json and {len(METHODS)} method schemas")

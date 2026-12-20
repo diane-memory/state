@@ -32,19 +32,6 @@ with `cwd` is resolved as an agent of kind `gotcha`.
 **Recommendation.** Add the new names, accept the old ones when `agent` is given, and deprecate
 the overloaded use in 0.2.
 
-## Q5. Errors carry no code
-
-**Code.** Every refusal by a method is HTTP 400 with a sentence (`{"ok": false, "error": "no task
-t9"}`). Access refusals are 401 or 403. A client cannot tell "unknown id" from "bad parameter"
-from "conflict" without parsing English.
-
-**Spec could say.** Add `"code"` to error answers: `bad_param`, `not_found`, `conflict`,
-`duplicate`, `forbidden`, `unauthenticated`, `unavailable` (the "storage did not confirm" case,
-which a client should retry).
-
-**Recommendation.** Add codes in 0.2 alongside the sentence; the conformance suite can then check
-them.
-
 ## Q6. A caller is registered before its call is refused
 
 **Code.** Resolving the caller (RPC-2) may append `agent_seen` for a new agent before the method

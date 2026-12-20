@@ -278,9 +278,15 @@ starting with `-`.
   cross-site request without the server's consent, so it cannot forge calls.
 - **[HTTP-3]** A successful call answers 200 with `{"ok": true, "result": <result>}`.
 - **[HTTP-4]** A call the method refuses (missing or bad parameter, unknown id, unknown method)
-  answers 400 with `{"ok": false, "error": <string>}`; the error is a sentence for a person or an
-  agent to read. A refused credential or role answers 401 or 403 with the same shape. An internal
-  failure answers 500.
+  answers 400 with `{"ok": false, "error": <string>, "code": <code>}`; the error is a sentence for
+  a person or an agent to read. A refused credential or role answers 401 or 403 with the same
+  shape. An internal failure answers 500.
+- **[HTTP-10]** Every refusal MUST carry `code`, one of: `unauthenticated` (401), `forbidden`
+  (403), `unknown_method`, `bad_param` (a missing or malformed parameter, an ambiguous name),
+  `not_found` (an unknown id or name), `conflict` (the target is in a state that refuses the
+  change, such as a task already done), `unavailable` (the server could not finish; retry), and
+  `internal` (500). A client MUST treat an unknown code as `bad_param`; new codes may be added in
+  minor versions.
 - **[HTTP-5]** A refusal of the credential, the role or the header (401, 403) MUST append no
   event. A call the method refuses (400) SHOULD append none; State may already have registered
   the caller as an agent (see OPEN_QUESTIONS Q6).

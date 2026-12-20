@@ -40,11 +40,16 @@
       },
       "error": {
        "type": "string"
+      },
+      "code": {
+       "type": "string",
+       "description": "HTTP-10: unauthenticated, forbidden, unknown_method, bad_param, not_found, conflict, unavailable, internal; unknown codes mean bad_param"
       }
      },
      "required": [
       "ok",
-      "error"
+      "error",
+      "code"
      ]
     }
    ]

@@ -37,6 +37,34 @@ def a_cookie_needs_the_x_state_header(srv):
     expect(r.ok, f"cookie with X-State: {r!r}")
 
 
+@check("HTTP-10", "HTTP-4")
+def refusals_carry_a_code(srv):
+    a = srv.agent()
+    for want, method, p, as_ in [
+        ("unknown_method", "no.such.method", {}, a),
+        ("bad_param", "task.create", {}, a),
+        ("bad_param", "claim.acquire", {"resources": [srv.uniq("db:x")], "mode": "sometimes"}, a),
+        ("not_found", "task.update", {"id": "tzzzzzzzz", "status": "open"}, a),
+        ("not_found", "conflict.resolve", {"id": "xzzzzzzzz"}, a),
+    ]:
+        r = srv.rpc(method, p, as_, validate=False)
+        expect(r.status == 400 and r.json.get("code") == want and r.error, f"{method} {p}: wanted {want}, got {r!r}")
+    t = srv.ok("task.create", {"title": srv.uniq("twice")}, a)["id"]
+    srv.ok("task.update", {"id": t, "status": "done"}, a)
+    r = srv.rpc("task.update", {"id": t, "status": "done"}, a, validate=False)
+    expect(r.json.get("code") == "conflict", f"done twice: {r!r}")
+    if srv.profile == "local":
+        r = http("POST", srv.url + "/v1/rpc", {"method": "log.after", "params": {}})
+        expect(r.status == 403 and r.json.get("code") == "forbidden", f"without X-State: {r!r}")
+        r = srv.rpc("agent.control", {"id": a.id}, validate=False)
+        expect(r.status == 403 and r.json.get("code") == "forbidden", f"an operator method: {r!r}")
+    else:
+        r = http("POST", srv.url + "/v1/rpc", {"method": "log.after", "params": {}}, {"X-State": "1"})
+        expect(r.status == 401 and r.json.get("code") == "unauthenticated", f"without a token: {r!r}")
+        r = srv.rpc("agent.control", {"id": a.id}, a, validate=False)
+        expect(r.status == 403 and r.json.get("code") == "forbidden", f"an operator method: {r!r}")
+
+
 @check("HTTP-4", "RPC-1")
 def errors_are_400_with_a_sentence(srv):
     r = srv.rpc("no.such.method", {}, srv.reader(), validate=False)

@@ -29,6 +29,7 @@ mod cloud;
 mod docs;
 mod edge;
 mod engine;
+mod errors;
 mod feed;
 mod git;
 mod hooks;

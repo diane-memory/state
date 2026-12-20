@@ -593,7 +593,7 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 fn deny(code: StatusCode, msg: &str) -> Response {
-    (code, Json(json!({"ok": false, "error": msg}))).into_response()
+    crate::errors::answer(code, msg)
 }
 
 /// Authenticate a request for workspace `ws`; returns its engine and the token's identity.
