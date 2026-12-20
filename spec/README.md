@@ -12,7 +12,7 @@ This folder is its specification. State, in this repository, is one implementati
 | [`methods.md`](methods.md) | Every RPC method: parameters, result, errors, what it reads and which events it appends |
 | [`events.md`](events.md) | Every event kind: its fields and what folding it into the state does |
 | [`schemas/`](schemas/) | JSON Schemas (draft 2020-12): the event envelope and every body, and each method's params and result |
-| [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md) | Where what State does and what the specification should say may part ways, for the owner to decide |
+| [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md) | The two questions left: workspace-wide reads (decided) and task ownership (in progress) |
 
 ## Version
 
@@ -21,9 +21,10 @@ This is **State protocol 0.1** (draft, 2026-12-20). It was derived from State's 
 `src/localauth.rs`, `src/locktable.rs`, `src/routing.rs`, `src/hooks.rs`, `src/mcp.rs`,
 `src/edge.rs`, `src/engine.rs`, `src/reactor.rs`) and from the proofs and tests described in
 [`../verified/GUARANTEES.md`](../verified/GUARANTEES.md) and
-[`../docs/guarantees.md`](../docs/guarantees.md). Where State's code and a sensible protocol differ,
-this document says what State does and the difference is listed in
-[`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md).
+[`../docs/guarantees.md`](../docs/guarantees.md). State was then changed where it and a sensible
+protocol differed, so that it meets every requirement here; what is left is in
+[`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md). Names and shapes kept for compatibility are marked
+*deprecated* and go in 0.2.
 
 Versioning rules:
 
