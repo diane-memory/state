@@ -242,7 +242,7 @@ pub fn router(hub: Hb) -> Router {
 mod tests {
     use serde_json::json;
 
-    /// Finding F3: without the operator key, a call can't skip the lock check (`force`) or act in
+    /// Without the operator key, a call can't skip the lock check (`force`) or act in
     /// another's name (`by`), as in the cloud; the call goes on without them.
     #[test]
     fn without_the_key_force_and_by_are_dropped() {

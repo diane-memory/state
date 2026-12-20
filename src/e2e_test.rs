@@ -667,7 +667,7 @@ fn a_lease_lives_while_its_owner_works_and_dies_when_it_stops() {
     assert!(news.iter().any(|t| t.contains("Your lock on") && t.contains("no sign of life")), "{news:?}");
 }
 
-/// Finding F1 (`verified/GUARANTEES.md`): a lease that ran out stays in the table until the next
+/// A lease that ran out stays in the table until the next
 /// tick (every 5 s), and keeps out nobody meanwhile. If someone else takes the resource in that
 /// window, the old owner's next tool call must not renew the lease: two sessions would hold one
 /// serial file.

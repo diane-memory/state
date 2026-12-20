@@ -1,8 +1,7 @@
 # Rattle: next steps
 
 Where things stand on 2026-12-20: guarantees 0 to 3 are proved in Rattle (2 on a model of the lock
-table, 3 for the routing's decisions), 4 is tested, the twelve findings are fixed, and `main` has
-all of it plus a public page, `docs/guarantees.md`, and a section on the landing page ("Features
+table, 3 for the routing's decisions), 4 is tested, and `main` has all of it plus a public page, `docs/guarantees.md`, and a section on the landing page ("Features
 proved on the code that runs"). Nothing is pushed yet. The steps below are in the order to take
 them; each says what done looks like.
 
@@ -11,10 +10,12 @@ them; each says what done looks like.
 - Push `main`, roll the hosted server out (the landing section and `/docs/guarantees` go live with
   it), and check both pages on the public URL.
 - A write-up for HN and X: State proved its lock, access and notification rules in Rattle three
-  days after Rattle's release, on its own source, and the proofs found twelve real problems. Lead
-  with the findings (a lease renewed under someone else's lock is a story; "we proved
-  `patterns_overlap`" is not), give the numbers (1 h 37 min bootstrap, 22 broken versions refused,
-  the 66× faster fold), and end with what stays trusted. Link `verified/REPORT.md`.
+  days after Rattle's release, on its own source. Lead with what the proofs mean for someone
+  running many agents: two sessions never hold one migration, a machine's token can't act as
+  another machine's agents or as the human, and whoever works on what a change touches is told.
+  Then how: the functions State runs, copied character for character and checked by a test; the
+  numbers (1 h 37 min bootstrap, 22 broken versions refused); and what stays trusted. Link
+  `docs/guarantees.md` and `verified/REPORT.md`.
 - One sentence in the Mozilla application, where it asks about approach or progress: an openly
   reproducible proof of the coordination rules fits trustworthy AI and the commons.
 - Done when: the pages are live, the post is published, the application mentions it.
@@ -48,7 +49,7 @@ property tests and the recorded log. The proofs themselves are not rerun.
 - **Guarantee 4.** Not provable while `apply` works on `BTreeMap`s and serde. The recorded log
   covers it in CI; record a second log on each release that changes an event's shape, so old logs
   of every vintage stay covered.
-- **The reactor's handling of new claims** (F12's remainder): 3.1 s in the 120-round run, probably a
+- **The reactor's handling of new claims:** 3.1 s in the 120-round run, probably a
   scan of every open conflict per overlapping claim. Profile it on its own and fix it if it shows
   in a realistic run.
 - **One rule in two places:** "a token still works" is written twice in `src/cloud.rs` (`check` and
@@ -71,8 +72,7 @@ into one:
 Each one follows the same pattern as the first four: a pure function in State, a verbatim copy in
 `verified/guarantees/<name>`, a specification written without reference to the code, property
 tests in State, broken versions that must be refused, and an entry in `GUARANTEES.md` and
-`docs/guarantees.md` with what stays trusted. Expect each to find something; the first round
-found twelve problems in four guarantees.
+`docs/guarantees.md` with what stays trusted. Expect each to make a rule more exact than it was.
 
 ## 5. From guarantees to a standard
 

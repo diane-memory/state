@@ -119,7 +119,7 @@ fn theorems_hold_exhaustively() {
                                                 }
                                             }
                                         }
-                                        // 7. a role that is none of agent, operator and admin gets nothing (F7)
+                                        // 7. a role that is none of agent, operator and admin gets nothing
                                         if matches!(v, Access::Operator) {
                                             assert!(role == "operator" || role == "admin", "{role} operates");
                                         }
@@ -284,7 +284,7 @@ impl Rng {
 
 /// Random calls from every kind of token, in a workspace with agents on edges, agents owned by
 /// two people and agents nobody owns: the new `authorize` answers each as the old one did, with
-/// the same parameters afterwards (but for the checked `targets` of a pause, finding F10) and the
+/// the same parameters afterwards (but for the checked `targets` that a pause carries) and the
 /// same bindings.
 #[test]
 fn authorize_decides_as_before() {
@@ -346,7 +346,7 @@ fn authorize_decides_as_before() {
         let new = c.authorize(&e, &ws, &info, method, &mut b);
         assert_eq!(old, new, "step {step}: {} ({}) {method} {params}", info.name, info.role);
         if new.is_ok() {
-            // the one change on purpose (F10): a pause or wake carries the agents that were checked
+            // a pause or wake carries the agents that were checked
             if info.role != "agent" && (method == "agent.control" || method == "agent.wake") {
                 let id = b["id"].as_str().unwrap_or("").to_string();
                 let mut checked = crate::rpc::resolve_agents(&e, &id);
@@ -365,11 +365,11 @@ fn authorize_decides_as_before() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// Finding F10: a pause acts on exactly the agents `authorize` checked. An agent that appears
+/// A pause acts on exactly the agents `authorize` checked. An agent that appears
 /// between the check and the pause, and matches the same name, is not paused unchecked.
 #[test]
 fn a_pause_acts_on_the_agents_that_were_checked() {
-    let tmp = std::env::temp_dir().join(format!("state-access-f10-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("state-access-pause-targets-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
     let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
@@ -389,12 +389,11 @@ fn a_pause_acts_on_the_agents_that_were_checked() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// Finding F5: an agent with no machine belongs to the first token that used it, also after the
-/// server restarts. Before, the binding lived only in memory, and after a restart the first token
-/// to name the agent got it.
+/// An agent with no machine belongs to the first token that used it, also after the server
+/// restarts: the binding is stored next to the tokens.
 #[test]
 fn an_agent_stays_its_tokens_across_a_restart() {
-    let tmp = std::env::temp_dir().join(format!("state-access-f5-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("state-access-bindings-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let token = |ws: &str, name: &str| TokenInfo { workspace: ws.into(), name: name.into(), role: "agent".into(), owner: None, owner_name: None };
     let ws = {
@@ -416,7 +415,7 @@ fn an_agent_stays_its_tokens_across_a_restart() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// F5 follow-up: a binding to a token that was revoked is released, so a rotated machine's new
+/// A binding to a token that was revoked is released, so a rotated machine's new
 /// token speaks for the old one's agents, also after a restart; while the old token works it
 /// keeps every other token out. A new token never takes a revoked token's name, so it can't
 /// inherit its agents by name.

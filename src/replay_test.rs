@@ -151,7 +151,7 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Finding F4: an event the log holds but can no longer read (a damaged row, or one written before
+/// An event the log holds but can no longer read (a damaged row, or one written before
 /// an event changed its shape) is skipped on replay. It must not go unnoticed: the engine counts
 /// it, and the count reaches the dashboard's metrics (and the health check, from the same field).
 #[test]
@@ -181,7 +181,7 @@ fn a_skipped_event_is_counted_and_shown() {
 const RECORDED_EVENTS: &str = include_str!("../testdata/replay/events.jsonl");
 const RECORDED_STATE: &str = include_str!("../testdata/replay/state.json");
 
-/// Finding F11: a log written by an older build must fold to the same state in this one. Replay is
+/// A log written by an older build must fold to the same state in this one. Replay is
 /// deterministic within one build (the tests above); across builds, a change to `State::apply` or
 /// to an event's shape changes what an existing log folds to, and nothing else would notice.
 ///
@@ -189,7 +189,7 @@ const RECORDED_STATE: &str = include_str!("../testdata/replay/state.json");
 /// - an event no longer reads: its shape changed. Give the new field a `#[serde(default)]`, or
 ///   keep reading the old shape (a migration), so that users' logs still load;
 /// - it reads, but the state differs: `apply` now does something else with an old event. If that
-///   is a bug, fix it. If it is meant (a fix, a new field of the state), check that a user's log
+///   is not meant, fix `apply`. If it is meant (a new rule, a new field of the state), check that a user's log
 ///   folds to what they should see, and only then record anew:
 ///   `STATE_RECORD=1 cargo test record_the_replay_log -- --ignored`, and commit both files.
 #[test]

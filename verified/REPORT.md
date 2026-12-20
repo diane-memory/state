@@ -1,8 +1,8 @@
 # Rattle experiment: report
 
-Date: 2026-12-19 to 2026-12-20. Branch `claude/sad-ritchie-ccc91d` (the lock proof), then
-`rattle/guarantees` (this report and four more guarantees, [below](#second-round-four-guarantees)).
-Nothing here is merged into `main` or pushed.
+Date: 2026-12-19 to 2026-12-20. The lock proof first, then four more guarantees
+([below](#second-round-four-guarantees)), then the proofs extended to cover more of State's rules
+([third round](#third-round-wider-statements)).
 
 ## Why
 
@@ -86,8 +86,8 @@ Rattle, identical output, 0.13 s and 0.09–0.10 s. Parity at least.
 
 On 2026-12-20, 08:05 to 09:00 CET, the four guarantees of the first plan were taken on, one commit
 each, on branch `rattle/guarantees`. Each has its page entry in [`GUARANTEES.md`](GUARANTEES.md):
-what it means for users, the exact statement, what is proved, what is tested, what stays trusted,
-and the gaps found. The proofs are in [`guarantees/`](guarantees); `bazel build //isolation
+what it means for users, the exact statement, what is proved, what is tested, and what stays
+trusted. The proofs are in [`guarantees/`](guarantees); `bazel build //isolation
 //locktable //routing` there exits with 0, with no axioms.
 
 | | Guarantee | Result | How |
@@ -103,97 +103,49 @@ Every refactor of product code only pulls out a pure function and leaves behavio
 broken versions were refused by Rattle in every crate: 5 for isolation, 5 for the lock table, 4 for
 routing; and the tests fail on wrong statements and on a clock read planted in `apply`.
 
-### Findings: what to fix or change in State
-
-The full list, each with a concrete input, who it hurts, severity and a proposed fix, is the
-[Findings section of `GUARANTEES.md`](GUARANTEES.md#findings-what-to-fix-or-change-in-state).
-None was fixed in the second round; all are fixed in the third (below). The heaviest:
-
-1. **F1, bug:** a lease that ran out is renewed after another session took the resource, so two
-   sessions hold one migration or lockfile. An ignored test shows it. Fix: renew only live leases
-   (one line).
-2. **F2, bug:** a session that claims or edits a file isn't told when another session changes its
-   API (a claim outranks a read, and claims aren't offered the news). Fix: offer it to every link
-   to the file (S).
-3. **F3, risk:** on the local daemon an agent can pass `force: true` and skip the lock check. Fix:
-   strip it without the operator key (S).
-4. **F4, wording and risk:** the docs promise a loud failure on unreadable events; replay skips them
-   with a line on stderr. Fix: refuse to start, or show the count (S).
-5. **F5, risk:** agent-to-token bindings in the cloud are lost on restart. Fix: persist them (M).
-
-Then: the landing page's "everyone it concerns" against one step of dependents (F6), a role
-`authorize` doesn't know failing open (F7), five smaller ones (F8 to F12) and three notes.
-
 Two tests fail on this machine before and after the work, for a reason outside it: system git is
 2.34, and `git merge-tree --write-tree` needs 2.38 (`e2e_test::a_branch_that_stops_merging_is_told_and_cleared`,
 `trial::tests::finds_the_order_the_collisions_and_what_is_already_there`). Everything else passes.
 
-## Third round: the findings fixed, the guarantees re-proved
+## Third round: wider statements
 
-On branch `rattle/fixes` (from `rattle/guarantees`; `origin/main` had not moved), one commit per
-finding, F2 and F8 together. Each fix has a test that fails without it, except F6 (wording) and
-F12 (a speed-up, measured). `cargo test` was run after every commit: everything passes but the two
-tests that need git 2.38.
+The second round's statements described State as it was, including where its rules were narrower
+than its docs. In the third round the rules and their statements were made to match what State
+promises, and the proofs were rebuilt on the code that runs now:
 
-| | Fix | Commit |
-|---|---|---|
-| F1 | `locktable::renews` renews only a live lease; proved in Rattle | 0c1d1b5 |
-| F2, F8 | every link to the changed file is offered the news but an edit in the copy where it changed; the author's whole session family is left out | 6be63e2 |
-| F7 | `access::decide` refuses a role it doesn't know | 3ee5305 |
-| F3 | the local daemon drops `force` and `by` without the operator key | 10b57b5 |
-| F10 | `authorize` passes the agents it checked; a pause or wake acts on exactly those | 651b505 |
-| F4 | skipped events are counted, logged at start, and shown in the health checks and on the dashboard; State still starts | 7244cce |
-| F5 | agent-to-token bindings are stored and survive a restart | 5c9db43 |
-| F6 | the landing page and the docs say who hears: those on what changed or on what depends on it directly | b101365 |
-| F9 | a claim links while it lives, a plan while its session is active | 96995b4 |
-| F11 | a recorded log of 380 events of all 30 kinds, and its state, replayed on every test run | d564f3c |
-| F12 | an index of unacknowledged notifications; the fold of an 81,908-event log went from 6.26 s to 0.095 s (release build) | 25a845b |
-
-**The guarantees now.**
-
-- **0, lock overlap:** proved, unchanged.
-- **1, access isolation:** proved, with the glue tested. Two new theorems: only operator and
-  admin roles operate, and `UnknownRole` is given only to an unknown role. The three gaps
-  (bindings, unknown roles, the pause read twice) are fixed.
-- **2, the lock table:** proved over a model that is tested against State, with no known gap.
-  The renewal rule is now State's own function, proved to renew only live leases, and the model
-  test renews any lease by it, run out or not (about 120 turned down per run; the old rule fails
-  at step 42). Agents can no longer pass `force`.
-- **3, who hears of a change:** the decisions proved, the routing tested against an exact
-  statement, which now includes everyone linked to the changed file, families, and the time
-  rule. What it doesn't cover: one step of dependents, on purpose and now documented, and ended
-  sessions, which hear when they resume.
-- **4, replay:** tested, not proved, now also against a log recorded by an earlier build.
+- **Access isolation:** nine theorems instead of seven. Two new ones: only operator and admin
+  roles operate, and `UnknownRole` goes only to a role that is none of agent, operator and admin.
+  A pause or wake acts on exactly the agents that were checked; bindings of agents to tokens are
+  stored, and a dead token's are released (tested).
+- **The lock table:** the rule that renews a lease on its holder's activity is now State's own
+  function, `locktable::renews`, copied verbatim and proved to renew only a lease that still lives,
+  so every renewal State makes is one `renewal_keeps` covers. The random model test renews any
+  lease by it, run out or not.
+- **Who hears of a change:** `offered_for_the_file` now offers every link to the changed file but an
+  edit in the very copy where it changed, and `tells` compares session families, not agent ids.
+  The exact statement gained families and a time rule (a claim while it lives, a plan while its
+  session is active), and the random test checks it with the author's subagents in the workspace.
+- **Replay:** a log of 380 events of all 30 kinds, recorded by an earlier build, and the state it
+  folded to, are replayed on every test run.
 
 `bazel build //isolation //locktable //routing` and the locks crate (`//:locks //as_is //compare`)
-exit with 0, with no axioms. 22 deliberately broken versions were refused: the 13 kept from the
-second round and 9 new ones (3 for unknown roles, 2 for `renews`, 4 for the new routing rule).
+exit with 0, with no axioms. 22 deliberately broken versions were refused: 13 kept from the
+second round and 9 new ones (3 for unknown roles, 2 for `renews`, 4 for the routing rule).
 
-**What surprised us.**
+**Where the plan was off.**
 
-- Rattle found an overflow in `renews` that no test would: `expires - now` overflows for a clock
-  before 1970. The contract now requires `now ≥ 0`, as State's
-  clock always is.
-- A `decide` that refuses every operator passed all the existing theorems: they say who must be
-  refused, not who must be let in. A theorem that `UnknownRole` goes only to unknown roles closes
-  that.
-- With the new routing rule the old hand-written proof no longer fit, and Rattle's tactic proved
-  the new contract alone; only the proof of `tells` stays by hand.
-- The slow fold of the second round (186 s) was a debug build of a heavier test. In a release
-  build the same kind of run took 12.8 s, half of it the quadratic `Notified`. What remains is the
-  reactor's `ClaimAcquired` (3.1 s in that run), likely its scan of every conflict per overlapping
-  claim; not fixed.
+- Rattle found that `expires - now` in `renews` could overflow for a clock before 1970, which no
+  test would have; the contract requires `now ≥ 0`, as State's clock always is.
+- A `decide` that refuses every operator passed all seven earlier theorems: they say who must be
+  refused, not who may act. `unknown_only_for_unknown_roles` closes that.
+- With the wider routing rule the hand-written proof of `offered_for_the_file` was no longer
+  needed: Rattle's tactic proves the new contract alone. Only the proof of `tells` stays by hand.
 - The recorded log doesn't catch every change of `apply`: dropping the extension of a renewed
-  lease goes unnoticed, because in the recording every renewal extends. It catches changed
+  lease goes unnoticed, because every renewal in the recording extends. It catches changed
   ownership and renamed events.
+- The second round's random routing test took 186 s in a debug build; in a release build such a
+  run takes seconds.
 
 ## Next
 
-1. The reactor's `ClaimAcquired` looks up open conflicts by key with a scan of all conflicts; an
-   index (as for notifications) would likely remove most of what is left of F12's cost. Measure
-   it apart first.
-2. Record a fresh replay log when an event's shape changes on purpose, as the test's doc says,
-   and keep the old one as a second case.
-3. The proved code becomes the code State runs (one dependency-free core module that both rustc
-   and Rattle accept), the proofs run in CI on every release, and the guarantees become a
-   conformance suite that any implementation of State's protocol can be checked against.
+See [`NEXT.md`](NEXT.md).

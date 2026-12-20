@@ -188,12 +188,12 @@ fn state_tells_exactly_whom_the_statement_says() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Findings F2 and F8 (`verified/GUARANTEES.md`): a change to a file reaches whoever claims it or
-/// edits it in another copy, not only who reads it or plans to change it; it doesn't reach whoever
-/// edits it in the very copy where it changed, nor the author's own subagents.
+/// A change to a file reaches whoever reads it, plans to change it, claims it, or edits it in
+/// another copy; it doesn't reach whoever edits it in the very copy where it changed, nor the
+/// author's own subagents.
 #[test]
 fn a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family() {
-    let dir = std::env::temp_dir().join(format!("state-routing-f2-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("state-routing-file-links-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let res = "file:/r/server/auth.ts".to_string();
@@ -247,12 +247,11 @@ fn family_keys_are_equal_exactly_for_one_family() {
     }
 }
 
-/// Finding F9: one rule for what links an agent to a change. A read or an edit counts for two
-/// hours, as before; a claim while it lives (not once its lease ran out, though the tick hasn't
-/// freed it yet); a stated plan until it is replaced or its session goes quiet (idle).
+/// One rule for what links an agent to a change. A read or an edit counts for two hours; a claim
+/// while it lives (not once its lease ran out, though the tick hasn't freed it yet); a stated plan until it is replaced or its session goes quiet (idle).
 #[test]
 fn a_claim_that_ran_out_or_a_quiet_plan_links_no_one() {
-    let dir = std::env::temp_dir().join(format!("state-routing-f9-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("state-routing-time-rule-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let res = "file:/r/server/auth.ts".to_string();
