@@ -81,7 +81,8 @@ fn is_operator(hub: &Hb, h: &axum::http::HeaderMap) -> bool {
 }
 
 /// A call without the operator key: what an agent may do. It cannot call the human's methods
-/// or speak as the human or the supervisor.
+/// or speak as the human or the supervisor; and, as in the cloud, it cannot skip the lock check
+/// (`force`) or act in another's name (`by`): those are dropped.
 fn agent_only(body: &mut Value) -> Result<(), String> {
     let method = body.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
     if crate::localauth::OPERATOR_ONLY.contains(&method.as_str()) {
@@ -94,6 +95,10 @@ fn agent_only(body: &mut Value) -> Result<(), String> {
                 return Err(format!("only the human can speak as \"{v}\": run it in your own terminal (`state rpc`) or from the dashboard (`state open`)"));
             }
         }
+    }
+    if let Some(o) = body.get_mut("params").and_then(|p| p.as_object_mut()) {
+        o.remove("force");
+        o.remove("by");
     }
     Ok(())
 }
@@ -236,6 +241,18 @@ pub fn router(hub: Hb) -> Router {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    /// Finding F3: without the operator key, a call can't skip the lock check (`force`) or act in
+    /// another's name (`by`), as in the cloud; the call goes on without them.
+    #[test]
+    fn without_the_key_force_and_by_are_dropped() {
+        for p in [json!({"kind": "codex", "resources": ["server/migrations/0002.sql"], "force": true}), json!({"kind": "codex", "by": "claude-1", "others": true, "reason": "x"})] {
+            let mut b = json!({"method": "claim.acquire", "params": p});
+            assert!(super::agent_only(&mut b).is_ok(), "{b}");
+            assert!(b["params"].get("force").is_none() && b["params"].get("by").is_none(), "{b}");
+            assert_eq!(b["params"]["kind"], "codex");
+        }
+    }
 
     #[test]
     fn without_the_key_an_agent_cannot_act_as_the_human() {
