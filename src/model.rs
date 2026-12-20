@@ -631,6 +631,22 @@ pub struct State {
     /// agents waiting for them. Not part of the persisted state.
     #[serde(skip)]
     pub released: BTreeMap<String, Claim>,
+    /// The unacknowledged notifications with a key, by (agent, key): a new notification replaces
+    /// them without a scan of every notification. Derived from `notifications`, so not persisted;
+    /// built on first use after the state is made or loaded (`unacked_built`).
+    #[serde(skip)]
+    pub unacked: BTreeMap<(String, String), std::collections::BTreeSet<String>>,
+    #[serde(skip)]
+    pub unacked_built: bool,
+}
+
+/// `State::unacked`, from the notifications.
+fn unacked_by_key(notifications: &BTreeMap<String, Notification>) -> BTreeMap<(String, String), std::collections::BTreeSet<String>> {
+    let mut out: BTreeMap<(String, String), std::collections::BTreeSet<String>> = BTreeMap::new();
+    for n in notifications.values().filter(|n| !n.key.is_empty() && !n.acked) {
+        out.entry((n.agent.clone(), n.key.clone())).or_default().insert(n.id.clone());
+    }
+    out
 }
 
 const MAX_COMMITS: usize = 300;
@@ -929,13 +945,13 @@ impl State {
                 }
             }
             Body::Notified { n } => {
+                if !self.unacked_built {
+                    self.unacked = unacked_by_key(&self.notifications);
+                    self.unacked_built = true;
+                }
                 if !n.key.is_empty() {
-                    let stale: Vec<String> = self
-                        .notifications
-                        .values()
-                        .filter(|o| o.key == n.key && o.agent == n.agent && !o.acked)
-                        .map(|o| o.id.clone())
-                        .collect();
+                    // the unacknowledged ones with this agent and key, from the index
+                    let stale = self.unacked.remove(&(n.agent.clone(), n.key.clone())).unwrap_or_default();
                     for id in stale {
                         self.notifications.remove(&id);
                     }
@@ -947,13 +963,27 @@ impl State {
                 }
                 // a withdrawal only takes back what was not delivered yet
                 if n.kind != "withdrawn" {
-                    self.notifications.insert(n.id.clone(), n.clone());
+                    if let Some(old) = self.notifications.insert(n.id.clone(), n.clone()) {
+                        if let Some(ids) = self.unacked.get_mut(&(old.agent.clone(), old.key.clone())) {
+                            ids.remove(&old.id);
+                        }
+                    }
+                    if !n.key.is_empty() && !n.acked {
+                        self.unacked.entry((n.agent.clone(), n.key.clone())).or_default().insert(n.id.clone());
+                    }
                 }
             }
             Body::Acked { ids, .. } => {
+                if !self.unacked_built {
+                    self.unacked = unacked_by_key(&self.notifications);
+                    self.unacked_built = true;
+                }
                 for id in ids {
                     if let Some(n) = self.notifications.get_mut(id) {
                         n.acked = true;
+                        if let Some(ids) = self.unacked.get_mut(&(n.agent.clone(), n.key.clone())) {
+                            ids.remove(id);
+                        }
                     }
                 }
                 let mut acked: Vec<(Ms, String)> = self.notifications.values().filter(|n| n.acked).map(|n| (n.created, n.id.clone())).collect();
@@ -978,6 +1008,8 @@ impl State {
     /// Rebuild what is derived from the agents (a snapshot written before `owners` existed).
     pub fn reindex(&mut self) {
         self.owners = self.agents.values().filter_map(|a| a.owner.clone()).collect();
+        self.unacked = unacked_by_key(&self.notifications);
+        self.unacked_built = true;
     }
 
     /// A session and its own subagents: one task, one working copy, one set of locks.

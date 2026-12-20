@@ -28,7 +28,8 @@ fn apply_reads_nothing_but_the_state_and_the_event() {
     for word in ["now_ms(", "SystemTime", "Instant", "env::", "rand::", "thread_rng", "static ", "std::fs", "std::process", "std::net", "HashMap", "HashSet", "Mutex", "RefCell", "Cell<", "unsafe", "as_ptr"] {
         assert!(!apply.contains(word), "State::apply uses `{word}`");
     }
-    // apply calls no free function, only methods of the state's own containers and constructors
+    // apply calls no free function of another module (its own in model.rs, such as
+    // `unacked_by_key`, are under the checks below), only methods of containers and constructors
     let calls: Vec<&str> = apply.match_indices("crate::").map(|(i, _)| &apply[i..(i + 40).min(apply.len())]).collect();
     assert!(calls.is_empty(), "State::apply calls out: {calls:?}");
     // the methods it calls are the standard library's, on containers, strings and options: a new
@@ -118,6 +119,12 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
         }
     }
     let live = engine.read(state_json);
+    // the index of unacknowledged notifications, kept step by step, is the one a rebuild gives
+    engine.read(|s| {
+        let mut rebuilt = s.clone();
+        rebuilt.reindex();
+        assert!(!s.unacked.is_empty() && s.unacked == rebuilt.unacked, "the notification index drifted");
+    });
     let mut log = Log::open_cfg(&dir, &StoreCfg::Sqlite).unwrap();
     let events = log.events_after(0, 1_000_000).unwrap();
     let kinds: std::collections::BTreeSet<&str> = events.iter().map(|e| e.body.kind()).collect();
