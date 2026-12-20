@@ -53,9 +53,10 @@ property test: Rattle has no regular expressions), tasks, deadlocks and wake. Wh
 
 - **Secrets:** done in the sixth round: `redact` is a scanner over bytes, proved to replace every
   secret of the 17 formats. Left: `reading` and `hidden`, which turn characters into bytes and
-  back, tested on every Unicode character; and whether random-looking words should be judged
-  across a key in them (fewer differences from the regular expressions on jumbled text, but a
-  name hidden with its key).
+  back, tested on every Unicode character. Decided on 2026-12-20: random-looking words are not
+  judged across a key, so a key's name stays visible (`export OPENAI_API_KEY=[redacted]`); judging
+  across it would differ from the regular expressions on fewer jumbled texts but hide the name
+  with its key in 30% of real-looking lines.
 - **Wake:** done in the sixth round: the request is its own event kind holding an `Operator`,
   which only a proved check makes; what is left is where `agent.wake` sits, a test over the source.
 - **Edge pushes and wake:** what `edge::admitted` and `edge::wakes_to_start` gather from State
