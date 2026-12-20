@@ -487,9 +487,10 @@ agent news, or, for `PreToolUse`,
 `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
 "permissionDecisionReason": <text>}}` to refuse the tool call.
 
-- **[HOOK-6]** `PreToolUse` MUST be refused for a write (an edit tool — `Write`, `Edit`,
-  `MultiEdit`, `NotebookEdit`, `apply_patch`, `write_file`, `edit_file`, `create_file` — that names
-  a file, or any shell command) while the agent is paused by an operator (`agent_control`).
+- **[HOOK-6]** `PreToolUse` MUST be refused for a write (any call of an edit tool — `Write`,
+  `Edit`, `MultiEdit`, `NotebookEdit`, `apply_patch`, `write_file`, `edit_file`, `create_file` —
+  whatever its arguments, or any shell command) while the agent is paused by an operator
+  (`agent_control`).
 - **[HOOK-7]** `PreToolUse` MUST be refused for a write to a resource that a claim of another
   family binds (LOCK-6), and the server appends `claim_blocked` for the claim it waits for.
 - **[HOOK-8]** `PreToolUse` MUST be refused for a shell command or a file path that reaches for

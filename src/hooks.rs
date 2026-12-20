@@ -136,10 +136,15 @@ pub fn prompt_goal(prompt: &str) -> Option<String> {
     None
 }
 
+/// The tools that change files, whatever their arguments say.
+fn is_edit_tool(tool: &str) -> bool {
+    matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "apply_patch" | "write_file" | "edit_file" | "create_file")
+}
+
 /// Paths a tool call touched: (path, is_write).
 fn tool_paths(tool: &str, input: &Value) -> Vec<(String, bool)> {
     let mut out = Vec::new();
-    let write_tool = matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "apply_patch" | "write_file" | "edit_file" | "create_file");
+    let write_tool = is_edit_tool(tool);
     for key in ["file_path", "notebook_path", "path", "filePath"] {
         if let Some(p) = input.get(key).and_then(|v| v.as_str()) {
             if matches!(tool, "Glob" | "Grep" | "LS") {
@@ -833,7 +838,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             }
             // a pause from a human or supervisor is enforced, not just announced
             let paused = engine.read(|st| st.agents.get(&agent).and_then(|a| a.paused.clone()));
-            let writes = paths.iter().any(|(_, w)| *w) || shell_command(&input).is_some();
+            // a paused agent's edit tool is refused by its name, even when State cannot tell
+            // which file it would change (spec HOOK-6)
+            let writes = is_edit_tool(&tool) || paths.iter().any(|(_, w)| *w) || shell_command(&input).is_some();
             if let Some(p) = paused {
                 if writes {
                     let text = format!("[state] You are paused by {}{}. Do not change anything until you are resumed; report where you are and wait.", if crate::reactor::is_operator(&p.by) { "the human".to_string() } else { p.by.clone() }, if p.reason.is_empty() { String::new() } else { format!(": {}", p.reason) });

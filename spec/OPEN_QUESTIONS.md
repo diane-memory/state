@@ -89,13 +89,3 @@ events than it expected.
 
 **Recommendation.** Make `state.wait` and the stream wait for durability before answering, as
 `log.after` does.
-
-## Q17. A paused agent's `apply_patch` without a file it can parse is not refused
-
-**Code.** While an agent is paused, `PreToolUse` refuses an edit tool's call when it names a
-file, and every shell command (HOOK-6). An `apply_patch` whose text names no file State can parse
-is let through.
-
-**Spec could say.** Every call of an edit tool is refused while paused, whatever its arguments.
-
-**Recommendation.** Refuse by tool name while paused; the path matters only for lock checks.
