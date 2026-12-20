@@ -165,7 +165,7 @@ In the Claude Code settings written by `state up`, the `PreToolUse` hook covers 
 
 ## How a dependency conflict closes
 
-When an agent changes a file's public API (an export, an HTTP route, a type), State finds the files that depend on it directly, on other branches and in other worktrees, and tells the agents working on them, and those that read, claim, plan to change or (in another copy) edit the file itself. A file that depends on it only through another file is not followed: if that file's own API changes as a result, that is a change of its own, and its dependents hear of it. It opens a dependency conflict between the two.
+When an agent changes a file's public API (an export, an HTTP route, a type), State finds the files that depend on it directly, on other branches and in other worktrees, and tells the agents working on them, and those that read, claim, plan to change or (in another copy) edit the file itself. A file that depends on it only through another file is not followed: if that file's own API changes as a result, that is a change of its own, and its dependents hear of it. A read or an edit links an agent for two hours, a lock while it lives, and a stated plan until the agent states another or its session goes quiet. It opens a dependency conflict between the two.
 
 The conflict closes only when the dependent file matches the new contract. After each edit of the dependent file in its own worktree, State reads the file and compares it with the change:
 

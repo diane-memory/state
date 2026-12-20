@@ -296,7 +296,7 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
         if let Some(v) = on_cache.borrow().get(r) {
             return v.clone();
         }
-        let v = agents_on(s, r, since);
+        let v = agents_on(s, r, since, now);
         on_cache.borrow_mut().insert(r.to_string(), v.clone());
         v
     };

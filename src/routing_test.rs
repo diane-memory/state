@@ -246,3 +246,36 @@ fn family_keys_are_equal_exactly_for_one_family() {
         }
     }
 }
+
+/// Finding F9: one rule for what links an agent to a change. A read or an edit counts for two
+/// hours, as before; a claim while it lives (not once its lease ran out, though the tick hasn't
+/// freed it yet); a stated plan until it is replaced or its session goes quiet (idle).
+#[test]
+fn a_claim_that_ran_out_or_a_quiet_plan_links_no_one() {
+    let dir = std::env::temp_dir().join(format!("state-routing-f9-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let engine = crate::engine::Engine::open(&dir).unwrap();
+    let res = "file:/r/server/auth.ts".to_string();
+    let dep = "file:/r/web/login.tsx".to_string();
+    engine.commit("human", None, vec![Body::EdgeSet { edge: Edge { from: dep.clone(), rel: "depends_on".into(), to: res.clone(), by: "human".into() }, removed: false }]).unwrap();
+    let id = |session: &str| {
+        let a = crate::hooks::agent_id("claude", session);
+        engine.commit(&a, None, vec![Body::AgentSeen { agent: a.clone(), kind: "claude".into(), name: "claude".into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
+        a
+    };
+    let (author, ran_out, holds, quiet, planning) = (id("s1"), id("s2"), id("s3"), id("s4"), id("s5"));
+    let now = crate::model::now_ms();
+    for (a, r, expires) in [(&ran_out, &res, now - 1_000), (&ran_out, &dep, now - 1_000), (&holds, &dep, now + 600_000)] {
+        let claim = Claim { id: String::new(), agent: a.clone(), resource: r.clone(), mode: "exclusive".into(), reason: String::new(), created: now - 900_000, expires, lease_ms: 900_000, waiters: Default::default() };
+        engine.commit(a, None, vec![Body::ClaimAcquired { claim }]).unwrap();
+    }
+    for a in [&quiet, &planning] {
+        engine.commit(a, None, vec![Body::Intention { agent: a.clone(), text: "rework the login flow".into(), resources: vec![dep.clone()], source: "tool".into(), plan: vec![] }]).unwrap();
+    }
+    engine.commit("system", None, vec![Body::AgentState { agent: quiet.clone(), status: "idle".into() }]).unwrap();
+    let new = vec!["export function login(user, otp)".to_string()];
+    engine.commit(&author, None, vec![Body::ContractChanged { agent: Some(author.clone()), resource: res.clone(), worktree: None, removed: vec!["export function login(user)".into()], added: new.clone(), contract: Some(new.join(";")), exports: new }]).unwrap();
+    let told: BTreeSet<String> = engine.read(|s| s.contract_changes[&res].notified.clone());
+    assert_eq!(told, [holds.clone(), planning.clone()].into_iter().collect::<BTreeSet<_>>(), "ran out {ran_out}, quiet {quiet}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

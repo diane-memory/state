@@ -81,8 +81,11 @@ fn pair(a: &str, b: &str) -> (String, String) {
     }
 }
 
-/// Agents whose current work involves `res`: they touched it, claim it, or said they intend to.
-pub fn agents_on(s: &State, res: &str, since: Ms) -> BTreeMap<String, &'static str> {
+/// Agents whose current work involves `res`, at `now`: they read or edited it since `since`,
+/// they hold a live claim on it (not one whose lease ran out, though the tick hasn't freed it
+/// yet), or they stated a plan to change it that still stands (not replaced, and their session
+/// hasn't gone quiet: idle or ended).
+pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &'static str> {
     let mut out = BTreeMap::new();
     if let Some(t) = s.touches.get(res) {
         for (a, t) in t {
@@ -94,11 +97,11 @@ pub fn agents_on(s: &State, res: &str, since: Ms) -> BTreeMap<String, &'static s
         }
     }
     for c in s.claims.values() {
-        if claim_covers(&c.resource, res) {
+        if c.expires > now && claim_covers(&c.resource, res) {
             out.insert(c.agent.clone(), "claims");
         }
     }
-    for a in s.agents.values() {
+    for a in s.agents.values().filter(|a| a.status == "active") {
         if let Some(i) = &a.intention {
             if i.resources.iter().any(|r| patterns_overlap(r, res)) {
                 out.entry(a.id.clone()).or_insert("plans to change");
@@ -309,11 +312,11 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             };
             for (d, via) in &deps {
-                for (a, how) in agents_on(s, d, now - OVERLAP_WINDOW) {
+                for (a, how) in agents_on(s, d, now - OVERLAP_WINDOW, now) {
                     offer(a, d, via, how, &mut affected);
                 }
             }
-            for (a, how) in agents_on(s, resource, now - OVERLAP_WINDOW) {
+            for (a, how) in agents_on(s, resource, now - OVERLAP_WINDOW, now) {
                 if crate::routing::offered_for_the_file(how, same_copy(s, cc, &a)) {
                     offer(a, resource, &"self".to_string(), how, &mut affected);
                 }
@@ -394,7 +397,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             for r in resources {
                 // who else is on this file, grouped: one line for the announcer, however many
                 let mut on: [(&str, Vec<String>); 3] = [("editing it", vec![]), ("locked it", vec![]), ("plan to change it", vec![])];
-                for (other, how) in agents_on(s, r, now - OVERLAP_WINDOW) {
+                for (other, how) in agents_on(s, r, now - OVERLAP_WINDOW, now) {
                     if other == *agent || same_family(s, agent, &other) || private_file(s, r) {
                         continue;
                     }
@@ -453,7 +456,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     around.insert(r.clone());
                     for x in around {
                         // on the decided file itself anyone counts; around it, only those changing code
-                        who.extend(agents_on(s, &x, now - OVERLAP_WINDOW).into_iter().filter(|(_, how)| x == *r || *how != "read").map(|(a, _)| a));
+                        who.extend(agents_on(s, &x, now - OVERLAP_WINDOW, now).into_iter().filter(|(_, how)| x == *r || *how != "read").map(|(a, _)| a));
                     }
                 }
             }
