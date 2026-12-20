@@ -45,6 +45,19 @@ def remote_mcp_tools_call_methods(srv):
     expect(not [c for c in srv.snapshot()["state"]["claims"].values() if c["resource"] == res and c["agent"].startswith("human")], "an agent token froze a resource")
 
 
+@check("MCP-6", profiles=("cloud",))
+def agents_are_told_decisions_are_the_humans(srv):
+    t, _ = srv.token("mcp", "agent")
+    d = srv.ok("decision.record", {"title": srv.uniq("Keep the old API")}, srv.agent())["id"]
+    before = srv.version()
+    r = mcp(srv, t, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "state_resolve", "arguments": {"id": d}}})
+    res = (r.json or {}).get("result") or {}
+    text = " ".join(c.get("text", "") for c in res.get("content", []))
+    expect(r.status == 200 and res.get("isError") is True and "state_tell" in text, f"state_resolve on a decision: {r!r}")
+    expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "decision_status"], "an agent changed a decision")
+    expect(srv.snapshot()["state"]["decisions"][d]["status"] == "active", "the decision changed")
+
+
 def push(srv, token, batches):
     return http("POST", srv.url + "/v1/edge/push", {"batches": batches}, {"Authorization": f"Bearer {token}"})
 

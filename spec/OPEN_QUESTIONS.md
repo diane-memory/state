@@ -68,17 +68,6 @@ released anyway), and have `claim.acquire` refuse an `agent` id that no session 
 
 **Recommendation.** Add `/w/<ws>/v1/health` to the cloud and a common core to `whoami` in 0.2.
 
-## Q12. MCP `state_resolve` with a decision id calls an operator-only method
-
-**Code.** The agent tool `state_resolve` routes ids starting with `d` to `decision.status`, which
-needs the operator (AUTH-L2, AUTH-C2). An agent calling it on a decision is always refused.
-
-**Spec could say.** Agents resolve conflicts and memory notes; decisions are revoked by
-operators, so the agent tool does not take decision ids.
-
-**Recommendation.** Have `state_resolve` answer, for a decision id, that the human revokes
-decisions, and offer `state_tell` to ask them.
-
 ## Q13. The default answer to an unreadable Antigravity payload
 
 **Code.** For kinds whose tools treat a missing answer as a refusal (`antigravity`, `grok`), a

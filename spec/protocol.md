@@ -415,6 +415,9 @@ endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per r
   error `-32001`.
 - **[MCP-5]** Remote MCP identifies the agent as the session `remote:<token name>` of kind
   `X-State-Kind` (default `agent`); an operator token's session acts as `human via <token>`.
+- **[MCP-6]** A tool MUST NOT route an agent to an operator-only method. `state_resolve` with a
+  decision id from an agent answers, without calling any method, a tool error saying that the
+  human changes decisions and that `state_tell` reaches them.
 
 | Tool | RPC method | | Tool | RPC method |
 |---|---|---|---|---|
@@ -424,7 +427,7 @@ endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per r
 | `state_digest` | `digest` (text) | | `state_recall` | `memory.recall` |
 | `state_tell` | `note.send` | | `state_deps` | `deps.of` |
 | `state_intend` | `intent.set` | | `state_link` | `edge.add` |
-| `state_claim` | `claim.acquire` (`wait_s`: retries up to 600 s) | | `state_resolve` | by id prefix: `d` → `decision.status` (operator only: OPEN_QUESTIONS Q12), `m` → `memory.status`, else `conflict.resolve` |
+| `state_claim` | `claim.acquire` (`wait_s`: retries up to 600 s) | | `state_resolve` | by id prefix: `d` → `decision.status` for the operator, an explanation for an agent (MCP-6), `m` → `memory.status`, else `conflict.resolve` |
 | `state_release` | `claim.release` | | | |
 
 Operator tools: `state_attention` (`attention`), `state_search` (`events.search`), `state_branch`

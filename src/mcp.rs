@@ -38,7 +38,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"resource": s("path or id")}, "required": ["resource"]}},
         {"name": "state_link", "description": "Declare a dependency the code does not show (e.g. a doc, a schema, a service).",
          "inputSchema": {"type": "object", "properties": {"from": s("dependent"), "to": s("dependency"), "rel": s("default depends_on")}, "required": ["from", "to"]}},
-        {"name": "state_resolve", "description": "Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked.",
+        {"name": "state_resolve", "description": "Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked (the human's assistant only: an agent asks the human with state_tell).",
          "inputSchema": {"type": "object", "properties": {"id": s("conflict, note or decision id"), "note": s("how it was resolved / why"), "status": {"type": "string", "enum": ["active", "stale", "invalid", "revoked", "superseded"], "description": "for notes and decisions"}}, "required": ["id"]}}
     ])
 }
@@ -317,7 +317,13 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
                 args = json!({});
             }
             let (m, p) = route(name, &ident(args));
-            let mut res = call(&m, p.clone(), if m == "state.wait" { 60_000 } else { 5_000 });
+            let mut res = if m == "decision.status" && name == "state_resolve" && !ctx.operator {
+                // decisions are the human's to revoke: say so instead of calling a method the
+                // agent may not use (spec MCP-6)
+                Err(format!("{} is a decision: only the human changes decisions. Ask them with state_tell (to: \"human\"), saying which decision and why.", p["id"].as_str().unwrap_or("this")))
+            } else {
+                call(&m, p.clone(), if m == "state.wait" { 60_000 } else { 5_000 })
+            };
             // state_claim with wait_s: an agent with nothing else to do waits for the lock here,
             // instead of giving up on its task
             // state_task list with wait_s: when every task left waits on tasks others are doing,
