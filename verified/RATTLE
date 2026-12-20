@@ -1,0 +1,3 @@
+# The Rattle commit every proof in verified/ is checked with (https://github.com/anthropics/rattle).
+# Changing it means rerunning tools/prove.sh: the release workflow refuses a tag until then.
+commit=3237c1496bb7566637d2bacf51c67d8c984d4e56

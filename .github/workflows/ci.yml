@@ -18,6 +18,8 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: cargo test --release --locked
+      # a warning, not a failure: proofs are rechecked before a release, not on every push
+      - run: tools/check-proved.sh || echo "::warning::the Rattle proofs changed since verified/PROVED; run tools/prove.sh before the next release"
       # the protocol conformance suite (conformance/) against State's own server, both profiles
       - run: cargo build --release --locked --bin state
       - name: conformance (local)
