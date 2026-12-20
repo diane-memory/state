@@ -2,9 +2,13 @@
 
 Where things stand on 2026-12-20: guarantees 0 to 3 and 5 to 9 are proved in Rattle on the
 functions State runs (2 for every step State takes on its lock table, 3 from how a session's work
-links it to a file to who is told, 6 for every secret of the formats State knows), and 4 is tested
-on a recorded log of each vintage. The sixth round is on branch `rattle/sixth`, for a pull request
-into `dev`. The steps below are in the order to take them; each says what done looks like.
+links it to a file to who is told, 6 for every secret of the formats State knows); 4 (replay) is
+tested on a recorded log of each vintage. Every release reruns the proofs (`tools/prove.sh`,
+`verified/PROVED`, the release workflow), and State's protocol is written down in `spec/` with a
+conformance suite in `conformance/` that CI runs on both profiles. The sixth round (the lock table
+as its own type, secret redaction, wake as its own event kind) is on branch `rattle/sixth`, for a
+pull request into `dev`. The steps below are in the order to take them; each says what done looks
+like.
 
 ## 1. Publish what is done
 
@@ -15,26 +19,20 @@ into `dev`. The steps below are in the order to take them; each says what done l
   running many agents: two sessions never hold one migration, a machine's token can't act as
   another machine's agents or as the human, and whoever works on what a change touches is told.
   Then how: the functions State runs, copied character for character and checked by a test; the
-  numbers (1 h 37 min bootstrap, 37 broken versions refused); and what stays trusted. Link
-  `docs/guarantees.md` and `verified/REPORT.md`.
+  broken versions refused; the release gate; and what stays trusted. Link `docs/guarantees.md`
+  and `verified/REPORT.md`; `verified/FINDINGS.md` is the material for a second post on what
+  proving found.
 - One sentence in the Mozilla application, where it asks about approach or progress: an openly
   reproducible proof of the coordination rules fits trustworthy AI and the commons.
 - Done when: the pages are live, the post is published, the application mentions it.
 
-## 2. Keep the proofs true over time
+## 2. Keep the proofs true over time (done)
 
-`cargo test` in CI already fails if a proved function drifts from its Rattle copy, and it runs the
-property tests and the recorded log. The proofs themselves are not rerun.
-
-- Pin Rattle to commit `3237c14` in `verified/` and say so in the READMEs.
-- Build Rattle once and keep `build/rattle` as an artifact keyed by that commit (a GitHub release
-  asset on a private repository, or a cache on a self-hosted runner). GitHub's standard runners
-  have 16 GB of memory; the bootstrap needs 32 GB, so it can't run there.
-- A `prove` workflow, run by hand and required before a release: fetch the artifact, run
-  `bazel build` for all four crates, fail on any open goal or axiom.
-- Rerun everything when Rattle publishes a new commit worth taking; a Rattle upgrade can break a
-  proof without State changing.
-- Done when: a release can't be tagged without a green `prove` run on its commit.
+Rattle is pinned in `verified/RATTLE`; `tools/prove.sh` rebuilds every crate, refuses axioms and
+writes `verified/PROVED`; a pull request into `main` and the release workflow refuse sources whose
+proofs weren't rerun (RELEASING.md). GitHub's runners can't run Rattle (32 GB to bootstrap), so the
+rerun happens on an x86-64 Linux machine. Left: rerun everything when Rattle publishes a commit
+worth taking.
 
 ## 3. What the current guarantees still leave
 
@@ -63,18 +61,12 @@ property test: Rattle has no regular expressions), tasks, deadlocks and wake. Wh
 - **Edge pushes and wake:** what `edge::admitted` and `edge::wakes_to_start` gather from State
   stays tested, not proved.
 
-## 5. From guarantees to a standard
+## 5. From guarantees to a standard (first version done)
 
-The long-term case for State, in the Mozilla application too, is an open standard for agents
-sharing state, as Git is for code. A standard needs a specification other implementations can be
-checked against.
-
-- Write the protocol down: the events, the methods, what each one does to the state, in the
-  language of the specifications in `verified/` rather than prose.
-- Turn the guarantees and their property tests into a conformance suite that runs against any
-  server speaking the protocol over HTTP.
-- Done when: the suite runs against State's own server in CI, and someone could build a second
-  implementation from the specification and the suite alone.
+`spec/` is State protocol 0.1: 130 numbered requirements, every method and event kind, JSON
+Schemas; `conformance/` checks any server against it over HTTP, and CI runs it against State.
+Left: a second implementation, or at least someone outside trying to build one from the
+specification and the suite alone; and a version 0.2 that drops what 0.1 marks deprecated.
 
 ## 6. Upstream
 
