@@ -7,8 +7,8 @@ sessions are one family; 6 for every secret of the formats State knows, from the
 to the bytes hidden); 4 (replay) is tested on a recorded log of each vintage. Every release reruns
 the proofs (`tools/prove.sh`, `verified/PROVED`, the release workflow), and State's protocol is
 written down in `spec/` with a conformance suite in `conformance/` that CI runs on both profiles.
-The sixth round was merged into `dev` and released in v0.2.0. The seventh round (`REPORT.md`) is
-on branch `rattle/seventh`, in a pull request into `dev`. The steps below are in the order to take
+The sixth round was merged into `dev` and released in v0.2.0. The seventh round (`REPORT.md`) was
+merged into `dev` and goes out with the next release. The steps below are in the order to take
 them; each says what done looks like.
 
 ## 1. Publish what is done
