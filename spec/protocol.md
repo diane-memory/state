@@ -449,10 +449,9 @@ for the tool. State's `state-hook` binary does this in one loopback request.
 - **[HOOK-1]** The server MUST answer every hook with 200 and a body the tool accepts: for the
   native format, an empty body or a JSON object (below); for kinds whose tools treat a missing
   answer as a refusal (`antigravity`, `grok`), an explicit allow. An unreadable payload MUST get
-  that same default answer and append nothing. *(cloud)* The token check of AUTH-C4 comes first
-  and reads the session from the payload: a payload without one, or with one the server ignores,
-  still speaks for the agent id of that session, so a token other than the first to send such a
-  payload gets 403 (see OPEN_QUESTIONS Q16).
+  that same default answer and append nothing. *(cloud)* Such a payload, and one whose session is
+  empty or starts with `/`, speaks for no agent: it binds no agent to the token (AUTH-C4) and gets
+  the default answer whatever token sends it.
 - **[HOOK-2]** The hook command MUST never block or fail the agent: if the server cannot be
   reached, it prints the default answer.
 

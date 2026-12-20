@@ -90,20 +90,6 @@ events than it expected.
 **Recommendation.** Make `state.wait` and the stream wait for durability before answering, as
 `log.after` does.
 
-## Q16. Cloud hooks bind the agent of a missing or ignored session
-
-**Code.** A cloud hook checks the token's right to the agent (AUTH-C4) before the payload is
-handled, using the session it finds in the payload: none (an unreadable payload), an empty one,
-or one starting with `/`, all of which the hook handler then ignores. The first token to send
-such a payload is bound to that agent id, and any other token sending one gets 403 instead of
-the default answer (HOOK-1).
-
-**Spec could say.** A payload the server ignores is answered with the default answer for any
-token, and binds nothing.
-
-**Recommendation.** Skip the binding when the session is empty, starts with `/`, or the payload
-is not JSON. Protocol 0.1 describes the current behavior in HOOK-1.
-
 ## Q17. A paused agent's `apply_patch` without a file it can parse is not refused
 
 **Code.** While an agent is paused, `PreToolUse` refuses an edit tool's call when it names a

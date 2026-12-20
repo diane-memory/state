@@ -66,16 +66,15 @@ def hooks_always_answer(srv):
     if srv.profile == "cloud":
         tok = srv.token("machine", "agent")[0]
     before = srv.version()
-    # cloud: a payload without a session speaks for the empty session's agent, bound to the
-    # first token that ever sent one (HOOK-1, OPEN_QUESTIONS Q16)
-    fine = (200, 403) if srv.profile == "cloud" else (200,)
-    for kind in ["claude", "codex"]:
-        r = srv.hook(kind, None, tok, raw=b"this is not json")
-        expect(r.status in fine and (r.status != 200 or r.raw.strip() in ("", "{}")), f"{kind}, an unreadable payload: {r!r}")
-        for sid in ["", "/etc"]:
-            r = srv.hook(kind, {"hook_event_name": "SessionStart", "session_id": sid, "cwd": "/x"}, tok)
-            ok = r.status == 200 and r.raw.strip() in ("", "{}")
-            expect(ok or r.status in fine and r.status != 200, f"{kind}, session {sid!r}: {r!r}")
+    # twice in the cloud, with two tokens: an ignored payload binds nothing to the first
+    tokens = [tok, srv.token("machine", "agent")[0]] if srv.profile == "cloud" else [None]
+    for t in tokens:
+        for kind in ["claude", "codex"]:
+            r = srv.hook(kind, None, t, raw=b"this is not json")
+            expect(r.status == 200 and r.raw.strip() in ("", "{}"), f"{kind}, an unreadable payload: {r!r}")
+            for sid in ["", "/etc"]:
+                r = srv.hook(kind, {"hook_event_name": "SessionStart", "session_id": sid, "cwd": "/x"}, t)
+                expect(r.status == 200 and r.raw.strip() in ("", "{}"), f"{kind}, session {sid!r}: {r!r}")
     expect(srv.version() == before, "ignored hooks appended events")
 
 

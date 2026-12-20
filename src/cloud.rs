@@ -853,13 +853,18 @@ async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>,
     if reserved(&kind) || kind.len() > 32 || !kind.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
         return deny(StatusCode::BAD_REQUEST, "unknown agent kind");
     }
-    let session = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["session_id"].as_str().map(|s| s.to_string())).unwrap_or_default();
-    if let Err(m) = c.bind_agent(&e, &ws, &info.name, &crate::hooks::agent_id(&kind, &session)) {
-        return deny(StatusCode::FORBIDDEN, &m);
+    // a payload State ignores (unreadable, no session) speaks for no agent and binds nothing
+    let agent = crate::hooks::session_of(&kind, &body).map(|s| crate::hooks::agent_id(&kind, &s));
+    if let Some(a) = &agent {
+        if let Err(m) = c.bind_agent(&e, &ws, &info.name, a) {
+            return deny(StatusCode::FORBIDDEN, &m);
+        }
     }
     let out = tokio::task::spawn_blocking(move || {
         let out = crate::hooks::handle(&e, &kind, &body);
-        c.own(&e, &info, &crate::hooks::agent_id(&kind, &session));
+        if let Some(a) = &agent {
+            c.own(&e, &info, a);
+        }
         out
     })
     .await

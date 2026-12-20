@@ -608,6 +608,18 @@ pub fn handle(engine: &Arc<Engine>, kind: &str, raw: &[u8]) -> String {
     }
 }
 
+/// The session a hook payload speaks for, in any dialect; None when State ignores the payload
+/// (unreadable, no session, or a session starting with `/`), so that it binds nothing.
+pub fn session_of(kind: &str, raw: &[u8]) -> Option<String> {
+    let v = serde_json::from_slice::<Value>(raw).ok()?;
+    let session = match kind {
+        "antigravity" => s(&v, "conversationId"),
+        "grok" | "cursor" => Some(s(&v, "conversation_id")).filter(|x| !x.is_empty()).unwrap_or(s(&v, "session_id")),
+        _ => s(&v, "session_id"),
+    };
+    (!session.is_empty() && !session.starts_with('/')).then(|| session.to_string())
+}
+
 /// What a foreign agent must get when State has nothing to say (or is unsure): permission hooks
 /// in Antigravity and Grok Build treat a missing or malformed answer as a refusal.
 pub fn foreign_default(kind: &str, event: &str) -> String {
