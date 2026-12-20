@@ -606,10 +606,11 @@ fn serve(cfg: hub::Config) {
             }
         };
         eprintln!(
-            "state daemon on http://{addr}  data {}  version {} (replayed {} events){}",
+            "state daemon on http://{addr}  data {}  version {} (replayed {} events{}){}",
             dir.display(),
             engine.version(),
             engine.replayed,
+            if engine.skipped > 0 { format!(", SKIPPED {} UNREADABLE", engine.skipped) } else { String::new() },
             if semantic::llm_mode().is_some() { "  semantic: claude haiku" } else { "  semantic: markers only" }
         );
         for s in &hub.spaces {

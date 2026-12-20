@@ -143,3 +143,28 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
     assert!(again.read(state_json) == live, "a reopened engine differs");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Finding F4: an event the log holds but can no longer read (a damaged row, or one written before
+/// an event changed its shape) is skipped on replay. It must not go unnoticed: the engine counts
+/// it, and the count reaches the dashboard's metrics (and the health check, from the same field).
+#[test]
+fn a_skipped_event_is_counted_and_shown() {
+    let dir = std::env::temp_dir().join(format!("state-skipped-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    {
+        let engine = crate::engine::Engine::open(&dir).unwrap();
+        for k in 0..5 {
+            crate::rpc::call(&engine, "task.create", &json!({"agent": "claude-1", "title": format!("task {k}"), "detail": "x"})).unwrap();
+        }
+        assert_eq!(engine.skipped, 0);
+    }
+    let conn = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let seq: i64 = conn.query_row("SELECT seq FROM events WHERE body LIKE '%task 2%' LIMIT 1", [], |r| r.get(0)).unwrap();
+    conn.execute("UPDATE events SET body = '{\"no longer\": \"an event\"}' WHERE seq = ?1", [seq]).unwrap();
+    drop(conn);
+    let engine = crate::engine::Engine::open(&dir).unwrap();
+    assert_eq!(engine.skipped, 1, "the unreadable event is counted");
+    assert_eq!(engine.read(|s| s.tasks.len()), 4, "and its effect is missing");
+    assert_eq!(crate::view::metrics(&engine)["skipped_on_start"], 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

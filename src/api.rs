@@ -224,7 +224,7 @@ pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
 }
 
 async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
-    Json(json!({"ok": true, "version": hub.local.version(), "workspaces": hub.spaces.len()}))
+    Json(json!({"ok": true, "version": hub.local.version(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped}))
 }
 
 pub fn router(hub: Hb) -> Router {

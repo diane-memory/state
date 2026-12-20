@@ -161,6 +161,8 @@ pub struct Engine {
     pub dir: PathBuf,
     pub started: Ms,
     pub replayed: usize,
+    /// events after the snapshot that could not be read on start and were skipped
+    pub skipped: usize,
     pub git_cache: Mutex<HashMap<String, (Ms, Option<crate::git::GitInfo>)>>,
     pub scan_tx: Mutex<Option<tokio::sync::mpsc::Sender<String>>>,
     pub semantic_tx: Mutex<Option<tokio::sync::mpsc::Sender<crate::semantic::Job>>>,
@@ -245,7 +247,10 @@ impl Engine {
             crate::store::StoreCfg::Sqlite => None,
         };
         let mut log = Log::open_cfg(dir, cfg)?;
-        let (mut state, replayed) = log.recover()?;
+        let (mut state, replayed, skipped) = log.recover_counted()?;
+        if skipped > 0 {
+            eprintln!("state: WARNING: {skipped} event(s) in {} could not be read and were skipped: the state lacks their effects (a lock, a task or a decision may be missing). This usually follows an upgrade that changed an event's shape; the events stay in the log.", dir.display());
+        }
         state.reindex();
         let persister = match (cfg, epoch) {
             (crate::store::StoreCfg::Postgres { url, workspace }, Some(epoch)) => Some(crate::persist::Persister::start(url, workspace, epoch, state.version)?),
@@ -268,6 +273,7 @@ impl Engine {
             dir: dir.to_path_buf(),
             started: now_ms(),
             replayed,
+            skipped,
             git_cache: Mutex::new(HashMap::new()),
             scan_tx: Mutex::new(None),
             trials: Default::default(),

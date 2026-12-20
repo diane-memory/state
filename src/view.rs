@@ -22,6 +22,7 @@ pub fn metrics(engine: &Engine) -> Value {
     json!({
         "uptime_s": (now_ms() - engine.started) / 1000,
         "replayed_on_start": engine.replayed,
+        "skipped_on_start": engine.skipped,
         "hooks": hooks,
         "raw_bytes": raw,
         "traces_written": g(&m.traces_written),

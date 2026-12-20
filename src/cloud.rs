@@ -1151,7 +1151,11 @@ async fn download(Path(file): Path<String>) -> Response {
 }
 
 async fn health(AxState(c): AxState<St>) -> Json<Value> {
-    Json(json!({"ok": true, "workspaces_open": c.engines.lock().unwrap().len(), "storage": if c.db_url.is_some() { "postgres" } else { "sqlite" }}))
+    let (open, skipped) = {
+        let engines = c.engines.lock().unwrap();
+        (engines.len(), engines.values().map(|e| e.skipped).sum::<usize>())
+    };
+    Json(json!({"ok": true, "workspaces_open": open, "skipped_events": skipped, "storage": if c.db_url.is_some() { "postgres" } else { "sqlite" }}))
 }
 
 const LANDING: &str = include_str!("../web/landing.html");

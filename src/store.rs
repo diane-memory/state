@@ -115,9 +115,25 @@ impl Log {
         }
     }
 
+    /// Events in the log after `seq`, readable or not.
+    fn count_after(&mut self, seq: Seq) -> i64 {
+        match self {
+            Log::Sqlite(l) => l.conn.query_row("SELECT COUNT(*) FROM events WHERE seq>?1", [seq as i64], |r| r.get(0)).unwrap_or(0),
+            Log::Postgres(l) => l.count_after(seq),
+        }
+    }
+
     /// Latest snapshot + replay of everything after it.
     pub fn recover(&mut self) -> Res<(State, usize)> {
+        self.recover_counted().map(|(state, replayed, _)| (state, replayed))
+    }
+
+    /// `recover`, and how many events after the snapshot could not be read and were skipped: the
+    /// state lacks their effects. Starting anyway keeps an upgrade from locking users out; the
+    /// count is logged at start and shown in the health check and on the dashboard.
+    pub fn recover_counted(&mut self) -> Res<(State, usize, usize)> {
         let mut state = self.latest_snapshot()?.and_then(|d| serde_json::from_slice::<State>(&d).ok()).unwrap_or_default();
+        let from = state.version;
         let mut replayed = 0;
         let last = self.last_seq()?;
         let mut cursor = state.version;
@@ -136,7 +152,8 @@ impl Log {
             eprintln!("state: {} trailing event(s) could not be replayed; continuing after seq {last}", last - state.version);
             state.version = last;
         }
-        Ok((state, replayed))
+        let skipped = (self.count_after(from) as usize).saturating_sub(replayed);
+        Ok((state, replayed, skipped))
     }
 }
 
@@ -148,7 +165,8 @@ fn decode(seq: i64, ts: i64, v: i32, actor: String, idem: Option<String>, body: 
     match serde_json::from_str(body) {
         Ok(body) => Some(Event { seq: seq as Seq, ts, v: v as u16, actor, idem, cause: cause.map(|c| c as Seq), body }),
         Err(err) => {
-            // an unreadable event must not vanish silently: it would desync seq numbering
+            // an unreadable event must not vanish silently: `recover_counted` counts it, and the
+            // count is shown at start, in the health check and on the dashboard
             eprintln!("state: skipping unreadable event {seq}: {err}");
             None
         }
@@ -363,6 +381,10 @@ impl PgLog {
 
     fn count(&mut self) -> i64 {
         self.client.query_one("SELECT COUNT(*) FROM state_events WHERE ws=$1", &[&self.ws]).map(|r| r.get(0)).unwrap_or(0)
+    }
+
+    fn count_after(&mut self, seq: Seq) -> i64 {
+        self.client.query_one("SELECT COUNT(*) FROM state_events WHERE ws=$1 AND seq>$2", &[&self.ws, &(seq as i64)]).map(|r| r.get(0)).unwrap_or(0)
     }
 }
 

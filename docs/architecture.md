@@ -46,7 +46,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | File | Responsibility |
 |---|---|
 | `model.rs` | event schema (every event has a version `v`), entities, `State::apply` |
-| `store.rs` | `state.db` (events, snapshots), `traces.db`; recovery: snapshot + replay, loud failure on unreadable events |
+| `store.rs` | `state.db` (events, snapshots), `traces.db`; recovery: snapshot + replay; an event that can no longer be read is skipped and counted, the count logged at start and shown in `/v1/health` (`skipped_events`) and on the dashboard |
 | `engine.rs` | the single writer: `commit`, `commit_if` (check-and-append under one lock, which makes claims and task grabs atomic), metrics, trace-writer, ticks (claim expiry, idle/ended) |
 | `reactor.rs` | deterministic reactions (see below) |
 | `syntax.rs` | tree-sitter parsing (TypeScript/JavaScript, TSX, Vue/Svelte scripts, Python, Rust, Go): exports with their signatures, imports, HTTP routes served and called |

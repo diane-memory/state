@@ -770,6 +770,8 @@ function home() {
       .filter(([n]) => n).map(([n, w, pl]) => n === 1 ? `1 ${w}` : `${n} ${pl || w + "s"}`);
     if (parts.length) since = `<div class="banner"><div class="main"><b>Since you last looked</b> <span class="faint">${ago(firstSeen.t)}</span><div class="muted">${parts.join(" · ")}</div></div><button class="btn" id="mark-seen">Got it</button></div>`;
   }
+  const skipped = S.metrics && S.metrics.skipped_on_start;
+  if (skipped) since = `<div class="banner" style="display:block"><b style="color:var(--red)">${plural(skipped, "event")} in the log could not be read</b><div class="muted">State skipped ${skipped === 1 ? "it" : "them"} when it started, so what ${skipped === 1 ? "it" : "they"} recorded (a lock, a task, a decision) may be missing here. This usually follows an upgrade; the events stay in the log.</div></div>` + since;
   return `
   <h1>Workspace</h1>
   <div class="sub">${plural(agents.length, "agent")} on the go · ${att.length ? `<span style="color:var(--red)">${att.length} thing${att.length === 1 ? "" : "s"} need${att.length === 1 ? "s" : ""} you</span>` : "nothing needs you"} · ${plural(S.claims.length, "lock")} · ${plural(S.tasks.filter(t => ["open", "claimed", "blocked"].includes(t.status)).length, "open task")}</div>
