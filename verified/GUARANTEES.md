@@ -11,6 +11,7 @@ verified as a whole: it lists which parts of its logic are formally proved, and 
 | 0 | [Two claims conflict exactly when some file is covered by both](#0-lock-overlap) | Proved |
 | 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
 | 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Partly: proved over a model that is tested against State; one gap |
+| 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Partly: the decisions proved, the routing tested against an exact statement; not "exactly" in the everyday sense |
 
 ## 0. Lock overlap
 
@@ -179,6 +180,83 @@ doesn't bind, one that compares families the wrong way round, and a loop that sk
 - *`serial` reads `STATE_LOCKS`.* With `STATE_LOCKS=all` every lock binds; changing it while claims
   are held changes which pairs conflict.
 
+## 3. Who hears of a change
+
+**What it means.** When a session changes the public API of a file (an export, a route), State
+tells the live sessions whose current work builds on it, once, and tells no one else. What
+"builds on it" means is narrower than it sounds; the statement below is exact, and the gaps say
+where it differs from the everyday reading.
+
+**Where.** The reactor's `ContractChanged` arm (`src/reactor.rs`) gathers the files that depend on
+the changed one (from the index, declared `depends_on`/`uses` edges, and the APIs it serves), finds
+the agents on each (`agents_on`: who edits or reads it within the last two hours, claims it, or
+plans to change it), keeps each agent's strongest link, and calls `contract_notice`, which decides
+whether to tell. The two decisions are now [`routing.rs`](../src/routing.rs):
+`offered_for_the_file` (who is offered the news through the changed file itself) and `tells` (the
+checks that `contract_notice` makes first). The proof is in
+[`guarantees/routing`](guarantees/routing).
+
+**The exact statement** (tested on State, `src/routing_test.rs`). A change to `res` by `author`
+tells an agent at that moment exactly when all of these hold:
+
+- it isn't the author (the same agent id);
+- it is a live session, or the human or the supervisor;
+- it wasn't told of this change yet (a follow-up change by the same author, from the same copy,
+  is the same change);
+- its own copy of `res` doesn't already have the new export surface;
+- it is linked to the change: it reads or edits (within two hours), claims, or plans to change a
+  file that depends directly on `res`; or its strongest link to `res` itself is a read or a plan,
+  where a claim beats an edit, which beats a read, which beats a plan.
+
+Later, an agent that reads or edits `res` or a file that depends on it hears of a change from the
+last two hours on that touch.
+
+**Proved** (`bazel build //routing`, exit 0, no axioms):
+
+| Statement | |
+|---|---|
+| `offered_for_the_file` | true exactly for a read and a plan |
+| `tells` | true exactly when the recipient isn't the author, wasn't told yet, is live, and doesn't edit the changed file in the copy where it changed |
+| `link_does_not_matter` | for every link the reactor offers, `tells` is the same as for any other: which link is picked as the strongest decides what the notice says, never whether the agent is told |
+
+Refused on purpose: editors offered the news instead of planners, the author compared the wrong
+way round, the "told already" check left out, and the check on the copy that doesn't ask whether
+the link is the changed file.
+
+**Tested** (`src/routing_test.rs`):
+
+- `rattle_copy_is_verbatim`.
+- `the_link_never_decides_who_is_told`: `link_does_not_matter` on every input.
+- `state_tells_exactly_whom_the_statement_says`: 120 workspaces, each with seven sessions (some
+  with a copy of their own, some ended) and the human, who read, edit, claim (also patterns such as
+  `file:/r/*`) and plan to change the changed file, its three dependents and an unrelated file, in
+  random order. The change goes through State's fold and reactor; the agents told are exactly those
+  of the statement, about 400 of 1,900 checks. Then more work and a follow-up change by the same
+  author: those told on their touches in between all touched the file or a dependent, and the
+  follow-up tells exactly the statement's agents not told before. Each of three wrong statements
+  (editors linked, copies not compared, claims on dependents ignored) fails it.
+
+**What stays trusted.** `agents_on`, the index's dependents, and the diff of export surfaces that
+decides whether a copy has the new version: the random test covers them, Rattle doesn't. The two
+hour window and a change made from the recipient's own copy are not in the random test (every
+touch there is recent; changes come from no copy).
+
+**Gaps: where "exactly whom it affects" is not what State does.**
+
+- *One step only.* Only files that depend on `res` directly count. A session working on a file
+  that imports a file that imports `res` isn't told.
+- *Who edits or claims the changed file isn't told at the change.* Only readers and planners of the
+  file itself are. An editor hears on its next touch of the file (the late path); a session that
+  only holds a claim on it, or that reads it and also claims it, never hears.
+- *Time.* Reads and edits count for two hours; claims and plans with no time limit, and a claim
+  counts even after it ran out, until the tick frees it.
+- *The author's own subagents are told.* The author is compared by id, not by session family.
+- *Ended sessions aren't told at the change.* One that resumes hears on its next touch of the file
+  or a dependent, within two hours.
+- *Performance.* With claims on broad patterns held by hundreds of agents in one workspace, the fold
+  slows down sharply as notifications accumulate: one random run of 30 rounds in one workspace took
+  186 s in a debug build. Not a correctness gap; noted for the follow-ups.
+
 ## Building the proofs
 
 You need what [`locks/README.md`](locks/README.md#reproducing-it) lists: a Rattle checkout,
@@ -187,7 +265,7 @@ bootstrapped. Then:
 ```sh
 cd verified/guarantees
 cp user.bazelrc.example user.bazelrc   # and point it at your rattle/rattle
-bazel build //isolation //locktable
+bazel build //isolation //locktable //routing
 ```
 
 Exit status 0 means every proof checked. `bazel run //isolation:isolation.dev` (or `//locktable:locktable.dev`) rechecks only what

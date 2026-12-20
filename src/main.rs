@@ -41,6 +41,7 @@ mod memory;
 mod model;
 mod persist;
 mod reactor;
+mod routing;
 mod rpc;
 mod secrets;
 mod semantic;
@@ -59,6 +60,8 @@ mod locks_test;
 mod access_test;
 #[cfg(test)]
 mod locktable_test;
+#[cfg(test)]
+mod routing_test;
 
 use std::io::Read;
 

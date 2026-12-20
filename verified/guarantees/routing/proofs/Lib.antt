@@ -1,0 +1,60 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Choice
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use Bool, false, inl, inr, refl, true, ◌↔◌, ◌≡◌
+from std.Path use sym, ◌∙◌
+from std.Bool use false≢true
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.routing.crate.needs use offered_for_the_file-returns-goal, tells-returns-goal
+from Rattle.routing.specs use EDITS, PLANS, READ, Theirs
+
+pub ruleset default_tactic = (auto)
+
+said_yes : {x : Bool} {P : Type 0} → x ≡ true → P → ((x ≡ true) ↔ P)
+said_yes e p = (λ _. p, λ _. e)
+
+said_no : {x : Bool} {P : Type 0} → x ≡ false → (P → ⊥) → ((x ≡ true) ↔ P)
+said_no e n = (λ t. absurd (false≢true (sym e ∙ t)), λ p. absurd (n p))
+
+pub offered_for_the_file-returns {𝓁} : offered_for_the_file-returns-goal {𝓁}
+offered_for_the_file-returns known =
+    let how = known.args.how.now in
+    elim known.after-if-eq.branch [
+      | inl way ↦ said_yes way.value-is (elim way.after-if-eq-2.branch [
+            | inl w ↦ inl ((text_eq-eq how READ).0 (sym known.eq.ensures.value ∙ w.if-eq.is))
+            | inr w ↦ inr ((text_eq-eq how PLANS).0 (sym w.eq-else-eq.ensures.value ∙ w.if-eq-else-eq.is))
+          ])
+      | inr way ↦ said_no way.value-is (λ o. elim o [
+            | inl r ↦ false≢true (sym way.if-eq.is ∙ known.eq.ensures.value ∙ (text_eq-eq how READ).1 r)
+            | inr p ↦ false≢true (sym way.if-eq-else-eq.is ∙ way.eq-else-eq.ensures.value ∙ (text_eq-eq how PLANS).1 p)
+          ])
+    ]
+
+pub tells-returns {𝓁} : tells-returns-goal {𝓁}
+tells-returns known =
+    let how = known.args.how.now in
+    let recipient = known.args.recipient.now in
+    -- the match says whether the change is the recipient's own
+    let theirs : (known.match-author.theirs ≡ true) ↔ Theirs (λ s. s.now) known.args.author recipient = elim known.match-author.branch [
+          | inl way ↦ rw way.in-Some.is
+              ( λ t. (text_eq-eq way.in-Some.field-0.now recipient).0 (sym way.eq-theirs.ensures.value ∙ sym way.theirs-is ∙ t)
+              , λ e. way.theirs-is ∙ way.eq-theirs.ensures.value ∙ (text_eq-eq way.in-Some.field-0.now recipient).1 e )
+          | inr way ↦ rw way.in-None.is (λ t. absurd (false≢true (sym way.theirs-is ∙ t)), λ b. absurd b)
+        ] in
+    elim known.after-if-not-theirs.branch [
+      | inl way ↦ said_yes way.value-is
+          ( ( λ th. false≢true (sym way.if-not-theirs.is ∙ theirs.1 th), way.if-not-already.is, way.if-live.is )
+          , λ e. elim way.not-then-same_copy.branch [
+                | inl w ↦ false≢true (sym w.if-same_copy.is ∙ e.0)
+                | inr (inl w) ↦ false≢true (sym w.if-dep_is_res.is ∙ e.1)
+                | inr (inr w) ↦ false≢true (sym w.if-eq.is ∙ w.eq.ensures.value ∙ (text_eq-eq how EDITS).1 e.2)
+              ] )
+      | inr way ↦ said_no way.value-is (λ t. elim way.not-then-not-theirs.branch [
+            | inl w ↦ t.0.0 (theirs.0 w.if-not-theirs.is)
+            | inr (inl w) ↦ false≢true (sym t.0.1 ∙ w.if-not-already.is)
+            | inr (inr (inl w)) ↦ false≢true (sym w.if-live.is ∙ t.0.2)
+            | inr (inr (inr w)) ↦ t.1 (w.if-same_copy.is, w.if-dep_is_res.is, (text_eq-eq how EDITS).0 (sym w.eq.ensures.value ∙ w.if-eq.is))
+          ])
+    ]

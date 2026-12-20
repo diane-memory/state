@@ -1,0 +1,195 @@
+//! Guarantee 3, who hears of a change to a file's public API, checked on State's own code.
+//!
+//! `verified/guarantees/routing` proves the two decisions of the reactor's routing: who is offered
+//! the news through the changed file itself, and when a linked agent is told; and that which link
+//! the reactor picks as an agent's strongest never changes whether it is told. These tests check
+//! the copy, and run the whole routing (the reactor, the fold, `agents_on`) against the exact
+//! statement on random workspaces.
+
+use crate::access_test::body;
+use crate::model::{claim_covers, patterns_overlap, Body, Claim, Edge, FileVer};
+use crate::routing::{offered_for_the_file, tells};
+use std::collections::{BTreeMap, BTreeSet};
+
+const RATTLE: &str = include_str!("../verified/guarantees/routing/src/lib.rt");
+const RUST: &str = include_str!("routing.rs");
+
+#[test]
+fn rattle_copy_is_verbatim() {
+    for name in ["offered_for_the_file", "tells"] {
+        assert_eq!(body(RUST, name, false), body(RATTLE, name, true), "`{name}` differs");
+    }
+}
+
+/// `link_does_not_matter`, on every input: for a link the reactor offers, `tells` is the same
+/// whatever the link.
+#[test]
+fn the_link_never_decides_who_is_told() {
+    let hows = ["edits", "claims", "plans to change", "read"];
+    for author in [None, Some("a"), Some("b")] {
+        for bits in 0..16u8 {
+            let (already, live, same_copy, dep_is_res) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+            let told = author != Some("b") && !already && live;
+            for how in hows {
+                if dep_is_res && !offered_for_the_file(how) {
+                    continue;
+                }
+                assert_eq!(tells(author, "b", already, live, same_copy, dep_is_res, how), told, "{author:?} {bits} {how}");
+            }
+        }
+    }
+}
+
+/// What one agent does around a changed file, as the statement reads it.
+#[derive(Default, Clone)]
+struct Work {
+    read: BTreeSet<String>,
+    wrote: BTreeSet<String>,
+    claims: Vec<String>,
+    plan: Vec<String>,
+    ended: bool,
+    /// a changed file this agent read in its own copy, and the exports that copy has
+    copy: Option<(String, Vec<String>)>,
+}
+
+/// The statement: an agent hears of a change to `res` by `author` exactly when it isn't the
+/// author, is a live session (or the human or the supervisor), wasn't told of this change yet,
+/// its copy of `res` doesn't already have the new version, and it is linked to the change: it
+/// reads, edits, claims or plans to change a file that depends on `res`, or its strongest link to
+/// `res` itself (a claim, then an edit, then a read, then a plan) is a read or a plan.
+fn should_hear(a: &str, w: &Work, author: &str, res: &str, deps: &[String], exports: &[String], already: bool) -> bool {
+    let on = |d: &str| w.read.contains(d) || w.wrote.contains(d) || w.claims.iter().any(|c| claim_covers(c, d)) || w.plan.iter().any(|p| patterns_overlap(p, d));
+    let strongest = if w.claims.iter().any(|c| claim_covers(c, res)) {
+        "claims"
+    } else if w.wrote.contains(res) {
+        "edits"
+    } else if w.read.contains(res) {
+        "read"
+    } else if w.plan.iter().any(|p| patterns_overlap(p, res)) {
+        "plans to change"
+    } else {
+        ""
+    };
+    let linked = deps.iter().any(|d| on(d)) || strongest == "read" || strongest == "plans to change";
+    let has_it = w.copy.as_ref().map(|(r, e)| r == res && e == exports).unwrap_or(false);
+    a != author && !w.ended && !already && linked && !has_it
+}
+
+#[test]
+fn state_tells_exactly_whom_the_statement_says() {
+    let dir = std::env::temp_dir().join(format!("state-routing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut rand = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let (mut told_total, mut checked, mut told_late) = (0usize, 0usize, 0usize);
+    for round in 0..120 {
+        // a workspace of its own each round: every agent there, the human included, may be linked
+        // to the change through a claim or a plan on a pattern
+        let engine = crate::engine::Engine::open(&dir.join(round.to_string())).unwrap();
+        let mut work: BTreeMap<String, Work> = BTreeMap::new();
+        let mut everyone: Vec<String> = vec!["human".into()];
+        // fresh agents every round, half of them with a copy of their own
+        let mut agents: Vec<String> = Vec::new();
+        for k in 0..7 {
+            let session = format!("r{round}-s{k}");
+            let id = crate::hooks::agent_id("claude", &session);
+            let worktree = (k % 2 == 0).then(|| format!("/w/{round}-{k}"));
+            engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: None }]).unwrap();
+            agents.push(id);
+        }
+        let worktree_of = |a: &str| engine.read(|s| s.agents.get(a).and_then(|x| x.worktree.clone()));
+        let res = format!("file:/r/c{round}.ts");
+        let deps: Vec<String> = (0..3).map(|j| format!("file:/r/d{round}-{j}.ts")).collect();
+        for (j, d) in deps.iter().enumerate() {
+            let edge = Edge { from: d.clone(), rel: if j == 2 { "uses".into() } else { "depends_on".into() }, to: res.clone(), by: String::new() };
+            engine.commit("human", None, vec![Body::EdgeSet { edge, removed: false }]).unwrap();
+        }
+        let other = format!("file:/r/u{round}.ts");
+        let pool = [res.clone(), deps[0].clone(), deps[1].clone(), deps[2].clone(), other.clone(), "file:/r/*".to_string(), format!("file:/r/d{round}-*")];
+        let old: Vec<String> = vec!["export function f(a)".into()];
+        let new: Vec<String> = vec!["export function f(a, b)".into()];
+        everyone.extend(agents.iter().cloned());
+        let act = |a: &String, w: &mut Work, rand: &mut dyn FnMut(u64) -> u64| {
+            for _ in 0..rand(4) {
+                let r = pool[rand(5) as usize].clone();
+                match rand(6) {
+                    0 | 1 if a != "human" => {
+                        let write = rand(2) == 0;
+                        // a read of the changed file from one's own copy records which version it is
+                        let file = (r == res && !write).then(|| worktree_of(a)).flatten().map(|_| {
+                            let exports = if rand(2) == 0 { new.clone() } else { old.clone() };
+                            w.copy = Some((res.clone(), exports.clone()));
+                            FileVer { hash: format!("h{}", rand(1000)), contract: Some(exports.join(";")), exports }
+                        });
+                        engine.commit(a, None, vec![Body::Touched { agent: a.clone(), resource: r.clone(), action: if write { "edit".into() } else { "read".into() }, worktree: if file.is_some() { worktree_of(a) } else { None }, file, via: String::new() }]).unwrap();
+                        if write { w.wrote.insert(r) } else { w.read.insert(r) };
+                    }
+                    2 | 3 => {
+                        let r = pool[rand(pool.len() as u64) as usize].clone();
+                        let claim = Claim { id: String::new(), agent: a.clone(), resource: r.clone(), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default() };
+                        engine.commit(a, None, vec![Body::ClaimAcquired { claim }]).unwrap();
+                        w.claims.push(r);
+                    }
+                    4 if a != "human" => {
+                        let resources = vec![pool[rand(pool.len() as u64) as usize].clone()];
+                        engine.commit(a, None, vec![Body::Intention { agent: a.clone(), text: "work on the shop's login flow and its callers".into(), resources: resources.clone(), source: "tool".into(), plan: vec![] }]).unwrap();
+                        w.plan = resources;
+                    }
+                    _ => {}
+                }
+            }
+        };
+        for a in agents.iter().chain(["human".to_string()].iter()) {
+            let mut w = work.get(a).cloned().unwrap_or_default();
+            act(a, &mut w, &mut rand);
+            work.insert(a.clone(), w);
+        }
+        for a in &agents {
+            if rand(5) == 0 {
+                engine.commit(a, None, vec![Body::AgentState { agent: a.clone(), status: "ended".into() }]).unwrap();
+                work.get_mut(a).unwrap().ended = true;
+            }
+        }
+        let author = agents[rand(agents.len() as u64) as usize].clone();
+        // the change, then more work, then a follow-up change by the same author
+        let mut heard: BTreeSet<String> = BTreeSet::new();
+        for pass in 0..2 {
+            engine.commit(&author, None, vec![Body::ContractChanged { agent: Some(author.clone()), resource: res.clone(), worktree: None, removed: old.clone(), added: new.clone(), contract: Some(new.join(";")), exports: new.clone() }]).unwrap();
+            let now_told: BTreeSet<String> = engine.read(|s| s.contract_changes.get(&res).map(|c| c.notified.clone()).unwrap_or_default());
+            let expected: BTreeSet<String> = everyone.iter().filter(|a| should_hear(a, &work[*a], &author, &res, &deps, &new, heard.contains(*a))).cloned().collect();
+            let fresh: BTreeSet<String> = now_told.difference(&heard).cloned().collect();
+            assert_eq!(fresh, expected, "round {round}, pass {pass}: told {fresh:?}, the statement says {expected:?}");
+            told_total += fresh.len();
+            checked += everyone.len();
+            heard = now_told;
+            if pass == 0 {
+                // more work after the change: who reads or edits the changed file or a file that
+                // depends on it hears of it on that touch, the late path (`react`, `Touched`)
+                let mut touched = BTreeSet::new();
+                for a in &everyone {
+                    if rand(3) == 0 {
+                        let mut w = work[a].clone();
+                        act(a, &mut w, &mut rand);
+                        let fresh = |old: &BTreeSet<String>, new: &BTreeSet<String>| new.difference(old).any(|r| *r == res || deps.contains(r));
+                        if fresh(&work[a].read, &w.read) || fresh(&work[a].wrote, &w.wrote) {
+                            touched.insert(a.clone());
+                        }
+                        work.insert(a.clone(), w);
+                    }
+                }
+                let now_told: BTreeSet<String> = engine.read(|s| s.contract_changes.get(&res).map(|c| c.notified.clone()).unwrap_or_default());
+                let late: BTreeSet<String> = now_told.difference(&heard).cloned().collect();
+                assert!(late.is_subset(&touched) && !late.contains(&author), "round {round}: told late {late:?}, touched {touched:?}");
+                told_late += late.len();
+                heard = now_told;
+            }
+        }
+    }
+    assert!(told_total > 300 && checked > 1500 && told_late > 10, "told {told_total} of {checked} at the change, {told_late} later");
+    let _ = std::fs::remove_dir_all(&dir);
+}

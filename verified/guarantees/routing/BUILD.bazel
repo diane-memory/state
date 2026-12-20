@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantee 3: who is told of a change to a file's public API.
+rattle_library(
+    name = "routing",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

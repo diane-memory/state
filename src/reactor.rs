@@ -313,7 +313,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             }
             for (a, how) in agents_on(s, resource, now - OVERLAP_WINDOW) {
-                if how == "read" || how == "plans to change" {
+                if crate::routing::offered_for_the_file(how) {
                     offer(a, resource, &"self".to_string(), how, &mut affected);
                 }
             }
@@ -672,15 +672,13 @@ fn view_of(s: &State, idx: &Index, res: &str, agent: &str) -> Option<BTreeSet<St
 /// Tell `recipient` about the latest contract change of `res`, diffed against the version the
 /// recipient actually has, once per change. Opens a dependency conflict when they build on it.
 fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &str, dep: &str, via: &str, how: &str, out: &mut Vec<Body>) {
-    if cc.agent.as_deref() == Some(recipient) || cc.notified.contains(recipient) || !live(s, recipient) {
+    let same_copy = cc.worktree.is_some() && s.agents.get(recipient).and_then(|a| a.worktree.as_ref()) == cc.worktree.as_ref();
+    // not the author, not twice, only live sessions; and one folder holds one copy of the file:
+    // whoever edits it there edits the changed version
+    if !crate::routing::tells(cc.agent.as_deref(), recipient, cc.notified.contains(recipient), live(s, recipient), same_copy, dep == res, how) {
         return;
     }
     if out.iter().any(|b| matches!(b, Body::Notified { n } if n.agent == recipient && n.kind == "contract_changed" && n.refs.first().map(|r| r == res).unwrap_or(false))) {
-        return;
-    }
-    let same_copy = cc.worktree.is_some() && s.agents.get(recipient).and_then(|a| a.worktree.as_ref()) == cc.worktree.as_ref();
-    // one folder holds one copy of the file: whoever edits it edits the changed version
-    if same_copy && dep == res && how == "edits" {
         return;
     }
     let mine = view_of(s, idx, res, recipient);
