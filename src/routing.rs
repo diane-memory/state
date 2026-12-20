@@ -5,14 +5,17 @@
 //! routing as a whole against its exact statement.
 
 /// Whether an agent whose current work involves the changed file itself, as `how`, is offered the
-/// news: one who read it or plans to change it. One who edits or claims it is not.
-pub fn offered_for_the_file(how: &str) -> bool {
-    how == "read" || how == "plans to change"
+/// news: every link (a read, a plan, a claim, an edit) except an edit in the very copy where the
+/// file changed (`same_copy`), whose editor has the new version in front of it.
+pub fn offered_for_the_file(how: &str, same_copy: bool) -> bool {
+    !(same_copy && how == "edits")
 }
 
 /// Whether `recipient`, linked to a change by `author` through a file it works on as `how`
-/// (`dep_is_res`: the changed file itself), is told: not the author, not told of this change yet,
+/// (`dep_is_res`: the changed file itself), is told: not the author's, not told of this change yet,
 /// a live session, and not one that edits the changed file in the very copy where it changed.
+/// `author` and `recipient` are session families (`State::family_key`): a session and its
+/// subagents are one author.
 #[allow(clippy::too_many_arguments)]
 pub fn tells(author: Option<&str>, recipient: &str, already: bool, live: bool, same_copy: bool, dep_is_res: bool, how: &str) -> bool {
     let theirs = match author {

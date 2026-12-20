@@ -11,11 +11,12 @@ PLANS = [ 112, 108, 97, 110, 115, 32, 116, 111, 32, 99, 104, 97, 110, 103, 101 ]
 abbrev pub EDITS : List ℕ
 EDITS = [ 101, 100, 105, 116, 115 ]
 
--- Who works on the changed file itself is offered the news when they read it or plan to change it.
-abbrev pub OfferedForTheFile : List ℕ → Type 0
-OfferedForTheFile how = (how ≡ READ) ⊎ (how ≡ PLANS)
+-- Who works on the changed file itself is offered the news, whatever the link, unless they edit it
+-- in the very copy where it changed.
+abbrev pub OfferedForTheFile : List ℕ → Bool → Type 0
+OfferedForTheFile how same_copy = (same_copy ≡ true) × (how ≡ EDITS) → ⊥
 
--- The change is the recipient's own.
+-- The change is the recipient's own: `f author` and `recipient` are session families.
 abbrev pub Theirs : {S : Type 0} → (S → List ℕ) → Option S → List ℕ → Type 0
 Theirs f None recipient = ⊥
 Theirs f (Some author) recipient = f author ≡ recipient

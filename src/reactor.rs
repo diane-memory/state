@@ -299,7 +299,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 h * 2 + if d.starts_with("file:") { 0 } else { 1 }
             };
             let offer = |a: String, d: &String, via: &String, how: &'static str, affected: &mut BTreeMap<String, (String, String, &'static str)>| {
-                if Some(&a) == agent.as_ref() {
+                // the author's session and its subagents made the change
+                if agent.as_deref().map(|b| s.same_family(b, &a)).unwrap_or(false) {
                     return;
                 }
                 let better = affected.get(&a).map(|(od, _, oh)| rank(d, how) < rank(od, oh)).unwrap_or(true);
@@ -313,7 +314,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             }
             for (a, how) in agents_on(s, resource, now - OVERLAP_WINDOW) {
-                if crate::routing::offered_for_the_file(how) {
+                if crate::routing::offered_for_the_file(how, same_copy(s, cc, &a)) {
                     offer(a, resource, &"self".to_string(), how, &mut affected);
                 }
             }
@@ -669,13 +670,19 @@ fn view_of(s: &State, idx: &Index, res: &str, agent: &str) -> Option<BTreeSet<St
     idx.get(res, &wt).map(|f| f.exports.clone())
 }
 
+/// Whether `recipient` works in the very copy (worktree) where the change was made.
+fn same_copy(s: &State, cc: &ContractChange, recipient: &str) -> bool {
+    cc.worktree.is_some() && s.agents.get(recipient).and_then(|a| a.worktree.as_ref()) == cc.worktree.as_ref()
+}
+
 /// Tell `recipient` about the latest contract change of `res`, diffed against the version the
 /// recipient actually has, once per change. Opens a dependency conflict when they build on it.
 fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &str, dep: &str, via: &str, how: &str, out: &mut Vec<Body>) {
-    let same_copy = cc.worktree.is_some() && s.agents.get(recipient).and_then(|a| a.worktree.as_ref()) == cc.worktree.as_ref();
-    // not the author, not twice, only live sessions; and one folder holds one copy of the file:
-    // whoever edits it there edits the changed version
-    if !crate::routing::tells(cc.agent.as_deref(), recipient, cc.notified.contains(recipient), live(s, recipient), same_copy, dep == res, how) {
+    let same_copy = same_copy(s, cc, recipient);
+    // not the author's session family, not twice, only live sessions; and one folder holds one
+    // copy of the file: whoever edits it there edits the changed version
+    let author = cc.agent.as_deref().map(|a| s.family_key(a));
+    if !crate::routing::tells(author.as_deref(), &s.family_key(recipient), cc.notified.contains(recipient), live(s, recipient), same_copy, dep == res, how) {
         return;
     }
     if out.iter().any(|b| matches!(b, Body::Notified { n } if n.agent == recipient && n.kind == "contract_changed" && n.refs.first().map(|r| r == res).unwrap_or(false))) {
@@ -697,7 +704,12 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     let by = cc.agent.as_deref().map(|a| s.agent_label(a)).unwrap_or("someone".into());
     let place = branch_of(s, cc.worktree.as_deref());
     let link = if dep == res {
-        if how == "plans to change" { "You plan to change this file — start from the new version".to_string() } else { "You read the old version — re-read it".to_string() }
+        match how {
+            "plans to change" => "You plan to change this file — start from the new version".to_string(),
+            "claims" => "You claimed this file — start from the new version".to_string(),
+            "edits" => "You edit this file too — bring the new version into yours before you go on".to_string(),
+            _ => "You read the old version — re-read it".to_string(),
+        }
     } else if let Some(api) = via.strip_prefix("calls ") {
         format!("Your {} calls {api}, which that file serves — update the call", short(dep))
     } else if let Some(api) = via.strip_prefix("serves ") {

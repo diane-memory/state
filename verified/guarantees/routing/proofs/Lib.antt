@@ -7,8 +7,8 @@ from RattleGenerated.Prelude use Bool, false, inl, inr, refl, true, ◌↔◌, �
 from std.Path use sym, ◌∙◌
 from std.Bool use false≢true
 from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
-from Rattle.routing.crate.needs use offered_for_the_file-returns-goal, tells-returns-goal
-from Rattle.routing.specs use EDITS, PLANS, READ, Theirs
+from Rattle.routing.crate.needs use tells-returns-goal
+from Rattle.routing.specs use EDITS, Theirs
 
 pub ruleset default_tactic = (auto)
 
@@ -17,20 +17,6 @@ said_yes e p = (λ _. p, λ _. e)
 
 said_no : {x : Bool} {P : Type 0} → x ≡ false → (P → ⊥) → ((x ≡ true) ↔ P)
 said_no e n = (λ t. absurd (false≢true (sym e ∙ t)), λ p. absurd (n p))
-
-pub offered_for_the_file-returns {𝓁} : offered_for_the_file-returns-goal {𝓁}
-offered_for_the_file-returns known =
-    let how = known.args.how.now in
-    elim known.after-if-eq.branch [
-      | inl way ↦ said_yes way.value-is (elim way.after-if-eq-2.branch [
-            | inl w ↦ inl ((text_eq-eq how READ).0 (sym known.eq.ensures.value ∙ w.if-eq.is))
-            | inr w ↦ inr ((text_eq-eq how PLANS).0 (sym w.eq-else-eq.ensures.value ∙ w.if-eq-else-eq.is))
-          ])
-      | inr way ↦ said_no way.value-is (λ o. elim o [
-            | inl r ↦ false≢true (sym way.if-eq.is ∙ known.eq.ensures.value ∙ (text_eq-eq how READ).1 r)
-            | inr p ↦ false≢true (sym way.if-eq-else-eq.is ∙ way.eq-else-eq.ensures.value ∙ (text_eq-eq how PLANS).1 p)
-          ])
-    ]
 
 pub tells-returns {𝓁} : tells-returns-goal {𝓁}
 tells-returns known =

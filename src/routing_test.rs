@@ -31,7 +31,7 @@ fn the_link_never_decides_who_is_told() {
             let (already, live, same_copy, dep_is_res) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
             let told = author != Some("b") && !already && live;
             for how in hows {
-                if dep_is_res && !offered_for_the_file(how) {
+                if dep_is_res && !offered_for_the_file(how, same_copy) {
                     continue;
                 }
                 assert_eq!(tells(author, "b", already, live, same_copy, dep_is_res, how), told, "{author:?} {bits} {how}");
@@ -52,27 +52,18 @@ struct Work {
     copy: Option<(String, Vec<String>)>,
 }
 
-/// The statement: an agent hears of a change to `res` by `author` exactly when it isn't the
-/// author, is a live session (or the human or the supervisor), wasn't told of this change yet,
-/// its copy of `res` doesn't already have the new version, and it is linked to the change: it
-/// reads, edits, claims or plans to change a file that depends on `res`, or its strongest link to
-/// `res` itself (a claim, then an edit, then a read, then a plan) is a read or a plan.
-fn should_hear(a: &str, w: &Work, author: &str, res: &str, deps: &[String], exports: &[String], already: bool) -> bool {
+/// The statement: an agent hears of a change to `res` by `author` exactly when it isn't in the
+/// author's session family (the author or its subagents), is a live session (or the human or the
+/// supervisor), wasn't told of this change yet, its copy of `res` doesn't already have the new
+/// version, and it is linked to the change: it reads, edits, claims or plans to change `res` or a
+/// file that depends on `res`. (An edit of `res` in the very copy where it changed is no link to
+/// the news; the changes here come from no copy in particular, and `a_change_reaches_who_…` and
+/// the proof of `offered_for_the_file` cover that case.)
+fn should_hear(a: &str, w: &Work, family: impl Fn(&str) -> String, author: &str, res: &str, deps: &[String], exports: &[String], already: bool) -> bool {
     let on = |d: &str| w.read.contains(d) || w.wrote.contains(d) || w.claims.iter().any(|c| claim_covers(c, d)) || w.plan.iter().any(|p| patterns_overlap(p, d));
-    let strongest = if w.claims.iter().any(|c| claim_covers(c, res)) {
-        "claims"
-    } else if w.wrote.contains(res) {
-        "edits"
-    } else if w.read.contains(res) {
-        "read"
-    } else if w.plan.iter().any(|p| patterns_overlap(p, res)) {
-        "plans to change"
-    } else {
-        ""
-    };
-    let linked = deps.iter().any(|d| on(d)) || strongest == "read" || strongest == "plans to change";
+    let linked = deps.iter().any(|d| on(d)) || on(res);
     let has_it = w.copy.as_ref().map(|(r, e)| r == res && e == exports).unwrap_or(false);
-    a != author && !w.ended && !already && linked && !has_it
+    family(a) != family(author) && !w.ended && !already && linked && !has_it
 }
 
 #[test]
@@ -93,10 +84,11 @@ fn state_tells_exactly_whom_the_statement_says() {
         let engine = crate::engine::Engine::open(&dir.join(round.to_string())).unwrap();
         let mut work: BTreeMap<String, Work> = BTreeMap::new();
         let mut everyone: Vec<String> = vec!["human".into()];
-        // fresh agents every round, half of them with a copy of their own
+        // fresh agents every round, half of them with a copy of their own, and two subagents of the
+        // first session
         let mut agents: Vec<String> = Vec::new();
-        for k in 0..7 {
-            let session = format!("r{round}-s{k}");
+        for k in 0..9 {
+            let session = if k < 7 { format!("r{round}-s{k}") } else { format!("r{round}-s0/sub{k}") };
             let id = crate::hooks::agent_id("claude", &session);
             let worktree = (k % 2 == 0).then(|| format!("/w/{round}-{k}"));
             engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: None }]).unwrap();
@@ -155,13 +147,15 @@ fn state_tells_exactly_whom_the_statement_says() {
                 work.get_mut(a).unwrap().ended = true;
             }
         }
-        let author = agents[rand(agents.len() as u64) as usize].clone();
+        // the author: often the first session, whose subagents then are its family
+        let author = if rand(3) == 0 { agents[0].clone() } else { agents[rand(agents.len() as u64) as usize].clone() };
+        let family = |a: &str| engine.read(|s| s.family_key(a));
         // the change, then more work, then a follow-up change by the same author
         let mut heard: BTreeSet<String> = BTreeSet::new();
         for pass in 0..2 {
             engine.commit(&author, None, vec![Body::ContractChanged { agent: Some(author.clone()), resource: res.clone(), worktree: None, removed: old.clone(), added: new.clone(), contract: Some(new.join(";")), exports: new.clone() }]).unwrap();
             let now_told: BTreeSet<String> = engine.read(|s| s.contract_changes.get(&res).map(|c| c.notified.clone()).unwrap_or_default());
-            let expected: BTreeSet<String> = everyone.iter().filter(|a| should_hear(a, &work[*a], &author, &res, &deps, &new, heard.contains(*a))).cloned().collect();
+            let expected: BTreeSet<String> = everyone.iter().filter(|a| should_hear(a, &work[*a], &family, &author, &res, &deps, &new, heard.contains(*a))).cloned().collect();
             let fresh: BTreeSet<String> = now_told.difference(&heard).cloned().collect();
             assert_eq!(fresh, expected, "round {round}, pass {pass}: told {fresh:?}, the statement says {expected:?}");
             told_total += fresh.len();
@@ -184,7 +178,7 @@ fn state_tells_exactly_whom_the_statement_says() {
                 }
                 let now_told: BTreeSet<String> = engine.read(|s| s.contract_changes.get(&res).map(|c| c.notified.clone()).unwrap_or_default());
                 let late: BTreeSet<String> = now_told.difference(&heard).cloned().collect();
-                assert!(late.is_subset(&touched) && !late.contains(&author), "round {round}: told late {late:?}, touched {touched:?}");
+                assert!(late.is_subset(&touched) && late.iter().all(|a| family(a) != family(&author)), "round {round}: told late {late:?}, touched {touched:?}");
                 told_late += late.len();
                 heard = now_told;
             }
@@ -192,4 +186,63 @@ fn state_tells_exactly_whom_the_statement_says() {
     }
     assert!(told_total > 300 && checked > 1500 && told_late > 10, "told {told_total} of {checked} at the change, {told_late} later");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Findings F2 and F8 (`verified/GUARANTEES.md`): a change to a file reaches whoever claims it or
+/// edits it in another copy, not only who reads it or plans to change it; it doesn't reach whoever
+/// edits it in the very copy where it changed, nor the author's own subagents.
+#[test]
+fn a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family() {
+    let dir = std::env::temp_dir().join(format!("state-routing-f2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let engine = crate::engine::Engine::open(&dir).unwrap();
+    let res = "file:/r/server/auth.ts".to_string();
+    let mut id = |kind: &str, session: &str, worktree: &str| {
+        let a = crate::hooks::agent_id(kind, session);
+        engine.commit(&a, None, vec![Body::AgentSeen { agent: a.clone(), kind: kind.into(), name: kind.into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: Some(worktree.into()), branch: None }]).unwrap();
+        a
+    };
+    let author = id("claude", "s1", "/w/a");
+    let sub = id("claude", "s1/sub7", "/w/a");
+    let claimer = id("claude", "s2", "/w/b");
+    let editor = id("codex", "s3", "/w/c");
+    let here = id("claude", "s4", "/w/a");
+    let reader = id("claude", "s5", "/w/e");
+    let touch = |a: &str, action: &str| engine.commit(a, None, vec![Body::Touched { agent: a.into(), resource: res.clone(), action: action.into(), worktree: None, file: None, via: String::new() }]).unwrap();
+    touch(&sub, "read");
+    touch(&editor, "edit");
+    touch(&here, "edit");
+    touch(&reader, "read");
+    let claim = Claim { id: String::new(), agent: claimer.clone(), resource: res.clone(), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default() };
+    engine.commit(&claimer, None, vec![Body::ClaimAcquired { claim }]).unwrap();
+    let new = vec!["export function login(user, otp)".to_string()];
+    engine.commit(&author, None, vec![Body::ContractChanged { agent: Some(author.clone()), resource: res.clone(), worktree: Some("/w/a".into()), removed: vec!["export function login(user)".into()], added: new.clone(), contract: Some(new.join(";")), exports: new }]).unwrap();
+    let told: BTreeSet<String> = engine.read(|s| s.contract_changes[&res].notified.clone());
+    let texts: Vec<String> = engine.read(|s| s.notifications.values().filter(|n| n.kind == "contract_changed").map(|n| format!("{}: {}", n.agent, n.text)).collect());
+    assert_eq!(told, [claimer.clone(), editor.clone(), reader.clone()].into_iter().collect::<BTreeSet<_>>(), "{texts:#?}");
+    for (who, says) in [(&claimer, "You claimed this file"), (&editor, "You edit this file too")] {
+        assert!(texts.iter().any(|t| t.starts_with(who.as_str()) && t.contains(says)), "{who}: {texts:#?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `tells` compares session families as strings: `State::family_key` is equal for two agents
+/// exactly when `State::same_family` says they are one family.
+#[test]
+fn family_keys_are_equal_exactly_for_one_family() {
+    let mut s = crate::model::State::default();
+    let mut ids = vec!["human".to_string(), "supervisor".to_string(), "stranger".to_string()];
+    for (kind, session) in [("claude", "s1"), ("claude", "s1/a"), ("claude", "s1/b"), ("codex", "s1"), ("codex", "s1/a"), ("claude", "s2"), ("", "s1"), ("", "x"), ("claude", "")] {
+        let id = format!("{kind}-{session}");
+        s.agents.insert(id.clone(), crate::model::Agent { id: id.clone(), kind: kind.into(), session: session.into(), ..Default::default() });
+        ids.push(id);
+    }
+    // an unknown agent named like a known one's family
+    ids.push("s1".into());
+    ids.push("\0s1".into());
+    for a in &ids {
+        for b in &ids {
+            assert_eq!(s.family_key(a) == s.family_key(b), s.same_family(a, b), "{a:?} {b:?}");
+        }
+    }
 }

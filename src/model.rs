@@ -989,6 +989,16 @@ impl State {
             }
     }
 
+    /// The session family `agent` is in, as one string: two agents are `same_family` exactly when
+    /// their keys are equal. A known agent's is its kind and top-level session; an unknown one (the
+    /// human, the supervisor) is a family of its own.
+    pub fn family_key(&self, agent: &str) -> String {
+        match self.agents.get(agent) {
+            Some(a) => format!("{}\0{}", a.kind, a.family()),
+            None => format!("\u{1}{agent}"),
+        }
+    }
+
     /// Whether something about `resources`, made by or involving `agents`, concerns `repo`: it
     /// names a file there, or someone working there. With no repository to its name (a human's
     /// general decision, a shared test database) it concerns everyone.

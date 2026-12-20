@@ -4,15 +4,16 @@
 #![targets("x86_64-linux")]
 
 /// Whether an agent whose current work involves the changed file itself, as `how`, is offered the
-/// news.
+/// news: every link but an edit in the very copy where the file changed.
 #[total]
-pub fn offered_for_the_file(how: &str) -> bool
-    ensures { (result ≡ true) ↔ specs.OfferedForTheFile how.now }
+pub fn offered_for_the_file(how: &str, same_copy: bool) -> bool
+    ensures { (result ≡ true) ↔ specs.OfferedForTheFile how.now same_copy }
 {
-    how == "read" || how == "plans to change"
+    !(same_copy && how == "edits")
 }
 
 /// Whether `recipient`, linked to a change by `author` through a file it works on as `how`, is told.
+/// `author` and `recipient` are session families.
 #[total]
 pub fn tells(author: Option<&str>, recipient: &str, already: bool, live: bool, same_copy: bool, dep_is_res: bool, how: &str) -> bool
     ensures { (result ≡ true) ↔ specs.Tells (λ s. s.now) author recipient.now already live same_copy dep_is_res how.now }

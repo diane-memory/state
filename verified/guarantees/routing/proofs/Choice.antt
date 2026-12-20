@@ -2,17 +2,14 @@
 -- over a read) changes what the notice says, never whether the agent is told: every link it is
 -- offered through is one where `Tells` is `Told`.
 
-from RattleGenerated.Prelude use Bool, List, Option, inl, inr, true, ℕ, ◌↔◌, ◌≡◌, ◌⊎◌
-from Rattle.routing.specs use EDITS, OfferedForTheFile, Tells, Told
+from RattleGenerated.Prelude use Bool, List, Option, true, ℕ, ◌↔◌, ◌≡◌
+from Rattle.routing.specs use OfferedForTheFile, Tells, Told
 
 pub link_does_not_matter : {S : Type 0} (f : S → List ℕ) (author : Option S) (recipient : List ℕ)
     (already live same_copy dep_is_res : Bool) (how : List ℕ)
-    → (dep_is_res ≡ true → OfferedForTheFile how)
+    → (dep_is_res ≡ true → OfferedForTheFile how same_copy)
     → Tells f author recipient already live same_copy dep_is_res how ↔ Told f author recipient already live
 link_does_not_matter f author recipient already live same_copy dep_is_res how offered =
     ( λ t. t.0
-    , λ t. (t, λ e. elim (offered e.1) [
-          | inl r ↦ grind_qf only (r, e.2)
-          | inr p ↦ grind_qf only (p, e.2)
-        ])
+    , λ t. (t, λ e. offered e.1 (e.0, e.2))
     )

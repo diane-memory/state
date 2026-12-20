@@ -70,7 +70,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each |
 | a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |
 | write to a file that another agent in the **same worktree** read | notification "changed since you read it" (another branch's edit does not change the reader's copy) |
-| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges); the diff is computed against the recipient's version; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for; `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
+| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that read, claim, plan or edit the file itself (an edit only from another copy), never the author's own session or subagents; the diff is computed against the recipient's version; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for; `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
 | decision with the same `topic` but a different `choice` | `contradiction` conflict |
