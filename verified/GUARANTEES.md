@@ -1,7 +1,9 @@
 # What State guarantees, and how we know
 
-Each guarantee below says what it means for someone using State, the exact statement, whether it is
-proved in [Rattle](https://github.com/anthropics/rattle) or only tested, and what stays trusted. A
+The [findings](#findings-what-to-fix-or-change-in-state) come first: what in State should be
+fixed or changed. Then each guarantee says what it means for someone using State, the exact
+statement, whether it is proved in [Rattle](https://github.com/anthropics/rattle) or only tested,
+and what stays trusted. A
 proved statement is about State's own code: the Rattle copy has the same function bodies, character
 for character, and a test in State fails if they ever differ. This page does not claim that State is
 verified as a whole: it lists which parts of its logic are formally proved, and which are tested.
@@ -13,6 +15,150 @@ verified as a whole: it lists which parts of its logic are formally proved, and 
 | 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Partly: proved over a model that is tested against State; one gap |
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Partly: the decisions proved, the routing tested against an exact statement; not "exactly" in the everyday sense |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source; not proved |
+
+## Findings: what to fix or change in State
+
+What the proofs and property tests turned up, heaviest first. None is fixed here: this work only
+pulls out pure functions. Severity: **bug** (State does something wrong), **risk** (wrong only in
+an unusual case, or open to misuse), **wording** (the docs promise more than the code does). Size:
+S is under 30 lines with its test, M up to about 150.
+
+| | Finding | Severity | Fix | Size |
+|---|---|---|---|---|
+| F1 | A lease that ran out is renewed after someone else took the resource | bug | renew only live leases | S |
+| F2 | Who claims or edits a changed file isn't told when its API changes | bug | offer the news to them too | S |
+| F3 | On the local daemon an agent can skip the lock check with `force` | risk | strip `force` without the operator key | S |
+| F4 | Unreadable events are skipped on replay; the docs say it fails loudly | wording, risk | refuse to start, or say how many were skipped | S |
+| F5 | Agent-to-token bindings are lost on a cloud restart | risk | persist them | M |
+| F6 | "State tells everyone it concerns" reaches direct dependents only | wording | say so; or follow dependents further | S / M |
+| F7 | A role `authorize` doesn't know acts as an admin | risk, latent | refuse unknown roles | S |
+| F8 | The author's own subagents are told of its change | risk, noise | compare by session family | S |
+| F9 | Plans and claims link to a change forever; reads for two hours | risk | one time rule for all links | S |
+| F10 | A pause is checked on one reading of the state and done on another | risk, unlikely | pass the checked targets on | S |
+| F11 | A newer build may fold an old log differently, unnoticed | risk | a golden log replayed in CI | M |
+| F12 | Many agents with broad claims slow the fold down sharply | risk, performance | profile; likely index notifications | M |
+
+**F1. A lease that ran out is renewed after someone else took the resource.** (Guarantee 2.)
+- *What goes wrong.* A lease that has run out stays in the table until the next tick (every 5 s)
+  and keeps out nobody. `hooks::renewals` renews any lease of the session that is due
+  (`expires - now < lease / 2`), also one that already ran out. If another session took the
+  resource in between, two sessions now hold it, and both are told nothing.
+- *Shown by.* `e2e_test::a_lease_that_ran_out_is_not_revived_over_a_newer_claim` (ignored; it fails
+  today): claude's lease on `server/migrations/0002_tenant.sql` ran out a second ago; codex claims
+  the file and gets it; claude makes a tool call; both hold the migration.
+- *Who it hurts, how likely.* Two sessions writing the same migration or lockfile, which is what
+  locks are for. Rare in steady work (a 5-second window), likelier after a laptop sleeps or the
+  daemon restarts: every lease ran out together, and the sessions wake up together.
+  `docs/agents.md` says a lease "frees itself" after the quiet period; this is the exception.
+- *Fix.* In `renewals`, renew only a lease with `expires > now`; a session whose lease ran out
+  claims again through `claim.acquire`, which checks. Turn the ignored test on. One line and the
+  test.
+
+**F2. Who claims or edits a changed file isn't told when its API changes.** (Guarantee 3.)
+- *What goes wrong.* At a contract change the reactor offers the news through the changed file
+  itself only to agents whose strongest link to it is a read or a plan. A claim beats a read in
+  `agents_on`, so an agent that read the file and then claimed it isn't told; one that only claims
+  it is never told. One that edits it in another copy hears on its next touch of the file.
+- *Shown by.* `routing_test::state_tells_exactly_whom_the_statement_says`, whose statement has to
+  encode this to pass. By hand: X reads and claims `server/auth.ts` in its worktree; Y changes the
+  file's exports in another worktree; X gets no `contract_changed`.
+- *Who it hurts, how likely.* The session about to change that very file, the one most affected:
+  it builds on the old API until it touches the file again. Less common than it could be, since
+  `claim.acquire` tells agents they need no lock for code; but agents still claim files they are
+  about to rework, and a claim is how they announce it.
+- *Fix.* Offer the news to every link to the changed file; `tells` already leaves out the one who
+  edits it in the copy where it changed. Add a notice text for claims and edits from another copy.
+  Update the contract of `offered_for_the_file` and its proof.
+
+**F3. On the local daemon an agent can skip the lock check with `force`.** (Guarantee 2.)
+- *What goes wrong.* `claim.acquire` with `force: true` skips the check. In the cloud `authorize`
+  removes `force` from agents' calls; locally, `api.rs` guards only the operator-only methods, so
+  `force` reaches `claim_acquire`.
+- *Shown by.* Reading `api.rs`, `localauth.rs` and `rpc.rs`; not run. The call:
+  `state rpc claim.acquire '{"kind":"codex","cwd":"…","resources":["server/migrations/0002_tenant.sql"],"force":true}'`
+  while another session holds the file.
+- *Who it hurts, how likely.* Local multi-agent setups. The MCP tools don't offer `force`, so an
+  agent has to call the HTTP API itself, which agents can do with `curl`. Unlikely by accident.
+- *Fix.* Without the operator key, drop `force` (and `by`, as the cloud does) from the parameters.
+
+**F4. Unreadable events are skipped on replay; the docs say it fails loudly.** (Guarantee 4.)
+- *What goes wrong.* `docs/architecture.md` promises "loud failure on unreadable events". `decode`
+  prints one line to stderr and replay goes on without the event, so the state lacks its effect:
+  a lost `ClaimAcquired` is a lock that vanished, a lost `TaskChanged` a task done twice.
+- *Shown by.* `store.rs`, `decode`: an event whose body no longer parses after a change of an
+  event's shape, or a damaged row.
+- *Who it hurts, how likely.* Anyone upgrading State across a change of an event's shape. Unlikely
+  per release, silent when it happens.
+- *Fix.* Count skipped events and refuse to start unless told to go on (an environment variable),
+  or at least show the count in the health check and the dashboard. Fix the docs either way.
+
+**F5. Agent-to-token bindings are lost on a cloud restart.** (Guarantee 1.)
+- *What goes wrong.* An agent with no machine (no `<edge>:/path` working directory, such as one
+  using a remote MCP endpoint) belongs to the first token that uses it, but `Cloud::owners` is kept
+  in memory. After a restart the first token to name the agent gets it, and can speak for it:
+  release its claims, send notes as it.
+- *Shown by.* Token A calls as agent `claude-x`; the server restarts; token B calls as `claude-x`
+  and is accepted.
+- *Who it hurts, how likely.* Shared cloud workspaces. It needs someone in the workspace who names
+  the same agent id after a restart: unlikely by accident, possible on purpose.
+- *Fix.* Record a binding as an event (or a row next to the tokens), and load it on start.
+
+**F6. "State tells everyone it concerns" reaches direct dependents only.** (Guarantee 3.)
+- *What goes wrong.* The landing page says notifications go "only to the agents a change
+  concerns" and that State "tells everyone it concerns". The routing follows one step: if `a.ts`
+  imports `b.ts`, which imports `c.ts`, a change to `c.ts` reaches whoever works on `b.ts`, not on
+  `a.ts`.
+- *Who it hurts, how likely.* Rarely in practice: if the change to `c.ts` forces a change to the
+  API of `b.ts`, that is a change of its own and reaches `a.ts`. The promise is the issue.
+- *Fix.* Say "the agents working on what depends on it" (S); or follow dependents a bounded number
+  of steps, with care for noise (M).
+
+**F7. A role `authorize` doesn't know acts as an admin.** (Guarantee 1.)
+- *What goes wrong.* Any role but `agent` is treated as an operator, and owners are checked only
+  for `operator`; so another role would pause anyone's agents and make admin tokens.
+- *Who it hurts, how likely.* No one today: roles are checked when a token is made. It fails open
+  if a role is ever added (say, `viewer`) without updating `authorize`.
+- *Fix.* `decide` refuses roles other than `operator` and `admin`; update its proof.
+
+**F8. The author's own subagents are told of its change.** (Guarantee 3.)
+- *What goes wrong.* The author is left out by agent id, not by session family, so a subagent that
+  reads a dependent hears of its parent's change. Seen in `routing.rs`; not in the random test,
+  which has no subagents.
+- *Who it hurts.* Noise for the subagent, which shares the parent's copy and task.
+- *Fix.* Leave out the author's family (`same_family`), as locks do.
+
+**F9. Plans and claims link to a change forever; reads for two hours.** (Guarantee 3.)
+- *What goes wrong.* Touches count for two hours (`OVERLAP_WINDOW`); a stated plan and a claim
+  count with no time limit, and a claim counts even after it ran out, until the tick frees it. A
+  plan stated yesterday still draws notices.
+- *Fix.* One rule: links count while they live (a claim until it expires, a plan until it is
+  replaced or the session goes quiet).
+
+**F10. A pause is checked on one reading of the state and done on another.** (Guarantee 1.)
+- *What goes wrong.* `authorize` finds the agents that `id` matches and checks their owners; then
+  `rpc` finds them again. An agent registered in between that matches the same name is paused
+  without its owner being checked.
+- *Who it hurts, how likely.* Very unlikely: it needs a new agent named like the target within
+  milliseconds.
+- *Fix.* `authorize` passes the ids it checked, and `rpc` acts on those.
+
+**F11. A newer build may fold an old log differently, unnoticed.** (Guarantee 4.)
+- *What goes wrong.* Replay is deterministic for one build. `apply` doesn't branch on an event's
+  schema version `v`, so a change to `apply` changes what an old log folds to, and nothing notices.
+- *Fix.* Commit a recorded log and the state it folds to, and replay it in CI; a difference is
+  either a migration to write or a bug.
+
+**F12. Many agents with broad claims slow the fold down sharply.** (Guarantee 3's test.)
+- *What goes wrong.* One workspace with about 200 agents, many holding claims on `file:/r/*`,
+  took 186 s for 30 random rounds in a debug build, and 150 rounds hadn't finished after 10
+  minutes; with a fresh workspace per round, 120 rounds take 1.5 s. Not profiled. A likely cause, unverified: each `Notified` scans
+  all notifications for its key in `apply`, and every broad claim draws notices.
+- *Fix.* Profile first; then likely an index of notifications by agent and key.
+
+Smaller notes, no fix needed now: `State::released` isn't in snapshots (only the reactor of the same
+step reads it); a claim's session family is read when it is checked, so an agent that becomes
+another's subagent later changes which claims conflict; `STATE_LOCKS=all` changes which locks bind
+while they are held.
 
 ## 0. Lock overlap
 

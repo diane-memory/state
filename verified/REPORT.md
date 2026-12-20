@@ -103,30 +103,26 @@ Every refactor of product code only pulls out a pure function and leaves behavio
 broken versions were refused by Rattle in every crate: 5 for isolation, 5 for the lock table, 4 for
 routing; and the tests fail on wrong statements and on a clock read planted in `apply`.
 
-### Gaps found in State's code
+### Findings: what to fix or change in State
 
-None of these was fixed: the work only pulled out pure functions. In order of weight:
+The full list, each with a concrete input, who it hurts, severity and a proposed fix, is the
+[Findings section of `GUARANTEES.md`](GUARANTEES.md#findings-what-to-fix-or-change-in-state).
+None was fixed here. The heaviest:
 
-1. **A renewal can revive a lease that ran out** after another session took the resource, before the
-   tick (every 5 s) frees it: then two sessions hold one migration or lockfile. `hooks::renewals`
-   doesn't check that the lease still lives. Shown on State's code by an ignored test,
-   `a_lease_that_ran_out_is_not_revived_over_a_newer_claim`.
-2. **On the local daemon an agent can pass `force: true` to `claim.acquire`** and skip the lock
-   check; the cloud strips it, the local daemon doesn't.
-3. **Agent-to-token bindings live only in memory** (`Cloud::owners`): after a restart, the first
-   token to name an agent with no machine gets it.
-4. **A role other than agent, operator or admin would act as an admin** in `authorize` (fails open).
-   No such token can be made today.
-5. **A pause is checked and done on two readings of the state** (`authorize`, then `rpc`).
-6. **"Exactly whom it affects" is narrower than it sounds:** one step of dependents only; editors
-   and claimers of the changed file aren't told at the change (editors hear on their next touch,
-   claimers never); reads count for two hours, claims and plans forever, expired claims until the
-   tick; the author's own subagents are told.
-7. **Replay:** `State::released` isn't in snapshots (harmless today); an event that no longer
-   decodes is skipped with a line on stderr; a newer build may fold an old log differently.
-8. **Performance**, not correctness: one workspace with claims on broad patterns held by hundreds of
-   agents slows down sharply as notifications accumulate (186 s for 30 random rounds in a debug
-   build; the test now uses a fresh workspace per round).
+1. **F1, bug:** a lease that ran out is renewed after another session took the resource, so two
+   sessions hold one migration or lockfile. An ignored test shows it. Fix: renew only live leases
+   (one line).
+2. **F2, bug:** a session that claims or edits a file isn't told when another session changes its
+   API (a claim outranks a read, and claims aren't offered the news). Fix: offer it to every link
+   to the file (S).
+3. **F3, risk:** on the local daemon an agent can pass `force: true` and skip the lock check. Fix:
+   strip it without the operator key (S).
+4. **F4, wording and risk:** the docs promise a loud failure on unreadable events; replay skips them
+   with a line on stderr. Fix: refuse to start, or show the count (S).
+5. **F5, risk:** agent-to-token bindings in the cloud are lost on restart. Fix: persist them (M).
+
+Then: the landing page's "everyone it concerns" against one step of dependents (F6), a role
+`authorize` doesn't know failing open (F7), five smaller ones (F8 to F12) and three notes.
 
 Two tests fail on this machine before and after the work, for a reason outside it: system git is
 2.34, and `git merge-tree --write-tree` needs 2.38 (`e2e_test::a_branch_that_stops_merging_is_told_and_cleared`,
@@ -134,11 +130,12 @@ Two tests fail on this machine before and after the work, for a reason outside i
 
 ## Next
 
-1. Fix the renewal gap: `renewals` should renew only a lease that still lives (or that nobody took
-   over), then turn the ignored test on. Then strip `force` from agents' calls on the local daemon.
-2. Persist the agent-to-token bindings, and make `authorize` fail shut on an unknown role.
-3. Decide whether a session that edits or claims a file should hear of a change to it at once, and
-   whether dependents two steps away should; then widen the statement of guarantee 3 and its test.
+1. Fix F1 to F4, all small: renew only live leases (and turn the ignored test on), offer the
+   news of a change to everyone linked to the file, strip `force` locally, and fail loudly on
+   unreadable events as the docs say.
+2. Persist the agent-to-token bindings (F5) and make `authorize` refuse unknown roles (F7).
+3. Decide whether dependents two steps away should hear of a change (F6), and fix the landing
+   page's wording either way; then widen the statement of guarantee 3 and its test.
 4. The proved code becomes the code State runs (one dependency-free core module that both rustc
    and Rattle accept), the proofs run in CI on every release, and the guarantees become a
    conformance suite that any implementation of State's protocol can be checked against.
