@@ -5,6 +5,7 @@ proved in [Rattle](https://github.com/anthropics/rattle) or only tested, and wha
 proved statement is about State's own code: the Rattle copy has the same function bodies, character
 for character, and a test in State fails if they ever differ. This page does not claim that State is
 verified as a whole: it lists which parts of its logic are formally proved, and which are tested.
+What proving found in State's code along the way, and how it was fixed: [`FINDINGS.md`](FINDINGS.md).
 
 | | Guarantee | Status |
 |---|---|---|

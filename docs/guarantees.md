@@ -13,9 +13,9 @@ those are proved; the code around them is tested.
 |---|---|---|
 | Lock overlap | Two locks conflict exactly when some file is covered by both. No conflict is missed, and none is invented | Proved |
 | Access isolation | An agent's token can't act as you, use your controls, or speak for another machine's agent | Proved; the code that gathers its inputs is tested |
-| The lock table | Two sessions never both hold a lock that binds, such as a migration or a lockfile | Proved on a model of the lock table, which tests hold to State's own |
-| Who hears of a change | When a file's API changes, State tells the agents working on that file or on files that import it, once | The decisions proved; the routing tested against an exact statement |
-| Replay | The same event log always folds to the same state | Tested, not proved |
+| The lock table | Two sessions never both hold a lock that binds, such as a migration or a lockfile | Proved on the functions State runs on its table; that it takes no other steps is tested |
+| Who hears of a change | When a file's API changes, State tells the agents working on that file or on files that import it, once | Proved, from how a session's work links it to a file to who is told; the import graph that feeds it is tested |
+| Replay | The same event log always folds to the same state | Tested on a recorded log of every release that changed one, not proved |
 
 Every proved function also has no undefined behavior, never panics and always returns.
 
@@ -45,28 +45,35 @@ others who is working there. The theorem: after any sequence of claims, releases
 expiries, no two sessions of different families both hold a live binding lock on overlapping
 resources. A lease that ran out is never renewed.
 
-State's table lives in maps spread across the daemon, so the proof is about a model of it. The
-check the model uses is State's own function, and a test runs the model next to State's real table
-for 4,000 random steps and requires them to match.
+Every step State takes on its table goes through a function the proof covers: whether a claim is
+admitted, how a lease is renewed, whether a session's activity renews it. The proof shows that each
+of them keeps the theorem. That State takes no other steps is tested: 4,000 random steps on State's
+real table, checked after each one.
 
 ## Who hears of a change
 
 When a session changes a file's exports or routes, State tells each live session linked to that
 file (it reads, edits, claims or plans to change it) or to a file that depends on it directly,
 except the author and its own subagents. A claim links while it lives, a plan while its session is
-active, and reads and edits for two hours. The decisions are proved; the whole routing is tested
-in 120 random workspaces against that exact statement.
+active, and reads and edits for two hours. What is proved runs in State: how a session's work
+links it to a file, whether those links reach the change, and whether it is told. What feeds them,
+the import graph and State's records of who did what, is tested, and so is the whole routing in 120
+random workspaces against that exact statement.
 
 It reaches direct dependents only: a session on a file that imports a file that imports the
 changed one is not told. If the change alters the middle file's API, that is a change of its own
-and reaches it.
+and reaches it. On the recorded [fifty-agent case](case-fifty-agents.md), a second step would have
+added 71 notices over 519 changes; 58 of those sessions heard within two hours anyway, and the other
+13 didn't touch anything on the path.
 
 ## Replay
 
 State's state is the fold of its event log. The fold reads only the state and the event: no clock,
 no environment, no randomness, no hash-ordered maps. A test checks that in the source and rebuilds
-the state five ways after 1,500 random steps. A log recorded by an earlier build, with all 30 kinds
-of event, is replayed on every test run, so a change that would fold old logs differently fails CI.
+the state five ways after 1,500 random steps. A log recorded by each release that changed what an
+event looks like, with every kind of event, is replayed on every test run, so a change that would
+fold old logs differently fails CI, and a release can't change an event's shape without recording a
+new one.
 An event the daemon can't read is counted, reported at start and shown in the health check and on
 the dashboard.
 

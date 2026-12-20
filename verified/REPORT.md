@@ -2,7 +2,9 @@
 
 Date: 2026-12-19 to 2026-12-20. The lock proof first, then four more guarantees
 ([below](#second-round-four-guarantees)), then the proofs extended to cover more of State's rules
-([third round](#third-round-wider-statements)).
+([third round](#third-round-wider-statements)), then moved from models and decisions onto the
+functions State runs ([fourth round](#fourth-round-the-code-that-runs)). This report covers the
+proofs; what proving found in State's code, and how it was fixed, is in [`FINDINGS.md`](FINDINGS.md).
 
 ## Why
 
@@ -145,6 +147,48 @@ second round and 9 new ones (3 for unknown roles, 2 for `renews`, 4 for the rout
   ownership and renamed events.
 - The second round's random routing test took 186 s in a debug build; in a release build such a
   run takes seconds.
+
+## Fourth round: the code that runs
+
+On 2026-12-20 the two partial guarantees were moved onto State's running code, one commit each, on
+branch `rattle/gaps`:
+
+- **The lock table, on State's own steps.** The model is gone. `locktable::admits` (does the table
+  admit a claim: none of its claims `keeps_out` the new one) now decides every `claim.acquire`, and
+  `locktable::renewed` every renewal State folds, its own and an edge's. Rattle proves `admits` and
+  `keeps_out` against `Admits`, `renewed` to extend only a live lease, and a new theorem,
+  `acquire_keeps`: a table that keeps the invariant still keeps it after State admits a claim,
+  however it dropped claims of the same family before. 4,000 random steps through State's
+  `claim_bodies` and fold check the invariant after each step.
+- **Who hears of a change, from the links.** `agents_on` and the reactor's `ContractChanged` arm
+  now ask four new functions in `routing.rs`: `holds` (a live claim covers the file), `plans` (a
+  stated plan overlaps it), `link` (the strongest link by the time rule) and `reaches` (whether an
+  agent's links reach the change). Each is proved against the statement in `GUARANTEES.md`
+  (`Holds`, `Plans`, `LinkIs`, `Reaches`); the three loops have invariants and hand proofs of their
+  exits. What feeds them, the index's import graph and State's records, stays tested.
+
+`bazel build //isolation //locktable //routing` and the locks crate exit with 0, with no axioms.
+34 deliberately broken versions were refused in the final run: 8 for isolation, 10 for the lock
+table (3 of them new: `keeps_out` with `!=`, and `renewed` extending a lease that ran out or ends
+right now), 16 for the routing (9 new, for `holds`, `plans`, `link` and `reaches`); with the 3 of the
+locks crate from the first round, 37.
+
+Measured along the way, without new agent runs:
+
+- **One step of dependents or two.** The recorded fifty-agent case's event logs, replayed through
+  State's fold with State's index of each run's code: a second step would add 71 notices over 519
+  public API changes; 58 of those sessions hear within two hours anyway, and none of the other 13
+  touched anything on the path. The rule stays one step (`src/two_step_test.rs`).
+- **Replay across releases.** `testdata/replay` keeps one recorded log per vintage; the release
+  workflow fails when the build would write an event the newest vintage doesn't have, so each
+  release that changes an event's shape records one.
+- **The reactor on new claims.** In a release build, on a stress workload of one growing workspace
+  (840 sessions, 31,605 conflicts): 5.19 s for 438 claims, almost all of it a scan of every
+  conflict for an open one by key, which every touch and change also makes. With an index of open
+  conflicts by key: 0.31 s, and the whole live run 4.5 s instead of 12.0 s, with the same events.
+  On the recorded case runs the reactor takes 21 to 76 ms per run, before and after.
+- **Tokens.** Whether a token works is one function, `cloud::token_works`, used by the token check
+  and by the bindings, tested on every boundary.
 
 ## Next
 

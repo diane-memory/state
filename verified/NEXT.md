@@ -1,9 +1,11 @@
 # Rattle: next steps
 
-Where things stand on 2026-12-20: guarantees 0 to 3 are proved in Rattle (2 on a model of the lock
-table, 3 for the routing's decisions), 4 is tested, and `main` has all of it plus a public page, `docs/guarantees.md`, and a section on the landing page ("Features
-proved on the code that runs"). Nothing is pushed yet. The steps below are in the order to take
-them; each says what done looks like.
+Where things stand on 2026-12-20: guarantees 0 to 3 are proved in Rattle on the functions State
+runs (2 for every step State takes on its lock table, 3 from how a session's work links it to a
+file to who is told), and 4 is tested on a recorded log of each vintage. `main` has guarantees 0 to
+3 as of the third round plus a public page, `docs/guarantees.md`, and a section on the landing page
+("Features proved on the code that runs"); branch `rattle/gaps` has the fourth round. Nothing is
+pushed yet. The steps below are in the order to take them; each says what done looks like.
 
 ## 1. Publish what is done
 
@@ -14,7 +16,7 @@ them; each says what done looks like.
   running many agents: two sessions never hold one migration, a machine's token can't act as
   another machine's agents or as the human, and whoever works on what a change touches is told.
   Then how: the functions State runs, copied character for character and checked by a test; the
-  numbers (1 h 37 min bootstrap, 22 broken versions refused); and what stays trusted. Link
+  numbers (1 h 37 min bootstrap, 37 broken versions refused); and what stays trusted. Link
   `docs/guarantees.md` and `verified/REPORT.md`.
 - One sentence in the Mozilla application, where it asks about approach or progress: an openly
   reproducible proof of the coordination rules fits trustworthy AI and the commons.
@@ -35,25 +37,18 @@ property tests and the recorded log. The proofs themselves are not rerun.
   proof without State changing.
 - Done when: a release can't be tagged without a green `prove` run on its commit.
 
-## 3. Close the gaps the current guarantees leave
+## 3. What the current guarantees still leave
 
-- **Guarantee 2 on State's code instead of a model.** Pull the claim part of the fold and of
-  `claim.acquire` into one pure step function over a plain list, make State call it, and prove the
-  invariant on that function. Then the model and its differential test can go.
-- **Guarantee 3: the routing, not only its decisions.** `agents_on` and the dependents lookup are
-  tested, not proved. A pure version over plain lists of touches, claims and intentions can be
-  proved against the exact statement in `GUARANTEES.md`.
-- **Guarantee 3: one step of dependents.** Decide with data whether to follow dependents further:
-  run the fifty-agent case with two steps and count notices nobody acted on. Prove whichever rule
-  wins.
-- **Guarantee 4.** Not provable while `apply` works on `BTreeMap`s and serde. The recorded log
-  covers it in CI; record a second log on each release that changes an event's shape, so old logs
-  of every vintage stay covered.
-- **The reactor's handling of new claims:** 3.1 s in the 120-round run, probably a
-  scan of every open conflict per overlapping claim. Profile it on its own and fix it if it shows
-  in a realistic run.
-- **One rule in two places:** "a token still works" is written twice in `src/cloud.rs` (`check` and
-  `token_is_dead`). Make it one function.
+Done in the fourth round (`REPORT.md`): guarantee 2 on State's own steps, guarantee 3 from the
+links on, the one-step rule kept on data, a recorded log per vintage, the reactor's open-conflict
+lookup, and one rule for whether a token works. What is left, each tested and not proved:
+
+- **Guarantee 2:** that State takes no steps on its table but the proved ones. The claims live in a
+  `BTreeMap` inside `State`, and the steps are spread over `rpc`, the fold and the hooks. Moving the
+  table into one type whose only methods are the proved functions would make it a matter of types.
+- **Guarantee 3:** the index's import graph, which comes from parsing code in many languages, and
+  State's records of touches, claims and plans that feed the proved functions.
+- **Guarantee 4:** not provable while `apply` works on `BTreeMap`s and serde.
 
 ## 4. Prove more of State
 
