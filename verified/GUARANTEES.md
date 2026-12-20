@@ -113,7 +113,19 @@ more than the code does). Size: S is under 30 lines with its test, M up to about
   the same agent id after a restart: unlikely by accident, possible on purpose.
 - *Fix.* Record a binding as an event (or a row next to the tokens), and load it on start.
 
-- *Fixed* in 5c9db43: bindings are stored in `state_bindings` next to the tokens, once, never replaced, and loaded when the cloud opens.
+- *Fixed* in 5c9db43: bindings are stored in `state_bindings` next to the tokens, once, and loaded
+  when the cloud opens. That made them permanent, so a revoked token kept its agents and a rotated
+  machine's new token was refused for them (a restart used to clear that); fixed in the follow-up
+  commit "F5 follow-up". A binding to a token that no longer works (revoked, past its expiry or
+  idle past the limit) is no binding: when another token speaks for that agent, the old binding
+  is dropped, in memory and in the table, and the new token takes it. Released then rather than
+  at revocation, because a token is also revoked by `state cloud token revoke` from another
+  process, and expires without any call; the database is read only when a second token speaks
+  for a bound agent. A binding to a name no token has holds (fail closed). Bindings go by token
+  name, and a name is never reused in a workspace: `create_token_plain` gives a new token a
+  suffix (`laptop-2`) when the name is taken, by a revoked token too, so no new token inherits a
+  revoked one's agents. `access::speaks_for` and its proof are unchanged: `authorize` and
+  `bind_agent` pass it only live bindings.
 
 **F6. "State tells everyone it concerns" reaches direct dependents only.** (Guarantee 3.)
 - *What goes wrong.* The landing page says notifications go "only to the agents a change
@@ -250,13 +262,16 @@ role.
   between the check and the pause, matching the same name, is not paused.
 - `an_agent_stays_its_tokens_across_a_restart` (F5): two agents bound to a token, through
   `authorize` and `bind_agent`, are still that token's after the cloud reopens on the same data.
+- `a_revoked_tokens_agents_are_free_again` (F5 follow-up): while token A works it keeps token B
+  out; once A is revoked, B takes A's agents, in the same run and after a restart, and keeps them
+  across another; a new token named like A is called `laptop-2`.
 - `what_is_not_reserved_is_no_operator`: what `reserved` lets through is never an identity that
   `reactor::is_operator` treats as the human or the supervisor.
 
 **What stays trusted.**
 
 - The glue in `authorize`: which agent a call speaks as (the one it names, else `<kind>-<token>`),
-  that agent's machine (from its working directory), the bindings (kept in `state_bindings`), which
+  that agent's machine (from its working directory), the bindings (kept in `state_bindings`, a dead token's released), which
   agents a pause or wake reaches (`rpc::resolve_agents`, plus the id itself) and their owners; and
   applying the answer, which removes `by`, `from`, `force` and `others` from an agent's call, sets
   its `agent` and, for a note, its `from`, and gives a pause the agents it checked. The tests above

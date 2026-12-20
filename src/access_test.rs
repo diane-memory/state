@@ -415,3 +415,50 @@ fn an_agent_stays_its_tokens_across_a_restart() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// F5 follow-up: a binding to a token that was revoked is released, so a rotated machine's new
+/// token speaks for the old one's agents, also after a restart; while the old token works it
+/// keeps every other token out. A new token never takes a revoked token's name, so it can't
+/// inherit its agents by name.
+#[test]
+fn a_revoked_tokens_agents_are_free_again() {
+    let tmp = std::env::temp_dir().join(format!("state-access-revoke-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let check = |c: &crate::cloud::Cloud, t: &str| c.accounts.lock().unwrap().check(t).unwrap();
+    let (ws, b) = {
+        let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
+        let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+        let e = c.engine(&ws).unwrap();
+        let a = c.accounts.lock().unwrap().create_token(&ws, "laptop", "agent").unwrap();
+        let b = c.accounts.lock().unwrap().create_token(&ws, "ci", "agent").unwrap();
+        let (ia, ib) = (check(&c, &a), check(&c, &b));
+        assert!(c.authorize(&e, &ws, &ia, "state.sync", &mut json!({"agent": "claude-remote"})).is_ok());
+        assert!(c.bind_agent(&e, &ws, "laptop", "codex-remote").is_ok());
+        // the old token, still working, keeps the other out
+        assert!(c.authorize(&e, &ws, &ib, "state.sync", &mut json!({"agent": "claude-remote"})).is_err());
+        assert!(c.bind_agent(&e, &ws, "ci", "codex-remote").is_err());
+        assert_eq!(c.accounts.lock().unwrap().revoke_token(&ws, "laptop").unwrap(), 1);
+        // revoked: the other token takes the first agent now, in this run
+        assert!(c.authorize(&e, &ws, &ib, "state.sync", &mut json!({"agent": "claude-remote"})).is_ok());
+        // a new token can't take the revoked one's name
+        let again = c.accounts.lock().unwrap().create_token(&ws, "laptop", "agent").unwrap();
+        assert_eq!(check(&c, &again).name, "laptop-2");
+        (ws, b)
+    };
+    // after a restart the second agent, still stored as the revoked token's, is free too
+    let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
+    let e = c.engine(&ws).unwrap();
+    let ib = check(&c, &b);
+    assert!(c.authorize(&e, &ws, &ib, "state.sync", &mut json!({"agent": "codex-remote"})).is_ok());
+    assert!(c.authorize(&e, &ws, &ib, "state.sync", &mut json!({"agent": "claude-remote"})).is_ok());
+    // and it is ci's now, across another restart
+    drop(c);
+    let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
+    let e = c.engine(&ws).unwrap();
+    let other = c.accounts.lock().unwrap().create_token(&ws, "desk", "agent").unwrap();
+    let io = check(&c, &other);
+    for agent in ["claude-remote", "codex-remote"] {
+        assert!(c.authorize(&e, &ws, &io, "state.sync", &mut json!({"agent": agent})).is_err(), "{agent} left ci");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

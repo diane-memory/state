@@ -324,6 +324,24 @@ impl Accounts {
         }).collect())
     }
 
+    /// Whether the token named `name` in `ws` existed and no longer works: revoked, past its
+    /// expiry, or idle past the limit, as `check` judges it. A name is never given to a second
+    /// token in a workspace (`create_token_plain` adds a suffix, revoked tokens included), so a
+    /// dead token's name stays dead. A name no token has is not dead: a binding to it holds.
+    pub fn token_is_dead(&mut self, ws: &str, name: &str) -> bool {
+        let now = crate::model::now_ms();
+        let idle_days = std::env::var("STATE_TOKEN_IDLE_DAYS").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(90);
+        let idle_since = if idle_days > 0 { now - idle_days * 86_400_000 } else { i64::MIN };
+        let live = "COALESCE(revoked,0)=0 AND (COALESCE(expires,0)=0 OR expires > $3) AND COALESCE(last_used, created) > $4";
+        let sql = format!("SELECT name FROM {} WHERE ws=$1 AND name=$2 AND NOT ({live})", self.tokens_table());
+        self.rows(&sql, &[s(ws), s(name), Val::I(now), Val::I(idle_since)]).map(|r| !r.is_empty()).unwrap_or(false)
+    }
+
+    /// Forget that `agent` in `ws` belongs to the token `token`.
+    pub fn unbind(&mut self, ws: &str, agent: &str, token: &str) -> Result<(), String> {
+        self.exec("DELETE FROM state_bindings WHERE ws=$1 AND agent=$2 AND token=$3", &[s(ws), s(agent), s(token)]).map(|_| ())
+    }
+
     /// Bind `agent` in `ws` to the token `token`, once: a later binding never replaces it.
     pub fn bind(&mut self, ws: &str, agent: &str, token: &str) -> Result<(), String> {
         self.exec("INSERT INTO state_bindings(ws,agent,token,created) VALUES($1,$2,$3,$4) ON CONFLICT(ws, agent) DO NOTHING", &[s(ws), s(agent), s(token), Val::I(crate::model::now_ms())]).map(|_| ())
@@ -638,6 +656,7 @@ impl Cloud {
         let edge = e.read(|s| s.agents.get(agent).and_then(|a| edge_of(&a.cwd).map(str::to_string)));
         let mut owners = self.owners.lock().unwrap();
         let key = (ws.to_string(), agent.to_string());
+        self.release_if_dead(&mut owners, &key, token_name);
         match access::speaks_for(token_name, edge.as_deref(), owners.get(&key).map(String::as_str)) {
             Ok(bind) => {
                 if bind {
@@ -647,6 +666,20 @@ impl Cloud {
                 Ok(())
             }
             Err(r) => Err(refusal_text(r, agent)),
+        }
+    }
+
+    /// An agent bound to a token that no longer works (revoked, expired, idle) is free again: after
+    /// a token is rotated, the new one may speak for the old one's agents. Asked only when another
+    /// token speaks for a bound agent, so the database is read only then.
+    fn release_if_dead(&self, owners: &mut HashMap<(String, String), String>, key: &(String, String), token_name: &str) {
+        let Some(bound) = owners.get(key).filter(|b| b.as_str() != token_name).cloned() else { return };
+        let mut acc = self.accounts.lock().unwrap();
+        if acc.token_is_dead(&key.0, &bound) {
+            if let Err(err) = acc.unbind(&key.0, &key.1, &bound) {
+                eprintln!("state: could not release {} in {} from revoked token {bound}: {err}", key.1, key.0);
+            }
+            owners.remove(key);
         }
     }
 
@@ -701,6 +734,9 @@ impl Cloud {
         // checked and bound under one lock, so that two tokens can't both take a new agent
         let mut bindings = agent_token.then(|| self.owners.lock().unwrap());
         let key = (ws.to_string(), agent.clone());
+        if let Some(b) = bindings.as_mut() {
+            self.release_if_dead(b, &key, &info.name);
+        }
         let bound_to = bindings.as_ref().and_then(|b| b.get(&key)).map(String::as_str);
         let verdict = access::decide(&info.role, &info.name, method, reserved(&kind), reserved(&agent), edge.as_deref(), bound_to, info.owner.as_deref(), &owners, admin_token);
         match verdict {
