@@ -70,6 +70,27 @@ of event, is replayed on every test run, so a change that would fold old logs di
 An event the daemon can't read is counted, reported at start and shown in the health check and on
 the dashboard.
 
+## How Rattle improves State
+
+A theorem has to say what the code does for every input, including the ones no test tried. Writing
+State's rules that way shows where the code and the rule part ways, and each time State's code
+changed to match the rule, with the proof now covering it. What proving made exact so far:
+
+- A lease is renewed only while it still lives, so a session that went quiet can't take back a
+  file another session has locked since.
+- When a file's API changes, every session linked to that file hears of it, including one that
+  holds a lock on it, and the author's own subagents don't.
+- An agent can't skip the lock check, on a local daemon as in the cloud.
+- A role State doesn't know gets nothing.
+- Which token an agent belongs to survives a restart of the server, and a revoked token's agents
+  are free again for the machine's new token.
+- A pause acts on exactly the agents whose owners were checked.
+- An event the daemon can't read is counted and reported at start.
+- A plan links its session to changes while the session is active, and a lock while it lives.
+
+The large random runs that hold State to the proved models also pointed at the fold of the event
+log, which slowed down with many broad locks. It is now 66 times faster on an 81,908-event log.
+
 ## What stays trusted
 
 A Rattle proof ends where Rattle's own trust does: its front end, the AnTT proof checker, the
