@@ -287,9 +287,11 @@ starting with `-`.
   change, such as a task already done), `unavailable` (the server could not finish; retry), and
   `internal` (500). A client MUST treat an unknown code as `bad_param`; new codes may be added in
   minor versions.
-- **[HTTP-5]** A refusal of the credential, the role or the header (401, 403) MUST append no
-  event. A call the method refuses (400) SHOULD append none; State may already have registered
-  the caller as an agent (see OPEN_QUESTIONS Q6).
+- **[HTTP-5]** A refused call MUST append no event: a refusal of the credential, the role or the
+  header (401, 403), and a call the method refuses (400), except `unavailable` (HTTP-10), where
+  the step may have been decided. A caller met for the first time (RPC-2) is registered with the
+  call's own step, or not at all if the call is refused. (On an edge, a call forwarded to the
+  cloud registers its caller locally first, so that the cloud knows the agent.)
 - **[HTTP-6]** `GET /v1/health` *(local)* answers 200 with `{"ok": true, "protocol": "0.1",
   "version": <seq>, "workspaces": <n>, "skipped_events": <n>}`, where `version` is the local
   workspace's version and `skipped_events` counts events the server could not decode at start

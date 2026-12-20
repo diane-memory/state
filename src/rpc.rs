@@ -81,7 +81,9 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
     // first contact over MCP before any hook: register a session keyed by the worktree
     let session = format!("mcp{}", &crate::index::hash_hex(cwd.as_bytes())[..6]);
     let (id, _, bodies) = hooks::ensure_agent(engine, kind, &session, cwd);
-    engine.commit(&id, None, bodies)?;
+    if !engine.stage_caller(&id, bodies.clone()) {
+        engine.commit(&id, None, bodies)?;
+    }
     Ok(id)
 }
 
@@ -91,7 +93,7 @@ pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
     if r.contains(':') && !r.starts_with('/') && !r.contains(":\\") {
         return r.to_string();
     }
-    let (repo, wt) = engine.read(|s| s.agents.get(agent).map(|a| (a.repo.clone(), a.worktree.clone())).unwrap_or((None, None)));
+    let (repo, wt) = engine.read(|s| s.agents.get(agent).map(|a| (a.repo.clone(), a.worktree.clone()))).or_else(|| engine.staged_place(agent)).unwrap_or((None, None));
     let Some(repo) = repo else {
         // a human or supervisor has no worktree: find the file among the known repositories
         let rel = r.trim_start_matches("./").trim_end_matches('*');
@@ -151,10 +153,11 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     if FORWARD.contains(&method) {
         let f = engine.follower.lock().unwrap().clone();
         if let Some(f) = f {
+            // the cloud decides; the registration goes ahead so the cloud knows the agent
             return forward(engine, &f, method, p);
         }
     }
-    let r = call_inner(engine, method, p)?;
+    let r = engine.with_staged_callers(|| call_inner(engine, method, p))?;
     if DURABLE.contains(&method) && !engine.wait_durable(engine.version(), 3_000) {
         return Err("decided, but storage did not confirm it in time — treat it as not done and retry".into());
     }

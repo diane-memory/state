@@ -2,6 +2,7 @@
 import json
 
 from .core import Operator, base36, check, expect, parallel
+from .checks_transport import Raw
 
 
 def seq_of(id_):
@@ -230,6 +231,30 @@ def ids_are_prefix_and_base36_seq(srv):
             if b["type"] == kind and get(b) != prefix + want:
                 bad.append((e["seq"], get(b)))
     expect(not bad, f"(seq, id) pairs that do not match: {bad[:10]}")
+
+
+@check("HTTP-5", "RPC-2")
+def a_refused_call_appends_nothing(srv):
+    if srv.profile == "local":
+        cwd = f"/conformance/{srv.uniq('first-contact')}"
+        who = {"kind": "gemini", "cwd": cwd}
+        caller = None
+    else:
+        t, _ = srv.token("fresh", "agent")
+        who, caller = {}, Raw(t)
+    for method, p in [("intent.set", {}), ("task.create", {}), ("claim.acquire", {"resources": [srv.uniq("db:x")], "mode": "sometimes"}),
+                      ("task.update", {"id": "tzzzzzzzz", "status": "open"}), ("note.send", {"to": srv.uniq("nobody"), "text": "x"})]:
+        before = srv.version()
+        r = srv.rpc(method, {**who, **p}, caller, validate=False)
+        expect(r.status == 400, f"{method}: {r!r}")
+        expect(srv.version() == before, f"a refused {method} appended {[e['body']['type'] for e in srv.events_since(before)]}")
+    before = srv.version()
+    srv.ok("intent.set", {**who, "text": "first words"}, caller)
+    kinds = [e["body"]["type"] for e in srv.events_since(before)]
+    expect("intention" in kinds, f"{kinds}")
+    if srv.profile == "local":
+        steps = {e["ts"] for e in srv.events_since(before)}
+        expect(kinds[0] == "agent_seen" and len(steps) == 1, f"a first contact is registered with its call's step: {kinds}")
 
 
 @check("RPC-4")

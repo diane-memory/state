@@ -32,18 +32,6 @@ with `cwd` is resolved as an agent of kind `gotcha`.
 **Recommendation.** Add the new names, accept the old ones when `agent` is given, and deprecate
 the overloaded use in 0.2.
 
-## Q6. A caller is registered before its call is refused
-
-**Code.** Resolving the caller (RPC-2) may append `agent_seen` for a new agent before the method
-checks its parameters, so `intent.set` without `text` answers 400 and still leaves a new agent in
-the log.
-
-**Spec could say.** A refused call MUST append nothing (as HTTP-5 already requires for access
-refusals).
-
-**Recommendation.** Validate parameters before resolving the caller, or commit the registration
-only with the method's own events. Protocol 0.1 makes this a SHOULD (HTTP-5).
-
 ## Q7. The local profile trusts `agent` and `from` without the key
 
 **Code.** Locally, a caller without the operator key may speak as any agent id it names in
