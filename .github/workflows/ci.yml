@@ -1,9 +1,33 @@
 name: ci
+# Runs on every push to dev and main and on every pull request (CONTRIBUTING.md). A pull request
+# into main is a release (RELEASING.md), so it must also bump the version and recheck the proofs.
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
 jobs:
+  release-ready:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: a new version
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          last=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          echo "this pull request: v$v, last release: ${last:-none}"
+          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+            echo "::error::v$v is already released: bump the version in Cargo.toml (and Cargo.lock) on dev" && exit 1
+          fi
+          if [ -n "$last" ] && [ "$(printf '%s\n%s\n' "${last#v}" "$v" | sort -V | tail -1)" != "$v" ]; then
+            echo "::error::v$v is older than $last" && exit 1
+          fi
+      - name: the proofs were rerun on these sources
+        run: tools/check-proved.sh
+      - name: a recording for every event shape
+        run: cargo test --locked newest_recording -- --ignored
   test:
     runs-on: ubuntu-latest
     steps:

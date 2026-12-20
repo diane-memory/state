@@ -1,12 +1,20 @@
 # Releasing State
 
-1. **Recheck the proofs, if `verified/` changed since the last release.** On the x86-64 Linux
-   machine with Rattle set up (see the top of `tools/prove.sh`), on the commit you are about to
-   release:
+A merge into `main` is a release. Work comes together on `dev` ([CONTRIBUTING.md](CONTRIBUTING.md));
+when `dev` is ready, it goes into `main` by a pull request, and the release workflow does the rest.
+
+## 1. Get `dev` ready
+
+On a branch from `dev`, merged into `dev` by a pull request like any change:
+
+1. **Bump the version** in `Cargo.toml` (then `cargo build` updates `Cargo.lock`). The release is
+   tagged `v<version>`; a version that is already tagged can't go into `main`.
+2. **Recheck the proofs, if `verified/` changed since the last release.** On the x86-64 Linux
+   machine with Rattle set up (see the top of `tools/prove.sh`):
 
    ```sh
    tools/prove.sh
-   git add verified/PROVED && git commit -m "Proofs rechecked" && git push
+   git add verified/PROVED && git commit -m "Proofs rechecked"
    ```
 
    It checks that Rattle is at the commit pinned in `verified/RATTLE`, rebuilds every crate in
@@ -14,16 +22,49 @@
    and that the Rust and Rattle builds answer alike, and writes `verified/PROVED`. Rattle runs only
    on x86-64 Linux, so this step can't run on a Mac or on GitHub's standard runners.
    `tools/check-proved.sh` tells you, on any machine, whether it is needed.
+3. **A new event shape** needs a new recorded log ([testdata/replay/README.md](testdata/replay/README.md)).
 
-2. **Tag and push**, from any machine:
+## 2. Open the pull request from `dev` into `main`
 
-   ```sh
-   git tag v0.2.0 && git push origin v0.2.0
-   ```
+```sh
+gh pr create --base main --head dev --title "Release v0.2.0"
+```
 
-   The release workflow first runs `tools/check-proved.sh`: if `verified/` no longer hashes to
-   what `verified/PROVED` records, it stops before building anything. Then it builds for macOS
-   and Linux and publishes the release.
+Besides the usual CI, a pull request into `main` checks that the version is new and newer than the
+last release, that `verified/` still hashes to what `verified/PROVED` records, and that the newest
+recorded log covers every event shape. Merge it when it is green (a merge commit, so `dev` and
+`main` keep one history).
 
-To move to a newer Rattle: check out the new commit in the Rattle checkout, run its
-`./bootstrap.sh`, update `verified/RATTLE`, fix whatever proofs break, and run `tools/prove.sh`.
+## 3. The release workflow
+
+On the push to `main`, `.github/workflows/release.yml`:
+
+1. reads the version; if `v<version>` is already tagged, it stops there (a push that is not a
+   release, such as a hotfix to the docs);
+2. checks the proofs' receipt and the proved copies again, and the recorded logs;
+3. builds `state` and `state-hook` for macOS and Linux, attests them, tags `v<version>` on that
+   commit and publishes the GitHub release with `install.sh` and `SHA256SUMS`;
+4. rolls the hosted server out, if it is configured (below), and waits for it to be healthy.
+
+## The hosted server
+
+The `deploy` job builds the container image, pushes it to Artifact Registry, points the VM's
+`state-image` metadata at it and restarts the VM ([docs/self-host.md](docs/self-host.md), "A single
+VM"). It runs only when these repository variables are set (Settings → Secrets and variables →
+Actions → Variables), and in the `production` environment, which can require an approval:
+
+| Variable | |
+|---|---|
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | the workload identity provider GitHub signs in with (no key file) |
+| `GCP_SERVICE_ACCOUNT` | the service account it acts as: Artifact Registry writer, Compute instance admin |
+| `GCP_PROJECT`, `GCP_ZONE`, `GCP_INSTANCE` | the VM |
+| `GCP_IMAGE` | the image path without a tag, e.g. `europe-west4-docker.pkg.dev/<project>/state/state` |
+| `STATE_PUBLIC_URL` | the server's URL, for the health check |
+
+Until they are set, a release publishes the binaries and the hosted server is updated by hand, as
+before.
+
+## Moving to a newer Rattle
+
+Check out the new commit in the Rattle checkout, run its `./bootstrap.sh`, update
+`verified/RATTLE`, fix whatever proofs break, and run `tools/prove.sh`.

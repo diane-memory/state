@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rechecks every Rattle proof in verified/ and, if all pass, writes verified/PROVED: the hash of
 # the proofs' sources, the Rattle commit and binary, and the date. Run it before every release
-# whose verified/ changed (the release workflow refuses the tag otherwise), and commit PROVED.
+# whose verified/ changed (the release workflow refuses the release otherwise), and commit PROVED.
 #
 #   tools/prove.sh                     # Rattle in ~/Projects/rattle-work/rattle
 #   RATTLE_DIR=/path/to/rattle tools/prove.sh
@@ -57,7 +57,7 @@ echo "== State: the proved copies are State's code, and Rust and Rattle agree"
 
 cat > "$ROOT/verified/PROVED" <<EOF
 # Written by tools/prove.sh after every proof in verified/ checked with no axioms. The release
-# workflow (tools/check-proved.sh) refuses a tag whose verified/ sources no longer hash to this.
+# workflow (tools/check-proved.sh) refuses a release whose verified/ sources no longer hash to this.
 sources=$("$ROOT/tools/proof-sources.sh")
 rattle=$PIN
 rattle_binary=$(sha256sum "$BIN" | cut -d' ' -f1)

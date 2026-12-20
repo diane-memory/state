@@ -1,21 +1,49 @@
 name: release
-# Push a tag like v0.2.0: builds `state` and `state-hook` for macOS and Linux and publishes a
-# GitHub release with them, install.sh and SHA256SUMS (which install.sh checks every download
-# against). It first checks that the Rattle proofs were rerun on these sources (RELEASING.md).
+# A merge into main is a release: when main's Cargo.toml has a version with no tag yet, this builds
+# `state` and `state-hook` for macOS and Linux, tags v<version> and publishes a GitHub release with
+# them, install.sh and SHA256SUMS (which install.sh checks every download against), then rolls the
+# hosted server out if one is configured. A push to main with a version already released builds
+# nothing. It first checks that the Rattle proofs were rerun on these sources. See RELEASING.md.
 # Each archive also gets a signed build-provenance attestation:
 #   gh attestation verify state-linux-x86_64.tar.gz -R diane-memory/state
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: write
   id-token: write
   attestations: write
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
+  # the version in Cargo.toml, and whether it is new
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::v$v is already released; nothing to build. Bump the version in Cargo.toml to release."
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
   # The Rattle proofs in verified/ must have been checked on the sources being released:
   # tools/prove.sh (x86-64 Linux only) writes verified/PROVED, and a tag whose verified/ no longer
   # matches it is refused. The proved copies must also still be State's code.
   proofs:
+    needs: version
+    if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,12 +51,14 @@ jobs:
       - run: cargo test --release --locked rattle_copy_is_verbatim
   # A release that changes what a log looks like needs a new recording first (testdata/replay/README.md).
   recorded-logs:
+    needs: version
+    if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --locked newest_recording -- --ignored
   build:
-    needs: [proofs, recorded-logs]
+    needs: [version, proofs, recorded-logs]
     strategy:
       matrix:
         include:
@@ -57,7 +87,7 @@ jobs:
           name: state-${{ matrix.plat }}
           path: state-${{ matrix.plat }}.tar.gz
   release:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -72,4 +102,38 @@ jobs:
           subject-path: "dist/*.tar.gz"
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" dist/* --title "${GITHUB_REF_NAME}" --generate-notes
+          V: v${{ needs.version.outputs.version }}
+        run: gh release create "$V" dist/* --target "$GITHUB_SHA" --title "$V" --generate-notes
+  # Rolls the hosted server out (deploy/gce-startup.sh): builds the image, pushes it to Artifact
+  # Registry and restarts the VM on it. Runs only once the repository variables below are set
+  # (Settings → Secrets and variables → Actions → Variables); see RELEASING.md.
+  deploy:
+    needs: [version, release]
+    if: vars.GCP_WORKLOAD_IDENTITY_PROVIDER != ''
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      IMAGE: ${{ vars.GCP_IMAGE }}:v${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: gcloud auth configure-docker "${IMAGE%%/*}" --quiet
+      # macOS binaries come from the GitHub release (install.sh), so the image's dist/ starts empty
+      - run: mkdir -p dist && docker build -t "$IMAGE" . && docker push "$IMAGE"
+      - run: |
+          gcloud compute instances add-metadata "${{ vars.GCP_INSTANCE }}" --zone "${{ vars.GCP_ZONE }}" --project "${{ vars.GCP_PROJECT }}" --metadata state-image="$IMAGE"
+          gcloud compute instances reset "${{ vars.GCP_INSTANCE }}" --zone "${{ vars.GCP_ZONE }}" --project "${{ vars.GCP_PROJECT }}"
+      - name: health
+        run: |
+          for i in $(seq 40); do
+            if curl -fsS "${{ vars.STATE_PUBLIC_URL }}/healthz"; then exit 0; fi
+            sleep 15
+          done
+          echo "::error::the server did not come back healthy in 10 minutes" && exit 1
