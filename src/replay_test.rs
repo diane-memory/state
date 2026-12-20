@@ -168,3 +168,141 @@ fn a_skipped_event_is_counted_and_shown() {
     assert_eq!(crate::view::metrics(&engine)["skipped_on_start"], 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The recorded log of `testdata/replay`: a few hundred events of every kind State has, written by
+/// an earlier build, and the state that build folded them to.
+const RECORDED_EVENTS: &str = include_str!("../testdata/replay/events.jsonl");
+const RECORDED_STATE: &str = include_str!("../testdata/replay/state.json");
+
+/// Finding F11: a log written by an older build must fold to the same state in this one. Replay is
+/// deterministic within one build (the tests above); across builds, a change to `State::apply` or
+/// to an event's shape changes what an existing log folds to, and nothing else would notice.
+///
+/// When this fails, read the difference before touching the recording:
+/// - an event no longer reads: its shape changed. Give the new field a `#[serde(default)]`, or
+///   keep reading the old shape (a migration), so that users' logs still load;
+/// - it reads, but the state differs: `apply` now does something else with an old event. If that
+///   is a bug, fix it. If it is meant (a fix, a new field of the state), check that a user's log
+///   folds to what they should see, and only then record anew:
+///   `STATE_RECORD=1 cargo test record_the_replay_log -- --ignored`, and commit both files.
+#[test]
+fn the_recorded_log_folds_to_the_recorded_state() {
+    let mut state = State::default();
+    let mut kinds = std::collections::BTreeSet::new();
+    for (i, line) in RECORDED_EVENTS.lines().enumerate() {
+        let ev: crate::model::Event = serde_json::from_str(line).unwrap_or_else(|e| panic!("recorded event {} no longer reads ({e}): its shape changed; see this test's doc", i + 1));
+        kinds.insert(ev.body.kind());
+        state.apply(&ev);
+    }
+    assert!(kinds.len() >= 30, "the recording has {} kinds of event: {kinds:?}", kinds.len());
+    let want: Value = serde_json::from_str(RECORDED_STATE).unwrap();
+    let got = state_json(&state);
+    if got != want {
+        let (g, w) = (got.as_object().unwrap(), want.as_object().unwrap());
+        let differ: std::collections::BTreeSet<&String> = g.keys().chain(w.keys()).filter(|k| g.get(*k) != w.get(*k)).collect();
+        panic!("the recorded log folds to another state; these parts differ: {differ:?}. See this test's doc.");
+    }
+}
+
+/// Writes `testdata/replay`: a workload through the engine (the reactor included), and an event of
+/// each kind the workload doesn't produce. Run it only to record anew (see above).
+#[test]
+#[ignore = "records testdata/replay; run with STATE_RECORD=1"]
+fn record_the_replay_log() {
+    if std::env::var("STATE_RECORD").as_deref() != Ok("1") {
+        return;
+    }
+    use crate::model::{Anchor, CommitRec, Worktree};
+    let dir = std::env::temp_dir().join(format!("state-record-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let engine = crate::engine::Engine::open(&dir).unwrap();
+    let mut seed: u64 = 0x0dd_b1a5_e5_ca1e;
+    let mut rand = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let mut agents = Vec::new();
+    for (k, kind) in ["claude", "codex", "claude", "claude"].iter().enumerate() {
+        let session = if k == 3 { "s0/sub1".to_string() } else { format!("s{k}") };
+        let id = crate::hooks::agent_id(kind, &session);
+        let worktree = Some(format!("/w/{k}"));
+        engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.to_string(), name: kind.to_string(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: Some(format!("b{k}")) }]).unwrap();
+        agents.push(id);
+    }
+    let files = ["file:/r/server/auth.ts", "file:/r/web/login.tsx", "file:/r/server/migrations/0001.sql", "file:/r/lib/api.ts", "db:test"];
+    for (from, to) in [(1, 0), (3, 0)] {
+        engine.commit("human", None, vec![Body::EdgeSet { edge: Edge { from: files[from].into(), rel: "depends_on".into(), to: files[to].into(), by: "human".into() }, removed: false }]).unwrap();
+    }
+    for step in 0..170 {
+        let a = agents[rand(agents.len() as u64) as usize].clone();
+        let f = files[rand(files.len() as u64) as usize].to_string();
+        let exports: Vec<String> = (0..1 + rand(2)).map(|i| format!("export function f{i}(x{})", rand(3))).collect();
+        let worktree = engine.read(|s| s.agents.get(&a).and_then(|x| x.worktree.clone()));
+        let _ = match rand(10) {
+            0..=2 => {
+                let file = Some(FileVer { hash: format!("h{}", rand(100)), contract: Some(exports.join(";")), exports: exports.clone() });
+                engine.commit(&a, None, vec![Body::Touched { agent: a.clone(), resource: f, action: if rand(2) == 0 { "read".into() } else { "edit".into() }, worktree, file, via: String::new() }]).map(|_| ())
+            }
+            3 => engine.commit(&a, None, vec![Body::ContractChanged { agent: Some(a.clone()), resource: f, worktree, removed: vec!["export function f0(x0)".into()], added: exports.clone(), contract: Some(exports.join(";")), exports }]).map(|_| ()),
+            4 => crate::rpc::call(&engine, "claim.acquire", &json!({"agent": a, "resources": [f], "mode": "exclusive"})).map(|_| ()),
+            5 => crate::rpc::call(&engine, "intent.set", &json!({"agent": a, "text": format!("rework the login flow, step {step}"), "resources": [f]})).map(|_| ()),
+            6 => crate::rpc::call(&engine, "task.create", &json!({"agent": a, "title": format!("task {step}"), "detail": "x"})).map(|_| ()),
+            7 => {
+                let choice = ["cookies", "tokens"][rand(2) as usize];
+                crate::rpc::call(&engine, "decision.record", &json!({"agent": a, "title": format!("use {choice} for sessions"), "topic": "sessions", "choice": choice, "why": "simpler"})).map(|_| ())
+            }
+            8 => crate::rpc::call(&engine, "memory.remember", &json!({"agent": a, "title": format!("the login API takes {} fields", rand(5)), "body": "seen in server/auth.ts", "anchors": [files[0]]})).map(|_| ()),
+            _ => crate::rpc::call(&engine, "note.send", &json!({"from": a, "to": agents[0], "text": format!("ping {step}")})).map(|_| ()),
+        };
+    }
+    // one of each kind the workload above doesn't make
+    let (a0, a1) = (agents[0].clone(), agents[1].clone());
+    let (claim, task, decision, memory, conflict, notes) = engine.read(|s| {
+        (
+            s.claims.values().next().map(|c| (c.id.clone(), c.resource.clone())).unwrap(),
+            s.tasks.keys().next().cloned().unwrap(),
+            s.decisions.keys().next().cloned().unwrap(),
+            s.memories.keys().next().cloned().unwrap(),
+            s.conflicts.keys().next().cloned().unwrap(),
+            s.notifications.values().filter(|n| n.agent == a0).map(|n| n.id.clone()).take(3).collect::<Vec<_>>(),
+        )
+    });
+    let now = crate::model::now_ms();
+    let wt = Worktree { path: "/w/0".into(), repo: "/r".into(), name: "w0".into(), branch: "b0".into(), head: "abc123".into(), subject: "start".into(), updated: now, base: "main".into(), ..Default::default() };
+    let bodies = vec![
+        Body::ClaimRenewed { id: claim.0.clone(), agent: a0.clone(), expires: now + 900_000 },
+        Body::ClaimBlocked { agent: a1.clone(), claim: claim.0.clone(), resource: claim.1.clone() },
+        Body::TaskChanged { id: task.clone(), status: Some("claimed".into()), assignee: Some(a1.clone()), note: None, by: a1.clone() },
+        Body::DecisionStatus { id: decision, status: "superseded".into(), by: Some("human".into()) },
+        Body::MemoryConfirmed { id: memory.clone(), agent: a1.clone(), anchors: vec![Anchor { resource: files[0].into(), contract: None, hash: None }] },
+        Body::MemoryStatus { id: memory, status: "stale".into(), reason: "the API changed".into(), anchors: None },
+        Body::WorktreeState { wt },
+        Body::Commit { commit: CommitRec { sha: "abc123".into(), repo: "/r".into(), worktree: "/w/0".into(), branch: "b0".into(), subject: "fix the login".into(), author: "dev".into(), ts: now, files: vec![files[0].into()], agent: Some(a0.clone()) } },
+        Body::AgentOwner { agent: a0.clone(), owner: "u-1".into(), owner_name: "Dana".into() },
+        Body::ConflictJoined { id: conflict.clone(), agent: agents[2].clone() },
+        Body::ConflictChecked { id: conflict.clone(), agent: a1.clone(), verdict: "missing".into(), evidence: "still calls f0".into() },
+        Body::ConflictResolved { id: conflict.clone(), by: "human".into(), note: "done".into() },
+        Body::Snoozed { id: conflict, until: now + 3_600_000, by: "human".into() },
+        Body::AgentControl { agent: a1.clone(), paused: true, by: "human".into(), reason: "wait for the migration".into() },
+        Body::Wake { agent: a1.clone(), by: "human".into(), text: "go on".into(), phase: "requested".into(), detail: String::new() },
+        Body::Acked { agent: a0.clone(), ids: notes },
+        Body::Note { from: "human".into(), to: Some(a0.clone()), text: "thanks".into() },
+        Body::AgentState { agent: agents[3].clone(), status: "ended".into() },
+        Body::ClaimReleased { id: claim.0, by: a0.clone(), reason: "done".into(), resource: claim.1 },
+    ];
+    for b in bodies {
+        engine.commit("human", None, vec![b]).unwrap();
+    }
+    let mut log = Log::open_cfg(&dir, &StoreCfg::Sqlite).unwrap();
+    let events = log.events_after(0, 1_000_000).unwrap();
+    let kinds: std::collections::BTreeSet<&str> = events.iter().map(|e| e.body.kind()).collect();
+    assert!(kinds.len() >= 30, "{} kinds: {kinds:?}", kinds.len());
+    let lines: Vec<String> = events.iter().map(|e| serde_json::to_string(e).unwrap()).collect();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/replay");
+    std::fs::write(out.join("events.jsonl"), lines.join("\n") + "\n").unwrap();
+    std::fs::write(out.join("state.json"), serde_json::to_string_pretty(&fold(&events, State::default())).unwrap() + "\n").unwrap();
+    eprintln!("recorded {} events of {} kinds", events.len(), kinds.len());
+    let _ = std::fs::remove_dir_all(&dir);
+}
