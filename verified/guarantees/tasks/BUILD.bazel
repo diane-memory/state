@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantee 7: a claimed task is held by one agent at a time, and done at most once. Building it
+# checks every proof.
+rattle_library(
+    name = "tasks",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+    ],
+)

@@ -18,6 +18,7 @@ those are proved; the code around them is tested.
 | Replay | The same event log always folds to the same state | Tested on a recorded log of every release that changed one, not proved |
 | What a machine may report | A machine's edge reports only its own sessions and worktrees, and never pauses, directs or locks anything | Proved; the code that gathers its inputs is tested |
 | Secrets stay out | Keys agents paste into commands, prompts and errors are replaced before anything is stored | Tested with generated keys of every format State knows, not proved |
+| Tasks | A task an agent claimed is its own until it is done or put back, and a task is done once | Proved; the code that gathers its inputs is tested |
 
 Every proved function also has no undefined behavior, never panics and always returns.
 
@@ -107,6 +108,20 @@ property test puts 20,000 generated keys of every format into random surrounding
 JSON, and checks that none survives; another checks that 5,000 lines of ordinary text pass
 unchanged. A short password with nothing before it that says so (`hunter2` alone) isn't caught.
 
+## Tasks
+
+An agent that claims a task from the shared list holds it until it finishes or puts it back, or
+until State puts it back because its session ended or went idle. Meanwhile no other agent can take
+it, hand it on or close it; the human and the supervisor can. A task is done once: when two agents
+finish the same task at the same moment, one of them is told it is already done, and a done task
+isn't reopened.
+
+The rule is a pure function, `tasks::allows`, that State asks in the same step that records a
+change. It is proved equal to the rule, with two theorems: a done task's status never changes, and
+a held task is changed only by its holder, the human or the supervisor. A test makes 6,000 random
+task calls by several agents and checks every change recorded; another races eight agents for the
+same task 200 times.
+
 ## How Rattle improves State
 
 A theorem has to say what the code does for every input, including the ones no test tried. Writing
@@ -124,6 +139,8 @@ changed to match the rule, with the proof now covering it. What proving made exa
 - A pause acts on exactly the agents whose owners were checked.
 - An event the daemon can't read is counted and reported at start.
 - A plan links its session to changes while the session is active, and a lock while it lives.
+- A task finished by two agents at once is recorded as done once; before, about one in seventy
+  such races recorded it twice. And an agent can't take or close a task another agent holds.
 
 The large random runs that hold State to the proved models also pointed at the fold of the event
 log, which slowed down with many broad locks. It is now 66 times faster on an 81,908-event log.

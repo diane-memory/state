@@ -1,0 +1,53 @@
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, true, ℕ, ⊤, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.tasks.types use Asked
+
+-- The two statuses the rule names, as UTF-8 bytes.
+abbrev pub DONE : List ℕ
+DONE = [ 100, 111, 110, 101 ]
+
+abbrev pub CLAIMED : List ℕ
+CLAIMED = [ 99, 108, 97, 105, 109, 101, 100 ]
+
+-- A change to a task, as the rule sees it: the fields of State's `Asked`, as text.
+pub record Change : Type 0 where
+  pub status : List ℕ
+  pub held : Bool
+  pub mine : Bool
+  pub operator : Bool
+  pub ready : Bool
+  pub to : Option (List ℕ)
+  pub names_holder : Bool
+  pub held_after : Bool
+
+
+abbrev pub view : Asked → Change
+view a = record { status = a.status.now; held = a.held; mine = a.mine; operator = a.operator; ready = a.ready; to = (elim a.to [ None ↦ None | Some s ↦ Some s.now ]); names_holder = a.names_holder; held_after = a.held_after; }
+
+-- The change leaves the task's status and holder as they are (it may add a note).
+abbrev pub Keeps : Change → Type 0
+Keeps c = (c.to ≡ None) × (c.names_holder ≡ false)
+
+-- Another agent holds the task: not the caller's session family, and the caller isn't the human
+-- or the supervisor.
+abbrev pub Theirs : Change → Type 0
+Theirs c = (c.held ≡ true) × (c.mine ≡ false) × (c.operator ≡ false)
+
+-- The rule, in three parts: a done task stays as it is; a task another agent holds is left as it
+-- is; and a task claimed has a holder, once the tasks it waits on are done (the human or the
+-- supervisor may assign it before).
+abbrev pub Allows : Change → Type 0
+Allows c =
+    ((c.status ≡ DONE) → Keeps c)
+    × (Theirs c → Keeps c)
+    × ((c.to ≡ Some CLAIMED) → (c.held_after ≡ true) × ((c.ready ≡ true) ⊎ (c.operator ≡ true)))
+
+-- What the guarantee promises. A task is done at most once: once done, no change is recorded to
+-- its status, so it isn't done again, nor reopened and done again.
+abbrev pub DoneOnce : Change → Type 0
+DoneOnce c = (c.status ≡ DONE) → c.to ≡ None
+
+-- A claimed task is held by one agent at a time: while an agent holds it, no one else but the
+-- human or the supervisor gives it to someone, takes it, or ends it.
+abbrev pub OneHolder : Change → Type 0
+OneHolder c = Theirs c → (c.to ≡ None) × (c.names_holder ≡ false)

@@ -45,6 +45,7 @@ mod reactor;
 mod routing;
 mod rpc;
 mod secrets;
+mod tasks;
 mod semantic;
 mod store;
 mod swarm;
@@ -73,6 +74,8 @@ mod profile_test;
 mod push_test;
 #[cfg(test)]
 mod secrets_test;
+#[cfg(test)]
+mod tasks_test;
 
 use std::io::Read;
 

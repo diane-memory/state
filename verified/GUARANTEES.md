@@ -16,6 +16,7 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
 | 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
 | 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Tested with generated keys of every format State knows; not proved (regular expressions) |
+| 7 | [A claimed task has one holder, and is done at most once](#7-tasks-one-holder-done-at-most-once) | Proved, with the code that gathers its inputs tested |
 
 ## 0. Lock overlap
 
@@ -494,6 +495,67 @@ random (`hunter2` on its own, a password typed as a command's argument without a
 before it). A key split across what State keeps, or one an agent writes into a file: State records
 the file's path, not its contents.
 
+## 7. Tasks: one holder, done at most once
+
+**What it means.** Agents share a task list. An agent that claims a task holds it until it
+finishes it, puts it back, or State puts it back for it (its session ended, or it did nothing for
+the lease). Meanwhile no other agent can take it, give it away, or end it: only the human or the
+supervisor can. And a task is done once: two agents that finish the same task at the same moment
+can't both get "done" recorded, and a done task isn't reopened.
+
+**Where.** `task.update` (`src/rpc.rs`) gathers what State knows about the task and the caller
+into an `Asked` (the task's status, whether an agent holds it and whether that is the caller's
+session family, whether the caller is the human or the supervisor, whether the tasks it waits on
+are done, and the change asked for) and asks [`tasks::allows`](../src/tasks.rs), in the same step
+that records the change (`Engine::commit_if`). `task.claim` takes only an open task whose
+dependencies are done, in one step too. The proof is in [`guarantees/tasks`](guarantees/tasks).
+
+**The exact statement.** A change to a task is recorded exactly when:
+
+- if the task is done, the change leaves its status and holder as they are (a note may be added);
+- if an agent holds it (it is claimed or blocked, and assigned) and the caller is neither of that
+  agent's session family nor the human or the supervisor, the change leaves its status and holder
+  as they are;
+- if the change claims it, someone holds it afterwards, and the tasks it waits on are done or the
+  caller is the human or the supervisor.
+
+**Proved** (`bazel build //tasks`, exit 0, no axioms):
+
+| Statement | |
+|---|---|
+| `same` | true exactly when the two words are equal |
+| `allows` | true exactly when the statement above holds (`Allows`) |
+| `done_once` | an allowed change to a done task doesn't change its status |
+| `one_holder` | an allowed change by anyone but the holder's family, the human or the supervisor changes neither the status nor the holder of a held task |
+
+Refused on purpose (9): a done task allowed to be done again, or to change at all; another agent
+allowed to take a held task; the holder's own family refused, or the human and the supervisor; a
+claim with nobody holding it, or before the tasks it waits on are done; a change of holder alone
+not counted as a change; `same` that compares nothing.
+
+**Tested** (`src/tasks_test.rs`):
+
+- `rattle_copy_is_verbatim`: the two functions and `Asked` are State's.
+- `random_task_calls_keep_one_holder_and_one_done`: 6,000 random `task.create`, `task.claim` and
+  `task.update` calls by a session, its subagent, two other sessions, the human and the
+  supervisor, on a backlog with dependencies, with sessions ending now and then: every change State
+  records keeps the statement (written in the test, from the rule), no claimed task is without a
+  holder, and no task is done twice in the log.
+- `racing_agents_finish_a_task_once`: eight agents finish the same task at once, 200 times: one
+  "done" is recorded each time. Before `task.update` decided and recorded in one step, 3 of 200
+  tasks were done twice.
+
+The same 9 broken versions of `src/tasks.rs` each fail `random_task_calls_keep_one_holder_and_one_done`,
+which checks both ways: what the rule forbids isn't recorded, and what it allows is. Its first
+version checked only the first, and missed the three that refuse too much.
+
+**What stays trusted.** What `task.update` gathers into `Asked`, and that it records only the change
+it asked about; that State's own changes to tasks only put back a claimed task whose holder ended
+or went idle, and open a blocked one whose dependencies are done. The tests cover them.
+
+**What it doesn't cover.** Whether the work is done: an agent can mark its own task done without
+finishing it. The human and the supervisor can reassign or end any task but a done one.
+
 ## Building the proofs
 
 You need what [`locks/README.md`](locks/README.md#reproducing-it) lists: a Rattle checkout,
@@ -502,7 +564,7 @@ bootstrapped. Then:
 ```sh
 cd verified/guarantees
 cp user.bazelrc.example user.bazelrc   # and point it at your rattle/rattle
-bazel build //isolation //locktable //routing //pushing
+bazel build //isolation //locktable //routing //pushing //tasks
 ```
 
 Exit status 0 means every proof checked. `bazel run //isolation:isolation.dev` (or `//locktable:locktable.dev`) rechecks only what

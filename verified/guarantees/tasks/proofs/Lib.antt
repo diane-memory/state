@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from std.Path use sym, ◌∙◌
+from Rattle.tasks.crate.needs use same-returns-goal
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+
+pub ruleset default_tactic = (auto)
+
+-- `==` on text is equality of the bytes.
+pub same-returns {𝓁} : same-returns-goal {𝓁}
+same-returns known =
+    let e = text_eq-eq known.args.a.now known.args.b.now in
+    (λ t. e.0 (sym known.eq.ensures.value ∙ t), λ x. known.eq.ensures.value ∙ e.1 x)

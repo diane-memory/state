@@ -312,44 +312,76 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                     return Err(format!("bad status {st}"));
                 }
             }
-            if !engine.read(|s| s.tasks.contains_key(&id)) {
-                return Err(format!("no task {id}"));
-            }
-            // a second "done" means two agents did the same work: say so instead of recording it
-            if status.as_deref() == Some("done") {
-                if let Some(by) = engine.read(|s| s.tasks.get(&id).filter(|t| t.status == "done").map(|t| t.assignee.clone().map(|a| s.agent_label(&a)).unwrap_or_else(|| "someone".into()))) {
-                    engine.metrics.dup_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    return Err(format!("{id} is already done (by {by}). Check that your change does not duplicate theirs before you push it."));
-                }
-            }
             // agents name each other by label ("claude · r3") or themselves ("me"): store the id,
             // or the task belongs to nobody State can follow
-            let assignee = match ps(p, "assignee") {
+            let named = match ps(p, "assignee") {
                 _ if status.as_deref() == Some("open") => Some(String::new()),
                 None => None,
                 Some("") => Some(String::new()),
                 Some("me" | "self") => Some(agent.clone()),
                 Some(a) => Some(engine.read(|s| if s.agents.contains_key(a) || crate::reactor::is_operator(a) { Some(a.to_string()) } else { s.agents.keys().find(|k| s.agent_label(k) == a).cloned() }).ok_or_else(|| format!("no agent {a}: give an agent id from state_status, or \"me\""))?),
             };
-            // a task that ends takes its locks with it: they were for this work, and carried into
-            // the agent's next task they keep others out of files it no longer needs
-            let ending = matches!(status.as_deref(), Some("done" | "open" | "cancelled"));
-            let release: Vec<Body> = if ending {
-                engine.read(|s| {
-                    let Some(holder) = s.tasks.get(&id).and_then(|t| t.assignee.clone()).filter(|a| !a.is_empty()) else { return vec![] };
-                    let busy = s.tasks.values().any(|t| t.id != id && t.status == "claimed" && t.assignee.as_ref().map(|a| s.same_family(a, &holder)).unwrap_or(false));
-                    if busy || crate::reactor::is_operator(&holder) {
-                        return vec![];
+            // decided and recorded in one step, so two agents can't both finish or take the task
+            let (mut why, mut freed) = (String::new(), 0);
+            let ev = engine.commit_if(&agent, |s| {
+                let Some(t) = s.tasks.get(&id) else {
+                    why = format!("no task {id}");
+                    return vec![];
+                };
+                let holder = t.assignee.clone().filter(|a| !a.is_empty());
+                // claiming without naming anyone claims for the caller, unless someone holds it
+                let assignee = match &named {
+                    None if status.as_deref() == Some("claimed") && holder.is_none() => Some(agent.clone()),
+                    n => n.clone(),
+                };
+                let asked = crate::tasks::Asked {
+                    status: &t.status,
+                    held: holder.is_some() && (t.status == "claimed" || t.status == "blocked"),
+                    mine: holder.as_ref().map(|h| s.same_family(h, &agent)).unwrap_or(false),
+                    operator: crate::reactor::is_operator(&agent),
+                    ready: t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true)),
+                    to: status.as_deref(),
+                    names_holder: assignee.is_some(),
+                    held_after: match &assignee {
+                        Some(a) => !a.is_empty(),
+                        None => holder.is_some(),
+                    },
+                };
+                if !crate::tasks::allows(&asked) {
+                    let label = |a: &Option<String>| a.as_ref().map(|a| s.agent_label(a)).unwrap_or_else(|| "someone".into());
+                    why = if t.status == "done" && status.as_deref() == Some("done") {
+                        // a second "done" means two agents did the same work: say so
+                        engine.metrics.dup_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        format!("{id} is already done (by {}). Check that your change does not duplicate theirs before you push it.", label(&holder))
+                    } else if t.status == "done" {
+                        format!("{id} is done: a done task stays done. Create a new task for what is left.")
+                    } else if asked.held && !asked.mine && !asked.operator {
+                        format!("{id} is held by {}: only it, the human or the supervisor can end it or give it to someone else.", label(&holder))
+                    } else if !asked.held_after {
+                        format!("a claimed task needs someone to hold it: give assignee \"me\" or an agent id")
+                    } else {
+                        let undone: Vec<&str> = t.deps.iter().filter(|d| s.tasks.get(*d).map(|x| x.status != "done").unwrap_or(false)).map(|d| d.as_str()).collect();
+                        format!("{id} is waiting on {}", undone.join(", "))
+                    };
+                    return vec![];
+                }
+                // a task that ends takes its locks with it: they were for this work, and carried
+                // into the agent's next task they keep others out of files it no longer needs
+                let ending = matches!(status.as_deref(), Some("done" | "open" | "cancelled"));
+                let release: Vec<Body> = match holder.as_ref().filter(|_| ending) {
+                    Some(holder) if !crate::reactor::is_operator(holder) && !s.tasks.values().any(|x| x.id != id && x.status == "claimed" && x.assignee.as_ref().map(|a| s.same_family(a, holder)).unwrap_or(false)) => {
+                        s.claims.values().filter(|c| c.lease_ms > 0 && s.same_family(&c.agent, holder)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: c.agent.clone(), reason: format!("task {id} {}", status.clone().unwrap_or_default()), resource: c.resource.clone() }).collect()
                     }
-                    s.claims.values().filter(|c| c.lease_ms > 0 && s.same_family(&c.agent, &holder)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: c.agent.clone(), reason: format!("task {id} {}", status.clone().unwrap_or_default()), resource: c.resource.clone() }).collect()
-                })
-            } else {
-                vec![]
-            };
-            let freed = release.len();
-            let mut bodies = vec![Body::TaskChanged { id: id.clone(), status, assignee, note: ps(p, "note").map(|s| s.to_string()), by: agent.clone() }];
-            bodies.extend(release);
-            engine.commit(&agent, None, bodies)?;
+                    _ => vec![],
+                };
+                freed = release.len();
+                let mut bodies = vec![Body::TaskChanged { id: id.clone(), status: status.clone(), assignee, note: ps(p, "note").map(|s| s.to_string()), by: agent.clone() }];
+                bodies.extend(release);
+                bodies
+            })?;
+            if ev.is_empty() {
+                return Err(why);
+            }
             Ok(if freed > 0 { json!({"ok": true, "locks_released": freed}) } else { json!({"ok": true}) })
         }
         "task.list" => Ok(engine.read(|s| {

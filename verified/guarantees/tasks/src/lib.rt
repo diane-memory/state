@@ -1,0 +1,64 @@
+//! Guarantee 7: who may change a task, from State's `src/tasks.rs`, with the bodies character for
+//! character (`src/tasks_test.rs` checks it).
+
+#![targets("x86_64-linux")]
+
+/// A change to a task, as the decision sees it.
+#[derive(Clone, Copy)]
+pub struct Asked<'a> {
+    /// The task's status now.
+    pub status: &'a str,
+    /// An agent holds it: it is claimed or blocked, and assigned.
+    pub held: bool,
+    /// The caller is that agent, or of its session family.
+    pub mine: bool,
+    /// The caller is the human or the supervisor.
+    pub operator: bool,
+    /// Every task it depends on is done.
+    pub ready: bool,
+    /// The status asked for, if it changes.
+    pub to: Option<&'a str>,
+    /// The change names who holds the task (someone, or nobody).
+    pub names_holder: bool,
+    /// Someone holds the task after the change.
+    pub held_after: bool,
+}
+
+/// Whether two words are the same.
+#[total]
+pub fn same(a: &str, b: &str) -> bool
+    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+{
+    a == b
+}
+
+/// Whether the change may be recorded.
+#[total]
+pub fn allows(a: &Asked) -> bool
+    ensures { (result ≡ true) ↔ specs.Allows (specs.view a.now) }
+    ensures done_once { (result ≡ true) → specs.DoneOnce (specs.view a.now) }
+    ensures one_holder { (result ≡ true) → specs.OneHolder (specs.view a.now) }
+{
+    let changes = match a.to {
+        Some(_) => true,
+        None => a.names_holder,
+    };
+    // a done task stays done: it is done once, by whoever did it
+    if same(a.status, "done") {
+        return !changes;
+    }
+    // a task an agent holds changes hands, or ends, only by that agent, the human or the supervisor
+    if a.held && !a.mine && !a.operator && changes {
+        return false;
+    }
+    match a.to {
+        // a claimed task is held by someone, once the work it waits on is done
+        Some(to) => {
+            if same(to, "claimed") {
+                return a.held_after && (a.ready || a.operator);
+            }
+            true
+        }
+        None => true,
+    }
+}
