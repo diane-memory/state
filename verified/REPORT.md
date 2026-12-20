@@ -205,8 +205,10 @@ weren't, and proved or tested, one commit each, on branch `rattle/more`:
   expressions, which Rattle can't take, so this one is a property test: 20,000 generated keys of
   the 17 kinds in random surroundings leave no eight characters behind, and 5,000 lines of
   ordinary text pass unchanged. 14 broken versions are caught.
-- **Tasks** (guarantee 7, 0906f3d). `tasks::allows` decides every `task.update`, inside the step
-  that records it. Proved equal to the rule, with `done_once` and `one_holder`. Two findings: a
+- **Tasks** (guarantee 7, 0906f3d, ab47479). `tasks::allows` decides every `task.update`, inside
+  the step that records it: a held task is changed only by its holder's family, its creator's
+  (added at the owner's request), the human or the supervisor, and anyone may add a note. Proved
+  equal to the rule, with `done_once` and `one_holder`. Two findings: a
   race that recorded a task done twice, and agents changing tasks others held.
 - **Deadlocks** (guarantee 8, d24e542). `deadlock::told` replaces a depth-first search that told one
   chain of waits. Proved: told are exactly those in a cycle with the new wait, through chains of at
@@ -217,7 +219,7 @@ weren't, and proved or tested, one commit each, on branch `rattle/more`:
   source: only that decision and the operator's own `agent.wake` reach the code that starts a CLI.
 
 `bazel build //isolation //locktable //routing //pushing //tasks //deadlocks //waking` and the locks
-crate exit with 0, with no axioms. Broken versions refused by the new proofs: 13 for pushing, 9
+crate exit with 0, with no axioms. Broken versions refused by the new proofs: 13 for pushing, 12
 for tasks, 13 for deadlocks, 10 for waking; each of them, and the 14 of `redact`, also fails a
 test of State.
 

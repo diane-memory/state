@@ -235,8 +235,10 @@ on, or close it, while the holder went on working on it.
 *Input* (the kind of call the random test of guarantee 7 makes): `claude-b` sets to `done` a
 task `claude-a` holds, and it is recorded.
 
-*Fix.* A held task is changed only by its holder's session family, the human or a supervisor,
-and a claimed task always has a holder; `tasks::allows` is proved to say exactly that (0906f3d).
+*Fix.* A held task is changed only by its holder's session family, the session family that
+created it, the human or a supervisor, and anyone may add a note; a claimed task always has a
+holder. `tasks::allows` is proved to say exactly that (0906f3d; the creator added in
+ab47479).
 
 ### 18. Of several deadlocks a new wait closes, only one is told
 
