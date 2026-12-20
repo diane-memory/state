@@ -52,22 +52,15 @@ lookup, and one rule for whether a token works. What is left, each tested and no
 
 ## 4. Prove more of State
 
-Candidates, most valuable first; each is a pure decision State already makes or can be pulled out
-into one:
+Done in the fifth round (`REPORT.md`), guarantees 5 to 9: what an edge may push, secrets (a
+property test: Rattle has no regular expressions), tasks, deadlocks and wake. What is left of them:
 
-1. **What an edge may push** (`edge::body_ok`): an edge never pushes events about another
-   machine's agents or worktrees. This is the cloud's main trust boundary after `authorize`.
-2. **Secrets never enter the log** (`secrets::redact`): for the patterns State knows, no matching
-   secret survives redaction. Harder (it is pattern matching over text) but the most persuasive
-   to a security reviewer. If Rattle can't do it, a property test with generated secrets.
-3. **Tasks:** a claimed task is held by one agent at a time and is done at most once.
-4. **Deadlocks:** two agents waiting on each other's locks are always told, and nobody else is.
-5. **Wake:** an agent's CLI is restarted only on a request from the human or a supervisor.
-
-Each one follows the same pattern as the first four: a pure function in State, a verbatim copy in
-`verified/guarantees/<name>`, a specification written without reference to the code, property
-tests in State, broken versions that must be refused, and an entry in `GUARANTEES.md` and
-`docs/guarantees.md` with what stays trusted. Expect each to make a rule more exact than it was.
+- **Secrets:** a proof would need `redact` written without regular expressions, as a scanner over
+  bytes that Rattle can take; the 17 formats are simple enough for that.
+- **Wake:** that only `agent.wake` writes a request is a test over State's source, not a proof;
+  it would become one if the request were its own event kind that only that method can build.
+- **Edge pushes and wake:** what `edge::admitted` and `edge::wakes_to_start` gather from State
+  stays tested, not proved.
 
 ## 5. From guarantees to a standard
 

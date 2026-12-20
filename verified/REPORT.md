@@ -3,7 +3,8 @@
 Date: 2026-12-19 to 2026-12-20. The lock proof first, then four more guarantees
 ([below](#second-round-four-guarantees)), then the proofs extended to cover more of State's rules
 ([third round](#third-round-wider-statements)), then moved from models and decisions onto the
-functions State runs ([fourth round](#fourth-round-the-code-that-runs)). This report covers the
+functions State runs ([fourth round](#fourth-round-the-code-that-runs)), then five more of State's
+rules ([fifth round](#fifth-round-five-more-of-states-rules)). This report covers the
 proofs; what proving found in State's code, and how it was fixed, is in [`FINDINGS.md`](FINDINGS.md).
 
 ## Why
@@ -189,6 +190,48 @@ Measured along the way, without new agent runs:
   On the recorded case runs the reactor takes 21 to 76 ms per run, before and after.
 - **Tokens.** Whether a token works is one function, `cloud::token_works`, used by the token check
   and by the bindings, tested on every boundary.
+
+## Fifth round: five more of State's rules
+
+On 2026-12-20 five more rules, each a decision State makes, were made pure functions where they
+weren't, and proved or tested, one commit each, on branch `rattle/more`:
+
+- **What an edge may push** (guarantee 5, 6398004). `push::admits`, over what `edge::admitted`
+  gathers from State, replaces `allowed_from_edge` and `body_ok` and admits exactly what they did
+  (compared on 20,000 random events). Proved equal to the rule kind by kind, with two theorems: an
+  admitted event names no other machine's agent or worktree, and it is one of twelve kinds of fact,
+  never the request for a wake-up.
+- **Secrets never enter the log** (guarantee 6, 2864132). `secrets::redact` is built on regular
+  expressions, which Rattle can't take, so this one is a property test: 20,000 generated keys of
+  the 17 kinds in random surroundings leave no eight characters behind, and 5,000 lines of
+  ordinary text pass unchanged. 14 broken versions are caught.
+- **Tasks** (guarantee 7, 0906f3d). `tasks::allows` decides every `task.update`, inside the step
+  that records it. Proved equal to the rule, with `done_once` and `one_holder`. Two findings: a
+  race that recorded a task done twice, and agents changing tasks others held.
+- **Deadlocks** (guarantee 8, d24e542). `deadlock::told` replaces a depth-first search that told one
+  chain of waits. Proved: told are exactly those in a cycle with the new wait, through chains of at
+  most as many waits as there are; two sessions waiting for each other are both told.
+- **Wake** (guarantee 9, 0dd6484). `wakes::starts` is the edge's decision to start an agent's
+  CLI, taken out of the edge's loop unchanged. Proved: only for the request, asked and sent by the
+  human, a person or a supervisor, for an agent on the machine. A test checks all of State's
+  source: only that decision and the operator's own `agent.wake` reach the code that starts a CLI.
+
+`bazel build //isolation //locktable //routing //pushing //tasks //deadlocks //waking` and the locks
+crate exit with 0, with no axioms. Broken versions refused by the new proofs: 13 for pushing, 9
+for tasks, 13 for deadlocks, 10 for waking; each of them, and the 14 of `redact`, also fails a
+test of State.
+
+**Where the plan was off.**
+
+- Secrets couldn't be proved: Rattle has no regular expressions, and `redact` is a list of them.
+  A property test with generated keys was the fallback the plan named.
+- Tests written from the statement first missed some broken versions: the task test checked one
+  way only (missed 3 of 9), and the deadlock test always had the new wait among those gathered,
+  where running one round fewer or not counting a family as reaching itself changes nothing
+  (missed 2 of 13). Both now check what was missed; see `GUARANTEES.md`.
+- The wake guarantee depends on more than its decision: that the cloud records the sender a token
+  speaks for, and on a local daemon that the human's key stays the human's. Those stay tested and
+  trusted, and are written down as such.
 
 ## Next
 

@@ -42,6 +42,10 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 13 | A renewal pushed by an edge extends a lease that ran out | wrong result | 5678ef5 |
 | 14 | The reactor scans every conflict ever opened, on every overlap | speed | 88ac0da |
 | 15 | "A token still works" is written twice, in two SQL queries | could drift | b54243c |
+| 16 | Agents racing to finish one task get it recorded as done twice | race | 0906f3d |
+| 17 | Any agent can take, hand on or close a task another agent holds | open to misuse | 0906f3d |
+| 18 | Of several deadlocks a new wait closes, only one is told | wrong result | d24e542 |
+| 19 | An edge checks the worktree an event names for some kinds only | rule not exact | 6398004 |
 
 ## The findings
 
@@ -211,6 +215,51 @@ still holds. They agreed, but nothing kept them agreeing.
 
 *Fix.* One function, `cloud::token_works`, used by both and tested on every boundary (b54243c).
 
+### 16. Agents racing to finish one task get it recorded as done twice
+
+`task.update` read the task, decided, and then committed the change, in two steps. Agents that
+finished the same task at the same moment all read it as not done yet, and each recorded it done.
+
+*Input* (`tasks_test::racing_agents_finish_a_task_once`): eight agents mark one task done at
+once; in 3 of 200 races it was recorded as done twice.
+
+*Fix.* Whether a change is allowed is one pure function, `tasks::allows`, which `task.update` asks
+inside the step that records the change (`Engine::commit_if`); proved to keep a done task as it is
+(0906f3d).
+
+### 17. Any agent can take, hand on or close a task another agent holds
+
+Nothing in `task.update` checked who held a task: any agent could reassign it to itself, hand it
+on, or close it, while the holder went on working on it.
+
+*Input* (the kind of call the random test of guarantee 7 makes): `claude-b` sets to `done` a
+task `claude-a` holds, and it is recorded.
+
+*Fix.* A held task is changed only by its holder's session family, the human or a supervisor,
+and a claimed task always has a holder; `tasks::allows` is proved to say exactly that (0906f3d).
+
+### 18. Of several deadlocks a new wait closes, only one is told
+
+When a session was refused a lock, the reactor searched depth-first from the holder for a chain of
+waits back to the session refused, and told the families on the first chain it found. When the
+new wait closed more than one cycle, those on the others waited on, untold.
+
+*Input* (`deadlock_test`, from 20,000 random sets of waits): A starts waiting for H; H waits for B
+and for C, and both wait for A. The search follows one of H→B→A and H→C→A and tells the three
+on it; the fourth is stuck too and isn't told. Over 100 of the random sets have someone stuck that the old search didn't tell.
+
+*Fix.* `deadlock::told` tells every family the holder waits for and that waits for the session
+refused, proved equal to that (d24e542).
+
+### 19. An edge checks the worktree an event names for some kinds only
+
+The edge's rules for what it may push into a cloud workspace checked that a worktree an event
+names is on its own machine for some kinds of event and not others. The events of the other kinds
+name none today, so nothing could slip through, but the rule wasn't the one stated.
+
+*Fix.* `push::admits` checks the worktree for every kind, proved; it admits exactly what the old
+checks did on 20,000 random events (6398004).
+
 ## Smaller notes, no fix needed
 
 - `State::released` isn't in snapshots: only the reactor of the same step reads it.
@@ -220,3 +269,11 @@ still holds. They agreed, but nothing kept them agreeing.
 - The first recorded log doesn't catch every change of the fold: dropping the extension of a
   renewed lease goes unnoticed, because in the recording every renewal extends. It catches changed
   ownership and renamed events.
+- Of the 17 key formats `secrets::redact` knows, `sk-ant-` adds nothing: the `sk-` rule already
+  covers every such key. Its first property-test run found two rules the generator never isolated
+  (an `Authorization` header with a scheme other than `Bearer`, a `Bearer` token outside a
+  header); it makes both now (2864132).
+- `task.update` treats an empty `assignee` as absent (`ps` drops empty strings), so `"assignee": ""`
+  doesn't open a task; `"open": true` does.
+- The edge's decision to start an agent's CLI was the same before and after it became
+  `wakes::starts`: proving it found nothing to fix.
