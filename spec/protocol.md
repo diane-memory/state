@@ -383,6 +383,13 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   edge is this token (by name); for any other agent, only if no token spoke for it before or this
   one did. The first token to speak for an agent binds it; the binding MUST survive a restart of
   the server, and an agent bound to a token that was revoked, expired or went idle is free again.
+- **[AUTH-C10]** A session family (a session `<s>` and its subagents `<s>/<…>`, of one kind) belongs
+  to one token, as an agent does (AUTH-C4): the first token that names a session of the family, by
+  a hook or an edge's push, binds it. A hook from another token naming a session of that family
+  MUST be refused (403), and an edge's `agent_seen` for it MUST NOT be taken in. A hook whose
+  working directory is on an edge (`<machine>:/path`) MUST be refused (403) unless the token is
+  that edge. Without this, a token could join another's family, and with it its locks and tasks,
+  or place an agent where another machine's edge would act for it.
 - **[AUTH-C5]** For an allowed agent-token call the server MUST remove `by`, `force` and `others`
   from `params`, and `from` from a `note.send` (the note is then signed with the agent's label,
   M-NOTE-2), and set `params.agent` to the agent it speaks as. Other methods' `from` (such as

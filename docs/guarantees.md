@@ -34,7 +34,8 @@ swapped. These are State's two functions from `src/model.rs`, unchanged.
 
 In a shared workspace, a machine's agent token works only as that machine's agents. It can't
 pause, wake or freeze, decide for the human, or manage tokens; it can't speak as the human or the
-supervisor; and it can't speak for an agent that another token uses. A person's operator token
+supervisor; it can't speak for an agent that another token uses, pass itself off as a
+subagent of another token's session, or place an agent on another machine. A person's operator token
 pauses or wakes only that person's agents, only an admin makes admin tokens, and a role State
 doesn't know is refused.
 

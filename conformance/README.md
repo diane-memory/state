@@ -81,8 +81,8 @@ event schema.
 | Who hears of a change (guarantee 3) | ten sessions around one file: exactly the dependent's editor, the reader, the planner and the claim holder are told; not the author, its subagent, an ended reader or unrelated ones; a follow-up edit tells nobody again; a later reader is told once | local with `--shared-fs` |
 | MCP, edges (§8, §10) | handshake, tools, tool calls (an agent is not routed to operator methods), notifications; an edge speaks only for its machine | cloud |
 
-On State at this commit, 126 of the 129 requirements pass in at least one profile (local: 100
-pass, 28 skip as cloud-only; cloud: 113 pass, 15 skip as local-only). Not covered:
+On State at this commit, 127 of the 130 requirements pass in at least one profile (local: 100
+pass, 29 skip as cloud-only; cloud: 114 pass, 15 skip as local-only). Not covered:
 
 - **HOOK-2** (the hook command never blocks the agent): a property of the command an agent's
   tool runs, not of the server; State's `state-hook` is tested in its own crate.

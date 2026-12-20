@@ -290,6 +290,20 @@ def an_agent_belongs_to_the_first_token_that_used_it(srv):
     expect(r["agent"] == f"codex-{other[1]}", f"default agent of a token: {r}")
 
 
+@check("AUTH-C10", "G-TABLE-1", "G-ACCESS-3", profiles=("cloud",))
+def a_session_family_and_a_machine_belong_to_one_token(srv):
+    a = srv.agent()
+    other, other_name = srv.token("machine", "agent")
+    r = srv.hook(a.kind, {"hook_event_name": "SessionStart", "session_id": a.parent_session + "/x", "cwd": a.cwd}, other)
+    expect(r.status == 403, f"another token joined a session family: {r!r}")
+    sub = srv.hook(a.kind, {"hook_event_name": "SessionStart", "session_id": a.parent_session + "/own", "cwd": a.cwd}, a.token)
+    expect(sub.status == 200, f"the family's own token: {sub!r}")
+    r = srv.hook(a.kind, {"hook_event_name": "SessionStart", "session_id": srv.uniq("sess"), "cwd": f"{a.token_name}:/tmp"}, other)
+    expect(r.status == 403, f"a token placed an agent on another machine: {r!r}")
+    r = srv.hook(a.kind, {"hook_event_name": "SessionStart", "session_id": srv.uniq("sess"), "cwd": f"{other_name}:/tmp"}, other)
+    expect(r.status == 200, f"a token on its own machine: {r!r}")
+
+
 class Raw:
     def __init__(self, token):
         self.token = token

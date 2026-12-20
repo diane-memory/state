@@ -666,6 +666,33 @@ fn edge_of(cwd: &str) -> Option<&str> {
     cwd.split_once(":/").map(|(e, _)| e).filter(|e| !e.is_empty() && !e.contains('/'))
 }
 
+/// Drops from an edge's push the sessions whose family another token holds (`Cloud::bind_family`).
+fn family_filter(c: &Cloud, ws: &str, edge: &str, body: &mut Value) -> usize {
+    let mut dropped = 0;
+    for b in body["batches"].as_array_mut().into_iter().flatten() {
+        if let Some(bodies) = b["bodies"].as_array_mut() {
+            let n = bodies.len();
+            bodies.retain(|x| {
+                if x["type"] != "agent_seen" {
+                    return true;
+                }
+                let (kind, session) = (x["kind"].as_str().unwrap_or(""), x["session"].as_str().unwrap_or(""));
+                session.is_empty() || c.bind_family(ws, edge, kind, session).is_ok()
+            });
+            dropped += n - bodies.len();
+        }
+    }
+    dropped
+}
+
+/// The machine a hook payload's working directory names, if it is on an edge: every field a
+/// supported agent kind takes its working directory from.
+fn payload_edge(body: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let found = [&v["cwd"], &v["workspacePaths"][0], &v["workspace_roots"][0]].into_iter().filter_map(|x| x.as_str()).find_map(|c| edge_of(c).map(str::to_string));
+    found
+}
+
 impl Cloud {
     /// May this token speak for `agent`? An agent on an edge belongs to that edge's token; any
     /// other agent belongs to the first token that used it (`access::speaks_for` decides).
@@ -674,19 +701,31 @@ impl Cloud {
             return Err(refusal_text(Refusal::Reserved, agent));
         }
         let edge = e.read(|s| s.agents.get(agent).and_then(|a| edge_of(&a.cwd).map(str::to_string)));
+        self.bind_key(ws, token_name, agent, edge.as_deref()).map_err(|r| refusal_text(r, agent))
+    }
+
+    /// May this token speak for the session family of `session` (a session and its subagents,
+    /// `<session>/<subagent>`)? State lets a family share its locks, tasks and notices, so a family
+    /// belongs to one token, like an agent: the first that used it. Without this, a token could
+    /// name its session after another token's (`<their session>/x`) and join that family.
+    pub fn bind_family(&self, ws: &str, token_name: &str, kind: &str, session: &str) -> Result<(), String> {
+        let family = session.split('/').next().unwrap_or(session);
+        let key = format!("family:{kind}:{family}");
+        self.bind_key(ws, token_name, &key, None).map_err(|_| format!("session {family} belongs to another token"))
+    }
+
+    /// The one binding step: `access::speaks_for` decides, and a first use binds `key` (an agent id
+    /// or a session family) to the token, in memory and in the database.
+    fn bind_key(&self, ws: &str, token_name: &str, key: &str, edge: Option<&str>) -> Result<(), Refusal> {
         let mut owners = self.owners.lock().unwrap();
-        let key = (ws.to_string(), agent.to_string());
-        self.release_if_dead(&mut owners, &key, token_name);
-        match access::speaks_for(token_name, edge.as_deref(), owners.get(&key).map(String::as_str)) {
-            Ok(bind) => {
-                if bind {
-                    self.remember_binding(ws, agent, token_name);
-                    owners.insert(key, token_name.to_string());
-                }
-                Ok(())
-            }
-            Err(r) => Err(refusal_text(r, agent)),
+        let k = (ws.to_string(), key.to_string());
+        self.release_if_dead(&mut owners, &k, token_name);
+        let bind = access::speaks_for(token_name, edge, owners.get(&k).map(String::as_str))?;
+        if bind {
+            self.remember_binding(ws, key, token_name);
+            owners.insert(k, token_name.to_string());
         }
+        Ok(())
     }
 
     /// An agent bound to a token that no longer works (revoked, expired, idle) is free again: after
@@ -874,7 +913,20 @@ async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>,
         return deny(StatusCode::BAD_REQUEST, "unknown agent kind");
     }
     // a payload State ignores (unreadable, no session) speaks for no agent and binds nothing
-    let agent = crate::hooks::session_of(&kind, &body).map(|s| crate::hooks::agent_id(&kind, &s));
+    let session = crate::hooks::session_of(&kind, &body);
+    let agent = session.as_ref().map(|s| crate::hooks::agent_id(&kind, s));
+    // a working directory on an edge (`<machine>:/path`) belongs to that machine's token: another
+    // token can't place an agent there, where that machine's edge would act for it
+    if let Some(m) = payload_edge(&body) {
+        if let Err(r) = access::speaks_for(&info.name, Some(&m), None) {
+            return deny(StatusCode::FORBIDDEN, &refusal_text(r, &format!("{m}:")));
+        }
+    }
+    if let Some(s) = &session {
+        if let Err(m) = c.bind_family(&ws, &info.name, &kind, s) {
+            return deny(StatusCode::FORBIDDEN, &m);
+        }
+    }
     if let Some(a) = &agent {
         if let Err(m) = c.bind_agent(&e, &ws, &info.name, a) {
             return deny(StatusCode::FORBIDDEN, &m);
@@ -899,8 +951,15 @@ async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, Stri
         Err(r) => return r,
     };
     let edge = info.name.clone();
+    let mut body = body;
+    // a session family belongs to one token, an edge's as a hook's: a session this machine names
+    // after another token's is not taken in, and counts as refused
+    let dropped = if what == "push" { family_filter(&c, &ws, &edge, &mut body) } else { 0 };
     let res = tokio::task::spawn_blocking(move || match what.as_str() {
-        "push" => crate::edge::push(&e, &edge, &body).map(|v| {
+        "push" => crate::edge::push(&e, &edge, &body).map(|mut v| {
+            if dropped > 0 {
+                v["refused"] = json!(v["refused"].as_u64().unwrap_or(0) + dropped as u64);
+            }
             // the agents this machine introduced belong to the person who connected it
             if let (Some(o), Some(n)) = (&info.owner, &info.owner_name) {
                 let fresh: Vec<Body> = v["seen"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).filter(|a| e.read(|s| s.agents.get(*a).map(|x| x.owner.as_deref() != Some(o)).unwrap_or(false))).map(|a| Body::AgentOwner { agent: a.to_string(), owner: o.clone(), owner_name: n.clone() }).collect();

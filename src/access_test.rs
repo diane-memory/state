@@ -471,3 +471,30 @@ fn a_revoked_tokens_agents_are_free_again() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// A session family (a session and its subagents, which share locks, tasks and notices) belongs
+/// to the first token that used it: another token can't join it by naming its session
+/// `<their session>/x`, before or after a restart, and a revoked token's families are free again.
+#[test]
+fn a_session_family_belongs_to_one_token() {
+    let tmp = std::env::temp_dir().join(format!("state-access-family-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let ws = {
+        let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
+        let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+        assert!(c.bind_family(&ws, "alice", "claude", "s-alice").is_ok());
+        assert!(c.bind_family(&ws, "alice", "claude", "s-alice/sub-1").is_ok(), "the owner's own subagent");
+        assert!(c.bind_family(&ws, "bob", "claude", "s-alice/x").is_err(), "another token joins the family");
+        assert!(c.bind_family(&ws, "bob", "claude", "s-alice").is_err());
+        // bob's family named first: alice can't join it either
+        assert!(c.bind_family(&ws, "bob", "claude", "s-bob/x").is_ok());
+        assert!(c.bind_family(&ws, "alice", "claude", "s-bob").is_err());
+        // a family is per kind, as State groups it
+        assert!(c.bind_family(&ws, "bob", "codex", "s-alice").is_ok());
+        ws
+    };
+    let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
+    assert!(c.bind_family(&ws, "bob", "claude", "s-alice/y").is_err(), "after a restart");
+    assert!(c.bind_family(&ws, "alice", "claude", "s-alice/sub-2").is_ok());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
