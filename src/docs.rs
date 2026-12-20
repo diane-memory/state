@@ -78,8 +78,8 @@ fn rewrite(dest: &str) -> String {
         Some(p) if PAGES.iter().any(|(s, _, _)| *s == p) => format!("/docs/{p}{frag}"),
         Some("../README") => format!("/docs{frag}"),
         _ => match dest.strip_prefix("../") {
-            Some(rest) => format!("https://github.com/diane-memory/state/blob/main/{rest}"),
-            None => format!("https://github.com/diane-memory/state/blob/main/docs/{dest}"),
+            Some(rest) => format!("https://github.com/one-state/state/blob/main/{rest}"),
+            None => format!("https://github.com/one-state/state/blob/main/docs/{dest}"),
         },
     }
 }

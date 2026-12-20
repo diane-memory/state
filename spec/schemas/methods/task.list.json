@@ -1,6 +1,6 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "https://github.com/diane-memory/state/spec/schemas/methods/task.list.json",
+ "$id": "https://github.com/one-state/state/spec/schemas/methods/task.list.json",
  "title": "State protocol 0.1: task.list",
  "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
  "$defs": {
@@ -15,7 +15,7 @@
   "result": {
    "type": "array",
    "items": {
-    "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Task"
+    "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Task"
    }
   }
  }

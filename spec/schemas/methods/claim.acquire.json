@@ -1,6 +1,6 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "https://github.com/diane-memory/state/spec/schemas/methods/claim.acquire.json",
+ "$id": "https://github.com/one-state/state/spec/schemas/methods/claim.acquire.json",
  "title": "State protocol 0.1: claim.acquire",
  "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
  "$defs": {
