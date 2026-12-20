@@ -12,7 +12,18 @@ pub const SCHEMA_VERSION: u16 = 1;
 pub type Seq = u64;
 pub type Ms = i64;
 
+#[cfg(test)]
+thread_local! {
+    /// A test's clock, on its own thread: events it commits carry this time instead of the wall
+    /// clock's.
+    pub static TEST_NOW: std::cell::Cell<Option<Ms>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn now_ms() -> Ms {
+    #[cfg(test)]
+    if let Some(t) = TEST_NOW.with(|c| c.get()) {
+        return t;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -819,7 +830,7 @@ impl State {
             }
             Body::ClaimRenewed { id, agent, expires } => {
                 if let Some(c) = self.claims.get_mut(id) {
-                    c.expires = c.expires.max(*expires);
+                    c.expires = crate::locktable::renewed(c.expires, *expires, ts);
                 }
                 if let Some(a) = self.agents.get_mut(agent) {
                     a.last_seen = a.last_seen.max(ts);

@@ -1,6 +1,8 @@
-//! Guarantee 2: the lock table. `blocks` is State's check, from `src/locktable.rs`, with its body
-//! character for character (`src/locktable_test.rs` in State checks this). `Held`, `keeps_out` and
-//! `admits` are the model's: a claim in the table, and the check of a new claim against each.
+//! Guarantee 2: the lock table. Every function and `Held` are State's, from `src/locktable.rs`,
+//! character for character (`src/locktable_test.rs` in State checks this): the check that
+//! `claim.acquire` makes of a new claim against each claim held (`blocks`, `keeps_out`, `admits`),
+//! the rule that renews a lease on its session's activity (`renews`), and what the fold does with
+//! a renewal (`renewed`).
 
 #![targets("x86_64-linux")]
 
@@ -25,17 +27,31 @@ pub fn blocks(same_family: bool, held_expires: i64, now: i64, held_resource: &st
 #[total]
 pub fn renews(lease_ms: i64, expires: i64, now: i64, waited: bool) -> bool
     requires { pos 0 ≤ℤ now }
-    ensures { (result ≡ true) → specs.Live now (record { family = 0; resource = []; mode = []; serial = false; operator = false; expires = expires; }) }
+    ensures { (result ≡ true) → specs.Live now (record { family = []; resource = []; mode = []; serial = false; operator = false; expires = expires; }) }
 {
     lease_ms > 0 && expires > now && expires - now < lease_ms / 2 && !waited
 }
 
-/// A claim in the table, as the model sees it: its holder's session family, its resource and mode,
-/// whether that resource is serial, whether its holder is the human or the supervisor, and when it
-/// expires.
+/// What becomes of a claim's expiry when a renewal asks for `asked` at `now`: a claim that still
+/// lives gets the later of the two; one that ran out keeps its expiry, and the tick frees it. Every
+/// renewal goes through here in the fold, whoever sent it (this daemon's hooks, or an edge).
+#[total]
+pub fn renewed(expires: i64, asked: i64, now: i64) -> i64
+    ensures { (result ≡ expires) ⊎ specs.Live now (record { family = []; resource = []; mode = []; serial = false; operator = false; expires = expires; }) }
+{
+    if expires > now && asked > expires {
+        asked
+    } else {
+        expires
+    }
+}
+
+/// A claim in the table, as the check sees it: its holder's session family (`State::family_key`),
+/// its resource and mode, whether that resource is serial, whether its holder is the human or the
+/// supervisor, and when it expires.
 #[derive(Clone, Copy)]
 pub struct Held<'a> {
-    pub family: u64,
+    pub family: &'a str,
     pub resource: &'a str,
     pub mode: &'a str,
     pub serial: bool,

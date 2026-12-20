@@ -50,3 +50,17 @@ renewal_keeps now e (x ∷ xs) ys c lc ex =
         ]
     , renewal_keeps now e xs ys c lc ex.1
     )
+
+-- `claim.acquire` checks each claim of a call against the table as it was (`t`); by the time a
+-- claim joins (`t'`), the call may have released the claimant's own claim on that resource and
+-- added its other claims. What is in the table then was in it before, or is of the claimant's own
+-- family, which never keeps it out: the claim still joins without a conflict.
+pub acquire_keeps : (now : ℤ) (t t' : List Claim) (c : Claim)
+    → Exclusive now t' → Admits t c now
+    → ((d : Claim) → Mem d t' → Mem d t ⊎ (d.family ≡ c.family))
+    → Exclusive now (t' ++ (c ∷ []))
+acquire_keeps now t t' c ex adm sub =
+    admitted_keeps now t' c ex (λ held m k. elim (sub held m) [
+        | inl old ↦ adm held old k
+        | inr same ↦ k.0 same
+      ])

@@ -7,7 +7,8 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from RattleGenerated.Prelude use Bool, false, refl, true, ◌↔◌, ◌≡◌
 from std.Path use subst, sym, ◌∙◌
 from std.Bool use false≢true
-from Rattle.locktable.crate.needs use admits-returns-goal, admits-returns-then-keeps_out-goal
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.locktable.crate.needs use admits-returns-goal, admits-returns-then-keeps_out-goal, keeps_out-returns-goal
 from Rattle.locktable.specs use KeepsOut, view
 from Rattle.locktable.crate.proofs.Lists use index_mem, mem_index
 
@@ -18,6 +19,23 @@ said_yes e p = (λ _. p, λ _. e)
 
 said_no : {x : Bool} {P : Type 0} → x ≡ false → (P → ⊥) → ((x ≡ true) ↔ P)
 said_no e n = (λ t. absurd (false≢true (sym e ∙ t)), λ p. absurd (n p))
+
+not_true : (x : Bool) → (x ≡ true → ⊥) → x ≡ false
+not_true false n = refl
+not_true true n = absurd (n refl)
+
+-- The families are compared as text: equal exactly when they are the same family key.
+pub keeps_out-returns {𝓁} : keeps_out-returns-goal {𝓁}
+keeps_out-returns known =
+    let a = known.args.held.now.family.now in
+    let b = known.args.claim.now.family.now in
+    let same = text_eq-eq a b in
+    let bl = known.blocks.ensures.value in
+    ( λ t. let x = bl.0 t in
+          ( λ e. false≢true (sym x.0 ∙ known.eq.ensures.value ∙ same.1 e), x.1, x.2, x.3, grind_qf only (x.4, known.after-if-operator) )
+    , λ k. bl.1
+          ( not_true known.eq.result (λ t. k.0 (same.0 (sym known.eq.ensures.value ∙ t))), k.1, k.2, k.3, grind_qf only (k.4, known.after-if-operator) )
+    )
 
 -- A claim keeps the new one out: the table doesn't admit it.
 pub admits-returns-then-keeps_out {𝓁} : admits-returns-then-keeps_out-goal {𝓁}

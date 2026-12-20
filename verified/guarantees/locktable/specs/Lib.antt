@@ -20,7 +20,7 @@ Blocks same_family held_expires now held_resource resource held_mode mode binds 
 
 -- A claim, as the theorem sees it.
 pub record Claim : Type 0 where
-  pub family : ℕ
+  pub family : List ℕ
   pub resource : List ℕ
   pub mode : List ℕ
   pub serial : Bool
@@ -28,7 +28,7 @@ pub record Claim : Type 0 where
   pub expires : ℤ
 
 abbrev pub view : Held → Claim
-view h = record { family = h.family; resource = h.resource.now; mode = h.mode.now; serial = h.serial; operator = h.operator; expires = h.expires; }
+view h = record { family = h.family.now; resource = h.resource.now; mode = h.mode.now; serial = h.serial; operator = h.operator; expires = h.expires; }
 
 -- What binds a lock: the older claim's holder is the human or the supervisor, or either resource
 -- is serial.

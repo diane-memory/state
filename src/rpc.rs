@@ -945,15 +945,17 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn claim_bodies(s: &State, agent: &str, resources: &[String], mode: &str, ttl: i64, operator: bool, force: bool, reason: &str, now: Ms, denied: &mut Vec<Value>, waits: &mut Vec<Body>) -> Vec<Body> {
     let mut bodies = Vec::new();
+    // the table as the check sees it: each claim with its holder's family; the agent's own
+    // subagents (and its parent) share its locks; on code git merges, a lock tells the others who
+    // works there and stops nobody
+    let families: Vec<String> = s.claims.values().map(|c| s.family_key(&c.agent)).collect();
+    let table: Vec<crate::locktable::Held> = s.claims.values().zip(&families).map(|(c, f)| crate::locktable::Held { family: f, resource: &c.resource, mode: &c.mode, serial: crate::model::serial(&c.resource), operator: crate::reactor::is_operator(&c.agent), expires: c.expires }).collect();
+    let mine = s.family_key(agent);
     for r in resources {
-        // the agent's own subagents (and its parent) share its locks; on code git merges, a lock
-        // tells the others who works there and stops nobody
-        let blockers: Vec<&Claim> = s
-            .claims
-            .values()
-            .filter(|c| crate::locktable::blocks(s.same_family(&c.agent, agent), c.expires, now, &c.resource, r, &c.mode, mode, crate::reactor::is_operator(&c.agent) || crate::model::serial(r) || crate::model::serial(&c.resource)))
-            .collect();
-        if !blockers.is_empty() && !force {
+        let claim = crate::locktable::Held { family: &mine, resource: r, mode, serial: crate::model::serial(r), operator, expires: now + ttl * 1000 };
+        // the decision is `admits`; who keeps it out is only for the answer
+        if !crate::locktable::admits(&table, &claim, now) && !force {
+            let blockers = s.claims.values().zip(&table).filter(|(_, held)| crate::locktable::keeps_out(held, &claim, now)).map(|(c, _)| c);
             for b in blockers {
                 let mins = ((b.expires - now) / 60_000).max(1);
                 denied.push(json!({"resource": r, "held_by": s.agent_label(&b.agent), "claim": b.id, "mode": b.mode, "reason": b.reason, "expires_in_min": mins, "renewed_while_active": b.lease_ms > 0}));

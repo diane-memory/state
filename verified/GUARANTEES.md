@@ -10,7 +10,7 @@ verified as a whole: it lists which parts of its logic are formally proved, and 
 |---|---|---|
 | 0 | [Two claims conflict exactly when some file is covered by both](#0-lock-overlap) | Proved |
 | 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
-| 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved over a model that is tested against State |
+| 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State takes on its table, by the functions it runs; that there are no other steps is tested |
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Partly: the decisions proved, the routing tested against an exact statement; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a log recorded by an earlier build; not proved |
 
@@ -103,19 +103,20 @@ both hold a migration, a lockfile, a generated or binary file, a resource that i
 anything the human or the supervisor froze. On code that git merges a lock only tells the others
 who works there, so two sessions may hold it; a session shares its locks with its own subagents.
 
-**Where.** `claim.acquire` checks a new claim against every claim in the table with
-[`locktable::blocks`](../src/locktable.rs), and either appends all of the call's claims or none
-(`rpc::claim_bodies`, pulled out of `claim_acquire` unchanged). The fold (`State::apply`) inserts
-what it is given and checks nothing: the invariant is kept by the one place that makes claims, not
-by the table. The proof is in [`guarantees/locktable`](guarantees/locktable).
+**Where.** The lock table's rules are pure functions in [`locktable.rs`](../src/locktable.rs),
+and State runs them: `claim.acquire` (`rpc::claim_bodies`) sees the table as a list of `Held`
+claims and lets a claim in only if `admits` says so, then appends all of the call's claims or none;
+a session's activity renews its lease only if `renews` says so (`hooks::renewals`); and the fold
+(`State::apply`) changes a claim's expiry on a renewal only through `renewed`, whoever sent the
+renewal. Claims otherwise leave the table (a release, the tick). The proof is in
+[`guarantees/locktable`](guarantees/locktable).
 
-**Approach: a model.** Rattle can't state the invariant over `State` itself: its `claims` is a
-`BTreeMap` of structs with `String`s and a map of waiters, and the steps that change it are spread
-over `rpc`, `hooks`, the engine's tick and the fold. So the proof is about a model: the table as a
-list of claims, oldest first, each with its session family, resource, mode, expiry, whether its
-resource is serial and whether its holder is the human or the supervisor. The check is State's own
-`blocks` (verbatim); the model's `keeps_out` and `admits` call it as `claim_bodies` does. A test
-runs the model next to State's real `claim_bodies`, events, fold and tick.
+**What Rattle sees.** The functions above, copied character for character, with `Held` as State
+builds it: the holder's session family (`State::family_key`), the resource and mode, whether the
+resource is serial, whether the holder is the human or the supervisor, and the expiry. The
+invariant is stated over the table as a list of claims, oldest first. State keeps its claims in a
+`BTreeMap` by id, which Rattle can't hold with State's own claim type (strings, a map of waiters);
+what the proof covers is every step State takes on it, each made by a proved function.
 
 **The theorems** (`locktable/src/lib.rt`, `locktable/specs/Lib.antt`, `locktable/proofs/Table.antt`).
 Two claims *conflict*, the older first, when their families differ, some resource is covered by
@@ -125,56 +126,59 @@ table conflict while both live at `now` (expiry after `now`).
 
 | Statement | |
 |---|---|
-| `blocks` | true exactly when the holder is of another family, its claim lives, the resources overlap, one is exclusive and the lock binds |
-| `keeps_out`, `admits` | `admits` is true exactly when no claim in the table keeps the new one out |
+| `blocks`, `keeps_out` | a held claim keeps a new one out exactly when its holder is of another family, it lives, the resources overlap, one is exclusive and the lock binds |
+| `admits` | true exactly when no claim in the table keeps the new one out (`Admits`) |
+| `acquire_keeps` | a claim that `admits` let in against the table as it was joins the table as it is when the call's events are folded (by then the call may have released the claimant's own claim on that resource and added its other claims) without a conflict |
 | `admitted_keeps` | `Exclusive now t` and `Admits t c now` → `Exclusive now (t ++ [c])` |
-| `later_keeps` | `Exclusive now t` and `now ≤ later` → `Exclusive later t` |
-| `removal_keeps` | taking any claim out (a release, the tick) keeps `Exclusive now` |
+| `renews` | the rule for renewing a lease on its session's activity says yes only for a lease that lives at `now` (for a clock after 1970; otherwise `expires - now` could overflow) |
+| `renewed` | the fold changes a claim's expiry only if the claim lives at the renewal's time |
 | `renewal_keeps` | a claim that lives at `now` gets any new expiry: `Exclusive now` still holds |
-| `renews` | State's rule for renewing a lease on its session's activity (`locktable::renews`, verbatim) answers yes only for a lease that lives at `now` (for a clock after 1970; Rattle found that `expires - now` could overflow otherwise), so every renewal it makes is one `renewal_keeps` covers |
+| `removal_keeps` | taking any claim out (a release, the tick) keeps `Exclusive now` |
+| `later_keeps` | `Exclusive now t` and `now ≤ later` → `Exclusive later t` |
 
-So from an empty table, every run of these steps keeps the invariant: State's claims, as the model
-sees them, never hold a conflict between two live claims.
+So from an empty table, every step State takes on its claims keeps the invariant: State's table
+never holds a conflict between two live claims.
 
 **Proved.** `bazel build //locktable` exits with 0, with no axioms. Refused on purpose: a check
 without the liveness test, one that needs both claims exclusive, one where the human's lock
-doesn't bind, one that compares families the wrong way round, and a loop that skips the last claim;
-`renews` without its liveness test, and one that renews a lease ending at this very moment.
+doesn't bind, one that compares families the wrong way round (in `blocks`, and in `keeps_out`), a
+loop that skips the last claim; `renews` without its liveness test or for a lease ending at this
+very moment; `renewed` extending a claim that ran out, or one ending at this very moment.
 
 **Tested** (`src/locktable_test.rs`, `src/e2e_test.rs`):
 
-- `rattle_copy_is_verbatim`: `blocks` is State's; `Held`, `keeps_out` and `admits` in the test are
-  the ones Rattle proves.
-- `the_model_is_states_table_and_the_invariant_holds`: 4,000 random steps over five agents (two
-  sessions of one kind, a subagent, one session id under another kind), the human, the
-  supervisor and an agent State hasn't seen, on serial files, code files, patterns over both and a
-  resource that is no file. Claims go through State's `claim_bodies` and `commit_if`; releases
-  and ticks through State's events; renewals of any lease, live or run out, by State's own rule
-  (`renews`), which must turn down the ones that ran out (about 120 per run; without the liveness test it
-  fails at step 42). After every step the model's table is
-  State's, claim for claim with its expiry; the model admits exactly what State grants; and the
-  invariant holds. The run grants about 1,600 claims, refuses about 700, and has about 450 moments
-  where two sessions share a code file, which is allowed. Changing the model's check, or the
-  invariant, makes it fail.
+- `rattle_copy_is_verbatim`: `blocks`, `keeps_out`, `admits`, `renews`, `renewed` and `Held` are
+  State's.
+- `states_table_keeps_the_invariant`: 4,000 random steps over five agents (two sessions of one
+  kind, a subagent, one session id under another kind), the human, the supervisor and an agent
+  State hasn't seen, on serial files, code files, patterns over both and a resource that is no
+  file, on a clock the test sets. Claims go through State's `claim_bodies` and `commit_if`;
+  releases, ticks and renewals through State's events, renewals of any lease, live or run out,
+  either by State's rule or sent as is (as an edge's arrive). After every step State's own table,
+  oldest first, satisfies the invariant as Rattle states it, with families compared by
+  `State::same_family`; State grants a claim exactly when the statement of the check says so; and
+  a renewal extends exactly the live claims. A run grants about 1,670 claims, refuses about 760,
+  renews about 130 live leases and turns down about 90 that ran out, and has about 500 moments
+  where two sessions share a code file, which is allowed. The fold extending any claim, a check
+  where every lock binds, or `admits` skipping the last claim makes it fail.
 - `a_lease_that_ran_out_is_not_revived_over_a_newer_claim`: a lease that ran out a second ago
   isn't renewed by its owner's next tool call once another session took the migration.
 
 **What stays trusted.**
 
-- That the model's step is State's: claims made only by `claim_bodies` (also for `lock.freeze`),
-  and the table otherwise changed only by releases, the tick and renewals. The random test checks
-  this for those paths; it is not proved.
-- `same_family` as an equivalence: the model gives each agent a family, State compares two agents
-  (`a == b`, or the same session family and kind). A claim's family is read when it is checked.
-  Families only ever merge (an agent State didn't know joins its session's family when it is seen;
-  agents are never removed, and an agent's id comes from its kind and session), and a merge can't
-  make two claims conflict, so this holds.
+- That these are the only steps on the table: claims are made only by `claim_bodies` (also for
+  `lock.freeze`), between the check and the append nothing else commits (`commit_if` holds the
+  writer lock), and otherwise claims only leave. The tests check it; it is not proved.
+- How State builds a `Held`: `State::family_key` (tested to be equal exactly when `same_family`
+  says so), `serial` and `is_operator`. A claim's family is read when it is checked. Families only
+  ever merge (an agent State didn't know joins its session's family when it is seen; agents are
+  never removed, and an agent's id comes from its kind and session), and a merge can't make two
+  claims conflict.
 - That `STATE_LOCKS` doesn't change while claims are held: with `STATE_LOCKS=all` every lock binds,
   and `serial` reads it.
 - The human's freeze (`lock.freeze`) takes its lock with `force`, on purpose: the human gets the
   lock, and older claims stay beside it. No agent can pass `force`: without the operator key it is
   dropped, locally and in the cloud.
-- `serial` and `is_operator`, which the model takes as facts of each claim.
 - Rattle's trusted base, as for guarantee 0.
 
 ## 3. Who hears of a change

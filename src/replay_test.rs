@@ -29,8 +29,9 @@ fn apply_reads_nothing_but_the_state_and_the_event() {
         assert!(!apply.contains(word), "State::apply uses `{word}`");
     }
     // apply calls no free function of another module (its own in model.rs, such as
-    // `unacked_by_key`, are under the checks below), only methods of containers and constructors
-    let calls: Vec<&str> = apply.match_indices("crate::").map(|(i, _)| &apply[i..(i + 40).min(apply.len())]).collect();
+    // `unacked_by_key`, are under the checks below), only methods of containers and constructors,
+    // and the lock table's rules in `locktable.rs`, which Rattle proves total and pure
+    let calls: Vec<&str> = apply.match_indices("crate::").map(|(i, _)| &apply[i..(i + 40).min(apply.len())]).filter(|c| !c.starts_with("crate::locktable::")).collect();
     assert!(calls.is_empty(), "State::apply calls out: {calls:?}");
     // the methods it calls are the standard library's, on containers, strings and options: a new
     // one is reviewed and added here
