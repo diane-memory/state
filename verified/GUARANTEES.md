@@ -12,6 +12,7 @@ verified as a whole: it lists which parts of its logic are formally proved, and 
 | 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
 | 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Partly: proved over a model that is tested against State; one gap |
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Partly: the decisions proved, the routing tested against an exact statement; not "exactly" in the everyday sense |
+| 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source; not proved |
 
 ## 0. Lock overlap
 
@@ -256,6 +257,66 @@ touch there is recent; changes come from no copy).
 - *Performance.* With claims on broad patterns held by hundreds of agents in one workspace, the fold
   slows down sharply as notifications accumulate: one random run of 30 rounds in one workspace took
   186 s in a debug build. Not a correctness gap; noted for the follow-ups.
+
+## 4. Replay is deterministic
+
+**What it means.** State's state is the fold of its event log. Restarting the daemon, recovering
+from a snapshot, or opening the same log on another machine with the same build gives back the
+state the daemon had: the same agents, claims, conflicts, notifications and the rest.
+
+**Where.** `State::apply` (`src/model.rs`) folds one event into the state. The engine applies each
+event as it commits it (`commit_locked`), writes the step to the log, and every 2,000 events saves
+a snapshot of the state as JSON; on start `Log::recover` loads the latest snapshot and applies the
+events after it. The reactor is not replayed: what it derives is logged as events of its own, so
+replay never reads the index, git or the clock.
+
+**Why it holds.** `apply` is a function of the state and the event alone: it reads the event's own
+`ts` and `seq`, never the clock, the environment or a random source; it calls no function outside
+the state's own containers; and every container in the state is a `BTreeMap`, `BTreeSet`, `Vec`
+or `VecDeque`, which iterate in a fixed order. So the same events, in the same order, give the
+same state.
+
+**Not proved, and why.** `apply` is 280 lines over `BTreeMap`s of structs with `String`s,
+`VecDeque`s and serde; Rattle's library has none of those, and the statement is about the log and
+snapshots as stored, which is serialization, not logic. Every function proved in Rattle (guarantees
+0 to 3) is deterministic by construction, but that says nothing about `apply`.
+
+**Tested** (`src/replay_test.rs`):
+
+- `apply_reads_nothing_but_the_state_and_the_event`: the source of `apply` has no clock, no
+  environment, no randomness, no statics, no file or process access, no interior mutability and no
+  call out of the module, and calls only known methods of the standard library; `model.rs` has no
+  hash-ordered container. A clock read planted in `apply`
+  fails it.
+- `every_way_of_rebuilding_the_state_gives_the_same_state`: 1,500 random steps through the engine
+  (touches with file versions, contract changes, claims and releases through `rpc`, leases that run
+  out and the tick, intentions, tasks, decisions, memories, notes, declared edges), with the
+  reactor running and snapshots taken along the way: more than 3,000 events of at least 15 kinds.
+  Then the state is rebuilt five ways, and each is the live state, compared as JSON: the log read
+  back from SQLite and folded from nothing; the same twice; `Log::recover` (the latest snapshot and
+  the events after it); a snapshot taken at five points, written and read back, then the rest of
+  the log; and a second engine opened on the same log. The clock read planted in `apply` fails it
+  too.
+
+**What stays trusted.** The source check is a text search, not a proof: that `apply` calls only
+the standard library's methods on containers, strings and options (the test lists the 36 it uses,
+and fails on a new one), and that those are deterministic. serde's JSON round trip of the types,
+which the test exercises but doesn't prove.
+
+**Gaps found.**
+
+- *One field isn't in the snapshot.* `State::released` (`#[serde(skip)]`) keeps up to 64 claims
+  released recently, for the reactor of the step that released them. After recovery it holds only
+  those released since the snapshot. Only the reactor reads it, and only for the claim released in
+  the same step, so nothing anyone sees differs; but strictly the recovered state differs in that
+  field.
+- *An event that no longer decodes is skipped.* `decode` prints a line to stderr and replay goes on
+  without the event (after a change of an event's shape, or a damaged row). The state then differs
+  from the one the daemon had, deterministically.
+- *One build.* The same log gives the same state with the same build of State. `apply` doesn't
+  branch on an event's schema version `v`, so a newer build may fold an old log differently.
+- *What is not in the log is lost on restart:* the agent-to-token bindings of guarantee 1 and the
+  renewal throttle of the leases (`Engine::live`).
 
 ## Building the proofs
 
