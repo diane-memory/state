@@ -298,6 +298,67 @@ writes the receipt `verified/PROVED`.
   `flag_word` and `scheme` to. Each rule's proof turns on one fact: the function's answer is the
   only secret the rule finds at that place (`Exact`).
 
+## Seventh round: what fed the proofs
+
+On 2026-12-20 the parts of guarantees 2, 3 and 6 that the sixth round left tested were taken up,
+one commit each, on branch `rattle/seventh`; 5 and 9 were looked at and stay tested.
+
+- **A lock table read from a snapshot** (guarantee 2, d79166d). State took a table from its
+  snapshot (on start, and an edge from the cloud) as it was. Reading one is now a fifth step of
+  the table, `load`: it orders the claims by the log position in their ids and takes the table only
+  if the proved `loads` says each claim, in that order, could have joined; otherwise State folds
+  its log from the start. Proved: `loads` is true exactly when no claim keeps out a later one that
+  isn't a freeze, and such a table is free of conflicts (`loaded_keeps`). A test checks that every
+  place that reads a snapshot goes through `loaded`. 6 broken versions of `loads` refused; the
+  tests catch 6 broken loaders.
+- **Session families and the claims an agent holds** (guarantee 3, 78fdb61). State compares
+  families as one key each; joining the kind and the session with a NUL let a kind or a session
+  holding one share another family's key, and with it a migration that family held (finding 22).
+  The key is now built by `families::known`: a 2 for each byte of the kind, a NUL, the kind and
+  the session. Proved in the new crate `guarantees/families`: two keys are equal exactly when the
+  kinds and the top-level sessions are (protocol ID-4), and a known agent's never equals an
+  unknown one's; `same_family` is the keys' equality, and agent ids keep their kind through the
+  proved `kept` (ID-2). `holds` now takes the whole lock table and the agent, so grouping claims by
+  agent is no longer glue. 8 broken key functions and 2 broken `holds` refused; the tests catch the
+  key as it was (the NUL regression replays the shared migration) and 2 broken ways of gathering
+  claims.
+- **Characters to bytes and back** (guarantee 6, c72d9ed). `reading` is proved as it was, through
+  Rattle's contract for `char_indices`: for any text there are characters that spell it, each read
+  as the spec's `Mapped` says, with where each byte read comes from. `hidden`, rewritten as two
+  plain loops, is proved to mark exactly the bytes of the text in a character with a byte read in a
+  secret. 9 broken versions refused.
+
+`tools/prove.sh` builds all nine crates of `guarantees/` and the locks crate, with no axioms, and
+writes the receipt `verified/PROVED`.
+
+**What each now proves, and what stays tested.**
+
+| | Proved | Tested |
+|---|---|---|
+| 2 | every step of the table, a table read from a snapshot included | that a claim's id carries the log position of the event that made it; the clocks a snapshot is checked at |
+| 3 | from the session family keys and the claims in the lock table to who is told | the import graph; which agents are asked and their touch times, plans and status |
+| 5 | (unchanged) | what `edge::admitted` gathers, but whose claim a renewal is, now the proved family keys |
+| 6 | from the text's characters to every byte of every secret hidden | Rattle's contracts for `char_indices`, `is_whitespace` and `len_utf8`; `from_utf8_lossy` in `redact` |
+| 9 | (unchanged) | what `edge::wakes_to_start` gathers; where `agent.wake` sits |
+
+**What stays tested, and why.** What `edge::admitted` and `edge::wakes_to_start` gather is a
+match over the 31 kinds of `Body`, a serde type, read through `Engine::read`, a closure over a
+mutex: a verbatim copy can't be made in Rattle, and a rewritten one leaves the same gathering
+trusted. Where `agent.wake` sits is a fact about which code calls what, not a statement about a
+function's inputs and outputs; the `Operator` type holds what matters. The same holds for which
+agents the reactor asks about a file, and for replay (out of scope this round).
+
+**Where the plan was off.**
+
+- The routing proof took `family_key` as given; listing what feeds it showed its separator could
+  occur in its parts (finding 22). The first fix built the key from the kind as agent ids keep it,
+  which holds no NUL; checking it against the protocol showed that made `claude-code` and
+  `claudecode` one family, which ID-4 doesn't, so the key spells the kind's length instead.
+- `reading` needed no change: Rattle's `char_indices` contract says which character comes next and
+  where, and the proof follows it. `hidden` used slices and closures, so it became two loops.
+- Mutation found a test too weak: the loader test missed ordering claims by id as text until a
+  freeze's id was made `c10`.
+
 ## Next
 
 See [`NEXT.md`](NEXT.md).

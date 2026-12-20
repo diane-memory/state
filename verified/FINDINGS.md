@@ -48,7 +48,7 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 19 | An edge checks the worktree an event names for some kinds only | rule not exact | 6398004 |
 | 20 | The table takes any claim an event carries | relies on every writer | 561c8ad |
 | 21 | A key right after a letter beyond ASCII was kept | secret kept | 19d4dfd |
-| 22 | Two session families could share a key, and with it a lock | wrong result | @F22@ |
+| 22 | Two session families could share a key, and with it a lock | wrong result | 78fdb61 |
 
 ## The findings
 
@@ -319,7 +319,7 @@ its kinds held a NUL.
 and the session, so the 2s say where the kind ends whatever it holds. `families::stranger` starts
 an unknown agent's with a 1, which no known one's does, and `same_family` is the keys' equality.
 Rattle proves two keys equal exactly when the kinds and the sessions are (`known_keys`, protocol
-ID-4 as written), and a known agent's never equal to an unknown one's (@F22@). A first fix built
+ID-4 as written), and a known agent's never equal to an unknown one's (78fdb61). A first fix built
 the key from the kind as agent ids keep it (letters, digits, `_`), which holds no NUL; checking it
 against the protocol showed it made `claude-code` and `claudecode` one family, which ID-4 doesn't,
 so it was replaced before commit. Found while listing what feeds the routing proof,

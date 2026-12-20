@@ -1,14 +1,15 @@
 # Rattle: next steps
 
 Where things stand on 2026-12-20: guarantees 0 to 3 and 5 to 9 are proved in Rattle on the
-functions State runs (2 for every step State takes on its lock table, 3 from how a session's work
-links it to a file to who is told, 6 for every secret of the formats State knows); 4 (replay) is
-tested on a recorded log of each vintage. Every release reruns the proofs (`tools/prove.sh`,
-`verified/PROVED`, the release workflow), and State's protocol is written down in `spec/` with a
-conformance suite in `conformance/` that CI runs on both profiles. The sixth round (the lock table
-as its own type, secret redaction, wake as its own event kind) is on branch `rattle/sixth`, for a
-pull request into `dev`. The steps below are in the order to take them; each says what done looks
-like.
+functions State runs (2 for every step State takes on its lock table, a table read from a snapshot
+included; 3 from how a session's work and claims link it to a file to who is told, and which
+sessions are one family; 6 for every secret of the formats State knows, from the text's characters
+to the bytes hidden); 4 (replay) is tested on a recorded log of each vintage. Every release reruns
+the proofs (`tools/prove.sh`, `verified/PROVED`, the release workflow), and State's protocol is
+written down in `spec/` with a conformance suite in `conformance/` that CI runs on both profiles.
+The sixth round was merged into `dev` and released in v0.2.0. The seventh round (`REPORT.md`) is
+on branch `rattle/seventh`, in a pull request into `dev`. The steps below are in the order to take
+them; each says what done looks like.
 
 ## 1. Publish what is done
 
@@ -40,10 +41,16 @@ Done in the fourth round (`REPORT.md`): guarantee 2 on State's own steps, guaran
 links on, the one-step rule kept on data, a recorded log per vintage, the reactor's open-conflict
 lookup, and one rule for whether a token works. What is left, each tested and not proved:
 
-- **Guarantee 2:** done in the sixth round: the table is a type whose only changes are the proved
-  steps. Left: a table loaded from a snapshot is taken as it is.
-- **Guarantee 3:** the index's import graph, which comes from parsing code in many languages, and
-  State's records of touches, claims and plans that feed the proved functions.
+- **Guarantee 2:** done. The sixth round made the table a type whose only changes are the proved
+  steps; the seventh made reading one from a snapshot a fifth step, `load`, that takes a table only
+  if the proved steps could have built it (`loads`, `loaded_keeps`), and otherwise folds the log.
+- **Guarantee 3:** done in the seventh round for the session family keys (`guarantees/families`,
+  finding 22) and for the claims an agent holds (`holds` reads the lock table itself). Left, and
+  staying tested: the index's import graph, which comes from parsing code in many languages; which
+  agents the reactor asks (those that touched the file, hold a claim on it or stated a plan) and
+  their touch times, plans and status, read from State's maps inside `agents_on`, which a verbatim
+  copy can't bring into Rattle (State, `Engine` and the event types it reads are serde types behind
+  a mutex), where the proof would add little over the routing test's 120 random workspaces.
 - **Guarantee 4:** not provable while `apply` works on `BTreeMap`s and serde.
 
 ## 4. Prove more of State
@@ -51,16 +58,24 @@ lookup, and one rule for whether a token works. What is left, each tested and no
 Done in the fifth round (`REPORT.md`), guarantees 5 to 9: what an edge may push, secrets (a
 property test: Rattle has no regular expressions), tasks, deadlocks and wake. What is left of them:
 
-- **Secrets:** done in the sixth round: `redact` is a scanner over bytes, proved to replace every
-  secret of the 17 formats. Left: `reading` and `hidden`, which turn characters into bytes and
-  back, tested on every Unicode character. Decided on 2026-12-20: random-looking words are not
-  judged across a key, so a key's name stays visible (`export OPENAI_API_KEY=[redacted]`); judging
-  across it would differ from the regular expressions on fewer jumbled texts but hide the name
-  with its key in 30% of real-looking lines.
+- **Secrets:** done. The sixth round made `redact` a scanner over bytes, proved to replace every
+  secret of the 17 formats; the seventh proved `reading` and `hidden`, which turn characters into
+  bytes and back, so the proof runs from the text's characters to the bytes hidden. Trusted:
+  Rattle's contracts for `char_indices`, `is_whitespace` and `len_utf8`, and `from_utf8_lossy` at
+  the end of `redact`. Decided on 2026-12-20: random-looking words are not judged across a key, so
+  a key's name stays visible (`export OPENAI_API_KEY=[redacted]`); judging across it would differ
+  from the regular expressions on fewer jumbled texts but hide the name with its key in 30% of
+  real-looking lines.
 - **Wake:** done in the sixth round: the request is its own event kind holding an `Operator`,
-  which only a proved check makes; what is left is where `agent.wake` sits, a test over the source.
+  which only a proved check makes. Where `agent.wake` sits stays a test over the source: it is a
+  fact about which code calls what, which a theorem about a function's inputs and outputs doesn't
+  state, and the `Operator` type already holds what matters.
 - **Edge pushes and wake:** what `edge::admitted` and `edge::wakes_to_start` gather from State
-  stays tested, not proved.
+  stays tested (looked at in the seventh round): it is a match over the 31 kinds of `Body`, a serde
+  type, read through `Engine::read`, a closure over a mutex. Rattle has `BTreeMap` with contracts
+  at the pinned commit, but not these types, so no verbatim copy can be made, and a rewritten one
+  would leave the same gathering trusted. The one decision inside it, whose claim a renewal is,
+  now compares the proved family keys.
 
 ## 5. From guarantees to a standard (first version done)
 
@@ -72,6 +87,8 @@ specification and the suite alone; and a version 0.2 that drops what 0.1 marks d
 ## 6. Upstream
 
 Things Rattle lacked that cost us workarounds, worth reporting to its authors as feature requests
-(not bug reports): `str::to_ascii_lowercase` (so `reserved` stays tested, not proved), the UTF-8
-invariant of `&str` arguments in a function's goals, and collections (`BTreeMap`) with contracts.
+(not bug reports): `str::to_ascii_lowercase` (so `reserved` stays tested, not proved), and the
+UTF-8 invariant of `&str` arguments in a function's goals. `BTreeMap` has contracts at the pinned
+commit (`get`, `insert`, `iter`, `values`); what keeps State's fold and its gathering code out of
+Rattle is serde and the mutex around State, not the map.
 A short note on how State used Rattle may also be welcome as an example of outside use.

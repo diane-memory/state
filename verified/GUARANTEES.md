@@ -499,7 +499,11 @@ note pushed by an edge.
 
 **What stays trusted.** What `edge::admitted` gathers: which agent, worktree and phase each kind
 of event names, where State has the agent working, whose claim and conflict it is; and that every
-event of a push goes through it. The tests cover them.
+event of a push goes through it. The tests cover them. Whose claim it is compares session family
+keys, proved since the seventh round (guarantee 3). The rest stays tested because a verbatim copy
+can't be made: it is a match over the 31 kinds of `Body`, a serde type, read from State through
+`Engine::read`, a closure over a mutex; Rattle has `BTreeMap` with contracts at the pinned commit,
+but not these types, and a rewritten copy would leave the same gathering trusted.
 
 **What it doesn't cover.** An edge can still push untrue facts about its own machine (a touch that
 didn't happen, a commit with another subject): the token is the machine's, and the guarantee is
@@ -872,7 +876,10 @@ the proof refuses it (FINDINGS.md, smaller notes).
 
 **What stays trusted.** That a request's sender is the one it names is the cloud's record of the
 token used (the actor); who holds an operator token is guarantee 1. Also trusted: what
-`edge::wakes_to_start` gathers about the agent; and, on a local daemon, that the human's key stays
+`edge::wakes_to_start` gathers about the agent (its working directory, read from State as in
+guarantee 5, and for the same reason not copied to Rattle); where `agent.wake` sits, a fact about
+which code calls what, which a theorem about a function's inputs and outputs doesn't state (the
+`Operator` type holds what matters: no start without an operator); and, on a local daemon, that the human's key stays
 the human's: agents run as the same OS user, so a program set on it could read the key's file
 (`src/localauth.rs` says what keeps them from doing so by accident).
 
