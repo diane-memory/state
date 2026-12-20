@@ -474,7 +474,7 @@ fn rattle_copy_is_verbatim() {
         text.lines().filter_map(|l| l.strip_prefix(head)).map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap().to_string()).collect()
     };
     let (fns, consts) = (names(scanner, "pub fn "), names(scanner, "pub const "));
-    assert_eq!(fns.len(), 30, "{fns:?}");
+    assert_eq!(fns.len(), 32, "{fns:?}");
     assert_eq!(consts.len(), 18, "{consts:?}");
     assert_eq!(names(RATTLE, "pub fn "), fns);
     assert_eq!(names(RATTLE, "pub const "), consts);

@@ -1,10 +1,13 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use Bool, List, Some, cond, drop, false, leb, length, take, true, ◌&&◌, ◌++◌, ◌⊎◌, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌
+from RattleGenerated.Prelude use Bool, List, Some, ◌↔◌, cond, drop, false, leb, length, take, true, ◌&&◌, ◌++◌, ◌⊎◌, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌
 from native.List use get_elem?
+from Prim.Native.Nat use suc
 from Rattle.redaction.crate.given use run-given, starts-given, pem-given, auth-given, next-given, looks_random-given,
-    random-given, mark-given, formats-given, covered-given, assemble-given
+    random-given, mark-given, formats-given, covered-given, assemble-given, reading-given, hidden-given
+from Rattle.redaction.specs use From, Lit, Read, Spelled, Upto
+from Rattle.core.specs.Text.Utf8 use encode
 from Rattle.redaction.specs use AllIn, Armor, Assemble, BEGIN, END, Byte, Fold, Free, In, MARK, Marked, Marks, Prev,
     RandomAt, Scheme, Secret, Taken, TakenBefore, Word
 
@@ -105,4 +108,27 @@ assemble = record {
   loop-k-measure = λ st. length st.b - st.k;
   loop-j = λ st. (st.j ≤ length MARK) × (st.out ≡ st.out-initial ++ take st.j MARK);
   loop-j-measure = λ st. length MARK - st.j;
+}
+
+-- The characters passed so far spell the text up to the iterator, and what is read and where it
+-- starts are theirs; inside a character, its first `k` bytes are added.
+abbrev pub reading {𝓁} : reading-given {𝓁, _}
+reading = record {
+  loop-i = λ st. (cs : List ℕ) × (Spelled cs ++ st.i-iterator.source ≡ st.s.now)
+      × (st.i-iterator.count ≡ length (Spelled cs)) × (st.read ≡ Read cs) × (st.from ≡ From 0 cs);
+  loop-k = λ st. (st.read ≡ st.read-initial ++ take st.k (encode st.c)) × (st.from ≡ st.from-initial ++ Upto st.i st.k);
+}
+
+-- The bytes of the text marked so far are those of the characters read before `j` that `covered`
+-- marked; inside one, those from its start to `b` as well.
+abbrev pub hidden {𝓁} : hidden-given {𝓁, _}
+hidden = record {
+  loop-j = λ st. (st.j ≤ length st.marked) × (length st.m ≡ length st.s.now)
+      × ((b : ℕ) → b < length st.s.now → (get_elem? st.m b ≡ Some true) ↔ ((j : ℕ) × (j < st.j) × Lit st.marked st.from j b));
+  loop-j-measure = λ st. length st.marked - st.j;
+  loop-b = λ st. (length st.m ≡ length st.s.now) × (st.b-initial ≤ st.b)
+      × ((st.b ≡ st.b-initial) ⊎ ((q : ℕ) × (get_elem? st.from (suc st.j) ≡ Some q) × (st.b ≤ q)))
+      × ((b : ℕ) → b < length st.s.now → (get_elem? st.m b ≡ Some true)
+          ↔ (((j : ℕ) × (j < st.j) × Lit st.marked st.from j b) ⊎ ((st.b-initial ≤ b) × (b < st.b))));
+  loop-b-measure = λ st. length st.s.now - st.b;
 }

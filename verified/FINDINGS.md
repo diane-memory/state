@@ -48,6 +48,7 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 19 | An edge checks the worktree an event names for some kinds only | rule not exact | 6398004 |
 | 20 | The table takes any claim an event carries | relies on every writer | 561c8ad |
 | 21 | A key right after a letter beyond ASCII was kept | secret kept | 19d4dfd |
+| 22 | Two session families could share a key, and with it a lock | wrong result | 78fdb61 |
 
 ## The findings
 
@@ -299,6 +300,30 @@ regular expressions did for every kind of character (19d4dfd). Writing the scann
 other half first: reading letters beyond ASCII as word bytes, as `\w` does, kept keys after `²`,
 which Rust calls alphanumeric and `\w` doesn't; Unicode's letters also differ between Rust's
 tables and the regex crate's (17,495 of them). The every-character test caught it before commit.
+
+### 22. Two session families could share a key, and with it a lock
+
+State compares session families as one string each, `State::family_key`: the lock table (a claim
+of one's own family never keeps one out) and the routing (the author's family isn't told) both
+read it. For an agent it knew, the key was its kind, a NUL and its top-level session, both as
+reported. A kind or a session holding a NUL makes that ambiguous: `claude` with session `x\0y`
+and `claude\0x` with session `y` both gave `claude\0x\0y`. The kind comes from the hook's URL and
+the session from its body, so any token that may report a session can choose both.
+
+*Input.* An agent of kind `claude` and session `x\0y` claims a migration; one of kind `claude\0x`
+and session `y` claims it too and gets it: two sessions of different families on one migration,
+which guarantee 2 rules out. The test that keys are equal exactly for one family passed: none of
+its kinds held a NUL.
+
+*Fix.* The key is now built by `families::known`: a 2 for each byte of the kind, a NUL, the kind
+and the session, so the 2s say where the kind ends whatever it holds. `families::stranger` starts
+an unknown agent's with a 1, which no known one's does, and `same_family` is the keys' equality.
+Rattle proves two keys equal exactly when the kinds and the sessions are (`known_keys`, protocol
+ID-4 as written), and a known agent's never equal to an unknown one's (78fdb61). A first fix built
+the key from the kind as agent ids keep it (letters, digits, `_`), which holds no NUL; checking it
+against the protocol showed it made `claude-code` and `claudecode` one family, which ID-4 doesn't,
+so it was replaced before commit. Found while listing what feeds the routing proof,
+before a proof of the key was written: stating it showed the separator could occur in the parts.
 
 ## Smaller notes, no fix needed
 

@@ -11,11 +11,11 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 |---|---|---|
 | 0 | [Two claims conflict exactly when some file is covered by both](#0-lock-overlap) | Proved |
 | 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
-| 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State can take on its table: the table is a type whose only changes are the proved steps |
-| 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions and for how an agent's work links it to a file; what feeds them (the index's dependents, State's records) tested; reaches direct dependents only |
+| 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State can take on its table, a table read from a snapshot included: the table is a type whose only changes are the proved steps |
+| 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions, for how an agent's work links it to a file, for the claims it holds and for the session family keys; what else feeds them (the index's dependents, touch times, plans) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
 | 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
-| 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Proved for every secret of the formats State knows; how characters are read, tested on every Unicode character |
+| 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Proved for every secret of the formats State knows, from the text's characters to the bytes hidden |
 | 7 | [A claimed task has one holder, and is done at most once](#7-tasks-one-holder-done-at-most-once) | Proved, with the code that gathers its inputs tested |
 | 8 | [Sessions stuck waiting for each other's locks are told, and nobody else](#8-deadlocks-those-stuck-are-told-and-nobody-else) | Proved, with the code that gathers the waits tested |
 | 9 | [An agent's CLI is started only on a request of the human or a supervisor](#9-wake-only-on-a-persons-request) | Proved for the edge's decision and the operator check; that a start and a request name an operator is held by the types; the local daemon's key tested |
@@ -114,12 +114,17 @@ who works there, so two sessions may hold it; a session shares its locks with it
 The human's or the supervisor's freeze is set over what is there, on purpose.
 
 **Where.** State's table is [`locktable::LockTable`](../src/locktable.rs), a type whose map is
-private to that module: other code reads it (it derefs to the map) and can't change it. It has four
+private to that module: other code reads it (it derefs to the map) and can't change it. It has five
 steps, the only methods that change it, and the fold (`State::apply`) takes each event through
-one: `acquire`, which lets a claim in only if `takes` says so against the table as it is (the
+one of the first four: `acquire`, which lets a claim in only if `takes` says so against the table as it is (the
 human's or the supervisor's claim, or one `admits` lets in), whoever wrote the event; `release`
 (a release, the tick); `renew`, which sets the expiry `renewed` says; and `wait`, which notes who
-waits and nothing the check reads. `claim.acquire` (`rpc::claim_bodies`) asks `admits` first, to
+waits and nothing the check reads. The fifth, `load`, takes a table read from a snapshot: a map
+read back holds nothing until then, and `load` lets it in only if `loads` says the steps above
+could have built it, its claims in the order they joined (the log position in their ids) at the
+time it is read; `State::loaded` asks it wherever State reads a snapshot (the store on start, an
+edge from the cloud), and when it says no, State folds its log from the start instead.
+`claim.acquire` (`rpc::claim_bodies`) asks `admits` first, to
 answer the caller and to append all of a call's claims or none, and a session's activity renews
 its lease only if `renews` says so (`hooks::renewals`). The proof is in
 [`guarantees/locktable`](guarantees/locktable).
@@ -153,27 +158,33 @@ table conflict while both live at `now` (expiry after `now`).
 | `renewal_keeps` | a claim that lives at `now` gets any new expiry: `Exclusive now` still holds |
 | `removal_keeps` | taking any claim out (a release, the tick) keeps `Exclusive now` |
 | `later_keeps` | `Exclusive now t` and `now ≤ later` → `Exclusive later t` |
+| `loads` | true exactly when every claim of the table read back, in the order they joined, is the human's or the supervisor's, or kept out by no claim before it at `now` (`Loads`) |
+| `loaded_keeps` | `Loads t now` → `Exclusive now t`: a table `load` takes holds no conflict |
 
-So from an empty table, every step State can take on its claims keeps the invariant, whatever
-the events say: State's table never holds a conflict between two live claims.
+So from an empty table, or from one read back from a snapshot, every step State can take on its
+claims keeps the invariant, whatever the events and the snapshot say: State's table never holds a
+conflict between two live claims.
 
 **Proved.** `bazel build //locktable` exits with 0, with no axioms. Refused on purpose: a check
 without the liveness test, one that needs both claims exclusive, one where the human's lock
 doesn't bind, one that compares families the wrong way round (in `blocks`, and in `keeps_out`), a
 loop that skips the last claim; `renews` without its liveness test or for a lease ending at this
 very moment; `renewed` extending a claim that ran out, or one ending at this very moment; `takes`
-refusing the human's freeze, letting everyone in, or asking for an operator who is also admitted.
+refusing the human's freeze, letting everyone in, or asking for an operator who is also admitted;
+`loads` checking a freeze like any claim, checking only freezes, skipping the last claim or the
+last claim before it, asking whether the newer keeps the older out, or taking a table with a
+conflict.
 Four broken versions of the table's steps each fail `states_table_keeps_the_invariant`: `acquire`
 putting any claim in, `renew` setting the asked expiry, the table seeing nobody as an operator, or
 everyone as one family.
 
 **Tested** (`src/locktable_test.rs`, `src/e2e_test.rs`):
 
-- `rattle_copy_is_verbatim`: `blocks`, `keeps_out`, `admits`, `takes`, `renews`, `renewed` and
-  `Held` are State's.
+- `rattle_copy_is_verbatim`: `blocks`, `keeps_out`, `admits`, `takes`, `loads`, `renews`,
+  `renewed` and `Held` are State's.
 - `the_table_changes_only_through_its_steps`: `LockTable`'s map is private, nothing hands out a
-  mutable reference to it, its only methods taking `&mut self` are the four steps, and `acquire`
-  and `renew` call `takes` and `renewed`.
+  mutable reference to it, its only methods taking `&mut self` are the five steps, `acquire`,
+  `renew` and `load` call `takes`, `renewed` and `loads`, and a table read back starts empty.
 - `states_table_keeps_the_invariant`: 4,000 random steps over five agents (two sessions of one
   kind, a subagent, one session id under another kind), the human, the supervisor and an agent
   State hasn't seen, on serial files, code files, patterns over both and a resource that is no
@@ -187,17 +198,32 @@ everyone as one family.
   `State::same_family`; State grants a claim exactly when the statement of the check says so; and
   a renewal extends exactly the live claims. A run grants about 1,670 claims, refuses about 760,
   renews about 130 live leases and turns down about 90 that ran out, and has about 500 moments
-  where two sessions share a code file, which is allowed. The fold extending any claim, a check
-  where every lock binds, or `admits` skipping the last claim makes it fail.
+  where two sessions share a code file, which is allowed. Every tenth step, State's table is written
+  to a snapshot and read back: `State::loaded` takes it as it was. The fold extending any claim, a
+  check where every lock binds, `admits` skipping the last claim, or `load` reading the claims
+  newest first or with the agent for its family makes it fail.
+- `a_table_the_steps_could_not_build_is_not_taken`: a snapshot of State's table is taken; one with
+  a second session's claim on the same migration, or with a claim that joined over the human's
+  freeze, is not, while a freeze over a claim and a claim after one that ran out are. A forged
+  table written over State's latest snapshot is not taken on start: the table State has then is
+  the one its log folds to. `load` taking a table unchecked, keeping one it refused, ordering
+  claims by their ids as text, or checking them at the end of time makes it fail.
+- `every_snapshot_read_is_checked`: every place State reads a state from JSON takes it through
+  `State::loaded`.
 - `a_lease_that_ran_out_is_not_revived_over_a_newer_claim`: a lease that ran out a second ago
   isn't renewed by its owner's next tool call once another session took the migration.
 
 **What stays trusted.**
 
-- A table read from a snapshot: snapshots are State's own fold, written by State, and are loaded
-  as they are. Replaying the log (guarantee 4) rebuilds the same table.
-- How State builds a `Held`: `State::family_key` (tested to be equal exactly when `same_family`
-  says so), `serial` and `is_operator`. A claim's family is read when it is checked. Families only
+- That a table's claims joined in the order of the log positions in their ids: State gives a claim
+  its id from the position of the event that acquires it. A table read back is checked at the
+  time it is read, which is after every claim joined on that machine's clock; an edge whose clock
+  is behind the cloud's may refuse a table the cloud built, and then folds the cloud's log from
+  its start.
+- How State builds a `Held`: `serial`, `is_operator` and `Agent::family`. The family key itself
+  is proved (guarantee 3, `guarantees/families`): two are equal exactly when the kinds and the
+  top-level sessions are; before finding 22 a NUL in a kind or a session
+  could make two families share one. A claim's family is read when it is checked. Families only
   ever merge (an agent State didn't know joins its session's family when it is seen; agents are
   never removed, and an agent's id comes from its kind and session), and a merge can't make two
   claims conflict.
@@ -218,12 +244,15 @@ where it differs from the everyday reading.
 **Where.** The reactor's `ContractChanged` arm (`src/reactor.rs`) gathers the files that depend on
 the changed one (from the index, declared `depends_on`/`uses` edges, and the APIs it serves). For
 every agent on each file and on the changed file itself, `agents_on` asks
-[`routing.rs`](../src/routing.rs) how the agent's work links it there: `holds` (a live claim
-covering the file), `plans` (a stated plan that overlaps it) and `link` (the strongest link, by the
+[`routing.rs`](../src/routing.rs) how the agent's work links it there: `holds` (a live claim of the
+agent's in the lock table covering the file), `plans` (a stated plan that overlaps it) and `link` (the strongest link, by the
 time rule). Then `reaches` decides whether the agent's links reach the change at all,
 `offered_for_the_file` which link to the changed file counts, and `tells` (in `contract_notice`)
 whether it is told. These are pure functions State runs; the proof is in
-[`guarantees/routing`](guarantees/routing).
+[`guarantees/routing`](guarantees/routing). Who is of the author's session family is decided by
+comparing family keys, `State::family_key`, which [`families.rs`](../src/families.rs) builds: the
+proof that two keys are equal exactly when the families are one is in
+[`guarantees/families`](guarantees/families), and `State::same_family` is that equality.
 
 **The exact statement** (tested on State, `src/routing_test.rs`). A change to `res` by `author`
 tells an agent at that moment exactly when all of these hold:
@@ -241,16 +270,20 @@ tells an agent at that moment exactly when all of these hold:
 Later, an agent that reads or edits `res` or a file that depends on it hears of a change from the
 last two hours on that touch.
 
-**Proved** (`bazel build //routing`, exit 0, no axioms):
+**Proved** (`bazel build //routing //families`, exit 0, no axioms):
 
 | Statement | |
 |---|---|
-| `holds` | true exactly when one of the agent's claims lives at `now` and covers the file (`Covers`, guarantee 0) |
+| `holds` | true exactly when one of the claims in the lock table is the agent's, lives at `now` and covers the file (`Covers`, guarantee 0) |
 | `plans` | true exactly when one of the files the agent said it is about to change overlaps the file (`Overlap`) |
 | `link` | a live claim, else an edit since `since`, else a read since then, else a plan while the session is active, else none: exactly one case of `LinkIs` holds, and the answer is its link |
 | `reaches` | true exactly when some dependent links the agent, or the changed file does and the agent is offered the news through it (`Reaches`) |
 | `offered_for_the_file` | true for every link but an edit in the very copy where the file changed |
 | `tells` | true exactly when the recipient isn't of the author's session family, wasn't told yet, is live, and doesn't edit the changed file in the copy where it changed |
+| `kept` | an agent's id keeps of its kind exactly its first 20 ASCII letters, digits and `_` (`Kept`, protocol ID-2) |
+| `known`, `stranger` | a known agent's family key is a 2 for each byte of its kind, a NUL, its kind and its top-level session; an unknown agent's is the byte 1 and its id |
+| `known_keys` | two known agents' keys are equal exactly when their kinds and their top-level sessions are (protocol ID-4) |
+| `known_not_stranger`, `stranger_keys` | a known agent's key is never an unknown one's; two unknown agents' keys are equal exactly when they are the same agent |
 | `link_does_not_matter` | for every link the reactor offers, `tells` is the same as for any other: which link is picked as the strongest decides what the notice says, never whether the agent is told |
 
 So, for each agent the reactor finds on the changed file or a dependent, whether it is told is the
@@ -259,14 +292,18 @@ statement above, but for what stays trusted below.
 Refused on purpose: the author compared the wrong way round, the "told already" check left out,
 the check on the copy that doesn't ask whether the link is the changed file; only readers and
 planners offered the file, no one in the changed copy offered, the same-copy editor offered too;
-`holds` without its liveness test, skipping the last claim, or asking for an overlap instead of
-cover; `plans` skipping the last file; `link` putting a read before an edit, not counting an edit
+`holds` without its liveness test, skipping the last claim, asking for an overlap instead of
+cover, not asking whose the claim is, or asking for anyone's but the agent's; `kept` keeping a dash,
+every byte or 21 of them, or skipping the first; a key without its NUL, with the kind and the
+session swapped, or a stranger's without its mark; `plans` skipping the last file; `link` putting a read before an edit, not counting an edit
 at `since`, or counting the plan of a session that isn't active; `reaches` skipping the last
 dependent, or letting the file reach an agent that isn't offered the news through it.
 
 **Tested** (`src/routing_test.rs`):
 
-- `rattle_copy_is_verbatim`: the six functions and `Claimed` are State's.
+- `rattle_copy_is_verbatim`: the six functions and `Claimed` are State's;
+  `rattle_copy_of_the_family_keys_is_verbatim`: `id_byte`, `kept`, `known` and `stranger` are,
+  and `State::family_key` and `same_family` are built on them.
 - `link_and_reaches_are_the_statement`: `link` and `reaches` on every input over small sets.
 - `the_link_never_decides_who_is_told`: `link_does_not_matter` on every input.
 - `state_tells_exactly_whom_the_statement_says`: 120 workspaces, each with seven sessions (some
@@ -281,15 +318,22 @@ dependent, or letting the file reach an agent that isn't offered the news throug
 - `a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family`: the claimer
   and the editor in another copy are told, each with its own text; the editor in the changed copy
   and the author's subagent are not.
-- `family_keys_are_equal_exactly_for_one_family`: the strings `tells` compares are equal exactly
-  when `same_family` says so, on every pair of a mixed set.
+- `family_keys_are_equal_exactly_for_one_family`: on every pair of a mixed set, kinds and sessions
+  with a NUL, a 1 or a dash among them, the keys, `same_family` and `in_family` (for an agent not in
+  the log yet) agree with the statement: both known with the same kind and top-level session,
+  or the same unknown agent.
+- `an_id_keeps_what_it_kept`: `kept` keeps what agent ids kept before it, on 20,000 random kinds and
+  around every Unicode character, so the ids State gave its agents stay theirs.
+- `a_nul_in_a_kind_makes_no_one_family`: finding 22; a session whose kind holds a NUL is kept out
+  of another family's migration.
 - `a_claim_that_ran_out_or_a_quiet_plan_links_no_one`: a claim whose lease ran out, and a plan
   of a session gone idle, link no one to a change.
 
 **What stays trusted.** What the reactor feeds the proved functions: the index's dependents (the
-import graph and the APIs a file serves or calls, which come from parsing the code), each agent's
-touch times, claims, stated plan and status as State holds them, `live`, `State::family_key`, and
-the diff of export surfaces that decides whether a copy has the new version. The tests cover
+import graph and the APIs a file serves or calls, which come from parsing the code), which agents
+it asks (those who touched the file, hold a claim or stated a plan), each agent's touch times,
+stated plan and status as State holds them, `live`, `Agent::family` (the session before its first
+`/`), and the diff of export surfaces that decides whether a copy has the new version. The tests cover
 them; Rattle doesn't. The time rule and a change made from the recipient's own copy are in the targeted tests,
 not in the random one (every touch there is recent; changes come from no copy).
 
@@ -455,7 +499,11 @@ note pushed by an edge.
 
 **What stays trusted.** What `edge::admitted` gathers: which agent, worktree and phase each kind
 of event names, where State has the agent working, whose claim and conflict it is; and that every
-event of a push goes through it. The tests cover them.
+event of a push goes through it. The tests cover them. Whose claim it is compares session family
+keys, proved since the seventh round (guarantee 3). The rest stays tested because a verbatim copy
+can't be made: it is a match over the 31 kinds of `Body`, a serde type, read from State through
+`Engine::read`, a closure over a mutex; Rattle has `BTreeMap` with contracts at the pinned commit,
+but not these types, and a rewritten copy would leave the same gathering trusted.
 
 **What it doesn't cover.** An edge can still push untrue facts about its own machine (a touch that
 didn't happen, a commit with another subject): the token is the machine's, and the guarantee is
@@ -513,8 +561,11 @@ as `s` and `K` as `k`:
 
 The text as read (`reading`): each Unicode white space character as a space, `ſ` and the Kelvin
 sign `K` as one byte each (which case folding reads as `s` and `k`), every other byte as it is.
+In the spec (since the seventh round): the characters `cs` that spell the text (`Spelled`, UTF-8),
+each read as `Mapped` says (`Read cs`), and where each byte read comes from (`From 0 cs`).
 
-**Proved** (`bazel build //redaction`, exit 0, no axioms), on the text as read:
+**Proved** (`bazel build //redaction`, exit 0, no axioms), on the text as read, and from the text
+to it and back:
 
 | Statement | |
 |---|---|
@@ -526,9 +577,12 @@ sign `K` as one byte each (which case folding reads as `s` and `k`), every other
 | `looks_random`, `next`, `run`, `starts`, `bound`, `fold`, `is` | what their names say, against the spec's words |
 | `mark` | marks exactly the range asked, and keeps every other mark |
 | `assemble` | gives `Assemble b m`: each unmarked byte as it is, in order, and one `[redacted]` for each run of marked bytes |
+| `reading` | for any text, there are characters `cs` that spell it, and it gives `Read cs` and, for each byte read, where in the text its character's bytes start (`From 0 cs`), and the text's length last: ASCII as itself, `ſ` as 254, `K` as 253, other Unicode white space as a space (the `char::is_whitespace` table), every other character as its bytes |
+| `hidden` | marks exactly the bytes of the text that lie in a character with a byte read in a secret (`Source`, through `covered`'s `Hidden`), one mark per byte of the text |
 
 So no secret survives: every byte of every range that matches a format (or is a random-looking
-word) is marked, and `Assemble`, by its definition, keeps no marked byte. Like every proved
+word) in the text as read is marked, every byte of the text that character came from is hidden,
+and `Assemble`, by its definition, keeps no marked byte. Like every proved
 function, these have no undefined behavior, never panic and always return.
 
 Refused on purpose (23), one change in each function: a word start that lets `ſ` and `K` start a
@@ -538,12 +592,16 @@ space; three `Authorization` schemes of four; an empty URL user; no quote after 
 flag's space separator dropped; a key block's footer looked for from its start, or ending where
 it starts; two digits of three; slashes not counted; a byte a format took counted for a random
 word; words of 31 bytes; a word looked for from its middle; the last byte of a range left
-unmarked; the last rule skipped; every other place skipped; a mark per byte.
+unmarked; the last rule skipped; every other place skipped; a mark per byte. And 9 in `reading`
+and `hidden` (seventh round): `ſ` read as `s`; the no-break space kept as its bytes; a character's
+place one late; a byte's place that of its character; a character's first byte skipped; one byte
+past a character hidden; the last byte read left unchecked; unmarked characters hidden; marked
+ones kept.
 
 **Tested** (`src/secrets_test.rs`):
 
-- `rattle_copy_is_verbatim`: every function (30) and constant (18) of the scanner is in the crate,
-  character for character, and the crate has no other.
+- `rattle_copy_is_verbatim`: every function (32, `reading` and `hidden` among them) and constant
+  (18) of the scanner is in the crate, character for character, and the crate has no other.
 - `every_character_is_read_as_the_regular_expressions_read_it`: for every Unicode character,
   `reading` reads it as its documentation says; what it reads as a space is exactly what the old
   regular expressions' `\s` took; nothing but `ſ` and `K` matches an ASCII letter when case is
@@ -590,8 +648,11 @@ real-looking lines, the two hide the same bytes (400,000 texts, none differ). El
   `export [redacted]`) in 30% of real-looking lines; the scanner keeps names, as the regular
   expressions did.
 
-**What stays trusted.** `reading` and `hidden`, which turn characters into the bytes the scanner
-reads and its marks back into characters: tested on every Unicode character. That every place
+**What stays trusted.** Rattle's contracts for `char_indices`, `char::is_whitespace` and
+`len_utf8` (that its white space table is Unicode's, `every_character_is_read_as_the_regular_expressions_read_it`
+checks on every character against the regular expressions'). `redact`'s last step, which turns the
+bytes `assemble` gives back into a `String` (`from_utf8_lossy`): a secret starts and ends next to
+an ASCII byte or an end, so what is kept is whole characters. That every place
 State keeps an agent's own text calls `redact`; `e2e_test::secrets_never_reach_the_log` checks
 the hooks' and notes' path.
 
@@ -815,7 +876,10 @@ the proof refuses it (FINDINGS.md, smaller notes).
 
 **What stays trusted.** That a request's sender is the one it names is the cloud's record of the
 token used (the actor); who holds an operator token is guarantee 1. Also trusted: what
-`edge::wakes_to_start` gathers about the agent; and, on a local daemon, that the human's key stays
+`edge::wakes_to_start` gathers about the agent (its working directory, read from State as in
+guarantee 5, and for the same reason not copied to Rattle); where `agent.wake` sits, a fact about
+which code calls what, which a theorem about a function's inputs and outputs doesn't state (the
+`Operator` type holds what matters: no start without an operator); and, on a local daemon, that the human's key stays
 the human's: agents run as the same OS user, so a program set on it could read the key's file
 (`src/localauth.rs` says what keeps them from doing so by accident).
 

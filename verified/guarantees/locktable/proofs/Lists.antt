@@ -51,3 +51,25 @@ mem_swap d (x ∷ xs) ys c c' m = elim m [
 pub mem_mid : {A : Type 0} (xs ys : List A) (c : A) → Mem c (xs ++ (c ∷ ys))
 mem_mid [] ys c = inl refl
 mem_mid (x ∷ xs) ys c = inr (mem_mid xs ys c)
+
+-- A member sits at some index.
+pub mem_at : {A : Type 0} (d : A) (xs : List A) → Mem d xs → (k : ℕ) × (get_elem? xs k ≡ some d)
+mem_at d [] m = absurd m
+mem_at d (x ∷ xs) m = elim m [
+    | inl e ↦ (zero, ap some (sym e))
+    | inr r ↦ let k = mem_at d xs r in (suc k.0, k.1)
+  ]
+
+-- The element at an index of an image is the image of the element there.
+pub get_map : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) (x : A)
+    → get_elem? xs i ≡ some x → get_elem? (map f xs) i ≡ some (f x)
+get_map f [] i x at = absurd (grind_qf only (at))
+get_map f (y ∷ ys) zero x at = ap (λ z. some (f z)) (grind_qf only (at))
+get_map f (y ∷ ys) (suc j) x at = get_map f ys j x at
+
+-- What sits at an index of an image is the image of what sits there in the list.
+pub get_map_inv : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) (z : B)
+    → get_elem? (map f xs) i ≡ some z → (x : A) × (get_elem? xs i ≡ some x) × (z ≡ f x)
+get_map_inv f [] i z at = absurd (grind_qf only (at))
+get_map_inv f (y ∷ ys) zero z at = (y, refl, sym (grind_qf only (at)))
+get_map_inv f (y ∷ ys) (suc j) z at = get_map_inv f ys j z at

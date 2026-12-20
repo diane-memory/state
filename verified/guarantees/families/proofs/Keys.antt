@@ -1,0 +1,58 @@
+-- The keys State compares are equal exactly when the families are one (protocol ID-4): a known
+-- agent's key is a 2 for each byte of its kind, a NUL, its kind and its top-level session, so the
+-- 2s say where the kind ends; an unknown agent's starts with a 1, which no known one's does.
+
+from RattleGenerated.Prelude use List, length, refl, ℕ, [], ◌++◌, ◌∷◌, ◌≡◌, ◌↔◌
+from Prim.Native.Nat use suc, zero
+from std.Path use ap, sym, ◌∙◌
+from Rattle.families.specs use Twos
+
+abbrev hd : List ℕ → ℕ
+hd [] = 0
+hd (x ∷ xs) = x
+
+abbrev tl : List ℕ → List ℕ
+tl [] = []
+tl (x ∷ xs) = xs
+
+-- `n` 2s and a NUL: the count of 2s and what follows are read back.
+pub twos_split : (n m : ℕ) (r s : List ℕ) → Twos n ++ (0 ∷ r) ≡ Twos m ++ (0 ∷ s) → (n ≡ m) × (r ≡ s)
+twos_split zero zero r s e = (refl, ap tl e)
+twos_split zero (suc m) r s e = absurd (omega (ap hd e))
+twos_split (suc n) zero r s e = absurd (omega (ap hd e))
+twos_split (suc n) (suc m) r s e =
+    let h = twos_split n m r s (ap tl e) in
+    (ap suc h.0, h.1)
+
+-- Two lists of one length, each followed by the rest: equal exactly where both parts are.
+pub app_split : (xs ys f g : List ℕ) → length xs ≡ length ys → xs ++ f ≡ ys ++ g → (xs ≡ ys) × (f ≡ g)
+app_split [] [] f g l e = (refl, e)
+app_split [] (y ∷ ys) f g l e = absurd (omega l)
+app_split (x ∷ xs) [] f g l e = absurd (omega l)
+app_split (x ∷ xs) (y ∷ ys) f g l e =
+    let h = app_split xs ys f g (omega l) (ap tl e) in
+    (ap (λ z. z ∷ xs) (ap hd e) ∙ ap (λ z. y ∷ z) h.0, h.1)
+
+-- Two known agents' keys (`known`) are equal exactly when their kinds and their top-level sessions
+-- are.
+pub known_keys : (k1 k2 f1 f2 : List ℕ)
+    → (Twos (length k1) ++ (0 ∷ (k1 ++ f1)) ≡ Twos (length k2) ++ (0 ∷ (k2 ++ f2))) ↔ ((k1 ≡ k2) × (f1 ≡ f2))
+known_keys k1 k2 f1 f2 =
+    ( λ e. let t = twos_split (length k1) (length k2) (k1 ++ f1) (k2 ++ f2) e in
+           app_split k1 k2 f1 f2 t.0 t.1
+    , λ p. ap (λ z. Twos (length z) ++ (0 ∷ (z ++ f1))) p.0 ∙ ap (λ z. Twos (length k2) ++ (0 ∷ (k2 ++ z))) p.1
+    )
+
+-- `n` 2s and a NUL never start with a 1.
+not_one : (n : ℕ) (r a : List ℕ) → Twos n ++ (0 ∷ r) ≡ 1 ∷ a → ⊥
+not_one zero r a e = omega (ap hd e)
+not_one (suc n) r a e = omega (ap hd e)
+
+-- A known agent's key is never an unknown agent's (`stranger`).
+pub known_not_stranger : (k f a : List ℕ) → Twos (length k) ++ (0 ∷ (k ++ f)) ≡ 1 ∷ a → ⊥
+known_not_stranger k f a e = not_one (length k) (k ++ f) a e
+
+
+-- Two unknown agents' keys are equal exactly when they are the same agent.
+pub stranger_keys : (a b : List ℕ) → (1 ∷ a ≡ 1 ∷ b) ↔ (a ≡ b)
+stranger_keys a b = (λ e. ap tl e, λ e. ap (λ z. 1 ∷ z) e)

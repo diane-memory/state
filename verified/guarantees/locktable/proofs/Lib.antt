@@ -5,12 +5,14 @@ pub mod Table
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from RattleGenerated.Prelude use Bool, false, refl, true, ◌↔◌, ◌≡◌
-from std.Path use subst, sym, ◌∙◌
+from std.Path use ap, subst, sym, ◌∙◌
 from std.Bool use false≢true
 from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
-from Rattle.locktable.crate.needs use admits-returns-goal, admits-returns-then-keeps_out-goal, keeps_out-returns-goal
+from Rattle.locktable.crate.needs use admits-returns-goal, admits-returns-then-keeps_out-goal, keeps_out-returns-goal, loads-returns-goal, loads-returns-then-keeps_out-goal
+from native.List use get_elem?-eq-none
+from RattleGenerated.Prelude use length, ◌<◌, ◌≤◌, ◌⊎◌, inl, inr
 from Rattle.locktable.specs use KeepsOut, view
-from Rattle.locktable.crate.proofs.Lists use index_mem, mem_index
+from Rattle.locktable.crate.proofs.Lists use get_map, get_map_inv, index_mem, mem_index
 
 pub ruleset default_tactic = (auto)
 
@@ -52,3 +54,31 @@ admits-returns known =
       let f = mem_index view known.args.table.now held m in
       known.loop-i.invariant f.0 (omega (f.3, known.loop-i-test.is, known.len.ensures.value)) f.1 f.2
         (subst (λ z. KeepsOut z (view known.args.claim.now) known.args.now) f.4 k))
+
+-- A claim before the one at `i` keeps it out, and it is no one's freeze: no step could have built
+-- the table.
+pub loads-returns-then-keeps_out {𝓁} : loads-returns-then-keeps_out-goal {𝓁}
+loads-returns-then-keeps_out known =
+    said_no refl (λ l.
+      l known.loop-i.i known.loop-j.j (view known.element-table.value) (view known.element-table-2.value) known.loop-j-test.is
+        (get_map view known.args.table.now known.loop-i.i known.element-table.value known.element-table.is)
+        (get_map view known.args.table.now known.loop-j.j known.element-table-2.value known.element-table-2.is)
+        known.if-not-operator.is
+        (known.keeps_out.ensures.value.0 known.if-keeps_out.is))
+
+-- The loop ran past the last claim: each that is no one's freeze is kept out by none before it.
+pub loads-returns {𝓁} : loads-returns-goal {𝓁}
+loads-returns known =
+    said_yes refl (λ i j newer older lt gi gj op ko.
+      let a = get_map_inv view known.args.table.now i newer gi in
+      let b = get_map_inv view known.args.table.now j older gj in
+      let cases : (i < known.loop-i.i) ⊎ (known.loop-i.i ≤ i) = omega in
+      elim cases [
+        | inl before ↦
+            known.loop-i.invariant i j lt before a.0 b.0 a.1 b.1
+              (sym (ap (λ z. z.operator) a.2) ∙ op)
+              (subst (λ z. KeepsOut z (view a.0) known.args.now) b.2 (subst (λ z. KeepsOut older z known.args.now) a.2 ko))
+        | inr after ↦
+            let past : length known.args.table.now ≤ i = omega in
+            absurd (grind_qf only (get_elem?-eq-none known.args.table.now past, a.1))
+      ])

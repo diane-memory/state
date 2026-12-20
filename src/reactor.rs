@@ -89,12 +89,9 @@ pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &
     use crate::routing::{holds, link, plans, Claimed};
     // who may be on it: who touched it, who holds a claim, a session with a stated plan
     let touches = s.touches.get(res);
-    let mut claims: BTreeMap<&str, Vec<Claimed>> = BTreeMap::new();
-    for c in s.claims.values() {
-        claims.entry(c.agent.as_str()).or_default().push(Claimed { resource: &c.resource, expires: c.expires });
-    }
+    let claims: Vec<Claimed> = s.claims.values().map(|c| Claimed { holder: &c.agent, resource: &c.resource, expires: c.expires }).collect();
     let mut who: BTreeSet<&str> = touches.into_iter().flat_map(|t| t.keys()).map(String::as_str).collect();
-    who.extend(claims.keys());
+    who.extend(claims.iter().map(|c| c.holder));
     who.extend(s.agents.values().filter(|a| a.intention.is_some()).map(|a| a.id.as_str()));
     let mut out = BTreeMap::new();
     for a in who {
@@ -102,7 +99,7 @@ pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &
         let agent = s.agents.get(a);
         let plan: Vec<&str> = agent.and_then(|g| g.intention.as_ref()).map(|i| i.resources.iter().map(String::as_str).collect()).unwrap_or_default();
         let how = link(
-            holds(claims.get(a).map(Vec::as_slice).unwrap_or(&[]), res, now),
+            holds(&claims, a, res, now),
             t.map(|t| t.last_write).unwrap_or(Ms::MIN),
             t.map(|t| t.last_read).unwrap_or(Ms::MIN),
             since,

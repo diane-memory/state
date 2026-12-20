@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantees 2 and 3: the string State compares to tell whether two agents are one session family
+# is equal exactly when they are. Building it checks every proof.
+rattle_library(
+    name = "families",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

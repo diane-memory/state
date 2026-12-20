@@ -13,11 +13,11 @@ those are proved; the code around them is tested.
 |---|---|---|
 | Lock overlap | Two locks conflict exactly when some file is covered by both. No conflict is missed, and none is invented | Proved |
 | Access isolation | An agent's token can't act as you, use your controls, or speak for another machine's agent | Proved; the code that gathers its inputs is tested |
-| The lock table | Two sessions never both hold a lock that binds, such as a migration or a lockfile | Proved; the table is a type that changes only through the proved steps |
-| Who hears of a change | When a file's API changes, State tells the agents working on that file or on files that import it, once | Proved, from how a session's work links it to a file to who is told; the import graph that feeds it is tested |
+| The lock table | Two sessions never both hold a lock that binds, such as a migration or a lockfile | Proved; the table is a type that changes only through the proved steps, and a table read back from a snapshot is taken only if those steps could have built it |
+| Who hears of a change | When a file's API changes, State tells the agents working on that file or on files that import it, once | Proved, from how a session's work and claims link it to a file to who is told, and which sessions are one family; the import graph and the touch times that feed it are tested |
 | Replay | The same event log always folds to the same state | Tested on a recorded log of every release that changed one, not proved |
 | What a machine may report | A machine's edge reports only its own sessions and worktrees, and never pauses, directs or locks anything | Proved; the code that gathers its inputs is tested |
-| Secrets stay out | Keys agents paste into commands, prompts and errors are replaced before anything is stored | Proved for every key of the formats State knows; how characters are read is tested on every Unicode character |
+| Secrets stay out | Keys agents paste into commands, prompts and errors are replaced before anything is stored | Proved for every key of the formats State knows, from the text's characters to the bytes hidden |
 | Tasks | A task an agent claimed is its own until it is done or put back, and a task is done once | Proved; the code that gathers its inputs is tested |
 | Deadlocks | Sessions waiting for each other's locks are all told, and nobody else is | Proved; the code that gathers the waits is tested |
 | Wake | An agent's CLI is restarted only when you or a supervisor ask | Proved for the machine's decision and the check of who asks; that every start names you or a supervisor is held by the types |
@@ -52,11 +52,14 @@ expiries, no two sessions of different families both hold a live binding lock on
 resources. The one exception is yours: a freeze you set is set over what is there. A lease that ran
 out is never renewed.
 
-State's lock table is a type of its own whose map no other code can reach. It changes in four
+State's lock table is a type of its own whose map no other code can reach. It changes in five
 steps only, each made by a function the proof covers: a claim joins if no claim keeps it out (or
 it is your freeze), checked again as the event is applied, whoever wrote the event; a claim
-leaves; a live lease is renewed; and a session is noted as waiting. So the theorem holds by
-construction, not because nothing else happens to touch the table. 4,000 random steps on State's
+leaves; a live lease is renewed; a session is noted as waiting; and a table read back from a
+snapshot, on start or by a machine from the cloud, joins only if those steps could have built it,
+claim by claim in the order they joined. A snapshot that fails the check is not used: State folds
+its log from the start instead. So the theorem holds by construction, not because nothing else
+happens to touch the table. 4,000 random steps on State's
 real table, some of them claims written past the usual check, are checked after each one.
 
 ## Who hears of a change
@@ -65,9 +68,11 @@ When a session changes a file's exports or routes, State tells each live session
 file (it reads, edits, claims or plans to change it) or to a file that depends on it directly,
 except the author and its own subagents. A claim links while it lives, a plan while its session is
 active, and reads and edits for two hours. What is proved runs in State: how a session's work
-links it to a file, whether those links reach the change, and whether it is told. What feeds them,
-the import graph and State's records of who did what, is tested, and so is the whole routing in 120
-random workspaces against that exact statement.
+links it to a file (with the claims it holds read from the lock table itself), whether those links
+reach the change, whether it is told, and which sessions are one family: two are exactly when
+their kinds and top-level sessions are. What else feeds them, the import graph and State's record
+of who read or edited what and when, is tested, and so is the whole routing in 120 random
+workspaces against that exact statement.
 
 It reaches direct dependents only: a session on a file that imports a file that imports the
 changed one is not told. If the change alters the middle file's API, that is a change of its own
@@ -112,7 +117,8 @@ unchanged.
 This is proved. `redact` is a scanner over the text's bytes, with no regular expressions, and the
 proof says that every byte of every key that matches one of its formats, each spelled out byte by
 byte, is replaced, and every other byte kept. How it reads characters beyond ASCII (Unicode spaces
-as spaces, and the two letters that case-fold to ASCII ones) is tested on every Unicode character.
+as spaces, and the two letters that case-fold to ASCII ones) and maps what it finds back onto the
+text is proved too, and tested on every Unicode character.
 It hides at least what the regular expressions it replaced did on every key and real-looking line
 tried; the few places it differs on jumbled text are listed in `verified/GUARANTEES.md`. A short
 password with nothing before it that says so (`hunter2` alone) isn't caught.

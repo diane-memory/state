@@ -742,11 +742,12 @@ pub fn patterns_overlap(a: &str, b: &str) -> bool {
     }
 }
 
-/// `agent`'s session family as one string (`State::family_key`), from the agents State knows.
+/// `agent`'s session family as one string (`State::family_key`), from the agents State knows:
+/// `families::known` for an agent State knows, `families::stranger` for one it doesn't.
 pub fn family_key(agents: &BTreeMap<String, Agent>, agent: &str) -> String {
     match agents.get(agent) {
-        Some(a) => format!("{}\0{}", a.kind, a.family()),
-        None => format!("\u{1}{agent}"),
+        Some(a) => crate::families::known(&a.kind, a.family()),
+        None => crate::families::stranger(agent),
     }
 }
 
@@ -1064,6 +1065,18 @@ impl State {
         self.agents.values().filter(|a| a.status != "ended")
     }
 
+    /// A state read from a snapshot, ready to use: its lock table taken only if the proved steps
+    /// could have built it (`LockTable::load`, at `now`), and what is derived rebuilt. None when
+    /// they couldn't: the caller rebuilds the state from the log, from its start.
+    pub fn loaded(mut self, now: Ms) -> Option<State> {
+        let agents = &self.agents;
+        if !self.claims.load(now, |a| family_key(agents, a)) {
+            return None;
+        }
+        self.reindex();
+        Some(self)
+    }
+
     /// Rebuild what is derived from the agents (a snapshot written before `owners` existed).
     pub fn reindex(&mut self) {
         self.owners = self.agents.values().filter_map(|a| a.owner.clone()).collect();
@@ -1073,18 +1086,14 @@ impl State {
         self.open_built = true;
     }
 
-    /// A session and its own subagents: one task, one working copy, one set of locks.
+    /// A session and its own subagents: one task, one working copy, one set of locks. Two agents
+    /// are one family exactly when their family keys are equal.
     pub fn same_family(&self, a: &str, b: &str) -> bool {
-        a == b
-            || match (self.agents.get(a), self.agents.get(b)) {
-                (Some(x), Some(y)) => x.family() == y.family() && x.kind == y.kind,
-                _ => false,
-            }
+        a == b || self.family_key(a) == self.family_key(b)
     }
 
-    /// The session family `agent` is in, as one string: two agents are `same_family` exactly when
-    /// their keys are equal. A known agent's is its kind and top-level session; an unknown one (the
-    /// human, the supervisor) is a family of its own.
+    /// The session family `agent` is in, as one string (`families`): a known agent's holds its kind
+    /// and its top-level session; an unknown one (the human, the supervisor) is a family of its own.
     pub fn family_key(&self, agent: &str) -> String {
         family_key(&self.agents, agent)
     }
@@ -1116,7 +1125,7 @@ impl State {
     /// Whether `owner` belongs to the session family (`kind`, top-level session) — known even
     /// before that agent's first event reached the log (an edge's replica lags its own facts).
     pub fn in_family(&self, owner: &str, kind: &str, family: &str) -> bool {
-        self.agents.get(owner).map(|a| a.kind == kind && a.family() == family).unwrap_or(false)
+        self.agents.get(owner).map(|a| crate::families::known(&a.kind, a.family()) == crate::families::known(kind, family)).unwrap_or(false)
     }
 
     /// `blocking_claim` for an agent known by its kind and session, which may not be in the log yet.

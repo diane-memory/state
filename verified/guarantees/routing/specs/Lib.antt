@@ -18,8 +18,9 @@ abbrev pub CLAIMS : List ℕ
 CLAIMS = [ 99, 108, 97, 105, 109, 115 ]
 
 -- One of an agent's claims lives at `now` and covers `res`.
-abbrev pub Holds : List Claimed → List ℕ → ℤ → Type 0
-Holds claims res now = (i : ℕ) × (c : Claimed) × (get_elem? claims i ≡ Some c) × (now <ℤ c.expires) × Covers c.resource.now res
+abbrev pub Holds : List Claimed → List ℕ → List ℕ → ℤ → Type 0
+Holds claims agent res now =
+    (i : ℕ) × (c : Claimed) × (get_elem? claims i ≡ Some c) × (c.holder.now ≡ agent) × (now <ℤ c.expires) × Covers c.resource.now res
 
 -- One of the files an agent plans to change overlaps `res`.
 abbrev pub Plans : {S : Type 0} → (S → List ℕ) → List S → List ℕ → Type 0
