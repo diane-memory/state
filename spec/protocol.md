@@ -1,0 +1,598 @@
+# State protocol 0.1
+
+Status: draft, 2026-12-20. Event schema version 1. See [README](README.md) for scope and
+versioning, [methods.md](methods.md) for the RPC methods, [events.md](events.md) for the event
+kinds and [schemas/](schemas/) for the JSON Schemas.
+
+## 1. Conventions
+
+The key words MUST, MUST NOT, REQUIRED, SHOULD, SHOULD NOT and MAY are to be read as in RFC 2119
+and RFC 8174 when, and only when, they appear in capitals.
+
+Each normative rule has an identifier in brackets, such as **[LOG-3]**. The conformance suite
+reports its results by these identifiers. A rule marked *(local)* applies to the local profile
+only, *(cloud)* to the cloud profile only; unmarked rules apply to both.
+
+Times are integers: milliseconds since the Unix epoch (`ms`). JSON numbers that hold sequence
+numbers or times are unsigned or signed 64-bit integers.
+
+### 1.1 Roles in the protocol
+
+- A **server** keeps one or more **workspaces**. Each workspace has one append-only event log
+  and the state folded from it. State's daemon (`state serve`) is a server with one workspace
+  per machine (the *local profile*); `state serve --cloud` is a server with many workspaces,
+  reached under `/w/<ws>/` with tokens (the *cloud profile*).
+- An **agent** is one session of an AI coding tool (Claude Code, Codex, Grok Build, Antigravity,
+  any MCP client) or a subagent inside one. Agents reach the server through **hooks** (the tool
+  calls a command on each step), through **MCP** (the agent calls tools), or through the RPC
+  endpoint directly.
+- An **operator** is the human who runs the agents, or a supervisor agent acting for them.
+  Operators may intervene: pause, wake, freeze, snooze, decide.
+- An **edge** is a server on a developer's machine that replicates a cloud workspace and pushes
+  its machine's facts (sessions, edits, commits) up to it.
+
+### 1.2 Conformance
+
+A server conforms to State protocol 0.1 in a profile when it satisfies every rule of this
+document, [methods.md](methods.md) and [events.md](events.md) that applies to that profile.
+Rules that need features the server does not offer are skipped only where this document says
+they are optional (for example the hook protocol needs a shared file system to observe edits,
+section 9.4).
+
+## 2. The event log
+
+### 2.1 Events
+
+Everything authoritative in a workspace is an **event** in its log. An event is a JSON object:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `seq` | integer ≥ 1 | Position in the log |
+| `ts` | integer, ms | When the step that appended it was committed |
+| `v` | integer | Event schema version; 1 in this version |
+| `actor` | string | Who caused it: an agent id, an operator identity, `"reactor"`, `"system"`, `"git"`, or `"<edge> (edge)"` |
+| `idem` | string, optional | Idempotency key of the step (first event of a step only) |
+| `cause` | integer, optional | `seq` of the event this one follows from |
+| `body` | object | The event itself: `{"type": "<kind>", …fields}` |
+
+- **[LOG-1]** `seq` MUST start at 1 and increase by exactly 1 per event: the log has no gaps.
+- **[LOG-2]** Every event MUST validate against [`schemas/event.schema.json`](schemas/event.schema.json):
+  its `body.type` is one of the 30 kinds of [events.md](events.md) with the fields given there.
+- **[LOG-3]** `v` MUST be 1 for every event written under this version. A reader MUST skip (and
+  SHOULD count and report) an event it cannot decode rather than stop reading the log.
+
+### 2.2 Steps
+
+A **step** is what one request (an RPC call, a hook, an edge batch, a timer tick) appends.
+
+- **[LOG-4]** A step's events MUST be appended atomically: a reader sees all of them or none.
+  All events of one step carry the same `ts`.
+- **[LOG-5]** The server derives reactions (conflicts, notifications, releases) from each event
+  of a step and appends them to the same step, with `actor` `"reactor"` and `cause` set to the
+  `seq` of the step's event they follow from (or that event's own `cause`). Reactions are events
+  like any other: replay applies them and never derives them again.
+- **[LOG-6]** A step MAY carry an idempotency key (`idem`). If a step with the same key was
+  already appended, the server MUST append nothing and answer as for a duplicate (for
+  `task.create`: `{"duplicate": true}`). The key is stored on the step's first event.
+- **[LOG-7]** A method listed as *durable* in [methods.md](methods.md) MUST NOT answer success
+  before the step it appended is durable (would survive a restart). If durability is not
+  confirmed in time it MUST answer with an error, and the caller should treat the call as not
+  done.
+
+### 2.3 State and the fold
+
+The **state** of a workspace is the fold of its log: `state = fold(apply, empty, events)`.
+[events.md](events.md) gives `apply` for each kind.
+
+- **[LOG-8]** `apply` MUST be a function of the state and the event alone: it reads the event's
+  own `seq` and `ts`, never the clock, the environment, randomness, the file system or the
+  network, and iterates containers in a fixed order. (Guarantee 4, section 11.5.)
+- **[LOG-9]** After `apply`, the state's `version` MUST equal the event's `seq`.
+
+### 2.4 Ids
+
+Objects created by events get ids made from the `seq` of the event that created them: a one-letter
+prefix followed by the `seq` in base 36 (digits `0-9a-z`, no leading zeros).
+
+| Prefix | Object | Created by |
+|---|---|---|
+| `c` | claim | `claim_acquired` |
+| `t` | task | `task_created` |
+| `d` | decision | `decision_recorded` |
+| `m` | memory | `memory_stored` |
+| `x` | conflict | `conflict_opened` |
+| `n` | notification | `notified` |
+
+- **[ID-1]** A server MUST assign these ids when it appends the event, as `prefix + base36(seq)`.
+  A client MUST treat ids as opaque strings except for the prefix, which says what the id names
+  (an MCP client routes `state_resolve` by it).
+
+## 3. Identity
+
+### 3.1 Agents
+
+An agent is identified by an **agent id**, a string. An agent record (see `agent_seen`) has a
+`kind` (the tool: `claude`, `codex`, `grok`, `antigravity`, or any MCP client's name), a
+`session`, a working directory `cwd`, and optionally a `repo`, a `worktree` and a `branch`.
+
+- **[ID-2]** An agent known through hooks has the id `<k>-<h>`, where `<k>` is its kind with every
+  character other than ASCII letters, digits and `_` removed, cut to 20 characters, and `<h>` is
+  the first 10 hexadecimal digits of the 64-bit FNV-1a hash of its session id (offset basis
+  `0xcbf29ce484222325`, prime `0x100000001b3`), formatted as 16 lowercase hex digits.
+- **[ID-3]** A subagent's session is `<parent session>/<subagent id>`. In the hook protocol the
+  subagent id comes from the payload's `agent_id` field (section 9.2).
+- An agent that first appears over MCP or RPC with a kind and a working directory but no session
+  gets the session `mcp<6 hex digits of FNV-1a of its namespaced cwd>`. A remote MCP agent's
+  session is `remote:<token name>`. A call with a kind but neither an agent nor a working
+  directory acts as `<kind>-anon` (or `human` when it gives no kind either).
+
+### 3.2 Session families
+
+- **[ID-4]** Two agents are of the same **session family** when they are the same id, or when
+  both are known and have the same kind and the same top-level session (the session up to its
+  first `/`). An agent id the server does not know is a family of its own. A family shares its
+  claims (section 4.3): a session, its subagents and its parent never lock each other out.
+
+### 3.3 Operators and reserved identities
+
+- **[ID-5]** The identity `human`, any identity starting with `human ` (for example
+  `human via laptop`), and any identity starting with `supervisor` are **operator identities**.
+  Their claims always bind (section 4.2) and they are never sessions: they are always live,
+  and broadcasts (`note` to everyone) never reach them.
+- **[ID-6]** A **reserved** identity is one that, trimmed and lowercased, starts with `human`,
+  `supervisor`, `the human` or `the supervisor`. Only an operator may use a reserved identity as
+  the `kind`, `agent`, `by` or `from` of a call (section 6).
+
+### 3.4 Working directories, worktrees and edges
+
+- A local server records an agent's `cwd` as an absolute path, and its `worktree` as the top
+  level of the git worktree that contains it (resolved by the server, which runs git).
+- **[ID-7]** On an edge, and in a cloud workspace, a path on a machine is written
+  `<edge>:/path`, where `<edge>` is the edge's name (in the cloud: the name of the token it
+  connects with) and contains no `/`. An agent whose `cwd` has the form `<edge>:/…` lives on that
+  machine.
+- A resource is about a repository, not a worktree: `file:<repo>/<path>` names the same file in
+  every worktree of `<repo>` (section 4.1). `<repo>` is the project's identifier: the name of the
+  repository's common git directory, or an id derived from its remote.
+
+### 3.5 Agent status
+
+An agent's `status` is `active`, `idle` or `ended`. Any sign of life (a hook, a touch, an
+intention) makes a session `active` unless it `ended`. A server SHOULD mark an agent `idle` after
+15 minutes without a sign of life and `ended` after a further 3 hours, and MUST release an ended
+agent's claims and reopen the tasks it held (`claim_released`, `task_changed` by the reactor).
+
+## 4. Resources and locks
+
+### 4.1 Resources and patterns
+
+A **resource** is a string `<scheme>:<id>`: `file:<repo>/<path>` for a file, `api:<path>` for an
+HTTP route a file serves, and any other scheme for things that are not files (`db:test`,
+`env:staging`, `doc:onboarding`). A **pattern** is a resource or a prefix of resources ending in
+`*`.
+
+- **[RES-1]** A pattern `p` **covers** a resource `r` when `p` ends in `*` and `r` starts with `p`
+  without its `*`, or when `p` equals `r`.
+- **[RES-2]** Two patterns **overlap** when there is a resource that both cover. Equivalently:
+  two plain resources overlap when equal; a prefix `p*` and a plain `r` when `r` starts with `p`;
+  two prefixes `p*` and `q*` when one of `p`, `q` starts with the other.
+- In RPC parameters a resource MAY be given as a path. The server resolves a path against the
+  caller's worktree into `file:<repo>/<path>`; a string that contains `:` and does not start with
+  `/` is taken as a resource id unchanged; a trailing `*` is kept.
+
+### 4.2 Serial resources and binding locks
+
+Git merges ordinary source files line by line, so a lock on one only tells others who works
+there. What git cannot merge is **serial**.
+
+- **[RES-3]** A resource is serial when it is not a file (any scheme but `file:`), or when it is a
+  file (a trailing `*` ignored) that is under a directory named `migrations`, ends in
+  `/migrations`, is under a directory named `generated`, has `.generated.` or `.min.` in its
+  name, is a lockfile (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`,
+  `poetry.lock`, `Gemfile.lock`, `go.sum`, `composer.lock`, `uv.lock`, compared case-
+  insensitively), or has a binary extension (`png jpg jpeg gif webp ico pdf zip gz woff woff2
+  ttf mp3 mp4 sqlite db bin wasm`). A server MAY let its operator add serial paths
+  (State: `STATE_SERIAL`, comma-separated substrings) or make every resource serial
+  (State: `STATE_LOCKS=all`); such settings MUST NOT change while claims are held.
+- **[RES-4]** A claim **binds** a resource when the claim's holder is an operator identity, or
+  when the resource or the claim's pattern is serial. A claim that binds keeps other families
+  out; one that does not only informs.
+
+### 4.3 Claims
+
+A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lease_ms, waiters}`.
+`resource` is a pattern; `mode` is `exclusive` or `shared`.
+
+- **[LOCK-1]** A held claim `h` **blocks** a new claim on resource `r` in mode `m` by agent `a`
+  exactly when: `h.agent` is not of `a`'s session family; `h.expires` is after now; `h.resource`
+  and `r` overlap; `h.mode` or `m` is `exclusive`; and the lock binds (`h.agent` is an operator
+  identity, or `r` or `h.resource` is serial). This is `locktable::blocks`, proved in Rattle
+  (guarantee 2).
+- **[LOCK-2]** `claim.acquire` is all or nothing: if any resource of the call is blocked, the
+  server MUST append no `claim_acquired` event for any of them and answer `granted: false` with
+  one `denied` entry per blocking claim. The check and the append MUST happen atomically with
+  respect to every other write in the workspace.
+- **[LOCK-3]** A non-operator caller MUST NOT be able to skip the check: a `force` parameter from
+  anyone but an operator is ignored (section 6). `lock.freeze` takes the operator's claim with
+  force, on purpose: the freeze is granted and older claims stay beside it.
+- **[LOCK-4]** A claim on a resource the claimant itself already holds (same agent, same
+  pattern) replaces it: the server appends `claim_released` (reason `renewed`) for the old claim,
+  then `claim_acquired`. Claims of other members of its family stay beside it.
+- **[LOCK-5]** When a claim is refused, the server appends `claim_blocked {agent, claim, resource}`
+  for each blocking claim (unless the call carries `retry`), so the holder is told someone waits
+  and the waiter is told when it frees.
+- **[LOCK-6]** An agent's edit of a resource is refused (hook `PreToolUse`, section 9.3) while a
+  live exclusive claim of another family binds it, held by an operator identity or by an agent
+  that is known and not ended (claim.acquire counts every holder: OPEN_QUESTIONS Q10). A server
+  MAY run in advisory mode (State: `STATE_LOCKS=warn`), where
+  the edit is allowed with a warning; freezes by operators are refused in either mode.
+
+### 4.4 Leases and expiry
+
+- **[LOCK-7]** An agent's claim is a lease: `lease_ms` > 0, `expires = created + ttl`. The default
+  ttl is the server's lease length (State: `STATE_LEASE_S`, default 900 s); a call may ask for
+  `ttl_s`, which the server clamps to [30 s, 24 h]. An operator's claim has `lease_ms` 0 and a
+  fixed expiry (default 4 h).
+- **[LOCK-8]** A lease MAY be renewed by its family's activity (State renews on hooks), by
+  appending `claim_renewed {id, agent, expires}`. A renewal MUST only happen while the lease
+  still lives (`expires` after now), past half its time, and while nobody waits for it (a waiter
+  within the last 10 minutes); a lease that ran out MUST NOT be renewed. (`locktable::renews`,
+  proved in Rattle.)
+- **[LOCK-9]** A claim whose `expires` has passed keeps nobody out (LOCK-1). The server MUST
+  remove it from the table by appending `claim_released` with `by: "system"` within a bounded
+  time (State: a tick every 5 s).
+- **[LOCK-10]** When a claim is released by someone other than its holder (an operator, the
+  timer, the end of a task), the holder, if live and not an operator, MUST be notified
+  (`notified`, kind `lock_lost`). Each waiter of another family that is live and no longer
+  blocked SHOULD be notified (kind `lock_free`).
+
+## 5. HTTP transport
+
+### 5.1 Endpoints
+
+| Profile | Endpoint | Method | Purpose |
+|---|---|---|---|
+| local | `/v1/rpc` | POST | RPC (section 7) |
+| local | `/v1/hook/<kind>` | POST | Hook payloads (section 9). No `X-State` needed (OPEN_QUESTIONS Q2) |
+| local | `/v1/health` | GET | Health |
+| local | `/v1/session` | POST, DELETE | Trade the operator key for a cookie; forget it |
+| local | `/v1/stream` | GET | Server-sent events, one per step |
+| cloud | `/w/<ws>/v1/rpc` | POST | RPC |
+| cloud | `/w/<ws>/v1/hook/<kind>` | POST | Hook payloads |
+| cloud | `/w/<ws>/v1/edge/<push\|manifest\|files>` | POST | Edge protocol (section 10) |
+| cloud | `/w/<ws>/v1/session` | POST, DELETE | Trade a token for a cookie; forget it |
+| cloud | `/w/<ws>/v1/stream` | GET | Server-sent events |
+| cloud | `/w/<ws>/mcp` | POST | Remote MCP (section 8) |
+| cloud | `/healthz` | GET | Health of the server |
+
+A workspace id (cloud) is 3 to 48 characters of lowercase ASCII letters, digits and `-`, not
+starting with `-`.
+
+### 5.2 Requests and responses
+
+- **[HTTP-1]** An RPC request is a POST with a JSON body `{"method": <string>, "params": <object>}`
+  and `Content-Type: application/json`. `params` MAY be omitted; it is then `{}`.
+- **[HTTP-2]** *(local)* An RPC request MUST carry the header `X-State` (any value); without it the
+  server MUST answer 403 and do nothing. *(cloud)* A request authenticated by a cookie MUST carry
+  `X-State`; one authenticated by a bearer token need not. A web page cannot set this header on a
+  cross-site request without the server's consent, so it cannot forge calls.
+- **[HTTP-3]** A successful call answers 200 with `{"ok": true, "result": <result>}`.
+- **[HTTP-4]** A call the method refuses (missing or bad parameter, unknown id, unknown method)
+  answers 400 with `{"ok": false, "error": <string>}`; the error is a sentence for a person or an
+  agent to read. A refused credential or role answers 401 or 403 with the same shape. An internal
+  failure answers 500.
+- **[HTTP-5]** A refusal of the credential, the role or the header (401, 403) MUST append no
+  event. A call the method refuses (400) SHOULD append none; State may already have registered
+  the caller as an agent (see OPEN_QUESTIONS Q6).
+- **[HTTP-6]** `GET /v1/health` *(local)* answers 200 with `{"ok": true, "version": <seq>,
+  "workspaces": <n>, "skipped_events": <n>}`, where `version` is the local workspace's version
+  and `skipped_events` counts events the server could not decode at start (LOG-3). *(cloud)*
+  `GET /healthz` answers 200 with `{"ok": true, "workspaces_open": <n>, "skipped_events": <n>,
+  "storage": <string>}`.
+- **[HTTP-7]** `/v1/stream` sends one server-sent event per step with data
+  `{"v": <version>, "kinds": [<event kinds of the step>]}`. A client MUST NOT rely on getting
+  every step (a slow reader may miss some); it reads the log with `log.after` for that.
+- *(local)* A request MAY name the workspace it means with `X-State-Workspace` (`local`, or the
+  key or URL of a connected cloud workspace) and the caller's folder with `X-State-Cwd`; the
+  server routes by these, else by `params.cwd`.
+
+### 5.3 Results that are not enveloped
+
+`state.snapshot` and `state.wait` are answered by the HTTP layer itself, with the same envelope.
+`hook` replies (section 9) are not enveloped: the body is what the agent's tool expects.
+
+## 6. Access control
+
+### 6.1 Local profile: the operator key
+
+The local server keeps an **operator key**, a random secret of at least 32 characters, in a file
+only its owner can read (State: `<STATE_DIR>/operator.token`, mode 0600). The human's terminal,
+the dashboard and an operator's MCP server present it; agents do not have it.
+
+- **[AUTH-L1]** A request presents the key in the header `X-State-Operator` or in the cookie
+  `state_op`. The server MUST compare in constant time.
+- **[AUTH-L2]** Without the key, the server MUST refuse with 403, before any effect, the methods
+  `agent.control`, `agent.wake`, `lock.freeze`, `attention.snooze`, `decision.status`,
+  `token.create`, `token.list` and `token.revoke`.
+- **[AUTH-L3]** Without the key, the server MUST refuse with 403 a call whose `params.kind`,
+  `params.agent`, `params.by` or `params.from` is a reserved or operator identity (ID-5, ID-6).
+- **[AUTH-L4]** Without the key, the server MUST remove `force` and `by` from `params` before the
+  method sees them.
+- **[AUTH-L5]** A request from a browser (it carries `Sec-Fetch-Site`) without the key MUST get
+  401 for every method but `whoami`, and 401 on `/v1/stream`.
+- **[AUTH-L6]** `POST /v1/session` with `X-State` and `Authorization: Bearer <operator key>` sets
+  the cookie `state_op` (HttpOnly, SameSite=Strict, Path=/); with a wrong key it answers 403.
+  `DELETE /v1/session` with `X-State` clears it; without `X-State` it answers 403.
+- **[AUTH-L7]** `whoami` answers `{"machine", "owner", "local": true, "operator": <bool>}`, where
+  `operator` says whether the request presented the key.
+
+In the local profile an agent names itself (`agent`, or `kind` and `cwd`): every process of the
+machine's user is trusted to say which session it is. Only the operator's powers are guarded.
+
+### 6.2 Cloud profile: tokens and roles
+
+Every cloud request presents a **token**: `Authorization: Bearer st_…`, or the workspace's
+cookie `state_<ws>` (dashes as underscores) that `POST /w/<ws>/v1/session` sets. Tokens are never
+accepted in query strings. Each token belongs to one workspace and has a **name** and a **role**:
+`agent`, `operator` or `admin`; a token may belong to a person (its *owner*).
+
+- **[AUTH-C1]** A request without a token MUST get 401; with an unknown, revoked, expired or idle
+  token, 401; with a token of another workspace, 403.
+- **[AUTH-C2]** The decision of who may do what is `access::decide` (proved in Rattle, guarantee
+  1, section 11.2). An agent token MUST be refused (403) the methods `agent.control`,
+  `agent.wake`, `lock.freeze`, `attention.snooze`, `decision.status`, `token.create`,
+  `token.list`, `token.revoke`, `hook` and `mcp.closed`.
+- **[AUTH-C3]** An agent token MUST be refused (403) when the call's `kind` or the agent it speaks
+  as is reserved (ID-6).
+- **[AUTH-C4]** An agent token speaks as `params.agent` if given, else as
+  `<slug(kind)>-<slug(token name)>` (slug: lowercase, ASCII letters and digits kept, anything
+  else `-`, at most 32 characters). It may speak for an agent that lives on an edge only if the
+  edge is this token (by name); for any other agent, only if no token spoke for it before or this
+  one did. The first token to speak for an agent binds it; the binding MUST survive a restart of
+  the server, and an agent bound to a token that was revoked, expired or went idle is free again.
+- **[AUTH-C5]** For an allowed agent-token call the server MUST remove `by`, `from`, `force` and
+  `others` from `params`, set `params.agent` to the agent it speaks as, and for `note.send` set
+  `from` to that agent's label.
+- **[AUTH-C6]** An operator token's call acts as `human via <token name>` unless it names an agent
+  or a non-human kind. An operator (not an admin) MAY pause or wake only agents whose owner is the
+  token's owner (or agents with no owner when the token has none); the pause then acts on exactly
+  the agents that were checked.
+- **[AUTH-C7]** Only an admin token may call `token.list` and `token.revoke`, and only an admin may
+  create a token with role `admin`. A token whose role is none of `agent`, `operator`, `admin`
+  MUST be refused everything.
+- **[AUTH-C8]** `whoami` answers `{"owner", "name", "role"}` for the token.
+- **[AUTH-C9]** A hook (`/w/<ws>/v1/hook/<kind>`) and remote MCP (`X-State-Kind`) with a reserved
+  kind, a kind longer than 32 characters, or a kind with characters other than ASCII letters,
+  digits, `-` and `_`, MUST be refused with 400.
+
+## 7. RPC
+
+[methods.md](methods.md) lists every method. Some rules hold for all of them:
+
+- **[RPC-1]** An unknown method MUST be refused with 400 and an error naming it.
+- **[RPC-2]** The caller of a method that acts for an agent is resolved in this order: an explicit
+  `params.agent`; `params.kind` `human` or `supervisor` (the operator itself); the live agent of
+  `params.kind` whose `cwd` or worktree is `params.cwd` (preferring top-level sessions, then the
+  most recently seen); else a new agent registered for that kind and folder (section 3.1).
+- **[RPC-3]** Parameters that take a list of strings accept a JSON array or a comma-separated
+  string; empty items are dropped.
+- **[RPC-4]** A server MUST redact secrets (API keys, tokens, passwords in recognizable form) in
+  parameters before they reach the log.
+- **[RPC-5]** A successful call's `result` MUST validate against `$defs.result` of the method's
+  schema in [`schemas/methods/`](schemas/methods/). The suite validates every result it receives.
+
+## 8. MCP
+
+An agent that speaks the Model Context Protocol reaches State through an MCP server: locally,
+`state mcp <kind>` over stdio, which calls the local server's RPC; in the cloud, the remote
+endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per request).
+
+- **[MCP-1]** The endpoint MUST answer `initialize` with `{"protocolVersion", "capabilities":
+  {"tools": {"listChanged": false}}, "serverInfo": {"name": "state", "version"}, "instructions"}`,
+  echoing the client's `protocolVersion` when given.
+- **[MCP-2]** `tools/list` MUST list at least the agent tools of the table below with JSON-Schema
+  `inputSchema`s; an operator's session also gets the operator tools.
+- **[MCP-3]** `tools/call` routes a tool to the RPC method in the table, with the caller's
+  identity added, and answers `{"content": [{"type": "text", "text": …}], "isError": <bool>}`;
+  a refused call is a result with `isError: true`, not a JSON-RPC error.
+- **[MCP-4]** A JSON-RPC notification (no `id`) gets no body (HTTP 202 on the remote endpoint).
+  An unknown method gets the JSON-RPC error `-32601`. A remote agent bound to another token gets
+  error `-32001`.
+- **[MCP-5]** Remote MCP identifies the agent as the session `remote:<token name>` of kind
+  `X-State-Kind` (default `agent`); an operator token's session acts as `human via <token>`.
+
+| Tool | RPC method | | Tool | RPC method |
+|---|---|---|---|---|
+| `state_sync` | `state.sync` | | `state_task` | `task.<action>` (`create`, `claim`, `update`, `list`) |
+| `state_overview` | `state.overview` | | `state_decide` | `decision.record` |
+| `state_report` | `state.report` (with `text`: `intent.set`) | | `state_remember` | `memory.remember` |
+| `state_digest` | `digest` (text) | | `state_recall` | `memory.recall` |
+| `state_tell` | `note.send` | | `state_deps` | `deps.of` |
+| `state_intend` | `intent.set` | | `state_link` | `edge.add` |
+| `state_claim` | `claim.acquire` (`wait_s`: retries up to 600 s) | | `state_resolve` | by id prefix: `d` → `decision.status` (operator only: OPEN_QUESTIONS Q12), `m` → `memory.status`, else `conflict.resolve` |
+| `state_release` | `claim.release` | | | |
+
+Operator tools: `state_attention` (`attention`), `state_search` (`events.search`), `state_branch`
+(`branch.report`), `state_agent` (`view.agent`), `state_file` (`view.file`), `state_watch`
+(`state.wait`), `state_pause` / `state_resume` (`agent.control`), `state_wake` (`agent.wake`),
+`state_freeze` (`lock.freeze`). The tools' descriptions and input schemas are in `src/mcp.rs` and
+[`../docs/mcp.md`](../docs/mcp.md); MCP clients may send common aliases for parameter names
+(`message` for `text`, `files` for `resources`), which the server maps.
+
+## 9. Hooks
+
+### 9.1 Transport
+
+An agent's tool runs a hook command on each step; the command POSTs the tool's JSON payload, as
+it is, to `/v1/hook/<kind>` (cloud: `/w/<ws>/v1/hook/<kind>` with a token) and prints the answer
+for the tool. State's `state-hook` binary does this in one loopback request.
+
+- **[HOOK-1]** The server MUST answer every hook with 200 and a body the tool accepts: for the
+  native format, an empty body or a JSON object (below); for kinds whose tools treat a missing
+  answer as a refusal (`antigravity`, `grok`), an explicit allow. An unreadable payload MUST get
+  that same default answer and append nothing. *(cloud)* The token check of AUTH-C4 comes first
+  and reads the session from the payload: a payload without one, or with one the server ignores,
+  still speaks for the agent id of that session, so a token other than the first to send such a
+  payload gets 403 (see OPEN_QUESTIONS Q16).
+- **[HOOK-2]** The hook command MUST never block or fail the agent: if the server cannot be
+  reached, it prints the default answer.
+
+### 9.2 Native payload
+
+The native format is Claude Code's and Codex's. Fields State reads:
+
+| Field | Meaning |
+|---|---|
+| `hook_event_name` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, `SessionEnd`, `Notify` |
+| `session_id` | The session. A payload with an empty session, or one starting with `/`, is ignored (empty answer) |
+| `cwd` | The agent's working directory |
+| `agent_id`, `agent_type` | Set inside a subagent: its id and role. Its session becomes `<session_id>/<agent_id>` |
+| `tool_name`, `tool_input`, `tool_response`, `tool_use_id` | The tool call (`PreToolUse`, `PostToolUse`) |
+| `prompt` | The user's prompt (`UserPromptSubmit`) |
+| `transcript_path` | The transcript (`Stop`) |
+| `hold_news` | `true`: record, but deliver no news in the answer |
+
+- **[HOOK-3]** Every hook of a session MUST register the agent (`agent_seen`, ID-2, ID-3) if it is
+  new or its folder, worktree or branch changed, and make it `active` again if it was not.
+  Only `SessionStart` and `UserPromptSubmit` may move a known agent to another worktree.
+- **[HOOK-4]** `SessionEnd` MUST mark the agent `ended` (`agent_state`); `Stop` marks it `idle`;
+  `SubagentStop`, and a subagent's `PostToolUse` of the tool `SubagentHandback`, mark the
+  subagent `ended`.
+- **[HOOK-5]** Every hook but `SessionEnd` is a sign of life that MAY renew the family's leases
+  (LOCK-8).
+
+### 9.3 Answers
+
+A native answer is empty, or
+`{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": <text>}}` to show the
+agent news, or, for `PreToolUse`,
+`{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+"permissionDecisionReason": <text>}}` to refuse the tool call.
+
+- **[HOOK-6]** `PreToolUse` MUST be refused for a write (an edit tool — `Write`, `Edit`,
+  `MultiEdit`, `NotebookEdit`, `apply_patch`, `write_file`, `edit_file`, `create_file` — that names
+  a file, or any shell command) while the agent is paused by an operator (`agent_control`).
+- **[HOOK-7]** `PreToolUse` MUST be refused for a write to a resource that a claim of another
+  family binds (LOCK-6), and the server appends `claim_blocked` for the claim it waits for.
+- **[HOOK-8]** `PreToolUse` MUST be refused for a shell command or a file path that reaches for
+  the operator key (the key file, the cookie, `state open`, starting an operator MCP server, or
+  unmasking the variables that mark an agent's shell).
+- **[HOOK-9]** Notifications delivered in an answer MUST be acknowledged by the server
+  (`acked`), so each is delivered once.
+
+### 9.4 Observing edits
+
+`PostToolUse` of an edit tool tells the server a file changed; the server reads the file from
+the agent's worktree, updates its index of the file's export surface, and appends `touched` and,
+when the export surface changed, `contract_changed`. This needs the server to see the agent's
+file system: a local server does; a cloud server does not, and gets these facts from edges
+(section 10). A server without access to agents' files MAY skip this part.
+
+## 10. Edges
+
+An edge connects to a cloud workspace with a token whose name is the edge's name, and pushes
+what happens on its machine.
+
+- `POST /w/<ws>/v1/edge/push` with `{"batches": [{"seq", "actor", "idem"?, "bodies": [<body>…],
+  "index": […], "git": […]}]}` appends each batch as one step with the idempotency key
+  `edge:<edge>:<seq>` and answers `{"need_index": [<worktree>…], "refused": <n>, "seen": [<agent>…]}`.
+- `manifest` and `files` keep the cloud's index of the edge's worktrees in step (content hashes,
+  then the analysis of missing files).
+- **[EDGE-1]** An edge may push only the kinds `agent_seen`, `agent_state`, `intention`,
+  `touched`, `contract_changed`, `worktree_state`, `commit`, `acked`, `conflict_checked`,
+  `claim_renewed`, `claim_blocked` and `wake` (not in phase `requested`). Every other kind MUST be
+  refused (counted in `refused`, not appended).
+- **[EDGE-2]** An edge speaks only for its machine: an `agent_seen` MUST have a `cwd` (and
+  worktree) under `<edge>:` and an agent id not reserved and not already living elsewhere; every
+  other body MUST be about an agent that lives on the edge (or that the same push introduces) and
+  about worktrees under `<edge>:`. A `claim_renewed` MUST be for a claim of the agent's own family.
+- **[EDGE-3]** A batch's `actor` is kept only if it is `git` or an agent the edge speaks for; else
+  the step's actor is `<edge> (edge)`.
+
+## 11. Guarantees
+
+These rules are proved in [Rattle](https://github.com/anthropics/rattle) on State's own source,
+or tested on it against an exact statement, as described in
+[`../verified/GUARANTEES.md`](../verified/GUARANTEES.md) (the full statements and their status)
+and [`../docs/guarantees.md`](../docs/guarantees.md). In this specification they are requirements
+on every conforming server; the conformance suite checks each as observable behavior.
+
+### 11.1 Guarantee 0: lock overlap
+
+- **[G-OVERLAP-1]** The server's overlap relation on patterns MUST be exactly RES-2: two claims
+  conflict (LOCK-1, all other conditions met) if and only if some resource is covered by both
+  patterns, and the relation is symmetric. No conflict is missed, and none is invented.
+  (Proved: `verified/locks`, `patterns_overlap ⟺ ∃r. claim_covers(a,r) ∧ claim_covers(b,r)`.)
+
+### 11.2 Guarantee 1: access isolation *(cloud)*
+
+The decision `access::decide(role, token, method, kind_reserved, agent_reserved, edge, bound_to,
+mine, target_owners, admin_token)` has nine proved theorems. Each is a requirement:
+
+- **[G-ACCESS-1]** An agent token calling a method of the operator list (AUTH-C2) is refused.
+- **[G-ACCESS-2]** An agent token is never allowed to act as an operator.
+- **[G-ACCESS-3]** Only an agent token acts as an agent.
+- **[G-ACCESS-4]** An allowed agent call never has a reserved kind or speaks as a reserved agent.
+- **[G-ACCESS-5]** An allowed agent call speaks for an agent of the token's own machine, or for an
+  agent on no machine that is bound to this token or to none (which then binds to it).
+- **[G-ACCESS-6]** An operator's pause or wake is allowed only if no target belongs to another
+  person (or to a person, when the token has none).
+- **[G-ACCESS-7]** A non-admin's `token.create` with role `admin` is refused.
+- **[G-ACCESS-8]** Only roles `operator` and `admin` act as operators.
+- **[G-ACCESS-9]** A token whose role is none of `agent`, `operator`, `admin` is refused, and only
+  such a token is refused for that reason.
+
+### 11.3 Guarantee 2: the lock table
+
+- **[G-TABLE-1]** At every moment, no two live claims (expiry after now) in a workspace's table
+  conflict: no two claims of different session families on overlapping patterns, one of them
+  exclusive, where the lock binds (RES-4). This MUST hold under any interleaving of concurrent
+  `claim.acquire`, `claim.release`, renewals and expiries. (Proved over a model of the table:
+  `verified/guarantees/locktable`, theorems `admitted_keeps`, `later_keeps`, `removal_keeps`,
+  `renewal_keeps`, `renews`; the model is tested against State's table on 4,000 random steps.)
+- **[G-TABLE-2]** A lease that ran out MUST NOT be renewed (LOCK-8).
+- **[G-TABLE-3]** No caller but an operator can make a claim that skips the check (LOCK-3).
+
+### 11.4 Guarantee 3: who hears of a change
+
+When `contract_changed` for resource `res` by `author` is appended, the server notifies agents
+(`notified`, kind `contract_changed`, `refs[0] = res`).
+
+- **[G-ROUTE-1]** At that moment the server MUST notify an agent exactly when all of these hold:
+  it is not in the author's session family; it is a live session (not `ended`) or an operator
+  identity; it was not told of this change yet (a follow-up change by the same author from the
+  same worktree is the same change); its own copy of `res` does not already have the new export
+  surface; and it is linked to the change: it reads or edits (within two hours), holds a live
+  claim on, or plans to change (an intention, while its session is `active`) `res` or a resource
+  that depends directly on `res` (through the code index, a declared `depends_on`/`uses` edge, or
+  an API `res` serves); an edit of `res` in the very worktree where it changed is not a link.
+  (The decisions `routing::offered_for_the_file` and `routing::tells` are proved in
+  `verified/guarantees/routing`; the routing is tested against this statement in
+  `src/routing_test.rs`.)
+- **[G-ROUTE-2]** Each agent is told of one change at most once.
+- **[G-ROUTE-3]** An agent that links itself to `res` or a direct dependent later (reads, edits),
+  within two hours of the change, MUST then be told, once.
+- Only direct dependents count: an agent on a file that imports a file that imports `res` is not
+  told, unless that middle file's own export surface changes.
+
+### 11.5 Guarantee 4: deterministic replay
+
+- **[G-REPLAY-1]** Restarting a server MUST give back the state it had: the log read back is the
+  same events, and folding it (from nothing, or from a snapshot plus the events after it) gives
+  the same state as before the restart, for every field a client can read (`log.snapshot`).
+  (Tested in `src/replay_test.rs`: five ways of rebuilding, a log recorded by an earlier build,
+  and a check of `apply`'s source; not proved.)
+- **[G-REPLAY-2]** An event the server cannot decode on start MUST be counted and reported
+  (`skipped_events` in the health check), never silently dropped.
+
+## 12. Security considerations
+
+- The local profile trusts every process of the machine's user to say which agent it is; it
+  guards only the operator's powers, with a key agents are not given and a hook that refuses
+  commands reaching for it. An agent that runs arbitrary code as the same user can read the key
+  file; the protocol does not defend against that.
+- In the cloud profile reads are workspace-wide: any token of a workspace can read its whole log
+  and state. Isolation is between workspaces and over who may act as whom.
+- Tokens are compared by hash; they travel only in the `Authorization` header or HttpOnly
+  cookies, never in URLs (a dashboard link carries one in the URL fragment, which browsers do not
+  send).

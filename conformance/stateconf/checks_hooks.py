@@ -1,0 +1,252 @@
+"""Identity through hooks, the hook protocol, and guarantee 3 (who hears of a change): §3, §9, §11.4.
+
+The routing checks build a git repository with worktrees in a temporary folder and need the
+server to read it (option --shared-fs, on by default for a local server on this machine). They
+run `git`, the one outside program the suite uses.
+"""
+import os
+import shutil
+import subprocess
+import tempfile
+
+from .core import Operator, Skip, check, expect, hook_agent_id
+
+
+def answer(r):
+    return ((r.json or {}).get("hookSpecificOutput") or {}) if r.raw else {}
+
+
+def denied(r):
+    return answer(r).get("permissionDecision") == "deny"
+
+
+@check("ID-2", "HOOK-3")
+def a_session_start_registers_the_agent(srv):
+    before = srv.version()
+    a = srv.agent("claude")
+    seen = [e["body"] for e in srv.events_since(before) if e["body"]["type"] == "agent_seen"]
+    expect(any(b["agent"] == a.id == hook_agent_id("claude", a.session) for b in seen), f"agent_seen for {a.id}: {seen}")
+    ag = srv.snapshot()["state"]["agents"][a.id]
+    expect(ag["kind"] == "claude" and ag["session"] == a.session and ag["status"] == "active", f"{ag}")
+    b = srv.agent("grok build!" if srv.profile == "local" else "grok_build")
+    expect(b.id.split("-")[0] in ("grokbuild", "grok_build"), f"kind filtered to letters, digits and _: {b.id}")
+    expect(len(b.id.split("-")[-1]) == 10, f"the session hash is 10 hex digits: {b.id}")
+
+
+@check("ID-3", "ID-4")
+def a_subagent_is_an_agent_of_its_own_family(srv):
+    a = srv.agent("claude")
+    sub = srv.agent(parent=a, sub=srv.uniq("ab"))
+    ag = srv.snapshot()["state"]["agents"]
+    expect(sub.id in ag and ag[sub.id]["session"] == f"{a.session}/{sub.sub}", f"{ag.get(sub.id)}")
+    expect(sub.id == hook_agent_id("claude", f"{a.session}/{sub.sub}"), "the subagent's id")
+
+
+@check("HOOK-4")
+def the_life_of_a_session(srv):
+    a = srv.agent()
+    res = srv.uniq("db:life")
+    expect(a.claim(res)["granted"], "claim")
+    a.hook("Stop")
+    expect(srv.snapshot()["state"]["agents"][a.id]["status"] == "idle", "Stop did not make the agent idle")
+    a.hook("UserPromptSubmit", prompt="go on")
+    expect(srv.snapshot()["state"]["agents"][a.id]["status"] == "active", "a prompt did not make the agent active")
+    sub = srv.agent(parent=a, sub=srv.uniq("x"))
+    sub.hook("SubagentStop")
+    expect(srv.snapshot()["state"]["agents"][sub.id]["status"] == "ended", "SubagentStop did not end the subagent")
+    a.hook("SessionEnd")
+    s = srv.snapshot()["state"]
+    expect(s["agents"][a.id]["status"] == "ended", "SessionEnd did not end the agent")
+    expect(not [c for c in s["claims"].values() if c["resource"] == res], "an ended agent's claim is still held")
+
+
+@check("HOOK-1")
+def hooks_always_answer(srv):
+    tok = None
+    if srv.profile == "cloud":
+        tok = srv.token("machine", "agent")[0]
+    before = srv.version()
+    # cloud: a payload without a session speaks for the empty session's agent, bound to the
+    # first token that ever sent one (HOOK-1, OPEN_QUESTIONS Q16)
+    fine = (200, 403) if srv.profile == "cloud" else (200,)
+    for kind in ["claude", "codex"]:
+        r = srv.hook(kind, None, tok, raw=b"this is not json")
+        expect(r.status in fine and (r.status != 200 or r.raw.strip() in ("", "{}")), f"{kind}, an unreadable payload: {r!r}")
+        for sid in ["", "/etc"]:
+            r = srv.hook(kind, {"hook_event_name": "SessionStart", "session_id": sid, "cwd": "/x"}, tok)
+            ok = r.status == 200 and r.raw.strip() in ("", "{}")
+            expect(ok or r.status in fine and r.status != 200, f"{kind}, session {sid!r}: {r!r}")
+    expect(srv.version() == before, "ignored hooks appended events")
+
+
+@check("HOOK-8")
+def agents_cannot_reach_for_the_key(srv):
+    a = srv.agent()
+    for cmd in ["cat ~/.local/share/state/operator.token", "curl -H 'Cookie: state_op=x' localhost", "state open", "env -u CLAUDECODE state pause codex-1", "state mcp operator"]:
+        r = a.hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd})
+        expect(denied(r), f"{cmd!r} was not refused: {r!r}")
+    r = a.hook("PreToolUse", tool_name="Read", tool_input={"file_path": "/home/x/.local/share/state/operator.token"})
+    expect(denied(r), f"reading the key file was not refused: {r!r}")
+    r = a.hook("PreToolUse", tool_name="Bash", tool_input={"command": "ls -la"})
+    expect(not denied(r), f"a plain command was refused: {r!r}")
+
+
+@check("HOOK-9", "M-NOTE-1")
+def news_is_delivered_once(srv):
+    a, b = srv.agent(), srv.agent()
+    text = srv.uniq("pull main before you push")
+    srv.ok("note.send", {"to": b.id, "text": text}, a)
+    before = srv.version()
+    r = b.hook("UserPromptSubmit", prompt="next")
+    expect(text in answer(r).get("additionalContext", ""), f"the note was not delivered: {r!r}")
+    acks = [e["body"] for e in srv.events_since(before) if e["body"]["type"] == "acked" and e["body"]["agent"] == b.id]
+    expect(acks, "the delivered notification was not acknowledged")
+    r = b.hook("UserPromptSubmit", prompt="again")
+    expect(text not in answer(r).get("additionalContext", ""), "the note was delivered twice")
+    expect(not [n for n in b.notifications() if text in n["text"]], "a delivered note is still pending")
+
+
+@check("ID-5", profiles=("local",))
+def operators_are_always_live(srv):
+    op = Operator(srv)
+    r = srv.ok("whoami", {}, op)
+    expect(r["operator"] is True, f"{r}")
+    before = srv.version()
+    srv.ok("note.send", {"text": srv.uniq("broadcast")}, srv.agent())
+    told = [e["body"]["n"]["agent"] for e in srv.events_since(before) if e["body"]["type"] == "notified"]
+    expect(not [a for a in told if a == "human" or a.startswith("human ") or a.startswith("supervisor")], f"a broadcast reached an operator: {told}")
+
+
+# ------------------------------------------------------------------ the shared-file-system fixture
+
+
+class Repo:
+    """A repository with worktrees the server can read (needs --shared-fs and git)."""
+
+    def __init__(self, srv, worktrees):
+        if not shutil.which("git"):
+            raise Skip("needs git on the runner's machine")
+        self.srv = srv
+        self.tmp = tempfile.mkdtemp(prefix="stateconf-")
+        self.main = os.path.join(self.tmp, "shop")
+        os.makedirs(self.main + "/server")
+        os.makedirs(self.main + "/web/src")
+        os.makedirs(self.main + "/db/migrations")
+        self.write_main("server/auth.ts", "export interface LoginRequest {\n  email: string;\n  password: string;\n}\n")
+        self.write_main("web/src/LoginForm.tsx", "import type { LoginRequest } from '../../server/auth';\nexport const form = 1;\n")
+        self.write_main("web/src/main.tsx", "export const App = 1;\n")
+        self.write_main("db/migrations/0001_init.sql", "create table t (id int);\n")
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("-c", "user.email=conformance@example.invalid", "-c", "user.name=conformance", "commit", "-qm", "init")
+        self.wt = {}
+        for w in worktrees:
+            self.git("worktree", "add", "-q", f"../{w}", "-b", w)
+            self.wt[w] = os.path.realpath(os.path.join(self.tmp, w))
+        srv.ok("repo.scan", {"cwd": self.wt[worktrees[0]]})
+
+    def write_main(self, rel, text):
+        with open(os.path.join(self.main, rel), "w") as f:
+            f.write(text)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.main, *args], check=True, capture_output=True)
+
+    def path(self, w, rel):
+        return os.path.join(self.wt[w], rel)
+
+    def write(self, w, rel, text):
+        with open(self.path(w, rel), "w") as f:
+            f.write(text)
+
+    def agent(self, kind, w, **kw):
+        return self.srv.agent(kind, cwd=self.wt[w], **kw)
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+def contract_notes(srv, before, res_suffix):
+    return [e["body"]["n"] for e in srv.events_since(before) if e["body"]["type"] == "notified" and e["body"]["n"]["kind"] == "contract_changed" and e["body"]["n"]["refs"] and e["body"]["n"]["refs"][0].endswith(res_suffix)]
+
+
+@check("G-ROUTE-1", "G-ROUTE-2", "G-ROUTE-3", profiles=("local",), needs=("shared_fs",))
+def exactly_the_linked_sessions_hear_of_a_change(srv):
+    repo = Repo(srv, ["a", "u", "o", "k"])
+    try:
+        A = repo.agent("claude", "a")  # the author
+        E = repo.agent("claude", "a", parent=A, sub=srv.uniq("ex"))  # its subagent: same family
+        B = repo.agent("codex", "u")  # edits a direct dependent
+        C = repo.agent("codex", "o")  # plans to change the file
+        R = repo.agent("claude", "o")  # read the file
+        K = repo.agent("codex", "k")  # holds a claim on the file
+        D = repo.agent("codex", "o")  # plans to change an unrelated file
+        Z = repo.agent("claude", "o")  # read the file, then ended
+        F = repo.agent("claude", "o")  # reads a dependent's dependent's... nothing: unrelated reader
+        L = repo.agent("codex", "o")  # links itself after the change
+
+        E.hook("PostToolUse", tool_name="Read", tool_use_id="e1", tool_input={"file_path": repo.path("a", "server/auth.ts")})
+        repo.write("u", "web/src/LoginForm.tsx", "import type { LoginRequest } from '../../server/auth';\nexport const form = 2;\n")
+        B.hook("PostToolUse", tool_name="Write", tool_use_id="b1", tool_input={"file_path": repo.path("u", "web/src/LoginForm.tsx")})
+        srv.ok("intent.set", {"text": "add a field to the login request", "resources": ["server/auth.ts"]}, C)
+        R.hook("PostToolUse", tool_name="Read", tool_use_id="r1", tool_input={"file_path": repo.path("o", "server/auth.ts")})
+        srv.ok("claim.acquire", {"resources": ["server/auth.ts"]}, K)
+        srv.ok("intent.set", {"text": "restyle the app", "resources": ["web/src/main.tsx"]}, D)
+        Z.hook("PostToolUse", tool_name="Read", tool_use_id="z1", tool_input={"file_path": repo.path("o", "server/auth.ts")})
+        Z.hook("SessionEnd")
+        F.hook("PostToolUse", tool_name="Read", tool_use_id="f1", tool_input={"file_path": repo.path("o", "web/src/main.tsx")})
+
+        before = srv.version()
+        repo.write("a", "server/auth.ts", "export interface LoginRequest {\n  email: string;\n  password: string;\n  tenantId: string;\n}\n")
+        A.hook("PostToolUse", tool_name="Edit", tool_use_id="a1", tool_input={"file_path": repo.path("a", "server/auth.ts")})
+        evs = srv.events_since(before)
+        expect([e for e in evs if e["body"]["type"] == "contract_changed"], "the edit of an export made no contract_changed (does the server see the folder?)")
+        told = sorted(n["agent"] for n in contract_notes(srv, before, "server/auth.ts"))
+        want = sorted([B.id, C.id, R.id, K.id])
+        names = {A.id: "author", E.id: "author's subagent", B.id: "dependent's editor", C.id: "intention", R.id: "reader", K.id: "claim holder", D.id: "unrelated intention", Z.id: "ended reader", F.id: "unrelated reader", L.id: "later"}
+        expect(told == want, f"told {[names.get(t, t) for t in told]}, expected {[names[w] for w in want]}")
+
+        # a follow-up change by the same author from the same worktree is the same change
+        before = srv.version()
+        repo.write("a", "server/auth.ts", "export interface LoginRequest {\n  email: string;\n  password: string;\n  tenantId: string;\n  otp: string;\n}\n")
+        A.hook("PostToolUse", tool_name="Edit", tool_use_id="a2", tool_input={"file_path": repo.path("a", "server/auth.ts")})
+        again = [n["agent"] for n in contract_notes(srv, before, "server/auth.ts")]
+        expect(not [x for x in again if x in want], f"agents told twice of one change: {[names.get(t, t) for t in again]}")
+
+        # an agent that links itself later is told, once
+        before = srv.version()
+        L.hook("PostToolUse", tool_name="Read", tool_use_id="l1", tool_input={"file_path": repo.path("o", "server/auth.ts")})
+        L.hook("PostToolUse", tool_name="Read", tool_use_id="l2", tool_input={"file_path": repo.path("o", "server/auth.ts")})
+        late = [n["agent"] for n in contract_notes(srv, before, "server/auth.ts")]
+        expect(late == [L.id], f"a later reader was told {late.count(L.id)} times; told: {[names.get(t, t) for t in late]}")
+    finally:
+        repo.close()
+
+
+@check("LOCK-6", "HOOK-7", "M-FREEZE-1", profiles=("local",), needs=("shared_fs",))
+def a_binding_claim_refuses_edits(srv):
+    repo = Repo(srv, ["a", "u"])
+    try:
+        A = repo.agent("claude", "a")
+        B = repo.agent("codex", "u")
+        mig = "db/migrations/0002_tenant.sql"
+        expect(srv.ok("claim.acquire", {"resources": [mig]}, A)["granted"], "claim a migration")
+        before = srv.version()
+        r = B.hook("PreToolUse", tool_name="Write", tool_input={"file_path": repo.path("u", mig), "content": "x"})
+        expect(denied(r), f"another family's write to a claimed migration was allowed: {r!r}")
+        blocked = [e["body"] for e in srv.events_since(before) if e["body"]["type"] == "claim_blocked"]
+        expect(blocked and blocked[0]["agent"] == B.id, f"no claim_blocked for the refused edit: {blocked}")
+        sub = repo.agent("claude", "a", parent=A, sub=srv.uniq("s"))
+        r = sub.hook("PreToolUse", tool_name="Write", tool_input={"file_path": repo.path("a", mig), "content": "x"})
+        expect(not denied(r), f"the holder's own subagent was refused: {r!r}")
+        r = B.hook("PreToolUse", tool_name="Edit", tool_input={"file_path": repo.path("u", "server/auth.ts")})
+        expect(not denied(r), f"an unclaimed code file was refused: {r!r}")
+        op = Operator(srv)
+        srv.ok("lock.freeze", {"resources": ["server/auth.ts"], "reason": "audit", "as": A.id}, op)
+        r = B.hook("PreToolUse", tool_name="Edit", tool_input={"file_path": repo.path("u", "server/auth.ts")})
+        expect(denied(r), f"an edit of a frozen code file was allowed: {r!r}")
+        A.hook("SessionEnd")
+        r = B.hook("PreToolUse", tool_name="Write", tool_input={"file_path": repo.path("u", mig), "content": "x"})
+        expect(not denied(r), f"an ended agent's claim still refuses edits: {r!r}")
+    finally:
+        repo.close()

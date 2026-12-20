@@ -1,0 +1,338 @@
+"""Resources, claims, leases and guarantee 2 (the lock table): protocol.md §4, §11.1, §11.3."""
+import random
+import time
+
+from .core import Operator, Skip, base36, check, expect, now_ms, overlap, parallel, wait_for
+
+
+def claims_on(srv, resources, waiters=True):
+    out = [c for c in srv.snapshot()["state"]["claims"].values() if c["resource"] in resources]
+    if not waiters:
+        out = [{k: v for k, v in c.items() if k != "waiters"} for c in out]
+    return out
+
+
+def is_operator(a):
+    return a == "human" or a.startswith("human ") or a.startswith("supervisor")
+
+
+def same_family(agents, a, b):
+    """[ID-4], from the agents of a snapshot."""
+    if a == b:
+        return True
+    x, y = agents.get(a), agents.get(b)
+    if not x or not y:
+        return False
+    return x["kind"] == y["kind"] and x["session"].split("/")[0] == y["session"].split("/")[0]
+
+
+def serial(r):
+    """[RES-3] for the resources the suite uses: every one but `file:` is serial."""
+    return not r.startswith("file:")
+
+
+def conflicting(agents, live):
+    """Pairs of live claims that break G-TABLE-1."""
+    out = []
+    for i, h in enumerate(live):
+        for c in live[i + 1:]:
+            if same_family(agents, h["agent"], c["agent"]):
+                continue
+            if not overlap(h["resource"], c["resource"]):
+                continue
+            if h["mode"] != "exclusive" and c["mode"] != "exclusive":
+                continue
+            if is_operator(h["agent"]) or is_operator(c["agent"]) or serial(h["resource"]) or serial(c["resource"]):
+                out.append((h, c))
+    return out
+
+
+@check("LOCK-1", "LOCK-2", "M-CLAIM-1", "G-TABLE-1")
+def concurrent_claims_on_one_serial_resource(srv):
+    """Eight agents claim one serial resource at the same instant: exactly one gets it."""
+    agents = [srv.agent() for _ in range(8)]
+    res = srv.uniq("db:race")
+    results = parallel([lambda a=a: a.claim(res) for a in agents])
+    granted = [r for r in results if r["granted"]]
+    expect(len(granted) == 1, f"{len(granted)} of 8 were granted {res}")
+    held = claims_on(srv, [res])
+    expect(len(held) == 1, f"the table holds {len(held)} claims on {res}")
+
+
+@check("LOCK-1", "RES-2", "M-CLAIM-3")
+def overlapping_patterns_block(srv):
+    a, b = srv.agent(), srv.agent()
+    root = srv.uniq("api:svc")
+    expect(a.claim(f"{root}/*")["granted"], "claim on a pattern")
+    before = claims_on(srv, [f"{root}/*", f"{root}/users"], waiters=False)
+    r = b.claim(f"{root}/users")
+    expect(r["granted"] is False, f"a resource under a held pattern was granted: {r}")
+    expect(len(r["denied"]) == 1 and r["denied"][0]["claim"] == before[0]["id"], f"denied names the blocking claim: {r}")
+    expect(claims_on(srv, [f"{root}/*", f"{root}/users"], waiters=False) == before, "a refused claim changed the table (beyond its waiters)")
+    expect(b.claim(f"{root}x/users")["granted"], "a resource beside the pattern was refused")
+
+
+@check("LOCK-2", "M-CLAIM-1")
+def all_or_nothing(srv):
+    a, b = srv.agent(), srv.agent()
+    held, free = srv.uniq("db:held"), srv.uniq("db:free")
+    expect(a.claim(held)["granted"], "first claim")
+    before = srv.version()
+    r = b.claim([free, held])
+    expect(r["granted"] is False, f"{r}")
+    acq = [e for e in srv.events_since(before) if e["body"]["type"] == "claim_acquired"]
+    expect(not acq, f"a refused call appended claim_acquired: {acq}")
+    expect(not claims_on(srv, [free]), "the free resource of a refused call was claimed")
+
+
+@check("ID-4", "LOCK-1", "LOCK-4")
+def a_session_family_shares_its_claims(srv):
+    a = srv.agent()
+    sub = srv.agent(parent=a, sub=srv.uniq("sub"))
+    expect(sub.id != a.id, "a subagent has its own id")
+    res = srv.uniq("db:family")
+    expect(a.claim(res)["granted"], "claim")
+    expect(sub.claim(res)["granted"], "a subagent was kept out by its parent's claim")
+    other = srv.agent()
+    expect(other.claim(res)["granted"] is False, "another family got in beside a family's claims")
+    mine = [c["id"] for c in claims_on(srv, [res]) if c["agent"] == a.id]
+    before = srv.version()
+    r = a.claim(res)
+    expect(r["granted"], "claiming again")
+    evs = [e["body"] for e in srv.events_since(before) if e["body"]["type"] in ("claim_released", "claim_acquired")]
+    expect([(b["type"], b.get("id"), b.get("reason")) for b in evs[:-1]] == [("claim_released", i, "renewed") for i in mine] and evs[-1]["type"] == "claim_acquired", f"a second claim by the same agent on {res}: {evs}")
+    held = claims_on(srv, [res])
+    expect(sorted(c["agent"] for c in held) == sorted([a.id, sub.id]), f"claims on {res}: {held}")
+
+
+@check("LOCK-1", "M-CLAIM-1")
+def shared_and_exclusive(srv):
+    a, b, c = srv.agent(), srv.agent(), srv.agent()
+    res = srv.uniq("queue:jobs")
+    expect(a.claim(res, mode="shared")["granted"], "shared")
+    expect(b.claim(res, mode="shared")["granted"], "a second shared claim was refused")
+    r = c.claim(res)
+    expect(r["granted"] is False and len(r["denied"]) == 2, f"exclusive over two shared: {r}")
+
+
+@check("RES-3", "RES-4", "LOCK-1")
+def code_files_inform_and_serial_files_bind(srv):
+    a, b = srv.agent(), srv.agent()
+    repo = srv.uniq("repo")
+    code = f"file:{repo}/src/app.ts"
+    r = a.claim(code)
+    expect(r["granted"] and r.get("advisory"), f"a code file's claim is not marked advisory: {r}")
+    expect(b.claim(code)["granted"], "a claim on a code file kept another agent out")
+    for path in ["migrations/0001_init.sql", "package-lock.json", "assets/logo.png", "src/api.generated.ts", "Cargo.lock"]:
+        res = f"file:{repo}/{path}"
+        expect(a.claim(res)["granted"], f"claim {path}")
+        r = b.claim(res)
+        expect(r["granted"] is False, f"{path} is serial but was granted twice: {r}")
+
+
+@check("M-CLAIM-4", "M-CLAIM-5")
+def release(srv):
+    a, b = srv.agent(), srv.agent()
+    res = srv.uniq("db:rel")
+    expect(a.claim(res)["granted"], "claim")
+    expect(b.release(resources=[res])["released"] == 0, "an agent released another family's claim")
+    expect(a.release(resources=[res])["released"] == 1, "release")
+    expect(not claims_on(srv, [res]), "the released claim is still in the table")
+    expect(b.claim(res)["granted"], "the released resource could not be claimed")
+    expect(b.release()["released"] >= 1, "release everything of the family")
+
+
+@check("LOCK-5")
+def a_refusal_tells_the_holder(srv):
+    a, b = srv.agent(), srv.agent()
+    res = srv.uniq("db:wait")
+    expect(a.claim(res)["granted"], "claim")
+    held = claims_on(srv, [res])[0]["id"]
+    before = srv.version()
+    expect(b.claim(res)["granted"] is False, "second claim")
+    blocked = [e["body"] for e in srv.events_since(before) if e["body"]["type"] == "claim_blocked"]
+    expect(blocked == [{"type": "claim_blocked", "agent": b.id, "claim": held, "resource": res}], f"{blocked}")
+    before = srv.version()
+    expect(b.claim(res, retry=True)["granted"] is False, "retry")
+    expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "claim_blocked"], "a retry appended claim_blocked")
+
+
+@check("LOCK-7", "M-CLAIM-2", "ID-1")
+def a_claim_is_a_lease(srv):
+    a = srv.agent()
+    for ttl, want in [(5, 30), (120, 120), (10**7, 86400)]:
+        res = srv.uniq("db:lease")
+        before = srv.version()
+        r = a.claim(res, ttl_s=ttl, reason="conformance")
+        expect(r["granted"] and r["lease"] is True and r["expires_in_s"] == want, f"ttl_s {ttl}: {r}")
+        acq = [e for e in srv.events_since(before) if e["body"]["type"] == "claim_acquired"]
+        expect(len(acq) == 1 and r["claims"] == ["c" + base36(acq[0]["seq"])], f"claim id vs seq: {r['claims']} {[e['seq'] for e in acq]}")
+        c = acq[0]["body"]["claim"]
+        expect(c["agent"] == a.id and c["mode"] == "exclusive" and c["reason"] == "conformance" and c["resource"] == res, f"{c}")
+        expect(c["lease_ms"] == want * 1000 and c["expires"] - c["created"] == want * 1000, f"ttl_s {ttl}: {c}")
+
+
+@check("LOCK-7", "LOCK-3")
+def an_operator_claim_is_not_a_lease(srv):
+    op = Operator(srv)
+    res = srv.uniq("db:op")
+    r = srv.ok("claim.acquire", {"resources": [res]}, op)
+    expect(r["granted"], f"{r}")
+    c = claims_on(srv, [res])[0]
+    expect(c["lease_ms"] == 0 and is_operator(c["agent"]), f"{c}")
+    a = srv.agent()
+    expect(a.claim(res)["granted"] is False, "an operator's claim on a serial resource did not bind")
+    r = srv.ok("claim.acquire", {"resources": [res], "force": True, "by": "human"}, op)
+    expect(r["granted"], f"an operator's force: {r}")
+
+
+@check("M-FREEZE-1", "LOCK-3", "RES-4")
+def a_freeze_binds_code(srv):
+    op = Operator(srv)
+    a, b = srv.agent(), srv.agent()
+    code = f"file:{srv.uniq('repo')}/src/app.ts"
+    expect(a.claim(code)["granted"], "an agent's advisory claim")
+    r = srv.ok("lock.freeze", {"resources": [code], "reason": "conformance"}, op)
+    expect(r["granted"], f"a freeze is granted beside older claims: {r}")
+    r = b.claim(code)
+    expect(r["granted"] is False, f"a frozen code file was granted: {r}")
+
+
+@check("LOCK-10")
+def a_lost_lock_and_a_free_one_are_told(srv):
+    op = Operator(srv)
+    a, b = srv.agent(), srv.agent()
+    res = srv.uniq("db:lost")
+    expect(a.claim(res)["granted"], "claim")
+    expect(b.claim(res)["granted"] is False, "b waits")
+    before = srv.version()
+    r = srv.ok("claim.release", {"resources": [res], "by": "human", "reason": "conformance"}, op)
+    expect(r["released"] == 1, f"{r}")
+    told = [e["body"]["n"] for e in srv.events_since(before) if e["body"]["type"] == "notified"]
+    lost = [n for n in told if n["agent"] == a.id and n["kind"] == "lock_lost"]
+    free = [n for n in told if n["agent"] == b.id and n["kind"] == "lock_free"]
+    expect(lost, f"the holder was not told its lock was taken: {told}")
+    expect(free, f"the waiter was not told the lock is free (SHOULD): {told}")
+
+
+@check("M-CLAIM-1", "HTTP-4")
+def bad_claims_are_refused(srv):
+    a = srv.agent()
+    before = srv.version()
+    for p in [{"resources": []}, {}, {"resources": [srv.uniq("db:x")], "mode": "sometimes"}]:
+        r = srv.rpc("claim.acquire", p, a, validate=False)
+        expect(r.status == 400, f"{p}: {r!r}")
+    r = srv.rpc("claim.release", {"others": True, "ids": ["c1"]}, a, validate=False)
+    if srv.profile == "local":
+        expect(r.status == 400, f"others without reason: {r!r}")
+    acq = [e for e in srv.events_since(before) if e["body"]["type"] in ("claim_acquired", "claim_released")]
+    expect(not acq, f"refused calls changed claims: {acq}")
+
+
+@check("RPC-3")
+def lists_as_comma_separated_strings(srv):
+    a = srv.agent()
+    x, y = srv.uniq("db:l"), srv.uniq("db:l")
+    r = srv.ok("claim.acquire", {"resources": f"{x},{y}"}, a)
+    expect(r["granted"] and len(r["claims"]) == 2, f"{r}")
+
+
+@check("G-OVERLAP-1", "RES-1", "RES-2")
+def overlap_is_exactly_the_closed_form(srv):
+    """Every pair of patterns over a small alphabet: granted exactly when they do not overlap."""
+    a, b = srv.agent(), srv.agent()
+    root = srv.uniq("db:ov") + "/"
+    words = ["", "a", "b", "aa", "ab", "ba"]
+    pats = [root + w for w in words] + [root + w + "*" for w in words]
+    bad = []
+    for p in pats:
+        expect(a.claim(p)["granted"], f"claim {p}")
+        for q in pats:
+            r = b.claim(q, retry=True)
+            want = not overlap(p, q)
+            if r["granted"] != want:
+                bad.append((p[len(root) - 1:], q[len(root) - 1:], r["granted"]))
+            if r["granted"]:
+                b.release(resources=[q])
+        a.release(resources=[p])
+    expect(not bad, f"(held, asked, granted) against RES-2: {bad[:10]}")
+
+
+@check("G-TABLE-1", "LOCK-1", "LOCK-2", "LOCK-4")
+def random_concurrent_operations_keep_the_table(srv):
+    """Eight sessions (two of them subagents of others) claim and release random patterns at once."""
+    root = srv.uniq("db:tbl") + "/"
+    words = ["a", "b", "aa", "ab"]
+    pats = [root + w for w in words] + [root + w + "*" for w in words] + [root + "*"]
+    tops = [srv.agent() for _ in range(6)]
+    subs = [srv.agent(parent=tops[0], sub=srv.uniq("s")), srv.agent(parent=tops[1], sub=srv.uniq("s"))]
+    everyone = tops + subs
+    rng = random.Random(srv.run)
+    start = srv.version()
+
+    def worker(a):
+        def go():
+            for _ in range(25):
+                if rng.random() < 0.6:
+                    srv.ok("claim.acquire", {"resources": [rng.choice(pats)], "mode": rng.choice(["exclusive", "exclusive", "shared"]), "retry": True}, a)
+                else:
+                    a.release()
+        return go
+
+    parallel([worker(a) for a in everyone])
+    snap = srv.snapshot()
+    agents = snap["state"]["agents"]
+    now = now_ms()
+    live = [c for c in snap["state"]["claims"].values() if c["resource"].startswith(root) and c["expires"] > now]
+    bad = conflicting(agents, live)
+    expect(not bad, f"conflicting live claims in the table: {bad[:3]}")
+    # and at every step of the log
+    table = {}
+    for e in srv.events_since(start):
+        b = e["body"]
+        if b["type"] == "claim_acquired" and b["claim"]["resource"].startswith(root):
+            table[b["claim"]["id"]] = b["claim"]
+            bad = conflicting(agents, [c for c in table.values() if c["expires"] > e["ts"]])
+            expect(not bad, f"after seq {e['seq']} the table held conflicting claims: {bad[:2]}")
+        elif b["type"] == "claim_released":
+            table.pop(b["id"], None)
+
+
+@check("LOCK-8", "G-TABLE-2")
+def renewals_only_while_the_lease_lives(srv):
+    """Over the whole log: every claim_renewed is for a claim that was still live when it was appended."""
+    claims = {}
+    bad = []
+    for e in srv.events_since(0):
+        b = e["body"]
+        if b["type"] == "claim_acquired":
+            claims[b["claim"]["id"]] = dict(b["claim"])
+        elif b["type"] == "claim_released":
+            claims.pop(b["id"], None)
+        elif b["type"] == "claim_renewed":
+            c = claims.get(b["id"])
+            if c is None or c["expires"] <= e["ts"]:
+                bad.append(e["seq"])
+            elif c:
+                c["expires"] = b["expires"]
+    expect(not bad, f"claim_renewed for a claim that was not live, at seq {bad[:10]}")
+
+
+@check("LOCK-9", "G-TABLE-2", "HOOK-5", slow=True)
+def an_expired_lease_frees_the_resource(srv):
+    a, b = srv.agent(), srv.agent()
+    res = srv.uniq("db:exp")
+    r = a.claim(res, ttl_s=30)
+    expect(r["granted"], "claim")
+    cid = r["claims"][0]
+    c = claims_on(srv, [res])[0]
+    start = srv.version()
+    wait = (c["expires"] - now_ms()) / 1000 + 0.5
+    time.sleep(max(0, wait))
+    a.hook("UserPromptSubmit", prompt="still here")  # a sign of life after the lease ran out
+    r = b.claim(res)
+    expect(r["granted"], f"an expired claim kept another agent out: {r}")
+    rel = wait_for(lambda: [e for e in srv.events_since(start) if e["body"]["type"] == "claim_released" and e["body"]["id"] == cid], 15, 0.5)
+    expect(rel and rel[0]["body"]["by"] == "system", f"the expired claim was not released by the system: {rel}")
+    ren = [e for e in srv.events_since(start - 5) if e["body"]["type"] == "claim_renewed" and e["body"]["id"] == cid]
+    expect(all(x["ts"] < c["expires"] for x in ren), f"an expired lease was renewed: {ren}")

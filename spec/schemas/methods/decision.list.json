@@ -1,0 +1,22 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/decision.list.json",
+ "title": "State protocol 0.1: decision.list",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "all": {
+     "type": "boolean"
+    }
+   }
+  },
+  "result": {
+   "type": "array",
+   "items": {
+    "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Decision"
+   }
+  }
+ }
+}

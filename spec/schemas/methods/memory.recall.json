@@ -1,0 +1,107 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/memory.recall.json",
+ "title": "State protocol 0.1: memory.recall",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "all": {
+     "type": "boolean"
+    }
+   }
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "memories": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "body": {
+        "type": "string"
+       },
+       "status": {
+        "type": "string"
+       },
+       "score": {
+        "type": "number"
+       },
+       "by": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "anchors": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "why_stale": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "id",
+       "title",
+       "body",
+       "status",
+       "score",
+       "by",
+       "anchors"
+      ]
+     }
+    },
+    "decisions": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "rationale": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "title",
+       "rationale"
+      ]
+     }
+    }
+   },
+   "required": [
+    "memories",
+    "decisions"
+   ]
+  }
+ }
+}

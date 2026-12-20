@@ -1,0 +1,68 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/token.list.json",
+ "title": "State protocol 0.1: token.list",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {}
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "tokens": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "role": {
+        "type": "string"
+       },
+       "created": {
+        "type": "integer"
+       },
+       "last_used": {
+        "type": "integer"
+       },
+       "expires": {
+        "type": "integer"
+       },
+       "revoked": {
+        "type": "integer"
+       },
+       "owner": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "id",
+       "name",
+       "role",
+       "created",
+       "last_used",
+       "expires",
+       "revoked"
+      ]
+     }
+    }
+   },
+   "required": [
+    "tokens"
+   ]
+  }
+ }
+}

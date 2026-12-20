@@ -18,3 +18,25 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: cargo test --release --locked
+      # the protocol conformance suite (conformance/) against State's own server, both profiles
+      - run: cargo build --release --locked --bin state
+      - name: conformance (local)
+        env:
+          CONF_DIR: ${{ runner.temp }}/conformance
+        run: |
+          trap 'conformance/adapters/state.sh stop local' EXIT
+          conformance/adapters/state.sh start local
+          python3 conformance/run.py --url http://127.0.0.1:17901 \
+            --operator-key-file "$CONF_DIR/local/operator.token" \
+            --restart-cmd "conformance/adapters/state.sh restart local" \
+            --json "$CONF_DIR/local.json"
+      - name: conformance (cloud)
+        env:
+          CONF_DIR: ${{ runner.temp }}/conformance
+        run: |
+          trap 'conformance/adapters/state.sh stop cloud' EXIT
+          conformance/adapters/state.sh start cloud
+          python3 conformance/run.py --url http://127.0.0.1:17902/w/conf \
+            --token-file "$CONF_DIR/cloud.admin" --other-token "$(cat "$CONF_DIR/cloud.other")" \
+            --restart-cmd "conformance/adapters/state.sh restart cloud" \
+            --json "$CONF_DIR/cloud.json"

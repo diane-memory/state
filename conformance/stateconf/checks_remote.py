@@ -1,0 +1,88 @@
+"""Remote MCP and the edge protocol (cloud): protocol.md §8, §10."""
+import json
+
+from .core import check, expect, http
+
+
+def mcp(srv, token, body, kind="codex"):
+    return http("POST", srv.url + "/mcp", body, {"Authorization": f"Bearer {token}", "X-State-Kind": kind})
+
+
+@check("MCP-1", "MCP-2", "MCP-4", profiles=("cloud",))
+def remote_mcp_handshake(srv):
+    t, name = srv.token("mcp", "agent")
+    r = mcp(srv, t, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "conformance", "version": "0.1"}}})
+    res = (r.json or {}).get("result") or {}
+    expect(r.status == 200 and res.get("protocolVersion") and "tools" in (res.get("capabilities") or {}) and res.get("serverInfo"), f"initialize: {r!r}")
+    r = mcp(srv, t, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+    expect(r.status == 202 and not r.raw, f"a notification got a body: {r!r}")
+    r = mcp(srv, t, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    tools = {x["name"]: x for x in ((r.json or {}).get("result") or {}).get("tools", [])}
+    agent_tools = ["state_sync", "state_overview", "state_report", "state_tell", "state_intend", "state_claim", "state_release", "state_task", "state_decide", "state_remember", "state_recall", "state_deps", "state_link", "state_resolve"]
+    missing = [x for x in agent_tools if x not in tools]
+    expect(not missing, f"tools/list lacks {missing}")
+    expect(all(isinstance(tools[x].get("inputSchema"), dict) and tools[x]["inputSchema"].get("type") == "object" for x in agent_tools), "a tool without an object inputSchema")
+    r = mcp(srv, t, {"jsonrpc": "2.0", "id": 3, "method": "no/such"})
+    expect((r.json or {}).get("error", {}).get("code") == -32601, f"an unknown method: {r!r}")
+
+
+@check("MCP-3", "MCP-5", profiles=("cloud",))
+def remote_mcp_tools_call_methods(srv):
+    t, name = srv.token("mcp", "agent")
+    res = srv.uniq("db:mcp")
+    before = srv.version()
+    r = mcp(srv, t, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "state_claim", "arguments": {"resources": [res]}}})
+    expect(r.status == 200 and "result" in (r.json or {}), f"tools/call: {r!r}")
+    acq = [e["body"]["claim"] for e in srv.events_since(before) if e["body"]["type"] == "claim_acquired"]
+    expect(acq and acq[0]["resource"] == res, f"state_claim did not claim: {acq}")
+    seen = [e["body"] for e in srv.events_since(before) if e["body"]["type"] == "agent_seen"]
+    who = acq[0]["agent"]
+    ag = srv.snapshot()["state"]["agents"].get(who)
+    expect(ag and ag["kind"] == "codex" and ag["session"] == f"remote:{name}", f"the remote MCP agent: {ag} {seen}")
+    r = mcp(srv, t, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "state_freeze", "arguments": {"resources": [res]}}})
+    body = json.dumps(r.json)
+    expect(r.status in (200, 403) and ("error" in (r.json or {}) or "isError" in body or "operator" in body), f"an operator tool from an agent token: {r!r}")
+    expect(not [c for c in srv.snapshot()["state"]["claims"].values() if c["resource"] == res and c["agent"].startswith("human")], "an agent token froze a resource")
+
+
+def push(srv, token, batches):
+    return http("POST", srv.url + "/v1/edge/push", {"batches": batches}, {"Authorization": f"Bearer {token}"})
+
+
+def seen(edge, agent, session, cwd=None):
+    return {"type": "agent_seen", "agent": agent, "kind": "codex", "name": f"codex · {edge}", "session": session, "cwd": cwd or f"{edge}:/home/dev/app"}
+
+
+@check("EDGE-1", "EDGE-2", "EDGE-3", "ID-7", profiles=("cloud",))
+def an_edge_speaks_only_for_its_machine(srv):
+    t, edge = srv.token("laptop", "agent")
+    other = srv.agent()  # lives elsewhere
+    me = srv.uniq("codex-edge")
+    before = srv.version()
+    r = push(srv, t, [{"seq": 1, "actor": me, "bodies": [
+        seen(edge, me, srv.uniq("s")),
+        {"type": "intention", "agent": me, "text": "fix the build", "source": "declared"},
+        {"type": "claim_acquired", "claim": {"id": "c1", "agent": me, "resource": srv.uniq("db:x"), "mode": "exclusive", "reason": "", "created": 0, "expires": 1, "lease_ms": 1, "waiters": {}}},
+        seen(edge, srv.uniq("codex-away"), srv.uniq("s"), cwd="/home/someone/else"),
+        seen(edge, other.id, other.session),
+        seen(edge, "human", srv.uniq("s")),
+        {"type": "intention", "agent": other.id, "text": "speak for another", "source": "declared"},
+    ]}])
+    expect(r.ok and r.result["refused"] == 5, f"push: {r!r}")
+    expect(r.result["seen"] == [me], f"seen: {r.result}")
+    evs = srv.events_since(before)
+    kinds = [e["body"]["type"] for e in evs if e["actor"] == me]
+    expect(kinds[:2] == ["agent_seen", "intention"], f"the step's actor and bodies: {[(e['actor'], e['body']['type']) for e in evs]}")
+    mine = [e for e in evs if e["actor"] == me]
+    expect(mine[0].get("idem") == f"edge:{edge}:1" and not [e for e in mine[1:] if e.get("idem")], f"the batch's idem key: {[e.get('idem') for e in mine]}")
+    expect(not [e for e in evs if e["body"]["type"] == "claim_acquired"], "an edge pushed a claim")
+    v = srv.version()
+    r = push(srv, t, [{"seq": 1, "actor": me, "bodies": [{"type": "intention", "agent": me, "text": "again", "source": "declared"}]}])
+    expect(r.ok and srv.version() == v, "a batch pushed twice was appended twice")
+    before = srv.version()
+    r = push(srv, t, [{"seq": 2, "actor": other.id, "bodies": [{"type": "agent_state", "agent": me, "status": "idle"}]}])
+    evs = srv.events_since(before)
+    expect(r.ok and evs and evs[0]["actor"] == f"{edge} (edge)", f"a batch's actor the edge does not speak for: {[e['actor'] for e in evs]}")
+    held = other.claim(srv.uniq("db:edge"))["claims"][0]
+    r = push(srv, t, [{"seq": 3, "actor": me, "bodies": [{"type": "claim_renewed", "id": held, "agent": me, "expires": 2**50}]}])
+    expect(r.ok and r.result["refused"] == 1, f"an edge renewed another family's claim: {r!r}")

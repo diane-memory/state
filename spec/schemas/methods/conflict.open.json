@@ -1,0 +1,94 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/conflict.open.json",
+ "title": "State protocol 0.1: conflict.open",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "title": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "detail": {
+     "type": "string"
+    },
+    "severity": {
+     "type": "string"
+    },
+    "agents": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "resources": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "refs": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    }
+   },
+   "required": [
+    "title"
+   ]
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "duplicate": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  }
+ }
+}

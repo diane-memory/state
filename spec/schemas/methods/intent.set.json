@@ -1,0 +1,59 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/intent.set.json",
+ "title": "State protocol 0.1: intent.set",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "resources": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    }
+   },
+   "required": [
+    "text"
+   ]
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "ok": {
+     "const": true
+    },
+    "notes": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "ok",
+    "notes"
+   ]
+  }
+ }
+}

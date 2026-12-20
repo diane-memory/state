@@ -1,0 +1,18 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/debug.hooks.json",
+ "title": "State protocol 0.1: debug.hooks",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {}
+  },
+  "result": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  }
+ }
+}

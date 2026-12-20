@@ -1,0 +1,45 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/conflict.resolve.json",
+ "title": "State protocol 0.1: conflict.resolve",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "note": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "ok": {
+     "const": true
+    },
+    "already": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "ok"
+   ]
+  }
+ }
+}

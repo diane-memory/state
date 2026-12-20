@@ -1,0 +1,1637 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/event.schema.json",
+ "title": "State protocol 0.1 event (event schema version 1)",
+ "type": "object",
+ "required": [
+  "seq",
+  "ts",
+  "v",
+  "actor",
+  "body"
+ ],
+ "properties": {
+  "seq": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "ts": {
+   "type": "integer"
+  },
+  "v": {
+   "const": 1
+  },
+  "actor": {
+   "type": "string"
+  },
+  "idem": {
+   "type": "string"
+  },
+  "cause": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "body": {
+   "$ref": "#/$defs/Body"
+  }
+ },
+ "$defs": {
+  "Claim": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "resource": {
+     "type": "string"
+    },
+    "mode": {
+     "enum": [
+      "exclusive",
+      "shared"
+     ]
+    },
+    "reason": {
+     "type": "string"
+    },
+    "created": {
+     "type": "integer"
+    },
+    "expires": {
+     "type": "integer"
+    },
+    "lease_ms": {
+     "type": "integer"
+    },
+    "waiters": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "integer"
+     }
+    }
+   },
+   "required": [
+    "id",
+    "agent",
+    "resource",
+    "mode",
+    "reason",
+    "created",
+    "expires"
+   ]
+  },
+  "Task": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "status": {
+     "enum": [
+      "open",
+      "claimed",
+      "blocked",
+      "done",
+      "cancelled"
+     ]
+    },
+    "created_by": {
+     "type": "string"
+    },
+    "created": {
+     "type": "integer"
+    },
+    "updated": {
+     "type": "integer"
+    },
+    "detail": {
+     "type": "string"
+    },
+    "assignee": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "deps": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "resources": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "note": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "title",
+    "status",
+    "created_by",
+    "created",
+    "updated"
+   ]
+  },
+  "Decision": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    },
+    "created": {
+     "type": "integer"
+    },
+    "rationale": {
+     "type": "string"
+    },
+    "topic": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "choice": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "scope": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "evidence": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "supersedes": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "history": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "id",
+    "title",
+    "status",
+    "by",
+    "created"
+   ]
+  },
+  "Anchor": {
+   "type": "object",
+   "properties": {
+    "resource": {
+     "type": "string"
+    },
+    "contract": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "hash": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "resource"
+   ]
+  },
+  "Memory": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "body": {
+     "type": "string"
+    },
+    "status": {
+     "enum": [
+      "active",
+      "stale",
+      "invalid",
+      "archived"
+     ]
+    },
+    "provenance": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "confirmations": {
+     "type": "integer"
+    },
+    "importance": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 5
+    },
+    "created": {
+     "type": "integer"
+    },
+    "updated": {
+     "type": "integer"
+    },
+    "fingerprint": {
+     "type": "string"
+    },
+    "keywords": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "kind": {
+     "type": "string"
+    },
+    "anchors": {
+     "type": "array",
+     "items": {
+      "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Anchor"
+     }
+    },
+    "derived_from": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "status_reason": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "title",
+    "body",
+    "status",
+    "provenance",
+    "confirmations",
+    "importance",
+    "created",
+    "updated",
+    "fingerprint"
+   ]
+  },
+  "Edge": {
+   "type": "object",
+   "properties": {
+    "from": {
+     "type": "string"
+    },
+    "rel": {
+     "type": "string"
+    },
+    "to": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "from",
+    "rel",
+    "to"
+   ]
+  },
+  "DirtyFile": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "add": {
+     "type": "integer"
+    },
+    "del": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "path",
+    "status",
+    "add",
+    "del"
+   ]
+  },
+  "Trial": {
+   "type": "object",
+   "properties": {
+    "files": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "since": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "files"
+   ]
+  },
+  "Worktree": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string"
+    },
+    "repo": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "branch": {
+     "type": "string"
+    },
+    "head": {
+     "type": "string"
+    },
+    "subject": {
+     "type": "string"
+    },
+    "dirty": {
+     "type": "array",
+     "items": {
+      "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/DirtyFile"
+     }
+    },
+    "updated": {
+     "type": "integer"
+    },
+    "agent": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "base": {
+     "type": "string"
+    },
+    "ahead": {
+     "type": "integer"
+    },
+    "behind": {
+     "type": "integer"
+    },
+    "origin": {
+     "type": "string"
+    },
+    "upstream": {
+     "type": "string"
+    },
+    "unpushed": {
+     "type": "integer"
+    },
+    "unpulled": {
+     "type": "integer"
+    },
+    "trial": {
+     "anyOf": [
+      {
+       "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Trial"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "path",
+    "repo",
+    "name",
+    "branch",
+    "head",
+    "subject",
+    "dirty",
+    "updated"
+   ]
+  },
+  "Commit": {
+   "type": "object",
+   "properties": {
+    "sha": {
+     "type": "string"
+    },
+    "repo": {
+     "type": "string"
+    },
+    "worktree": {
+     "type": "string"
+    },
+    "branch": {
+     "type": "string"
+    },
+    "subject": {
+     "type": "string"
+    },
+    "author": {
+     "type": "string"
+    },
+    "ts": {
+     "type": "integer"
+    },
+    "files": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "agent": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "sha",
+    "repo",
+    "worktree",
+    "branch",
+    "subject",
+    "author",
+    "ts",
+    "files"
+   ]
+  },
+  "Conflict": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "key": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "severity": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "detail": {
+     "type": "string"
+    },
+    "agents": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "resources": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "status": {
+     "enum": [
+      "open",
+      "resolved"
+     ]
+    },
+    "created": {
+     "type": "integer"
+    },
+    "refs": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "resolved_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "resolution": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "resolved_at": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "check": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "key",
+    "kind",
+    "severity",
+    "title",
+    "detail",
+    "agents",
+    "resources",
+    "status",
+    "created"
+   ]
+  },
+  "Notification": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "severity": {
+     "enum": [
+      "high",
+      "warn",
+      "info"
+     ]
+    },
+    "text": {
+     "type": "string"
+    },
+    "created": {
+     "type": "integer"
+    },
+    "refs": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "acked": {
+     "type": "boolean"
+    },
+    "key": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "agent",
+    "kind",
+    "severity",
+    "text",
+    "created"
+   ]
+  },
+  "FileVer": {
+   "type": "object",
+   "properties": {
+    "hash": {
+     "type": "string"
+    },
+    "contract": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "exports": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "hash"
+   ]
+  },
+  "PlanItem": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "text",
+    "status"
+   ]
+  },
+  "body_agent_seen": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "agent_seen"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "session": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "repo": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "worktree": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "branch": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "kind",
+    "name",
+    "session",
+    "cwd"
+   ]
+  },
+  "body_agent_state": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "agent_state"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "status"
+   ]
+  },
+  "body_intention": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "intention"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    },
+    "source": {
+     "type": "string"
+    },
+    "resources": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "plan": {
+     "type": "array",
+     "items": {
+      "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/PlanItem"
+     }
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "text",
+    "source"
+   ]
+  },
+  "body_touched": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "touched"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "resource": {
+     "type": "string"
+    },
+    "action": {
+     "type": "string"
+    },
+    "worktree": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "file": {
+     "anyOf": [
+      {
+       "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/FileVer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "via": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "resource",
+    "action"
+   ]
+  },
+  "body_contract_changed": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "contract_changed"
+    },
+    "resource": {
+     "type": "string"
+    },
+    "removed": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "added": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "agent": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "worktree": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "contract": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "exports": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "type",
+    "resource",
+    "removed",
+    "added"
+   ]
+  },
+  "body_claim_acquired": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "claim_acquired"
+    },
+    "claim": {
+     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Claim"
+    }
+   },
+   "required": [
+    "type",
+    "claim"
+   ]
+  },
+  "body_claim_released": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "claim_released"
+    },
+    "id": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    },
+    "reason": {
+     "type": "string"
+    },
+    "resource": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "by",
+    "reason"
+   ]
+  },
+  "body_claim_renewed": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "claim_renewed"
+    },
+    "id": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "expires": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "agent",
+    "expires"
+   ]
+  },
+  "body_claim_blocked": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "claim_blocked"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "claim": {
+     "type": "string"
+    },
+    "resource": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "claim",
+    "resource"
+   ]
+  },
+  "body_task_created": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "task_created"
+    },
+    "task": {
+     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Task"
+    }
+   },
+   "required": [
+    "type",
+    "task"
+   ]
+  },
+  "body_task_changed": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "task_changed"
+    },
+    "id": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    },
+    "status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "assignee": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "note": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "by"
+   ]
+  },
+  "body_decision_recorded": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "decision_recorded"
+    },
+    "decision": {
+     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Decision"
+    }
+   },
+   "required": [
+    "type",
+    "decision"
+   ]
+  },
+  "body_decision_status": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "decision_status"
+    },
+    "id": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "status"
+   ]
+  },
+  "body_memory_stored": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "memory_stored"
+    },
+    "memory": {
+     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Memory"
+    }
+   },
+   "required": [
+    "type",
+    "memory"
+   ]
+  },
+  "body_memory_confirmed": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "memory_confirmed"
+    },
+    "id": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "anchors": {
+     "type": "array",
+     "items": {
+      "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Anchor"
+     }
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "agent"
+   ]
+  },
+  "body_memory_status": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "memory_status"
+    },
+    "id": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "reason": {
+     "type": "string"
+    },
+    "anchors": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Anchor"
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "status",
+    "reason"
+   ]
+  },
+  "body_edge_set": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "edge_set"
+    },
+    "edge": {
+     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Edge"
+    },
+    "removed": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "type",
+    "edge",
+    "removed"
+   ]
+  },
+  "body_worktree_state": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "worktree_state"
+    },
+    "wt": {
+     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Worktree"
+    }
+   },
+   "required": [
+    "type",
+    "wt"
+   ]
+  },
+  "body_commit": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "commit"
+    },
+    "commit": {
+     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Commit"
+    }
+   },
+   "required": [
+    "type",
+    "commit"
+   ]
+  },
+  "body_conflict_opened": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "conflict_opened"
+    },
+    "conflict": {
+     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Conflict"
+    }
+   },
+   "required": [
+    "type",
+    "conflict"
+   ]
+  },
+  "body_conflict_resolved": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "conflict_resolved"
+    },
+    "id": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    },
+    "note": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "by",
+    "note"
+   ]
+  },
+  "body_agent_owner": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "agent_owner"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "owner": {
+     "type": "string"
+    },
+    "owner_name": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "owner",
+    "owner_name"
+   ]
+  },
+  "body_conflict_checked": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "conflict_checked"
+    },
+    "id": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "verdict": {
+     "type": "string"
+    },
+    "evidence": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "agent",
+    "verdict",
+    "evidence"
+   ]
+  },
+  "body_conflict_joined": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "conflict_joined"
+    },
+    "id": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "agent"
+   ]
+  },
+  "body_wake": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "wake"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    },
+    "phase": {
+     "type": "string"
+    },
+    "detail": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "by",
+    "text",
+    "phase"
+   ]
+  },
+  "body_snoozed": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "snoozed"
+    },
+    "id": {
+     "type": "string"
+    },
+    "until": {
+     "type": "integer"
+    },
+    "by": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "until",
+    "by"
+   ]
+  },
+  "body_agent_control": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "agent_control"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "paused": {
+     "type": "boolean"
+    },
+    "by": {
+     "type": "string"
+    },
+    "reason": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "paused",
+    "by",
+    "reason"
+   ]
+  },
+  "body_notified": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "notified"
+    },
+    "n": {
+     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Notification"
+    }
+   },
+   "required": [
+    "type",
+    "n"
+   ]
+  },
+  "body_acked": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "acked"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "ids"
+   ]
+  },
+  "body_note": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "note"
+    },
+    "from": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    },
+    "to": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "from",
+    "text"
+   ]
+  },
+  "Body": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/body_agent_seen"
+    },
+    {
+     "$ref": "#/$defs/body_agent_state"
+    },
+    {
+     "$ref": "#/$defs/body_intention"
+    },
+    {
+     "$ref": "#/$defs/body_touched"
+    },
+    {
+     "$ref": "#/$defs/body_contract_changed"
+    },
+    {
+     "$ref": "#/$defs/body_claim_acquired"
+    },
+    {
+     "$ref": "#/$defs/body_claim_released"
+    },
+    {
+     "$ref": "#/$defs/body_claim_renewed"
+    },
+    {
+     "$ref": "#/$defs/body_claim_blocked"
+    },
+    {
+     "$ref": "#/$defs/body_task_created"
+    },
+    {
+     "$ref": "#/$defs/body_task_changed"
+    },
+    {
+     "$ref": "#/$defs/body_decision_recorded"
+    },
+    {
+     "$ref": "#/$defs/body_decision_status"
+    },
+    {
+     "$ref": "#/$defs/body_memory_stored"
+    },
+    {
+     "$ref": "#/$defs/body_memory_confirmed"
+    },
+    {
+     "$ref": "#/$defs/body_memory_status"
+    },
+    {
+     "$ref": "#/$defs/body_edge_set"
+    },
+    {
+     "$ref": "#/$defs/body_worktree_state"
+    },
+    {
+     "$ref": "#/$defs/body_commit"
+    },
+    {
+     "$ref": "#/$defs/body_conflict_opened"
+    },
+    {
+     "$ref": "#/$defs/body_conflict_resolved"
+    },
+    {
+     "$ref": "#/$defs/body_agent_owner"
+    },
+    {
+     "$ref": "#/$defs/body_conflict_checked"
+    },
+    {
+     "$ref": "#/$defs/body_conflict_joined"
+    },
+    {
+     "$ref": "#/$defs/body_wake"
+    },
+    {
+     "$ref": "#/$defs/body_snoozed"
+    },
+    {
+     "$ref": "#/$defs/body_agent_control"
+    },
+    {
+     "$ref": "#/$defs/body_notified"
+    },
+    {
+     "$ref": "#/$defs/body_acked"
+    },
+    {
+     "$ref": "#/$defs/body_note"
+    }
+   ]
+  }
+ }
+}

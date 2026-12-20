@@ -1,0 +1,120 @@
+# Events (State protocol 0.1, event schema version 1)
+
+Every event is `{"seq", "ts", "v", "actor", "idem"?, "cause"?, "body"}` ([protocol.md §2](protocol.md#2-the-event-log));
+the body is `{"type": "<kind>", …}` with the fields below. Fields marked *opt* may be absent and
+then take the default given. The JSON Schema is [`schemas/event.schema.json`](schemas/event.schema.json).
+
+**Apply** says what folding the event into the state does (`State::apply`, `src/model.rs`). The
+fold MUST do exactly this and nothing else ([LOG-8]). Events about an id the state does not hold
+(an unknown agent, claim, task …) change nothing unless said otherwise. "Sign of life" means the
+agent's `last_seen` becomes the event's `ts`.
+
+**Who appends it** names where events of the kind come from in State: a method of
+[methods.md](methods.md), a hook ([protocol.md §9](protocol.md#9-hooks)), the reactor (derived
+in the same step), the timer tick, git scanning, or an edge push.
+
+## Shared object types
+
+**Claim** `{id, agent, resource, mode, reason, created, expires, lease_ms (opt, 0), waiters (opt, {})}`:
+`mode` is `exclusive` or `shared`; `waiters` maps agent id → ms of its last refusal.
+
+**Task** `{id, title, detail (opt ""), status, assignee (opt null), created_by, deps (opt []), resources (opt []), created, updated, note (opt null)}`:
+`status` is `open`, `claimed`, `blocked`, `done` or `cancelled`.
+
+**Decision** `{id, title, rationale (opt ""), topic (opt), choice (opt), scope (opt []), evidence (opt []), status, supersedes (opt), by, created, history (opt [])}`.
+
+**Memory** `{id, title, body, keywords (opt []), kind (opt ""), anchors (opt []), derived_from (opt []), status, status_reason (opt), provenance, confirmations, importance, created, updated, fingerprint}`:
+`status` is `active`, `stale`, `invalid` or `archived`; `importance` 0–5; an **Anchor** is
+`{resource, contract (opt), hash (opt)}`.
+
+**Edge** `{from, rel, to, by (opt "")}`: a declared dependency, `rel` usually `depends_on` or `uses`.
+
+**Worktree** `{path, repo, name, branch, head, subject, dirty: [{path, status, add, del}], agent (opt), updated, base (opt ""), ahead (opt 0), behind (opt 0), origin (opt ""), upstream (opt ""), unpushed (opt 0), unpulled (opt 0), trial (opt): {files, since (opt 0)}}`.
+
+**Commit** `{sha, repo, worktree, branch, subject, author, ts, files, agent (opt)}`.
+
+**Conflict** `{id, key, kind, severity, title, detail, agents, resources, refs (opt []), status, created, resolved_by (opt), resolution (opt), resolved_at (opt), check (opt)}`:
+`status` is `open` or `resolved`; `key` identifies the situation, so one open conflict exists per key.
+
+**Notification** `{id, agent, kind, severity, text, refs (opt []), created, acked (opt false), key (opt "")}`:
+`severity` is `high`, `warn` or `info`; a notification with a non-empty `key` replaces the
+recipient's unacknowledged ones with the same key.
+
+**FileVer** `{hash, contract (opt), exports (opt [])}`: a file's content hash, the hash of its
+export surface, and the surface itself.
+
+**PlanItem** `{text, status}`.
+
+## The 30 kinds
+
+### Agents
+
+| Kind | Fields | Apply | Who appends it |
+|---|---|---|---|
+| `agent_seen` | `agent, kind, name, session, cwd, repo (opt), worktree (opt), branch (opt)` | Insert the agent if new (`first_seen = ts`, status `active`); set kind, name, session, cwd, repo, worktree, branch; sign of life; status `active` unless `ended`. If `worktree` names a known worktree, its `agent` becomes this agent | Hooks, first MCP/RPC contact, edges |
+| `agent_state` | `agent, status` | Set the status (`active`, `idle`, `ended`); `last_seen = max(last_seen, ts)` | Hooks (`Stop`, `SessionEnd`), `mcp.closed`, tick, edges |
+| `agent_owner` | `agent, owner, owner_name` | Add `owner` to the workspace's owners; set the agent's owner and owner name | Cloud, from the token an agent came through |
+| `agent_control` | `agent, paused, by, reason` | `paused`: the agent's `paused = {by, reason, ts}`; else clear it | `agent.control` |
+| `intention` | `agent, text, resources (opt []), source, plan (opt [])` | The agent's intention becomes `{text, resources, source, ts, plan}`, keeping from the previous one: the plan if none given; the text if none given, or if `source` is `prompt` and the new text is under 30 characters; the resources if none given. Sign of life | `intent.set` (source `declared`), hooks (`prompt`, `plan`), edges |
+| `wake` | `agent, by, text, phase, detail (opt "")` | Nothing | `agent.wake`; edges (phases `started`, `finished`, `failed`) |
+
+### Files and code
+
+| Kind | Fields | Apply | Who appends it |
+|---|---|---|---|
+| `touched` | `agent, resource, action, worktree (opt), file (opt FileVer), via (opt "")` | In `touches[resource][agent]`: if `via` is `sync`, nothing; else if `action` is `read`, `last_read = ts`, `reads += 1`; else `last_write = ts`, `writes += 1` and the agent's `writes += 1`. Set its `worktree`. With both `worktree` and `file`: `files[resource][worktree]` becomes `file`, keeping the stored `exports` when `file.exports` is empty and the contract is unchanged. Sign of life | Hooks (`PostToolUse`), git scanning, edges |
+| `contract_changed` | `agent (opt), resource, worktree (opt), removed, added, contract (opt), exports (opt [])` | With `worktree`: `files[resource][worktree]`'s contract and exports become these. The resource's latest contract change becomes `{agent, worktree, ts, seq, removed, added, contract, exports, notified}`, where `notified` is kept from the previous change only if it had the same agent and worktree (a follow-up), else empty | Hooks via the index, edges |
+| `worktree_state` | `wt` (Worktree) | Insert or replace `worktrees[wt.path]`, keeping the stored `agent` when `wt.agent` is absent | Git scanning, edges |
+| `commit` | `commit` (Commit) | Unless a commit with this `sha` is held: put it first; keep the latest 300 | Git scanning, edges |
+| `edge_set` | `edge` (Edge), `removed` | Remove every edge with the same `from`, `rel`, `to`; unless `removed`, append `edge` | `edge.add`, `edge.remove` |
+
+### Claims
+
+| Kind | Fields | Apply | Who appends it |
+|---|---|---|---|
+| `claim_acquired` | `claim` (Claim) | Insert `claims[claim.id]` | `claim.acquire`, `lock.freeze` |
+| `claim_released` | `id, by, reason, resource (opt "")` | Remove `claims[id]` (and remember it for the reactor of this step only; not part of the state) | `claim.release`, `task.update`, tick (`by: "system"`), reactor (session ended), `claim.acquire` (`reason: "renewed"`) |
+| `claim_renewed` | `id, agent, expires` | `claims[id].expires = max(expires, its expires)`; the agent's `last_seen = max(last_seen, ts)` | Hooks, edges |
+| `claim_blocked` | `agent, claim, resource` | `claims[claim].waiters[agent] = ts` | `claim.acquire` (refused), hooks (`PreToolUse` refused), edges |
+
+### Tasks, decisions, memory
+
+| Kind | Fields | Apply | Who appends it |
+|---|---|---|---|
+| `task_created` | `task` (Task) | Insert `tasks[task.id]` | `task.create` |
+| `task_changed` | `id, status (opt), assignee (opt), note (opt), by` | If given: set `status`; set `assignee` (empty string clears it); set `note`. `updated = ts` | `task.claim`, `task.update`, tick, reactor |
+| `decision_recorded` | `decision` (Decision) | Insert `decisions[decision.id]` | `decision.record` |
+| `decision_status` | `id, status, by (opt)` | Append `"<ts> <status>[ by <by>]"` to its history; set its status | `decision.status`, reactor (`superseded`) |
+| `memory_stored` | `memory` (Memory) | Insert `memories[memory.id]` | `memory.remember` |
+| `memory_confirmed` | `id, agent, anchors (opt [])` | `confirmations += 1`; add `agent` to provenance if absent; replace or add each anchor by resource; `updated = ts` | `memory.remember` (a duplicate) |
+| `memory_status` | `id, status, reason, anchors (opt)` | Set status; `status_reason` = null if `active`, else `reason`; replace anchors if given; `updated = ts` | `memory.status`, reactor (`stale`), tick (`archived`) |
+
+### Conflicts, notifications, notes
+
+| Kind | Fields | Apply | Who appends it |
+|---|---|---|---|
+| `conflict_opened` | `conflict` (Conflict) | Insert `conflicts[conflict.id]` | `conflict.open`, reactor |
+| `conflict_joined` | `id, agent` | Add `agent` to its agents if absent | Reactor |
+| `conflict_checked` | `id, agent, verdict, evidence` | Its `check = "<verdict>: <evidence>"` | Edges, the machine that has the dependent file |
+| `conflict_resolved` | `id, by, note` | Status `resolved`, `resolved_by = by`, `resolution = note`, `resolved_at = ts` | `conflict.resolve`, tick, reactor |
+| `notified` | `n` (Notification) | If `n.key` is not empty: remove the recipient's unacknowledged notifications with that key. If `n.kind` is `contract_changed`: add `n.agent` to the `notified` set of the contract change of `n.refs[0]`. Unless `n.kind` is `withdrawn`: insert `notifications[n.id]` | Reactor, tick |
+| `acked` | `agent, ids` | Mark each notification `acked`; then keep at most the 400 newest acknowledged notifications (by `created`, then id), removing older acknowledged ones | `notify.ack`, hooks (delivery), `state.sync`, edges |
+| `note` | `from, to (opt null), text` | Put `(ts, from, to, text)` first in the notes; keep the latest 100 | `note.send` |
+| `snoozed` | `id, until, by` | Drop snoozes whose time is not after `ts`; set `snoozed[id] = until` | `attention.snooze` |
+
+## Reactions the protocol requires
+
+The reactor ([LOG-5]) derives many events; most are informative (section "Scope" of the
+[README](README.md)). These are required:
+
+- `contract_changed` → `notified` of kind `contract_changed` exactly to the agents of
+  [G-ROUTE-1](protocol.md#114-guarantee-3-who-hears-of-a-change), and kind `impact` to the author
+  when anyone was told.
+- `claim_released` (not `renewed`) by someone other than the holder → `lock_lost` to a live,
+  non-operator holder ([LOCK-10]).
+- `claim_blocked` → `lock_wanted` (severity `high`) to a live non-operator holder of another family.
+- `note` → `notified` of kind `directive` to its recipient (`to`), or to every active agent but the
+  sender when `to` is null; severity `high` for a note to one agent or from an operator.
+- `agent_control` → `paused` or `resumed` (severity `high`) to the agent.
+- `agent_state` `ended` → `claim_released` (reason `session ended`) for each of the agent's claims,
+  and `task_changed` back to `open` for each task it had claimed.
