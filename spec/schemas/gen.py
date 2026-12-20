@@ -12,7 +12,7 @@ import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
-BASE = "https://github.com/diane-memory/state/spec/schemas/"
+BASE = "https://github.com/one-state/state/spec/schemas/"
 
 S = {"type": "string"}
 I = {"type": "integer"}
@@ -85,7 +85,10 @@ DEFS = {
     "PlanItem": obj({"text": S, "status": S}),
 }
 
-# ------------------------------------------------------------------ the 30 event bodies
+# ------------------------------------------------------------------ the 31 event bodies
+
+# who may ask for a wake-up: the human, a person ("human <name>") or a supervisor
+OPERATOR = {"type": "string", "pattern": "^(human$|human |supervisor)"}
 
 BODIES = {
     "agent_seen": ({"agent": S, "kind": S, "name": S, "session": S, "cwd": S}, {"repo": opt(S), "worktree": opt(S), "branch": opt(S)}),
@@ -113,6 +116,7 @@ BODIES = {
     "conflict_checked": ({"id": S, "agent": S, "verdict": S, "evidence": S}, {}),
     "conflict_joined": ({"id": S, "agent": S}, {}),
     "wake": ({"agent": S, "by": S, "text": S, "phase": S}, {"detail": S}),
+    "wake_requested": ({"agent": S, "by": OPERATOR, "text": S}, {}),
     "snoozed": ({"id": S, "until": I, "by": S}, {}),
     "agent_control": ({"agent": S, "paused": B, "by": S, "reason": S}, {}),
     "notified": ({"n": ref("Notification")}, {}),

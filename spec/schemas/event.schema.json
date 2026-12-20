@@ -1,6 +1,6 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "https://github.com/diane-memory/state/spec/schemas/event.schema.json",
+ "$id": "https://github.com/one-state/state/spec/schemas/event.schema.json",
  "title": "State protocol 0.1 event (event schema version 1)",
  "type": "object",
  "required": [
@@ -319,7 +319,7 @@
     "anchors": {
      "type": "array",
      "items": {
-      "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Anchor"
+      "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Anchor"
      }
     },
     "derived_from": {
@@ -438,7 +438,7 @@
     "dirty": {
      "type": "array",
      "items": {
-      "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/DirtyFile"
+      "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/DirtyFile"
      }
     },
     "updated": {
@@ -478,7 +478,7 @@
     "trial": {
      "anyOf": [
       {
-       "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Trial"
+       "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Trial"
       },
       {
        "type": "null"
@@ -844,7 +844,7 @@
     "plan": {
      "type": "array",
      "items": {
-      "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/PlanItem"
+      "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/PlanItem"
      }
     }
    },
@@ -883,7 +883,7 @@
     "file": {
      "anyOf": [
       {
-       "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/FileVer"
+       "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/FileVer"
       },
       {
        "type": "null"
@@ -973,7 +973,7 @@
      "const": "claim_acquired"
     },
     "claim": {
-     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Claim"
+     "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Claim"
     }
    },
    "required": [
@@ -1060,7 +1060,7 @@
      "const": "task_created"
     },
     "task": {
-     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Task"
+     "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Task"
     }
    },
    "required": [
@@ -1124,7 +1124,7 @@
      "const": "decision_recorded"
     },
     "decision": {
-     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Decision"
+     "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Decision"
     }
    },
    "required": [
@@ -1168,7 +1168,7 @@
      "const": "memory_stored"
     },
     "memory": {
-     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Memory"
+     "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Memory"
     }
    },
    "required": [
@@ -1191,7 +1191,7 @@
     "anchors": {
      "type": "array",
      "items": {
-      "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Anchor"
+      "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Anchor"
      }
     }
    },
@@ -1221,7 +1221,7 @@
       {
        "type": "array",
        "items": {
-        "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Anchor"
+        "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Anchor"
        }
       },
       {
@@ -1244,7 +1244,7 @@
      "const": "edge_set"
     },
     "edge": {
-     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Edge"
+     "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Edge"
     },
     "removed": {
      "type": "boolean"
@@ -1263,7 +1263,7 @@
      "const": "worktree_state"
     },
     "wt": {
-     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Worktree"
+     "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Worktree"
     }
    },
    "required": [
@@ -1278,7 +1278,7 @@
      "const": "commit"
     },
     "commit": {
-     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Commit"
+     "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Commit"
     }
    },
    "required": [
@@ -1293,7 +1293,7 @@
      "const": "conflict_opened"
     },
     "conflict": {
-     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Conflict"
+     "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Conflict"
     }
    },
    "required": [
@@ -1423,6 +1423,30 @@
     "phase"
    ]
   },
+  "body_wake_requested": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "wake_requested"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string",
+     "pattern": "^(human$|human |supervisor)"
+    },
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "by",
+    "text"
+   ]
+  },
   "body_snoozed": {
    "type": "object",
    "properties": {
@@ -1480,7 +1504,7 @@
      "const": "notified"
     },
     "n": {
-     "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Notification"
+     "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Notification"
     }
    },
    "required": [
@@ -1615,6 +1639,9 @@
     },
     {
      "$ref": "#/$defs/body_wake"
+    },
+    {
+     "$ref": "#/$defs/body_wake_requested"
     },
     {
      "$ref": "#/$defs/body_snoozed"

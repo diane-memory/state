@@ -170,8 +170,13 @@ fn state_tells_exactly_whom_the_statement_says() {
                     2 | 3 => {
                         let r = pool[rand(pool.len() as u64) as usize].clone();
                         let claim = Claim { id: String::new(), agent: a.clone(), resource: r.clone(), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default() };
-                        engine.commit(a, None, vec![Body::ClaimAcquired { claim }]).unwrap();
-                        w.claims.push(r);
+                        // written as is, past `claim.acquire`: the table takes it only if no claim
+                        // it holds keeps it out
+                        let ev = engine.commit(a, None, vec![Body::ClaimAcquired { claim }]).unwrap();
+                        let id = ev.first_id("claim").unwrap();
+                        if engine.read(|s| s.claims.contains_key(&id)) {
+                            w.claims.push(r);
+                        }
                     }
                     4 if a != "human" => {
                         let resources = vec![pool[rand(pool.len() as u64) as usize].clone()];

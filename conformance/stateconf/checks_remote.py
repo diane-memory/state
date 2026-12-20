@@ -99,3 +99,5 @@ def an_edge_speaks_only_for_its_machine(srv):
     held = other.claim(srv.uniq("db:edge"))["claims"][0]
     r = push(srv, t, [{"seq": 3, "actor": me, "bodies": [{"type": "claim_renewed", "id": held, "agent": me, "expires": 2**50}]}])
     expect(r.ok and r.result["refused"] == 1, f"an edge renewed another family's claim: {r!r}")
+    r = push(srv, t, [{"seq": 4, "actor": "human", "bodies": [{"type": "wake_requested", "agent": me, "by": "human", "text": "go"}, {"type": "wake", "agent": me, "by": "human", "text": "go", "phase": "requested", "detail": ""}]}])
+    expect(r.ok and r.result["refused"] == 2, f"an edge pushed a wake-up request: {r!r}")

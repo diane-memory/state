@@ -81,3 +81,13 @@ pub fn admits(table: &[Held], claim: &Held, now: i64) -> bool
     }
     true
 }
+
+/// Whether a claim joins the table at `now`, as the fold asks it of every claim: the human's or the
+/// supervisor's always does (their freeze is set over what is there, on purpose), anyone else's
+/// when `admits` lets it in.
+#[total]
+pub fn takes(table: &[Held], claim: &Held, now: i64) -> bool
+    ensures { (result ≡ true) ↔ ((claim.now.operator ≡ true) ⊎ specs.Admits (map specs.view table.now) (specs.view claim.now) now) }
+{
+    claim.operator || admits(table, claim, now)
+}

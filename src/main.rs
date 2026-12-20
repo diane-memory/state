@@ -206,7 +206,7 @@ fn value(days: f64) {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  open    value [DAYS]    watch [--until] [--json] [--every MIN]\n  check [FOLDER] [--base BRANCH] [--all] [--json]\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/diane-memory/state/tree/main/docs");
+    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  open    value [DAYS]    watch [--until] [--json] [--every MIN]\n  check [FOLDER] [--base BRANCH] [--all] [--json]\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/one-state/state/tree/main/docs");
     std::process::exit(2)
 }
 

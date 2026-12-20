@@ -7,7 +7,7 @@ $id base, which maps to files in spec/schemas). Standard library only.
 import json
 import os
 
-BASE = "https://github.com/diane-memory/state/spec/schemas/"
+BASE = "https://github.com/one-state/state/spec/schemas/"
 
 _TYPES = {
     "object": lambda v: isinstance(v, dict),

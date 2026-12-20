@@ -230,6 +230,26 @@ def a_paused_agent_cannot_write(srv):
     expect(((r.json or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny", f"a resumed agent's write was refused: {r!r}")
 
 
+@check("M-WAKE-1")
+def only_an_operator_may_ask_for_a_wake_up(srv):
+    op = Operator(srv)
+    a = srv.agent()
+    for by in [a.id, "humane", "Human", "supervisr"]:
+        before = srv.version()
+        r = srv.rpc("agent.wake", {"id": a.id, "text": "go on", "by": by}, op, validate=False)
+        expect(r.status == 400 and srv.version() == before, f"a wake-up asked by {by!r}: {r!r}")
+
+
+@check("M-WAKE-1", profiles=("cloud",))
+def a_wake_up_in_the_cloud_is_a_request(srv):
+    op = Operator(srv)
+    a = srv.agent()
+    before = srv.version()
+    srv.ok("agent.wake", {"id": a.id, "text": "go on", "by": "human conformance"}, op)
+    reqs = [e for e in srv.events_since(before) if e["body"]["type"] == "wake_requested"]
+    expect(len(reqs) == 1 and reqs[0]["body"]["agent"] == a.id and reqs[0]["body"]["by"] == "human conformance" and reqs[0]["actor"] == "human conformance", f"{reqs}")
+
+
 @check("M-CTL-1", "HTTP-4")
 def control_needs_one_agent(srv):
     op = Operator(srv)

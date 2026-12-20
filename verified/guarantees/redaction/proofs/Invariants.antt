@@ -1,0 +1,108 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, List, Some, cond, drop, false, leb, length, take, true, ◌&&◌, ◌++◌, ◌⊎◌, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌
+from native.List use get_elem?
+from Rattle.redaction.crate.given use run-given, starts-given, pem-given, auth-given, next-given, looks_random-given,
+    random-given, mark-given, formats-given, covered-given, assemble-given
+from Rattle.redaction.specs use AllIn, Armor, Assemble, BEGIN, END, Byte, Fold, Free, In, MARK, Marked, Marks, Prev,
+    RandomAt, Scheme, Secret, Taken, TakenBefore, Word
+
+-- The bytes from `i` to `k` are of the class.
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record {
+  loop-k = λ st. (st.args.i ≤ st.k) × (st.args.i ≤ length st.b.now → st.k ≤ length st.b.now)
+      × (length st.b.now < st.args.i → st.k ≡ st.args.i)
+      × ((j : ℕ) → st.args.i ≤ j → j < st.k → In st.b.now st.class j);
+  loop-k-measure = λ st. length st.b - st.k;
+}
+
+-- The first `k` bytes of the word are there.
+abbrev pub starts {𝓁} : starts-given {𝓁, _}
+starts = record {
+  loop-k = λ st. (st.k ≤ length st.word.now) × (st.i + length st.word.now ≤ length st.b.now)
+      × ((j : ℕ) → j < st.k → (x : ℕ) × Byte st.b.now (st.i + j) x × Byte st.word.now j (cond st.any_case (Fold x) x));
+  loop-k-measure = λ st. length st.word - st.k;
+}
+
+-- No footer from the header's end to `f`.
+abbrev pub pem {𝓁} : pem-given {𝓁, _}
+pem = record {
+  loop-f = λ st. (st.h ≤ st.f) × (st.f ≤ length st.b.now) × (st.args.i < st.h) × Armor st.b.now st.args.i BEGIN st.h
+      × ((f2 e2 : ℕ) → st.h ≤ f2 → f2 < st.f → Armor st.b.now f2 END e2 → ⊥);
+  loop-f-measure = λ st. length st.b - st.f;
+}
+
+-- No scheme before the `j`-th has a value after it.
+abbrev pub auth {𝓁} : auth-given {𝓁, _}
+auth = record {
+  loop-j = λ st. (st.j ≤ 4)
+      × ((j2 p e : ℕ) → j2 < st.j → Word st.b.now st.d (Scheme j2) true → AllIn st.b.now 9 (st.d + length (Scheme j2)) p
+          → AllIn st.b.now 10 p e → p < e → ⊥);
+  loop-j-measure = λ st. 4 - st.j;
+}
+
+-- No byte in the range from `i` to `k`.
+abbrev pub next {𝓁} : next-given {𝓁, _}
+next = record {
+  loop-k = λ st. (st.args.i ≤ st.k) × (st.k ≤ st.to) × (st.to ≤ length st.b.now)
+      × ((k2 x : ℕ) → st.args.i ≤ k2 → k2 < st.k → Byte st.b.now k2 x → ((leb st.lo x && leb x st.hi) ≡ true) → ⊥);
+  loop-k-measure = λ st. st.to - st.k;
+}
+
+-- No 32 bytes in a row without `/` start before `q`.
+abbrev pub looks_random {𝓁} : looks_random-given {𝓁, _}
+looks_random = record {
+  loop-q = λ st. (st.from ≤ st.q) × (st.q ≤ st.to + 1) × (st.to ≤ length st.b.now)
+      × ((q2 : ℕ) → st.from ≤ q2 → q2 < st.q → q2 + 32 ≤ st.to → ((k : ℕ) → q2 ≤ k → k < q2 + 32 → Byte st.b.now k 47 → ⊥) → ⊥);
+  loop-q-measure = λ st. st.to + 1 - st.q;
+}
+
+-- The bytes from `i` to `e` are free.
+abbrev pub random {𝓁} : random-given {𝓁, _}
+random = record {
+  loop-b = λ st. (st.i ≤ st.e) × (st.e ≤ length st.b.now) × ((k : ℕ) → st.i ≤ k → k < st.e → Free st.b.now k);
+  loop-b-measure = λ st. length st.b - st.e;
+}
+
+-- The bytes from `from` to `k` are marked.
+abbrev pub mark {𝓁} : mark-given {𝓁, _}
+mark = record {
+  loop-k = λ st. (st.from ≤ st.k) × ((st.k ≤ st.to) ⊎ (st.k ≡ st.from)) × (st.from < st.to → st.to ≤ length st.args.m.old)
+      × Marked st.args.m.old st.m.old st.from st.k;
+  loop-k-measure = λ st. st.to - st.k;
+}
+
+-- `m` grows by unmarked bytes; then each rule marks its secrets at each place in turn.
+abbrev pub formats {𝓁} : formats-given {𝓁, _}
+formats = record {
+  loop-k = λ st. (length st.m ≡ st.k) × (st.k ≤ length st.b.now) × ((j : ℕ) → get_elem? st.m j ≡ Some true → ⊥);
+  loop-k-measure = λ st. length st.b - st.k;
+  loop-rule = λ st. (st.rule ≤ 63) × Marks st.b.now st.m (TakenBefore st.b.now st.rule);
+  loop-rule-measure = λ st. 63 - st.rule;
+  loop-i = λ st. (st.rule < 63) × (st.i ≤ length st.b.now)
+      × Marks st.b.now st.m (λ k. TakenBefore st.b.now st.rule k
+          ⊎ ((i2 : ℕ) × (p : ℕ) × (e : ℕ) × (i2 < st.i) × Secret st.rule st.b.now i2 p e × (p ≤ k) × (k < e)));
+  loop-i-measure = λ st. length st.b - st.i;
+}
+
+-- `m` copies `taken`; then the random-looking words that start before `i` are marked.
+abbrev pub covered {𝓁} : covered-given {𝓁, _}
+covered = record {
+  loop-k = λ st. (length st.m ≡ st.k) × (st.k ≤ length st.b.now) × Marks st.b.now st.taken (Taken st.b.now)
+      × ((j : ℕ) → j < st.k → get_elem? st.m j ≡ get_elem? st.taken j);
+  loop-k-measure = λ st. length st.b - st.k;
+  loop-i = λ st. (st.i ≤ length st.b.now) × Marks st.b.now st.taken (Taken st.b.now)
+      × Marks st.b.now st.m (λ k. Taken st.b.now k ⊎ ((p : ℕ) × (e : ℕ) × RandomAt st.b.now p e × (p < st.i) × (p ≤ k) × (k < e)));
+  loop-i-measure = λ st. length st.b - st.i;
+}
+
+-- What is out, then what the rest assembles to, is the whole.
+abbrev pub assemble {𝓁} : assemble-given {𝓁, _}
+assemble = record {
+  loop-k = λ st. (st.k ≤ length st.b.now) × (length st.m.now ≡ length st.b.now)
+      × (st.out ++ Assemble (drop st.k st.b.now) (drop st.k st.m.now) (Prev st.m.now st.k) ≡ Assemble st.b.now st.m.now false);
+  loop-k-measure = λ st. length st.b - st.k;
+  loop-j = λ st. (st.j ≤ length MARK) × (st.out ≡ st.out-initial ++ take st.j MARK);
+  loop-j-measure = λ st. length MARK - st.j;
+}

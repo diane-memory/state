@@ -11,14 +11,14 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 |---|---|---|
 | 0 | [Two claims conflict exactly when some file is covered by both](#0-lock-overlap) | Proved |
 | 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
-| 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State takes on its table, by the functions it runs; that there are no other steps is tested |
+| 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State can take on its table: the table is a type whose only changes are the proved steps |
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions and for how an agent's work links it to a file; what feeds them (the index's dependents, State's records) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
 | 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
-| 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Tested with generated keys of every format State knows; not proved (regular expressions) |
+| 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Proved for every secret of the formats State knows; how characters are read, tested on every Unicode character |
 | 7 | [A claimed task has one holder, and is done at most once](#7-tasks-one-holder-done-at-most-once) | Proved, with the code that gathers its inputs tested |
 | 8 | [Sessions stuck waiting for each other's locks are told, and nobody else](#8-deadlocks-those-stuck-are-told-and-nobody-else) | Proved, with the code that gathers the waits tested |
-| 9 | [An agent's CLI is started only on a request of the human or a supervisor](#9-wake-only-on-a-persons-request) | Proved for the edge's decision; that nothing else starts a CLI, and the local daemon's key, tested |
+| 9 | [An agent's CLI is started only on a request of the human or a supervisor](#9-wake-only-on-a-persons-request) | Proved for the edge's decision and the operator check; that a start and a request name an operator is held by the types; the local daemon's key tested |
 
 ## 0. Lock overlap
 
@@ -111,26 +111,32 @@ role.
 both hold a migration, a lockfile, a generated or binary file, a resource that is no file, or
 anything the human or the supervisor froze. On code that git merges a lock only tells the others
 who works there, so two sessions may hold it; a session shares its locks with its own subagents.
+The human's or the supervisor's freeze is set over what is there, on purpose.
 
-**Where.** The lock table's rules are pure functions in [`locktable.rs`](../src/locktable.rs),
-and State runs them: `claim.acquire` (`rpc::claim_bodies`) sees the table as a list of `Held`
-claims and lets a claim in only if `admits` says so, then appends all of the call's claims or none;
-a session's activity renews its lease only if `renews` says so (`hooks::renewals`); and the fold
-(`State::apply`) changes a claim's expiry on a renewal only through `renewed`, whoever sent the
-renewal. Claims otherwise leave the table (a release, the tick). The proof is in
+**Where.** State's table is [`locktable::LockTable`](../src/locktable.rs), a type whose map is
+private to that module: other code reads it (it derefs to the map) and can't change it. It has four
+steps, the only methods that change it, and the fold (`State::apply`) takes each event through
+one: `acquire`, which lets a claim in only if `takes` says so against the table as it is (the
+human's or the supervisor's claim, or one `admits` lets in), whoever wrote the event; `release`
+(a release, the tick); `renew`, which sets the expiry `renewed` says; and `wait`, which notes who
+waits and nothing the check reads. `claim.acquire` (`rpc::claim_bodies`) asks `admits` first, to
+answer the caller and to append all of a call's claims or none, and a session's activity renews
+its lease only if `renews` says so (`hooks::renewals`). The proof is in
 [`guarantees/locktable`](guarantees/locktable).
 
 **What Rattle sees.** The functions above, copied character for character, with `Held` as State
 builds it: the holder's session family (`State::family_key`), the resource and mode, whether the
 resource is serial, whether the holder is the human or the supervisor, and the expiry. The
 invariant is stated over the table as a list of claims, oldest first. State keeps its claims in a
-`BTreeMap` by id, which Rattle can't hold with State's own claim type (strings, a map of waiters);
-what the proof covers is every step State takes on it, each made by a proved function.
+`BTreeMap` by id inside `LockTable`, which Rattle can't hold with State's own claim type (strings,
+a map of waiters); what the proof covers is each of the type's steps, and the type allows no
+other.
 
 **The theorems** (`locktable/src/lib.rt`, `locktable/specs/Lib.antt`, `locktable/proofs/Table.antt`).
 Two claims *conflict*, the older first, when their families differ, some resource is covered by
 both (`Overlap`, guarantee 0), one is exclusive, and the lock binds: the older's holder is the
-human or the supervisor, or either resource is serial. `Exclusive now table`: no two claims in the
+human or the supervisor, or either resource is serial; and the newer isn't the human's or the
+supervisor's (their freeze is set over what is there). `Exclusive now table`: no two claims in the
 table conflict while both live at `now` (expiry after `now`).
 
 | Statement | |
@@ -138,32 +144,45 @@ table conflict while both live at `now` (expiry after `now`).
 | `blocks`, `keeps_out` | a held claim keeps a new one out exactly when its holder is of another family, it lives, the resources overlap, one is exclusive and the lock binds |
 | `admits` | true exactly when no claim in the table keeps the new one out (`Admits`) |
 | `acquire_keeps` | a claim that `admits` let in against the table as it was joins the table as it is when the call's events are folded (by then the call may have released the claimant's own claim on that resource and added its other claims) without a conflict |
+| `takes` | true exactly when the claim is the human's or the supervisor's, or `admits` lets it in |
+| `takes_keeps` | `Exclusive now t` and `takes` says yes → `Exclusive now (t ++ [c])`: the fold's step for a claim |
 | `admitted_keeps` | `Exclusive now t` and `Admits t c now` → `Exclusive now (t ++ [c])` |
+| `forced_keeps` | `Exclusive now t` and the claim is the human's or the supervisor's → `Exclusive now (t ++ [c])` |
 | `renews` | the rule for renewing a lease on its session's activity says yes only for a lease that lives at `now` (for a clock after 1970; otherwise `expires - now` could overflow) |
 | `renewed` | the fold changes a claim's expiry only if the claim lives at the renewal's time |
 | `renewal_keeps` | a claim that lives at `now` gets any new expiry: `Exclusive now` still holds |
 | `removal_keeps` | taking any claim out (a release, the tick) keeps `Exclusive now` |
 | `later_keeps` | `Exclusive now t` and `now ≤ later` → `Exclusive later t` |
 
-So from an empty table, every step State takes on its claims keeps the invariant: State's table
-never holds a conflict between two live claims.
+So from an empty table, every step State can take on its claims keeps the invariant, whatever
+the events say: State's table never holds a conflict between two live claims.
 
 **Proved.** `bazel build //locktable` exits with 0, with no axioms. Refused on purpose: a check
 without the liveness test, one that needs both claims exclusive, one where the human's lock
 doesn't bind, one that compares families the wrong way round (in `blocks`, and in `keeps_out`), a
 loop that skips the last claim; `renews` without its liveness test or for a lease ending at this
-very moment; `renewed` extending a claim that ran out, or one ending at this very moment.
+very moment; `renewed` extending a claim that ran out, or one ending at this very moment; `takes`
+refusing the human's freeze, letting everyone in, or asking for an operator who is also admitted.
+Four broken versions of the table's steps each fail `states_table_keeps_the_invariant`: `acquire`
+putting any claim in, `renew` setting the asked expiry, the table seeing nobody as an operator, or
+everyone as one family.
 
 **Tested** (`src/locktable_test.rs`, `src/e2e_test.rs`):
 
-- `rattle_copy_is_verbatim`: `blocks`, `keeps_out`, `admits`, `renews`, `renewed` and `Held` are
-  State's.
+- `rattle_copy_is_verbatim`: `blocks`, `keeps_out`, `admits`, `takes`, `renews`, `renewed` and
+  `Held` are State's.
+- `the_table_changes_only_through_its_steps`: `LockTable`'s map is private, nothing hands out a
+  mutable reference to it, its only methods taking `&mut self` are the four steps, and `acquire`
+  and `renew` call `takes` and `renewed`.
 - `states_table_keeps_the_invariant`: 4,000 random steps over five agents (two sessions of one
   kind, a subagent, one session id under another kind), the human, the supervisor and an agent
   State hasn't seen, on serial files, code files, patterns over both and a resource that is no
   file, on a clock the test sets. Claims go through State's `claim_bodies` and `commit_if`;
   releases, ticks and renewals through State's events, renewals of any lease, live or run out,
-  either by State's rule or sent as is (as an edge's arrive). After every step State's own table,
+  either by State's rule or sent as is (as an edge's arrive). The human and the supervisor
+  sometimes freeze with `force`, and claims are sometimes written as is, past `claim.acquire`:
+  the table takes such a claim exactly when the check would, or it is an operator's. After every
+  step State's own table,
   oldest first, satisfies the invariant as Rattle states it, with families compared by
   `State::same_family`; State grants a claim exactly when the statement of the check says so; and
   a renewal extends exactly the live claims. A run grants about 1,670 claims, refuses about 760,
@@ -175,9 +194,8 @@ very moment; `renewed` extending a claim that ran out, or one ending at this ver
 
 **What stays trusted.**
 
-- That these are the only steps on the table: claims are made only by `claim_bodies` (also for
-  `lock.freeze`), between the check and the append nothing else commits (`commit_if` holds the
-  writer lock), and otherwise claims only leave. The tests check it; it is not proved.
+- A table read from a snapshot: snapshots are State's own fold, written by State, and are loaded
+  as they are. Replaying the log (guarantee 4) rebuilds the same table.
 - How State builds a `Held`: `State::family_key` (tested to be equal exactly when `same_family`
   says so), `serial` and `is_operator`. A claim's family is read when it is checked. Families only
   ever merge (an agent State didn't know joins its session's family when it is seen; agents are
@@ -185,9 +203,9 @@ very moment; `renewed` extending a claim that ran out, or one ending at this ver
   claims conflict.
 - That `STATE_LOCKS` doesn't change while claims are held: with `STATE_LOCKS=all` every lock binds,
   and `serial` reads it.
-- The human's freeze (`lock.freeze`) takes its lock with `force`, on purpose: the human gets the
-  lock, and older claims stay beside it. No agent can pass `force`: without the operator key it is
-  dropped, locally and in the cloud.
+- That only the human and the supervisor are operators: an agent can't speak as either
+  (guarantee 1), so it can't set a freeze over another's claim. No agent can pass `force` either:
+  without the operator key it is dropped, locally and in the cloud.
 - Rattle's trusted base, as for guarantee 0.
 
 ## 3. Who hears of a change
@@ -344,7 +362,7 @@ snapshots as stored, which is serialization, not logic. Every function proved in
   too. It also checks that the index of unacknowledged notifications kept step by step is
   the one a rebuild gives.
 - `the_recorded_log_folds_to_the_recorded_state`: `testdata/replay` holds one recording per
-  vintage of the log (today `0.1.0`: 380 events of all 30 kinds), each written by the build of that
+  vintage of the log (today `0.1.0`: 380 events of all 30 kinds, and `0.2.0`: 381 of all 31), each written by the build of that
   version, with the state that build folded it to. This build must read every event of every
   vintage and fold them to the same state. `apply` writing an owner's name wrongly fails it, and
   so does an event renamed in the recording. Its doc says what to do when it fails.
@@ -398,7 +416,8 @@ exactly when it is one of:
   machine, for an agent State doesn't know working on another machine, and not the human or the
   supervisor;
 - an `agent_state`, `intention`, `acked` or `claim_blocked` of the machine's agent;
-- a `wake` of the machine's agent in any phase but `requested`;
+- a `wake` of the machine's agent in any phase but `requested` (a `wake_requested`, the request
+  since State 0.2.0, is none of these kinds);
 - a `touched` of the machine's agent, in a worktree on the machine;
 - a `contract_changed`, `worktree_state` or `commit` in a worktree on the machine, of no agent or
   of the machine's;
@@ -452,45 +471,129 @@ agent's machine before any of it is stored, so it reaches neither the local log 
 
 **Where.** [`secrets::redact`](../src/secrets.rs) on text, and `secrets::redact_json` on every
 string of an RPC call's parameters (`rpc::call`). The hooks call `redact` on each command, prompt,
-plan item and error they keep (`src/hooks.rs`), and `git` on commit subjects.
+plan item and error they keep (`src/hooks.rs`), and `git` on commit subjects. Since the sixth
+round `redact` is a scanner over bytes, with no regular expressions: `reading` turns the text into
+the bytes the formats look at, `covered` marks the bytes of every secret, `hidden` maps the marks
+back onto the text's characters, and `assemble` writes the text with each run of marked bytes
+replaced by `[redacted]`. The proof is in [`guarantees/redaction`](guarantees/redaction).
 
-**The exact statement.** For each of these, put anywhere in a line of text (in a command, a
-header, JSON, quotes, brackets, after an error message, across lines), no stretch of eight
-characters of the key is left after `redact`, nor after `redact_json` on JSON holding the text:
+**What "matching a format" means.** The spec (`specs/Lib.antt`) says, for each of the 63 rules,
+when the bytes from `p` to `e` of the text as read are a secret the rule finds at `i`
+(`Secret r b i p e`). "At a word start" means the byte before `i` isn't an ASCII letter, digit,
+`_`, `ſ` or `K`, or there is none; "any case" means ASCII letters compared case-folded, with `ſ`
+as `s` and `K` as `k`:
 
-- keys of known formats: Anthropic and OpenAI (`sk-…`), Stripe (`sk_live_`, `rk_`, `pk_`), GitHub
-  (`ghp_` and the others, `github_pat_`), GitLab, AWS access key ids, Slack, Google API keys and
-  OAuth tokens, npm, Hugging Face, Doppler, JWTs;
-- the value of an `Authorization` header, whatever its scheme, and a `Bearer` token anywhere;
-- the password in a URL (`scheme://user:password@host`);
-- the value of a name that says secret (`API_KEY=`, `"client_secret": "…"`, `password:`, and
-  the like), and of a flag that does (`--password`, `--token=`, …);
-- a private key block;
-- any word of 32 or more characters that mixes upper and lower case and has three digits.
+- **33 key formats** (`TokenAt`): at a word start, a prefix exactly (`sk-ant-`, `sk-`, `sk-proj-`,
+  `sk_live_`, `ghp_`, `github_pat_`, `glpat-`, `AKIA`, `xoxb-`, `AIza`, `ya29.`, `npm_`, `hf_`,
+  `dp.st.` and the others in `token`), then at least a given number of bytes of a given class;
+  the secret is the prefix and the whole run of that class (for `AKIA` and `ASIA`, exactly 16).
+- **JWT** (`JwtAt`): at a word start, `eyJ`, 8 or more of `[A-Za-z0-9_-]`, `.eyJ`, 8 or more, `.`,
+  8 or more; the whole.
+- **Bearer** (`BearerAt`): at a word start, `bearer` in any case, one or more spaces, then 8 or
+  more of `[A-Za-z0-9._~+/=-]`; that run.
+- **Authorization** (`AuthAt`): at a word start, `authorization` in any case, spaces, `:` or `=`,
+  spaces, maybe a quote, spaces; then, if one of `bearer`, `basic`, `token`, `bot` (any case),
+  spaces and a non-empty run of bytes other than white space, quotes, `,` and `;` follow, that
+  run; otherwise that run from right there.
+- **Password in a URL** (`UrlAt`): `://`, one or more bytes other than white space, `:`, `/` and
+  `@`, then `:`, one or more bytes other than white space, `@` and `/`, then `@`; the password.
+- **A named value** (`NamedAt`, 17 words): one of `password`, `passwd`, `pwd`, `secret`, `token`,
+  `apikey`, `api_key`, `api-key`, `access_key`, `access-key`, `accesskey`, `private_key`,
+  `private-key`, `privatekey`, `credential`, `credentials`, `auth` in any case, the rest of the
+  name (`[A-Za-z0-9_.-]`), maybe a quote, spaces, `=` or `:`, spaces, maybe a quote, then 3 or more
+  bytes other than white space, quotes, `,`, `;`, `&`, `|` and `)`; that run.
+- **A flag's value** (`FlagAt`, 8 words): `--` and one of `password`, `passwd`, `token`,
+  `api-key`, `apikey`, `secret`, `access-key`, `auth` in any case, `=` or a space, maybe a quote,
+  then one or more bytes other than white space and quotes; that run.
+- **A private key block** (`PemAt`): `-----BEGIN `, upper case letters and spaces ending in
+  `PRIVATE KEY-----`, through the first such `-----END ` line after it, or to the end of the text.
+- **A random-looking word** (`RandomAt`): a whole run, 32 bytes or more, of `[A-Za-z0-9_+/=-]`
+  bytes that no format took, with an upper and a lower case letter, three digits, and 32 bytes in
+  a row with no `/`.
 
-And text of the kinds agents write (commands, file paths, git hashes, UUIDs, prose that mentions
-tokens and passwords) passes unchanged.
+The text as read (`reading`): each Unicode white space character as a space, `ſ` and the Kelvin
+sign `K` as one byte each (which case folding reads as `s` and `k`), every other byte as it is.
 
-**Tested, not proved.** `redact` is built on regular expressions, which Rattle can't take today, so
-this is a property test with generated secrets (`src/secrets_test.rs`):
+**Proved** (`bazel build //redaction`, exit 0, no axioms), on the text as read:
 
-- `generated_secrets_never_survive`: 20,000 keys of the 17 kinds above, with random bodies of
-  random lengths, in random surroundings, alone and inside JSON.
-- `ordinary_text_passes_unchanged`: 5,000 lines of ordinary text.
+| Statement | |
+|---|---|
+| `covered` | marks exactly the bytes in a secret of some rule, or in a random-looking word (`Marks b result (Hidden b)`) |
+| `formats` | marks exactly the bytes in a secret of some rule (`Taken`), by trying every rule at every place |
+| `span` | for each rule and place, a range holding every secret that rule finds there, and one of them when it isn't empty (`Exact`) |
+| the rules | `prefixed`, `jwt`, `bearer`, `auth`, `url`, `named`, `flag` and `pem`, each against its predicate above, `Exact` too: the secrets a format finds at a place are all one, and the function returns it or nothing |
+| `random` | from where a word starts, its end if it is a random-looking word, else nothing |
+| `looks_random`, `next`, `run`, `starts`, `bound`, `fold`, `is` | what their names say, against the spec's words |
+| `mark` | marks exactly the range asked, and keeps every other mark |
+| `assemble` | gives `Assemble b m`: each unmarked byte as it is, in order, and one `[redacted]` for each run of marked bytes |
 
-Broken versions of `redact`, each caught by one of the two (14): each rule dropped in turn (private
-keys, authorization headers, bearer tokens, URL passwords, AWS, Slack, Doppler, JWTs, secret names,
-secret flags, random words), hashes treated as random, everything redacted, and JSON strings
-skipped. Dropping the `sk-ant-` format changes nothing: every such key is also an `sk-` key of 20
-or more characters, which the next format covers. The first run of these broken versions found two
-rules the generator never isolated, the `Authorization` header with a scheme other than `Bearer`
-and a `Bearer` token outside a header; the generator makes both now.
+So no secret survives: every byte of every range that matches a format (or is a random-looking
+word) is marked, and `Assemble`, by its definition, keeps no marked byte. Like every proved
+function, these have no undefined behavior, never panic and always return.
 
-`e2e_test::secrets_never_reach_the_log` checks the whole path: keys in a hook's command, its error
-output, a prompt and a note are in neither the log nor the live traces.
+Refused on purpose (23), one change in each function: a word start that lets `ſ` and `K` start a
+word; `ſ` read as `f`; case always ignored; a key one byte short; a table entry changed (`ghp_`
+needing 21, `apikey` misspelled); a JWT without the dot before its signature; `Bearer` with no
+space; three `Authorization` schemes of four; an empty URL user; no quote after a name's sign; a
+flag's space separator dropped; a key block's footer looked for from its start, or ending where
+it starts; two digits of three; slashes not counted; a byte a format took counted for a random
+word; words of 31 bytes; a word looked for from its middle; the last byte of a range left
+unmarked; the last rule skipped; every other place skipped; a mark per byte.
 
-**What stays trusted.** That every place State keeps an agent's own text calls `redact`; the end-to-end
-test covers the hooks and notes.
+**Tested** (`src/secrets_test.rs`):
+
+- `rattle_copy_is_verbatim`: every function (30) and constant (18) of the scanner is in the crate,
+  character for character, and the crate has no other.
+- `every_character_is_read_as_the_regular_expressions_read_it`: for every Unicode character,
+  `reading` reads it as its documentation says; what it reads as a space is exactly what the old
+  regular expressions' `\s` took; nothing but `ſ` and `K` matches an ASCII letter when case is
+  ignored. Then, for each kind of character (how `reading` reads it, and whether `\w` and `\s` take
+  it, which is all the scanner and the regular expressions tell characters apart by), in 22 places
+  where a format looks at the characters around it, `redact` hides every byte the regular
+  expressions hid.
+- `redact_hides_at_least_what_the_regular_expressions_hid`: `redact` against the regular
+  expressions it replaced (State 0.1.0, copied into the test), byte by byte, on 60,000 texts
+  (400,000 with `STATE_DIFF_N`): a key of each of the 17 kinds in random surroundings, real-looking
+  lines (commands, `.env` lines, headers, JSON, URLs, logs), and jumbles of pieces of every format,
+  separators, quotes and spaces of every kind.
+  Where the two hide the same bytes, outside the jumbles, `redact` writes the same text too (one
+  `[redacted]` for a run of marks, where they could write two side by side).
+- `near_misses_come_out_as_before` and `keys_after_letters_beyond_ascii_are_hidden`: text right
+  next to a format (a 31-byte word, two digits of three, a long path, an empty URL user, a JWT
+  without its last dot, a key block's header and footer run together) comes out as the regular
+  expressions wrote it, and the keys of finding 21 are hidden.
+- `generated_secrets_never_survive` and `ordinary_text_passes_unchanged`, from the fifth round:
+  20,000 keys of the 17 kinds leave no eight characters, and 5,000 lines of ordinary text pass
+  unchanged.
+
+Of the 23 broken versions, the tests catch 20. Two change no output: a word looked for from its
+middle finds only what the word that holds it already hid, and a 31-byte word can't have the 32
+bytes without `/` that `looks_random` asks for. The third only hides more: `ſ` and `K` not counted
+as part of a word, so a key right after one is hidden, where `\b` saw none.
+
+**Where it differs from the regular expressions.** On the keys of the 17 kinds and on the
+real-looking lines, the two hide the same bytes (400,000 texts, none differ). Elsewhere:
+
+- *It hides more* (1,482 of 200,000 jumbles, and 141 of the character places): a key right after a
+  letter or digit beyond ASCII (`日本AKIAIOSFODNN7EXAMPLE`: to `\b` that was inside a word, so no
+  key began there; finding 21), since the scanner counts no character beyond ASCII but `ſ` and `K`
+  as part of a word (Unicode's word characters also differ between Rust's tables and the regex
+  crate's); and secrets they missed because an earlier rule had already replaced part of the text.
+- *It keeps bytes they hid* (317 of 200,000 jumbles, none elsewhere), of two kinds, both next to a
+  secret, which the scanner hides: a stretch they hid with a key as one random-looking word because
+  no key began there for them (`ésk-abcdefghijklmnopqrstu+PiRwuZ2CDw5DG0b_arbPTGObz`: they hid
+  the whole word after `é`; the scanner hides the `sk-` key, and the 26 bytes after it are too
+  short to look random); and bytes right after a secret, which they hid because a later rule read
+  their own `[redacted]` as part of a value. None of these bytes is part of a secret of any format:
+  the proof covers every one. Judging random-looking words over all bytes, taken or not, leaves 1
+  such text in 200,000 but hides the name with the key (`export OPENAI_API_KEY=sk-…` becomes
+  `export [redacted]`) in 30% of real-looking lines; the scanner keeps names, as the regular
+  expressions did.
+
+**What stays trusted.** `reading` and `hidden`, which turn characters into the bytes the scanner
+reads and its marks back into characters: tested on every Unicode character. That every place
+State keeps an agent's own text calls `redact`; `e2e_test::secrets_never_reach_the_log` checks
+the hooks' and notes' path.
 
 **What it doesn't cover.** A secret of a format State doesn't know that is short or doesn't look
 random (`hunter2` on its own, a password typed as a command's argument without a name or flag
@@ -638,56 +741,83 @@ would close isn't reported. And being told doesn't free anyone: one of them stil
 it is the human's to do, or a supervisor's they run: an agent can't wake another, or itself, and
 can't get a machine to start one by writing into the log.
 
-**Where.** [`wake::wake`](../src/wake.rs) starts the CLI. State calls it in two places. On a local
-daemon, `agent.wake` (`src/rpc.rs`), which an agent can't call: without the human's key the
-daemon refuses it (`api::agent_only`, `localauth::OPERATOR_ONLY`). In a cloud workspace, the
-human's call records a `wake` event in phase `requested` (the cloud takes it only from an
-operator's token, guarantee 1), and the edge of the agent's machine reads it from the log and asks
-[`wakes::starts`](../src/wakes.rs) whether to start the CLI (`edge::wakes_to_start`). `starts`
-asks `reactor::is_operator`. The proof is in [`guarantees/waking`](guarantees/waking).
+**Where.** [`wake::wake`](../src/wake.rs) starts the CLI, and it takes the one who asked as a
+[`wakes::Operator`](../src/wakes.rs). An `Operator` is made only by `Operator::check`, which asks
+`reactor::is_operator`: its field is private to `wakes.rs`, and reading one from a log goes through
+`check` too. On a local daemon, `agent.wake` (`src/rpc.rs`) checks the one who asks and calls
+`wake::wake`; an agent can't call it (without the human's key the daemon refuses it,
+`api::agent_only`, `localauth::OPERATOR_ONLY`). In a cloud workspace, `agent.wake` (an operator's
+token only, guarantee 1) writes a request, the event `wake_requested`, whose `by` is an
+`Operator`. The edge of the agent's machine reads requests from the log, and nothing else
+(`edge::wakes_to_start`), and asks [`wakes::starts`](../src/wakes.rs) whether to start the CLI.
+`starts` asks `reactor::is_operator` and `push::on`. The proof is in
+[`guarantees/waking`](guarantees/waking).
 
-**The exact statement.** The edge whose paths start with `<edge>:` starts an agent's CLI for a
-`wake` event exactly when the event is the request (phase `requested`), it says it was asked by
-the human, a person (`human <name>`) or a supervisor (`supervisor…`), the cloud recorded that same
-one as its sender, and State has the agent working on the machine.
+Until State 0.2.0 the request was a `wake` event in phase `requested`, built from plain strings.
+Logs with one still fold the same (a `wake` changes nothing in the state), and such an event now
+starts nothing.
+
+**The exact statement.** A CLI is started for an operator only: `wake::wake` can't be called
+without an `Operator`, and an `Operator` is the human, a person (`human <name>`) or a supervisor
+(`supervisor…`). The edge whose paths start with `<edge>:` starts an agent's CLI for a
+`wake_requested` exactly when it says it was asked by an operator, the log recorded that same one
+as its sender, and State has the agent working on the machine; for any other event, never.
 
 **Proved** (`bazel build //waking`, exit 0, no axioms):
 
 | Statement | |
 |---|---|
+| `Operator::check` | gives an `Operator` exactly when the name is an operator's (`Operator` in the spec); else none |
 | `same` | true exactly when the two names are equal |
 | `is_operator` | true exactly when the name is `human`, begins with `human ` or begins with `supervisor` |
-| `starts` | true exactly when the statement above holds (`Starts`) |
-| `only_on_request` | a CLI is started only for the request, sent by the human, a person or a supervisor |
+| `starts` | true exactly when the statement above holds for the request (`Starts`) |
+| `only_for_an_operator` | a CLI is started only for a request sent by the human, a person or a supervisor |
 
-Refused on purpose (10): any phase starting a CLI, or a report (`started`) instead of the
-request; an agent as the one who asks; a sender other than the one named; an agent of another
-machine, or one State doesn't know; `same` that compares nothing; `is_operator` that takes any
-name beginning with `human` (`humane`), or no supervisor; `push::on` with the path and the prefix
-swapped.
+Held by the types (Rust's, checked by the compiler): `wake::wake` takes an `Operator`; a
+`wake_requested` holds one; `Operator`'s field is private, so code outside `wakes.rs` can't make
+one but through `check`; its `Deserialize` calls `check`, so a request read from a log or a push
+names an operator or doesn't read. `edge::wakes_to_start` matches `wake_requested` only.
+
+Refused on purpose (5 here, and the 10 of the earlier round still apply to `same`, `is_operator`
+and `push::on`): `check` that lets anyone through, or nobody; `starts` with an agent as the one who
+asks, a sender other than the one named, or an agent of another machine.
 
 **Tested** (`src/wakes_test.rs`):
 
-- `rattle_copy_is_verbatim`: `same`, `starts`, `Asked` and `reactor::is_operator` are State's.
-- `an_edge_starts_a_cli_only_on_a_persons_request`: 20,000 random events, wake-ups in every phase
-  asked and sent by people, supervisors, agents and look-alikes (`humane`, `Human`, `super`), for
-  agents on the machine, on another (`m10:` beside `m1:`) or unknown, among notes: the edge starts
-  a CLI for exactly those the statement names, written in the test from the rule.
-- `only_a_persons_request_reaches_the_code_that_starts_a_cli`: in all of State's source, `wake::wake`
-  is called in `agent.wake` and in the edge's loop over the wake-ups `starts` allows, nowhere
-  else; a wake-up in phase `requested` is written in `agent.wake` only; and `agent.wake` is an
-  operator's method, locally and in the cloud.
+- `rattle_copy_is_verbatim`: `same`, `starts`, `Operator::check`, `Asked`, `Operator`'s shape and
+  `reactor::is_operator` are State's.
+- `a_request_and_a_start_name_an_operator_by_type`: `Operator(` appears in `wakes.rs` only in its
+  definition and in `check`; `wake::wake` and `Request` take one; a `wake_requested` read from JSON
+  reads exactly when its `by` is an operator (`human`, `human Ada`, `supervisor-2` read; `claude-a`,
+  `humane`, `Human` and an empty name don't); one written reads back the same.
+- `agent_wake_asks_for_an_operator`: in a cloud engine, `agent.wake` naming an agent or a
+  look-alike as the one who asks is refused and writes nothing; an operator's writes one
+  `wake_requested`, with that operator as `by` and as the sender.
+- `an_edge_starts_a_cli_only_on_a_persons_request`: 20,000 random events (requests from people and
+  supervisors with any sender, `wake` events in every phase from anyone, old-shape requests among
+  them, notes), for agents on the machine, on another (`m10:` beside `m1:`) or unknown: the edge
+  starts a CLI for exactly those the statement names, written in the test from the rule; and an
+  edge can't push a request.
+- `only_a_persons_request_reaches_the_code_that_starts_a_cli`: where `wake::wake` is called (in
+  `agent.wake` and the edge's loop over allowed requests) and where a request is built (`agent.wake`
+  only).
 - `api::tests::without_the_key_an_agent_cannot_act_as_the_human`: the local daemon refuses
   `agent.wake` from a caller without the human's key.
+- In the conformance suite: `only_an_operator_may_ask_for_a_wake_up` ([M-WAKE-1], both profiles),
+  `a_wake_up_in_the_cloud_is_a_request` (cloud), and `an_edge_speaks_only_for_its_machine` refuses
+  a pushed `wake_requested` and an old-shape request ([EDGE-1]).
 
-The same 10 broken versions of State's code each fail `an_edge_starts_a_cli_only_on_a_persons_request`.
+Broken versions of State's code, each caught by the tests: 4 of the 5 above; reading a request
+without `check`; `agent.wake` checking someone other than the one who asks; the edge starting
+old-shape requests too. The fifth, `starts` with an agent as the one who asks, can't be seen from
+State any more: a request's `by` is an `Operator`, so the check in `starts` never fails there;
+the proof refuses it (FINDINGS.md, smaller notes).
 
-**What stays trusted.** A request enters a cloud's log in two ways only: through `agent.wake`,
-which only an operator's token may call (guarantee 1), and so is sent by the human or a supervisor;
-or pushed by an edge, which may never push one (guarantee 5). That nothing else writes one is the
-source test above. Also trusted: what `edge::wakes_to_start` gathers; and, on a local daemon,
-that the human's key stays the human's: agents run as the same OS user, so a program set on it
-could read the key's file (`src/localauth.rs` says what keeps them from doing so by accident).
+**What stays trusted.** That a request's sender is the one it names is the cloud's record of the
+token used (the actor); who holds an operator token is guarantee 1. Also trusted: what
+`edge::wakes_to_start` gathers about the agent; and, on a local daemon, that the human's key stays
+the human's: agents run as the same OS user, so a program set on it could read the key's file
+(`src/localauth.rs` says what keeps them from doing so by accident).
 
 **What it doesn't cover.** What the woken CLI then does: it runs with the agent's own permissions.
 
@@ -699,7 +829,7 @@ bootstrapped. Then:
 ```sh
 cd verified/guarantees
 cp user.bazelrc.example user.bazelrc   # and point it at your rattle/rattle
-bazel build //isolation //locktable //routing //pushing //tasks //deadlocks //waking
+bazel build //isolation //locktable //routing //pushing //tasks //deadlocks //waking //redaction
 ```
 
 Exit status 0 means every proof checked. `bazel run //isolation:isolation.dev` (or `//locktable:locktable.dev`) rechecks only what

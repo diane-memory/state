@@ -29,7 +29,7 @@ agent's change actually matches the new contract, the problem closes by itself.
 ## Install
 
 ```bash
-curl -fsSL https://github.com/diane-memory/state/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/one-state/state/releases/latest/download/install.sh | sh
 ```
 
 macOS (Apple Silicon and Intel) and Linux (x86_64 and arm64). Or build from source with Rust 1.85+:

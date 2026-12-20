@@ -46,6 +46,8 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 17 | Any agent can take, hand on or close a task another agent holds | open to misuse | 0906f3d |
 | 18 | Of several deadlocks a new wait closes, only one is told | wrong result | d24e542 |
 | 19 | An edge checks the worktree an event names for some kinds only | rule not exact | 6398004 |
+| 20 | The table takes any claim an event carries | relies on every writer | 561c8ad |
+| 21 | A key right after a letter beyond ASCII was kept | secret kept | 19d4dfd |
 
 ## The findings
 
@@ -262,6 +264,42 @@ name none today, so nothing could slip through, but the rule wasn't the one stat
 *Fix.* `push::admits` checks the worktree for every kind, proved; it admits exactly what the old
 checks did on 20,000 random events (6398004).
 
+### 20. The table takes any claim an event carries
+
+The lock table was checked once, by `claim.acquire`, before it wrote its events; the fold then put
+any `ClaimAcquired` it read into the table. That every claim in the log had been checked held
+because every writer happened to go through `claim.acquire`; nothing in the table enforced it. And
+the human's freeze, which `force` sets over an agent's claim on purpose, was outside the theorem,
+noted as trusted.
+
+*Input* (`locktable_test::states_table_keeps_the_invariant`, as it now runs): a `ClaimAcquired`
+for a migration another session holds, written straight to the log; the fold put it in, and two
+sessions held the migration.
+
+*Fix.* The table is a type, `locktable::LockTable`, whose map only its own four steps change; its
+`acquire` asks `takes` (the claim is the human's or the supervisor's, or `admits` lets it in)
+against the table as it is. The theorem now names the freeze: a claim set over another is no
+conflict when it is the human's or the supervisor's (561c8ad).
+
+### 21. A key right after a letter beyond ASCII was kept
+
+The regular expressions found a key only where `\b` saw a word start, and to `\b` a letter or
+digit beyond ASCII is part of a word. So a key written straight after one (a Japanese or Russian
+word, an accented letter, with no space between) began mid-word to them and wasn't found; it was
+hidden only when it was also long and random-looking enough as a whole word, which an AWS key
+(20 bytes) never is.
+
+*Input.* `日本AKIAIOSFODNN7EXAMPLE` and `éghp_abcdefghijklmnopqrstuvwxyz0123` came out of `redact`
+unchanged (`secrets_test::keys_after_letters_beyond_ascii_are_hidden` now checks they don't).
+
+*Fix.* The scanner reads every character beyond ASCII as bytes that are never part of a word
+(but `ſ` and `K`, which `\w` and case folding take as `s` and `k`), so a word starts after one. It
+hides every key there, proved, and on the 22 places around a key it hides at least what the
+regular expressions did for every kind of character (19d4dfd). Writing the scanner found the
+other half first: reading letters beyond ASCII as word bytes, as `\w` does, kept keys after `²`,
+which Rust calls alphanumeric and `\w` doesn't; Unicode's letters also differ between Rust's
+tables and the regex crate's (17,495 of them). The every-character test caught it before commit.
+
 ## Smaller notes, no fix needed
 
 - `State::released` isn't in snapshots: only the reactor of the same step reads it.
@@ -279,3 +317,6 @@ checks did on 20,000 random events (6398004).
   doesn't open a task; `"open": true` does.
 - The edge's decision to start an agent's CLI was the same before and after it became
   `wakes::starts`: proving it found nothing to fix.
+- Since a wake-up request holds an `Operator` by type, `starts`'s own check that the one who asks
+  is an operator can't fail in State: a `starts` without it passes every test, and only the proof
+  refuses it. It stays, so that the edge's decision holds by itself.

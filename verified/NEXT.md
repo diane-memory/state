@@ -1,11 +1,14 @@
 # Rattle: next steps
 
-Where things stand on 2026-12-20: guarantees 0 to 3 and 5, 7, 8, 9 are proved in Rattle on the
-functions State runs; 4 (replay) and 6 (secrets) are tested. Every release reruns the proofs
-(`tools/prove.sh`, `verified/PROVED`, the release workflow), and State's protocol is written down
-in `spec/` with a conformance suite in `conformance/` that CI runs on both profiles. A sixth round
-(branch `rattle/sixth`) is turning three tested items into proofs: the lock table as its own type,
-secret redaction, and wake as its own event kind.
+Where things stand on 2026-12-20: guarantees 0 to 3 and 5 to 9 are proved in Rattle on the
+functions State runs (2 for every step State takes on its lock table, 3 from how a session's work
+links it to a file to who is told, 6 for every secret of the formats State knows); 4 (replay) is
+tested on a recorded log of each vintage. Every release reruns the proofs (`tools/prove.sh`,
+`verified/PROVED`, the release workflow), and State's protocol is written down in `spec/` with a
+conformance suite in `conformance/` that CI runs on both profiles. The sixth round (the lock table
+as its own type, secret redaction, wake as its own event kind) is on branch `rattle/sixth`, for a
+pull request into `dev`. The steps below are in the order to take them; each says what done looks
+like.
 
 ## 1. Publish what is done
 
@@ -37,9 +40,8 @@ Done in the fourth round (`REPORT.md`): guarantee 2 on State's own steps, guaran
 links on, the one-step rule kept on data, a recorded log per vintage, the reactor's open-conflict
 lookup, and one rule for whether a token works. What is left, each tested and not proved:
 
-- **Guarantee 2:** that State takes no steps on its table but the proved ones. The claims live in a
-  `BTreeMap` inside `State`, and the steps are spread over `rpc`, the fold and the hooks. Moving the
-  table into one type whose only methods are the proved functions would make it a matter of types.
+- **Guarantee 2:** done in the sixth round: the table is a type whose only changes are the proved
+  steps. Left: a table loaded from a snapshot is taken as it is.
 - **Guarantee 3:** the index's import graph, which comes from parsing code in many languages, and
   State's records of touches, claims and plans that feed the proved functions.
 - **Guarantee 4:** not provable while `apply` works on `BTreeMap`s and serde.
@@ -49,10 +51,14 @@ lookup, and one rule for whether a token works. What is left, each tested and no
 Done in the fifth round (`REPORT.md`), guarantees 5 to 9: what an edge may push, secrets (a
 property test: Rattle has no regular expressions), tasks, deadlocks and wake. What is left of them:
 
-- **Secrets:** a proof would need `redact` written without regular expressions, as a scanner over
-  bytes that Rattle can take; the 17 formats are simple enough for that.
-- **Wake:** that only `agent.wake` writes a request is a test over State's source, not a proof;
-  it would become one if the request were its own event kind that only that method can build.
+- **Secrets:** done in the sixth round: `redact` is a scanner over bytes, proved to replace every
+  secret of the 17 formats. Left: `reading` and `hidden`, which turn characters into bytes and
+  back, tested on every Unicode character. Decided on 2026-12-20: random-looking words are not
+  judged across a key, so a key's name stays visible (`export OPENAI_API_KEY=[redacted]`); judging
+  across it would differ from the regular expressions on fewer jumbled texts but hide the name
+  with its key in 30% of real-looking lines.
+- **Wake:** done in the sixth round: the request is its own event kind holding an `Operator`,
+  which only a proved check makes; what is left is where `agent.wake` sits, a test over the source.
 - **Edge pushes and wake:** what `edge::admitted` and `edge::wakes_to_start` gather from State
   stays tested, not proved.
 

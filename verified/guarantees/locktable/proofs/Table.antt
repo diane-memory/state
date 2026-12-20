@@ -1,8 +1,10 @@
--- The lock table invariant holds from one step to the next: a claim that is admitted, time that
--- passes, a claim that leaves, and a live claim whose lease is renewed all keep it.
+-- The lock table invariant holds from one step to the next: a claim that is admitted, the human's
+-- or the supervisor's claim, time that passes, a claim that leaves, and a live claim whose lease is
+-- renewed all keep it.
 
-from RattleGenerated.Prelude use List, [], ◌∷◌, ◌++◌, inl, inr, refl, ℤ, ◌<ℤ◌, ◌≤ℤ◌, ◌≡◌, ◌⊎◌
-from std.Path use subst, sym
+from RattleGenerated.Prelude use Bool, List, [], false, true, ◌∷◌, ◌++◌, inl, inr, refl, ℤ, ◌<ℤ◌, ◌≤ℤ◌, ◌≡◌, ◌⊎◌
+from std.Path use subst, sym, ◌∙◌
+from std.Bool use false≢true
 from Rattle.locktable.specs use Admits, Claim, Conflict, Exclusive, KeepsOut, Live, Mem
 from Rattle.locktable.crate.proofs.Lists use mem_mid, mem_skip, mem_snoc, mem_swap
 
@@ -64,3 +66,26 @@ acquire_keeps now t t' c ex adm sub =
         | inl old ↦ adm held old k
         | inr same ↦ k.0 same
       ])
+
+-- The human's or the supervisor's claim joins without a conflict: a freeze set over a claim is
+-- none.
+pub forced_keeps : (now : ℤ) (t : List Claim) (c : Claim)
+    → Exclusive now t → c.operator ≡ true → Exclusive now (t ++ (c ∷ []))
+forced_keeps now [] c ex op = (λ d m. absurd m, tt)
+forced_keeps now (x ∷ xs) c ex op =
+    ( λ d m lx ld cf. elim (mem_snoc d xs c m) [
+          | inl r ↦ ex.0 d r lx ld cf
+          | inr e ↦
+              let cf' : Conflict x c = subst (λ z. Conflict x z) e cf in
+              false≢true (sym cf'.4 ∙ op)
+        ]
+    , forced_keeps now xs c ex.1 op
+    )
+
+-- The fold's step: a claim that `takes` lets in joins the table without a conflict.
+pub takes_keeps : (now : ℤ) (t : List Claim) (c : Claim)
+    → Exclusive now t → (c.operator ≡ true) ⊎ Admits t c now → Exclusive now (t ++ (c ∷ []))
+takes_keeps now t c ex said = elim said [
+    | inl op ↦ forced_keeps now t c ex op
+    | inr adm ↦ admitted_keeps now t c ex adm
+  ]
