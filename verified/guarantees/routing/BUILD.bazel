@@ -4,5 +4,8 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 rattle_library(
     name = "routing",
     visibility = ["//visibility:public"],
-    deps = ["@rattle//library/std"],
+    deps = [
+        "@rattle//library/std",
+        "@state_verified_locks//:locks",
+    ],
 )

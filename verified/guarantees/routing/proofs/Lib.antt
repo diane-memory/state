@@ -7,8 +7,10 @@ from RattleGenerated.Prelude use Bool, false, inl, inr, refl, true, ◌↔◌, �
 from std.Path use sym, ◌∙◌
 from std.Bool use false≢true
 from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
-from Rattle.routing.crate.needs use tells-returns-goal
+from Rattle.routing.crate.needs use tells-returns-goal, holds-returns-goal, plans-returns-goal, reaches-returns-goal
 from Rattle.routing.specs use EDITS, Theirs
+from native.List use get_elem?, get_elem?-eq-none
+from RattleGenerated.Prelude use length, ◌<◌, ◌≤◌, ◌⊎◌, []
 
 pub ruleset default_tactic = (auto)
 
@@ -43,4 +45,53 @@ tells-returns known =
             | inr (inr (inl w)) ↦ false≢true (sym w.if-live.is ∙ t.0.2)
             | inr (inr (inr w)) ↦ t.1 (w.if-same_copy.is, w.if-dep_is_res.is, (text_eq-eq how EDITS).0 (sym w.eq.ensures.value ∙ w.if-eq.is))
           ])
+    ]
+
+-- The loop ran past the last claim, and none lives and covers the file.
+pub holds-returns {𝓁} : holds-returns-goal {𝓁}
+holds-returns known =
+    said_no refl (λ h.
+      let cases : (h.0 < known.loop-i.i) ⊎ (known.loop-i.i ≤ h.0) = omega in
+      elim cases [
+        | inl before ↦ known.loop-i.invariant h.0 before h.1 h.2 h.3 h.4
+        | inr after ↦
+            let past : length known.args.claims.now ≤ h.0 = omega in
+            grind_qf only (get_elem?-eq-none known.args.claims.now past, h.2)
+      ])
+
+-- The loop ran past the last planned file, and none overlaps the file.
+pub plans-returns {𝓁} : plans-returns-goal {𝓁}
+plans-returns known =
+    said_no refl (λ h.
+      let cases : (h.0 < known.loop-i.i) ⊎ (known.loop-i.i ≤ h.0) = omega in
+      elim cases [
+        | inl before ↦ known.loop-i.invariant h.0 before h.1 h.2 h.3
+        | inr after ↦
+            let past : length known.args.plan.now ≤ h.0 = omega in
+            grind_qf only (get_elem?-eq-none known.args.plan.now past, h.2)
+      ])
+
+-- No dependent links the agent; the file itself decides.
+pub reaches-returns {𝓁} : reaches-returns-goal {𝓁}
+reaches-returns known =
+    let fl = known.args.file_link.now in
+    let empty = text_eq-eq fl [] in
+    elim known.after-if-not-eq.branch [
+      | inl way ↦ said_yes way.value-is (inr
+          ( λ e. false≢true (sym way.if-not-eq-2.is ∙ known.eq-2.ensures.value ∙ empty.1 e)
+          , way.offered_for_the_file.ensures.value.0 way.if-offered_for_the_file.is ))
+      | inr way ↦ said_no way.value-is (λ r. elim r [
+          | inl h ↦
+              let cases : (h.0 < known.loop-i.i) ⊎ (known.loop-i.i ≤ h.0) = omega in
+              elim cases [
+                | inl before ↦ h.3 (known.loop-i.invariant h.0 before h.1 h.2)
+                | inr after ↦
+                    let past : length known.args.dep_links.now ≤ h.0 = omega in
+                    grind_qf only (get_elem?-eq-none known.args.dep_links.now past, h.2)
+              ]
+          | inr file ↦ elim way.not-then-not-eq.branch [
+              | inl w ↦ file.0 (empty.0 (sym known.eq-2.ensures.value ∙ w.if-not-eq-2.is))
+              | inr w ↦ false≢true (sym w.if-offered_for_the_file.is ∙ w.offered_for_the_file.ensures.value.1 file.1)
+            ]
+        ])
     ]

@@ -16,8 +16,54 @@ const RUST: &str = include_str!("routing.rs");
 
 #[test]
 fn rattle_copy_is_verbatim() {
-    for name in ["offered_for_the_file", "tells"] {
+    for name in ["offered_for_the_file", "tells", "holds", "plans", "link", "reaches"] {
         assert_eq!(body(RUST, name, false), body(RATTLE, name, true), "`{name}` differs");
+    }
+    let fields = |t: &str| t[t.find("pub struct Claimed<'a> {").unwrap()..].split("\n}\n").next().unwrap().to_string();
+    assert_eq!(fields(RUST), fields(RATTLE));
+}
+
+/// `link` and `reaches` are the statement's, on every input over small sets: a live claim beats an
+/// edit since `since`, which beats a read since then, which beats a plan of an active session; an
+/// agent is reached through any dependent that links it, or through the file itself where it is
+/// offered the news.
+#[test]
+fn link_and_reaches_are_the_statement() {
+    use crate::routing::{link, reaches};
+    let since = 100;
+    for claimed in [false, true] {
+        for w in [i64::MIN, 99, 100, 101] {
+            for r in [i64::MIN, 99, 100, 101] {
+                for active in [false, true] {
+                    for planned in [false, true] {
+                        let want = if claimed {
+                            "claims"
+                        } else if w >= since {
+                            "edits"
+                        } else if r >= since {
+                            "read"
+                        } else if active && planned {
+                            "plans to change"
+                        } else {
+                            ""
+                        };
+                        assert_eq!(link(claimed, w, r, since, active, planned), want);
+                    }
+                }
+            }
+        }
+    }
+    let hows = ["", "claims", "edits", "read", "plans to change"];
+    for a in hows {
+        for b in hows {
+            for file in hows {
+                for same in [false, true] {
+                    let deps = [a, b];
+                    let want = deps.iter().any(|d| !d.is_empty()) || (!file.is_empty() && !(same && file == "edits"));
+                    assert_eq!(reaches(&deps, file, same), want, "{deps:?} {file} {same}");
+                }
+            }
+        }
     }
 }
 

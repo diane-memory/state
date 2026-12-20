@@ -11,7 +11,7 @@ verified as a whole: it lists which parts of its logic are formally proved, and 
 | 0 | [Two claims conflict exactly when some file is covered by both](#0-lock-overlap) | Proved |
 | 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
 | 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State takes on its table, by the functions it runs; that there are no other steps is tested |
-| 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Partly: the decisions proved, the routing tested against an exact statement; reaches direct dependents only |
+| 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions and for how an agent's work links it to a file; what feeds them (the index's dependents, State's records) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a log recorded by an earlier build; not proved |
 
 ## 0. Lock overlap
@@ -189,13 +189,13 @@ tells the live sessions whose current work builds on it, once, and tells no one 
 where it differs from the everyday reading.
 
 **Where.** The reactor's `ContractChanged` arm (`src/reactor.rs`) gathers the files that depend on
-the changed one (from the index, declared `depends_on`/`uses` edges, and the APIs it serves), finds
-the agents on each (`agents_on`: who edits or reads it within the last two hours, holds a live
-claim on it, or plans to change it while its session is active), keeps each agent's strongest link,
-and calls `contract_notice`, which decides whether to tell. The two decisions are now
-[`routing.rs`](../src/routing.rs):
-`offered_for_the_file` (who is offered the news through the changed file itself) and `tells` (the
-checks that `contract_notice` makes first). The proof is in
+the changed one (from the index, declared `depends_on`/`uses` edges, and the APIs it serves). For
+every agent on each file and on the changed file itself, `agents_on` asks
+[`routing.rs`](../src/routing.rs) how the agent's work links it there: `holds` (a live claim
+covering the file), `plans` (a stated plan that overlaps it) and `link` (the strongest link, by the
+time rule). Then `reaches` decides whether the agent's links reach the change at all,
+`offered_for_the_file` which link to the changed file counts, and `tells` (in `contract_notice`)
+whether it is told. These are pure functions State runs; the proof is in
 [`guarantees/routing`](guarantees/routing).
 
 **The exact statement** (tested on State, `src/routing_test.rs`). A change to `res` by `author`
@@ -218,17 +218,29 @@ last two hours on that touch.
 
 | Statement | |
 |---|---|
+| `holds` | true exactly when one of the agent's claims lives at `now` and covers the file (`Covers`, guarantee 0) |
+| `plans` | true exactly when one of the files the agent said it is about to change overlaps the file (`Overlap`) |
+| `link` | a live claim, else an edit since `since`, else a read since then, else a plan while the session is active, else none: exactly one case of `LinkIs` holds, and the answer is its link |
+| `reaches` | true exactly when some dependent links the agent, or the changed file does and the agent is offered the news through it (`Reaches`) |
 | `offered_for_the_file` | true for every link but an edit in the very copy where the file changed |
 | `tells` | true exactly when the recipient isn't of the author's session family, wasn't told yet, is live, and doesn't edit the changed file in the copy where it changed |
 | `link_does_not_matter` | for every link the reactor offers, `tells` is the same as for any other: which link is picked as the strongest decides what the notice says, never whether the agent is told |
 
+So, for each agent the reactor finds on the changed file or a dependent, whether it is told is the
+statement above, but for what stays trusted below.
+
 Refused on purpose: the author compared the wrong way round, the "told already" check left out,
-and the check on the copy that doesn't ask whether the link is the changed file; only readers and planners offered, no one in the changed copy offered, no
-editor offered whatever the copy, and the same-copy editor offered too.
+the check on the copy that doesn't ask whether the link is the changed file; only readers and
+planners offered the file, no one in the changed copy offered, the same-copy editor offered too;
+`holds` without its liveness test, skipping the last claim, or asking for an overlap instead of
+cover; `plans` skipping the last file; `link` putting a read before an edit, not counting an edit
+at `since`, or counting the plan of a session that isn't active; `reaches` skipping the last
+dependent, or letting the file reach an agent that isn't offered the news through it.
 
 **Tested** (`src/routing_test.rs`):
 
-- `rattle_copy_is_verbatim`.
+- `rattle_copy_is_verbatim`: the six functions and `Claimed` are State's.
+- `link_and_reaches_are_the_statement`: `link` and `reaches` on every input over small sets.
 - `the_link_never_decides_who_is_told`: `link_does_not_matter` on every input.
 - `state_tells_exactly_whom_the_statement_says`: 120 workspaces, each with seven sessions (some
   with a copy of their own, some ended), two subagents of the first session (which authors the
@@ -247,9 +259,11 @@ editor offered whatever the copy, and the same-copy editor offered too.
 - `a_claim_that_ran_out_or_a_quiet_plan_links_no_one`: a claim whose lease ran out, and a plan
   of a session gone idle, link no one to a change.
 
-**What stays trusted.** `agents_on`, the index's dependents, `State::family_key`, and the diff of
-export surfaces that decides whether a copy has the new version: the tests cover them, Rattle
-doesn't. The time rule and a change made from the recipient's own copy are in the targeted tests,
+**What stays trusted.** What the reactor feeds the proved functions: the index's dependents (the
+import graph and the APIs a file serves or calls, which come from parsing the code), each agent's
+touch times, claims, stated plan and status as State holds them, `live`, `State::family_key`, and
+the diff of export surfaces that decides whether a copy has the new version. The tests cover
+them; Rattle doesn't. The time rule and a change made from the recipient's own copy are in the targeted tests,
 not in the random one (every touch there is recent; changes come from no copy).
 
 **What it doesn't cover.**

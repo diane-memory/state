@@ -86,29 +86,33 @@ fn pair(a: &str, b: &str) -> (String, String) {
 /// yet), or they stated a plan to change it that still stands (not replaced, and their session
 /// hasn't gone quiet: idle or ended).
 pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &'static str> {
-    let mut out = BTreeMap::new();
-    if let Some(t) = s.touches.get(res) {
-        for (a, t) in t {
-            if t.last_write >= since {
-                out.insert(a.clone(), "edits");
-            } else if t.last_read >= since {
-                out.entry(a.clone()).or_insert("read");
-            }
-        }
-    }
+    use crate::routing::{holds, link, plans, Claimed};
+    // who may be on it: who touched it, who holds a claim, a session with a stated plan
+    let touches = s.touches.get(res);
+    let mut claims: BTreeMap<&str, Vec<Claimed>> = BTreeMap::new();
     for c in s.claims.values() {
-        if c.expires > now && claim_covers(&c.resource, res) {
-            out.insert(c.agent.clone(), "claims");
+        claims.entry(c.agent.as_str()).or_default().push(Claimed { resource: &c.resource, expires: c.expires });
+    }
+    let mut who: BTreeSet<&str> = touches.into_iter().flat_map(|t| t.keys()).map(String::as_str).collect();
+    who.extend(claims.keys());
+    who.extend(s.agents.values().filter(|a| a.intention.is_some()).map(|a| a.id.as_str()));
+    let mut out = BTreeMap::new();
+    for a in who {
+        let t = touches.and_then(|t| t.get(a));
+        let agent = s.agents.get(a);
+        let plan: Vec<&str> = agent.and_then(|g| g.intention.as_ref()).map(|i| i.resources.iter().map(String::as_str).collect()).unwrap_or_default();
+        let how = link(
+            holds(claims.get(a).map(Vec::as_slice).unwrap_or(&[]), res, now),
+            t.map(|t| t.last_write).unwrap_or(Ms::MIN),
+            t.map(|t| t.last_read).unwrap_or(Ms::MIN),
+            since,
+            agent.map(|g| g.status == "active").unwrap_or(false),
+            plans(&plan, res),
+        );
+        if !how.is_empty() && live(s, a) {
+            out.insert(a.to_string(), how);
         }
     }
-    for a in s.agents.values().filter(|a| a.status == "active") {
-        if let Some(i) = &a.intention {
-            if i.resources.iter().any(|r| patterns_overlap(r, res)) {
-                out.entry(a.id.clone()).or_insert("plans to change");
-            }
-        }
-    }
-    out.retain(|a, _| live(s, a));
     out
 }
 
@@ -311,14 +315,29 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     affected.insert(a, (d.clone(), via.clone(), how));
                 }
             };
+            // every agent's link through each dependent and through the file itself; it is linked
+            // to the change when `routing::reaches` says so, through its strongest link
+            let mut links: BTreeMap<String, (Vec<(&String, &String, &'static str)>, &'static str)> = BTreeMap::new();
             for (d, via) in &deps {
                 for (a, how) in agents_on(s, d, now - OVERLAP_WINDOW, now) {
-                    offer(a, d, via, how, &mut affected);
+                    links.entry(a).or_default().0.push((d, via, how));
                 }
             }
             for (a, how) in agents_on(s, resource, now - OVERLAP_WINDOW, now) {
-                if crate::routing::offered_for_the_file(how, same_copy(s, cc, &a)) {
-                    offer(a, resource, &"self".to_string(), how, &mut affected);
+                links.entry(a).or_default().1 = how;
+            }
+            let itself = "self".to_string();
+            for (a, (through, file_how)) in links {
+                let same = same_copy(s, cc, &a);
+                let dep_hows: Vec<&str> = through.iter().map(|(_, _, how)| *how).collect();
+                if !crate::routing::reaches(&dep_hows, file_how, same) {
+                    continue;
+                }
+                for (d, via, how) in through {
+                    offer(a.clone(), d, via, how, &mut affected);
+                }
+                if !file_how.is_empty() && crate::routing::offered_for_the_file(file_how, same) {
+                    offer(a, resource, &itself, file_how, &mut affected);
                 }
             }
             let mut told = Vec::new();

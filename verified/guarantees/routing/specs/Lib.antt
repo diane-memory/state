@@ -1,5 +1,8 @@
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], false, true, ℕ, ◌↔◌, ◌∷◌, ◌≡◌, ◌⊎◌
+    Bool, List, None, Option, Some, [], false, true, ℕ, ℤ, ◌↔◌, ◌∷◌, ◌≡◌, ◌⊎◌, ◌<ℤ◌, ◌≤ℤ◌
+from native.List use get_elem?
+pub from Rattle.locks.specs use Covers, Overlap
+from Rattle.routing.types use Claimed
 
 -- "read", "plans to change" and "edits", as bytes.
 abbrev pub READ : List ℕ
@@ -10,6 +13,27 @@ PLANS = [ 112, 108, 97, 110, 115, 32, 116, 111, 32, 99, 104, 97, 110, 103, 101 ]
 
 abbrev pub EDITS : List ℕ
 EDITS = [ 101, 100, 105, 116, 115 ]
+
+abbrev pub CLAIMS : List ℕ
+CLAIMS = [ 99, 108, 97, 105, 109, 115 ]
+
+-- One of an agent's claims lives at `now` and covers `res`.
+abbrev pub Holds : List Claimed → List ℕ → ℤ → Type 0
+Holds claims res now = (i : ℕ) × (c : Claimed) × (get_elem? claims i ≡ Some c) × (now <ℤ c.expires) × Covers c.resource.now res
+
+-- One of the files an agent plans to change overlaps `res`.
+abbrev pub Plans : {S : Type 0} → (S → List ℕ) → List S → List ℕ → Type 0
+Plans {S = S} f plan res = (i : ℕ) × (p : S) × (get_elem? plan i ≡ Some p) × Overlap (f p) res
+
+-- An agent's link to a file, the strongest first: a live claim, an edit or a read since `since`,
+-- a plan while its session is active, or none.
+abbrev pub LinkIs : Bool → ℤ → ℤ → ℤ → Bool → Bool → List ℕ → Type 0
+LinkIs claimed last_write last_read since active planned how =
+    ((claimed ≡ true) × (how ≡ CLAIMS))
+    ⊎ ((claimed ≡ false) × (since ≤ℤ last_write) × (how ≡ EDITS))
+    ⊎ ((claimed ≡ false) × (last_write <ℤ since) × (since ≤ℤ last_read) × (how ≡ READ))
+    ⊎ ((claimed ≡ false) × (last_write <ℤ since) × (last_read <ℤ since) × (active ≡ true) × (planned ≡ true) × (how ≡ PLANS))
+    ⊎ ((claimed ≡ false) × (last_write <ℤ since) × (last_read <ℤ since) × ((active ≡ true) × (planned ≡ true) → ⊥) × (how ≡ []))
 
 -- Who works on the changed file itself is offered the news, whatever the link, unless they edit it
 -- in the very copy where it changed.
@@ -30,3 +54,10 @@ Told f author recipient already live =
 abbrev pub Tells : {S : Type 0} → (S → List ℕ) → Option S → List ℕ → Bool → Bool → Bool → Bool → List ℕ → Type 0
 Tells f author recipient already live same_copy dep_is_res how =
     Told f author recipient already live × ((same_copy ≡ true) × (dep_is_res ≡ true) × (how ≡ EDITS) → ⊥)
+
+-- An agent is linked to a change: through some dependent, or through the file itself when it is
+-- offered the news there.
+abbrev pub Reaches : {S : Type 0} → (S → List ℕ) → List S → List ℕ → Bool → Type 0
+Reaches {S = S} f dep_links file_link same_copy =
+    ((i : ℕ) × (d : S) × (get_elem? dep_links i ≡ Some d) × (f d ≡ [] → ⊥))
+    ⊎ ((file_link ≡ [] → ⊥) × OfferedForTheFile file_link same_copy)

@@ -1,0 +1,29 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, Some, length, ℕ, ◌-◌, ◌<◌, ◌<ℤ◌, ◌≡◌, []
+from native.List use get_elem?
+from Rattle.routing.crate.given use holds-given, plans-given, reaches-given
+from Rattle.routing.specs use Covers, Overlap
+
+-- None of the claims before `i` lives and covers the file.
+abbrev pub holds {𝓁} : holds-given {𝓁, _}
+holds = record {
+  loop-i = λ st. (j : ℕ) → j < st.i → (c : _) → get_elem? st.claims.now j ≡ Some c
+      → (st.now <ℤ c.expires) → Covers c.resource.now st.res.now → ⊥;
+  loop-i-measure = λ st. length st.claims - st.i;
+}
+
+-- None of the planned files before `i` overlaps the file.
+abbrev pub plans {𝓁} : plans-given {𝓁, _}
+plans = record {
+  loop-i = λ st. (j : ℕ) → j < st.i → (p : _) → get_elem? st.plan.now j ≡ Some p → Overlap p.now st.res.now → ⊥;
+  loop-i-measure = λ st. length st.plan - st.i;
+}
+
+-- None of the dependents before `i` links the agent.
+abbrev pub reaches {𝓁} : reaches-given {𝓁, _}
+reaches = record {
+  loop-i = λ st. (j : ℕ) → j < st.i → (d : _) → get_elem? st.dep_links.now j ≡ Some d → d.now ≡ [] ;
+  loop-i-measure = λ st. length st.dep_links - st.i;
+}
