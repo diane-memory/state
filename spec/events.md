@@ -45,7 +45,7 @@ export surface, and the surface itself.
 
 **PlanItem** `{text, status}`.
 
-## The 30 kinds
+## The 31 kinds
 
 ### Agents
 
@@ -56,7 +56,8 @@ export surface, and the surface itself.
 | `agent_owner` | `agent, owner, owner_name` | Add `owner` to the workspace's owners; set the agent's owner and owner name | Cloud, from the token an agent came through |
 | `agent_control` | `agent, paused, by, reason` | `paused`: the agent's `paused = {by, reason, ts}`; else clear it | `agent.control` |
 | `intention` | `agent, text, resources (opt []), source, plan (opt [])` | The agent's intention becomes `{text, resources, source, ts, plan}`, keeping from the previous one: the plan if none given; the text if none given, or if `source` is `prompt` and the new text is under 30 characters; the resources if none given. Sign of life | `intent.set` (source `declared`), hooks (`prompt`, `plan`), edges |
-| `wake` | `agent, by, text, phase, detail (opt "")` | Nothing | `agent.wake`; edges (phases `started`, `finished`, `failed`) |
+| `wake_requested` | `agent, by, text`; `by` is an operator id (`human`, `human <name>`, or one that begins with `supervisor`), and an event naming anyone else is invalid | Nothing | `agent.wake` in a cloud workspace: the agent's edge starts its tool |
+| `wake` | `agent, by, text, phase, detail (opt "")` | Nothing | `agent.wake` on a local server, and edges (phases `started`, `finished`, `failed`). Logs before State 0.1.1 also have phase `requested`, which asks for nothing now |
 
 ### Files and code
 

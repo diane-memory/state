@@ -740,6 +740,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         }
         "agent.wake" => {
             let by = operator(engine, p)?;
+            let by = crate::wakes::Operator::check(&by).ok_or(format!("{by} may not wake an agent: only the human, a person (\"human <name>\") or a supervisor may"))?;
             let id = req(p, "id")?;
             let target = pause_targets(engine, p, id);
             let target = match target.len() {
@@ -749,7 +750,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             };
             if engine.remote {
                 // the agent's machine does the waking: its edge picks this up from the log
-                engine.commit(&by, None, vec![Body::Wake { agent: target.clone(), by: by.clone(), text: ps(p, "text").unwrap_or("Continue where you left off.").to_string(), phase: "requested".into(), detail: String::new() }])?;
+                let text = ps(p, "text").unwrap_or("Continue where you left off.").to_string();
+                engine.commit(by.as_str(), None, vec![Body::WakeRequested(crate::wakes::Request { agent: target.clone(), by: by.clone(), text })])?;
                 return Ok(json!({"ok": true, "text": "Asked the agent's machine to wake it up."}));
             }
             if tokio::runtime::Handle::try_current().is_err() {
@@ -1295,6 +1297,7 @@ pub fn describe(s: &State, ev: &Event) -> String {
         Body::Acked { agent, ids } => format!("{} received {} message(s)", who(agent), ids.len()),
         Body::Note { from, to, text } => format!("{from} → {}: {text}", to.as_deref().map(who).unwrap_or("everyone".into())),
         Body::AgentControl { agent, paused, by, reason } => format!("{} {} {}{}", who(by), if *paused { "paused" } else { "resumed" }, who(agent), if reason.is_empty() { String::new() } else { format!(": {reason}") }),
+        Body::WakeRequested(r) => format!("{} asked {}'s machine to wake it: \"{}\"", who(r.by.as_str()), who(&r.agent), clip(&r.text, 100)),
         Body::Wake { agent, by, text, phase, detail } => match phase.as_str() {
             "started" => format!("{} woke {}: \"{}\"", who(by), who(agent), clip(text, 100)),
             "requested" => format!("{} asked {}'s machine to wake it: \"{}\"", who(by), who(agent), clip(text, 100)),
@@ -1392,6 +1395,7 @@ pub fn event_agent(e: &Event) -> Option<String> {
         Body::Notified { n } => Some(n.agent.clone()),
         Body::Commit { commit } => commit.agent.clone(),
         Body::AgentControl { agent, .. } | Body::ConflictJoined { agent, .. } | Body::Wake { agent, .. } => Some(agent.clone()),
+        Body::WakeRequested(r) => Some(r.agent.clone()),
         Body::ClaimReleased { by, .. } if by != "system" => Some(by.clone()),
         Body::ConflictResolved { by, .. } => Some(by.clone()),
         Body::ConflictChecked { agent, .. } => Some(agent.clone()),

@@ -359,6 +359,7 @@ fn record_the_replay_log() {
         Body::Snoozed { id: conflict, until: now + 3_600_000, by: "human".into() },
         Body::AgentControl { agent: a1.clone(), paused: true, by: "human".into(), reason: "wait for the migration".into() },
         Body::Wake { agent: a1.clone(), by: "human".into(), text: "go on".into(), phase: "requested".into(), detail: String::new() },
+        Body::WakeRequested(crate::wakes::Request { agent: a1.clone(), by: crate::wakes::Operator::check("human").unwrap(), text: "go on".into() }),
         Body::Acked { agent: a0.clone(), ids: notes },
         Body::Note { from: "human".into(), to: Some(a0.clone()), text: "thanks".into() },
         Body::AgentState { agent: agents[3].clone(), status: "ended".into() },

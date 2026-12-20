@@ -297,3 +297,6 @@ conflict when it is the human's or the supervisor's (561c8ad).
   doesn't open a task; `"open": true` does.
 - The edge's decision to start an agent's CLI was the same before and after it became
   `wakes::starts`: proving it found nothing to fix.
+- Since a wake-up request holds an `Operator` by type, `starts`'s own check that the one who asks
+  is an operator can't fail in State: a `starts` without it passes every test, and only the proof
+  refuses it. It stays, so that the edge's decision holds by itself.

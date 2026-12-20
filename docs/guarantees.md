@@ -20,7 +20,7 @@ those are proved; the code around them is tested.
 | Secrets stay out | Keys agents paste into commands, prompts and errors are replaced before anything is stored | Tested with generated keys of every format State knows, not proved |
 | Tasks | A task an agent claimed is its own until it is done or put back, and a task is done once | Proved; the code that gathers its inputs is tested |
 | Deadlocks | Sessions waiting for each other's locks are all told, and nobody else is | Proved; the code that gathers the waits is tested |
-| Wake | An agent's CLI is restarted only when you or a supervisor ask | Proved for the machine's decision; that nothing else starts a CLI is tested |
+| Wake | An agent's CLI is restarted only when you or a supervisor ask | Proved for the machine's decision and the check of who asks; that every start names you or a supervisor is held by the types |
 
 Every proved function also has no undefined behavior, never panics and always returns.
 
@@ -148,10 +148,13 @@ State can restart an agent's CLI that stopped, so that it goes on with its work.
 process on someone's machine, so only you can ask for it, or a supervisor you run: an agent can't
 wake another or itself, and can't get a machine to start one by writing into the event log.
 
-In a cloud workspace, each machine decides for itself with a pure function, `wakes::starts`, which
-is proved: it starts a CLI only for a wake-up that you or a supervisor asked for and sent, for an
-agent working on that machine. Tests check it on 20,000 random events, and check State's source:
-only that decision and the operator's own `agent.wake` call reach the code that starts a CLI.
+The code that starts a CLI takes the one who asked as an `Operator`, a type State can make only
+through a proved check (you, "human <name>", or a supervisor), also when it reads one from the log.
+In a cloud workspace, your `agent.wake` call writes a request, its own kind of event
+(`wake_requested`) that holds an `Operator`; each machine reads only those and decides with a pure
+function, `wakes::starts`, which is proved: it starts a CLI only for a request that you or a
+supervisor asked for and sent, for an agent working on that machine. Tests check it on 20,000
+random events, and that an agent's call naming anyone else is refused.
 
 ## How Rattle improves State
 

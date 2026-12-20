@@ -3,9 +3,6 @@ from RattleGenerated.Prelude use
 from Rattle.waking.types use Asked
 
 -- The words the rule names, as UTF-8 bytes.
-abbrev pub REQUESTED : List ℕ
-REQUESTED = [ 114, 101, 113, 117, 101, 115, 116, 101, 100 ]
-
 abbrev pub HUMAN : List ℕ
 HUMAN = [ 104, 117, 109, 97, 110 ]
 
@@ -17,13 +14,12 @@ SUPERVISOR = [ 115, 117, 112, 101, 114, 118, 105, 115, 111, 114 ]
 
 -- A wake-up as the rule sees it: the fields of State's `Asked`, as text.
 pub record Wake : Type 0 where
-  pub phase : List ℕ
   pub by : List ℕ
   pub actor : List ℕ
   pub home : Option (List ℕ)
 
 abbrev pub view : Asked → Wake
-view a = record { phase = a.phase.now; by = a.by.now; actor = a.actor.now; home = (elim a.home [ None ↦ None | Some s ↦ Some s.now ]); }
+view a = record { by = a.by.now; actor = a.actor.now; home = (elim a.home [ None ↦ None | Some s ↦ Some s.now ]); }
 
 -- `text` begins with `prefix`.
 abbrev pub Begins : List ℕ → List ℕ → Type 0
@@ -33,13 +29,10 @@ Begins prefix text = (rest : List ℕ) × (text ≡ prefix ++ rest)
 abbrev pub Operator : List ℕ → Type 0
 Operator id = (id ≡ HUMAN) ⊎ Begins HUMAN_ id ⊎ Begins SUPERVISOR id
 
--- The rule: the edge whose paths start with `prefix` starts the CLI for a wake-up exactly when it
--- is the request, asked by the human or a supervisor, sent by that same one as the cloud recorded
--- it, for an agent State has working on this machine.
+-- The rule: the edge whose paths start with `prefix` starts the CLI for a wake-up request exactly
+-- when it is asked by the human or a supervisor, sent by that same one as the log recorded it, for
+-- an agent State has working on this machine. (Only a request, `wake_requested`, is asked: the
+-- edge considers no other kind of event.)
 abbrev pub Starts : Wake → List ℕ → Type 0
-Starts w prefix = (w.phase ≡ REQUESTED) × Operator w.by × (w.actor ≡ w.by)
+Starts w prefix = Operator w.by × (w.actor ≡ w.by)
     × ((home : List ℕ) × (w.home ≡ Some home) × Begins prefix home)
-
--- What the guarantee promises: a CLI is started only on a request, sent by the human or a supervisor.
-abbrev pub OnRequest : Wake → Type 0
-OnRequest w = (w.phase ≡ REQUESTED) × Operator w.actor

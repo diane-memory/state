@@ -56,8 +56,8 @@ property test: Rattle has no regular expressions), tasks, deadlocks and wake. Wh
 
 - **Secrets:** a proof would need `redact` written without regular expressions, as a scanner over
   bytes that Rattle can take; the 17 formats are simple enough for that.
-- **Wake:** that only `agent.wake` writes a request is a test over State's source, not a proof;
-  it would become one if the request were its own event kind that only that method can build.
+- **Wake:** done in the sixth round: the request is its own event kind holding an `Operator`,
+  which only a proved check makes; what is left is where `agent.wake` sits, a test over the source.
 - **Edge pushes and wake:** what `edge::admitted` and `edge::wakes_to_start` gather from State
   stays tested, not proved.
 

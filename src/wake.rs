@@ -139,8 +139,10 @@ pub fn final_report(out: &str) -> String {
     if t.chars().count() > 1200 { format!("{}…", t.chars().take(1200).collect::<String>()) } else { t.to_string() }
 }
 
-/// Start waking `agent`. Returns immediately; the run is tracked and logged.
-pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &str) -> Result<Value, String> {
+/// Start waking `agent`, as `by` asked. Returns immediately; the run is tracked and logged. Only an
+/// operator may ask (`wakes::Operator`).
+pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Operator) -> Result<Value, String> {
+    let by = by.as_str();
     let a = engine.read(|s| s.agents.get(agent).cloned()).ok_or(format!("no agent {agent}"))?;
     if a.status == "active" {
         return Err(format!("{} is working right now — send it a message instead", engine.read(|s| s.agent_label(agent))));

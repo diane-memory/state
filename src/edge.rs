@@ -523,15 +523,16 @@ fn speaks_for(engine: &Engine, prefix: &str, fresh: &HashSet<String>, agent: &st
 }
 
 /// The wake-ups among `events` that the edge whose paths start with `prefix` carries out, as
-/// `(agent, text, by)`: those `wakes::starts` allows, from what State knows of each agent.
-pub(crate) fn wakes_to_start(engine: &Engine, prefix: &str, events: &[Event]) -> Vec<(String, String, String)> {
+/// `(agent, text, by)`: the requests (`wake_requested`) `wakes::starts` allows, from what State
+/// knows of each agent. Nothing else starts a CLI here.
+pub(crate) fn wakes_to_start(engine: &Engine, prefix: &str, events: &[Event]) -> Vec<(String, String, crate::wakes::Operator)> {
     events
         .iter()
         .filter_map(|e| match &e.body {
-            Body::Wake { agent, by, text, phase, .. } => {
-                let home = engine.read(|s| s.agents.get(agent).map(|a| a.cwd.clone()));
-                let asked = crate::wakes::Asked { phase, by, actor: &e.actor, home: home.as_deref() };
-                crate::wakes::starts(&asked, prefix).then(|| (agent.clone(), text.clone(), by.clone()))
+            Body::WakeRequested(r) => {
+                let home = engine.read(|s| s.agents.get(&r.agent).map(|a| a.cwd.clone()));
+                let asked = crate::wakes::Asked { by: r.by.as_str(), actor: &e.actor, home: home.as_deref() };
+                crate::wakes::starts(&asked, prefix).then(|| (r.agent.clone(), r.text.clone(), r.by.clone()))
             }
             _ => None,
         })

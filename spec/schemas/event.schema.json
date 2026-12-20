@@ -1423,6 +1423,30 @@
     "phase"
    ]
   },
+  "body_wake_requested": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "wake_requested"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string",
+     "pattern": "^(human$|human |supervisor)"
+    },
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "by",
+    "text"
+   ]
+  },
   "body_snoozed": {
    "type": "object",
    "properties": {
@@ -1615,6 +1639,9 @@
     },
     {
      "$ref": "#/$defs/body_wake"
+    },
+    {
+     "$ref": "#/$defs/body_wake_requested"
     },
     {
      "$ref": "#/$defs/body_snoozed"

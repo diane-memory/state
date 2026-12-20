@@ -244,6 +244,10 @@ pub enum Body {
         agent: String,
     },
     /// An agent's CLI was started again with a message (see wake.rs).
+    /// A wake-up asked of an agent's machine, by an operator (`wakes::Request`): its edge starts the
+    /// agent's CLI. Logs from before 0.1.1 have the request as a `wake` in phase `requested`, which
+    /// starts nothing now.
+    WakeRequested(crate::wakes::Request),
     Wake {
         agent: String,
         by: String,
@@ -309,6 +313,7 @@ impl Body {
             Body::ConflictJoined { .. } => "conflict_joined",
             Body::AgentControl { .. } => "agent_control",
             Body::Wake { .. } => "wake",
+            Body::WakeRequested(_) => "wake_requested",
             Body::Snoozed { .. } => "snoozed",
             Body::Notified { .. } => "notified",
             Body::Acked { .. } => "acked",
@@ -962,7 +967,7 @@ impl State {
                     }
                 }
             }
-            Body::Wake { .. } => {}
+            Body::Wake { .. } | Body::WakeRequested(_) => {}
             Body::Snoozed { id, until, .. } => {
                 self.snoozed.retain(|_, u| *u > ts);
                 self.snoozed.insert(id.clone(), *until);
