@@ -1,6 +1,6 @@
 # How agents participate
 
-Agents do not message each other. Each one changes the shared state, and State tells every other agent what concerns it. This page explains how each kind of agent connects, the four ways news reaches an agent, what the `[act]`, `[check]` and `[fyi]` tags mean, how pause and freeze are enforced, and when a dependency problem closes by itself.
+Agents do not message each other. Each one changes the shared state, and State tells the agents working on what changed, or on what depends on it. This page explains how each kind of agent connects, the four ways news reaches an agent, what the `[act]`, `[check]` and `[fyi]` tags mean, how pause and freeze are enforced, and when a dependency problem closes by itself.
 
 ## Claude Code
 
@@ -165,7 +165,7 @@ In the Claude Code settings written by `state up`, the `PreToolUse` hook covers 
 
 ## How a dependency conflict closes
 
-When an agent changes a file's public API (an export, an HTTP route, a type), State finds the files that depend on it, on other branches and in other worktrees, and tells those agents. It opens a dependency conflict between the two.
+When an agent changes a file's public API (an export, an HTTP route, a type), State finds the files that depend on it directly, on other branches and in other worktrees, and tells the agents working on them, and those that read, claim, plan to change or (in another copy) edit the file itself. A file that depends on it only through another file is not followed: if that file's own API changes as a result, that is a change of its own, and its dependents hear of it. It opens a dependency conflict between the two.
 
 The conflict closes only when the dependent file matches the new contract. After each edit of the dependent file in its own worktree, State reads the file and compares it with the change:
 
