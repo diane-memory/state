@@ -1,0 +1,222 @@
+# What proving State found
+
+State proved its lock, access and notification rules in [Rattle](https://github.com/anthropics/rattle)
+on its own source, on 2026-12-19 and 20 (the proofs and what they cover:
+[`GUARANTEES.md`](GUARANTEES.md); how they were built: [`REPORT.md`](REPORT.md)). This file is
+the other half: what writing those rules as theorems, and testing State against them, turned up in
+State's code, with an input that shows each one, the fix, and its commit. It is written to be read
+on its own, as the source for a write-up and for the "How Rattle improves State" section of
+[`docs/guarantees.md`](../docs/guarantees.md).
+
+## How things were found
+
+A theorem has to say what a function does for every input. Writing one forces the question the
+tests never asked: is this what State promises, for the inputs nobody tried? Three ways it paid off:
+
+- **Writing the statement.** To state "a lease is renewed only while it lives", one has to look at
+  every place that renews; one of them renewed leases that had run out (1 below).
+- **Holding State to the statement.** Each guarantee has a property test that runs State's real
+  code (the fold, the reactor, `authorize`) on random workloads and checks the exact statement.
+  A statement that matched the docs failed against the code (2, 8, 9).
+- **The proof itself.** Rattle checks arithmetic and every branch: it found an overflow no test
+  would have (a clock before 1970 in the renewal rule), and that seven theorems about access
+  didn't rule out a `decide` that refuses every operator, which led to a stricter theorem.
+
+Each fix below came with a test that fails without it (except 6, wording, and the speed-ups,
+measured before and after), and the proofs were rebuilt on the fixed code.
+
+| | What was found | Kind | Fixed in |
+|---|---|---|---|
+| 1 | A lease that ran out is renewed after someone else took the resource | wrong result | 0c1d1b5 |
+| 2 | Who claims or edits a changed file isn't told when its API changes | wrong result | 6be63e2 |
+| 3 | On the local daemon an agent can skip the lock check with `force` | open to misuse | 10b57b5 |
+| 4 | Unreadable events are skipped on replay; the docs said it fails loudly | silent loss | 7244cce |
+| 5 | Agent-to-token bindings are lost on a cloud restart | open to misuse | 5c9db43, a39a164 |
+| 6 | "Tells everyone it concerns" reaches direct dependents only | docs promised more | b101365 |
+| 7 | A role `authorize` doesn't know acts as an admin | fails open if a role is added | 3ee5305 |
+| 8 | The author's own subagents are told of its change | noise | 6be63e2 |
+| 9 | Plans and claims link to a change forever; reads for two hours | noise | 96995b4 |
+| 10 | A pause is checked on one reading of the state and done on another | race, unlikely | 651b505 |
+| 11 | A newer build may fold an old log differently, unnoticed | silent change | d564f3c, 6e82038 |
+| 12 | Many agents with broad claims slow the fold down sharply | speed | 25a845b |
+| 13 | A renewal pushed by an edge extends a lease that ran out | wrong result | 5678ef5 |
+| 14 | The reactor scans every conflict ever opened, on every overlap | speed | 88ac0da |
+| 15 | "A token still works" is written twice, in two SQL queries | could drift | b54243c |
+
+## The findings
+
+### 1. A lease that ran out is renewed after someone else took the resource
+
+A lease that has run out stays in the table until the next tick (every 5 s) and keeps out nobody.
+The hook that renews a session's leases on its activity renewed any lease that was due
+(`expires - now < lease / 2`), including one that had already run out. If another session took
+the resource in between, two sessions held it and neither was told.
+
+*Input.* claude's lease on `server/migrations/0002_tenant.sql` ran out a second ago; codex claims
+the file and gets it; claude makes a tool call; both hold the migration
+(`e2e_test::a_lease_that_ran_out_is_not_revived_over_a_newer_claim`). Rare in steady work, likelier
+after a laptop sleeps or the daemon restarts, when every lease runs out at once and the sessions
+wake up together.
+
+*Fix.* `locktable::renews` renews only a lease that still lives, proved in Rattle; a session whose
+lease ran out claims again through `claim.acquire`, which checks (0c1d1b5).
+
+### 2. Who claims or edits a changed file isn't told when its API changes
+
+At a change of a file's public API, the reactor offered the news through the changed file itself
+only to agents whose strongest link to it was a read or a plan. A claim outranks a read, so an
+agent that read the file and then claimed it wasn't told, and one that only claimed it never was.
+
+*Input.* X reads and claims `server/auth.ts` in its worktree; Y changes the file's exports in
+another worktree; X gets no notice. The session about to rework that very file, the one most
+affected, went on building on the old API.
+
+*Fix.* Every link to the changed file is offered the news, except an edit in the very copy where
+it changed (that editor has the new version in front of it), with its own text for a claim and for
+an edit in another copy (6be63e2).
+
+### 3. On the local daemon an agent can skip the lock check with `force`
+
+`claim.acquire` with `force: true` skips the check. In the cloud, `authorize` removes `force` from
+agents' calls; the local daemon guarded only the operator-only methods.
+
+*Input.* `state rpc claim.acquire '{"kind":"codex","cwd":"…","resources":["server/migrations/0002_tenant.sql"],"force":true}'`
+while another session holds the file. The MCP tools don't offer `force`, but an agent can call the
+HTTP API with `curl`.
+
+*Fix.* Without the operator key, the local daemon drops `force` and `by` from every call (10b57b5).
+
+### 4. Unreadable events are skipped on replay; the docs said it fails loudly
+
+`docs/architecture.md` promised a loud failure on unreadable events. Replay printed one line to
+stderr and went on without the event, so the state lacked its effect: a lost `ClaimAcquired` is a
+lock that vanished, a lost `TaskChanged` a task done twice.
+
+*Input.* An event whose body no longer parses after a change of an event's shape, or a damaged row
+(`replay_test::a_skipped_event_is_counted_and_shown` writes one into the log).
+
+*Fix.* Skipped events are counted, logged at start, and shown in `/v1/health`, the cloud's
+`/healthz` and the dashboard; State still starts, since refusing would lock users out mid-upgrade
+(7244cce).
+
+### 5. Agent-to-token bindings are lost on a cloud restart
+
+An agent with no machine (one using a remote MCP endpoint) belongs to the first token that uses
+it, but the binding was kept in memory. After a restart the first token to name the agent got it,
+and could speak for it: release its claims, send notes as it.
+
+*Input.* Token A calls as agent `claude-x`; the server restarts; token B calls as `claude-x` and
+is accepted.
+
+*Fix.* Bindings are stored next to the tokens and loaded when the cloud opens (5c9db43). That made
+them permanent, so a revoked token kept its agents and a machine's new token was refused for them;
+now a binding to a token that no longer works is no binding, released when another token speaks
+for the agent. Token names are never reused in a workspace, so no new token inherits a revoked
+one's agents (a39a164).
+
+### 6. "Tells everyone it concerns" reaches direct dependents only
+
+The landing page said State "tells everyone it concerns". The routing follows one step: if `a.ts`
+imports `b.ts`, which imports `c.ts`, a change to `c.ts` reaches whoever works on `b.ts`, not on
+`a.ts` (unless `b.ts`'s own API changes, which is a change of its own).
+
+*Fix.* The wording: "the agents working on what changed or on what depends on it" (b101365). The
+rule stayed one step, and later data backed it: replaying the recorded fifty-agent case, a second
+step would have added 71 notices over 519 changes, 58 of them to sessions that heard within two
+hours anyway and none of the rest to a session that touched anything on the path (b3549b2).
+
+### 7. A role `authorize` doesn't know acts as an admin
+
+Any role but `agent` was treated as an operator, and owners were checked only for `operator`, so
+another role would pause anyone's agents and make admin tokens. No one was exposed: roles are
+checked when a token is made. It would have failed open the day a role such as `viewer` was added.
+
+*Fix.* `access::decide` refuses any role but agent, operator and admin, and two new theorems prove
+it (3ee5305).
+
+### 8. The author's own subagents are told of its change
+
+The author was left out of a change's notices by agent id, not by session family, so a subagent
+that read a dependent heard of its parent's change: noise for an agent that shares the parent's
+copy and task.
+
+*Fix.* The author's whole session family is left out, at the change and later (6be63e2).
+
+### 9. Plans and claims link to a change forever; reads for two hours
+
+Reads and edits linked an agent to a change for two hours; a stated plan and a claim linked it with
+no time limit, a claim even after it ran out. A plan stated yesterday still drew notices.
+
+*Fix.* A claim links while it lives, a plan while its session is active (96995b4).
+
+### 10. A pause is checked on one reading of the state and done on another
+
+`authorize` found the agents a pause names and checked their owners; then the pause found them
+again. An agent registered in between under a matching name would be paused without its owner
+being checked. Very unlikely: it needs a new agent named like the target within milliseconds.
+
+*Fix.* `authorize` passes on the agents it checked, and a pause or wake acts on exactly those
+(651b505).
+
+### 11. A newer build may fold an old log differently, unnoticed
+
+Replay is deterministic for one build, but a change to the fold changes what an old log folds to,
+and nothing noticed.
+
+*Fix.* A recorded log of every kind of event and the state it folded to, replayed on every test run
+(d564f3c); then one recording per vintage, and a release that changes an event's shape can't be
+tagged without recording a new one (6e82038).
+
+### 12. Many agents with broad claims slow the fold down sharply
+
+One workspace of 840 sessions over 120 rounds, many holding claims on `file:/r/*` (81,908 events,
+46,539 notifications), took 6.26 s to fold in a release build, 6.21 s of it in `Notified`, which
+scanned every notification for its key.
+
+*Fix.* An index of the unacknowledged notifications by agent and key: the fold takes 0.095 s, the
+whole run 6.2 s instead of 12.8 s (25a845b).
+
+### 13. A renewal pushed by an edge extends a lease that ran out
+
+When the lock-table proof was moved from a model onto the functions State runs, every place that
+changes a lease had to go through a proved function. The fold extended a lease on any
+`ClaimRenewed`, and a machine's edge may push one for its own agent's claim without a liveness
+check: the same revival as 1, by another path.
+
+*Input* (from reading the edge's checks and the fold; not run): an edge pushes `ClaimRenewed` for
+its agent's claim whose lease ran out a second ago, after another session took the file; the fold
+extends the old lease, and two sessions hold it.
+
+*Fix.* The fold renews through `locktable::renewed`, proved to extend only a lease that still lives
+(5678ef5).
+
+### 14. The reactor scans every conflict ever opened, on every overlap
+
+On every overlapping touch, claim and contract notice the reactor asked whether a conflict with
+that key was open, by scanning every conflict, resolved ones included, which are never removed. A
+recorded case run opens about 300 in a few hours, so a workspace used for weeks reaches tens of
+thousands.
+
+*Input.* The stress workload of `src/profile_test.rs` (840 sessions, 438 claims, 31,605
+conflicts): 5.19 s of reactor time for the 438 claims.
+
+*Fix.* State keeps the open conflicts by key: 0.31 s, the whole reactor 0.92 s instead of 6.80 s,
+the live run 4.5 s instead of 12.0 s, with the same events (88ac0da).
+
+### 15. "A token still works" is written twice
+
+Whether a token works (not revoked, not expired, used within the idle limit) was written twice,
+in the SQL of the token check and in the SQL that decides whether a token's binding of an agent
+still holds. They agreed, but nothing kept them agreeing.
+
+*Fix.* One function, `cloud::token_works`, used by both and tested on every boundary (b54243c).
+
+## Smaller notes, no fix needed
+
+- `State::released` isn't in snapshots: only the reactor of the same step reads it.
+- A claim's session family is read when it is checked, so an agent that becomes another's subagent
+  later changes which claims conflict.
+- `STATE_LOCKS=all` changes which locks bind while they are held.
+- The first recorded log doesn't catch every change of the fold: dropping the extension of a
+  renewed lease goes unnoticed, because in the recording every renewal extends. It catches changed
+  ownership and renamed events.
