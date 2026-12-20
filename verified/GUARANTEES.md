@@ -87,7 +87,10 @@ role.
 **What stays trusted.**
 
 - The glue in `authorize`: which agent a call speaks as (the one it names, else `<kind>-<token>`),
-  that agent's machine (from its working directory), the bindings (kept in `state_bindings`, a dead token's released), which
+  that agent's machine (from its working directory), the bindings (kept in `state_bindings`, a
+  dead token's released; whether a token works is one rule, `cloud::token_works`, that both the
+  token check and the bindings apply, tested on every boundary in `a_token_works_by_one_rule` and
+  `check_and_token_is_dead_agree`), which
   agents a pause or wake reaches (`rpc::resolve_agents`, plus the id itself) and their owners; and
   applying the answer, which removes `by`, `from`, `force` and `others` from an agent's call, sets
   its `agent` and, for a note, its `from`, and gives a pause the agents it checked. The tests above

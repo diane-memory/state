@@ -1328,3 +1328,49 @@ fn an_edit_on_top_of_a_change_in_the_same_folder_is_not_an_old_version() {
     assert!(bad.is_empty(), "{bad:?}");
     assert!(f.engine.read(|s| !s.conflicts.values().any(|c| c.kind == "dependency" && c.status == "open" && c.agents.contains(&claude))));
 }
+
+/// Whether a token works is one rule, `cloud::token_works`, on every boundary of its inputs.
+#[test]
+fn a_token_works_by_one_rule() {
+    use crate::cloud::token_works;
+    let (now, day) = (1_800_000_000_000_i64, 86_400_000_i64);
+    for revoked in [0, 1, now] {
+        for expires in [0, now - 1, now, now + 1] {
+            for idle in [-1, 0, 90] {
+                for last in [now - 91 * day, now - 90 * day, now - 90 * day + 1, now] {
+                    let want = revoked == 0 && (expires == 0 || expires > now) && (idle <= 0 || last > now - idle * day);
+                    assert_eq!(token_works(revoked, expires, last, now, idle), want, "{revoked} {expires} {idle} {last}");
+                }
+            }
+        }
+    }
+    assert!(token_works(0, 0, 0, now, i64::MAX), "no overflow on a huge idle limit");
+}
+
+/// `check` (may this token act?) and `token_is_dead` (does its binding hold?) agree on a fresh,
+/// a revoked, an expired, an idle and an unknown token.
+#[test]
+fn check_and_token_is_dead_agree() {
+    let dir = std::env::temp_dir().join(format!("state-token-rule-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut acc = crate::cloud::Accounts::open(&dir, None).unwrap();
+    let (ws, _) = acc.create_workspace("team").unwrap();
+    let fresh = acc.create_token(&ws, "fresh", "agent").unwrap();
+    let revoked = acc.create_token(&ws, "revoked", "agent").unwrap();
+    acc.revoke_token(&ws, "revoked").unwrap();
+    let expired = acc.create_token_expiring(&ws, "expired", "agent", 1).unwrap();
+    let idle = acc.create_token(&ws, "idle", "agent").unwrap();
+    drop(acc);
+    let db = rusqlite::Connection::open(dir.join("accounts.db")).unwrap();
+    let old = crate::model::now_ms() - 100 * 86_400_000;
+    db.execute("UPDATE tokens SET expires=?1 WHERE name='expired'", [crate::model::now_ms() - 1]).unwrap();
+    db.execute("UPDATE tokens SET created=?1, last_used=?1 WHERE name='idle'", [old]).unwrap();
+    drop(db);
+    let mut acc = crate::cloud::Accounts::open(&dir, None).unwrap();
+    for (name, token, works) in [("fresh", &fresh, true), ("revoked", &revoked, false), ("expired", &expired, false), ("idle", &idle, false)] {
+        assert_eq!(acc.check(token).is_some(), works, "{name}: check");
+        assert_eq!(acc.token_is_dead(&ws, name), !works, "{name}: token_is_dead");
+    }
+    assert!(!acc.token_is_dead(&ws, "never-made"), "a name no token has is not dead");
+    let _ = std::fs::remove_dir_all(&dir);
+}

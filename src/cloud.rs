@@ -324,17 +324,15 @@ impl Accounts {
         }).collect())
     }
 
-    /// Whether the token named `name` in `ws` existed and no longer works: revoked, past its
-    /// expiry, or idle past the limit, as `check` judges it. A name is never given to a second
-    /// token in a workspace (`create_token_plain` adds a suffix, revoked tokens included), so a
-    /// dead token's name stays dead. A name no token has is not dead: a binding to it holds.
+    /// Whether the token named `name` in `ws` existed and no longer works (`token_works`). A name
+    /// is never given to a second token in a workspace (`create_token_plain` adds a suffix,
+    /// revoked tokens included), so a dead token's name stays dead. A name no token has is not
+    /// dead: a binding to it holds.
     pub fn token_is_dead(&mut self, ws: &str, name: &str) -> bool {
-        let now = crate::model::now_ms();
-        let idle_days = std::env::var("STATE_TOKEN_IDLE_DAYS").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(90);
-        let idle_since = if idle_days > 0 { now - idle_days * 86_400_000 } else { i64::MIN };
-        let live = "COALESCE(revoked,0)=0 AND (COALESCE(expires,0)=0 OR expires > $3) AND COALESCE(last_used, created) > $4";
-        let sql = format!("SELECT name FROM {} WHERE ws=$1 AND name=$2 AND NOT ({live})", self.tokens_table());
-        self.rows(&sql, &[s(ws), s(name), Val::I(now), Val::I(idle_since)]).map(|r| !r.is_empty()).unwrap_or(false)
+        let (now, idle) = (crate::model::now_ms(), idle_days());
+        let sql = format!("SELECT {LIFE} FROM {} t WHERE t.ws=$1 AND t.name=$2", self.tokens_table());
+        let rows = self.rows(&sql, &[s(ws), s(name)]).unwrap_or_default();
+        rows.iter().any(|r| !token_works(num(&r[0]), num(&r[1]), num(&r[2]), now, idle))
     }
 
     /// Forget that `agent` in `ws` belongs to the token `token`.
@@ -378,24 +376,25 @@ impl Accounts {
         Ok(token)
     }
 
-    /// A token that works: not revoked, not past its expiry, used within the idle limit
-    /// (`STATE_TOKEN_IDLE_DAYS`, default 90; 0 = none). A successful check records the use.
+    /// The token, if it works (`token_works`). A successful check records the use.
     pub fn check(&mut self, token: &str) -> Option<TokenInfo> {
         let h = hash(token);
-        let now = crate::model::now_ms();
-        let idle_days = std::env::var("STATE_TOKEN_IDLE_DAYS").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(90);
-        let idle_since = if idle_days > 0 { now - idle_days * 86_400_000 } else { i64::MIN };
-        let live = "COALESCE(t.revoked,0)=0 AND (COALESCE(t.expires,0)=0 OR t.expires > $2) AND COALESCE(t.last_used, t.created) > $3";
-        let info = match &mut self.db {
+        let (now, idle) = (crate::model::now_ms(), idle_days());
+        let (info, life) = match &mut self.db {
             Db::Sqlite(c) => c
-                .query_row(&format!("SELECT t.ws, t.name, t.role, t.owner, u.name FROM tokens t LEFT JOIN state_users u ON u.uid = t.owner WHERE t.hash=?1 AND {}", live.replace('$', "?")), rusqlite::params![h, now, idle_since], |r| Ok(TokenInfo { workspace: r.get(0)?, name: r.get(1)?, role: r.get(2)?, owner: r.get(3)?, owner_name: r.get(4)? }))
+                .query_row(&format!("SELECT t.ws, t.name, t.role, t.owner, u.name, {LIFE} FROM tokens t LEFT JOIN state_users u ON u.uid = t.owner WHERE t.hash=?1"), rusqlite::params![h], |r| {
+                    Ok((TokenInfo { workspace: r.get(0)?, name: r.get(1)?, role: r.get(2)?, owner: r.get(3)?, owner_name: r.get(4)? }, [r.get::<_, String>(5)?, r.get(6)?, r.get(7)?]))
+                })
                 .ok(),
             Db::Pg(c) => c
-                .query_opt(&format!("SELECT t.ws, t.name, t.role, t.owner, u.name FROM state_tokens t LEFT JOIN state_users u ON u.uid = t.owner WHERE t.hash=$1 AND {live}"), &[&h, &now, &idle_since])
+                .query_opt(&format!("SELECT t.ws, t.name, t.role, t.owner, u.name, {LIFE} FROM state_tokens t LEFT JOIN state_users u ON u.uid = t.owner WHERE t.hash=$1"), &[&h])
                 .ok()
                 .flatten()
-                .map(|r| TokenInfo { workspace: r.get(0), name: r.get(1), role: r.get(2), owner: r.get(3), owner_name: r.get(4) }),
+                .map(|r| (TokenInfo { workspace: r.get(0), name: r.get(1), role: r.get(2), owner: r.get(3), owner_name: r.get(4) }, [r.get::<_, String>(5), r.get(6), r.get(7)])),
         }?;
+        if !token_works(num(&life[0]), num(&life[1]), num(&life[2]), now, idle) {
+            return None;
+        }
         let _ = self.exec(&format!("UPDATE {} SET last_used=$1 WHERE hash=$2", self.tokens_table()), &[Val::I(now), s(&h)]);
         Some(info)
     }
@@ -428,6 +427,27 @@ pub struct Cloud {
     budgets: Mutex<HashMap<String, (f64, i64)>>,
     /// Google sign-in (Firebase Auth); None = links and tokens only
     pub firebase: Option<crate::auth::Firebase>,
+}
+
+/// The columns `token_works` judges a token by (the tokens table as `t`), as text: revoked (0 = no), expires (0 = never), and
+/// the last use (or, never used, the creation).
+const LIFE: &str = "CAST(COALESCE(t.revoked,0) AS TEXT), CAST(COALESCE(t.expires,0) AS TEXT), CAST(COALESCE(t.last_used, t.created) AS TEXT)";
+
+fn num(v: &str) -> i64 {
+    v.parse().unwrap_or(0)
+}
+
+/// The idle limit in days: `STATE_TOKEN_IDLE_DAYS`, default 90; 0 = none.
+fn idle_days() -> i64 {
+    std::env::var("STATE_TOKEN_IDLE_DAYS").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(90)
+}
+
+/// Whether a token works at `now`: not revoked, not past its expiry (0 = none), and used (or,
+/// never used, made) within the last `idle_days` days (0 or less = no limit). The one rule both
+/// `Accounts::check` (may this token act?) and `Accounts::token_is_dead` (does its binding of an
+/// agent still hold?) apply.
+pub fn token_works(revoked: i64, expires: i64, last_used: i64, now: i64, idle_days: i64) -> bool {
+    revoked == 0 && (expires == 0 || expires > now) && (idle_days <= 0 || last_used > now.saturating_sub(idle_days.saturating_mul(86_400_000)))
 }
 
 /// Cache key for a credential: a session is per workspace (membership), a token is not.
