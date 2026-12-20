@@ -23,6 +23,8 @@ pub enum Refusal {
     NotYours(usize),
     /// Only an admin makes admin tokens.
     AdminOnly,
+    /// A token whose role is none of agent, operator and admin.
+    UnknownRole,
 }
 
 /// What `decide` allows.
@@ -105,6 +107,9 @@ pub fn decide(role: &str, token: &str, method: &str, kind_reserved: bool, agent_
             Ok(bind) => Access::Agent { bind },
             Err(refusal) => Access::Refused(refusal),
         };
+    }
+    if role != "operator" && role != "admin" {
+        return Access::Refused(Refusal::UnknownRole);
     }
     if checks_owners(role, method) {
         if let Some(i) = first_foreign(target_owners, mine) {

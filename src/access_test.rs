@@ -119,6 +119,10 @@ fn theorems_hold_exhaustively() {
                                                 }
                                             }
                                         }
+                                        // 7. a role that is none of agent, operator and admin gets nothing (F7)
+                                        if matches!(v, Access::Operator) {
+                                            assert!(role == "operator" || role == "admin", "{role} operates");
+                                        }
                                         // 5. only an admin makes an admin token
                                         if method == "token.create" && role != "admin" && admin_token {
                                             assert!(refused);
@@ -132,6 +136,7 @@ fn theorems_hold_exhaustively() {
                                                 Refusal::OtherToken => role == "agent" && edge.is_none() && bound_to.is_some() && bound_to != Some(token),
                                                 Refusal::NotYours(i) => role == "operator" && foreign(owners[i], mine),
                                                 Refusal::AdminOnly => method == "token.create" && role != "admin" && admin_token,
+                                                Refusal::UnknownRole => !["agent", "operator", "admin"].contains(&role),
                                             };
                                             assert!(holds, "{r:?} for {role} {method}");
                                         }

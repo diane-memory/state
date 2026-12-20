@@ -24,6 +24,8 @@ pub enum Refusal {
     NotYours(usize),
     /// Only an admin makes admin tokens.
     AdminOnly,
+    /// A token whose role is none of agent, operator and admin.
+    UnknownRole,
 }
 
 /// What `decide` allows.
@@ -135,6 +137,13 @@ pub fn decide(role: &str, token: &str, method: &str, kind_reserved: bool, agent_
         specs.ChecksOwners role.now method.now → result ≡ types.Operator
         → (i : ℕ) → (o : _) → get_elem? target_owners.now i ≡ Some o → ¬ specs.Foreign (λ s. s.now) o mine
     }
+    ensures only_known_roles_operate {
+        result ≡ types.Operator → (role.now ≡ specs.OPERATOR) ⊎ (role.now ≡ specs.ADMIN)
+    }
+    ensures unknown_only_for_unknown_roles {
+        result ≡ types.Refused types.UnknownRole
+        → ¬ (role.now ≡ specs.AGENT) × ¬ (role.now ≡ specs.OPERATOR) × ¬ (role.now ≡ specs.ADMIN)
+    }
     ensures only_admins_make_admins {
         method.now ≡ specs.TOKEN_CREATE → ¬ (role.now ≡ specs.ADMIN) → admin_token ≡ true
         → (refusal : _) × (result ≡ types.Refused refusal)
@@ -151,6 +160,9 @@ pub fn decide(role: &str, token: &str, method: &str, kind_reserved: bool, agent_
             Ok(bind) => Access::Agent { bind },
             Err(refusal) => Access::Refused(refusal),
         };
+    }
+    if role != "operator" && role != "admin" {
+        return Access::Refused(Refusal::UnknownRole);
     }
     if checks_owners(role, method) {
         if let Some(i) = first_foreign(target_owners, mine) {

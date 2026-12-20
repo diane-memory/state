@@ -111,8 +111,8 @@ decide-returns-clause-only_admins_make_admins known is_create not_admin wants =
     let role = known.args.role.now in
     absurd (elim known.not-then-eq.branch [
       | inl way ↦
-          false≢true (sym way.if-eq-2.is ∙ known.eq-2.ensures.value ∙ (text_eq-eq method TOKEN_CREATE).1 is_create)
+          false≢true (sym way.if-eq-2.is ∙ known.eq-3.ensures.value ∙ (text_eq-eq method TOKEN_CREATE).1 is_create)
       | inr (inl way) ↦
-          not_admin ((text_eq-eq role ADMIN).0 (sym way.eq-then-eq.ensures.value ∙ way.if-not-eq.is))
+          not_admin ((text_eq-eq role ADMIN).0 (sym way.eq-then-eq.ensures.value ∙ way.if-not-eq-then-eq.is))
       | inr (inr way) ↦ false≢true (sym way.if-admin_token.is ∙ wants)
     ])

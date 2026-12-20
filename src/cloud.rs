@@ -716,6 +716,7 @@ fn refusal_text(r: Refusal, agent: &str) -> String {
         Refusal::OtherToken => format!("{agent} belongs to another token"),
         Refusal::NotYours(_) => "someone else's agent: only its owner or an admin can pause or wake it".into(),
         Refusal::AdminOnly => "only an admin can make admin tokens".into(),
+        Refusal::UnknownRole => "this token's role is unknown to this server: ask an admin for a new token".into(),
     }
 }
 
