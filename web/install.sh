@@ -3,17 +3,17 @@
 # checksums. Nothing else is changed: no service is started, no agent is wired (`state up` does
 # that, when you run it).
 #
-#   curl -fsSL https://github.com/diane-memory/state/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/one-state/state/releases/latest/download/install.sh | sh
 #
 # To read it before running it:
-#   curl -fsSLO https://github.com/diane-memory/state/releases/latest/download/install.sh
+#   curl -fsSLO https://github.com/one-state/state/releases/latest/download/install.sh
 #   less install.sh && sh install.sh
 #
 # STATE_VERSION=v0.2.0 installs that release instead of the latest; STATE_BIN picks the folder
 # (default ~/.local/bin). Served by a State server, it also offers that server's own builds and
 # prints how to connect.
 set -eu
-REPO="diane-memory/state"
+REPO="one-state/state"
 BASE="__BASE__"
 case "$BASE" in http*) ;; *) BASE="" ;; esac
 

@@ -5,7 +5,7 @@ name: release
 # hosted server out if one is configured. A push to main with a version already released builds
 # nothing. It first checks that the Rattle proofs were rerun on these sources. See RELEASING.md.
 # Each archive also gets a signed build-provenance attestation:
-#   gh attestation verify state-linux-x86_64.tar.gz -R diane-memory/state
+#   gh attestation verify state-linux-x86_64.tar.gz -R one-state/state
 on:
   push:
     branches: [main]

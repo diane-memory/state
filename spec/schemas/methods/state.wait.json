@@ -1,6 +1,6 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "https://github.com/diane-memory/state/spec/schemas/methods/state.wait.json",
+ "$id": "https://github.com/one-state/state/spec/schemas/methods/state.wait.json",
  "title": "State protocol 0.1: state.wait",
  "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
  "$defs": {
@@ -61,7 +61,7 @@
       "events": {
        "type": "array",
        "items": {
-        "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json"
+        "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json"
        }
       },
       "version": {

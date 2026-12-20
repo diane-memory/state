@@ -202,5 +202,5 @@ State's code; CI runs them on every commit. Before every release the proofs are 
 release's sources, with the Rattle commit pinned in `verified/RATTLE`, and the release workflow
 refuses a release where they weren't. To rerun the proofs you need x86-64 Linux with 32 GB of
 memory and a Rattle build (1 h 37 min on 24 cores). The steps, every theorem and its exact
-statement are in [`verified/`](https://github.com/diane-memory/state/tree/main/verified) in the
+statement are in [`verified/`](https://github.com/one-state/state/tree/main/verified) in the
 repository: `GUARANTEES.md` has the full page, `REPORT.md` how the proofs were built.

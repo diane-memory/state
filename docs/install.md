@@ -5,7 +5,7 @@ State is one Rust binary, `state`, plus a small companion, `state-hook`, that ag
 ## Install script
 
 ```bash
-curl -fsSL https://github.com/diane-memory/state/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/one-state/state/releases/latest/download/install.sh | sh
 ```
 
 The script:
@@ -20,7 +20,7 @@ The script:
 To read it first:
 
 ```bash
-curl -fsSLO https://github.com/diane-memory/state/releases/latest/download/install.sh
+curl -fsSLO https://github.com/one-state/state/releases/latest/download/install.sh
 less install.sh
 sh install.sh
 ```
@@ -29,7 +29,7 @@ Each release archive also carries a signed build-provenance attestation, which s
 built by this repository's release workflow:
 
 ```bash
-gh attestation verify state-linux-x86_64.tar.gz -R diane-memory/state
+gh attestation verify state-linux-x86_64.tar.gz -R one-state/state
 ```
 
 `STATE_VERSION=v0.1.0` (any release tag) installs that release instead of the latest.
@@ -48,7 +48,7 @@ platform the script stops and points you to the source build below.
 To install somewhere else, set `STATE_BIN`:
 
 ```bash
-curl -fsSL https://github.com/diane-memory/state/releases/latest/download/install.sh | STATE_BIN=/usr/local/bin sh
+curl -fsSL https://github.com/one-state/state/releases/latest/download/install.sh | STATE_BIN=/usr/local/bin sh
 ```
 
 If the script is served by a State server instead of GitHub, it also falls back to that server's own builds (checked against the server's `/dl/SHA256SUMS`) and prints the `state up` line for that server. See [Connect machines](connect.md).

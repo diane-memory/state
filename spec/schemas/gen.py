@@ -12,7 +12,7 @@ import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
-BASE = "https://github.com/diane-memory/state/spec/schemas/"
+BASE = "https://github.com/one-state/state/spec/schemas/"
 
 S = {"type": "string"}
 I = {"type": "integer"}
