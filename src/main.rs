@@ -40,6 +40,7 @@ mod mcp;
 mod memory;
 mod model;
 mod persist;
+mod push;
 mod reactor;
 mod routing;
 mod rpc;
@@ -68,6 +69,8 @@ mod replay_test;
 mod two_step_test;
 #[cfg(test)]
 mod profile_test;
+#[cfg(test)]
+mod push_test;
 
 use std::io::Read;
 

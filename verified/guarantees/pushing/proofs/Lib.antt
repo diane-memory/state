@@ -1,0 +1,53 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use Bool, false, inl, inr, refl, true, ◌↔◌, ◌≡◌, ◌⊎◌
+from std.Path use sym, ◌∙◌
+from std.Bool use false≢true
+from Rattle.pushing.crate.needs use on-returns-goal, requested-returns-goal
+from Rattle.pushing.specs use REQUESTED
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Prim.Native.Nat use ℕ
+from native.List use drop, length, take, take-append-drop, take_left
+from std.List use List, ◌++◌
+from std.Path use ap
+
+pub ruleset default_tactic = (auto)
+
+-- A test's answer is true or false, and the equation says which.
+answer : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+answer true = inl refl
+answer false = inr refl
+
+-- Prefixes, as the locks crate proves them (`verified/locks/proofs/Covering.antt`).
+taken : (p r : List ℕ) → take (length p) r ≡ p → r ≡ p ++ drop (length p) r
+taken p r e = sym (take-append-drop (length p) r) ∙ ap (λ x. x ++ drop (length p) r) e
+
+not_taken : (p r rest : List ℕ) → (take (length p) r ≡ p → ⊥) → r ≡ p ++ rest → ⊥
+not_taken p r rest ne e = ne (ap (take (length p)) e ∙ take_left p rest)
+
+starts : (needle text : List ℕ) (len : ℕ)
+    → len ≡ length needle → take len text ≡ needle → (rest : List ℕ) × (text ≡ needle ++ rest)
+starts needle text len e t = (drop (length needle) text, taken needle text (ap (λ n. take n text) (sym e) ∙ t))
+
+-- `starts_with` said whether the path begins with the prefix.
+pub on-returns {𝓁} : on-returns-goal {𝓁}
+on-returns known =
+    let prefix = known.args.prefix.now in
+    let path = known.args.path.now in
+    elim (answer known.starts_with.result) [
+      | inl holds ↦
+          let said = rw holds at known.starts_with.ensures.value in
+          let s = starts prefix path said.0 said.1.0 said.1.1 in
+          (λ _. s, λ _. holds)
+      | inr fails ↦
+          let said = rw fails at known.starts_with.ensures.value in
+          ( λ t. absurd (false≢true (sym fails ∙ t))
+          , λ o. absurd (not_taken prefix path o.0 said o.1) )
+    ]
+
+-- `==` on text is equality of the bytes.
+pub requested-returns {𝓁} : requested-returns-goal {𝓁}
+requested-returns known =
+    let same = text_eq-eq known.args.phase.now REQUESTED in
+    (λ t. same.0 (sym known.eq.ensures.value ∙ t), λ e. known.eq.ensures.value ∙ same.1 e)

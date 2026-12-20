@@ -16,6 +16,7 @@ those are proved; the code around them is tested.
 | The lock table | Two sessions never both hold a lock that binds, such as a migration or a lockfile | Proved on the functions State runs on its table; that it takes no other steps is tested |
 | Who hears of a change | When a file's API changes, State tells the agents working on that file or on files that import it, once | Proved, from how a session's work links it to a file to who is told; the import graph that feeds it is tested |
 | Replay | The same event log always folds to the same state | Tested on a recorded log of every release that changed one, not proved |
+| What a machine may report | A machine's edge reports only its own sessions and worktrees, and never pauses, directs or locks anything | Proved; the code that gathers its inputs is tested |
 
 Every proved function also has no undefined behavior, never panics and always returns.
 
@@ -76,6 +77,20 @@ fold old logs differently fails CI, and a release can't change an event's shape 
 new one.
 An event the daemon can't read is counted, reported at start and shown in the health check and on
 the dashboard.
+
+## What a machine may report
+
+In a cloud workspace each machine's edge reports what happens there: its sessions, what they
+touch, their commits and worktrees. Its token can't put anything about another machine into the
+log, and it reports facts only: pausing, directing, snoozing, deciding, locking and notes need an
+operator token, and a wake it reports is one someone else asked for.
+
+The rule is a pure function, `push::admits`, that the cloud asks for every event an edge pushes.
+It is proved equal to the rule, kind of event by kind, and two theorems follow: an admitted event
+names no other machine's agent or worktree, and it is one of twelve kinds of fact. A test checks
+that the rule admits exactly what the code it replaced did, on 20,000 random events. What stays
+trusted is the code that reads each event's agent and worktree for the rule. An edge can still
+report untrue facts about its own machine: the guarantee is whom it speaks for, not what it says.
 
 ## How Rattle improves State
 

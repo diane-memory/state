@@ -49,7 +49,7 @@ check() {  # check FOLDER TARGET...
   fi
 }
 check verified/locks //:locks //as_is //compare
-check verified/guarantees //isolation //locktable //routing
+check verified/guarantees //isolation //locktable //routing //pushing
 
 echo "== State: the proved copies are State's code, and Rust and Rattle agree"
 (cd "$ROOT" && cargo test --release --locked -q rattle_copy_is_verbatim) > "$LOG" 2>&1 || { tail -30 "$LOG"; die "a proved copy differs from State's code"; }

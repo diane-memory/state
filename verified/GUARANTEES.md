@@ -14,6 +14,7 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 | 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State takes on its table, by the functions it runs; that there are no other steps is tested |
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions and for how an agent's work links it to a file; what feeds them (the index's dependents, State's records) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
+| 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
 
 ## 0. Lock overlap
 
@@ -371,6 +372,73 @@ serde's JSON round trip of the types, which the test exercises but doesn't prove
 - *What is not in the log* is lost on restart: the renewal throttle of the leases
   (`Engine::live`).
 
+## 5. What an edge may push
+
+**What it means.** In a cloud workspace, each machine runs an edge that pushes what happens there:
+its sessions, their touches, commits and worktrees. An edge's token can't put anything about
+another machine into the log: not its agents, not its worktrees. And an edge reports facts only:
+it can't pause, direct, snooze, decide, lock or send notes, which need an operator token through
+the normal API, and a wake it reports is one someone else requested.
+
+**Where.** `edge::push` (`src/edge.rs`) takes each event of a pushed batch, gathers what State
+knows about it into a `Pushed` (the agent it speaks for, where State has that agent working,
+whether this push introduced it, the worktree it names, whose claim it renews, whose conflict it
+checks) and asks [`push::admits`](../src/push.rs), which decides. `on` (is a path on this
+machine) and `speaks` (is the agent this machine's) are its parts. The proof is in
+[`guarantees/pushing`](guarantees/pushing).
+
+**The exact statement.** An edge whose paths start with `<edge>:` gets an event into the log
+exactly when it is one of:
+
+- an `agent_seen` from a working directory on the machine, naming no worktree or one on the
+  machine, for an agent State doesn't know working on another machine, and not the human or the
+  supervisor;
+- an `agent_state`, `intention`, `acked` or `claim_blocked` of the machine's agent;
+- a `wake` of the machine's agent in any phase but `requested`;
+- a `touched` of the machine's agent, in a worktree on the machine;
+- a `contract_changed`, `worktree_state` or `commit` in a worktree on the machine, of no agent or
+  of the machine's;
+- a `claim_renewed` of the machine's agent, for a claim of its own session family;
+- a `conflict_checked` of the machine's agent, the dependent side of that conflict;
+
+where the machine's agent is one this push introduced or one State has working on the machine, and
+a worktree the event names is on the machine whatever its kind.
+
+**Proved** (`bazel build //pushing`, exit 0, no axioms):
+
+| Statement | |
+|---|---|
+| `on` | true exactly when the path begins with the machine's prefix |
+| `speaks` | true exactly when the event names an agent, and this push introduced it or State has it working on the machine |
+| `requested` | true exactly when a wake's phase is `requested` |
+| `admits` | true exactly when the statement above holds (`Admits`) |
+| `only_this_machine` | an admitted event names no worktree off the machine, and speaks for no agent of another machine: none, the machine's, or one it introduces from the machine that isn't known elsewhere and isn't the human or the supervisor |
+| `no_interventions` | an admitted event is one of the twelve kinds of fact above, and a wake isn't the request |
+
+Refused on purpose (13): `on` with the prefix and the path swapped; an agent State doesn't know,
+or knows on another machine, speaking; an `agent_seen` that takes another machine's agent,
+introduces the human, or comes from another machine's directory; a missing worktree counted as on
+the machine, or any named worktree accepted; a requested wake let through; a change whose agent
+isn't checked; a renewal of another family's claim; a check of the other side of a conflict; a
+note pushed by an edge.
+
+**Tested** (`src/push_test.rs`):
+
+- `rattle_copy_is_verbatim`: the four functions and `Pushed` are State's.
+- `an_edge_pushes_only_its_own_machines_facts`: 20,000 random events of fifteen kinds, in pushes of
+  up to eight, from one machine of a workspace with agents on two machines and one State doesn't
+  place: `edge::admitted` gives the same answer as the code it replaced, and exactly what the
+  statement says, written in the test from the rule rather than from the code.
+
+**What stays trusted.** What `edge::admitted` gathers: which agent, worktree and phase each kind
+of event names, where State has the agent working, whose claim and conflict it is; and that every
+event of a push goes through it. The tests cover them.
+
+**What it doesn't cover.** An edge can still push untrue facts about its own machine (a touch that
+didn't happen, a commit with another subject): the token is the machine's, and the guarantee is
+that it speaks only for the machine. What an edge pushes besides events (git facts and index
+entries) is checked by prefix in `edge::push` and `edge::manifest`, tested, not proved.
+
 ## Building the proofs
 
 You need what [`locks/README.md`](locks/README.md#reproducing-it) lists: a Rattle checkout,
@@ -379,7 +447,7 @@ bootstrapped. Then:
 ```sh
 cd verified/guarantees
 cp user.bazelrc.example user.bazelrc   # and point it at your rattle/rattle
-bazel build //isolation //locktable //routing
+bazel build //isolation //locktable //routing //pushing
 ```
 
 Exit status 0 means every proof checked. `bazel run //isolation:isolation.dev` (or `//locktable:locktable.dev`) rechecks only what

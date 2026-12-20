@@ -1,0 +1,100 @@
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, true, ℕ, ⊤, ◌++◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.pushing.types use Pushed
+
+-- The event kinds and the wake phase the rule names, as UTF-8 bytes.
+abbrev pub AGENT_SEEN : List ℕ
+AGENT_SEEN = [ 97, 103, 101, 110, 116, 95, 115, 101, 101, 110 ]
+abbrev pub AGENT_STATE : List ℕ
+AGENT_STATE = [ 97, 103, 101, 110, 116, 95, 115, 116, 97, 116, 101 ]
+abbrev pub INTENTION : List ℕ
+INTENTION = [ 105, 110, 116, 101, 110, 116, 105, 111, 110 ]
+abbrev pub ACKED : List ℕ
+ACKED = [ 97, 99, 107, 101, 100 ]
+abbrev pub CLAIM_BLOCKED : List ℕ
+CLAIM_BLOCKED = [ 99, 108, 97, 105, 109, 95, 98, 108, 111, 99, 107, 101, 100 ]
+abbrev pub WAKE : List ℕ
+WAKE = [ 119, 97, 107, 101 ]
+abbrev pub REQUESTED : List ℕ
+REQUESTED = [ 114, 101, 113, 117, 101, 115, 116, 101, 100 ]
+abbrev pub TOUCHED : List ℕ
+TOUCHED = [ 116, 111, 117, 99, 104, 101, 100 ]
+abbrev pub CONTRACT_CHANGED : List ℕ
+CONTRACT_CHANGED = [ 99, 111, 110, 116, 114, 97, 99, 116, 95, 99, 104, 97, 110, 103, 101, 100 ]
+abbrev pub WORKTREE_STATE : List ℕ
+WORKTREE_STATE = [ 119, 111, 114, 107, 116, 114, 101, 101, 95, 115, 116, 97, 116, 101 ]
+abbrev pub COMMIT : List ℕ
+COMMIT = [ 99, 111, 109, 109, 105, 116 ]
+abbrev pub CLAIM_RENEWED : List ℕ
+CLAIM_RENEWED = [ 99, 108, 97, 105, 109, 95, 114, 101, 110, 101, 119, 101, 100 ]
+abbrev pub CONFLICT_CHECKED : List ℕ
+CONFLICT_CHECKED = [ 99, 111, 110, 102, 108, 105, 99, 116, 95, 99, 104, 101, 99, 107, 101, 100 ]
+
+-- An event an edge pushes, as the rule sees it: the fields of State's `Pushed`, as text.
+pub record Event : Type 0 where
+  pub kind : List ℕ
+  pub phase : List ℕ
+  pub agent : Option (List ℕ)
+  pub home : Option (List ℕ)
+  pub fresh : Bool
+  pub cwd : List ℕ
+  pub worktree : Option (List ℕ)
+  pub reserved : Bool
+  pub own_claim : Bool
+  pub dependent : Bool
+
+abbrev pub text? : {S : Type 0} → (S → List ℕ) → Option S → Option (List ℕ)
+text? {S = S} f None = None
+text? {S = S} f (Some s) = Some (f s)
+
+abbrev pub view : Pushed → Event
+view p = record { kind = p.kind.now; phase = p.phase.now; agent = text? (λ s. s.now) p.agent; home = text? (λ s. s.now) p.home; fresh = p.fresh; cwd = p.cwd.now; worktree = text? (λ s. s.now) p.worktree; reserved = p.reserved; own_claim = p.own_claim; dependent = p.dependent; }
+
+abbrev pub In : List ℕ → List (List ℕ) → Type 0
+In _ [] = ⊥
+In m (x ∷ xs) = (m ≡ x) ⊎ In m xs
+
+-- `path` is on the machine whose paths start with `prefix`.
+abbrev pub On : List ℕ → List ℕ → Type 0
+On prefix path = (rest : List ℕ) × (path ≡ prefix ++ rest)
+
+-- A path is named, and it is on the machine.
+abbrev pub Here : List ℕ → Option (List ℕ) → Type 0
+Here prefix o = (x : List ℕ) × (o ≡ Some x) × On prefix x
+
+-- A worktree, if the event names one, is on the machine.
+abbrev pub NoneOrHere : List ℕ → Option (List ℕ) → Type 0
+NoneOrHere prefix o = (o ≡ None) ⊎ Here prefix o
+
+-- The event's agent is this machine's: the push introduced it, or State has it working here.
+abbrev pub Local : Event → List ℕ → Type 0
+Local e prefix = ((a : List ℕ) × (e.agent ≡ Some a)) × ((e.fresh ≡ true) ⊎ Here prefix e.home)
+
+-- The rule, kind by kind.
+abbrev pub Admits : Event → List ℕ → Type 0
+Admits e prefix =
+    ((e.kind ≡ AGENT_SEEN) × On prefix e.cwd × NoneOrHere prefix e.worktree
+        × ((x : List ℕ) → e.home ≡ Some x → On prefix x) × (e.reserved ≡ false))
+    ⊎ (In e.kind (AGENT_STATE ∷ INTENTION ∷ ACKED ∷ CLAIM_BLOCKED ∷ []) × Local e prefix × NoneOrHere prefix e.worktree)
+    ⊎ ((e.kind ≡ WAKE) × (e.phase ≢ REQUESTED) × Local e prefix × NoneOrHere prefix e.worktree)
+    ⊎ ((e.kind ≡ TOUCHED) × Local e prefix × Here prefix e.worktree)
+    ⊎ (In e.kind (CONTRACT_CHANGED ∷ WORKTREE_STATE ∷ COMMIT ∷ []) × ((e.agent ≡ None) ⊎ Local e prefix)
+        × Here prefix e.worktree)
+    ⊎ ((e.kind ≡ CLAIM_RENEWED) × Local e prefix × (e.own_claim ≡ true) × NoneOrHere prefix e.worktree)
+    ⊎ ((e.kind ≡ CONFLICT_CHECKED) × Local e prefix × (e.dependent ≡ true) × NoneOrHere prefix e.worktree)
+
+-- What the guarantee promises, in two parts. First: nothing about another machine. A worktree it
+-- names is on this machine; the agent it speaks for is this push's or works here; an agent it
+-- introduces works here, isn't known working elsewhere, and isn't the human or the supervisor.
+abbrev pub ThisMachine : Event → List ℕ → Type 0
+ThisMachine e prefix =
+    ((x : List ℕ) → e.worktree ≡ Some x → On prefix x)
+    × (((e.kind ≡ AGENT_SEEN) × On prefix e.cwd × ((x : List ℕ) → e.home ≡ Some x → On prefix x) × (e.reserved ≡ false))
+       ⊎ ((e.agent ≡ None) ⊎ Local e prefix))
+
+-- Second: only facts an edge observes, never an intervention (a pause, a directive, a snooze, a
+-- decision, a note, a lock), and a wake only once someone else requested it.
+abbrev pub AFact : Event → Type 0
+AFact e =
+    In e.kind (AGENT_SEEN ∷ AGENT_STATE ∷ INTENTION ∷ ACKED ∷ CLAIM_BLOCKED ∷ WAKE ∷ TOUCHED ∷ CONTRACT_CHANGED ∷ WORKTREE_STATE ∷ COMMIT ∷ CLAIM_RENEWED ∷ CONFLICT_CHECKED ∷ [])
+    × ((e.kind ≡ WAKE) → e.phase ≢ REQUESTED)

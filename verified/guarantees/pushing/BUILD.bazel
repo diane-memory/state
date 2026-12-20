@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantee 5: what a machine's edge may push into a cloud workspace. Building it checks every proof.
+rattle_library(
+    name = "pushing",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "@state_verified_locks//:locks",
+    ],
+)

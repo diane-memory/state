@@ -15,6 +15,7 @@ use crate::engine::Engine;
 use crate::git::GitInfo;
 use crate::index::FileInfo;
 use crate::model::*;
+use crate::push::Pushed;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -519,46 +520,53 @@ impl Withhold {
 
 // ---------------------------------------------------------------- cloud side
 
-/// Kinds of facts an edge may report. Interventions (pause, directives, snoozes) need an
-/// operator token through the normal API.
-fn allowed_from_edge(b: &Body) -> bool {
-    match b {
-        Body::Wake { phase, .. } => phase != "requested",
-        Body::AgentSeen { .. } | Body::AgentState { .. } | Body::Intention { .. } | Body::Touched { .. } | Body::ContractChanged { .. } | Body::WorktreeState { .. } | Body::Commit { .. } | Body::Acked { .. } | Body::ConflictChecked { .. } | Body::ClaimRenewed { .. } | Body::ClaimBlocked { .. } => true,
-        _ => false,
-    }
-}
-
 /// An edge speaks only for its machine: agents whose working directory is on it, worktrees
 /// under its prefix. `fresh` holds agents this push itself introduces.
 fn speaks_for(engine: &Engine, prefix: &str, fresh: &HashSet<String>, agent: &str) -> bool {
     fresh.contains(agent) || engine.read(|s| s.agents.get(agent).map(|a| a.cwd.starts_with(prefix)).unwrap_or(false))
 }
 
-fn body_ok(engine: &Engine, prefix: &str, fresh: &mut HashSet<String>, b: &Body) -> bool {
-    let wt_ok = |w: &Option<String>| w.as_deref().map(|w| w.starts_with(prefix)).unwrap_or(true);
-    match b {
-        Body::AgentSeen { agent, cwd, worktree, .. } => {
-            let taken = engine.read(|s| s.agents.get(agent).map(|a| !a.cwd.starts_with(prefix)).unwrap_or(false));
-            let ok = cwd.starts_with(prefix) && wt_ok(worktree) && !taken && !crate::cloud::reserved(agent);
-            if ok {
-                fresh.insert(agent.clone());
-            }
-            ok
-        }
-        Body::AgentState { agent, .. } | Body::Intention { agent, .. } | Body::Acked { agent, .. } => speaks_for(engine, prefix, fresh, agent),
-        Body::Touched { agent, worktree, .. } => speaks_for(engine, prefix, fresh, agent) && worktree.as_deref().map(|w| w.starts_with(prefix)).unwrap_or(false),
-        Body::ContractChanged { agent, worktree, .. } => agent.as_deref().map(|a| speaks_for(engine, prefix, fresh, a)).unwrap_or(true) && worktree.as_deref().map(|w| w.starts_with(prefix)).unwrap_or(false),
-        Body::WorktreeState { wt } => wt.path.starts_with(prefix) && wt.agent.as_deref().map(|a| speaks_for(engine, prefix, fresh, a)).unwrap_or(true),
-        Body::Commit { commit } => commit.worktree.starts_with(prefix) && commit.agent.as_deref().map(|a| speaks_for(engine, prefix, fresh, a)).unwrap_or(true),
-        Body::Wake { agent, .. } => speaks_for(engine, prefix, fresh, agent),
-        // an agent renews only its own family's leases, and only says it waits for itself
-        Body::ClaimRenewed { id, agent, .. } => speaks_for(engine, prefix, fresh, agent) && engine.read(|s| s.claims.get(id).map(|c| s.same_family(&c.agent, agent)).unwrap_or(false)),
-        Body::ClaimBlocked { agent, .. } => speaks_for(engine, prefix, fresh, agent),
-        // only about a conflict whose dependent agent works on this machine
-        Body::ConflictChecked { id, agent, .. } => speaks_for(engine, prefix, fresh, agent) && engine.read(|s| s.conflicts.get(id).map(|c| c.agents.get(1) == Some(agent)).unwrap_or(false)),
-        _ => false,
+/// May the edge push `b`? This gathers what State knows about the event (where its agent works,
+/// whose claim it renews, whose conflict it checks) and asks `push::admits`, the proved rule. An
+/// agent an admitted `agent_seen` introduces counts as this machine's for the rest of the push.
+pub(crate) fn admitted(engine: &Engine, prefix: &str, fresh: &mut HashSet<String>, b: &Body) -> bool {
+    let (agent, phase, cwd, worktree): (Option<&str>, &str, &str, Option<&str>) = match b {
+        Body::AgentSeen { agent, cwd, worktree, .. } => (Some(agent), "", cwd, worktree.as_deref()),
+        Body::AgentState { agent, .. } | Body::Intention { agent, .. } | Body::Acked { agent, .. } | Body::ClaimBlocked { agent, .. } | Body::ClaimRenewed { agent, .. } | Body::ConflictChecked { agent, .. } => (Some(agent), "", "", None),
+        Body::Wake { agent, phase, .. } => (Some(agent), phase, "", None),
+        Body::Touched { agent, worktree, .. } => (Some(agent), "", "", worktree.as_deref()),
+        Body::ContractChanged { agent, worktree, .. } => (agent.as_deref(), "", "", worktree.as_deref()),
+        Body::WorktreeState { wt } => (wt.agent.as_deref(), "", "", Some(wt.path.as_str())),
+        Body::Commit { commit } => (commit.agent.as_deref(), "", "", Some(commit.worktree.as_str())),
+        _ => (None, "", "", None),
+    };
+    let ok = engine.read(|s| {
+        let own_claim = match b {
+            Body::ClaimRenewed { id, agent, .. } => s.claims.get(id).map(|c| s.same_family(&c.agent, agent)).unwrap_or(false),
+            _ => false,
+        };
+        let dependent = match b {
+            Body::ConflictChecked { id, agent, .. } => s.conflicts.get(id).map(|c| c.agents.get(1) == Some(agent)).unwrap_or(false),
+            _ => false,
+        };
+        let p = Pushed {
+            kind: b.kind(),
+            phase,
+            agent,
+            home: agent.and_then(|a| s.agents.get(a)).map(|a| a.cwd.as_str()),
+            fresh: agent.map(|a| fresh.contains(a)).unwrap_or(false),
+            cwd,
+            worktree,
+            reserved: matches!(b, Body::AgentSeen { .. }) && agent.map(crate::cloud::reserved).unwrap_or(false),
+            own_claim,
+            dependent,
+        };
+        crate::push::admits(&p, prefix)
+    });
+    if let (true, Body::AgentSeen { agent, .. }) = (ok, b) {
+        fresh.insert(agent.clone());
     }
+    ok
 }
 
 /// Apply batches pushed by an edge: their git facts and index changes first (so the reactor
@@ -598,7 +606,7 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
         }
         // an edge speaks only for its own machine
         let n = b.bodies.len();
-        let bodies: Vec<Body> = b.bodies.into_iter().filter(allowed_from_edge).filter(|x| body_ok(engine, &prefix, &mut fresh, x)).collect();
+        let bodies: Vec<Body> = b.bodies.into_iter().filter(|x| admitted(engine, &prefix, &mut fresh, x)).collect();
         refused += n - bodies.len();
         for b in &bodies {
             if let Body::AgentSeen { agent, .. } = b {
