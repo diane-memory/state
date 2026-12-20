@@ -245,9 +245,10 @@ Result `{ok: true, text}`. Appends one `note` per recipient (`to: null` for ever
 several and `all_matching` is not set.
 - **[M-NOTE-1]** A note to one agent makes a `directive` notification for that agent only,
   severity `high`.
-- **[M-NOTE-2]** *(cloud)* An agent token's note carries the agent's own label as `from`; only
-  operators set `from`. A local server without the operator key refuses only a reserved `from`
-  ([AUTH-L3]) and keeps any other: see OPEN_QUESTIONS Q7.
+- **[M-NOTE-2]** An agent's note carries the agent's own label as `from`, and the step's actor is
+  the agent: only operators set `from` (local: with the operator key, [AUTH-L4]; cloud: an
+  operator token, [AUTH-C5]). A reserved `from` without the key is refused ([AUTH-L3]); any other
+  is dropped.
 
 ## 8. Conflicts
 

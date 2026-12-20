@@ -331,8 +331,8 @@ the dashboard and an operator's MCP server present it; agents do not have it.
   `token.create`, `token.list` and `token.revoke`.
 - **[AUTH-L3]** Without the key, the server MUST refuse with 403 a call whose `params.kind`,
   `params.agent`, `params.by` or `params.from` is a reserved or operator identity (ID-5, ID-6).
-- **[AUTH-L4]** Without the key, the server MUST remove `force` and `by` from `params` before the
-  method sees them.
+- **[AUTH-L4]** Without the key, the server MUST remove `force` and `by` from `params`, and `from`
+  from a `note.send`, before the method sees them.
 - **[AUTH-L5]** A request from a browser (it carries `Sec-Fetch-Site`) without the key MUST get
   401 for every method but `whoami`, and 401 on `/v1/stream`.
 - **[AUTH-L6]** `POST /v1/session` with `X-State` and `Authorization: Bearer <operator key>` sets

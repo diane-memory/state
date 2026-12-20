@@ -355,6 +355,11 @@ fn authorize_decides_as_before() {
                 assert_eq!(b["targets"], json!(checked), "step {step}");
                 b.as_object_mut().unwrap().remove("targets");
             }
+            // on purpose (spec M-NOTE-2): an agent's note is no longer signed by the gate; the
+            // method signs it with the agent's label and the agent as the step's actor
+            if let (true, Some(o)) = (info.role == "agent" && method == "note.send", a.as_object_mut()) {
+                o.remove("from");
+            }
             assert_eq!(a, b, "step {step}: {} {method} {params}", info.name);
             allowed += 1;
         } else {

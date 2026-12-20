@@ -32,18 +32,6 @@ with `cwd` is resolved as an agent of kind `gotcha`.
 **Recommendation.** Add the new names, accept the old ones when `agent` is given, and deprecate
 the overloaded use in 0.2.
 
-## Q7. The local profile trusts `agent` and `from` without the key
-
-**Code.** Locally, a caller without the operator key may speak as any agent id it names in
-`params.agent`, and a `note.send` without the key keeps any `from` that is not reserved (the step's
-actor becomes that `from` too). In the cloud an agent token's `from` is replaced by the agent's
-label (M-NOTE-2) and the agent it speaks for is bound to the token (AUTH-C4).
-
-**Spec could say.** Locally too, a note's `from` without the key MUST be the caller's label.
-
-**Recommendation.** Treat `from` as an operator-only parameter locally, as the cloud does. Naming
-another agent's id locally stays allowed: every local process runs as the same user.
-
 ## Q8. `task.update` has no ownership check
 
 **Code.** Any caller may change any task's status or assignee, including a task claimed by

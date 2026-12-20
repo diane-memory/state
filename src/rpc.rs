@@ -485,15 +485,15 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                     let who = operator(engine, p)?;
                     // an agent speaks as itself: State cannot tell whether its human asked for
                     // the message, so only operators and the dashboard speak for the human
-                    let from = if who == "supervisor" {
-                        "the supervisor".to_string()
+                    let (from, actor) = if who == "supervisor" {
+                        ("the supervisor".to_string(), who)
                     } else if ps(p, "by").is_some() {
-                        format!("the human ({})", who.trim_start_matches("human "))
+                        (format!("the human ({})", who.trim_start_matches("human ")), who)
                     } else {
                         let me = caller(engine, p)?;
-                        if crate::reactor::is_operator(&me) { format!("the human ({})", who.trim_start_matches("human ")) } else { engine.read(|s| s.agent_label(&me)) }
+                        if crate::reactor::is_operator(&me) { (format!("the human ({})", who.trim_start_matches("human ")), who) } else { (engine.read(|s| s.agent_label(&me)), me) }
                     };
-                    (from, who)
+                    (from, actor)
                 }
             };
             let text = req(p, "text")?.to_string();

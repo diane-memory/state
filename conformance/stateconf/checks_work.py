@@ -161,16 +161,13 @@ def a_note_and_its_notification(srv):
     expect(r.status == 400, f"a note to nobody: {r!r}")
 
 
-@check("M-NOTE-2", "AUTH-C5", profiles=("cloud",))
+@check("M-NOTE-2", "AUTH-C5", "AUTH-L4")
 def an_agents_note_is_signed_by_the_agent(srv):
     a, b = srv.agent(), srv.agent()
     before = srv.version()
-    r = srv.rpc("note.send", {"to": b.id, "text": "hello", "from": "someone else"}, a, validate=False)
-    if r.ok:
-        notes = appended(srv, before, "note")
-        expect(notes and notes[0]["body"]["from"] != "someone else", f"an agent set its note's from: {notes}")
-    else:
-        expect(r.status in (400, 403), f"{r!r}")
+    srv.ok("note.send", {"to": b.id, "text": "hello", "from": "someone else"}, a)
+    notes = appended(srv, before, "note")
+    expect(notes and notes[0]["body"]["from"] != "someone else" and notes[0]["actor"] == a.id, f"an agent signed its note as someone else: {notes}")
 
 
 @check("M-CONF-1", "M-CONF-2", "ID-1")

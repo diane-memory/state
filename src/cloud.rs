@@ -755,9 +755,7 @@ impl Cloud {
                 p.remove("from");
                 p.remove("force");
                 p.remove("others");
-                if method == "note.send" {
-                    p.insert("from".into(), json!(e.read(|s| s.agent_label(&agent))));
-                }
+                // without `from`, a note is signed with the agent's own label (spec M-NOTE-2)
                 p.insert("agent".into(), json!(agent));
                 Ok(())
             }

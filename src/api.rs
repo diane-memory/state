@@ -85,7 +85,8 @@ fn is_operator(hub: &Hb, h: &axum::http::HeaderMap) -> bool {
 
 /// A call without the operator key: what an agent may do. It cannot call the human's methods
 /// or speak as the human or the supervisor; and, as in the cloud, it cannot skip the lock check
-/// (`force`) or act in another's name (`by`): those are dropped.
+/// (`force`), act in another's name (`by`) or sign a note as someone else (`note.send`'s
+/// `from`): those are dropped.
 fn agent_only(body: &mut Value) -> Result<(), String> {
     let method = body.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
     if crate::localauth::OPERATOR_ONLY.contains(&method.as_str()) {
@@ -102,6 +103,9 @@ fn agent_only(body: &mut Value) -> Result<(), String> {
     if let Some(o) = body.get_mut("params").and_then(|p| p.as_object_mut()) {
         o.remove("force");
         o.remove("by");
+        if method == "note.send" {
+            o.remove("from");
+        }
     }
     Ok(())
 }
@@ -291,6 +295,10 @@ mod tests {
         for mut b in allowed {
             assert!(super::agent_only(&mut b).is_ok(), "{b}");
         }
+        // a note's sender is the agent itself: its `from` is dropped (spec M-NOTE-2)
+        let mut b = json!({"method": "note.send", "params": {"kind": "claude", "from": "claude · r3", "text": "x"}});
+        super::agent_only(&mut b).unwrap();
+        assert!(b["params"].get("from").is_none(), "{b}");
     }
 
     #[tokio::test]
