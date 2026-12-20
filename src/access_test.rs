@@ -388,3 +388,30 @@ fn a_pause_acts_on_the_agents_that_were_checked() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Finding F5: an agent with no machine belongs to the first token that used it, also after the
+/// server restarts. Before, the binding lived only in memory, and after a restart the first token
+/// to name the agent got it.
+#[test]
+fn an_agent_stays_its_tokens_across_a_restart() {
+    let tmp = std::env::temp_dir().join(format!("state-access-f5-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let token = |ws: &str, name: &str| TokenInfo { workspace: ws.into(), name: name.into(), role: "agent".into(), owner: None, owner_name: None };
+    let ws = {
+        let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
+        let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+        let e = c.engine(&ws).unwrap();
+        assert!(c.authorize(&e, &ws, &token(&ws, "ci"), "state.sync", &mut json!({"agent": "claude-remote"})).is_ok());
+        assert!(c.bind_agent(&e, &ws, "ci", "codex-remote").is_ok());
+        assert!(c.authorize(&e, &ws, &token(&ws, "laptop"), "state.sync", &mut json!({"agent": "claude-remote"})).is_err());
+        ws
+    };
+    let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
+    let e = c.engine(&ws).unwrap();
+    for agent in ["claude-remote", "codex-remote"] {
+        let r = c.authorize(&e, &ws, &token(&ws, "laptop"), "state.sync", &mut json!({"agent": agent}));
+        assert!(r.is_err(), "after a restart another token speaks for {agent}");
+        assert!(c.authorize(&e, &ws, &token(&ws, "ci"), "state.sync", &mut json!({"agent": agent})).is_ok());
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

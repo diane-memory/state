@@ -97,7 +97,8 @@ impl Accounts {
                      CREATE TABLE IF NOT EXISTS state_users(uid TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, created BIGINT NOT NULL);
                      CREATE TABLE IF NOT EXISTS state_members(ws TEXT NOT NULL, uid TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(ws, uid));
                      CREATE TABLE IF NOT EXISTS state_sessions(hash TEXT PRIMARY KEY, uid TEXT NOT NULL, created BIGINT NOT NULL);
-                     CREATE TABLE IF NOT EXISTS state_devices(code TEXT PRIMARY KEY, user_code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created BIGINT NOT NULL, ws TEXT, token TEXT);",
+                     CREATE TABLE IF NOT EXISTS state_devices(code TEXT PRIMARY KEY, user_code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created BIGINT NOT NULL, ws TEXT, token TEXT);
+                     CREATE TABLE IF NOT EXISTS state_bindings(ws TEXT NOT NULL, agent TEXT NOT NULL, token TEXT NOT NULL, created BIGINT NOT NULL, PRIMARY KEY(ws, agent));",
                 )
                 .map_err(|e| e.to_string())?;
                 crate::store::pg_schema(&mut c)?;
@@ -113,7 +114,8 @@ impl Accounts {
                      CREATE TABLE IF NOT EXISTS state_users(uid TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, created BIGINT NOT NULL);
                      CREATE TABLE IF NOT EXISTS state_members(ws TEXT NOT NULL, uid TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(ws, uid));
                      CREATE TABLE IF NOT EXISTS state_sessions(hash TEXT PRIMARY KEY, uid TEXT NOT NULL, created BIGINT NOT NULL);
-                     CREATE TABLE IF NOT EXISTS state_devices(code TEXT PRIMARY KEY, user_code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created BIGINT NOT NULL, ws TEXT, token TEXT);",
+                     CREATE TABLE IF NOT EXISTS state_devices(code TEXT PRIMARY KEY, user_code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created BIGINT NOT NULL, ws TEXT, token TEXT);
+                     CREATE TABLE IF NOT EXISTS state_bindings(ws TEXT NOT NULL, agent TEXT NOT NULL, token TEXT NOT NULL, created BIGINT NOT NULL, PRIMARY KEY(ws, agent));",
                 )
                 .map_err(|e| e.to_string())?;
                 Db::Sqlite(c)
@@ -314,6 +316,19 @@ impl Accounts {
         Ok(t)
     }
 
+    /// Every agent bound to the token that first used it: (workspace, agent, token name).
+    pub fn bindings(&mut self) -> Result<Vec<(String, String, String)>, String> {
+        Ok(self.rows("SELECT ws, agent, token FROM state_bindings", &[])?.into_iter().filter_map(|r| match r.as_slice() {
+            [ws, agent, token] => Some((ws.clone(), agent.clone(), token.clone())),
+            _ => None,
+        }).collect())
+    }
+
+    /// Bind `agent` in `ws` to the token `token`, once: a later binding never replaces it.
+    pub fn bind(&mut self, ws: &str, agent: &str, token: &str) -> Result<(), String> {
+        self.exec("INSERT INTO state_bindings(ws,agent,token,created) VALUES($1,$2,$3,$4) ON CONFLICT(ws, agent) DO NOTHING", &[s(ws), s(agent), s(token), Val::I(crate::model::now_ms())]).map(|_| ())
+    }
+
     fn tokens_table(&self) -> &'static str {
         match self.db {
             Db::Sqlite(_) => "tokens",
@@ -409,8 +424,10 @@ fn cred_key(tok: &str, ws: &str) -> String {
 impl Cloud {
     pub fn open(dir: PathBuf) -> Result<Arc<Cloud>, String> {
         let db_url = std::env::var("DATABASE_URL").ok().filter(|u| u.starts_with("postgres"));
-        let accounts = Accounts::open(&dir, db_url.as_deref())?;
-        Ok(Arc::new(Cloud { dir, db_url, accounts: Mutex::new(accounts), engines: Mutex::new(HashMap::new()), opening: Mutex::new(()), owners: Mutex::new(HashMap::new()), tokens: Mutex::new(HashMap::new()), bad: Mutex::new(HashMap::new()), budgets: Mutex::new(HashMap::new()), firebase: crate::auth::Firebase::from_env() }))
+        let mut accounts = Accounts::open(&dir, db_url.as_deref())?;
+        // which token each agent without a machine belongs to survives a restart
+        let owners: HashMap<(String, String), String> = accounts.bindings()?.into_iter().map(|(ws, agent, token)| ((ws, agent), token)).collect();
+        Ok(Arc::new(Cloud { dir, db_url, accounts: Mutex::new(accounts), engines: Mutex::new(HashMap::new()), opening: Mutex::new(()), owners: Mutex::new(owners), tokens: Mutex::new(HashMap::new()), bad: Mutex::new(HashMap::new()), budgets: Mutex::new(HashMap::new()), firebase: crate::auth::Firebase::from_env() }))
     }
 
     /// The workspace's engine, opened (snapshot + replay) on first use and kept warm.
@@ -624,11 +641,20 @@ impl Cloud {
         match access::speaks_for(token_name, edge.as_deref(), owners.get(&key).map(String::as_str)) {
             Ok(bind) => {
                 if bind {
+                    self.remember_binding(ws, agent, token_name);
                     owners.insert(key, token_name.to_string());
                 }
                 Ok(())
             }
             Err(r) => Err(refusal_text(r, agent)),
+        }
+    }
+
+    /// Store a new binding, so that it outlives this process. If the database refuses, the
+    /// binding still holds until the server restarts.
+    fn remember_binding(&self, ws: &str, agent: &str, token: &str) {
+        if let Err(err) = self.accounts.lock().unwrap().bind(ws, agent, token) {
+            eprintln!("state: could not store that {agent} in {ws} belongs to token {token}: {err}");
         }
     }
 
@@ -685,6 +711,7 @@ impl Cloud {
             Access::Refused(r) => Err(refusal_text(r, &agent)),
             Access::Agent { bind } => {
                 if let (true, Some(b)) = (bind, bindings.as_mut()) {
+                    self.remember_binding(ws, &agent, &info.name);
                     b.insert(key, info.name.clone());
                 }
                 drop(bindings);
