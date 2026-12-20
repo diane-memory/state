@@ -81,7 +81,9 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
     // first contact over MCP before any hook: register a session keyed by the worktree
     let session = format!("mcp{}", &crate::index::hash_hex(cwd.as_bytes())[..6]);
     let (id, _, bodies) = hooks::ensure_agent(engine, kind, &session, cwd);
-    engine.commit(&id, None, bodies)?;
+    if !engine.stage_caller(&id, bodies.clone()) {
+        engine.commit(&id, None, bodies)?;
+    }
     Ok(id)
 }
 
@@ -91,7 +93,7 @@ pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
     if r.contains(':') && !r.starts_with('/') && !r.contains(":\\") {
         return r.to_string();
     }
-    let (repo, wt) = engine.read(|s| s.agents.get(agent).map(|a| (a.repo.clone(), a.worktree.clone())).unwrap_or((None, None)));
+    let (repo, wt) = engine.read(|s| s.agents.get(agent).map(|a| (a.repo.clone(), a.worktree.clone()))).or_else(|| engine.staged_place(agent)).unwrap_or((None, None));
     let Some(repo) = repo else {
         // a human or supervisor has no worktree: find the file among the known repositories
         let rel = r.trim_start_matches("./").trim_end_matches('*');
@@ -151,10 +153,11 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     if FORWARD.contains(&method) {
         let f = engine.follower.lock().unwrap().clone();
         if let Some(f) = f {
+            // the cloud decides; the registration goes ahead so the cloud knows the agent
             return forward(engine, &f, method, p);
         }
     }
-    let r = call_inner(engine, method, p)?;
+    let r = engine.with_staged_callers(|| call_inner(engine, method, p))?;
     if DURABLE.contains(&method) && !engine.wait_durable(engine.version(), 3_000) {
         return Err("decided, but storage did not confirm it in time — treat it as not done and retry".into());
     }
@@ -226,11 +229,12 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "state.wait" => {
             let since = p.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
             let until = std::time::Instant::now() + std::time::Duration::from_secs(p.get("timeout_s").and_then(|v| v.as_u64()).unwrap_or(25).min(55));
-            while engine.version() <= since && std::time::Instant::now() < until {
+            // only what the log holds counts as a change (spec LOG-10)
+            while engine.durable_seq() <= since && std::time::Instant::now() < until {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             let c = changes(engine, &json!({"agent": p.get("agent"), "kind": p.get("kind"), "cwd": p.get("cwd"), "since": since}))?;
-            Ok(json!({"version": engine.version(), "changes": c["changes"], "total": c["total"], "attention": crate::view::attention(engine).len()}))
+            Ok(json!({"version": engine.durable_seq(), "changes": c["changes"], "total": c["total"], "attention": crate::view::attention(engine).len()}))
         }
         "state.graph" => {
             let idx = engine.index.read().unwrap();
@@ -254,7 +258,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             };
             // `open: false` (the MCP server, for its replies): only a seat that is already open
             let open = p.get("open").and_then(|v| v.as_bool()).unwrap_or(true);
-            Ok(crate::feed::take(engine, &key, mode, None, open).unwrap_or_else(|| json!({"text": "", "messages": 0, "fyi": 0, "version": engine.version()})))
+            Ok(crate::feed::take(engine, &key, mode, None, open).unwrap_or_else(|| json!({"text": "", "messages": 0, "fyi": 0, "version": engine.durable_seq()})))
         }
         "state.value" => Ok(crate::view::value(engine, p.get("days").and_then(|v| v.as_f64()).unwrap_or(7.0))),
         "agent.whoami" => Ok(json!({"agent": caller(engine, p)?})),
@@ -394,6 +398,9 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let agent = caller(engine, p)?;
             let id = req(p, "id")?.to_string();
             let status = req(p, "status")?.to_string();
+            if !["active", "superseded", "revoked", "rejected"].contains(&status.as_str()) {
+                return Err("status must be active|superseded|revoked|rejected".into());
+            }
             if !engine.read(|s| s.decisions.contains_key(&id)) {
                 return Err(format!("no decision {id}"));
             }
@@ -480,7 +487,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "conflict.open" => {
             let agent = caller(engine, p)?;
             let refs = list(p, "refs");
-            let key = format!("manual:{}:{}", ps(p, "kind").unwrap_or("issue"), refs.join(","));
+            let kind = ps(p, "conflict_kind").or_else(|| ps(p, "kind")).unwrap_or("issue").to_string();
+            let key = format!("manual:{kind}:{}", refs.join(","));
             if let Some(c) = engine.read(|s| s.open_conflict_by_key(&key).map(|c| c.id.clone())) {
                 return Ok(json!({"id": c, "duplicate": true}));
             }
@@ -489,7 +497,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let c = Conflict {
                 id: String::new(),
                 key,
-                kind: ps(p, "kind").unwrap_or("issue").to_string(),
+                kind,
                 severity: ps(p, "severity").unwrap_or("warn").to_string(),
                 title: req(p, "title")?.to_string(),
                 detail: ps(p, "detail").unwrap_or("").to_string(),
@@ -515,15 +523,15 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                     let who = operator(engine, p)?;
                     // an agent speaks as itself: State cannot tell whether its human asked for
                     // the message, so only operators and the dashboard speak for the human
-                    let from = if who == "supervisor" {
-                        "the supervisor".to_string()
+                    let (from, actor) = if who == "supervisor" {
+                        ("the supervisor".to_string(), who)
                     } else if ps(p, "by").is_some() {
-                        format!("the human ({})", who.trim_start_matches("human "))
+                        (format!("the human ({})", who.trim_start_matches("human ")), who)
                     } else {
                         let me = caller(engine, p)?;
-                        if crate::reactor::is_operator(&me) { format!("the human ({})", who.trim_start_matches("human ")) } else { engine.read(|s| s.agent_label(&me)) }
+                        if crate::reactor::is_operator(&me) { (format!("the human ({})", who.trim_start_matches("human ")), who) } else { (engine.read(|s| s.agent_label(&me)), me) }
                     };
-                    (from, who)
+                    (from, actor)
                 }
             };
             let text = req(p, "text")?.to_string();
@@ -922,7 +930,8 @@ fn operator(engine: &Engine, p: &Value) -> Result<String, String> {
 }
 
 fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
-    let wt = engine.read(|s| s.agents.get(agent).and_then(|a| a.worktree.clone()));
+    // a caller met in this call is registered with its step: its worktree is in the staged events
+    let wt = engine.read(|s| s.agents.get(agent).map(|a| a.worktree.clone())).or_else(|| engine.staged_place(agent).map(|(_, wt)| wt)).flatten();
     // the note must record the contract it was written against, so index the worktree first
     if let Some(info) = wt.as_deref().and_then(|w| engine.git_info(w)) {
         let missed = crate::git::index_worktree(engine, &info);
@@ -937,6 +946,13 @@ fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
 
 fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
+    // a claim holds for an operator or a live session (spec LOCK-11): one for an id no session
+    // registered would keep the others out of nothing, since the edit check ignores it. A caller
+    // met in this call (`kind` and `cwd`) counts: its registration goes in with the claim
+    let live = engine.read(|s| s.agents.get(&agent).map(|a| a.status != "ended").unwrap_or(false)) || engine.staged_place(&agent).is_some();
+    if !crate::reactor::is_operator(&agent) && !live {
+        return Err(format!("unknown agent {agent}: no live session registered it, so its claims would hold nothing. Claim as a session State knows: its hooks or MCP server, or `kind` with your working directory as `cwd` (not `agent`)."));
+    }
     let resources = res_list(engine, &agent, p, "resources");
     if resources.is_empty() {
         return Err("missing 'resources'".into());
@@ -1161,7 +1177,8 @@ fn remember(engine: &Arc<Engine>, p: &Value) -> R {
         title,
         body,
         keywords: list(p, "keywords"),
-        kind: ps(p, "kind").unwrap_or("fact").to_string(),
+        // `kind` here is deprecated (spec M-MEM-2): it also names the caller's kind
+        kind: ps(p, "note_kind").or_else(|| ps(p, "kind")).unwrap_or("fact").to_string(),
         anchors,
         derived_from: list(p, "derived_from"),
         status: "active".into(),
@@ -1202,7 +1219,7 @@ fn pending_text(engine: &Engine, agent: &str) -> Vec<String> {
 fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
     // reading must not consume anyone's messages
-    Ok(json!({"text": hooks::briefing_sized(engine, &agent, 30, 16_000), "version": engine.version()}))
+    Ok(json!({"text": hooks::briefing_sized(engine, &agent, 30, 16_000), "version": engine.durable_seq()}))
 }
 
 /// Is this event relevant to `agent`? Significant kinds only; raw traces never appear here.
@@ -1326,7 +1343,7 @@ fn sync(engine: &Arc<Engine>, p: &Value) -> R {
     if text.is_empty() {
         text.push("No new changes affecting you.".into());
     }
-    Ok(json!({"version": engine.version(), "agent": agent, "text": text.join("\n")}))
+    Ok(json!({"version": engine.durable_seq(), "agent": agent, "text": text.join("\n")}))
 }
 
 fn events(engine: &Arc<Engine>, p: &Value) -> R {

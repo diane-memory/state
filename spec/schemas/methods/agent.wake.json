@@ -1,0 +1,35 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/agent.wake.json",
+ "title": "State protocol 0.1: agent.wake",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  },
+  "result": {}
+ }
+}

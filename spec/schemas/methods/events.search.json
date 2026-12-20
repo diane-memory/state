@@ -1,0 +1,36 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/events.search.json",
+ "title": "State protocol 0.1: events.search",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "period": {
+     "type": "string"
+    }
+   }
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "text"
+   ]
+  }
+ }
+}

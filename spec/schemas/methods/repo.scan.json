@@ -1,0 +1,50 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/repo.scan.json",
+ "title": "State protocol 0.1: repo.scan",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "cwd": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "cwd"
+   ]
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "project": {
+     "type": "string"
+    },
+    "worktrees": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "files": {
+     "type": "integer"
+    },
+    "links": {
+     "type": "integer"
+    },
+    "examples": {
+     "type": "array",
+     "items": {}
+    }
+   },
+   "required": [
+    "project",
+    "worktrees",
+    "files",
+    "links",
+    "examples"
+   ]
+  }
+ }
+}

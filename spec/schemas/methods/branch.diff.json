@@ -1,0 +1,22 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/branch.diff.json",
+ "title": "State protocol 0.1: branch.diff",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "worktree": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    }
+   }
+  },
+  "result": {
+   "type": "object"
+  }
+ }
+}

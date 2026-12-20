@@ -1,0 +1,41 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/log.after.json",
+ "title": "State protocol 0.1: log.after",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "since": {
+     "type": "integer"
+    },
+    "limit": {
+     "type": "integer"
+    }
+   }
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "events": {
+     "type": "array",
+     "items": {
+      "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json"
+     }
+    },
+    "version": {
+     "type": "integer"
+    },
+    "boot": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "events",
+    "version",
+    "boot"
+   ]
+  }
+ }
+}

@@ -1,0 +1,31 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/feed.take.json",
+ "title": "State protocol 0.1: feed.take",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "seat": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "mode": {
+     "type": "string"
+    },
+    "every_min": {
+     "type": "number"
+    },
+    "open": {
+     "type": "boolean"
+    }
+   }
+  },
+  "result": {
+   "type": "object"
+  }
+ }
+}

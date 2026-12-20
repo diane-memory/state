@@ -1,0 +1,121 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/memory.remember.json",
+ "title": "State protocol 0.1: memory.remember",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "title": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "body": {
+     "type": "string"
+    },
+    "keywords": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "note_kind": {
+     "type": "string"
+    },
+    "anchors": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "derived_from": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "importance": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "title"
+   ]
+  },
+  "result": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "id": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "merged": {
+       "const": false
+      }
+     },
+     "required": [
+      "id",
+      "merged"
+     ]
+    },
+    {
+     "type": "object",
+     "properties": {
+      "id": {
+       "type": "string"
+      },
+      "merged": {
+       "const": true
+      },
+      "similarity": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "id",
+      "merged",
+      "similarity"
+     ]
+    }
+   ]
+  }
+ }
+}

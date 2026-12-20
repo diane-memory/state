@@ -613,7 +613,7 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 fn deny(code: StatusCode, msg: &str) -> Response {
-    (code, Json(json!({"ok": false, "error": msg}))).into_response()
+    crate::errors::answer(code, msg)
 }
 
 /// Authenticate a request for workspace `ws`; returns its engine and the token's identity.
@@ -772,11 +772,12 @@ impl Cloud {
                 }
                 drop(bindings);
                 p.remove("by");
-                p.remove("from");
                 p.remove("force");
                 p.remove("others");
+                // `from` names a note's sender: without it, the agent signs with its own label
+                // (spec M-NOTE-2). Elsewhere it is a resource (edge.add's source) and stays.
                 if method == "note.send" {
-                    p.insert("from".into(), json!(e.read(|s| s.agent_label(&agent))));
+                    p.remove("from");
                 }
                 p.insert("agent".into(), json!(agent));
                 Ok(())
@@ -818,7 +819,7 @@ async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
     let method = body["method"].as_str().unwrap_or("").to_string();
     // who is looking: the dashboard's "Mine" filter
     if method == "whoami" {
-        return Json(json!({"ok": true, "result": {"owner": info.owner, "name": info.owner_name.clone().unwrap_or(info.name.clone()), "role": info.role}})).into_response();
+        return Json(json!({"ok": true, "result": {"owner": info.owner, "name": info.owner_name.clone().unwrap_or(info.name.clone()), "role": info.role, "operator": info.role != "agent"}})).into_response();
     }
     if let Err(m) = c.authorize(&e, &ws, &info, &method, &mut body["params"]) {
         return deny(StatusCode::FORBIDDEN, &m);
@@ -872,13 +873,18 @@ async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>,
     if reserved(&kind) || kind.len() > 32 || !kind.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
         return deny(StatusCode::BAD_REQUEST, "unknown agent kind");
     }
-    let session = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["session_id"].as_str().map(|s| s.to_string())).unwrap_or_default();
-    if let Err(m) = c.bind_agent(&e, &ws, &info.name, &crate::hooks::agent_id(&kind, &session)) {
-        return deny(StatusCode::FORBIDDEN, &m);
+    // a payload State ignores (unreadable, no session) speaks for no agent and binds nothing
+    let agent = crate::hooks::session_of(&kind, &body).map(|s| crate::hooks::agent_id(&kind, &s));
+    if let Some(a) = &agent {
+        if let Err(m) = c.bind_agent(&e, &ws, &info.name, a) {
+            return deny(StatusCode::FORBIDDEN, &m);
+        }
     }
     let out = tokio::task::spawn_blocking(move || {
         let out = crate::hooks::handle(&e, &kind, &body);
-        c.own(&e, &info, &crate::hooks::agent_id(&kind, &session));
+        if let Some(a) = &agent {
+            c.own(&e, &info, a);
+        }
         out
     })
     .await
@@ -1233,12 +1239,22 @@ async fn download(Path(file): Path<String>) -> Response {
     }
 }
 
+/// One workspace's health, in the shape of the local `/v1/health` (spec HTTP-6), for a token of it.
+async fn ws_health(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
+    match tokio::task::block_in_place(|| gate_sync(&c, &ws, &headers, &q, true)) {
+        Ok((e, _)) => Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "version": e.durable_seq(), "skipped_events": e.skipped})).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// The server's health, across workspaces (for its operators; spec HTTP-6 deprecates it as the
+/// protocol's health in favour of `/w/<ws>/v1/health`).
 async fn health(AxState(c): AxState<St>) -> Json<Value> {
     let (open, skipped) = {
         let engines = c.engines.lock().unwrap();
         (engines.len(), engines.values().map(|e| e.skipped).sum::<usize>())
     };
-    Json(json!({"ok": true, "workspaces_open": open, "skipped_events": skipped, "storage": if c.db_url.is_some() { "postgres" } else { "sqlite" }}))
+    Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "workspaces_open": open, "skipped_events": skipped, "storage": if c.db_url.is_some() { "postgres" } else { "sqlite" }}))
 }
 
 const LANDING: &str = include_str!("../web/landing.html");
@@ -1278,6 +1294,7 @@ pub fn router(c: St) -> Router {
         .route("/w/:ws/v1/edge/:what", post(edge_call).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
         .route("/w/:ws/v1/session", post(session).delete(end_session))
         .route("/w/:ws/v1/stream", get(stream))
+        .route("/w/:ws/v1/health", get(ws_health))
         .route("/w/:ws/mcp", post(mcp))
         .layer(axum::middleware::from_fn_with_state(c.clone(), limit))
         .with_state(c)

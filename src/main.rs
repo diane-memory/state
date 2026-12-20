@@ -30,6 +30,7 @@ mod docs;
 mod deadlock;
 mod edge;
 mod engine;
+mod errors;
 mod feed;
 mod git;
 mod hooks;

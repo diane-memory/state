@@ -13,6 +13,24 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use tokio::sync::broadcast;
 
+thread_local! {
+    /// Inside an RPC call (`with_staged_callers`): the registration of a caller met for the first
+    /// time, waiting for the call's first step.
+    static STAGED: std::cell::RefCell<Option<Option<(String, Vec<Body>)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The bodies of a step, after a held-back registration if there is one.
+fn with_staged(bodies: Vec<Body>) -> Vec<Body> {
+    let staged = STAGED.with(|s| s.borrow_mut().as_mut().and_then(|slot| slot.take()));
+    match staged {
+        Some((_, mut first)) => {
+            first.extend(bodies);
+            first
+        }
+        None => bodies,
+    }
+}
+
 pub const OVERLAP_WINDOW: Ms = 2 * 3600 * 1000;
 pub const READ_DEDUP: Ms = 30 * 60 * 1000;
 pub const WRITE_DEDUP: Ms = 10 * 60 * 1000;
@@ -304,6 +322,46 @@ impl Engine {
         f(&g.state)
     }
 
+    /// Run an RPC call with first contacts held back (spec HTTP-5): a caller met for the first
+    /// time is registered with the call's first step, or after the call if it appends nothing,
+    /// and not at all if the call is refused.
+    pub fn with_staged_callers<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if STAGED.with(|s| s.borrow().is_some()) {
+            return f(); // a call inside a call: the outer one decides
+        }
+        STAGED.with(|s| *s.borrow_mut() = Some(None));
+        let r = f();
+        let left = STAGED.with(|s| s.borrow_mut().take()).flatten();
+        if let (Ok(_), Some((id, bodies))) = (&r, left) {
+            self.commit(&id, None, bodies)?;
+        }
+        r
+    }
+
+    /// Hold back a first contact's registration until the call's first step; false outside a
+    /// call (the caller then commits it at once).
+    pub fn stage_caller(&self, id: &str, bodies: Vec<Body>) -> bool {
+        STAGED.with(|s| match s.borrow_mut().as_mut() {
+            Some(slot) => {
+                *slot = Some((id.to_string(), bodies));
+                true
+            }
+            None => false,
+        })
+    }
+
+    /// The repository and worktree of a caller whose registration is held back.
+    pub fn staged_place(&self, id: &str) -> Option<(Option<String>, Option<String>)> {
+        STAGED.with(|s| {
+            let s = s.borrow();
+            let (_, bodies) = s.as_ref()?.as_ref()?;
+            bodies.iter().find_map(|b| match b {
+                Body::AgentSeen { agent, repo, worktree, .. } if agent == id => Some((repo.clone(), worktree.clone())),
+                _ => None,
+            })
+        })
+    }
+
     /// Append a batch atomically. `idem` makes the whole batch idempotent.
     pub fn commit(&self, actor: &str, idem: Option<String>, bodies: Vec<Body>) -> Result<Committed, String> {
         if bodies.is_empty() {
@@ -312,7 +370,7 @@ impl Engine {
         // on an edge the cloud decides: queue the step and let the replica catch up
         let follower = self.follower.lock().unwrap().clone();
         if let Some(f) = follower {
-            f.enqueue(actor, idem, bodies);
+            f.enqueue(actor, idem, with_staged(bodies));
             return Ok(Committed { events: vec![], duplicate: false });
         }
         let idx = self.index.read().unwrap();
@@ -343,6 +401,7 @@ impl Engine {
     }
 
     fn commit_locked(&self, g: &mut Inner, idx: &Index, actor: &str, idem: Option<String>, bodies: Vec<Body>) -> Result<Vec<Event>, String> {
+        let bodies = with_staged(bodies);
         let t0 = std::time::Instant::now();
         let Inner { state, log, since_snapshot, recent, idems } = g;
         let mut fresh: Vec<Arc<Event>> = Vec::new();

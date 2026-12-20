@@ -23,6 +23,9 @@ pub const INDEX: &str = include_str!("../web/index.html");
 type St = Arc<Engine>;
 type Hb = Arc<crate::hub::Hub>;
 
+/// The version of the State protocol this server speaks (spec/README.md), reported by its health checks.
+pub const PROTOCOL: &str = "0.1";
+
 fn hv<'a>(h: &'a axum::http::HeaderMap, k: &str) -> Option<&'a str> {
     h.get(k).and_then(|v| v.to_str().ok())
 }
@@ -30,7 +33,7 @@ fn hv<'a>(h: &'a axum::http::HeaderMap, k: &str) -> Option<&'a str> {
 async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> Response {
     // this API can start agents: refuse requests a random web page could forge
     if headers.get("x-state").is_none() {
-        return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "missing x-state header"}))).into_response();
+        return crate::errors::answer(StatusCode::FORBIDDEN, "missing x-state header");
     }
     let mut body = body;
     if !is_operator(&hub, &headers) {
@@ -38,7 +41,7 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(bod
             return signed_out();
         }
         if let Err(e) = agent_only(&mut body) {
-            return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": e}))).into_response();
+            return crate::errors::answer(StatusCode::FORBIDDEN, e);
         }
     }
     if body.get("method").and_then(|m| m.as_str()) == Some("workspaces") {
@@ -54,7 +57,8 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(bod
     if body.get("method").and_then(|m| m.as_str()) == Some("whoami") {
         let machine = hub.spaces.iter().find(|s| Arc::ptr_eq(&s.engine, &e)).map(|s| s.machine.clone());
         let owner = machine.as_ref().and_then(|m| e.read(|s| s.agents.values().find(|a| a.cwd.starts_with(&format!("{m}:")) && a.owner.is_some()).and_then(|a| a.owner.clone())));
-        return Json(json!({"ok": true, "result": {"machine": machine, "owner": owner, "local": true, "operator": is_operator(&hub, &headers)}})).into_response();
+        let op = is_operator(&hub, &headers);
+        return Json(json!({"ok": true, "result": {"machine": machine, "owner": owner, "local": true, "operator": op, "role": if op { "operator" } else { "agent" }}})).into_response();
     }
     rpc_body(e, body).await
 }
@@ -67,7 +71,7 @@ fn from_browser(h: &axum::http::HeaderMap) -> bool {
 
 /// A browser without the key sees nothing of the workspace: the dashboard asks to sign in.
 fn signed_out() -> Response {
-    (StatusCode::UNAUTHORIZED, Json(json!({"ok": false, "error": "signed out: run `state open` in your terminal"}))).into_response()
+    crate::errors::answer(StatusCode::UNAUTHORIZED, "signed out: run `state open` in your terminal")
 }
 
 /// Whether the human is calling: the operator key in `X-State-Operator`, or the cookie
@@ -82,7 +86,8 @@ fn is_operator(hub: &Hb, h: &axum::http::HeaderMap) -> bool {
 
 /// A call without the operator key: what an agent may do. It cannot call the human's methods
 /// or speak as the human or the supervisor; and, as in the cloud, it cannot skip the lock check
-/// (`force`) or act in another's name (`by`): those are dropped.
+/// (`force`), act in another's name (`by`) or sign a note as someone else (`note.send`'s
+/// `from`): those are dropped.
 fn agent_only(body: &mut Value) -> Result<(), String> {
     let method = body.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
     if crate::localauth::OPERATOR_ONLY.contains(&method.as_str()) {
@@ -99,6 +104,9 @@ fn agent_only(body: &mut Value) -> Result<(), String> {
     if let Some(o) = body.get_mut("params").and_then(|p| p.as_object_mut()) {
         o.remove("force");
         o.remove("by");
+        if method == "note.send" {
+            o.remove("from");
+        }
     }
     Ok(())
 }
@@ -108,7 +116,7 @@ fn agent_only(body: &mut Value) -> Result<(), String> {
 async fn session(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap) -> Response {
     let given = hv(&headers, "authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("");
     if headers.get("x-state").is_none() || !crate::localauth::same(given.trim(), &hub.operator_key) {
-        return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "wrong key: run `state open` again"}))).into_response();
+        return crate::errors::answer(StatusCode::FORBIDDEN, "wrong key: run `state open` again");
     }
     let cookie = format!("{}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000", crate::localauth::COOKIE, hub.operator_key);
     ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true, "operator": true}))).into_response()
@@ -118,7 +126,7 @@ async fn session(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap) -> R
 /// stays valid for other browsers and the terminal.
 async fn end_session(headers: axum::http::HeaderMap) -> Response {
     if headers.get("x-state").is_none() {
-        return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "missing x-state header"}))).into_response();
+        return crate::errors::answer(StatusCode::FORBIDDEN, "missing x-state header");
     }
     let cookie = format!("{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0", crate::localauth::COOKIE);
     ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true, "operator": false}))).into_response()
@@ -161,21 +169,24 @@ pub async fn rpc_body(e: St, body: Value) -> Response {
             .await;
             return match res {
                 Ok(Ok(v)) => Json(json!({"ok": true, "result": v})).into_response(),
-                Ok(Err(m)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": m}))).into_response(),
-                Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": "panic"}))).into_response(),
+                Ok(Err(m)) => crate::errors::answer(StatusCode::BAD_REQUEST, m),
+                Err(_) => crate::errors::answer(StatusCode::INTERNAL_SERVER_ERROR, "panic"),
             };
         }
         let e2 = e.clone();
         let res = tokio::task::spawn_blocking(move || {
+            // the version answered is one the log holds (spec LOG-10)
+            e2.wait_durable(e2.version(), 2_000);
+            let version = e2.durable_seq();
             let changes = crate::rpc::call(&e2, "state.changes", &params)?;
             let attention = crate::view::attention(&e2);
-            Ok::<Value, String>(json!({"version": e2.version(), "changes": changes["changes"], "total": changes["total"], "attention": attention.len()}))
+            Ok::<Value, String>(json!({"version": version, "changes": changes["changes"], "total": changes["total"], "attention": attention.len()}))
         })
         .await;
         return match res {
             Ok(Ok(v)) => Json(json!({"ok": true, "result": v})).into_response(),
-            Ok(Err(m)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": m}))).into_response(),
-            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": "panic"}))).into_response(),
+            Ok(Err(m)) => crate::errors::answer(StatusCode::BAD_REQUEST, m),
+            Err(_) => crate::errors::answer(StatusCode::INTERNAL_SERVER_ERROR, "panic"),
         };
     }
     if method == "state.snapshot" {
@@ -185,8 +196,8 @@ pub async fn rpc_body(e: St, body: Value) -> Response {
     let res = tokio::task::spawn_blocking(move || crate::rpc::call(&e, &method, &params)).await;
     match res {
         Ok(Ok(v)) => Json(json!({"ok": true, "result": v})).into_response(),
-        Ok(Err(msg)) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": msg}))).into_response(),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": "panic"}))).into_response(),
+        Ok(Err(msg)) => crate::errors::answer(StatusCode::BAD_REQUEST, msg),
+        Err(_) => crate::errors::answer(StatusCode::INTERNAL_SERVER_ERROR, "panic"),
     }
 }
 
@@ -200,7 +211,7 @@ fn hook_allowed(h: &axum::http::HeaderMap) -> bool {
 
 async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, headers: axum::http::HeaderMap, body: Bytes) -> Response {
     if !hook_allowed(&headers) {
-        return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "hooks are JSON from a hook client"}))).into_response();
+        return crate::errors::answer(StatusCode::FORBIDDEN, "hooks are JSON from a hook client");
     }
     let out = tokio::task::spawn_blocking(move || {
         let e = hub.for_hook(&body);
@@ -222,10 +233,18 @@ async fn stream(AxState(hub): AxState<Hb>, axum::extract::Query(q): axum::extrac
 
 pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
     let rx = e.bus.subscribe();
-    let s = futures_util::stream::unfold(rx, |mut rx| async move {
+    let s = futures_util::stream::unfold((rx, e), |(mut rx, e)| async move {
         loop {
             match rx.recv().await {
-                Ok(msg) => return Some((Ok(SseEvent::default().data(msg)), rx)),
+                Ok(msg) => {
+                    // a step is announced once the log holds it (spec LOG-10)
+                    let v = serde_json::from_str::<Value>(&msg).ok().and_then(|m| m["v"].as_u64()).unwrap_or(0);
+                    if e.durable_seq() < v {
+                        let e2 = e.clone();
+                        let _ = tokio::task::spawn_blocking(move || e2.wait_durable(v, 5_000)).await;
+                    }
+                    return Some((Ok(SseEvent::default().data(msg)), (rx, e)));
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return None,
             }
@@ -235,7 +254,7 @@ pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
 }
 
 async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
-    Json(json!({"ok": true, "version": hub.local.version(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped}))
+    Json(json!({"ok": true, "protocol": PROTOCOL, "version": hub.local.durable_seq(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped}))
 }
 
 pub fn router(hub: Hb) -> Router {
@@ -288,6 +307,10 @@ mod tests {
         for mut b in allowed {
             assert!(super::agent_only(&mut b).is_ok(), "{b}");
         }
+        // a note's sender is the agent itself: its `from` is dropped (spec M-NOTE-2)
+        let mut b = json!({"method": "note.send", "params": {"kind": "claude", "from": "claude · r3", "text": "x"}});
+        super::agent_only(&mut b).unwrap();
+        assert!(b["params"].get("from").is_none(), "{b}");
     }
 
     #[tokio::test]

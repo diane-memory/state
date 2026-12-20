@@ -1,0 +1,77 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/deps.of.json",
+ "title": "State protocol 0.1: deps.of",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "resource": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "resource"
+   ]
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "resource": {
+     "type": "string"
+    },
+    "depends_on": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "resource": {
+        "type": "string"
+       },
+       "via": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "resource",
+       "via"
+      ]
+     }
+    },
+    "dependents": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "resource": {
+        "type": "string"
+       },
+       "via": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "resource",
+       "via"
+      ]
+     }
+    }
+   },
+   "required": [
+    "resource",
+    "depends_on",
+    "dependents"
+   ]
+  }
+ }
+}

@@ -1,0 +1,150 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/lock.freeze.json",
+ "title": "State protocol 0.1: lock.freeze",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "resources": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "reason": {
+     "type": "string"
+    },
+    "ttl_s": {
+     "type": "integer"
+    },
+    "as": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "resources"
+   ]
+  },
+  "result": {
+   "oneOf": [
+    {
+     "type": "object",
+     "properties": {
+      "granted": {
+       "const": true
+      },
+      "claims": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "expires_in_s": {
+       "type": "integer"
+      },
+      "lease": {
+       "type": "boolean"
+      },
+      "notes": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "advisory": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "note": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "granted",
+      "claims",
+      "expires_in_s",
+      "lease",
+      "notes"
+     ]
+    },
+    {
+     "type": "object",
+     "properties": {
+      "granted": {
+       "const": false
+      },
+      "denied": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "resource": {
+          "type": "string"
+         },
+         "held_by": {
+          "type": "string"
+         },
+         "claim": {
+          "type": "string"
+         },
+         "mode": {
+          "type": "string"
+         },
+         "reason": {
+          "type": "string"
+         },
+         "expires_in_min": {
+          "type": "integer"
+         },
+         "renewed_while_active": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "resource",
+         "held_by",
+         "claim",
+         "mode",
+         "reason",
+         "expires_in_min",
+         "renewed_while_active"
+        ]
+       }
+      },
+      "next": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "granted",
+      "denied",
+      "next"
+     ]
+    }
+   ]
+  }
+ }
+}

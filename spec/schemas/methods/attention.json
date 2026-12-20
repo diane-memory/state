@@ -1,0 +1,52 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/attention.json",
+ "title": "State protocol 0.1: attention",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "all": {
+     "type": "boolean"
+    },
+    "format": {
+     "type": "string"
+    }
+   }
+  },
+  "result": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "items": {
+       "type": "array",
+       "items": {
+        "type": "object"
+       }
+      }
+     },
+     "required": [
+      "items"
+     ]
+    },
+    {
+     "type": "object",
+     "properties": {
+      "text": {
+       "type": "string"
+      },
+      "count": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "text",
+      "count"
+     ]
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,74 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/log.snapshot.json",
+ "title": "State protocol 0.1: log.snapshot",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {}
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "state": {
+     "type": "object",
+     "properties": {
+      "version": {
+       "type": "integer"
+      },
+      "agents": {
+       "type": "object"
+      },
+      "claims": {
+       "type": "object"
+      },
+      "tasks": {
+       "type": "object"
+      },
+      "decisions": {
+       "type": "object"
+      },
+      "memories": {
+       "type": "object"
+      },
+      "edges": {
+       "type": "array",
+       "items": {
+        "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json#/$defs/Edge"
+       }
+      },
+      "conflicts": {
+       "type": "object"
+      },
+      "notifications": {
+       "type": "object"
+      }
+     },
+     "required": [
+      "version",
+      "agents",
+      "claims",
+      "tasks",
+      "decisions",
+      "memories",
+      "edges",
+      "conflicts",
+      "notifications"
+     ]
+    },
+    "version": {
+     "type": "integer"
+    },
+    "boot": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "state",
+    "version",
+    "boot"
+   ]
+  }
+ }
+}

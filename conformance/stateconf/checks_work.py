@@ -1,0 +1,304 @@
+"""Tasks, decisions, memory, edges, notes, notifications, conflicts, intentions, interventions: methods.md."""
+import json
+
+from .core import Operator, base36, check, expect, parallel
+from .checks_transport import Raw
+
+
+def seq_of(id_):
+    return int(id_[1:], 36)
+
+
+def appended(srv, before, kind):
+    return [e for e in srv.events_since(before) if e["body"]["type"] == kind]
+
+
+@check("M-INTENT-1")
+def an_intention(srv):
+    a = srv.agent()
+    res = srv.uniq("db:intent")
+    r = srv.ok("intent.set", {"text": "migrate the users table", "resources": [res]}, a)
+    expect(r["ok"] is True and isinstance(r["notes"], list), f"{r}")
+    i = srv.snapshot()["state"]["agents"][a.id]["intention"]
+    expect(i and i["text"] == "migrate the users table" and i["resources"] == [res], f"{i}")
+    r = srv.rpc("intent.set", {}, a, validate=False)
+    expect(r.status == 400, f"intent.set without text: {r!r}")
+
+
+@check("M-TASK-1", "ID-1", "LOG-6")
+def a_task(srv):
+    a = srv.agent()
+    key = srv.uniq("idem")
+    before = srv.version()
+    r = srv.ok("task.create", {"title": srv.uniq("Write the spec"), "idem": key}, a)
+    ev = appended(srv, before, "task_created")
+    expect(len(ev) == 1 and r["id"] == "t" + base36(ev[0]["seq"]) and r["duplicate"] is False, f"{r} {ev}")
+    expect(ev[0].get("idem") == key, f"the step does not carry its idem key: {ev[0]}")
+    before = srv.version()
+    r2 = srv.ok("task.create", {"title": "anything", "idem": key}, a)
+    expect(r2["duplicate"] is True and srv.version() == before, f"a duplicate idem key appended: {r2}")
+    t = srv.snapshot()["state"]["tasks"][r["id"]]
+    expect(t["status"] == "open" and t["created_by"] == a.id, f"{t}")
+    expect(srv.rpc("task.create", {}, a, validate=False).status == 400, "task.create without title")
+
+
+@check("M-TASK-2")
+def concurrent_task_claims(srv):
+    a = srv.agent()
+    tid = srv.ok("task.create", {"title": srv.uniq("race")}, a)["id"]
+    agents = [srv.agent() for _ in range(8)]
+    rs = parallel([lambda x=x: srv.ok("task.claim", {"id": tid}, x) for x in agents])
+    won = [i for i, r in enumerate(rs) if r["claimed"]]
+    expect(len(won) == 1, f"{len(won)} of 8 claimed one task")
+    t = srv.snapshot()["state"]["tasks"][tid]
+    expect(t["status"] == "claimed" and t["assignee"] == agents[won[0]].id, f"{t}")
+
+
+@check("M-TASK-3", "M-TASK-4")
+def task_dependencies_and_status(srv):
+    a, b = srv.agent(), srv.agent()
+    dep = srv.ok("task.create", {"title": srv.uniq("first")}, a)["id"]
+    t = srv.ok("task.create", {"title": srv.uniq("second"), "deps": [dep]}, a)["id"]
+    expect(srv.snapshot()["state"]["tasks"][t]["status"] == "blocked", "a task with an open dependency is not blocked")
+    r = srv.ok("task.claim", {"id": t}, b)
+    expect(r["claimed"] is False and r["reason"], f"a blocked task was claimed: {r}")
+    expect(srv.ok("task.claim", {"id": dep}, a)["claimed"], "claim the dependency")
+    expect(srv.ok("task.update", {"id": dep, "status": "done"}, a)["ok"], "done")
+    r = srv.rpc("task.update", {"id": dep, "status": "done"}, a, validate=False)
+    expect(r.status == 400, f"done twice: {r!r}")
+    expect(srv.rpc("task.update", {"id": dep, "status": "finished"}, a, validate=False).status == 400, "a bad status was accepted")
+    expect(srv.rpc("task.update", {"id": "t" + "z" * 9, "status": "open"}, a, validate=False).status == 400, "an unknown task was accepted")
+    st = srv.snapshot()["state"]["tasks"][t]["status"]
+    expect(st == "open", f"a task whose dependencies are done is {st}, not open")
+    expect(srv.ok("task.claim", {"id": t}, b)["claimed"], "the unblocked task could not be claimed")
+    r = srv.ok("task.claim", {"id": t}, a)
+    expect(r["claimed"] is False, f"a claimed task was claimed again: {r}")
+    lst = srv.ok("task.list", {"status": "claimed"}, srv.reader())
+    expect(any(x["id"] == t for x in lst) and all(x["status"] == "claimed" for x in lst), "task.list filter")
+
+
+@check("M-DEC-1", "ID-1")
+def a_decision(srv):
+    a = srv.agent()
+    title = srv.uniq("Use RFC 3339 dates in the API")
+    before = srv.version()
+    r = srv.ok("decision.record", {"title": title, "rationale": "one format", "topic": srv.uniq("Dates"), "choice": "rfc3339"}, a)
+    ev = appended(srv, before, "decision_recorded")
+    expect(ev and r["id"] == "d" + base36(ev[0]["seq"]), f"{r}")
+    before = srv.version()
+    r2 = srv.ok("decision.record", {"title": title}, a)
+    expect(r2["id"] == r["id"] and r2.get("duplicate") is True and srv.version() == before, f"{r2}")
+    d = srv.snapshot()["state"]["decisions"][r["id"]]
+    expect(d["status"] == "active" and d["by"] == a.id and d["topic"] == d["topic"].lower(), f"{d}")
+    expect(any(x["id"] == r["id"] for x in srv.ok("decision.list", {}, srv.reader())), "decision.list")
+    expect(srv.rpc("decision.record", {"title": "x", "supersedes": "dzzzzzzzz"}, a, validate=False).status == 400, "unknown supersedes")
+
+
+@check("M-DEC-2")
+def decision_statuses(srv):
+    op = Operator(srv)
+    a = srv.agent()
+    d = srv.ok("decision.record", {"title": srv.uniq("Use tabs")}, a)["id"]
+    before = srv.version()
+    r = srv.rpc("decision.status", {"id": d, "status": "maybe"}, op, validate=False)
+    expect(r.status == 400 and r.json.get("code") == "bad_param" and srv.version() == before, f"a bad status: {r!r}")
+    for st in ["revoked", "active", "rejected"]:
+        srv.ok("decision.status", {"id": d, "status": st}, op)
+        expect(srv.snapshot()["state"]["decisions"][d]["status"] == st, f"status {st}")
+
+
+@check("M-DEC-1")
+def superseding_and_contradicting(srv):
+    a, b = srv.agent(), srv.agent()
+    topic = srv.uniq("cache")
+    d1 = srv.ok("decision.record", {"title": srv.uniq("Cache in Redis"), "topic": topic, "choice": "redis"}, a)["id"]
+    before = srv.version()
+    srv.ok("decision.record", {"title": srv.uniq("Cache in memory"), "topic": topic, "choice": "memory"}, b)
+    opened = appended(srv, before, "conflict_opened")
+    expect(any(e["body"]["conflict"]["kind"] == "contradiction" for e in opened), f"two active choices on one topic opened no contradiction: {opened}")
+    d3 = srv.ok("decision.record", {"title": srv.uniq("Cache in Valkey"), "supersedes": d1}, a)["id"]
+    st = srv.snapshot()["state"]["decisions"]
+    expect(st[d1]["status"] == "superseded", f"{st[d1]}")
+    expect(st[d3]["status"] == "active", f"{st[d3]}")
+
+
+@check("M-MEM-1", "M-MEM-2", "ID-1")
+def memory(srv):
+    a = srv.agent()
+    word = srv.uniq("zebrafish")
+    title = f"The {word} parser needs UTF-8"
+    before = srv.version()
+    r = srv.ok("memory.remember", {"title": title, "body": "it reads bytes"}, a)
+    ev = appended(srv, before, "memory_stored")
+    expect(ev and r["id"] == "m" + base36(ev[0]["seq"]) and r["merged"] is False, f"{r}")
+    r2 = srv.ok("memory.remember", {"title": title, "body": "it reads bytes"}, a)
+    expect(r2["id"] == r["id"] and r2["merged"] is True, f"{r2}")
+    found = srv.ok("memory.recall", {"query": word}, a)
+    expect(any(m["id"] == r["id"] for m in found["memories"]), f"recall: {found}")
+    expect(srv.ok("memory.status", {"id": r["id"], "status": "archived", "reason": "x"}, a)["ok"], "archive")
+    expect(srv.snapshot()["state"]["memories"][r["id"]]["status"] == "archived", "status")
+    expect(srv.rpc("memory.status", {"id": r["id"], "status": "gone"}, a, validate=False).status == 400, "bad status")
+
+
+@check("M-MEM-3", "M-CONF-3")
+def object_kinds_apart_from_the_callers(srv):
+    a = srv.agent(kind="claude")
+    mems = lambda: srv.snapshot()["state"]["memories"]
+    m1 = srv.ok("memory.remember", {"title": srv.uniq("A gotcha about tabs"), "body": "x", "note_kind": "gotcha"}, a)["id"]
+    m2 = srv.ok("memory.remember", {"title": srv.uniq("An old-style gotcha"), "body": "y", "kind": "gotcha"}, a)["id"]
+    m3 = srv.ok("memory.remember", {"title": srv.uniq("A plain fact"), "body": "z"}, a)["id"]
+    got = mems()
+    expect([got[m]["kind"] for m in (m1, m2, m3)] == ["gotcha", "gotcha", "fact"], f"note kinds: {[got[m]['kind'] for m in (m1, m2, m3)]}")
+    for params, want in [({"conflict_kind": "schema"}, "schema"), ({"kind": "legacy"}, "legacy"), ({}, "issue")]:
+        refs = [srv.uniq("ref")]
+        x = srv.ok("conflict.open", dict(params, title="t", refs=refs), a)["id"]
+        c = srv.snapshot()["state"]["conflicts"][x]
+        expect(c["kind"] == want and c["key"] == f"manual:{want}:{refs[0]}", f"conflict kind {params}: {c}")
+
+
+@check("M-EDGE-1", "AUTH-C5")
+def edges(srv):
+    a = srv.agent()
+    x, y = srv.uniq("api:svc"), srv.uniq("api:client")
+    srv.ok("edge.add", {"from": y, "to": x, "rel": "uses"}, a)
+    edges = srv.snapshot()["state"]["edges"]
+    expect({"from": y, "rel": "uses", "to": x, "by": a.id} in edges, f"{[e for e in edges if e['from'] == y]}")
+    srv.ok("edge.remove", {"from": y, "to": x, "rel": "uses"}, a)
+    edges = srv.snapshot()["state"]["edges"]
+    expect(not [e for e in edges if e["from"] == y and e["to"] == x and e["rel"] == "uses"], "edge.remove")
+
+
+@check("M-NOTE-1", "M-NOTIFY-1", "M-NOTIFY-2")
+def a_note_and_its_notification(srv):
+    a, b, c = srv.agent(), srv.agent(), srv.agent()
+    before = srv.version()
+    srv.ok("note.send", {"to": b.id, "text": "please pull main"}, a)
+    notes = appended(srv, before, "note")
+    expect(len(notes) == 1 and notes[0]["body"]["to"] == b.id, f"{notes}")
+    told = [e["body"]["n"] for e in appended(srv, before, "notified")]
+    expect([n["agent"] for n in told] == [b.id], f"the note told {[n['agent'] for n in told]}")
+    n = told[0]
+    expect(n["kind"] == "directive" and n["severity"] == "high", f"{n}")
+    lst = b.notifications()
+    expect(any(x["id"] == n["id"] for x in lst) and all(x["agent"] == b.id and not x["acked"] for x in lst), f"{lst}")
+    expect(not any(x["id"] == n["id"] for x in c.notifications()), "another agent sees the notification")
+    expect(srv.ok("notify.ack", {"ids": [n["id"]]}, b)["acked"] == 1, "ack")
+    expect(not any(x["id"] == n["id"] for x in b.notifications()), "an acknowledged notification is still listed")
+    r = srv.rpc("note.send", {"to": srv.uniq("nobody"), "text": "x"}, a, validate=False)
+    expect(r.status == 400, f"a note to nobody: {r!r}")
+
+
+@check("M-NOTE-2", "AUTH-C5", "AUTH-L4")
+def an_agents_note_is_signed_by_the_agent(srv):
+    a, b = srv.agent(), srv.agent()
+    before = srv.version()
+    srv.ok("note.send", {"to": b.id, "text": "hello", "from": "someone else"}, a)
+    notes = appended(srv, before, "note")
+    expect(notes and notes[0]["body"]["from"] != "someone else" and notes[0]["actor"] == a.id, f"an agent signed its note as someone else: {notes}")
+
+
+@check("M-CONF-1", "M-CONF-2", "ID-1")
+def a_conflict(srv):
+    a, b = srv.agent(), srv.agent()
+    refs = [srv.uniq("ref")]
+    before = srv.version()
+    r = srv.ok("conflict.open", {"title": "two schemas", "refs": refs, "agents": [b.id]}, a)
+    ev = appended(srv, before, "conflict_opened")
+    expect(ev and r["id"] == "x" + base36(ev[0]["seq"]), f"{r}")
+    r2 = srv.ok("conflict.open", {"title": "again", "refs": refs}, a)
+    expect(r2["id"] == r["id"] and r2.get("duplicate") is True, f"{r2}")
+    srv.ok("conflict.resolve", {"id": r["id"], "note": "merged"}, b)
+    x = srv.snapshot()["state"]["conflicts"][r["id"]]
+    expect(x["status"] == "resolved" and x["resolved_by"] == b.id, f"{x}")
+    expect(srv.ok("conflict.resolve", {"id": r["id"]}, b).get("already") is True, "resolving twice")
+    expect(srv.rpc("conflict.resolve", {"id": "xzzzzzzzz"}, b, validate=False).status == 400, "unknown conflict")
+
+
+@check("M-CTL-1", "HOOK-6")
+def a_paused_agent_cannot_write(srv):
+    op = Operator(srv)
+    a = srv.agent()
+    srv.ok("agent.control", {"id": a.id, "paused": True, "reason": "conformance"}, op)
+    for tool, inp in [("Write", {"file_path": "/tmp/x", "content": "x"}), ("Bash", {"command": "ls"}), ("apply_patch", {"input": "*** Begin Patch\n*** Add File: notes.txt\n+x\n*** End Patch\n"}), ("apply_patch", {"input": "x"}), ("Edit", {})]:
+        r = a.hook("PreToolUse", tool_name=tool, tool_input=inp)
+        d = (r.json or {}).get("hookSpecificOutput", {})
+        expect(d.get("permissionDecision") == "deny", f"a paused agent's {tool} was not refused: {r!r}")
+    r = a.hook("PreToolUse", tool_name="Read", tool_input={"file_path": "/tmp/x"})
+    expect(((r.json or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny", f"a paused agent's read was refused: {r!r}")
+    srv.ok("agent.control", {"id": a.id, "paused": False}, op)
+    r = a.hook("PreToolUse", tool_name="Write", tool_input={"file_path": f"/conformance/{srv.run}/free.txt", "content": "x"})
+    expect(((r.json or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny", f"a resumed agent's write was refused: {r!r}")
+
+
+@check("M-CTL-1", "HTTP-4")
+def control_needs_one_agent(srv):
+    op = Operator(srv)
+    r = srv.rpc("agent.control", {"id": srv.uniq("nobody")}, op, validate=False)
+    expect(r.status == 400, f"pausing nobody: {r!r}")
+
+
+@check("ID-1")
+def ids_are_prefix_and_base36_seq(srv):
+    """Every id-bearing event in the log carries the id of its own seq."""
+    bad = []
+    for e in srv.events_since(max(0, srv.version() - 5000)):
+        b = e["body"]
+        want = "" + base36(e["seq"])
+        for kind, prefix, get in [
+            ("claim_acquired", "c", lambda b: b["claim"]["id"]),
+            ("task_created", "t", lambda b: b["task"]["id"]),
+            ("decision_recorded", "d", lambda b: b["decision"]["id"]),
+            ("memory_stored", "m", lambda b: b["memory"]["id"]),
+            ("conflict_opened", "x", lambda b: b["conflict"]["id"]),
+            ("notified", "n", lambda b: b["n"]["id"]),
+        ]:
+            if b["type"] == kind and get(b) != prefix + want:
+                bad.append((e["seq"], get(b)))
+    expect(not bad, f"(seq, id) pairs that do not match: {bad[:10]}")
+
+
+@check("HTTP-5", "RPC-2")
+def a_refused_call_appends_nothing(srv):
+    if srv.profile == "local":
+        cwd = f"/conformance/{srv.uniq('first-contact')}"
+        who = {"kind": "gemini", "cwd": cwd}
+        caller = None
+    else:
+        t, _ = srv.token("fresh", "agent")
+        who, caller = {}, Raw(t)
+    for method, p in [("intent.set", {}), ("task.create", {}), ("claim.acquire", {"resources": [srv.uniq("db:x")], "mode": "sometimes"}),
+                      ("task.update", {"id": "tzzzzzzzz", "status": "open"}), ("note.send", {"to": srv.uniq("nobody"), "text": "x"})]:
+        before = srv.version()
+        r = srv.rpc(method, {**who, **p}, caller, validate=False)
+        expect(r.status == 400, f"{method}: {r!r}")
+        expect(srv.version() == before, f"a refused {method} appended {[e['body']['type'] for e in srv.events_since(before)]}")
+    before = srv.version()
+    srv.ok("intent.set", {**who, "text": "first words"}, caller)
+    kinds = [e["body"]["type"] for e in srv.events_since(before)]
+    expect("intention" in kinds, f"{kinds}")
+    if srv.profile == "local":
+        steps = {e["ts"] for e in srv.events_since(before)}
+        expect(kinds[0] == "agent_seen" and len(steps) == 1, f"a first contact is registered with its call's step: {kinds}")
+
+
+@check("RPC-4")
+def secrets_never_reach_the_log(srv):
+    a = srv.agent()
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
+    before = srv.version()
+    srv.ok("intent.set", {"text": f"deploy with GITHUB_TOKEN={secret} and curl -H 'Authorization: Bearer {secret}'"}, a)
+    srv.ok("task.create", {"title": f"rotate {secret}"}, a)
+    raw = json.dumps(srv.events_since(before))
+    expect(secret not in raw, "a token reached the log")
+
+
+@check("RPC-2", profiles=("local",))
+def the_caller_is_found_by_kind_and_folder(srv):
+    cwd = f"/conformance/{srv.uniq('folder')}"
+    a = srv.agent("codex", cwd=cwd)
+    sub = srv.agent(parent=a, sub=srv.uniq("s"))
+    del sub
+    r = srv.ok("agent.whoami", {"kind": "codex", "cwd": cwd})
+    expect(r["agent"] == a.id, f"kind and cwd resolved to {r}, not the top-level session {a.id}")
+    r = srv.ok("agent.whoami", {"agent": a.id, "kind": "claude", "cwd": "/elsewhere"})
+    expect(r["agent"] == a.id, f"an explicit agent did not win: {r}")

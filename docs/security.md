@@ -87,8 +87,8 @@ answered by the local daemon and never reach the workspace. See
 ## How identity is bound
 
 - An `agent` token's identity comes from the token, never from what the request claims. The
-  server removes `by`, `from`, `force` and `others` from its requests, and the speaker is the
-  token name plus the declared kind.
+  server removes `by`, `force` and `others` from its requests, and a note's `from` (a note is
+  signed with the agent's own name), and the speaker is the token name plus the declared kind.
 - Names starting with `human` or `supervisor` (also "the human", "the supervisor") are reserved
   for operators. An agent token that tries to use one is refused.
 - An agent that lives on a machine (its working directory starts with `<machine>:/`) belongs to

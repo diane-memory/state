@@ -1,0 +1,368 @@
+# RPC methods (State protocol 0.1)
+
+A call is `POST /v1/rpc` (cloud: `/w/<ws>/v1/rpc`) with `{"method", "params"}`; the answer is
+`{"ok": true, "result"}` or `{"ok": false, "error"}` ([protocol.md §5](protocol.md#5-http-transport)).
+Each method's params and result have a JSON Schema in [`schemas/methods/`](schemas/methods/)
+(`<method>.json`, with `$defs.params` and `$defs.result`).
+
+Conventions in this file:
+
+- **Caller**: the parameters that say who calls, resolved as in [RPC-2]: `agent`, or `kind` and
+  `cwd`. Methods marked *caller* take them; they are not repeated in each table.
+- **Access**: *anyone*; *operator* (local: the operator key, [AUTH-L2]; cloud: an operator or
+  admin token, [AUTH-C2]); *admin* (cloud only).
+- **Durable**: the method answers only once its step is durable ([LOG-7]).
+- **Reads / Appends**: the parts of the state the method reads, and the event kinds it appends
+  itself (the reactor may add more in the same step, [LOG-5]).
+- Resources in parameters are resolved as in [protocol.md §4.1](protocol.md#41-resources-and-patterns).
+- Errors are 400 with a sentence; the error column lists the conditions, not the wording.
+
+Normative rules carry ids `M-<area>-<n>`; the conformance suite reports by them.
+
+## 1. Identity and session
+
+### `whoami`
+Answered by the transport ([AUTH-W1], [AUTH-L7], [AUTH-C8]). Access: anyone (also a signed-out
+browser). Result in both profiles: `{role: string, operator: bool, owner: string|null}`; local adds
+`{machine: string|null, local: true}` (`local` deprecated), cloud adds `{name: string}`.
+
+### `workspaces` *(local)*
+Result: array of `{key, name, url, version, default, machine?, projects?, queued?}`: the local
+workspace (`key: "local"`) and each connected cloud workspace.
+
+### `agent.whoami` — caller
+Result `{agent: string}`: the agent id the caller resolves to. Appends `agent_seen` when the caller
+is new ([RPC-2]).
+
+### `agents.list`
+Result: array of Agent: `{id, kind, name, session, cwd, repo, worktree, branch, status, first_seen,
+last_seen, intention, writes, paused, owner, owner_name}`. Reads: agents.
+
+### `intent.set` — caller
+| Param | | |
+|---|---|---|
+| `text` | string, required | What the agent is about to do |
+| `resources` | list of resources | What it will change |
+
+Result `{ok: true, notes: [string]}` (up to 5 pending notifications, rendered).
+Appends `intention` (source `declared`). Errors: `text` missing.
+- **[M-INTENT-1]** The agent's intention afterwards has this text and these resources (resolved).
+
+### `mcp.closed` — caller (`kind`, `cwd`)
+An MCP server's input closed. Ends the agent that exists only through that server (session
+`mcp<hash of cwd>`). Result `{ended: bool}`. Appends `agent_state` (`ended`). Access: cloud
+operator.
+
+## 2. Claims
+
+### `claim.acquire` — caller. Durable.
+| Param | | |
+|---|---|---|
+| `resources` | list of patterns, required | What to claim |
+| `mode` | `exclusive` (default) or `shared` | |
+| `ttl_s` | integer | Lease length, clamped to [30, 86400]; default the server's lease (agents) or 4 h (operators) |
+| `reason` | string | Shown to others |
+| `force` | bool | Skip the check: operators only ([LOCK-3]) |
+| `retry` | any | Present: a refusal appends no `claim_blocked` |
+
+Result when granted: `{granted: true, claims: [id], expires_in_s, lease: bool, notes: [string],
+advisory?: [string], note?: string}`. `advisory` lists the resources that are not serial: the
+claim informs and stops nobody there. When refused: `{granted: false, denied: [{resource,
+held_by, claim, mode, reason, expires_in_min, renewed_while_active}], next: string}`.
+Reads: claims, agents (families). Appends: `claim_released` (`renewed`) and `claim_acquired` per
+resource when granted; `claim_blocked` per blocking claim when refused. Errors: `resources`
+missing or empty; `mode` not `exclusive`/`shared`.
+
+- **[M-CLAIM-1]** Granted exactly when no held claim blocks any of the resources ([LOCK-1]); all
+  or nothing ([LOCK-2]).
+- **[M-CLAIM-2]** A granted call returns one claim id per resource, each `c<base36 seq>` of its
+  `claim_acquired` event ([ID-1]); afterwards each claim is in the table with the caller as agent,
+  the given mode and reason, and `expires = created + ttl`.
+- **[M-CLAIM-3]** A refused call names every blocking claim in `denied`, and changes no claim.
+
+### `claim.release` — caller. Durable.
+| Param | | |
+|---|---|---|
+| `ids` | list of claim ids | |
+| `resources` | list of patterns | Claims whose `resource` equals one of these |
+| `others` | bool | Release another agent's claims (an operator acting through an agent) |
+| `reason` | string | Required with `others` (unless `by` is given) |
+| `by` | string | An operator releasing anyone's claims (operators only, [AUTH-L4]) |
+
+Releases the matching claims of the caller's session family; with neither `ids` nor `resources`,
+all of them. With `others` or `by`, matching claims of anyone; `others` without `by` releases
+nothing unless `ids` or `resources` name what. Result `{released: n}`. Appends `claim_released`
+per claim (`by`: the caller or `by`; `reason` default `released`). Errors: `others` without
+`reason` or `by`.
+
+- **[M-CLAIM-4]** After `claim.release`, the released claims are gone from the table and the
+  resources may be claimed by others.
+- **[M-CLAIM-5]** Without `others`/`by`, a caller releases only its own family's claims.
+
+### `lock.freeze` — operator. Durable.
+Params: `resources` (required), `reason`, `ttl_s` (default 4 h), `as` (an agent whose worktree
+resolves paths). A claim by the operator identity (`by`, or the caller as operator), mode
+`exclusive`, with force. Result: as `claim.acquire`.
+
+- **[M-FREEZE-1]** A freeze binds every resource it covers, code files included ([RES-4]): other
+  agents' claims on them are refused and their edits are refused ([LOCK-6]).
+
+## 3. Tasks
+
+### `task.create` — caller. Durable.
+| Param | | |
+|---|---|---|
+| `title` | string, required | |
+| `detail` | string | |
+| `assignee` | agent id | The task starts `claimed` by it |
+| `deps` | list of task ids | |
+| `resources` | list of resources | |
+| `idem` | string | Idempotency key ([LOG-6]) |
+
+Status: `blocked` if a dependency is not `done`, else `claimed` if `assignee`, else `open`.
+Result `{id: string|null, duplicate: bool}`. Appends `task_created`. Errors: `title` missing.
+- **[M-TASK-1]** The new task's id is `t<base36 seq>` ([ID-1]); a second call with the same
+  `idem` appends nothing and answers `duplicate: true`.
+
+### `task.claim` — caller. Durable.
+Params: `id` (required). Atomically: if the task is `open` and every dependency is `done`, it
+becomes `claimed` by the caller. Result `{claimed: true, id, title, detail}` or
+`{claimed: false, reason: string}`. Appends `task_changed`.
+- **[M-TASK-2]** Of concurrent `task.claim` calls on one open task, exactly one answers
+  `claimed: true`.
+- **[M-TASK-3]** A task with a dependency that is not `done`, or that is not `open`, is not
+  claimed.
+
+### `task.update` — caller. Durable.
+| Param | | |
+|---|---|---|
+| `id` | task id, required | |
+| `status` | `open`, `claimed`, `done`, `cancelled` or `blocked` | |
+| `assignee` | agent id, label, `me`/`self`, or `""` to clear | `open` always clears it |
+| `note` | string | |
+
+Result `{ok: true, locks_released?: n}`. Appends `task_changed`, and `claim_released` for the
+holder family's leases when the task ends (`done`, `open`, `cancelled`) and the family holds no
+other claimed task. Any caller may update any task (OPEN_QUESTIONS Q8). Errors: bad status; unknown task; `done` on a task already `done`; unknown
+assignee.
+- **[M-TASK-4]** Marking a task `done` twice is refused the second time.
+
+### `task.list`
+Params: `status` (filter). Result: array of Task.
+
+### `task.text` — caller
+Result `{text}`: the task list as short lines for an agent (informative).
+
+## 4. Decisions
+
+### `decision.record` — caller. Durable.
+| Param | | |
+|---|---|---|
+| `title` | string, required | |
+| `rationale`, `topic`, `choice` | string | `topic` is stored lowercased |
+| `scope` | list of resources | |
+| `evidence` | list of strings | |
+| `supersedes` | decision id | |
+
+Result `{id, conflicts: [string]}`, or `{id, duplicate: true}` when an active decision has the
+same title (by fingerprint). Appends `decision_recorded`; the reactor marks a superseded decision
+`superseded` and opens a `contradiction` conflict for an active decision with the same topic and
+another choice. Errors: `title` missing; `supersedes` unknown.
+- **[M-DEC-1]** The id is `d<base36 seq>`; recording the same title again answers the first id
+  with `duplicate: true` and appends nothing.
+
+### `decision.status` — operator. Durable.
+Params: `id`, `status` (required: `active`, `superseded`, `revoked` or `rejected`). Result
+`{ok: true}`. Appends `decision_status`. Errors: bad status; unknown decision.
+- **[M-DEC-2]** A status outside those four is refused (`bad_param`) and appends nothing; an
+  allowed one becomes the decision's status.
+
+### `decision.list`
+Params: `all` (bool; default only `active`). Result: array of Decision, in reverse order of
+their ids as strings.
+
+## 5. Memory
+
+### `memory.remember` — caller. Durable.
+| Param | | |
+|---|---|---|
+| `title` | string, required | Clipped to 120 characters |
+| `body` | string | Clipped to 1200 |
+| `keywords` | list | |
+| `note_kind` | string | The note's kind (`fact`, `gotcha`, …). Default `fact` |
+| `kind` | string | *Deprecated* as the note's kind, used when `note_kind` is absent; it also names the caller's kind (RPC-2). Removed in 0.2 |
+| `anchors` | list of resources | Anchored to their current contract |
+| `derived_from` | list | |
+| `importance` | 0–5 | Default 3 |
+
+Result `{id, merged: false}`, or `{id, merged: true, similarity}` when a live note is close
+enough (it is confirmed instead). Appends `memory_stored` or `memory_confirmed`.
+- **[M-MEM-1]** A new note's id is `m<base36 seq>`; remembering the same title and body again
+  answers the same id with `merged: true`.
+
+### `memory.recall`
+Params: `query`, `limit` (default 8), `all` (include invalid and archived). Result
+`{memories: [{id, title, body, status, why_stale, score, by, anchors}], decisions: [{id, title,
+rationale}]}`.
+- **[M-MEM-2]** A live note whose title shares words with the query is found.
+- **[M-MEM-3]** The note's kind is `note_kind` when given, else the deprecated `kind`, else `fact`.
+  A server MUST accept both names in 0.1. A client SHOULD send `note_kind`.
+
+### `memory.status` — caller. Durable.
+Params: `id`, `status` (`active`, `stale`, `invalid`, `archived`; required), `reason`. `active`
+re-anchors the note to the current contracts. Result `{ok: true}`. Appends `memory_status`.
+Errors: bad status; unknown note.
+
+## 6. Dependencies
+
+### `edge.add`, `edge.remove` — caller. Durable.
+Params: `from`, `to` (resources, required), `rel` (default `depends_on`). Result `{ok: true}`.
+Appends `edge_set`.
+- **[M-EDGE-1]** After `edge.add` the state's edges hold `{from, rel, to, by: caller}`; after
+  `edge.remove`, none with that `from`, `rel`, `to`.
+
+### `deps.of` — caller
+Params: `resource` (required). Result `{resource, depends_on: [{resource, via}], dependents:
+[{resource, via}]}` from the code index (imports, HTTP calls).
+
+## 7. Notifications and notes
+
+### `notify.list` — caller
+Result: array of the caller's unacknowledged Notifications, most severe first, then newest.
+- **[M-NOTIFY-1]** Lists exactly the caller's notifications that are not acknowledged.
+
+### `notify.ack` — caller
+Params: `ids` (default: all pending). Result `{acked: n}`. Appends `acked`.
+- **[M-NOTIFY-2]** Acknowledged notifications no longer appear in `notify.list`.
+
+### `note.send` — caller. Durable.
+| Param | | |
+|---|---|---|
+| `text` | string, required | |
+| `to` | agent id or label; `all`/`everyone` (default); `human` | |
+| `all_matching` | bool | Send to every agent `to` matches |
+| `from` | string | Operators only: speak as this |
+| `by` | string | Operators only |
+
+Result `{ok: true, text}`. Appends one `note` per recipient (`to: null` for everyone,
+`"human"` for the human). Errors: `text` missing; `to` matches no active agent; `to` matches
+several and `all_matching` is not set.
+- **[M-NOTE-1]** A note to one agent makes a `directive` notification for that agent only,
+  severity `high`.
+- **[M-NOTE-2]** An agent's note carries the agent's own label as `from`, and the step's actor is
+  the agent: only operators set `from` (local: with the operator key, [AUTH-L4]; cloud: an
+  operator token, [AUTH-C5]). A reserved `from` without the key is refused ([AUTH-L3]); any other
+  is dropped.
+
+## 8. Conflicts
+
+### `conflict.open` — caller. Durable.
+Params: `title` (required), `detail`, `conflict_kind` (default `issue`; `kind` is accepted in its
+place and *deprecated*, since it also names the caller's kind), `severity` (default `warn`),
+`agents` (others involved), `resources`, `refs`. The key is `manual:<conflict kind>:<refs joined
+by ,>`. Result `{id}`, or `{id, duplicate: true}` when a conflict with
+that key is open. Appends `conflict_opened`.
+- **[M-CONF-1]** The id is `x<base36 seq>`; opening the same kind and refs while it is open
+  answers the same id with `duplicate: true`.
+
+### `conflict.resolve` — caller. Durable.
+Params: `id` (required), `note`. Result `{ok: true}`, or `{ok: true, already: true}` if it was
+not open. Appends `conflict_resolved`. Errors: unknown conflict.
+- **[M-CONF-2]** Afterwards the conflict's status is `resolved`, with `resolved_by` the caller.
+- **[M-CONF-3]** The conflict's kind is `conflict_kind` when given, else the deprecated `kind`,
+  else `issue`. A server MUST accept both names in 0.1.
+
+## 9. Interventions (operator)
+
+### `agent.control` — operator. Durable.
+Params: `id` (agent id or label, required), `paused` (bool, default true), `reason`, `by`.
+Result `{ok: true, text}`. Appends `agent_control`. Errors: no active agent matches; several
+match.
+- **[M-CTL-1]** A paused agent's writes are refused by its hooks ([HOOK-6]) until it is resumed.
+
+### `agent.wake` — operator
+Params: `id`, `text`. Starts the agent's tool again (local) or asks its edge to (cloud: appends
+`wake` with phase `requested`). Out of scope beyond its access rule.
+
+### `attention.snooze` — operator. Durable.
+Params: `id` (attention item, required), `hours` (default 4, clamped to [0.1, 336]). Result
+`{ok: true}`. Appends `snoozed`.
+
+## 10. Cloud administration (admin)
+
+### `token.create` *(cloud)* — operator; role `admin` needs an admin
+Params: `name` (slugged), `role` (`agent` default, `operator`, `admin`), `ttl_days` (0–3650; 0 =
+no expiry). Result `{token, name, role, workspace, join}`.
+### `token.list` *(cloud)* — admin
+Result `{tokens: [{id, name, role, owner, created, last_used, expires, revoked}]}`; never secrets.
+### `token.revoke` *(cloud)* — admin
+Params: `id` (a prefix of at least 4 characters of the token's id) or `name`. Result
+`{revoked: n}`.
+- **[M-TOKEN-1]** A revoked token is refused from then on ([AUTH-C1]).
+
+## 11. The log and waiting
+
+### `log.after`
+Params: `since` (default 0), `limit` (default 2000, max 10000). Result `{events: [Event],
+version, boot}`: the events with `seq > since` in order, only those durable; `version` is the
+last durable `seq`; `boot` identifies the server's start (ms).
+- **[M-LOG-1]** The events are contiguous from `since + 1` and each validates ([LOG-2]);
+  `version` is at least the last event's `seq`.
+
+### `log.snapshot`
+Result `{state, version, boot}`: the whole folded state (the `State` structure: `version,
+owners, agents, claims, tasks, decisions, memories, edges, worktrees, commits, conflicts,
+notifications, touches, files, notes, contract_changes, snoozed`), after waiting for durability.
+- **[M-LOG-2]** `state.version` equals `version` and the `seq` of the last event in the log.
+
+### `state.wait` — caller
+Params: `since` (default 0), `timeout_s` (default 25, max 55; remote MCP: max 10), `events`
+(bool). Holds the request until the version passes `since` or the timeout. Result with
+`events`: as `log.after`; else `{version, changes: [string], total, attention: n}`.
+The `version` it reports is durable ([LOG-10]): `log.after` holds every event up to it.
+- **[M-WAIT-1]** If the version is already past `since`, it answers at once; otherwise it answers
+  within a bounded time after the next step, or at the timeout.
+
+### `state.changes` — caller
+Params: `since`. Result `{version, since, changes: [string], total}`: one line per event after
+`since` that concerns the caller (informative wording; at most the last 40 lines).
+
+### `state.sync` — caller
+Params: `since` (optional). Delivers the caller's pending notifications (and acknowledges them,
+[HOOK-9]) and summarizes changes since `since`. Result `{version, agent, text}`. Appends `acked`.
+
+### `events`
+Params: `before`, `limit` (default 100, max 5000), `since_ms`. Result: array of `{seq, ts, actor,
+kind, text, agent, repo, cause}`, newest first, without `acked`, `snoozed`, `claim_renewed`.
+
+## 12. Hooks over RPC
+
+### `hook` — anyone locally; operator in the cloud
+Params: `kind` (required), `payload` (the hook payload). Result `{reply: string}`: what
+`/v1/hook/<kind>` would answer.
+
+## 13. Views (results informative)
+
+These answer people and agents with text or with views for State's dashboard. Their names,
+parameters and the top-level shape of their results are as given; the content is not normative.
+
+| Method | Params | Result |
+|---|---|---|
+| `state.snapshot` | — | The dashboard's view of the workspace (`version`, `agents`, `claims`, `tasks`, `labels`, `impact`, …) |
+| `state.overview` | caller | `{text, version}` |
+| `state.report` | `format` (`json` for the snapshot) | `{text}` |
+| `state.graph` | — | The dependency graph view |
+| `state.value` | `days` | What State did for the team, counted from the log |
+| `digest` | `agent`, `period`, `format` (`text`) | `{text, …}` |
+| `attention` | `all`, `format` (`text`) | `{items: [{kind, severity, title, detail, actions}]}` or `{text, count}` |
+| `events.search` | `query`, `type`, `agent`, `period` | `{text}` |
+| `view.agent` | `id` | One agent in detail |
+| `view.file` | caller, `resource` | One file in detail |
+| `branch.report` | `branch` or `agent` | `{text}` |
+| `branch.log` *(local)* | `worktree` | `{worktree, base, ahead, behind, base_recent}` |
+| `branch.diff` *(local)* | `worktree` or `agent` | `{worktree, branch, name, agent, stat, patch, truncated, untracked}` |
+| `repo.scan` *(local)* | `cwd` (required) | Indexes every worktree of the repository: `{project, worktrees, files, links, examples}`; appends what git scanning finds |
+| `feed.take` | `seat` or `cwd`, `mode`, `every_min`, `open` | `{text, messages, fyi, version}` |
+| `metrics` | — | Counters |
+| `traces` | `agent` | Recent hook traces |
+| `debug.hooks` | — | The shapes of recent hook payloads |

@@ -1,0 +1,68 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/claim.release.json",
+ "title": "State protocol 0.1: claim.release",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "ids": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "resources": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "others": {
+     "type": "boolean"
+    },
+    "reason": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    }
+   }
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "released": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "released"
+   ]
+  }
+ }
+}

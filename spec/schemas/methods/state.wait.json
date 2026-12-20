@@ -1,0 +1,83 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/state.wait.json",
+ "title": "State protocol 0.1: state.wait",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "since": {
+     "type": "integer"
+    },
+    "timeout_s": {
+     "type": "integer"
+    },
+    "events": {
+     "type": "boolean"
+    }
+   }
+  },
+  "result": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "version": {
+       "type": "integer"
+      },
+      "changes": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "total": {
+       "type": "integer"
+      },
+      "attention": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "version",
+      "changes",
+      "total",
+      "attention"
+     ]
+    },
+    {
+     "type": "object",
+     "properties": {
+      "events": {
+       "type": "array",
+       "items": {
+        "$ref": "https://github.com/diane-memory/state/spec/schemas/event.schema.json"
+       }
+      },
+      "version": {
+       "type": "integer"
+      },
+      "boot": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "events",
+      "version",
+      "boot"
+     ]
+    }
+   ]
+  }
+ }
+}

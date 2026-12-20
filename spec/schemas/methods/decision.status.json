@@ -1,0 +1,51 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/diane-memory/state/spec/schemas/methods/decision.status.json",
+ "title": "State protocol 0.1: decision.status",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "status": {
+     "enum": [
+      "active",
+      "superseded",
+      "revoked",
+      "rejected"
+     ]
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "status"
+   ]
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "ok": {
+     "const": true
+    }
+   },
+   "required": [
+    "ok"
+   ]
+  }
+ }
+}

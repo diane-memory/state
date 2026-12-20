@@ -107,6 +107,30 @@ fn change_then_dependency() {
 }
 
 #[test]
+fn a_first_contact_can_claim_and_an_unknown_id_cannot() {
+    let f = fixture("fc");
+    // an MCP-only agent whose first call is a claim: it is registered with the claim's step
+    let before = f.engine.version();
+    let r = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "cursor", "cwd": f.a, "resources": ["db:first"]})).unwrap();
+    assert_eq!(r["granted"], json!(true), "{r}");
+    let (holder, seen) = f.engine.read(|s| {
+        let c = s.claims.values().find(|c| c.resource == "db:first").map(|c| c.agent.clone()).unwrap();
+        let seen = s.agents.get(&c).map(|a| (a.kind.clone(), a.status.clone()));
+        (c, seen)
+    });
+    assert!(matches!(&seen, Some((k, st)) if k == "cursor" && st != "ended"), "the claimant {holder} was not registered: {seen:?}");
+    let steps: std::collections::BTreeSet<i64> = f.engine.history_before(u64::MAX / 2, 50).iter().filter(|e| e.seq > before).map(|e| e.ts).collect();
+    assert_eq!(steps.len(), 1, "registration and claim are one step");
+    // an id no session registered, and a kind without a working directory, are refused
+    let before = f.engine.version();
+    for p in [json!({"agent": "cursor-nobody", "resources": ["db:x"]}), json!({"kind": "cursor", "resources": ["db:x"]})] {
+        let e = crate::rpc::call(&f.engine, "claim.acquire", &p).unwrap_err();
+        assert!(e.starts_with("unknown agent"), "{p}: {e}");
+    }
+    assert_eq!(f.engine.version(), before, "a refused claim appended events");
+}
+
+#[test]
 fn claims_are_exclusive_and_survive_restart() {
     let f = fixture("cl");
     let a = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
@@ -213,7 +237,7 @@ fn postgres_log_round_trip() {
     let t = crate::rpc::call(&engine, "task.create", &json!({"agent": "human", "title": "two", "idem": "k1"})).unwrap();
     let dup = crate::rpc::call(&engine, "task.create", &json!({"agent": "human", "title": "two", "idem": "k1"})).unwrap();
     assert_eq!(dup["duplicate"], json!(true), "{t} {dup}");
-    let claim = crate::rpc::call(&engine, "claim.acquire", &json!({"agent": "a", "resources": ["doc:x"]})).unwrap();
+    let claim = crate::rpc::call(&engine, "claim.acquire", &json!({"agent": "human", "resources": ["doc:x"]})).unwrap();
     assert_eq!(claim["granted"], json!(true));
     let version = engine.version();
     drop(engine);
