@@ -190,7 +190,18 @@ pub async fn rpc_body(e: St, body: Value) -> Response {
     }
 }
 
-async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, body: Bytes) -> Response {
+/// Whether a hook call may come from this request. Hook clients (`state-hook`, `state hook`)
+/// send JSON; a web page can't: a cross-site POST without a CORS preflight may only be
+/// `text/plain`, a form or multipart, and a browser marks its requests with `Sec-Fetch-Site`.
+fn hook_allowed(h: &axum::http::HeaderMap) -> bool {
+    let json = hv(h, "content-type").map(|t| t.trim().to_ascii_lowercase().starts_with("application/json")).unwrap_or(false);
+    json && !from_browser(h)
+}
+
+async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, headers: axum::http::HeaderMap, body: Bytes) -> Response {
+    if !hook_allowed(&headers) {
+        return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "hooks are JSON from a hook client"}))).into_response();
+    }
     let out = tokio::task::spawn_blocking(move || {
         let e = hub.for_hook(&body);
         let out = crate::hooks::handle(&e, &kind, &body);
@@ -317,5 +328,30 @@ mod tests {
         let c = r.headers()["set-cookie"].to_str().unwrap().to_string();
         // same name and path as the cookie `session` sets, or the browser would keep that one
         assert!(r.status() == 200 && c.starts_with("state_op=; Path=/;") && c.contains("Max-Age=0"), "{c}");
+    }
+}
+
+#[cfg(test)]
+mod hook_guard_test {
+    use axum::http::HeaderMap;
+
+    fn h(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        for (k, v) in pairs {
+            m.insert(*k, v.parse().unwrap());
+        }
+        m
+    }
+
+    #[test]
+    fn hooks_come_from_hook_clients_not_web_pages() {
+        assert!(super::hook_allowed(&h(&[("content-type", "application/json")])));
+        assert!(super::hook_allowed(&h(&[("content-type", "application/json; charset=utf-8")])));
+        // what a page can send without a preflight
+        assert!(!super::hook_allowed(&h(&[("content-type", "text/plain")])));
+        assert!(!super::hook_allowed(&h(&[("content-type", "application/x-www-form-urlencoded")])));
+        assert!(!super::hook_allowed(&h(&[])));
+        // a browser, whatever it claims to send
+        assert!(!super::hook_allowed(&h(&[("content-type", "application/json"), ("sec-fetch-site", "cross-site")])));
     }
 }
