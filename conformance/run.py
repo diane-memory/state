@@ -24,7 +24,7 @@ from stateconf import checks_hooks, checks_locks, checks_log, checks_remote, che
 from stateconf.schema import Schemas  # noqa: E402
 
 VERSION = "0.1"
-REQ = re.compile(r"\*\*\[((?:(?:LOG|ID|RES|LOCK|HTTP|RPC|MCP|HOOK|EDGE|G-[A-Z]+|M-[A-Z]+)-|AUTH-[LC])\d+)\]\*\*")
+REQ = re.compile(r"\*\*\[((?:(?:LOG|ID|RES|LOCK|HTTP|RPC|MCP|HOOK|EDGE|G-[A-Z]+|M-[A-Z]+)-|AUTH-[LCW])\d+)\]\*\*")
 ORDER = ["LOG", "ID", "RES", "LOCK", "HTTP", "AUTH", "RPC", "MCP", "HOOK", "EDGE", "M", "G"]
 
 

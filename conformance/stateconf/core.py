@@ -165,9 +165,8 @@ class Server:
         return self.url.split("/w/")[1].strip("/") if "/w/" in self.url else None
 
     def health(self):
-        if self.profile == "cloud":
-            return http("GET", self.root + "/healthz", timeout=5)
-        return http("GET", self.url + "/v1/health", timeout=5)
+        h = {"Authorization": f"Bearer {self.cfg.token}"} if self.profile == "cloud" else {}
+        return http("GET", self.url + "/v1/health", headers=h, timeout=5)
 
     def wait_up(self, seconds=30):
         until = time.time() + seconds

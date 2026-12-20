@@ -57,7 +57,8 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(bod
     if body.get("method").and_then(|m| m.as_str()) == Some("whoami") {
         let machine = hub.spaces.iter().find(|s| Arc::ptr_eq(&s.engine, &e)).map(|s| s.machine.clone());
         let owner = machine.as_ref().and_then(|m| e.read(|s| s.agents.values().find(|a| a.cwd.starts_with(&format!("{m}:")) && a.owner.is_some()).and_then(|a| a.owner.clone())));
-        return Json(json!({"ok": true, "result": {"machine": machine, "owner": owner, "local": true, "operator": is_operator(&hub, &headers)}})).into_response();
+        let op = is_operator(&hub, &headers);
+        return Json(json!({"ok": true, "result": {"machine": machine, "owner": owner, "local": true, "operator": op, "role": if op { "operator" } else { "agent" }}})).into_response();
     }
     rpc_body(e, body).await
 }

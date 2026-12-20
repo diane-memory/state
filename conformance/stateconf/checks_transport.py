@@ -79,11 +79,15 @@ def health(srv):
     expect(r.status == 200 and r.json.get("ok") is True, f"{r!r}")
     expect(r.json.get("protocol") == srv.cfg.version, f"the server speaks protocol {r.json.get('protocol')!r}, not {srv.cfg.version}")
     expect(isinstance(r.json.get("skipped_events"), int), f"no skipped_events count: {r!r}")
+    expect(isinstance(r.json.get("version"), int), f"no version: {r!r}")
+    expect(r.json["version"] >= srv.version() - 50, f"health version {r.json['version']} far behind the log")
     if srv.profile == "local":
-        expect(isinstance(r.json.get("version"), int) and isinstance(r.json.get("workspaces"), int), f"{r!r}")
-        expect(r.json["version"] >= srv.version() - 50, f"health version {r.json['version']} far behind the log")
+        expect(isinstance(r.json.get("workspaces"), int), f"{r!r}")
     else:
-        expect(isinstance(r.json.get("workspaces_open"), int) and isinstance(r.json.get("storage"), str), f"{r!r}")
+        anon = http("GET", srv.url + "/v1/health", timeout=5)
+        expect(anon.status == 401, f"a workspace's health without a token: {anon!r}")
+        old = http("GET", srv.root + "/healthz", timeout=5)
+        expect(old.status == 200 and old.json.get("protocol") == srv.cfg.version, f"/healthz (deprecated): {old!r}")
 
 
 @check("HTTP-7")
@@ -206,13 +210,13 @@ def the_dashboard_session(srv):
     expect(r.status == 200 and c.startswith("state_op=;") and "Max-Age=0" in c, f"{r!r} {c}")
 
 
-@check("AUTH-L7", profiles=("local",))
+@check("AUTH-L7", "AUTH-W1", profiles=("local",))
 def whoami_local(srv):
     r = srv.ok("whoami")
-    expect(r["local"] is True and r["operator"] is False, f"{r}")
+    expect(r["local"] is True and r["operator"] is False and r["role"] == "agent" and "owner" in r, f"{r}")
     if srv.cfg.operator_key:
         r = srv.ok("whoami", {}, Operator(srv))
-        expect(r["operator"] is True, f"{r}")
+        expect(r["operator"] is True and r["role"] == "operator", f"{r}")
 
 
 # ------------------------------------------------------------------ cloud: tokens and roles
@@ -341,13 +345,13 @@ def only_admins_manage_tokens(srv):
     expect(r.status == 401, f"a revoked token still works: {r!r}")
 
 
-@check("AUTH-C8", profiles=("cloud",))
+@check("AUTH-C8", "AUTH-W1", profiles=("cloud",))
 def whoami_cloud(srv):
     r = srv.ok("whoami", {}, Admin(srv))
-    expect(r["role"] == "admin" and isinstance(r["name"], str), f"{r}")
+    expect(r["role"] == "admin" and r["operator"] is True and isinstance(r["name"], str) and "owner" in r, f"{r}")
     t, name = srv.token("who", "agent")
     r = srv.ok("whoami", {}, Raw(t))
-    expect(r["role"] == "agent" and r["name"] == name, f"{r}")
+    expect(r["role"] == "agent" and r["operator"] is False and r["name"] == name, f"{r}")
 
 
 @check("AUTH-C9", profiles=("cloud",))

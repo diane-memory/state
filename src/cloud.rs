@@ -799,7 +799,7 @@ async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
     let method = body["method"].as_str().unwrap_or("").to_string();
     // who is looking: the dashboard's "Mine" filter
     if method == "whoami" {
-        return Json(json!({"ok": true, "result": {"owner": info.owner, "name": info.owner_name.clone().unwrap_or(info.name.clone()), "role": info.role}})).into_response();
+        return Json(json!({"ok": true, "result": {"owner": info.owner, "name": info.owner_name.clone().unwrap_or(info.name.clone()), "role": info.role, "operator": info.role != "agent"}})).into_response();
     }
     if let Err(m) = c.authorize(&e, &ws, &info, &method, &mut body["params"]) {
         return deny(StatusCode::FORBIDDEN, &m);
@@ -1219,6 +1219,16 @@ async fn download(Path(file): Path<String>) -> Response {
     }
 }
 
+/// One workspace's health, in the shape of the local `/v1/health` (spec HTTP-6), for a token of it.
+async fn ws_health(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
+    match tokio::task::block_in_place(|| gate_sync(&c, &ws, &headers, &q, true)) {
+        Ok((e, _)) => Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "version": e.durable_seq(), "skipped_events": e.skipped})).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// The server's health, across workspaces (for its operators; spec HTTP-6 deprecates it as the
+/// protocol's health in favour of `/w/<ws>/v1/health`).
 async fn health(AxState(c): AxState<St>) -> Json<Value> {
     let (open, skipped) = {
         let engines = c.engines.lock().unwrap();
@@ -1264,6 +1274,7 @@ pub fn router(c: St) -> Router {
         .route("/w/:ws/v1/edge/:what", post(edge_call).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
         .route("/w/:ws/v1/session", post(session).delete(end_session))
         .route("/w/:ws/v1/stream", get(stream))
+        .route("/w/:ws/v1/health", get(ws_health))
         .route("/w/:ws/mcp", post(mcp))
         .layer(axum::middleware::from_fn_with_state(c.clone(), limit))
         .with_state(c)

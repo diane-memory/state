@@ -273,8 +273,9 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
 | cloud | `/w/<ws>/v1/edge/<push\|manifest\|files>` | POST | Edge protocol (section 10) |
 | cloud | `/w/<ws>/v1/session` | POST, DELETE | Trade a token for a cookie; forget it |
 | cloud | `/w/<ws>/v1/stream` | GET | Server-sent events |
+| cloud | `/w/<ws>/v1/health` | GET | Health of the workspace (a token of it) |
 | cloud | `/w/<ws>/mcp` | POST | Remote MCP (section 8) |
-| cloud | `/healthz` | GET | Health of the server |
+| cloud | `/healthz` | GET | Health of the server (*deprecated* as the protocol's health, HTTP-6) |
 
 A workspace id (cloud) is 3 to 48 characters of lowercase ASCII letters, digits and `-`, not
 starting with `-`.
@@ -303,11 +304,14 @@ starting with `-`.
   the step may have been decided. A caller met for the first time (RPC-2) is registered with the
   call's own step, or not at all if the call is refused. (On an edge, a call forwarded to the
   cloud registers its caller locally first, so that the cloud knows the agent.)
-- **[HTTP-6]** `GET /v1/health` *(local)* answers 200 with `{"ok": true, "protocol": "0.1",
-  "version": <seq>, "workspaces": <n>, "skipped_events": <n>}`, where `version` is the local
-  workspace's version and `skipped_events` counts events the server could not decode at start
-  (LOG-3). *(cloud)* `GET /healthz` answers 200 with `{"ok": true, "protocol": "0.1",
-  "workspaces_open": <n>, "skipped_events": <n>, "storage": <string>}`.
+- **[HTTP-6]** `GET <base>/v1/health` answers 200 with `{"ok": true, "protocol": "0.1",
+  "version": <seq>, "skipped_events": <n>}` in both profiles, where `version` is the workspace's
+  durable version (LOG-10) and `skipped_events` counts events the server could not decode at
+  start (LOG-3). *(local)* It needs no credential and adds `workspaces` (how many it serves).
+  *(cloud)* It needs a token of the workspace (401 without one, as for RPC). The cloud's
+  server-wide `GET /healthz` (`{"ok": true, "protocol", "workspaces_open", "skipped_events",
+  "storage"}`) stays for the server's operators and is *deprecated* as the protocol's health: a
+  client SHOULD use `<base>/v1/health`.
 - **[HTTP-9]** Every health answer MUST carry `protocol`, the `MAJOR.MINOR` version of this
   specification the server implements. A client SHOULD refuse to work with a server whose major
   version it does not know.
@@ -349,8 +353,9 @@ the dashboard and an operator's MCP server present it; agents do not have it.
 - **[AUTH-L6]** `POST /v1/session` with `X-State` and `Authorization: Bearer <operator key>` sets
   the cookie `state_op` (HttpOnly, SameSite=Strict, Path=/); with a wrong key it answers 403.
   `DELETE /v1/session` with `X-State` clears it; without `X-State` it answers 403.
-- **[AUTH-L7]** `whoami` answers `{"machine", "owner", "local": true, "operator": <bool>}`, where
-  `operator` says whether the request presented the key.
+- **[AUTH-L7]** `whoami` answers the common core of section 6.3 (`role` `operator` with the key,
+  else `agent`; `operator` says whether the request presented the key) and `{"machine",
+  "local": true}`. `local` is *deprecated*: the profile says it.
 
 In the local profile an agent names itself (`agent`, or `kind` and `cwd`): every process of the
 machine's user is trusted to say which session it is. Only the operator's powers are guarded.
@@ -387,10 +392,18 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
 - **[AUTH-C7]** Only an admin token may call `token.list` and `token.revoke`, and only an admin may
   create a token with role `admin`. A token whose role is none of `agent`, `operator`, `admin`
   MUST be refused everything.
-- **[AUTH-C8]** `whoami` answers `{"owner", "name", "role"}` for the token.
+- **[AUTH-C8]** `whoami` answers the common core of section 6.3 for the token (`role` its role,
+  `operator` true unless it is `agent`) and `name`.
 - **[AUTH-C9]** A hook (`/w/<ws>/v1/hook/<kind>`) and remote MCP (`X-State-Kind`) with a reserved
   kind, a kind longer than 32 characters, or a kind with characters other than ASCII letters,
   digits, `-` and `_`, MUST be refused with 400.
+
+### 6.3 Who is asking
+
+- **[AUTH-W1]** `whoami` answers in both profiles at least `{"role": <string>, "operator": <bool>,
+  "owner": <string|null>}`: `role` is `agent`, `operator` or `admin`; `operator` says whether the
+  request may call the operator methods; `owner` is the person behind the credential, if known.
+  The other fields of AUTH-L7 and AUTH-C8 are profile-specific; a client SHOULD rely on the core.
 
 ## 7. RPC
 
