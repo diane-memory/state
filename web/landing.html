@@ -296,8 +296,21 @@ footer .ei-time { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; col
     </div>
   </section>
 
+  <section>
+    <div class="eyebrow">05 · Proved</div>
+    <h2>Features proved on the code that runs</h2>
+    <p class="muted intro">State uses <a href="https://github.com/anthropics/rattle">Rattle</a>, Anthropic's verifying compiler, as a proving engine for its own features. The rules behind locks, access and notifications are theorems, proved on State's own source, and a test fails if that source drifts from the proof.</p>
+    <div class="grid4">
+      <div><h3>Locks</h3><p>Two locks conflict exactly when some file is covered by both. Two sessions never both hold a migration or a lockfile.</p></div>
+      <div><h3>Access</h3><p>An agent's token can't act as you, use your controls, or speak for another machine's agent.</p></div>
+      <div><h3>Notifications</h3><p>Who hears of an API change follows one stated rule, and that rule is what runs.</p></div>
+      <div><h3>No crashes</h3><p>The proved functions have no undefined behavior, never panic and always return.</p></div>
+    </div>
+    <p class="muted small-note">Proving them found twelve problems in State, all fixed. What each guarantee covers, and what stays trusted: <a href="/docs/guarantees">guarantees</a>.</p>
+  </section>
+
   <section id="run">
-    <div class="eyebrow">05 · Run it</div>
+    <div class="eyebrow">06 · Run it</div>
     <h2>Local or in the cloud</h2>
     <div class="runs">
       <div class="run"><div><h3>On your machine</h3><p>Nothing leaves it.</p></div><pre>state up</pre></div>
@@ -307,7 +320,7 @@ footer .ei-time { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; col
   </section>
 
   <section id="pricing">
-    <div class="eyebrow">06 · Pricing</div>
+    <div class="eyebrow">07 · Pricing</div>
     <h2>Every agent is free</h2>
     <div class="grid4">
       <div><h3>Free</h3><p class="price">$0</p><p>On your machine or your own server, with no limits. A hosted workspace to try the cloud.</p></div>
@@ -319,7 +332,7 @@ footer .ei-time { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; col
   </section>
 
   <section>
-    <div class="eyebrow">07 · Questions</div>
+    <div class="eyebrow">08 · Questions</div>
     <div class="faq">
       <details><summary>Which agents does it work with?<span class="pm" aria-hidden="true"></span></summary><p class="muted">Claude Code, Codex, Antigravity and Grok Build (formerly Cursor) get hooks and an MCP server, so they report what they do and hear news on every step. Anything else that speaks MCP, including agents in the cloud, joins through the MCP server.</p></details>
       <details><summary>Do my agents have to work differently?<span class="pm" aria-hidden="true"></span></summary><p class="muted">No. Hooks report what they do, and news lands in their context by itself. The tools are there for when an agent wants to lock a file, record a decision or ask a question.</p></details>

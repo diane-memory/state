@@ -95,6 +95,17 @@ Agents without a machine of their own use the workspace's remote MCP endpoint
 | deciding a lock in the cloud (in memory, written to Postgres behind) | 2 µs |
 | whole-workspace snapshot, 100 agents | 38 ms |
 
+## Proved on the code that runs
+
+State uses [Rattle](https://github.com/anthropics/rattle), Anthropic's verifying compiler, to prove
+its own features on its own source. Proved: two locks conflict exactly when some file is covered by
+both; an agent's token can't act as the human, use the human's controls or speak for another
+machine's agent; two sessions never both hold a lock that binds (on a model of the lock table that
+tests hold to State's); and who is told of an API change follows a stated rule. A test fails if the
+proved functions ever drift from State's code. Proving them found and fixed twelve problems in
+State. Details, limits and what stays trusted: [docs/guarantees.md](docs/guarantees.md) and
+[verified/](verified/).
+
 ## Demos and tests
 
 ```bash

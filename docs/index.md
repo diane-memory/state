@@ -33,5 +33,6 @@ agent, or the dashboard.
 ## Run and trust
 
 - [Self-hosting](self-host.md) — Docker, Postgres, Google sign-in, one small VM.
+- [Guarantees](guarantees.md) — the rules for locks, access and notifications, proved in Rattle on State's own code, and what proving them found.
 - [Security and data](security.md) — roles, what is refused, what leaves your machine.
 - [Architecture](architecture.md) — the event log, the reactor, edges and the cloud.

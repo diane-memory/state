@@ -23,6 +23,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("cli", "Reference", include_str!("../docs/cli.md")),
     ("configuration", "Reference", include_str!("../docs/configuration.md")),
     ("self-host", "Run and trust", include_str!("../docs/self-host.md")),
+    ("guarantees", "Run and trust", include_str!("../docs/guarantees.md")),
     ("security", "Run and trust", include_str!("../docs/security.md")),
     ("architecture", "Run and trust", include_str!("../docs/architecture.md")),
 ];

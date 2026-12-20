@@ -115,6 +115,10 @@ workspace. Everything is refused:
 
 The script also checks that the victim agent's status is unchanged afterwards.
 
+The decision behind these refusals is proved in Rattle: an agent token never gets an operator's
+powers, never speaks as the human or the supervisor, and speaks only for its own agents. See
+[Guarantees](guarantees.md).
+
 ## Cookies and CSRF
 
 - The dashboard's workspace cookie is `HttpOnly` and `SameSite=Strict`, lasts 30 days, and is
