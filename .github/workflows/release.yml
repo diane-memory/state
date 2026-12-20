@@ -1,7 +1,8 @@
 name: release
 # Push a tag like v0.2.0: builds `state` and `state-hook` for macOS and Linux and publishes a
 # GitHub release with them, install.sh and SHA256SUMS (which install.sh checks every download
-# against). Each archive also gets a signed build-provenance attestation:
+# against). It first checks that the Rattle proofs were rerun on these sources (RELEASING.md).
+# Each archive also gets a signed build-provenance attestation:
 #   gh attestation verify state-linux-x86_64.tar.gz -R diane-memory/state
 on:
   push:
@@ -11,6 +12,15 @@ permissions:
   id-token: write
   attestations: write
 jobs:
+  # The Rattle proofs in verified/ must have been checked on the sources being released:
+  # tools/prove.sh (x86-64 Linux only) writes verified/PROVED, and a tag whose verified/ no longer
+  # matches it is refused. The proved copies must also still be State's code.
+  proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/check-proved.sh
+      - run: cargo test --release --locked rattle_copy_is_verbatim
   # A release that changes what a log looks like needs a new recording first (testdata/replay/README.md).
   recorded-logs:
     runs-on: ubuntu-22.04
@@ -18,7 +28,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --locked newest_recording -- --ignored
   build:
-    needs: recorded-logs
+    needs: [proofs, recorded-logs]
     strategy:
       matrix:
         include:
