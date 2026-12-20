@@ -1,0 +1,1038 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    drop_of_length-le, take_of_length-le, length-append, elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, length-set, lengths, replicate, set
+from std.Path use ap, subst, sym, ◌∙◌
+from std.Bool use false≢true
+from std.List use append-nil, append_assoc
+from Rattle.redaction.specs use
+    AllIn, BearerAt, Byte, Class, DOT_EYJ, Exact, Fold, In, JwtAt, NamedAt, OptQuote, QuoteAt, Run, Start, Word, quote, Armor, PRIVATE_KEY_DASHES, PemAt, BEGIN, END, AuthAt, AuthValue, SchemeValue, Scheme,
+    Free, Taken, TakenBefore, Marks, Marked, RandomAt, RandomFrom, Looks, Hidden, Secret, Assemble, MARK, Prev,
+    Occurs, Digits, Long, TokenAt, UrlAt, FlagAt, Token, Keyword, FlagWord
+from Rattle.redaction.crate.needs use
+    at-returns-goal, unquote-overflow_add-result-goal, starts-returns-then-len-len-goal,
+    run-loop-k-preserved-goal, run-returns-goal, bearer-returns-goal,
+    jwt-returns-then-not-starts-2-goal, jwt-returns-goal, named-returns-goal, armor-returns-goal,
+    pem-returns-then-h-i-goal, pem-returns-then-e-f-goal,
+    auth-returns-then-e-t-goal, auth-loop-j-preserved-goal, auth-returns-goal, auth-returns-clause-within-goal,
+    free-returns-goal, random-loop-b-preserved-goal, random-loop-b-smaller-goal, random-returns-goal,
+    looks_random-returns-then-e-ge32-goal, mark-returns-goal, mark-loop-k-preserved-goal,
+    assemble-loop-j-init-goal, assemble-loop-j-preserved-goal, assemble-loop-k-preserved-goal, assemble-returns-goal,
+    formats-loop-k-preserved-goal, formats-loop-i-preserved-goal, formats-loop-rule-preserved-goal,
+    covered-loop-k-preserved-goal, covered-loop-i-preserved-goal
+
+
+-- ---- Small facts
+
+said_no : {x : Bool} {P : Type 0} → x ≡ false → (P → ⊥) → ((x ≡ true) ↔ P)
+said_no e n = (λ t. absurd (false≢true (sym e ∙ t)), λ p. absurd (n p))
+
+-- No byte past the end.
+pub no_byte : (b : List ℕ) (k x : ℕ) → length b ≤ k → Byte b k x → ⊥
+no_byte b k x past e = grind_qf only (get_elem?-eq-none b past, e)
+
+-- A byte is there only before the end.
+pub byte_before : (b : List ℕ) (k x : ℕ) → Byte b k x → k < length b
+byte_before b k x e =
+    let cases : (k < length b) ⊎ (length b ≤ k) = omega in
+    elim cases [ inl lt ↦ lt | inr past ↦ absurd (no_byte b k x past e) ]
+
+-- One byte at a place.
+pub one_byte : (b : List ℕ) (k x y : ℕ) → Byte b k x → Byte b k y → x ≡ y
+one_byte b k x y e f = grind_qf only (e, f)
+
+-- ---- Runs
+
+-- A stretch of a class ends no later than the run from its start.
+pub run_end : (b : List ℕ) (c p e r : ℕ) → AllIn b c p e → Run b c p r → e ≤ r
+run_end b c p e r s t =
+    let cases : (e ≤ r) ⊎ (r < e) = omega in
+    elim cases [ inl le ↦ le | inr gt ↦ absurd (t.1 (s.1 r (t.0.0) gt)) ]
+
+-- A stretch of a class that stops is the run.
+pub run_same : (b : List ℕ) (c p e r : ℕ) → AllIn b c p e → (In b c e → ⊥) → Run b c p r → e ≡ r
+run_same b c p e r s stop t =
+    let cases : (e ≡ r) ⊎ (e < r) = omega (run_end b c p e r s t) in
+    elim cases [ inl eq ↦ eq | inr lt ↦ absurd (stop (t.0.1 e s.0 lt)) ]
+
+-- Classes that share no byte.
+pub space_not_bearer : (x : ℕ) → Class 9 x ≡ true → Class 6 x ≡ false
+space_not_bearer x h = grind (h)
+
+-- A byte of one class isn't of a class that shares none with it.
+pub apart : (b : List ℕ) (c d k : ℕ) → ((x : ℕ) → Class c x ≡ true → Class d x ≡ false) → In b c k → In b d k → ⊥
+apart b c d k never u v = false≢true (sym (never u.0 u.2) ∙ ap (Class d) (one_byte b k u.0 v.0 u.1 v.1) ∙ v.2)
+
+-- A byte not of a class.
+pub byte_not_in : (b : List ℕ) (c k x : ℕ) → Byte b k x → Class c x ≡ false → In b c k → ⊥
+byte_not_in b c k x e isnt u = false≢true (sym isnt ∙ ap (Class c) (one_byte b k x u.0 e u.1) ∙ u.2)
+
+-- The first byte of a word in exact case.
+pub word_first : (b : List ℕ) (i y : ℕ) (w : List ℕ) → Word b i w false → get_elem? w 0 ≡ Some y → Byte b i y
+word_first b i y w h first =
+    let at0 = h.1 0 (grind (first, byte_before w 0 y first)) in
+    grind (at0.1, at0.2, first)
+
+pub space_not_name : (x : ℕ) → Class 9 x ≡ true → Class 15 x ≡ false
+space_not_name x h = grind (h)
+
+pub space_not_value : (x : ℕ) → Class 9 x ≡ true → Class 13 x ≡ false
+space_not_value x h = grind (h)
+
+pub quote_not_space : (x : ℕ) → quote x ≡ true → Class 9 x ≡ false
+quote_not_space x h = grind (h)
+
+pub quote_not_name : (x : ℕ) → quote x ≡ true → Class 15 x ≡ false
+quote_not_name x h = grind (h)
+
+pub quote_not_value : (x : ℕ) → quote x ≡ true → Class 13 x ≡ false
+quote_not_value x h = grind (h)
+
+-- A quote isn't of a class that has none.
+pub quote_apart : (b : List ℕ) (c k : ℕ) → ((x : ℕ) → quote x ≡ true → Class c x ≡ false) → QuoteAt b k → In b c k → ⊥
+quote_apart b c k never q u = false≢true (sym (never q.0 q.2) ∙ ap (Class c) (one_byte b k q.0 u.0 q.1 u.1) ∙ u.2)
+
+-- Nor is `=` or `:` a quote.
+pub quote_not_sign : (b : List ℕ) (k : ℕ) → QuoteAt b k → (Byte b k 61 ⊎ Byte b k 58) → ⊥
+quote_not_sign b k q sign = elim sign [
+  | inl e ↦ let n : quote 61 ≡ false = refl in false≢true (sym n ∙ ap quote (one_byte b k 61 q.0 e q.1) ∙ q.2)
+  | inr e ↦ let n : quote 58 ≡ false = refl in false≢true (sym n ∙ ap quote (one_byte b k 58 q.0 e q.1) ∙ q.2)
+]
+
+-- `=` and `:` are of no class that lacks them.
+pub sign_not_in : (b : List ℕ) (c k : ℕ) → Class c 61 ≡ false → Class c 58 ≡ false → (Byte b k 61 ⊎ Byte b k 58) → In b c k → ⊥
+sign_not_in b c k n61 n58 sign u = elim sign [
+  | inl e ↦ byte_not_in b c k 61 e n61 u
+  | inr e ↦ byte_not_in b c k 58 e n58 u
+]
+
+-- Past a quote, as `unquote` goes: the optional quote of a secret ends where it does, unless the
+-- secret takes none where there is one, which `no_quote_here` rules out.
+pub opt_same : (b : List ℕ) (t p r : ℕ) → OptQuote b t p → (((r ≡ t) × (QuoteAt b t → ⊥)) ⊎ (QuoteAt b t × (r ≡ t + 1)))
+    → (QuoteAt b t → p ≡ t → ⊥) → p ≡ r
+opt_same b t p r o u no_quote_here = elim u [
+  | inl w ↦ elim o [ inl e ↦ e ∙ sym w.0 | inr q ↦ absurd (w.1 q.0) ]
+  | inr w ↦ elim o [ inl e ↦ absurd (no_quote_here w.0 e) | inr q ↦ q.1 ∙ sym w.1 ]
+]
+
+-- What `unquote` gives is an optional quote.
+pub opt_of : (b : List ℕ) (t r : ℕ) → (((r ≡ t) × (QuoteAt b t → ⊥)) ⊎ (QuoteAt b t × (r ≡ t + 1))) → OptQuote b t r
+opt_of b t r u = elim u [ inl w ↦ inl w.0 | inr w ↦ inr (w.0, w.1) ]
+
+pub ruleset default_tactic = (auto, run_end, run_same)
+
+-- ---- The helpers
+
+pub at-returns {𝓁} : at-returns-goal {𝓁}
+at-returns known = elim known.after-if-i-len.branch [
+  | inl way ↦ (λ _. grind_qf only (way.element-b.is, way.if-b-c.is), λ _. way.value-is)
+  | inr way ↦ said_no way.value-is (λ h. elim way.not-then-i-len.branch [
+      | inl w2 ↦ no_byte known.args.b.now known.args.i known.args.c (grind (w2.if-i-len.is, known.len.ensures.value)) h
+      | inr w2 ↦ w2.if-b-c.is (one_byte known.args.b.now known.args.i w2.element-b.value known.args.c w2.element-b.is h)
+    ])
+]
+
+pub unquote-overflow_add-result {𝓁} : unquote-overflow_add-result-goal {𝓁}
+unquote-overflow_add-result known =
+    let q = known.quote_at.ensures.value.0 known.if-quote_at.is in
+    let lt = byte_before known.args.b.now known.args.i q.0 q.1 in
+    omega (lt, known.ranges.b-length, known.wide_words.address_space)
+
+pub run-loop-k-preserved {𝓁} : run-loop-k-preserved-goal {𝓁}
+run-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let class_is : Class known.args.class known.element-b.value ≡ true = sym known.is.ensures.value ∙ known.if-is.is in
+    ( omega
+    , λ _. grind (known.if-k-len.is, known.len.ensures.value, known.k.is)
+    , λ past. absurd (grind (inv.2 past, known.if-k-len.is, known.len.ensures.value))
+    , λ j from below.
+        let cases : (j < known.loop-k.k) ⊎ (j ≡ known.loop-k.k) = omega in
+        elim cases [
+          | inl before ↦ inv.3 j from before
+          | inr here ↦ (known.element-b.value, grind_qf only (here, known.element-b.is), class_is)
+        ] )
+
+pub run-returns {𝓁} : run-returns-goal {𝓁}
+run-returns known =
+    let inv = known.loop-k.invariant in
+    ( (inv.0, inv.3)
+    , λ h. elim known.not-then-k-len.branch [
+        | inl way ↦ no_byte known.args.b.now known.loop-k.k h.0 (grind (way.if-k-len.is, known.len.ensures.value)) h.1
+        | inr way ↦ false≢true (sym way.if-is.is ∙ way.is.ensures.value ∙ ap (Class known.args.class) (one_byte known.args.b.now known.loop-k.k way.element-b.value h.0 way.element-b.is h.1) ∙ h.2)
+      ] )
+
+-- ---- The formats
+
+pub bearer-returns {𝓁} : bearer-returns-goal {𝓁}
+bearer-returns known =
+    let b = known.args.b.now in
+    let i = known.args.i in
+    let rp = known.run-p.ensures.value in
+    let re = known.run-e.ensures.value in
+    -- a secret's value starts where the spaces end
+    let at_p : (p e : ℕ) → BearerAt b i p e → p ≡ known.run-p.result = λ p e s.
+        run_same b 9 (i + 6) p known.run-p.result s.2 (λ sp. apart b 9 6 p space_not_bearer sp (s.4.1 p omega (omega (s.5)))) rp in
+    elim known.after-if-p-i.branch [
+      | inl way ↦ subst (λ v. Exact (BearerAt b i) v.0 v.1) (sym way.value-is)
+          ( omega (way.if-e-ge8.is)
+          , λ _. ( known.bound.ensures.value.0 known.if-not-bound.is, known.starts.ensures.value.0 known.if-not-starts.is
+                 , rp.0, way.if-p-i.is, re.0, omega (way.if-e-ge8.is) )
+          , λ p e s lt. let same = at_p p e s in
+              ( omega (same)
+              , run_end b 6 known.run-p.result e known.run-e.result (subst (λ q. AllIn b 6 q e) same s.4) re ) )
+      | inr way ↦ subst (λ v. Exact (BearerAt b i) v.0 v.1) (sym way.value-is)
+          ( omega
+          , λ lt. absurd (omega (lt))
+          , λ p e s lt. let same = at_p p e s in
+              let far = run_end b 6 known.run-p.result e known.run-e.result (subst (λ q. AllIn b 6 q e) same s.4) re in
+              absurd (elim way.not-then-p-i.branch [
+                | inl w2 ↦ omega (w2.if-p-i.is, s.3, same)
+                | inr w2 ↦ omega (w2.if-e-ge8.is, s.5, same, far)
+              ]) )
+    ]
+
+-- Where a token's parts end, as `jwt` finds them: its first part ends at a `.`.
+pub jwt_a : (b : List ℕ) (i p e r : ℕ) → (s : JwtAt b i p e) → Run b 2 (i + 3) r → s.3 ≡ r
+jwt_a b i p e r s run =
+    run_same b 2 (i + 3) s.3 r s.4 (λ u. byte_not_in b 2 s.3 46 (word_first b s.3 46 DOT_EYJ s.6 refl) refl u) run
+
+-- And its second.
+pub jwt_c : (b : List ℕ) (i p e a r : ℕ) → (s : JwtAt b i p e) → s.3 ≡ a → Run b 2 (a + 4) r → s.7 ≡ r
+jwt_c b i p e a r s same run =
+    run_same b 2 (a + 4) s.7 r (subst (λ x. AllIn b 2 (x + 4) s.7) same s.8) (λ u. byte_not_in b 2 s.7 46 s.10 refl u) run
+
+pub jwt-returns-then-not-starts-2 {𝓁} : jwt-returns-then-not-starts-2-goal {𝓁}
+jwt-returns-then-not-starts-2 known =
+    ( omega
+    , λ lt. absurd (omega (lt))
+    , λ p e s lt.
+        let a = jwt_a known.args.b.now known.args.i p e known.run-a.result s known.run-a.ensures.value in
+        absurd (elim known.after-if-a-lt8-2.branch [
+          | inl way ↦ omega (way.if-a-lt8.is, s.5, a)
+          | inr way ↦ false≢true (sym way.if-not-starts-else-a-lt8.is ∙ way.starts-else-a-lt8.ensures.value.1 (subst (λ x. Word known.args.b.now x DOT_EYJ false) a s.6))
+        ]) )
+
+pub jwt-returns {𝓁} : jwt-returns-goal {𝓁}
+jwt-returns known =
+    let b = known.args.b.now in
+    let i = known.args.i in
+    let ra = known.run-a.ensures.value in
+    let rc = known.run-c.ensures.value in
+    let re = known.run-e.ensures.value in
+    -- each secret's end is at most where the last run ends
+    let reach : (p e : ℕ) → JwtAt b i p e → e ≤ known.run-e.result = λ p e s.
+        let a = jwt_a b i p e known.run-a.result s ra in
+        let c = jwt_c b i p e known.run-a.result known.run-c.result s a rc in
+        run_end b 2 (known.run-c.result + 1) e known.run-e.result (subst (λ x. AllIn b 2 (x + 1) e) c s.11) re in
+    elim known.if-e-ge8.branch [
+      | inl way ↦ subst (λ v. Exact (JwtAt b i) i v) (sym way.value-is)
+          ( omega (ra.0.0, rc.0.0, re.0.0)
+          , λ _. ( known.bound.ensures.value.0 known.if-not-bound.is, known.starts.ensures.value.0 known.if-not-starts.is, refl
+                 , known.run-a.result, ra.0, omega (known.if-a-lt8.is), known.starts-else-a-lt8.ensures.value.0 known.if-not-starts-else-a-lt8.is
+                 , known.run-c.result, rc.0, omega (known.if-c-lt8.is), known.at.ensures.value.0 known.if-not-at.is
+                 , re.0, omega (way.if-e-ge8.is) )
+          , λ p e s lt. (omega (s.2), reach p e s) )
+      | inr way ↦ subst (λ v. Exact (JwtAt b i) i v) (sym way.value-is)
+          ( omega
+          , λ lt. absurd (omega (lt))
+          , λ p e s lt. absurd (omega (way.if-e-ge8.is, reach p e s, s.12,
+              jwt_c b i p e known.run-a.result known.run-c.result s (jwt_a b i p e known.run-a.result s ra) rc)) )
+    ]
+
+-- Where a named secret's parts are, as `named` finds them.
+pub named_at : (w b : List ℕ) (i p e n0 q0 s0 t0 p0 : ℕ) → (x : NamedAt w b i p e) → p < e
+    → Run b 15 (i + length w) n0 → (((q0 ≡ n0) × (QuoteAt b n0 → ⊥)) ⊎ (QuoteAt b n0 × (q0 ≡ n0 + 1)))
+    → Run b 9 q0 s0 → Run b 9 (s0 + 1) t0 → (((p0 ≡ t0) × (QuoteAt b t0 → ⊥)) ⊎ (QuoteAt b t0 × (p0 ≡ t0 + 1)))
+    → p ≡ p0
+named_at w b i p e n0 q0 s0 t0 p0 x lt rn uq rs rt up =
+    let value : In b 13 p = x.11.1 p omega lt in
+    -- the name ends at a quote, a space, or the `=`
+    let n_eq : x.1 ≡ n0 = run_same b 15 (i + length w) x.1 n0 x.2 (λ u. elim x.4 [
+        | inr q ↦ quote_apart b 15 x.1 quote_not_name q.0 u
+        | inl e ↦
+            let cases : (x.3 < x.5) ⊎ (x.3 ≡ x.5) = omega (x.6.0) in
+            elim cases [
+              | inl lt2 ↦ apart b 9 15 x.1 space_not_name (subst (λ k. In b 9 k) e (x.6.1 x.3 omega lt2)) u
+              | inr same ↦ sign_not_in b 15 x.1 refl refl (subst (λ k. Byte b k 61 ⊎ Byte b k 58) (sym same ∙ e) x.7) u
+            ]
+      ]) rn in
+    let q_eq : x.3 ≡ q0 = opt_same b n0 x.3 q0 (subst (λ k. OptQuote b k x.3) n_eq x.4) uq (λ q e.
+        let cases : (x.3 < x.5) ⊎ (x.3 ≡ x.5) = omega (x.6.0) in
+        elim cases [
+          | inl lt2 ↦ quote_apart b 9 x.3 quote_not_space (subst (λ k. QuoteAt b k) (sym e) q) (x.6.1 x.3 omega lt2)
+          | inr same ↦ quote_not_sign b x.5 (subst (λ k. QuoteAt b k) (sym e ∙ same) q) x.7
+        ]) in
+    let s_eq : x.5 ≡ s0 = run_same b 9 q0 x.5 s0 (subst (λ k. AllIn b 9 k x.5) q_eq x.6) (λ u. sign_not_in b 9 x.5 refl refl x.7 u) rs in
+    let t_eq : x.8 ≡ t0 = run_same b 9 (s0 + 1) x.8 t0 (subst (λ k. AllIn b 9 (k + 1) x.8) s_eq x.9) (λ u. elim x.10 [
+        | inl e ↦ apart b 9 13 x.8 space_not_value u (subst (λ k. In b 13 k) e value)
+        | inr q ↦ quote_apart b 9 x.8 quote_not_space q.0 u
+      ]) rt in
+    opt_same b t0 p p0 (subst (λ k. OptQuote b k p) t_eq x.10) up (λ q e. quote_apart b 13 t0 quote_not_value q (subst (λ k. In b 13 k) e value))
+
+pub named-returns {𝓁} : named-returns-goal {𝓁}
+named-returns known =
+    let b = known.args.b.now in
+    let i = known.args.i in
+    let w = known.args.word.now in
+    let rn : Run b 15 (i + length w) known.run.result = subst (λ l. Run b 15 (i + l) known.run.result) known.len.ensures.value known.run.ensures.value in
+    let at_p : (p e : ℕ) → NamedAt w b i p e → p < e → p ≡ known.unquote-p.result = λ p e x lt.
+        named_at w b i p e known.run.result known.unquote.result known.run-s.result known.run-2.result known.unquote-p.result
+            x lt rn known.unquote.ensures.value known.run-s.ensures.value known.run-2.ensures.value known.unquote-p.ensures.value in
+    let reach : (p e : ℕ) → NamedAt w b i p e → p < e → e ≤ known.run-e.result = λ p e x lt.
+        run_end b 13 known.unquote-p.result e known.run-e.result (subst (λ k. AllIn b 13 k e) (at_p p e x lt) x.11) known.run-e.ensures.value in
+    elim known.if-e-ge3.branch [
+      | inl way ↦ subst (λ v. Exact (NamedAt w b i) v.0 v.1) (sym way.value-is)
+          ( known.run-e.ensures.value.0.0
+          , λ _. ( known.starts.ensures.value.0 known.if-not-starts.is
+                 , known.run.result, rn.0
+                 , known.unquote.result, opt_of b known.run.result known.unquote.result known.unquote.ensures.value
+                 , known.run-s.result, known.run-s.ensures.value.0
+                 , elim known.not-then-not-at.branch [
+                     | inl w2 ↦ inl (known.at.ensures.value.0 w2.if-not-at.is)
+                     | inr w2 ↦ inr (w2.at-then-not-at.ensures.value.0 w2.if-not-at-then-not-at.is) ]
+                 , known.run-2.result, known.run-2.ensures.value.0
+                 , opt_of b known.run-2.result known.unquote-p.result known.unquote-p.ensures.value
+                 , known.run-e.ensures.value.0, omega (way.if-e-ge3.is) )
+          , λ p e x lt. (omega (at_p p e x lt), reach p e x lt) )
+      | inr way ↦ subst (λ v. Exact (NamedAt w b i) v.0 v.1) (sym way.value-is)
+          ( omega
+          , λ lt. absurd (omega (lt))
+          , λ p e x lt. absurd (omega (way.if-e-ge3.is, at_p p e x lt, reach p e x lt, x.12)) )
+    ]
+
+-- `PRIVATE KEY` is all of class 8.
+pub pkd_byte : (k x : ℕ) → k < 11 → get_elem? PRIVATE_KEY_DASHES k ≡ Some x → Class 8 x ≡ true
+pkd_byte zero x lt e = grind (e)
+pkd_byte (suc zero) x lt e = grind (e)
+pkd_byte (suc (suc zero)) x lt e = grind (e)
+pkd_byte (suc (suc (suc zero))) x lt e = grind (e)
+pkd_byte (suc (suc (suc (suc zero)))) x lt e = grind (e)
+pkd_byte (suc (suc (suc (suc (suc zero))))) x lt e = grind (e)
+pkd_byte (suc (suc (suc (suc (suc (suc zero)))))) x lt e = grind (e)
+pkd_byte (suc (suc (suc (suc (suc (suc (suc zero))))))) x lt e = grind (e)
+pkd_byte (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) x lt e = grind (e)
+pkd_byte (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) x lt e = grind (e)
+pkd_byte (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) x lt e = grind (e)
+pkd_byte (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))))) x lt e = absurd (omega (lt))
+
+-- An armor line's `PRIVATE KEY-----`: its `PRIVATE KEY` is of class 8, and a `-` follows.
+pub pkd_in : (b : List ℕ) (r : ℕ) → Word b r PRIVATE_KEY_DASHES false → (k : ℕ) → r ≤ k → k < r + 11 → In b 8 k
+pkd_in b r h k from below =
+    let at = h.1 (k - r) (omega (below)) in
+    let place : r + (k - r) ≡ k = omega (from) in
+    (at.0, subst (λ j. Byte b j at.0) place at.1, pkd_byte (k - r) at.0 (omega (below)) at.2)
+
+pub pkd_dash : (b : List ℕ) (r : ℕ) → Word b r PRIVATE_KEY_DASHES false → Byte b (r + 11) 45
+pkd_dash b r h = let at = h.1 11 omega in grind (at.1, at.2)
+
+-- An armor line's run of class 8 ends just after `PRIVATE KEY`.
+pub armor_run : (b : List ℕ) (i : ℕ) (w : List ℕ) (e R : ℕ) → (a : Armor b i w e) → Run b 8 (i + length w) R → a.1 + 11 ≡ R
+armor_run b i w e R a run =
+    run_same b 8 (i + length w) (a.1 + 11) R
+      ( omega (a.2.0)
+      , λ k from below.
+          let cases : (k < a.1) ⊎ (a.1 ≤ k) = omega in
+          elim cases [ inl lt ↦ a.2.1 k from lt | inr ge ↦ pkd_in b a.1 a.3 k ge below ] )
+      (λ u. byte_not_in b 8 (a.1 + 11) 45 (pkd_dash b a.1 a.3) refl u) run
+
+pub armor-returns {𝓁} : armor-returns-goal {𝓁}
+armor-returns known =
+    let b = known.args.b.now in
+    let i = known.args.i in
+    let w = known.args.word.now in
+    let R = known.run-r.result in
+    let run : Run b 8 (i + length w) R = subst (λ l. Run b 8 (i + l) R) known.len.ensures.value known.run-r.ensures.value in
+    elim known.after-if-r-ge11.branch [
+      | inl way ↦ inr ( omega (way.value-is)
+          , subst (λ v. Armor b i w v) (sym way.value-is)
+              ( known.starts.ensures.value.0 known.if-not-starts.is
+              , R - 11
+              , ( omega (way.if-r-ge11.is, known.len-2.ensures.value, known.len.ensures.value)
+                , λ k from below. run.0.1 k from (omega (below)) )
+              , way.starts-then-r-ge11.ensures.value.0 way.if-starts.is
+              , omega (way.if-r-ge11.is) ) )
+      | inr way ↦ inl ( way.value-is
+          , λ e a.
+              let same = armor_run b i w e R a run in
+              elim way.not-then-r-ge11.branch [
+                | inl w2 ↦ omega (w2.if-r-ge11.is, same, a.2.0, known.len-2.ensures.value)
+                | inr w2 ↦ false≢true (sym w2.if-starts.is ∙ w2.starts-then-r-ge11.ensures.value.1
+                    (subst (λ j. Word b j PRIVATE_KEY_DASHES false) (omega (same)) a.3))
+              ] )
+    ]
+
+-- An armor line's run of class 8 is a run.
+pub armor_is_run : (b : List ℕ) (i : ℕ) (w : List ℕ) (e : ℕ) → (a : Armor b i w e) → Run b 8 (i + length w) (a.1 + 11)
+armor_is_run b i w e a =
+    ( ( omega (a.2.0)
+      , λ k from below.
+          let cases : (k < a.1) ⊎ (a.1 ≤ k) = omega in
+          elim cases [ inl lt ↦ a.2.1 k from lt | inr ge ↦ pkd_in b a.1 a.3 k ge below ] )
+    , λ u. byte_not_in b 8 (a.1 + 11) 45 (pkd_dash b a.1 a.3) refl u )
+
+-- One armor line at a place.
+pub armor_one : (b : List ℕ) (i : ℕ) (w : List ℕ) (e1 e2 : ℕ) → Armor b i w e1 → Armor b i w e2 → e1 ≡ e2
+armor_one b i w e1 e2 a1 a2 =
+    let r2 = armor_is_run b i w e2 a2 in
+    let same : a1.1 + 11 ≡ a2.1 + 11 = run_same b 8 (i + length w) (a1.1 + 11) (a2.1 + 11) (armor_is_run b i w e1 a1).0 (armor_is_run b i w e1 a1).1 r2 in
+    omega (a1.4, a2.4, same)
+
+pub pem-returns-then-h-i {𝓁} : pem-returns-then-h-i-goal {𝓁}
+pem-returns-then-h-i known =
+    ( omega
+    , λ lt. absurd (omega (lt))
+    , λ p e x lt. absurd (elim known.armor-h.ensures.value [
+        | inl w ↦ w.1 x.1 x.2
+        | inr w ↦ omega (w.0, known.if-h-i.is)
+      ]) )
+
+pub pem-returns-then-e-f {𝓁} : pem-returns-then-e-f-goal {𝓁}
+pem-returns-then-e-f known =
+    let b = known.args.b.now in
+    let i = known.args.i in
+    let inv = known.loop-f.invariant in
+    let f = known.loop-f.f in
+    let E = known.armor-e.result in
+    let footer : Armor b f END E = elim known.armor-e.ensures.value [
+        | inl w ↦ absurd (omega (w.0, known.if-e-f.is))
+        | inr w ↦ w.1 ] in
+    ( omega (inv.0, inv.2, known.if-e-f.is)
+    , λ _. (refl, known.armor-h.result, inv.3, inl (f, inv.0, footer, inv.4))
+    , λ p e x lt.
+        let h_same : x.1 ≡ known.armor-h.result = armor_one b i BEGIN x.1 known.armor-h.result x.2 inv.3 in
+        ( omega (x.0)
+        , elim x.3 [
+            | inl y ↦
+                let order : (y.0 < f) ⊎ (y.0 ≡ f) ⊎ (f < y.0) = omega in
+                elim order [
+                  | inl before ↦ absurd (inv.4 y.0 e (omega (y.1, h_same)) before y.2)
+                  | inr rest ↦ elim rest [
+                      | inl here ↦ omega (armor_one b f END e E (subst (λ k. Armor b k END e) here y.2) footer)
+                      | inr after ↦ absurd (y.3 f E (omega (inv.0, h_same)) after footer)
+                    ]
+                ]
+            | inr y ↦ absurd (y.0 f E (omega (inv.0, h_same)) footer)
+          ] ) )
+
+-- ---- `Authorization`
+
+pub space_not_authval : (x : ℕ) → Class 9 x ≡ true → Class 10 x ≡ false
+space_not_authval x h = grind (h)
+
+pub quote_not_authval : (x : ℕ) → quote x ≡ true → Class 10 x ≡ false
+quote_not_authval x h = grind (h)
+
+-- The schemes, told apart by their first two bytes.
+pub scheme_pair : (j1 j2 : ℕ) → j1 < 4 → j2 < 4 → get_elem? (Scheme j1) 0 ≡ get_elem? (Scheme j2) 0
+    → get_elem? (Scheme j1) 1 ≡ get_elem? (Scheme j2) 1 → j1 ≡ j2
+scheme_pair zero zero _ _ e0 e1 = refl
+scheme_pair zero (suc zero) _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair zero (suc (suc zero)) _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair zero (suc (suc (suc zero))) _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair zero (suc (suc (suc (suc k)))) _ lt _ _ = absurd (omega (lt))
+scheme_pair (suc zero) zero _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair (suc zero) (suc zero) _ _ e0 e1 = refl
+scheme_pair (suc zero) (suc (suc zero)) _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair (suc zero) (suc (suc (suc zero))) _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair (suc zero) (suc (suc (suc (suc k)))) _ lt _ _ = absurd (omega (lt))
+scheme_pair (suc (suc zero)) zero _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair (suc (suc zero)) (suc zero) _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair (suc (suc zero)) (suc (suc zero)) _ _ e0 e1 = refl
+scheme_pair (suc (suc zero)) (suc (suc (suc zero))) _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair (suc (suc zero)) (suc (suc (suc (suc k)))) _ lt _ _ = absurd (omega (lt))
+scheme_pair (suc (suc (suc zero))) zero _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair (suc (suc (suc zero))) (suc zero) _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair (suc (suc (suc zero))) (suc (suc zero)) _ _ e0 e1 = absurd (grind (e0, e1))
+scheme_pair (suc (suc (suc zero))) (suc (suc (suc zero))) _ _ e0 e1 = refl
+scheme_pair (suc (suc (suc zero))) (suc (suc (suc (suc k)))) _ lt _ _ = absurd (omega (lt))
+scheme_pair (suc (suc (suc (suc k)))) _ lt _ _ _ = absurd (omega (lt))
+
+pub scheme_len : (j : ℕ) → j < 4 → 2 ≤ length (Scheme j)
+scheme_len zero _ = omega
+scheme_len (suc zero) _ = omega
+scheme_len (suc (suc zero)) _ = omega
+scheme_len (suc (suc (suc zero))) _ = omega
+scheme_len (suc (suc (suc (suc k)))) lt = absurd (omega (lt))
+
+-- Each begins with `b` or `t`.
+pub scheme_first : (j : ℕ) → j < 4 → (get_elem? (Scheme j) 0 ≡ Some 98) ⊎ (get_elem? (Scheme j) 0 ≡ Some 116)
+scheme_first zero _ = inl refl
+scheme_first (suc zero) _ = inl refl
+scheme_first (suc (suc zero)) _ = inr refl
+scheme_first (suc (suc (suc zero))) _ = inl refl
+scheme_first (suc (suc (suc (suc k)))) lt = absurd (omega (lt))
+
+pub fold_bt : (x : ℕ) → (Fold x ≡ 98) ⊎ (Fold x ≡ 116) → (Class 9 x ≡ false) × (quote x ≡ false)
+fold_bt x h = elim h [ inl e ↦ grind (e) | inr e ↦ grind (e) ]
+
+-- One scheme at a place.
+pub scheme_one : (b : List ℕ) (d j1 j2 : ℕ) → j1 < 4 → j2 < 4 → Word b d (Scheme j1) true → Word b d (Scheme j2) true → j1 ≡ j2
+scheme_one b d j1 j2 l1 l2 w1 w2 =
+    let a0 = w1.1 0 (omega (scheme_len j1 l1)) in
+    let b0 = w2.1 0 (omega (scheme_len j2 l2)) in
+    let a1 = w1.1 1 (omega (scheme_len j1 l1)) in
+    let b1 = w2.1 1 (omega (scheme_len j2 l2)) in
+    scheme_pair j1 j2 l1 l2
+      (a0.2 ∙ ap (λ x. Some (Fold x)) (one_byte b (d + 0) a0.0 b0.0 a0.1 b0.1) ∙ sym b0.2)
+      (a1.2 ∙ ap (λ x. Some (Fold x)) (one_byte b (d + 1) a1.0 b1.0 a1.1 b1.1) ∙ sym b1.2)
+
+-- An `Authorization`'s value starts with neither a space nor a quote.
+pub value_stop : (b : List ℕ) (d p e : ℕ) → AuthValue b d p e → (In b 9 d → ⊥) × (QuoteAt b d → ⊥)
+value_stop b d p e v = elim v [
+  | inl sv ↦
+      let w0 = sv.2.1 0 (omega (scheme_len sv.0 sv.1)) in
+      let fx : (Fold w0.0 ≡ 98) ⊎ (Fold w0.0 ≡ 116) = elim (scheme_first sv.0 sv.1) [
+          | inl e1 ↦ inl (grind (e1, w0.2)) | inr e1 ↦ inr (grind (e1, w0.2)) ] in
+      let nb = fold_bt w0.0 fx in
+      let at : Byte b d w0.0 = grind (w0.1) in
+      ( λ u. byte_not_in b 9 d w0.0 at nb.0 u
+      , λ q. false≢true (sym nb.1 ∙ ap quote (one_byte b d w0.0 q.0 at q.1) ∙ q.2) )
+  | inr n ↦
+      let u : In b 10 d = n.2.1 d omega n.3 in
+      ( λ v2. apart b 9 10 d space_not_authval v2 u
+      , λ q. quote_apart b 10 d quote_not_authval q u )
+]
+
+-- Spaces, maybe a quote, spaces, then a byte that is neither: where they end, as `run`,
+-- `unquote` and `run` find it.
+pub skip_to : (b : List ℕ) (x q r d s1 u D : ℕ) → AllIn b 9 x q → OptQuote b q r → AllIn b 9 r d
+    → (In b 9 d → ⊥) → (QuoteAt b d → ⊥)
+    → Run b 9 x s1 → (((u ≡ s1) × (QuoteAt b s1 → ⊥)) ⊎ (QuoteAt b s1 × (u ≡ s1 + 1))) → Run b 9 u D → d ≡ D
+skip_to b x q r d s1 u D xq o rd nsp nq rs uq rD = elim o [
+  | inl e ↦
+      let all : AllIn b 9 x d = ( omega (xq.0, rd.0, e)
+          , λ k from below. let cases : (k < q) ⊎ (q ≤ k) = omega in
+              elim cases [ inl lt ↦ xq.1 k from lt | inr ge ↦ rd.1 k (omega (ge, e)) below ] ) in
+      let d_s1 : d ≡ s1 = run_same b 9 x d s1 all nsp rs in
+      let u_s1 : u ≡ s1 = elim uq [ inl w ↦ w.0 | inr w ↦ absurd (nq (subst (λ k. QuoteAt b k) (sym d_s1) w.0)) ] in
+      run_same b 9 u d D (omega (d_s1, u_s1), λ k from below. absurd (omega (from, below, d_s1, u_s1))) nsp rD
+  | inr w ↦
+      let q_s1 : q ≡ s1 = run_same b 9 x q s1 xq (λ v. quote_apart b 9 q quote_not_space w.0 v) rs in
+      let u_r : u ≡ r = elim uq [
+          | inl w2 ↦ absurd (w2.1 (subst (λ k. QuoteAt b k) q_s1 w.0))
+          | inr w2 ↦ omega (w2.1, q_s1, w.1) ] in
+      run_same b 9 u d D (subst (λ k. AllIn b 9 k d) (sym u_r) rd) nsp rD
+]
+
+-- Where an `Authorization`'s value may start, as `auth` finds it.
+pub auth_d : (b : List ℕ) (i p e A S1 U D : ℕ) → (x : AuthAt b i p e) → Run b 9 (i + 13) A → Run b 9 (A + 1) S1
+    → (((U ≡ S1) × (QuoteAt b S1 → ⊥)) ⊎ (QuoteAt b S1 × (U ≡ S1 + 1))) → Run b 9 U D → x.9 ≡ D
+auth_d b i p e A S1 U D x ra rs uq rD =
+    let a_same : x.2 ≡ A = run_same b 9 (i + 13) x.2 A x.3 (λ v. sign_not_in b 9 x.2 refl refl
+        (elim x.4 [ inl e1 ↦ inr e1 | inr e1 ↦ inl e1 ]) v) ra in
+    let st = value_stop b x.9 p e x.11 in
+    skip_to b (A + 1) x.5 x.7 x.9 S1 U D (subst (λ k. AllIn b 9 (k + 1) x.5) a_same x.6) x.8 x.10 st.0 st.1 rs uq rD
+
+pub auth-returns-then-e-t {𝓁} : auth-returns-then-e-t-goal {𝓁}
+auth-returns-then-e-t known =
+    let b = known.args.b.now in
+    let i = known.args.i in
+    let D = known.run-d.result in
+    let j0 = known.loop-j.j in
+    let t = known.run-t.result in
+    let E = known.run-e.result in
+    let wordS : Word b D (Scheme j0) true = subst (λ w. Word b D w true) known.scheme-w.ensures.value (known.starts-2.ensures.value.0 known.if-starts.is) in
+    let lenS : known.len.result ≡ length (Scheme j0) = known.len.ensures.value ∙ ap length known.scheme-w.ensures.value in
+    let rt : Run b 9 (D + length (Scheme j0)) t = subst (λ l. Run b 9 (D + l) t) lenS known.run-t.ensures.value in
+    let re = known.run-e.ensures.value in
+    let sign : Byte b known.run-a.result 58 ⊎ Byte b known.run-a.result 61 = elim known.not-then-not-at.branch [
+        | inl w2 ↦ inl (known.at.ensures.value.0 w2.if-not-at.is)
+        | inr w2 ↦ inr (w2.at-then-not-at.ensures.value.0 w2.if-not-at-then-not-at.is) ] in
+    ( omega (known.if-e-t.is)
+    , λ _. ( known.bound.ensures.value.0 known.if-not-bound.is, known.starts.ensures.value.0 known.if-not-starts.is
+           , known.run-a.result, known.run-a.ensures.value.0, sign
+           , known.run.result, known.run.ensures.value.0
+           , known.unquote.result, opt_of b known.run.result known.unquote.result known.unquote.ensures.value
+           , D, known.run-d.ensures.value.0
+           , inl (j0, known.loop-j-test.is, wordS, rt.0, re.0, known.if-e-t.is) )
+    , λ p e x lt.
+        let dx = auth_d b i p e known.run-a.result known.run.result known.unquote.result D x
+            known.run-a.ensures.value known.run.ensures.value known.unquote.ensures.value known.run-d.ensures.value in
+        let v : AuthValue b D p e = subst (λ k. AuthValue b k p e) dx x.11 in
+        elim v [
+          | inl sv ↦
+              let js : sv.0 ≡ j0 = scheme_one b D sv.0 j0 sv.1 known.loop-j-test.is sv.2 wordS in
+              let all9 : AllIn b 9 (D + length (Scheme j0)) p = subst (λ j. AllIn b 9 (D + length (Scheme j)) p) js sv.3 in
+              let pt : p ≡ t = run_same b 9 (D + length (Scheme j0)) p t all9
+                  (λ u. apart b 9 10 p space_not_authval u (sv.4.1 p omega sv.5)) rt in
+              (omega (pt), run_end b 10 t e E (subst (λ k. AllIn b 10 k e) pt sv.4) re)
+          | inr n ↦ absurd (n.0 t E (j0, known.loop-j-test.is, wordS, rt.0, re.0, known.if-e-t.is))
+        ] )
+
+pub auth-loop-j-preserved {𝓁} : auth-loop-j-preserved-goal {𝓁}
+auth-loop-j-preserved known =
+    let b = known.args.b.now in
+    let D = known.run-d.result in
+    let j0 = known.loop-j.j in
+    let inv = known.loop-j.invariant in
+    ( omega (known.loop-j-test.is, known.j.is)
+    , λ j2 p e below w a9 a10 lt.
+        let cases : (j2 < j0) ⊎ (j2 ≡ j0) = omega (below, known.j.is) in
+        elim cases [
+          | inl before ↦ inv.1 j2 p e before w a9 a10 lt
+          | inr here ↦
+              let w0 : Word b D (Scheme j0) true = subst (λ j. Word b D (Scheme j) true) here w in
+              let a90 : AllIn b 9 (D + length (Scheme j0)) p = subst (λ j. AllIn b 9 (D + length (Scheme j)) p) here a9 in
+              elim known.if-starts.branch [
+                | inl way ↦
+                    let lenS : way.len.result ≡ length (Scheme j0) = way.len.ensures.value ∙ ap length known.scheme-w.ensures.value in
+                    let rt : Run b 9 (D + length (Scheme j0)) way.run-t.result = subst (λ l. Run b 9 (D + l) way.run-t.result) lenS way.run-t.ensures.value in
+                    let pt : p ≡ way.run-t.result = run_same b 9 (D + length (Scheme j0)) p way.run-t.result a90
+                        (λ u. apart b 9 10 p space_not_authval u (a10.1 p omega lt)) rt in
+                    let far = run_end b 10 way.run-t.result e way.run-e.result (subst (λ k. AllIn b 10 k e) pt a10) way.run-e.ensures.value in
+                    omega (far, way.if-e-t.is, pt, lt)
+                | inr way ↦ false≢true (sym way.if-starts.is ∙ known.starts-2.ensures.value.1
+                    (subst (λ ww. Word b D ww true) (sym known.scheme-w.ensures.value) w0))
+              ]
+        ] )
+
+-- After the schemes: the value is from `d`.
+pub auth-returns {𝓁} : auth-returns-goal {𝓁}
+auth-returns known =
+    let b = known.args.b.now in
+    let i = known.args.i in
+    let D = known.run-d.result in
+    let R = known.run-2.result in
+    let inv = known.loop-j.invariant in
+    let none : (p2 e2 : ℕ) → SchemeValue b D p2 e2 → ⊥ = λ p2 e2 sv.
+        inv.1 sv.0 p2 e2 (omega (sv.1, known.loop-j-test.is)) sv.2 sv.3 sv.4 sv.5 in
+    let sign : Byte b known.run-a.result 58 ⊎ Byte b known.run-a.result 61 = elim known.not-then-not-at.branch [
+        | inl w2 ↦ inl (known.at.ensures.value.0 w2.if-not-at.is)
+        | inr w2 ↦ inr (w2.at-then-not-at.ensures.value.0 w2.if-not-at-then-not-at.is) ] in
+    ( known.run-2.ensures.value.0.0
+    , λ lt. ( known.bound.ensures.value.0 known.if-not-bound.is, known.starts.ensures.value.0 known.if-not-starts.is
+           , known.run-a.result, known.run-a.ensures.value.0, sign
+           , known.run.result, known.run.ensures.value.0
+           , known.unquote.result, opt_of b known.run.result known.unquote.result known.unquote.ensures.value
+           , D, known.run-d.ensures.value.0
+           , inr (none, refl, known.run-2.ensures.value.0, lt) )
+    , λ p e x lt.
+        let dx = auth_d b i p e known.run-a.result known.run.result known.unquote.result D x
+            known.run-a.ensures.value known.run.ensures.value known.unquote.ensures.value known.run-d.ensures.value in
+        let v : AuthValue b D p e = subst (λ k. AuthValue b k p e) dx x.11 in
+        elim v [
+          | inl sv ↦ absurd (none p e sv)
+          | inr n ↦ (omega (n.1), run_end b 10 D e R n.2 known.run-2.ensures.value)
+        ] )
+
+pub auth-returns-clause-within {𝓁} : auth-returns-clause-within-goal {𝓁}
+auth-returns-clause-within known =
+    let b = known.args.b.now in
+    let A = known.run-a.result in
+    let A_lt : A < length b = elim known.not-then-not-at.branch [
+        | inl w2 ↦ byte_before b A 58 (known.at.ensures.value.0 w2.if-not-at.is)
+        | inr w2 ↦ byte_before b A 61 (w2.at-then-not-at.ensures.value.0 w2.if-not-at-then-not-at.is) ] in
+    let S1_le = known.run.ensures.within (omega (A_lt)) in
+    let U_le : known.unquote.result ≤ length b = elim known.unquote.ensures.value [
+        | inl w ↦ omega (w.0, S1_le)
+        | inr w ↦ omega (w.1, byte_before b known.run.result w.0.0 w.0.1) ] in
+    known.run-2.ensures.within (known.run-d.ensures.within U_le)
+
+-- ---- Random-looking words
+
+pub free-returns {𝓁} : free-returns-goal {𝓁}
+free-returns known =
+    let b = known.args.b.now in
+    let k = known.args.k in
+    elim known.after-if-k-len.branch [
+      | inl way ↦
+          ( λ _. ( (way.element-b.value, way.element-b.is, sym way.is.ensures.value ∙ way.if-is.is)
+                 , λ t. let marked = (known.requires.1 k (grind (way.if-k-len.is, known.len.ensures.value))).1 t in
+                     false≢true (grind_qf only (marked, way.element-taken.is, way.if-not-taken.is)) )
+          , λ _. way.value-is )
+      | inr way ↦ said_no way.value-is (λ f. elim way.not-then-k-len.branch [
+          | inl w2 ↦ no_byte b k f.0.0 (grind (w2.if-k-len.is, known.len.ensures.value)) f.0.1
+          | inr w2 ↦ elim w2 [
+              | inl w3 ↦ byte_not_in b 7 k w3.element-b.value w3.element-b.is (sym w3.is.ensures.value ∙ w3.if-is.is) f.0
+              | inr w3 ↦ f.1 ((known.requires.1 k (grind (w3.if-k-len.is, known.len.ensures.value))).0
+                  (grind_qf only (w3.element-taken.is, w3.if-not-taken.is)))
+            ]
+        ])
+    ]
+
+pub random-loop-b-preserved {𝓁} : random-loop-b-preserved-goal {𝓁}
+random-loop-b-preserved known =
+    let inv = known.loop-b.invariant in
+    let f : Free known.args.b.now known.loop-b.e = known.free-2.ensures.value.0 known.loop-b-test.is in
+    let lt = byte_before known.args.b.now known.loop-b.e f.0.0 f.0.1 in
+    ( omega (inv.0, known.e.is)
+    , omega (lt, known.e.is)
+    , λ k from below.
+        let cases : (k < known.loop-b.e) ⊎ (k ≡ known.loop-b.e) = omega (below, known.e.is) in
+        elim cases [ inl before ↦ inv.2 k from before | inr here ↦ subst (λ j. Free known.args.b.now j) (sym here) f ] )
+
+pub random-loop-b-smaller {𝓁} : random-loop-b-smaller-goal {𝓁}
+random-loop-b-smaller known =
+    let f : Free known.args.b.now known.loop-b.e = known.free-2.ensures.value.0 known.loop-b-test.is in
+    omega (byte_before known.args.b.now known.loop-b.e f.0.0 f.0.1, known.e.is)
+
+pub random-returns {𝓁} : random-returns-goal {𝓁}
+random-returns known =
+    let b = known.args.b.now in
+    let i = known.args.i in
+    let E = known.loop-b.e in
+    let inv = known.loop-b.invariant in
+    let stop : Free b E → ⊥ = λ f. false≢true (sym known.loop-b-test.is ∙ known.free-2.ensures.value.1 f) in
+    -- a random-looking word from `i` ends where the free bytes do
+    let ends : (p e : ℕ) → RandomFrom b i p e → e ≡ E = λ p e x.
+        let cases : (e < E) ⊎ (e ≡ E) ⊎ (E < e) = omega in
+        elim cases [
+          | inl lt ↦ absurd (x.1.2 (inv.2 e (omega (x.0, x.1.3)) lt))
+          | inr rest ↦ elim rest [
+              | inl eq ↦ eq
+              | inr gt ↦ absurd (stop (x.1.1 E (omega (x.0, inv.0)) gt))
+            ]
+        ] in
+    let start : (i ≡ 0) ⊎ (Free b (i - 1) → ⊥) = elim known.not-then-i-gt0.branch [
+        | inl w ↦ inl (omega (w.if-i-gt0.is))
+        | inr w ↦ inr (λ f. false≢true (sym w.if-free.is ∙ w.free.ensures.value.1 f)) ] in
+    elim known.after-if-e-ge32.branch [
+      | inl way ↦ subst (λ v. Exact (RandomFrom b i) i v) (sym way.value-is)
+          ( inv.0
+          , λ _. (refl, (start, inv.2, stop, omega (way.if-e-ge32.is), way.looks_random.ensures.value.0 way.if-looks_random.is))
+          , λ p e x lt. (omega (x.0), omega (ends p e x)) )
+      | inr way ↦ subst (λ v. Exact (RandomFrom b i) i v) (sym way.value-is)
+          ( omega
+          , λ lt. absurd (omega (lt))
+          , λ p e x lt. let same = ends p e x in absurd (elim way.not-then-e-ge32.branch [
+              | inl w2 ↦ omega (w2.if-e-ge32.is, x.0, x.1.3, same)
+              | inr w2 ↦ false≢true (sym w2.if-looks_random.is ∙ w2.looks_random.ensures.value.1
+                  (subst (λ q. Looks b i q) same (subst (λ q. Looks b q e) x.0 x.1.4)))
+            ]) )
+    ]
+
+pub looks_random-returns-then-e-ge32 {𝓁} : looks_random-returns-then-e-ge32-goal {𝓁}
+looks_random-returns-then-e-ge32 known =
+    let b = known.args.b.now in
+    let to = known.args.to in
+    let n1 = known.next.ensures in
+    let n2 = known.next-else-next-to.ensures in
+    let d1 = known.next-one.ensures in
+    let d2 = known.next-two.ensures in
+    let d3 = known.next-else-two-to.ensures in
+    let ne = known.next-e.ensures in
+    let q = known.loop-q.q in
+    let inv = known.loop-q.invariant in
+    let up = n1.found (omega (n1.value, known.if-next-to.is)) in
+    let lo = n2.found (omega (n2.value, known.if-next-to-else-next-to.is)) in
+    let x1 = d1.found (omega (d1.value, known.if-one-to.is)) in
+    let x2 = d2.found (omega (d2.value, known.if-two-to.is)) in
+    let x3 = d3.found (omega (d3.value, known.if-next-to-else-two-to.is)) in
+    ( λ _. ( (known.next.result, n1.value.0, omega (n1.value, known.if-next-to.is), up.0, up.1, up.2)
+           , (known.next-else-next-to.result, n2.value.0, omega (n2.value, known.if-next-to-else-next-to.is), lo.0, lo.1, lo.2)
+           , ( known.next-one.result, known.next-two.result, known.next-else-two-to.result
+             , d1.value.0, omega (d2.value), omega (d3.value)
+             , omega (d3.value, known.if-next-to-else-two-to.is)
+             , (x1.0, x1.1, x1.2), (x2.0, x2.1, x2.2), (x3.0, x3.1, x3.2) )
+           , ( q, inv.0, omega (ne.value, known.if-e-ge32.is)
+             , λ k from below at. ne.none_before k 47 from (omega (below, known.if-e-ge32.is)) at refl ) )
+    , λ _. refl )
+
+-- ---- Marking
+
+pub mark-returns {𝓁} : mark-returns-goal {𝓁}
+mark-returns known =
+    let old = known.args.m.old in
+    let from = known.args.from in
+    let to = known.args.to in
+    let K = known.loop-k.k in
+    let inv = known.loop-k.invariant in
+    let x = subst (λ n. Marked old n from K) (sym known.end-m) inv.3 in
+    let cases : (K ≡ to) ⊎ ((K ≡ from) × (to ≤ from)) = elim inv.1 [
+        | inl le ↦ inl (omega (le, known.loop-k-test.is))
+        | inr eq ↦ inr (eq, omega (eq, known.loop-k-test.is)) ] in
+    elim cases [
+      | inl eq ↦ subst (λ t. Marked old known.args.m.new from t) eq x
+      | inr w ↦ ( x.0, λ k.
+          ( λ h. elim ((x.1 k).0 h) [ inl a ↦ inl a | inr r ↦ absurd (omega (r, w.0)) ]
+          , λ h. elim h [ inl a ↦ (x.1 k).1 (inl a) | inr r ↦ absurd (omega (r, w.1)) ] ) )
+    ]
+
+pub mark-loop-k-preserved {𝓁} : mark-loop-k-preserved-goal {𝓁}
+mark-loop-k-preserved known =
+    let old = known.args.m.old in
+    let from = known.args.from in
+    let K = known.loop-k.k in
+    let inv = known.loop-k.invariant in
+    let M = known.loop-k.m in
+    let N = known.borrow-deref_mut.new in
+    let eqN : N ≡ set M K true = sym known.deref_mut.ensures.after ∙ known.end-value
+        ∙ ap (λ l. set l K true) known.deref_mut.ensures.before in
+    let lenM : length M ≡ length old = inv.3.0 in
+    let Klt : K < length M = omega (inv.0, known.loop-k-test.is, inv.2 (omega (inv.0, known.loop-k-test.is)), lenM) in
+    ( omega (inv.0, known.k.is)
+    , inl (omega (known.loop-k-test.is, known.k.is))
+    , inv.2
+    , ( ap length eqN ∙ length-set M K true ∙ lenM
+      , λ j.
+          let cases : (j < K) ⊎ (j ≡ K) ⊎ (K < j) = omega in
+          let other : (j ≡ K → ⊥) → ((get_elem? N j ≡ Some true) ↔ ((get_elem? old j ≡ Some true) ⊎ ((from ≤ j) × (j < known.k.result)))) = λ ne.
+              let oth : get_elem? N j ≡ get_elem? M j = ap (λ n. get_elem? n j) eqN ∙ at_set_other M K j true ne in
+              ( λ h. elim ((inv.3.1 j).0 (sym oth ∙ h)) [
+                  | inl a ↦ inl a
+                  | inr r ↦ inr (r.0, omega (r.1, known.k.is)) ]
+              , λ h. oth ∙ (inv.3.1 j).1 (elim h [
+                  | inl a ↦ inl a
+                  | inr r ↦ inr (r.0, omega (r.1, known.k.is, ne)) ]) ) in
+          elim cases [
+            | inl lt ↦ other (λ e. omega (e, lt))
+            | inr rest ↦ elim rest [
+                | inl here ↦
+                    ( λ _. inr (omega (inv.0, here), omega (here, known.k.is))
+                    , λ _. subst (λ i. get_elem? N i ≡ Some true) (sym here)
+                        (ap (λ n. get_elem? n K) eqN ∙ at_set_same M K true Klt) )
+                | inr gt ↦ other (λ e. omega (e, gt))
+              ]
+          ] ) )
+
+-- ---- Assembling the text
+
+pub asm_cons : (x : ℕ) (xs : List ℕ) (v : Bool) (ms : List Bool) (prev : Bool)
+    → Assemble (x ∷ xs) (v ∷ ms) prev ≡ cond v (cond prev [] MARK) [ x ] ++ Assemble xs ms v
+asm_cons x xs true ms prev = refl
+asm_cons x xs false ms prev = refl
+
+pub asm_step : (b : List ℕ) (m : List Bool) (k x : ℕ) (v prev : Bool) → get_elem? b k ≡ Some x → get_elem? m k ≡ Some v
+    → Assemble (drop k b) (drop k m) prev ≡ cond v (cond prev [] MARK) [ x ] ++ Assemble (drop (k + 1) b) (drop (k + 1) m) v
+asm_step b m k x v prev eb em =
+    let e1 = drop_next b k eb in
+    let e2 = drop_next m k em in
+    let rhs = cond v (cond prev [] MARK) [ x ] ++ Assemble (drop (k + 1) b) (drop (k + 1) m) v in
+    subst (λ l. Assemble l (drop k m) prev ≡ rhs) (sym e1)
+      (subst (λ l. Assemble (x ∷ drop (k + 1) b) l prev ≡ rhs) (sym e2) (asm_cons x (drop (k + 1) b) v (drop (k + 1) m) prev))
+
+pub prev_of : (m : List Bool) (k : ℕ) (v : Bool) → (k ≡ 0 → ⊥) → get_elem? m (k - 1) ≡ Some v → Prev m k ≡ v
+prev_of m zero v nz e = absurd (nz refl)
+prev_of m (suc k) v nz e =
+    let down : suc k - 1 ≡ k = omega in
+    let e2 : get_elem? m k ≡ Some v = subst (λ i. get_elem? m i ≡ Some v) down e in
+    let lt : k < length m = at_bound m k e2 in
+    grind_qf only (get_elem?-eq-get_or m false lt, e2)
+
+pub prev_next : (m : List Bool) (k : ℕ) (v : Bool) → get_elem? m k ≡ Some v → Prev m (k + 1) ≡ v
+prev_next m k v e =
+    let back : k ≡ k + 1 - 1 = omega in
+    prev_of m (k + 1) v (λ z. omega (z)) (subst (λ i. get_elem? m i ≡ Some v) back e)
+
+pub assemble-loop-j-init {𝓁} : assemble-loop-j-init-goal {𝓁}
+assemble-loop-j-init known = (omega, sym (append-nil known.loop-k.out))
+
+pub assemble-loop-j-preserved {𝓁} : assemble-loop-j-preserved-goal {𝓁}
+assemble-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let J = known.loop-j.j in
+    let lenM : known.len-then-not-m.result ≡ length MARK = known.len-then-not-m.ensures.value in
+    let lt : J < length MARK = omega (known.loop-j-test.is, lenM) in
+    let ts : take (J + 1) MARK ≡ take J MARK ++ [ known.element-value.value ] = take_next MARK J known.element-value.is in
+    ( omega (lt, known.j.is)
+    , known.push-then-not-m.ensures.value ∙ ap (λ o. o ++ [ known.element-value.value ]) inv.1
+        ∙ append_assoc known.loop-k.out (take J MARK) [ known.element-value.value ]
+        ∙ ap (λ t. known.loop-k.out ++ t) (sym ts ∙ ap (λ n. take n MARK) (sym known.j.is)) )
+
+pub assemble-loop-k-preserved {𝓁} : assemble-loop-k-preserved-goal {𝓁}
+assemble-loop-k-preserved known =
+    let b = known.args.b.now in
+    let m = known.args.m.now in
+    let K = known.loop-k.k in
+    let O = known.loop-k.out in
+    let V = known.element-m.value in
+    let P = Prev m K in
+    let inv = known.loop-k.invariant in
+    let lt : K < length b = omega (known.loop-k-test.is, known.len.ensures.value) in
+    let xb = has_some b K lt in
+    let C = cond V (cond P [] MARK) [ xb.0 ] in
+    let A' = Assemble (drop (K + 1) b) (drop (K + 1) m) V in
+    let step : Assemble (drop K b) (drop K m) P ≡ C ++ A' = asm_step b m K xb.0 V P xb.1 known.element-m.is in
+    let pn : Prev m (K + 1) ≡ V = prev_next m K V known.element-m.is in
+    let key : known.if-not-m.out ≡ O ++ C = elim known.if-not-m.branch [
+      | inl way ↦
+          let cv : C ≡ [ xb.0 ] = ap (λ v. cond v (cond P [] MARK) [ xb.0 ]) way.if-not-m.is in
+          let ex : way.element-b.value ≡ xb.0 = one_byte b K way.element-b.value xb.0 way.element-b.is xb.1 in
+          way.out-is ∙ way.push.ensures.value ∙ ap (λ y. O ++ [ y ]) ex ∙ ap (λ c. O ++ c) (sym cv)
+      | inr way ↦ elim way.after-if-k-eq0.branch [
+          | inl w ↦
+              let pf : P ≡ false = elim w.after-if-k-eq0-else-not-m.branch [
+                  | inl w2 ↦ subst (λ k. Prev m k ≡ false) (sym w2.if-k-eq0.is) refl
+                  | inr w2 ↦ prev_of m K false w2.if-k-eq0.is (w2.element-m-2.is ∙ ap Some w2.if-not-m-else-k-eq0.is) ] in
+              let cv : C ≡ MARK = ap (λ v. cond v (cond P [] MARK) [ xb.0 ]) way.if-not-m.is ∙ ap (λ p. cond p [] MARK) pf in
+              let ij = w.loop-j.invariant in
+              let jle : length MARK ≤ w.loop-j.j = omega (w.loop-j-test.is, w.len-then-not-m.ensures.value) in
+              way.out-is ∙ w.out-is ∙ ij.1 ∙ ap (λ t. O ++ t) (take_of_length-le MARK jle) ∙ ap (λ c. O ++ c) (sym cv)
+          | inr w ↦
+              let pt : P ≡ true = prev_of m K true w.if-k-eq0.is (w.element-m-2.is ∙ ap Some w.if-not-m-else-k-eq0.is) in
+              let cv : C ≡ [] = ap (λ v. cond v (cond P [] MARK) [ xb.0 ]) way.if-not-m.is ∙ ap (λ p. cond p [] MARK) pt in
+              way.out-is ∙ w.out-is ∙ sym (append-nil O) ∙ ap (λ c. O ++ c) (sym cv)
+        ]
+    ] in
+    let main : known.if-not-m.out ++ A' ≡ Assemble b m false =
+        ap (λ o. o ++ A') key ∙ append_assoc O C A' ∙ ap (λ t. O ++ t) (sym step) ∙ inv.2 in
+    ( omega (lt, known.k.is)
+    , inv.1
+    , subst (λ k. known.if-not-m.out ++ Assemble (drop k b) (drop k m) (Prev m k) ≡ Assemble b m false) (sym known.k.is)
+        (subst (λ p. known.if-not-m.out ++ Assemble (drop (K + 1) b) (drop (K + 1) m) p ≡ Assemble b m false) (sym pn) main) )
+
+pub assemble-returns {𝓁} : assemble-returns-goal {𝓁}
+assemble-returns known =
+    let b = known.args.b.now in
+    let m = known.args.m.now in
+    let K = known.loop-k.k in
+    let O = known.loop-k.out in
+    let inv = known.loop-k.invariant in
+    let db : drop K b ≡ [] = drop_of_length-le b (omega (known.loop-k-test.is, known.len.ensures.value)) in
+    sym (append-nil O) ∙ ap (λ l. O ++ Assemble l (drop K m) (Prev m K)) (sym db) ∙ inv.2
+
+-- ---- Marking every rule's secrets
+
+pub by_cond : (c : Bool) (A B C : Type 0) → (A → C) → (B → C) → cond c A B → C
+by_cond true A B C f g x = f x
+by_cond false A B C f g x = g x
+
+pub opt_le : (b : List ℕ) (q r : ℕ) → OptQuote b q r → q ≤ r
+opt_le b q r o = elim o [ inl e ↦ omega (e) | inr w ↦ omega (w.1) ]
+
+pub value_le : (b : List ℕ) (d p e : ℕ) → AuthValue b d p e → d ≤ p
+value_le b d p e v = elim v [ inl sv ↦ omega (sv.3.0) | inr n ↦ omega (n.1) ]
+
+-- A secret starts no earlier than where its rule finds it.
+pub secret_after : (r : ℕ) (b : List ℕ) (i p e : ℕ) → Secret r b i p e → i ≤ p
+secret_after r b i p e x =
+    by_cond (ltb r 33) _ _ (i ≤ p) (λ t. omega (t.2)) (λ x1.
+    by_cond (eqb r 33) _ _ (i ≤ p) (λ t. omega (t.2)) (λ x2.
+    by_cond (eqb r 34) _ _ (i ≤ p) (λ t. omega (t.2.0)) (λ x3.
+    by_cond (eqb r 35) _ _ (i ≤ p) (λ t. omega (t.3.0, t.6.0, opt_le b t.5 t.7 t.8, t.10.0, value_le b t.9 p e t.11)) (λ x4.
+    by_cond (eqb r 36) _ _ (i ≤ p) (λ t. omega (t.2.0, t.5)) (λ x5.
+    by_cond (ltb r 54) _ _ (i ≤ p) (λ t. omega (t.2.0, opt_le b t.1 t.3 t.4, t.6.0, t.9.0, opt_le b t.8 p t.10)) (λ x6.
+    by_cond (ltb r 62) _ _ (i ≤ p) (λ t. omega (opt_le b (i + 3 + length (FlagWord (r - 54))) p t.3)) (λ t. omega (t.0))
+      x6) x5) x4) x3) x2) x1) x
+
+-- No mark in `m` and none in `false` pushed after it.
+pub none_pushed : (m : List Bool) → ((j : ℕ) → get_elem? m j ≡ Some true → ⊥) → (j : ℕ) → get_elem? (m ++ [ false ]) j ≡ Some true → ⊥
+none_pushed [] h zero e = false≢true (grind_qf only (e))
+none_pushed [] h (suc j) e = grind_qf only (e)
+none_pushed (x ∷ xs) h zero e = h zero e
+none_pushed (x ∷ xs) h (suc j) e = none_pushed xs (λ j2 e2. h (suc j2) e2) j e
+
+pub formats-loop-k-preserved {𝓁} : formats-loop-k-preserved-goal {𝓁}
+formats-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let M = known.loop-k.m in
+    let eq : known.borrow-push.new ≡ M ++ [ false ] = known.push.ensures.value in
+    ( ap length eq ∙ length-append M [ false ] ∙ omega (inv.0, known.k.is)
+    , omega (known.loop-k-test.is, known.len.ensures.value, known.k.is)
+    , λ j e. none_pushed M inv.2 j (subst (λ l. get_elem? l j ≡ Some true) eq e) )
+
+pub formats-loop-i-preserved {𝓁} : formats-loop-i-preserved-goal {𝓁}
+formats-loop-i-preserved known =
+    let b = known.args.b.now in
+    let rule = known.loop-rule.rule in
+    let I = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let F = known.span-from.result.0 in
+    let T = known.span-from.result.1 in
+    let ex = known.span-from.ensures.value in
+    let mk = known.mark.ensures.value in
+    ( inv.0
+    , omega (known.loop-i-test.is, known.len-2.ensures.value, known.i.is)
+    , ( mk.0 ∙ inv.2.0
+      , λ k below.
+          let old = inv.2.1 k below in
+          ( λ h. elim ((mk.1 k).0 h) [
+              | inl a ↦ elim (old.0 a) [
+                  | inl t ↦ inl t
+                  | inr w ↦ inr (w.0, w.1, w.2, omega (w.3, known.i.is), w.4, w.5, w.6) ]
+              | inr r ↦ inr (I, F, T, omega (known.i.is), ex.1 (omega (r.0, r.1)), r.0, r.1) ]
+          , λ h. (mk.1 k).1 (elim h [
+              | inl t ↦ inl (old.1 (inl t))
+              | inr w ↦
+                  let cases : (w.0 < I) ⊎ (w.0 ≡ I) = omega (w.3, known.i.is) in
+                  elim cases [
+                    | inl lt ↦ inl (old.1 (inr (w.0, w.1, w.2, lt, w.4, w.5, w.6)))
+                    | inr eq ↦
+                        let inside = ex.2 w.1 w.2 (subst (λ a. Secret rule b a w.1 w.2) eq w.4) (omega (w.5, w.6)) in
+                        inr (omega (inside.0, w.5), omega (inside.1, w.6))
+                  ] ]) ) ) )
+
+pub formats-loop-rule-preserved {𝓁} : formats-loop-rule-preserved-goal {𝓁}
+formats-loop-rule-preserved known =
+    let b = known.args.b.now in
+    let rule = known.loop-rule.rule in
+    let inv = known.loop-i.invariant in
+    let I = known.loop-i.i in
+    ( omega (inv.0, known.rule.is)
+    , ( inv.2.0
+      , λ k below.
+          let old = inv.2.1 k below in
+          ( λ h. elim (old.0 h) [
+              | inl t ↦ (t.0, omega (t.1, known.rule.is), t.2, t.3, t.4, t.5, t.6, t.7)
+              | inr w ↦ (rule, omega (known.rule.is), w.0, w.1, w.2, w.4, w.5, w.6) ]
+          , λ t. old.1 (
+              let cases : (t.0 < rule) ⊎ (t.0 ≡ rule) = omega (t.1, known.rule.is) in
+              elim cases [
+                | inl lt ↦ inl (t.0, lt, t.2, t.3, t.4, t.5, t.6, t.7)
+                | inr eq ↦
+                    let s : Secret rule b t.2 t.3 t.4 = subst (λ r. Secret r b t.2 t.3 t.4) eq t.5 in
+                    inr (t.2, t.3, t.4,
+                      omega (secret_after rule b t.2 t.3 t.4 s, t.6, below, known.loop-i-test.is, known.len-2.ensures.value),
+                      s, t.6, t.7)
+              ]) ) ) )
+
+-- ---- Adding the random-looking words
+
+pub covered-loop-k-preserved {𝓁} : covered-loop-k-preserved-goal {𝓁}
+covered-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let M = known.loop-k.m in
+    let K = known.loop-k.k in
+    let tk = known.formats-taken.result in
+    let V = known.element-value.value in
+    let eq : known.borrow-push.new ≡ M ++ [ V ] = known.push.ensures.value in
+    let atk : get_elem? tk K ≡ Some V = subst (λ l. get_elem? l K ≡ Some V) known.deref.ensures.value known.element-value.is in
+    ( ap length eq ∙ length-append M [ V ] ∙ omega (inv.0, known.k.is)
+    , omega (known.loop-k-test.is, known.len.ensures.value, known.k.is)
+    , inv.2
+    , λ j below.
+        let cases : (j < K) ⊎ (j ≡ K) = omega (below, known.k.is) in
+        elim cases [
+          | inl lt ↦ ap (λ l. get_elem? l j) eq ∙ at_front M [ V ] j (omega (lt, inv.0)) ∙ inv.3 j lt
+          | inr here ↦ ap (λ l. get_elem? l j) eq ∙ at_back M [ V ] j 0 (omega (here, inv.0))
+              ∙ subst (λ a. Some V ≡ get_elem? tk a) (sym here) (sym atk)
+        ] )
+
+pub covered-loop-i-preserved {𝓁} : covered-loop-i-preserved-goal {𝓁}
+covered-loop-i-preserved known =
+    let b = known.args.b.now in
+    let I = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let E = known.random-e.result in
+    let ex = known.random-e.ensures.value in
+    let mk = known.mark.ensures.value in
+    ( omega (known.loop-i-test.is, known.len-2.ensures.value, known.i.is)
+    , inv.1
+    , ( mk.0 ∙ inv.2.0
+      , λ k below.
+          let old = inv.2.1 k below in
+          ( λ h. elim ((mk.1 k).0 h) [
+              | inl a ↦ elim (old.0 a) [
+                  | inl t ↦ inl t
+                  | inr w ↦ inr (w.0, w.1, w.2, omega (w.3, known.i.is), w.4, w.5) ]
+              | inr r ↦ inr (I, E, (ex.1 (omega (r.0, r.1))).1, omega (known.i.is), r.0, r.1) ]
+          , λ h. (mk.1 k).1 (elim h [
+              | inl t ↦ inl (old.1 (inl t))
+              | inr w ↦
+                  let cases : (w.0 < I) ⊎ (w.0 ≡ I) = omega (w.3, known.i.is) in
+                  elim cases [
+                    | inl lt ↦ inl (old.1 (inr (w.0, w.1, w.2, lt, w.4, w.5)))
+                    | inr eq ↦
+                        let inside = ex.2 w.0 w.1 (eq, w.2) (omega (w.4, w.5)) in
+                        inr (omega (inside.0, w.4), omega (inside.1, w.5))
+                  ] ]) ) ) )

@@ -244,6 +244,10 @@ pub enum Body {
         agent: String,
     },
     /// An agent's CLI was started again with a message (see wake.rs).
+    /// A wake-up asked of an agent's machine, by an operator (`wakes::Request`): its edge starts the
+    /// agent's CLI. Logs from before 0.2.0 have the request as a `wake` in phase `requested`, which
+    /// starts nothing now.
+    WakeRequested(crate::wakes::Request),
     Wake {
         agent: String,
         by: String,
@@ -309,6 +313,7 @@ impl Body {
             Body::ConflictJoined { .. } => "conflict_joined",
             Body::AgentControl { .. } => "agent_control",
             Body::Wake { .. } => "wake",
+            Body::WakeRequested(_) => "wake_requested",
             Body::Snoozed { .. } => "snoozed",
             Body::Notified { .. } => "notified",
             Body::Acked { .. } => "acked",
@@ -619,7 +624,8 @@ pub struct State {
     #[serde(default)]
     pub owners: std::collections::BTreeSet<String>,
     pub agents: BTreeMap<String, Agent>,
-    pub claims: BTreeMap<String, Claim>,
+    /// The lock table: it changes only through its proved steps (`locktable::LockTable`).
+    pub claims: crate::locktable::LockTable,
     pub tasks: BTreeMap<String, Task>,
     pub decisions: BTreeMap<String, Decision>,
     pub memories: BTreeMap<String, Memory>,
@@ -736,6 +742,14 @@ pub fn patterns_overlap(a: &str, b: &str) -> bool {
     }
 }
 
+/// `agent`'s session family as one string (`State::family_key`), from the agents State knows.
+pub fn family_key(agents: &BTreeMap<String, Agent>, agent: &str) -> String {
+    match agents.get(agent) {
+        Some(a) => format!("{}\0{}", a.kind, a.family()),
+        None => format!("\u{1}{agent}"),
+    }
+}
+
 impl State {
     pub fn apply(&mut self, ev: &Event) {
         self.version = ev.seq;
@@ -839,10 +853,11 @@ impl State {
                 );
             }
             Body::ClaimAcquired { claim } => {
-                self.claims.insert(claim.id.clone(), claim.clone());
+                let agents = &self.agents;
+                self.claims.acquire(claim.clone(), ts, |a| family_key(agents, a));
             }
             Body::ClaimReleased { id, .. } => {
-                if let Some(c) = self.claims.remove(id) {
+                if let Some(c) = self.claims.release(id) {
                     if self.released.len() > 64 {
                         self.released.clear();
                     }
@@ -850,17 +865,13 @@ impl State {
                 }
             }
             Body::ClaimRenewed { id, agent, expires } => {
-                if let Some(c) = self.claims.get_mut(id) {
-                    c.expires = crate::locktable::renewed(c.expires, *expires, ts);
-                }
+                self.claims.renew(id, *expires, ts);
                 if let Some(a) = self.agents.get_mut(agent) {
                     a.last_seen = a.last_seen.max(ts);
                 }
             }
             Body::ClaimBlocked { agent, claim, .. } => {
-                if let Some(c) = self.claims.get_mut(claim) {
-                    c.waiters.insert(agent.clone(), ts);
-                }
+                self.claims.wait(claim, agent, ts);
             }
             Body::TaskCreated { task } => {
                 self.tasks.insert(task.id.clone(), task.clone());
@@ -956,7 +967,7 @@ impl State {
                     }
                 }
             }
-            Body::Wake { .. } => {}
+            Body::Wake { .. } | Body::WakeRequested(_) => {}
             Body::Snoozed { id, until, .. } => {
                 self.snoozed.retain(|_, u| *u > ts);
                 self.snoozed.insert(id.clone(), *until);
@@ -1075,10 +1086,7 @@ impl State {
     /// their keys are equal. A known agent's is its kind and top-level session; an unknown one (the
     /// human, the supervisor) is a family of its own.
     pub fn family_key(&self, agent: &str) -> String {
-        match self.agents.get(agent) {
-            Some(a) => format!("{}\0{}", a.kind, a.family()),
-            None => format!("\u{1}{agent}"),
-        }
+        family_key(&self.agents, agent)
     }
 
     /// Whether something about `resources`, made by or involving `agents`, concerns `repo`: it

@@ -281,8 +281,12 @@ match.
 - **[M-CTL-1]** A paused agent's writes are refused by its hooks ([HOOK-6]) until it is resumed.
 
 ### `agent.wake` — operator
-Params: `id`, `text`. Starts the agent's tool again (local) or asks its edge to (cloud: appends
-`wake` with phase `requested`). Out of scope beyond its access rule.
+Params: `id`, `text`, `by` (opt). Starts the agent's tool again (local) or asks its edge to (cloud:
+appends `wake_requested`). Out of scope beyond its access rule and:
+- **[M-WAKE-1]** The one who asks (`by`, else the caller) MUST be an operator id
+  ([events.md](events.md), `wake_requested`); else the call is refused and appends nothing. In a
+  cloud workspace, a call that is not refused appends one `wake_requested` naming the target agent,
+  with `by` the one who asks.
 
 ### `attention.snooze` — operator. Durable.
 Params: `id` (attention item, required), `hours` (default 4, clamped to [0.1, 336]). Result

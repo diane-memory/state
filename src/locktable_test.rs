@@ -17,11 +17,27 @@ const RUST: &str = include_str!("locktable.rs");
 
 #[test]
 fn rattle_copy_is_verbatim() {
-    for name in ["blocks", "renews", "renewed", "keeps_out", "admits"] {
+    for name in ["blocks", "renews", "renewed", "keeps_out", "admits", "takes"] {
         assert_eq!(body(RUST, name, false), body(RATTLE, name, true), "`{name}` differs from State's");
     }
     let fields = |t: &str| t[t.find("pub struct Held<'a> {").unwrap()..].split("\n}\n").next().unwrap().to_string();
     assert_eq!(fields(RUST), fields(RATTLE));
+}
+
+/// The table is a type whose map no other module can reach: it derefs to it for reading, and the
+/// only methods that change it are the four steps the proof covers (`acquire` through `takes`,
+/// `release`, `renew` through `renewed`, and `wait`, which touches only who waits).
+#[test]
+fn the_table_changes_only_through_its_steps() {
+    let start = RUST.find("pub struct LockTable {").unwrap();
+    let def = &RUST[start..RUST[start..].find("\n}\n").unwrap() + start];
+    assert!(def.contains("\n    claims: BTreeMap<String, Claim>,") && !def.contains("pub claims"), "{def}");
+    assert!(!RUST.contains("DerefMut") && !RUST.contains("BorrowMut") && !RUST.contains("AsMut"));
+    let mut steps: Vec<&str> = RUST.match_indices("(&mut self").map(|(i, _)| RUST[..i].rsplit("pub fn ").next().unwrap()).collect();
+    steps.sort();
+    assert_eq!(steps, ["acquire", "release", "renew", "wait"]);
+    assert!(RUST.contains("        if ok {\n            self.claims.insert(claim.id.clone(), claim);") && RUST.contains("takes(&table, &held(&claim, &mine), now)"));
+    assert!(RUST.contains("c.expires = renewed(c.expires, asked, now);"));
 }
 
 /// A claim of State's table, as the invariant sees it, oldest first (by when it was made, then
@@ -33,14 +49,15 @@ fn table(s: &State) -> Vec<&crate::model::Claim> {
 }
 
 /// The invariant, as `specs.Exclusive` states it, on State's table: no two claims, the older
-/// first, of agents that are not of one family, conflict while both live at `now`. Families are
-/// compared by `State::same_family`, not by the key the check uses.
+/// first, of agents that are not of one family, conflict while both live at `now`, unless the
+/// newer is the human's or the supervisor's (a freeze, set over what is there on purpose).
+/// Families are compared by `State::same_family`, not by the key the check uses.
 fn exclusive(s: &State, now: i64) -> bool {
     let t = table(s);
     t.iter().enumerate().all(|(i, o)| {
         t[i + 1..].iter().all(|n| {
             let live = now < o.expires && now < n.expires;
-            let conflict = !s.same_family(&o.agent, &n.agent) && patterns_overlap(&o.resource, &n.resource) && (o.mode == "exclusive" || n.mode == "exclusive") && (is_operator(&o.agent) || serial(&n.resource) || serial(&o.resource));
+            let conflict = !s.same_family(&o.agent, &n.agent) && patterns_overlap(&o.resource, &n.resource) && (o.mode == "exclusive" || n.mode == "exclusive") && (is_operator(&o.agent) || serial(&n.resource) || serial(&o.resource)) && !is_operator(&n.agent);
             !(live && conflict)
         })
     })
@@ -85,6 +102,7 @@ fn states_table_keeps_the_invariant() {
     };
     let mut now: i64 = 1_900_000_000_000;
     let (mut granted, mut refused, mut advisory, mut renewed, mut not_revived) = (0, 0, 0, 0, 0);
+    let (mut frozen_over, mut written_in, mut turned_away) = (0, 0, 0);
     for step in 0..4000 {
         now += rand(90_000) as i64;
         crate::model::TEST_NOW.with(|c| c.set(Some(now)));
@@ -100,16 +118,33 @@ fn states_table_keeps_the_invariant() {
                 let mode = if rand(3) == 0 { "shared" } else { "exclusive" };
                 let ttl = [30, 60, 300][rand(3) as usize];
                 let says = engine.read(|s| rs.iter().all(|r| statement_admits(s, &agent, r, mode, now)));
+                // the human and the supervisor sometimes freeze, with `force`: they get the lock
+                let force = is_operator(&agent) && rand(2) == 0;
                 let (mut denied, mut waits) = (Vec::new(), Vec::new());
-                engine.commit_if(&agent, |s| crate::rpc::claim_bodies(s, &agent, &rs, mode, ttl, is_operator(&agent), false, "", now, &mut denied, &mut waits)).unwrap();
-                assert_eq!(says, denied.is_empty(), "step {step}: {agent} on {rs:?} ({mode})");
-                if says {
+                engine.commit_if(&agent, |s| crate::rpc::claim_bodies(s, &agent, &rs, mode, ttl, is_operator(&agent), force, "", now, &mut denied, &mut waits)).unwrap();
+                assert_eq!(says || force, denied.is_empty(), "step {step}: {agent} on {rs:?} ({mode})");
+                if force && !says {
+                    frozen_over += 1;
+                }
+                if says || force {
                     granted += 1;
                     let held = engine.read(|s| rs.iter().all(|r| s.claims.values().any(|c| c.agent == agent && c.resource == *r && c.expires == now + ttl * 1000)));
                     assert!(held, "step {step}: granted, but not in the table");
                 } else {
                     refused += 1;
                 }
+            }
+            // a claim written as is, past `claim.acquire` (as a bug, an old build or a forged event
+            // would): the table takes it exactly when the check would, or it is an operator's
+            _ if rand(4) == 0 => {
+                let agent = agents[rand(agents.len() as u64) as usize].clone();
+                let resource = resources[rand(resources.len() as u64) as usize].to_string();
+                let mode = if rand(3) == 0 { "shared" } else { "exclusive" };
+                let says = engine.read(|s| statement_admits(s, &agent, &resource, mode, now)) || is_operator(&agent);
+                let claim = crate::model::Claim { id: String::new(), agent: agent.clone(), resource, mode: mode.into(), reason: String::new(), created: now, expires: now + 60_000, lease_ms: 60_000, waiters: Default::default() };
+                let id = engine.commit(&agent, None, vec![Body::ClaimAcquired { claim }]).unwrap().first_id("claim").unwrap();
+                assert_eq!(engine.read(|s| s.claims.contains_key(&id)), says, "step {step}: a claim written as is");
+                if says { written_in += 1 } else { turned_away += 1 }
             }
             // a release
             6 => {
@@ -155,5 +190,6 @@ fn states_table_keeps_the_invariant() {
     }
     crate::model::TEST_NOW.with(|c| c.set(None));
     assert!(granted > 1000 && refused > 300 && advisory > 100 && renewed > 50 && not_revived > 20, "granted {granted}, refused {refused}, advisory {advisory}, renewed {renewed}, not revived {not_revived}");
+    assert!(frozen_over > 20 && written_in > 100 && turned_away > 50, "frozen over {frozen_over}, written in {written_in}, turned away {turned_away}");
     let _ = std::fs::remove_dir_all(&dir);
 }

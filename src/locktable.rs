@@ -6,7 +6,8 @@
 //! resource where one is exclusive and the lock binds; `locktable_test.rs` checks that the copy is
 //! verbatim and that the invariant holds on State's own table.
 
-use crate::model::patterns_overlap;
+use crate::model::{patterns_overlap, Claim};
+use std::collections::BTreeMap;
 
 /// Whether a claim someone holds keeps out a new claim on `resource` in `mode`. `same_family`: the
 /// holder is the claimant, its parent session or one of its subagents, which share its locks.
@@ -64,4 +65,74 @@ pub fn admits(table: &[Held], claim: &Held, now: i64) -> bool {
         i += 1;
     }
     true
+}
+
+/// Whether a claim joins the table at `now`, as the fold asks it of every claim: the human's or the
+/// supervisor's always does (their freeze is set over what is there, on purpose), anyone else's
+/// when `admits` lets it in.
+pub fn takes(table: &[Held], claim: &Held, now: i64) -> bool {
+    claim.operator || admits(table, claim, now)
+}
+
+/// State's lock table: its claims, by id. Anyone reads it (it derefs to the map); it changes only
+/// through the four steps below, each made by a proved function, so no other code can put a claim
+/// in, change one, or take one out. Snapshots store it as the map.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct LockTable {
+    claims: BTreeMap<String, Claim>,
+}
+
+impl std::ops::Deref for LockTable {
+    type Target = BTreeMap<String, Claim>;
+    fn deref(&self) -> &Self::Target {
+        &self.claims
+    }
+}
+
+/// A claim of the table, as the check sees it, with its holder's session family.
+pub fn held<'a>(c: &'a Claim, family: &'a str) -> Held<'a> {
+    Held { family, resource: &c.resource, mode: &c.mode, serial: crate::model::serial(&c.resource), operator: crate::reactor::is_operator(&c.agent), expires: c.expires }
+}
+
+impl LockTable {
+    /// The claims with their holders' session families (`family`, which is `State::family_key`),
+    /// for building the table as the check sees it (`held`).
+    pub fn families(&self, family: impl Fn(&str) -> String) -> Vec<(&Claim, String)> {
+        self.claims.values().map(|c| (c, family(&c.agent))).collect()
+    }
+
+    /// A claim joins at `now` if `takes` lets it, against the table as it is: says whether it did.
+    /// The fold asks this of every `ClaimAcquired`, whoever wrote it.
+    pub fn acquire(&mut self, claim: Claim, now: i64, family: impl Fn(&str) -> String) -> bool {
+        let ok = {
+            let fams = self.families(&family);
+            let table: Vec<Held> = fams.iter().map(|(c, f)| held(c, f)).collect();
+            let mine = family(&claim.agent);
+            takes(&table, &held(&claim, &mine), now)
+        };
+        if ok {
+            self.claims.insert(claim.id.clone(), claim);
+        }
+        ok
+    }
+
+    /// A claim leaves: released, or freed by the tick.
+    pub fn release(&mut self, id: &str) -> Option<Claim> {
+        self.claims.remove(id)
+    }
+
+    /// A renewal asks for `asked` at `now`: the expiry becomes what `renewed` says.
+    pub fn renew(&mut self, id: &str, asked: i64, now: i64) {
+        if let Some(c) = self.claims.get_mut(id) {
+            c.expires = renewed(c.expires, asked, now);
+        }
+    }
+
+    /// `agent` waits for the claim since `ts`: told when it frees. The check doesn't read waiters.
+    pub fn wait(&mut self, id: &str, agent: &str, ts: i64) {
+        if let Some(c) = self.claims.get_mut(id) {
+            c.waiters.insert(agent.to_string(), ts);
+        }
+    }
 }

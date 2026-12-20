@@ -25,12 +25,28 @@ pub fn on(prefix: &str, path: &str) -> bool
 }
 }
 
-/// A wake-up an edge reads from the cloud's log, as the decision sees it.
+/// The human, a person ("human <name>") or a supervisor: the only ones who may wake an agent.
+/// Made only by `check`, also when an event is read.
+pub struct Operator(String);
+
+impl Operator {
+    /// `id` as an operator, if it is one.
+    #[total]
+    pub fn check(id: &str) -> Option<Operator>
+        ensures { elim result [ None ↦ (specs.Operator id.now → ⊥) | Some _ ↦ specs.Operator id.now ] }
+    {
+        if crate::reactor::is_operator(id) {
+            Some(Operator(id.to_string()))
+        } else {
+            None
+        }
+    }
+}
+
+/// A wake-up request an edge reads from the cloud's log, as the decision sees it.
 #[derive(Clone, Copy)]
 pub struct Asked<'a> {
-    /// The event's phase.
-    pub phase: &'a str,
-    /// Who the event says asked for it.
+    /// Who the request says asked for it.
     pub by: &'a str,
     /// Who sent the event, as the cloud recorded it from the token used.
     pub actor: &'a str,
@@ -46,16 +62,12 @@ pub fn same(a: &str, b: &str) -> bool
     a == b
 }
 
-/// Whether the edge whose paths start with `prefix` starts the agent's CLI for this event.
+/// Whether the edge whose paths start with `prefix` starts the agent's CLI for this request.
 #[total]
 pub fn starts(w: &Asked, prefix: &str) -> bool
     ensures { (result ≡ true) ↔ specs.Starts (specs.view w.now) prefix.now }
-    ensures only_on_request { (result ≡ true) → specs.OnRequest (specs.view w.now) }
+    ensures only_for_an_operator { (result ≡ true) → specs.Operator (specs.view w.now).actor }
 {
-    // only the request starts a CLI; the other phases report how a wake-up went
-    if !same(w.phase, "requested") {
-        return false;
-    }
     // asked by the human or a supervisor, who also sent it
     if !crate::reactor::is_operator(w.by) || !same(w.actor, w.by) {
         return false;
