@@ -101,7 +101,15 @@ pub fn rpc(method: &str, params: serde_json::Value) -> Result<serde_json::Value,
 
 pub fn rpc_timeout(method: &str, params: serde_json::Value, ms: u64) -> Result<serde_json::Value, String> {
     let body = serde_json::json!({"method": method, "params": params}).to_string();
-    let out = post("/v1/rpc", body.as_bytes(), ms).ok_or_else(|| format!("State does not answer on {} (`state up` starts it, `state status` says more)", base()))?;
+    let out = post("/v1/rpc", body.as_bytes(), ms).ok_or_else(|| {
+        // running but silent, or not there at all: what helps differs
+        let there = split(&base()).0.to_socket_addrs().ok().and_then(|mut a| a.next()).map(|a| TcpStream::connect_timeout(&a, Duration::from_millis(300)).is_ok()).unwrap_or(false);
+        if there {
+            format!("State did not answer in {} s, so this may or may not have gone through: look (state_overview, or state_task action=list) before you ask for it again.", ms / 1000)
+        } else {
+            format!("State does not answer on {} (`state up` starts it, `state status` says more)", base())
+        }
+    })?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
     if v["ok"].as_bool() == Some(true) {
         Ok(v["result"].clone())

@@ -169,7 +169,7 @@ fn a_session_that_goes_on_elsewhere_is_still_seen_and_bound() {
     hook(&a, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
     until("devbox to know the session", || b.read(|s| s.agents.contains_key(&agent)));
     let res = format!("file:{}/price.ts", b.git_info(&there).unwrap().repo);
-    fb.rpc("lock.freeze", json!({"resources": [res], "reason": "release day", "kind": "human"})).unwrap();
+    fb.decide("lock.freeze", json!({"resources": [res], "reason": "release day", "kind": "human"})).unwrap();
     until("the freeze to arrive", || b.read(|s| !s.claims.is_empty()));
     // the first thing it does there is a tool call, not a prompt
     let out = hook(&b, &there, "PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{there}/price.ts")}}));
@@ -177,4 +177,56 @@ fn a_session_that_goes_on_elsewhere_is_still_seen_and_bound() {
     hook(&b, &there, "UserPromptSubmit", json!({"prompt": "go on with the price"}));
     let e = c.engine("team").unwrap();
     until("its work to reach the team", || e.read(|s| s.agents.values().any(|x| x.id != agent && x.cwd.starts_with("devbox:/") && x.intention.as_ref().map(|i| i.text.contains("go on")).unwrap_or(false))));
+}
+
+/// The cloud does a call but its answer takes too long: the agent hears that it may have gone through,
+/// asks again, and gets the first answer; nothing is done twice.
+#[test]
+fn a_call_without_an_answer_is_done_once() {
+    let (url, c) = cloud("mute");
+    c.accounts.lock().unwrap().create_token("team", "laptop", "operator").unwrap();
+    let e = c.engine("team").unwrap();
+    let (e2, calls) = (e.clone(), std::sync::atomic::AtomicUsize::new(0));
+    let slow = stub(move |_, body| {
+        let r = crate::rpc::call(&e2, body["method"].as_str().unwrap(), &body["params"]);
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        (200, json!({"ok": true, "result": r.unwrap()}).to_string())
+    });
+    let f = Follower::new(&slow, "t", "laptop");
+    let ask = || f.decide("task.create", json!({"title": "write the migration", "by": "human"}));
+    let (t, first) = (Instant::now(), ask());
+    assert!(first.as_ref().is_err_and(|m| m.contains("may or may not have gone through")) && t.elapsed() < Duration::from_millis(4500), "{first:?}");
+    let id = ask().unwrap()["id"].clone();
+    assert_eq!(e.read(|s| s.tasks.keys().cloned().collect::<Vec<_>>()), vec![id.as_str().unwrap()]);
+    assert_ne!(ask().unwrap()["id"], id, "an answered call asked again is a new one");
+    drop(url);
+}
+
+/// An agent known only through MCP: its first call is a lock, before the cloud has heard of it.
+#[test]
+fn a_first_call_on_an_edge_does_not_overtake_its_own_registration() {
+    let (url, c) = cloud("first");
+    let token = c.accounts.lock().unwrap().create_token("team", "laptop", "operator").unwrap();
+    let here = repo(tmp("first-a"));
+    // a push takes a while on the way, a call does not
+    let (real, t2) = (url.clone(), token.clone());
+    let line = stub(move |path, body| {
+        if path.ends_with("/push") {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let r = ureq::post(&format!("{real}{path}")).set("Authorization", &format!("Bearer {t2}")).set("X-State", "1").send_json(body);
+        match r {
+            Ok(r) => (200, r.into_string().unwrap()),
+            Err(ureq::Error::Status(c, r)) => (c, r.into_string().unwrap()),
+            Err(_) => (502, String::new()),
+        }
+    });
+    let (e, f) = (Engine::open_edge(&tmp("first-e"), "laptop").unwrap(), Follower::new(&line, &token, "laptop"));
+    *e.follower.lock().unwrap() = Some(f.clone());
+    let (f1, e1) = (f.clone(), e.clone());
+    std::thread::spawn(move || f1.uplink(e1));
+    let r = crate::rpc::call(&e, "claim.acquire", &json!({"kind": "gemini", "cwd": here, "resources": ["migrations/1.sql"]}));
+    assert!(r.as_ref().is_ok_and(|v| v["granted"] == json!(true)), "{r:?}");
 }

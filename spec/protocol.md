@@ -455,6 +455,10 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   parameters before they reach the log.
 - **[RPC-5]** A successful call's `result` MUST validate against `$defs.result` of the method's
   schema in [`schemas/methods/`](schemas/methods/). The suite validates every result it receives.
+- **[RPC-7]** A call that changes state may carry `params.call_id`, a random string of the client's
+  choice. A server that answered a call of the same method with that `call_id` in the last 10
+  minutes MUST give the same answer and do nothing: a client that got no answer can ask again
+  without doing it twice.
 - **[RPC-6]** Several sessions of one agent may work in one folder, so a client that calls for a
   session SHOULD name the process that session runs in, as `params.process`: up to 64 ASCII
   letters, digits, `-`, `_` and `.`, the same name its hooks send in the header

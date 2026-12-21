@@ -112,7 +112,13 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
             o.remove(k);
         }
     }
-    f.rpc(method, q)
+    // an agent the cloud has not heard of yet: its registration goes first
+    if let Some(a) = ps(&q, "agent") {
+        if !engine.read(|s| s.agents.get(a).map(|x| x.status != "ended").unwrap_or(false)) {
+            f.settle(std::time::Duration::from_secs(2));
+        }
+    }
+    f.decide(method, q)
 }
 
 pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
@@ -122,11 +128,24 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     if FORWARD.contains(&method) {
         let f = engine.follower.lock().unwrap().clone();
         if let Some(f) = f {
-            // the cloud decides; the registration goes ahead so the cloud knows the agent
+            // the cloud decides
             return forward(engine, &f, method, p);
         }
     }
-    let r = engine.with_staged_callers(|| call_inner(engine, method, p))?;
+    // the same call again (its first answer never arrived): the first answer, done once
+    let id = ps(p, "call_id").filter(|_| FORWARD.contains(&method)).map(|k| format!("{method} {k}"));
+    let before = id.as_ref().and_then(|k| engine.live.lock().unwrap().answered.get(k).map(|(_, r)| r.clone()));
+    let again = before.is_some();
+    let r = match before {
+        Some(r) => r,
+        None => engine.with_staged_callers(|| call_inner(engine, method, p))?,
+    };
+    if let (Some(k), false) = (id, again) {
+        let now = now_ms();
+        let mut live = engine.live.lock().unwrap();
+        live.answered.retain(|_, (at, _)| now - *at < 10 * 60_000);
+        live.answered.insert(k, (now, r.clone()));
+    }
     if DURABLE.contains(&method) && !engine.wait_durable(engine.version(), 3_000) {
         return Err("decided, but storage did not confirm it in time — treat it as not done and retry".into());
     }

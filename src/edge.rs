@@ -50,6 +50,13 @@ pub struct GitInfoAt {
     pub info: GitInfo,
 }
 
+/// How long an agent's call waits for the cloud: less than its MCP server waits for this daemon
+/// (`mcp::CALL_MS`), so that the agent hears what happened from here.
+const CALL_WAIT: Duration = Duration::from_secs(4);
+
+/// How a call that got no answer in time is reported.
+const NO_ANSWER: &str = "The team's State server did not answer";
+
 const OUTBOX_MAX: usize = 20_000;
 
 /// Most batches in one push.
@@ -126,6 +133,8 @@ pub struct Follower {
     pub delivered: Mutex<HashSet<String>>,
     /// (kind, cwd) → agent id this edge registered, until the replica has it
     pub local_agents: Mutex<HashMap<(String, String), String>>,
+    /// calls the cloud did not answer: (method and parameters) → (their `call_id`, when)
+    unanswered: Mutex<HashMap<String, (String, Ms)>>,
     pub connected: AtomicBool,
     pub sent: AtomicU64,
     pub dropped: AtomicU64,
@@ -133,7 +142,7 @@ pub struct Follower {
 }
 
 fn http() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(60)).max_idle_connections_per_host(4).build()
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).max_idle_connections_per_host(4).build()
 }
 
 impl Follower {
@@ -155,6 +164,7 @@ impl Follower {
             recent_touch: Mutex::new(HashMap::new()),
             delivered: Mutex::new(HashSet::new()),
             local_agents: Mutex::new(HashMap::new()),
+            unanswered: Mutex::new(HashMap::new()),
             connected: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
@@ -164,10 +174,10 @@ impl Follower {
 
     /// One request with this machine's token. A refused token may have been replaced meanwhile
     /// (`state join` again): then once more with the new one.
-    fn send(&self, path: &str, body: &Value) -> Result<ureq::Response, Box<ureq::Error>> {
+    fn send(&self, path: &str, body: &Value, wait: Duration) -> Result<ureq::Response, Box<ureq::Error>> {
         let go = || {
             let token = self.token.lock().unwrap().clone();
-            self.http.post(&format!("{}{path}", self.upstream)).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").send_json(body)
+            self.http.post(&format!("{}{path}", self.upstream)).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").timeout(wait).send_json(body)
         };
         match go() {
             Err(ureq::Error::Status(401, r)) if !self.renew_token() => Err(Box::new(ureq::Error::Status(401, r))),
@@ -188,7 +198,7 @@ impl Follower {
     }
 
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
-        let r = self.send(path, body).map_err(|e| *e);
+        let r = self.send(path, body, Duration::from_secs(60)).map_err(|e| *e);
         match r {
             Ok(resp) => resp.into_json::<Value>().map_err(|e| e.to_string()),
             Err(ureq::Error::Status(code, resp)) => Err(format!("{code}: {}", resp.into_string().unwrap_or_default())),
@@ -196,10 +206,30 @@ impl Follower {
         }
     }
 
-    /// A call the cloud decides. When the cloud cannot be reached the agent is told what that
-    /// means for it, not shown a socket error; the cloud's own refusals come through as they are.
-    pub fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
-        let r = self.send("/v1/rpc", &json!({"method": method, "params": params})).map_err(|e| *e);
+    /// A call the cloud decides, for an agent that waits. One that gets no answer in `CALL_WAIT` may
+    /// have gone through all the same: asked again, it goes with the same `call_id`, and the cloud
+    /// gives the first answer instead of doing it twice (spec RPC-7).
+    pub fn decide(&self, method: &str, mut params: Value) -> Result<Value, String> {
+        let what = format!("{method} {params}");
+        let now = now_ms();
+        let id = {
+            let mut open = self.unanswered.lock().unwrap();
+            open.retain(|_, (_, at)| now - *at < 10 * 60_000);
+            open.entry(what.clone()).or_insert_with(|| (crate::cloud::new_token()[3..19].to_string(), now)).0.clone()
+        };
+        params["call_id"] = json!(id);
+        let r = self.rpc(method, params, CALL_WAIT);
+        let open = matches!(&r, Err(e) if e.starts_with(NO_ANSWER) || crate::errors::code(axum::http::StatusCode::BAD_REQUEST, e) == "unavailable");
+        if !open {
+            self.unanswered.lock().unwrap().remove(&what);
+        }
+        r
+    }
+
+    /// One call to the cloud. When it cannot be reached the agent is told what that means for it,
+    /// not shown a socket error; the cloud's own refusals come through as they are.
+    pub fn rpc(&self, method: &str, params: Value, wait: Duration) -> Result<Value, String> {
+        let r = self.send("/v1/rpc", &json!({"method": method, "params": params}), wait).map_err(|e| *e);
         let v = match r {
             Ok(resp) => resp.into_json::<Value>().map_err(|e| e.to_string())?,
             Err(ureq::Error::Status(code, resp)) => {
@@ -208,6 +238,10 @@ impl Follower {
                     Some(e) if code < 500 => return Err(e),
                     _ => return Err(unreachable_text(&format!("it answered {code}"))),
                 }
+            }
+            // connected, and then nothing: it may be done
+            Err(ureq::Error::Transport(t)) if t.kind() == ureq::ErrorKind::Io => {
+                return Err(format!("{NO_ANSWER} in {} s, so this may or may not have gone through. Ask for the same thing again in a moment: it is not done twice, and you get the answer. What you do on this machine is still recorded.", wait.as_secs()));
             }
             Err(e) => return Err(unreachable_text(&e.to_string())),
         };
@@ -296,6 +330,15 @@ impl Follower {
         *self.store.lock().unwrap() = Some(tx);
         self.cv.notify_one();
         Ok(n)
+    }
+
+    /// Wait until the cloud has everything queued so far, `wait` at most: a call that follows on what
+    /// was queued must not arrive before it.
+    pub fn settle(&self, wait: Duration) {
+        let (top, until) = (self.next_seq.load(Relaxed), std::time::Instant::now() + wait);
+        while self.out.lock().unwrap().front().map(|b| b.seq < top).unwrap_or(false) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     pub fn queued(&self) -> usize {
@@ -435,7 +478,7 @@ impl Follower {
     pub fn downlink(self: Arc<Self>, engine: Arc<Engine>, rt: tokio::runtime::Handle) {
         'resync: loop {
             loop {
-                match self.rpc("log.snapshot", json!({})) {
+                match self.rpc("log.snapshot", json!({}), Duration::from_secs(60)) {
                     Ok(v) => {
                         if let Ok(s) = serde_json::from_value::<State>(v["state"].clone()) {
                             // a lock table State's proved steps could not have built is not taken:
@@ -461,7 +504,7 @@ impl Follower {
         let mut boot: Option<i64> = None;
         loop {
             let since = engine.version();
-            let v = match self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000})) {
+            let v = match self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000}), Duration::from_secs(35)) {
                 Ok(v) => v,
                 Err(_) => {
                     std::thread::sleep(Duration::from_secs(2));

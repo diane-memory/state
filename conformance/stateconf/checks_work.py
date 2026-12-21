@@ -477,3 +477,14 @@ def a_call_belongs_to_the_session_in_its_process(srv):
     expect(r["agent"] == a.id, f"a call from behind a launcher went to {r}, not to the nearest session above it")
     third = who(srv.uniq("pc"))
     expect(third not in (a.id, b.id), "a client in a third process was taken for a session known to call from its own")
+
+
+@check("RPC-7")
+def a_call_asked_again_is_done_once(srv):
+    a, cid, title = srv.agent(), srv.uniq("call"), srv.uniq("write the migration")
+    first = srv.ok("task.create", {"title": title, "call_id": cid}, a)
+    v = srv.version()
+    again = srv.ok("task.create", {"title": title, "call_id": cid}, a)
+    expect(again == first and srv.version() == v, f"asked again: {again} after {first}, version {v} -> {srv.version()}")
+    other = srv.ok("task.create", {"title": title, "call_id": srv.uniq("call")}, a)
+    expect(other["id"] != first["id"], f"another call: {other}")

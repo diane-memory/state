@@ -303,6 +303,9 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
     })
 }
 
+/// How long a call waits for the daemon, which itself waits a little less for a cloud (edge.rs).
+pub const CALL_MS: u64 = 8_000;
+
 /// One tool call: what the agent meant (args.rs), the daemon's answer to it, and the news.
 fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value, call: &dyn Fn(&str, Value, u64) -> Result<Value, String>) -> Result<String, String> {
     let crate::args::Call { tool, mut args, unused, json } = crate::args::read(&offered(ctx.operator), &offered(true), name, args)?;
@@ -315,7 +318,7 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
         // say so instead of calling a method the agent may not use (spec MCP-6)
         return Err(crate::knowledge::only_the_human(p["id"].as_str().unwrap_or("this")));
     }
-    let mut res = call(&m, p.clone(), if m == "state.wait" { 60_000 } else { 5_000 });
+    let mut res = call(&m, p.clone(), if m == "state.wait" { 60_000 } else { CALL_MS });
     // state_task list with wait_s: when every task left waits on tasks others are doing,
     // an agent can wait for one to become claimable instead of stopping
     if m == "task.list" {
@@ -330,7 +333,7 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
         };
         while matches!(&res, Ok(v) if !ready(v)) && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_secs(3));
-            res = call(&m, p.clone(), 5_000);
+            res = call(&m, p.clone(), CALL_MS);
         }
     }
     // state_claim with wait_s: an agent with nothing else to do waits for the lock here,
@@ -342,7 +345,7 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
         again["retry"] = json!(true);
         while matches!(&res, Ok(v) if v["granted"] == json!(false)) && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_secs(2));
-            res = call(&m, again.clone(), 5_000);
+            res = call(&m, again.clone(), CALL_MS);
         }
         if let Ok(v) = res.as_mut() {
             if wait > 0 && v["granted"] == json!(false) {
@@ -356,7 +359,7 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
     }
     let mut text = match tool.as_str() {
         "state_agent" => agent_text(&v),
-        _ if m == "task.list" && args_status_free(&p) => call("task.text", p.clone(), 5_000).ok().and_then(|v| v["text"].as_str().map(|s| s.to_string())).unwrap_or_default(),
+        _ if m == "task.list" && args_status_free(&p) => call("task.text", p.clone(), CALL_MS).ok().and_then(|v| v["text"].as_str().map(|s| s.to_string())).unwrap_or_default(),
         "state_watch" => {
             let lines: Vec<String> = v["changes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
             format!("version {} — {} change(s), {} item(s) need attention{}", v["version"], v["total"], v["attention"], if lines.is_empty() { String::new() } else { format!("\n{}", lines.join("\n")) })
@@ -369,7 +372,7 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
     if ctx.operator {
         // the human's assistant hears what happened among the agents, to pass on, once it has
         // looked over them (a worker with the operator server that only reads gets nothing)
-        if let Ok(f) = call("feed.take", ident(json!({"mode": "due", "open": crate::feed::opens_seat(&tool)})), 5_000) {
+        if let Ok(f) = call("feed.take", ident(json!({"mode": "due", "open": crate::feed::opens_seat(&tool)})), CALL_MS) {
             if let Some(t) = f["text"].as_str().filter(|t| !t.is_empty()) {
                 text.push_str("\n\n");
                 text.push_str(t);
@@ -377,7 +380,7 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
         }
     } else if !["state_sync", "state_overview", "state_report"].contains(&tool.as_str()) {
         // workers get fresh news on every reply
-        if let Ok(s) = call("state.sync", ident(json!({})), 5_000) {
+        if let Ok(s) = call("state.sync", ident(json!({})), CALL_MS) {
             let t = s["text"].as_str().unwrap_or("");
             if !t.is_empty() && !t.starts_with("No new changes") {
                 text.push_str("\n\n");

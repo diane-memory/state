@@ -1,7 +1,7 @@
 """Remote MCP and the edge protocol (cloud): protocol.md §8, §10."""
 import json
 
-from .core import check, expect, http
+from .core import Admin, check, expect, http
 
 
 def mcp(srv, token, body, kind="codex"):
@@ -154,7 +154,7 @@ def a_machine_that_joins_again_keeps_its_name(srv):
     stranger, _ = srv.token("other", "agent")
     r = go_on(stranger, old)
     expect(r.status == 400, f"a token made for another name took this one: {r!r}")
-    new = srv.ok("token.create", {"name": edge, "role": "agent"})["token"]
+    new = srv.ok("token.create", {"name": edge, "role": "agent"}, Admin(srv))["token"]
     r = go_on(new, old)
     expect(r.ok and r.result["name"] == edge, f"the machine's name after it joined again: {r!r}")
     r = push(srv, new, [{"seq": 2, "actor": me, "bodies": [{"type": "intention", "agent": me, "text": "go on", "source": "declared"}]}])

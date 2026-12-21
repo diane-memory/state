@@ -158,6 +158,8 @@ pub struct Live {
     pub steps: HashMap<String, (String, Ms)>,
     /// the tool calls that ran lately: whose work a change on disk is
     pub ran: crate::steps::Steps,
+    /// method and `call_id` -> its answer and when, for a caller that never got it (spec RPC-7)
+    pub answered: HashMap<String, (Ms, serde_json::Value)>,
 }
 
 impl Live {
