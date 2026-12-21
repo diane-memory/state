@@ -637,21 +637,26 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
         let heard = |n: &Notification, r: &String| recent.contains(&format!("@{r}")) || n.severity == "info" && recent.contains(&format!("~{r}"));
         let about_focus = |n: &Notification| focus.map(|f| n.refs.iter().any(|r| f.contains(r))).unwrap_or(true) && fresh(n) && !n.refs.iter().any(|r| heard(n, r));
         let pending: Vec<&Notification> = st.pending_for(agent).into_iter().filter(|n| !delivered.contains(&n.id)).filter(|n| due || urgent(n) || about_focus(n)).collect();
+        // files that others also change in copies of the same branch are one line, however many
+        let copies = |n: &&Notification| n.kind == "overlap" && n.severity == "info";
+        let several = pending.iter().filter(|n| copies(n)).count() > 1;
+        let (copies, pending): (Vec<&Notification>, Vec<&Notification>) = pending.into_iter().partition(|n| several && copies(n));
         let mut used = 0;
         let fit = pending.iter().take(max).take_while(|n| {
             used += n.text.chars().count();
             used <= room || used == n.text.chars().count()
         });
         let max = fit.count();
-        let mut told: Vec<String> = pending.iter().take(max).filter(|n| !n.key.is_empty()).map(|n| if n.severity == "info" { format!("~{}", n.key) } else { n.key.clone() }).collect();
+        let shown = || pending.iter().take(max).chain(&copies);
+        let mut told: Vec<String> = shown().filter(|n| !n.key.is_empty()).map(|n| if n.severity == "info" { format!("~{}", n.key) } else { n.key.clone() }).collect();
         if !due {
             // news that went out with a step on its file: the file has had its heads-up
-            told.extend(pending.iter().take(max).filter(|n| n.severity != "high").flat_map(|n| {
+            told.extend(shown().filter(|n| n.severity != "high").flat_map(|n| {
                 let mark = if n.severity == "info" { '~' } else { '@' };
                 n.refs.iter().filter(|r| focus.map(|f| f.contains(r)).unwrap_or(false)).map(move |r| format!("{mark}{r}"))
             }));
         }
-        let digest = due && pending.iter().any(|n| n.severity != "high");
+        let digest = due && pending.iter().chain(&copies).any(|n| n.severity != "high");
         let mut lines = Vec::new();
         let mut ids = Vec::new();
         for n in pending.iter().take(max) {
@@ -664,6 +669,10 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
             let text = format!("{mark} {}", line(&n.text, 2 * crate::words::MESSAGE));
             lines.push((n.from.is_some(), text));
             ids.push(n.id.clone());
+        }
+        if !copies.is_empty() {
+            lines.push((false, format!("[fyi] {}", crate::overlap::copies_line(st, agent, &copies))));
+            ids.extend(copies.iter().map(|n| n.id.clone()));
         }
         if pending.len() > max {
             lines.push((false, format!("… {} more: call state_sync", pending.len() - max)));

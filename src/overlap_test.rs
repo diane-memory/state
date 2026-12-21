@@ -342,3 +342,22 @@ fn an_edit_that_takes_out_anothers_new_export_is_told_at_once() {
     write("b", "export const list = [];\n");
     assert_eq!((told("a").len(), told("b").len()), (1, 1), "{:?}", told("b"));
 }
+
+#[test]
+fn many_files_changed_in_copies_of_one_branch_are_one_line() {
+    let s = shop("copies");
+    for c in ["c1", "c2"] {
+        let out = std::process::Command::new("git").args(["clone", "-q", "shop", c]).current_dir(&s.tmp).output().unwrap();
+        assert!(out.status.success());
+        s.start(c, c);
+    }
+    for f in ["src/list.js", "src/app.js", "src/new.js"] {
+        s.edit("c1", "c1", f, "// one");
+        s.edit("c2", "c2", f, "// two");
+    }
+    let me = crate::hooks::agent_id("codex", "c1");
+    let said = s.hook("c1", "c1", "UserPromptSubmit", json!({"prompt": "go on"}));
+    assert_eq!(said.matches("not pushed yet").count(), 1, "{said}");
+    assert!(["src/list.js", "src/app.js", "src/new.js"].iter().all(|f| said.contains(f)) && said.contains("git pull --rebase"), "{said}");
+    assert!(s.engine.read(|st| st.pending_for(&me).is_empty()), "all of it is delivered");
+}

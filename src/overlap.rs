@@ -67,7 +67,9 @@ pub fn overlap_stands(s: &State, c: &Conflict, now: Ms) -> bool {
 }
 
 pub fn agent_branch(s: &State, a: &str) -> Option<String> {
-    s.agents.get(a).and_then(|a| a.worktree.as_ref()).and_then(|w| s.worktrees.get(w)).map(|w| w.branch.clone()).filter(|b| !b.is_empty())
+    let a = s.agents.get(a)?;
+    // (before the first scan of its folder: the branch the session said it is on)
+    a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).map(|w| w.branch.clone()).or_else(|| a.branch.clone()).filter(|b| !b.is_empty())
 }
 
 /// Whether `to` and every one of `others` work on copies of the same branch.
@@ -109,6 +111,21 @@ pub fn overlap_news<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: 
         said.push(format!("{} also changed {file} on another branch. Git combines changes to different lines; the same lines will conflict in the merge, so agree who changes those.", names(&away)));
     }
     (severity, said.join(" "))
+}
+
+/// Several overlaps between copies of one branch, as one line: the files and who else changes them.
+pub fn copies_line(s: &State, agent: &str, news: &[&Notification]) -> String {
+    let mut files: Vec<String> = news
+        .iter()
+        .filter_map(|n| {
+            let others = s.open_conflict_by_key(n.key.strip_prefix("c:")?).map(|c| c.agents.iter().filter(|a| *a != agent).map(|a| s.agent_label(a)).collect::<Vec<_>>()).unwrap_or_default();
+            Some(format!("{}{}", short(n.refs.first()?), if others.is_empty() { String::new() } else { format!(" ({})", few(&others)) }))
+        })
+        .collect();
+    let more = files.len().saturating_sub(10);
+    files.truncate(10);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    format!("Others also changed files you changed, in their copies of {}, not pushed yet: {}{more}. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", agent_branch(s, agent).unwrap_or("your branch".into()), files.join(", "))
 }
 
 /// "40 s ago", "12 min ago", "3 h ago".
