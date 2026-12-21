@@ -830,6 +830,7 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
         }
     });
     let only = p.get("agent").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let repo = p.get("repo").and_then(|v| v.as_str());
     let all = engine.history_before(u64::MAX / 2, 50_000);
     let evs: Vec<&Event> = all.iter().take_while(|e| e.ts >= since).map(|e| e.as_ref()).collect();
     const BUCKETS: usize = 24;
@@ -855,9 +856,14 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
         }
         let mut per: BTreeMap<String, A> = BTreeMap::new();
         let mut totals: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut elsewhere = BTreeSet::new();
         for e in &evs {
             let Some(who) = crate::rpc::event_agent(e) else { continue };
             if !s.agents.contains_key(&who) || only.as_ref().map(|o| *o != who).unwrap_or(false) {
+                continue;
+            }
+            if repo.is_some() && s.agents[&who].repo.as_deref().is_some_and(|r| Some(r) != repo) {
+                elsewhere.insert(who);
                 continue;
             }
             let a = per.entry(who.clone()).or_insert_with(|| A { buckets: vec![0; BUCKETS], first: e.ts, ..Default::default() });
@@ -898,7 +904,7 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
                 _ => {}
             }
         }
-        for c in s.conflicts.values().filter(|c| c.created >= since) {
+        for c in s.conflicts.values().filter(|c| c.created >= since && repo.map(|r| s.concerns(r, &c.resources, &c.agents)).unwrap_or(true)) {
             *totals.entry("problems").or_default() += 1;
             if c.status != "open" {
                 *totals.entry("problems_handled").or_default() += 1;
@@ -965,6 +971,9 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
         let mut lines = crate::replies::rows(lines, 15);
         if idle > 0 {
             lines.push(format!("- {idle} more changed, decided and finished nothing in this time"));
+        }
+        if !elsewhere.is_empty() {
+            lines.push(format!("- {} more in other repositories of this workspace", elsewhere.len()));
         }
         let text = format!("{what}: {}.\n{}", head.join(", "), lines.join("\n"));
         json!({"since": since, "now": now, "period": period, "headline": head.join(" · "), "agents": rows.into_iter().map(|r| r.1).collect::<Vec<_>>(), "text": text, "buckets": BUCKETS})

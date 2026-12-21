@@ -430,7 +430,7 @@ parameters and the top-level shape of their results are as given; the content is
 | `state.report` | `format` (`json` for the snapshot) | `{text}` |
 | `state.graph` | — | The dependency graph view |
 | `state.value` | `days` | What State did for the team, counted from the log |
-| `digest` | `agent` or `about`¹, `period`, `format` (`text`) | `{text, …}` |
+| `digest` | `agent` or `about`¹, `period`, `format` (`text`). With `about: ""` from an agent, only its own repository's agents; the others are counted | `{text, …}` |
 | `attention` | `all`, `format` (`text`) | `{items: [{kind, severity, title, detail, actions}]}` or `{text, count}`. What work that stopped left behind is one item per repository, with up to 100 of the newest in its `items`; `all` lists every one on its own |
 | `events.search` | `query`, `type`, `agent` or `about`¹, `period` | `{text}` |
 | `view.agent` | `id` | One agent in detail |

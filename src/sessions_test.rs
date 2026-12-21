@@ -357,6 +357,26 @@ fn a_waiting_leads_plan_stands_while_its_subagents_work() {
     assert!(!on(e));
 }
 
+/// "What happened today?" from an agent is about its project; the human sees them all.
+#[test]
+fn an_agents_digest_is_about_its_own_repository() {
+    let f = fixture("digest");
+    let e = &f.engine;
+    let blog = f._tmp.join("blog");
+    std::fs::create_dir_all(&blog).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&blog).status().unwrap().success());
+    begin(e, "one", &f.a, "p1", "the shop");
+    begin(e, "blogger", &blog.to_string_lossy(), "p2", "the blog");
+    let decide = |pr: &str, cwd: &str, title: &str| crate::rpc::call(e, "decision.record", &json!({"kind": "claude", "process": pr, "cwd": cwd, "title": title, "rationale": "why"})).unwrap();
+    decide("p1", &f.a, "Prices are cents");
+    decide("p2", &blog.to_string_lossy(), "Posts are markdown");
+    let digest = |p: Value| crate::rpc::call(e, "digest", &p).unwrap()["text"].as_str().unwrap().to_string();
+    let mine = digest(json!({"kind": "claude", "process": "p1", "cwd": f.a, "about": ""}));
+    assert!(mine.contains("Prices are cents") && !mine.contains("Posts are markdown") && mine.contains("1 more in other repositories"), "{mine}");
+    let all = digest(json!({}));
+    assert!(all.contains("Prices are cents") && all.contains("Posts are markdown"), "{all}");
+}
+
 /// What was decided about a file, and what is known of it, was news before this session came: it
 /// hears of it when it says that it will work there. Once, and not what it wrote itself.
 #[test]

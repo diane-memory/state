@@ -557,6 +557,11 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "digest" => {
             let mut q = p.clone();
             q["agent"] = json!(about(p).map(|a| one_agent(engine, a)).transpose()?);
+            // an agent that asks for all of them means its project (the human sees every repository)
+            if p.get("about") == Some(&json!("")) {
+                let me = caller(engine, p)?;
+                q["repo"] = json!(engine.read(|s| s.agents.get(&me).and_then(|a| a.repo.clone())));
+            }
             let d = crate::view::digest(engine, &q);
             if ps(p, "format") == Some("text") {
                 Ok(json!({"text": d["text"]}))
