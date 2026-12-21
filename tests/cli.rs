@@ -303,6 +303,35 @@ fn the_service_gets_the_address_and_the_folder() {
     assert!(rc == 0 && health(&h).is_null(), "{out}");
 }
 
+/// A disk that fills up while a config is written costs nobody their settings.
+#[test]
+fn a_config_that_cannot_be_written_stays_what_it_was() {
+    let h = Home::new("full");
+    let text = format!("{{\"note\": \"{}\"}}\n", "x".repeat(3_900));
+    h.write("shop/.claude/settings.json", &text);
+    // files of 4096 bytes at most (ulimit counts blocks of 512): the copy fits, the new text does not
+    let o = h.cmd(&[]).get_envs().fold(Command::new("/bin/sh"), |mut c, (k, v)| {
+        c.env(k, v.unwrap());
+        c
+    }).arg("-c").arg("trap '' XFSZ; ulimit -f 8; exec \"$0\" install shop").arg(env!("CARGO_BIN_EXE_state")).current_dir(&h.dir).output().unwrap();
+    let (rc, out, err) = said(o);
+    assert!(rc == 1 && out.contains("NOT WIRED: cannot write"), "{out}{err}");
+    assert!(h.read("shop/.claude/settings.json") == text, "{}", h.read("shop/.claude/settings.json").len());
+}
+
+/// A binary under another name knows its own hooks.
+#[test]
+fn a_renamed_binary_wires_once() {
+    let h = Home::new("renamed");
+    let bin = h.dir.join("state-0.3");
+    std::fs::copy(env!("CARGO_BIN_EXE_state"), &bin).unwrap();
+    std::fs::create_dir_all(h.dir.join("shop")).unwrap();
+    for _ in 0..2 {
+        assert!(Command::new(&bin).args(["install", "shop"]).env("HOME", &h.dir).current_dir(&h.dir).output().unwrap().status.success());
+    }
+    assert_eq!(h.json("shop/.claude/settings.json")["hooks"]["Stop"].as_array().unwrap().len(), 1);
+}
+
 /// `state up` puts the operator server into the user's settings, where an agent State woke finds
 /// it as well: it must not get the human's key.
 #[test]

@@ -46,11 +46,13 @@ fn on_path(bin: &str) -> bool {
 
 // ---------------------------------------------------------------- careful config edits
 
-fn backup(path: &Path, dry: bool) {
+fn backup(path: &Path) -> std::io::Result<()> {
     let b = PathBuf::from(format!("{}.before-state", path.display()));
-    if !dry && path.exists() && !b.exists() {
-        let _ = std::fs::copy(path, b);
+    if path.exists() && !b.exists() {
+        // half a copy is none
+        std::fs::copy(path, &b).inspect_err(|_| drop(std::fs::remove_file(&b)))?;
     }
+    Ok(())
 }
 
 /// A missing or empty file reads as `{}`. A file we cannot read or parse (comments, trailing
@@ -77,18 +79,25 @@ fn write_json(path: &Path, v: &Value, dry: bool) -> Result<(), String> {
     if dry {
         return Ok(());
     }
-    backup(path, dry);
     let e = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+    backup(path).map_err(e)?;
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(e)?;
     }
-    std::fs::write(path, crate::keepjson::rewrite(&std::fs::read_to_string(path).unwrap_or_default(), v)).map_err(e)
+    let was = std::fs::read_to_string(path).unwrap_or_default();
+    std::fs::write(path, crate::keepjson::rewrite(&was, v)).map_err(|err| {
+        // a full disk: back to what it was
+        let _ = std::fs::write(path, was);
+        e(err)
+    })
 }
 
-/// Whether a hook command is State's: it runs `state-hook KIND` or `state hook KIND`.
+/// Whether a hook command is State's: it runs `state-hook KIND` or `state hook KIND` (or this
+/// binary's own name, if it has another).
 fn is_ours(h: &Value) -> bool {
+    let me = exe().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let words: Vec<&str> = h["command"].as_str().unwrap_or("").split_whitespace().map(|w| w.trim_matches(['\'', '"']).rsplit('/').next().unwrap_or("")).collect();
-    words.contains(&"state-hook") || words.windows(2).any(|w| w == ["state", "hook"])
+    words.contains(&"state-hook") || words.windows(2).any(|w| w[1] == "hook" && (w[0] == "state" || w[0] == me))
 }
 
 /// An event's hook groups without State's own hooks. A group that also holds someone else's stays.
