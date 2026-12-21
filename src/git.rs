@@ -939,6 +939,12 @@ fn worktree_owner(engine: &Engine, path: &str) -> Option<String> {
     worktree_agent(engine, path).or_else(|| engine.read(|s| s.worktrees.get(path).and_then(|w| w.agent.clone())))
 }
 
+/// The same work under another id, as a rebase leaves it. (A machine that withholds its commits gets
+/// them back from the cloud without author and subject.)
+fn same_work(a: &CommitRec, b: &CommitRec) -> bool {
+    a.ts == b.ts && ((&a.author, &a.subject) == (&b.author, &b.subject) || a.author.is_empty() && a.files == b.files)
+}
+
 /// The commits HEAD has now and had not at the last scan, oldest first, each with whether it is new
 /// work done in this worktree, the files that came with the others, and the commit that work was
 /// built on when it is all on top of the others. A commit that came from elsewhere has no agent
@@ -969,7 +975,7 @@ fn new_commits(engine: &Engine, w: &WtScan, moves: Option<&[Move]>, head: &str, 
             agent: None,
         };
         // a rebase makes a commit anew: the same work under another id
-        let again = made.map(|m| matches!(m.verb.as_str(), "rebase" | "pull")).unwrap_or(false) && engine.read(|s| s.commits.iter().any(|o| (&o.author, o.ts, &o.subject) == (&c.author, c.ts, &c.subject)));
+        let again = made.map(|m| matches!(m.verb.as_str(), "rebase" | "pull")).unwrap_or(false) && engine.read(|s| s.commits.iter().any(|o| same_work(o, &c)));
         let here = (made.is_some() || moves.is_none()) && !again;
         on_top = on_top && here && !f[4].contains(' ');
         if on_top {
@@ -1067,7 +1073,7 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
             }
             // one commit is told once, not again by each clone that pulls it: only when now it is
             // known who made it
-            let told = engine.read(|s| s.commits.iter().any(|o| (o.sha == c.sha || (!here && (&o.author, o.ts, &o.subject) == (&c.author, c.ts, &c.subject))) && (o.agent.is_some() || c.agent.is_none())));
+            let told = engine.read(|s| s.commits.iter().any(|o| (o.sha == c.sha || (!here && same_work(o, &c))) && (o.agent.is_some() || c.agent.is_none())));
             if !told {
                 bodies.push(Body::Commit { commit: c });
             }

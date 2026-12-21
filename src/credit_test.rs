@@ -413,3 +413,17 @@ fn a_branch_made_and_merged_in_one_command_is_work_done_here() {
     assert_eq!(l.commits(), vec![("Net".to_string(), Some(id("ana"))), ("Merge".to_string(), Some(id("ana")))]);
     assert_eq!(l.api("api.js"), vec![Some(id("ana"))]);
 }
+
+#[test]
+fn a_rebase_is_no_new_work_where_commits_are_withheld() {
+    let mut l = lab("withheld", &["a", "b"]);
+    l.start("a", "a");
+    l.start("b", "b");
+    l.sh("b", "b", &format!("{NET} && git commit -qam Net"));
+    for c in l.engine.inner.lock().unwrap().state.commits.iter_mut() {
+        (c.author, c.subject) = Default::default(); // as it comes back from the cloud
+    }
+    l.sh("a", "a", "echo a >> notes.txt && git commit -qam 'By a' && git push -q");
+    l.sh("b", "b", "git pull -q --rebase");
+    assert_eq!((l.commits().len(), l.api("api.js").len()), (2, 1), "{:?}", l.commits());
+}
