@@ -282,6 +282,25 @@ fn the_next_session_hears_what_the_last_one_left() {
 
 /// A subagent hears the decisions and who else is here, not what its own lead does.
 #[test]
+/// A lead that had its subagents write did the work all the same: whoever only looked around after
+/// it does not hide it.
+#[test]
+fn a_lead_that_delegates_is_handed_over() {
+    let f = fixture("handover-family");
+    let e = &f.engine;
+    let ends = |sid: &str| hook(e, "claude", sid, &f.a, json!({"hook_event_name": "SessionEnd"}));
+    ends("s-claude");
+    begin(e, "lead", &f.a, "p1", "Build the invoice service");
+    let file = std::path::Path::new(&f.a).join("server/tax.ts");
+    std::fs::write(&file, "export const tax = 2;\n").unwrap();
+    step(e, "lead", &f.a, "p1", json!({"hook_event_name": "PostToolUse", "agent_id": "s1", "agent_type": "general-purpose", "tool_name": "Write", "tool_input": {"file_path": file}}));
+    ends("lead");
+    begin(e, "aside", &f.a, "p2", "What is in this folder?");
+    ends("aside");
+    let (_, brief) = begin(e, "next", &f.a, "p3", "Continue");
+    assert!(brief.contains("it was on: \\\"Build the invoice service"), "{brief}");
+}
+
 fn a_subagent_starts_with_what_is_decided() {
     let f = fixture("subagent-start");
     let e = &f.engine;

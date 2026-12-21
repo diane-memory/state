@@ -48,10 +48,10 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
     let began = me.intention.as_ref().map(|i| i.ts).unwrap_or(0);
     let mut before: Vec<&Agent> = st.agents.values().filter(|a| a.id != me.id && !a.is_subagent() && a.status == "ended" && same_place(a) && a.last_seen > began.max(now - OLD) && a.intention.is_some()).collect();
     before.sort_by_key(|a| std::cmp::Reverse(a.last_seen));
-    // one that only looked around is not the one to follow
+    // one that only looked around is not the one to follow (a lead may leave the edits to its subagents)
     let worked = |a: &&&Agent| {
         let its = |id: &str| st.same_family(id, &a.id);
-        a.writes > 0 || a.intention.as_ref().map(|i| !i.plan.is_empty()).unwrap_or(false) || st.tasks.values().any(|t| t.left_by.as_deref().map(its).unwrap_or(false)) || st.commits.iter().any(|c| c.agent.as_deref().map(its).unwrap_or(false))
+        st.agents.values().any(|x| x.writes > 0 && its(&x.id)) || a.intention.as_ref().map(|i| !i.plan.is_empty()).unwrap_or(false) || st.tasks.values().any(|t| t.left_by.as_deref().map(its).unwrap_or(false)) || st.commits.iter().any(|c| c.agent.as_deref().map(its).unwrap_or(false))
     };
     let last = *before.iter().find(worked).or(before.first())?;
     let theirs = |id: &str| st.same_family(id, &last.id);
