@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use crate::sync::{Mutex, RwLock};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Arc};
 use tokio::sync::broadcast;
 
@@ -18,6 +19,12 @@ thread_local! {
     /// Inside an RPC call (`with_staged_callers`): the registration of a caller met for the first
     /// time, waiting for the call's first step.
     static STAGED: std::cell::RefCell<Option<Option<(String, Vec<Body>)>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: where the next steps of this thread hit a bug ("apply": after a step's first event).
+    pub static BREAK: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
 /// The bodies of a step, after a held-back registration if there is one.
@@ -86,6 +93,11 @@ pub struct Metrics {
     pub llm_ms: AtomicU64,
     pub rpc: AtomicU64,
     pub snapshots: AtomicU64,
+    /// steps that could not be recorded (the disk is full, the log is locked, a bug): nothing of
+    /// them was kept, and whoever sent them was told
+    pub failed_steps: AtomicU64,
+    /// events whose reactions were lost to a bug: the event stands, its news went to nobody
+    pub failed_reactions: AtomicU64,
     /// what State put into agents' context through hooks, in bytes
     pub context_bytes: AtomicU64,
     /// a task claimed by someone else already: the second agent took another
@@ -376,6 +388,17 @@ impl Engine {
             f.enqueue(actor, idem, with_staged(bodies));
             return Ok(Committed { events: vec![], duplicate: false });
         }
+        self.step(actor, idem, |_| bodies)
+    }
+
+    /// Check-and-append under the writer lock: `decide` sees the current state and returns the
+    /// events to append (or none). This is what makes claims and task claiming atomic.
+    pub fn commit_if(&self, actor: &str, decide: impl FnOnce(&State) -> Vec<Body>) -> Result<Vec<Event>, String> {
+        self.step(actor, None, decide).map(|c| c.events)
+    }
+
+    /// One step under the writer lock, recorded whole or not at all.
+    fn step(&self, actor: &str, idem: Option<String>, decide: impl FnOnce(&State) -> Vec<Body>) -> Result<Committed, String> {
         let idx = self.index.read().unwrap();
         let mut g = self.inner.lock().unwrap();
         if self.persister.as_ref().map(|p| p.fenced.load(Relaxed)).unwrap_or(false) {
@@ -387,20 +410,36 @@ impl Engine {
                 return Ok(Committed { events: vec![], duplicate: true });
             }
         }
-        let events = self.commit_locked(&mut *g, &idx, actor, idem, bodies)?;
-        Ok(Committed { events, duplicate: false })
-    }
-
-    /// Check-and-append under the writer lock: `decide` sees the current state and returns the
-    /// events to append (or none). This is what makes claims and task claiming atomic.
-    pub fn commit_if(&self, actor: &str, decide: impl FnOnce(&State) -> Vec<Body>) -> Result<Vec<Event>, String> {
-        let idx = self.index.read().unwrap();
-        let mut g = self.inner.lock().unwrap();
         let bodies = decide(&g.state);
         if bodies.is_empty() {
-            return Ok(vec![]);
+            return Ok(Committed { events: vec![], duplicate: false });
         }
-        self.commit_locked(&mut *g, &idx, actor, None, bodies)
+        let before = g.state.version;
+        let done = catch_unwind(AssertUnwindSafe(|| self.commit_locked(&mut g, &idx, actor, idem, bodies)))
+            .unwrap_or_else(|_| Err("State failed on this step (a bug in State; its log says where)".into()));
+        if let Err(e) = &done {
+            self.metrics.failed_steps.fetch_add(1, Relaxed);
+            eprintln!("state: a step of {actor} was not recorded: {e}");
+            if g.state.version != before {
+                Self::undo(&mut g);
+            }
+        }
+        done.map(|events| Committed { events, duplicate: false })
+    }
+
+    /// Take back a step that memory holds and the log does not: the state is rebuilt from the
+    /// log, then from the steps a remote log has yet to receive.
+    fn undo(g: &mut Inner) {
+        match g.log.recover() {
+            Ok((mut state, _)) => {
+                for ev in g.recent.iter().filter(|ev| ev.seq > state.version).cloned().collect::<Vec<_>>() {
+                    state.apply(&ev);
+                }
+                state.reindex();
+                g.state = state;
+            }
+            Err(e) => eprintln!("state: could not rebuild the state from the log: {e}"),
+        }
     }
 
     fn commit_locked(&self, g: &mut Inner, idx: &Index, actor: &str, idem: Option<String>, bodies: Vec<Body>) -> Result<Vec<Event>, String> {
@@ -439,6 +478,8 @@ impl Engine {
                 body,
             };
             first = false;
+            #[cfg(test)]
+            BREAK.with(|b| assert!(b.get() != Some("apply") || out.is_empty(), "a bug while a step is applied"));
             state.apply(&ev);
             if derived {
                 self.metrics.derived.fetch_add(1, Relaxed);
@@ -454,7 +495,17 @@ impl Engine {
             }
             if budget > 0 {
                 let root = ev.cause.unwrap_or(ev.seq);
-                for b in crate::reactor::react(&state, idx, &ev) {
+                // a bug in what should follow from an event costs its news, not the event: the
+                // reactor only reads the state
+                let news = catch_unwind(AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    BREAK.with(|b| assert!(b.get() != Some("react"), "a bug in the reactor"));
+                    crate::reactor::react(state, idx, &ev)
+                }));
+                if news.is_err() {
+                    self.metrics.failed_reactions.fetch_add(1, Relaxed);
+                }
+                for b in news.unwrap_or_default() {
                     budget -= 1;
                     queue.push_back((b, true, Some(root)));
                 }
@@ -464,27 +515,18 @@ impl Engine {
         }
         // the whole step (the change and everything the reactor derived from it) lands atomically:
         // synchronously in a local file, or write-behind (one group commit) for a remote log
+        match &self.persister {
+            Some(p) => p.submit(out.clone()),
+            None => {
+                self.metrics.event_bytes.fetch_add(log.append(&out)? as u64, Relaxed);
+            }
+        }
         if let Some(k) = out.first().and_then(|e| e.idem.clone()) {
             idems.insert(k);
             if idems.len() > 50_000 {
                 idems.clear();
             }
         }
-        if let Some(p) = &self.persister {
-            p.submit(out.clone());
-        } else { match log.append(&out) {
-            Ok(n) => {
-                self.metrics.event_bytes.fetch_add(n as u64, Relaxed);
-            }
-            Err(e) => {
-                // memory already holds the step: rebuild it from what is durable
-                if let Ok((s, _)) = log.recover() {
-                    *state = s;
-                    state.reindex();
-                }
-                return Err(e);
-            }
-        } }
         self.metrics.events.fetch_add(out.len() as u64, Relaxed);
         recent.extend(fresh);
         while recent.len() > RECENT_MAX {

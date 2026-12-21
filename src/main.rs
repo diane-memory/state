@@ -68,6 +68,8 @@ mod words;
 #[cfg(test)]
 mod e2e_test;
 #[cfg(test)]
+mod engine_test;
+#[cfg(test)]
 mod locks_test;
 #[cfg(test)]
 mod access_test;

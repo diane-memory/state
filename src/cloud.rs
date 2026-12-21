@@ -1296,7 +1296,7 @@ async fn download(Path(file): Path<String>) -> Response {
 /// One workspace's health, in the shape of the local `/v1/health` (spec HTTP-6), for a token of it.
 async fn ws_health(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
     match tokio::task::block_in_place(|| gate_sync(&c, &ws, &headers, &q, true)) {
-        Ok((e, _)) => Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "version": e.durable_seq(), "skipped_events": e.skipped})).into_response(),
+        Ok((e, _)) => Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "version": e.durable_seq(), "skipped_events": e.skipped, "failed_steps": e.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed)})).into_response(),
         Err(r) => r,
     }
 }

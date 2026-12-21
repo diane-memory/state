@@ -739,12 +739,13 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
     if changed {
         bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: now, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial } });
     }
+    // what could not be recorded is news again for the next scan
+    if !bodies.is_empty() && engine.commit("git", None, bodies).is_err() {
+        return;
+    }
     w.head = head;
     w.dirty = now_dirty;
     w.info.branch = branch;
-    if !bodies.is_empty() {
-        let _ = engine.commit("git", None, bodies);
-    }
     engine.metrics.git_scans.fetch_add(1, Relaxed);
     engine.metrics.git_scan_us.fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
 }

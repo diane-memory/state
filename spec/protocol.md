@@ -66,7 +66,8 @@ Everything authoritative in a workspace is an **event** in its log. An event is 
 A **step** is what one request (an RPC call, a hook, an edge batch, a timer tick) appends.
 
 - **[LOG-4]** A step's events MUST be appended atomically: a reader sees all of them or none.
-  All events of one step carry the same `ts`.
+  All events of one step carry the same `ts`. A step that cannot be appended MUST leave no trace:
+  not in the state, and not in the keys LOG-6 remembers, so that its retry is a first try.
 - **[LOG-5]** The server derives reactions (conflicts, notifications, releases) from each event
   of a step and appends them to the same step, with `actor` `"reactor"` and `cause` set to the
   `seq` of the step's event they follow from (or that event's own `cause`). Reactions are events
@@ -314,7 +315,8 @@ starting with `-`.
 - **[HTTP-6]** `GET <base>/v1/health` answers 200 with `{"ok": true, "protocol": "0.1",
   "version": <seq>, "skipped_events": <n>}` in both profiles, where `version` is the workspace's
   durable version (LOG-10) and `skipped_events` counts events the server could not decode at
-  start (LOG-3). *(local)* It needs no credential and adds `workspaces` (how many it serves).
+  start (LOG-3). It MAY add `failed_steps`: steps it could not record since it started (LOG-4).
+  *(local)* It needs no credential and adds `workspaces` (how many it serves).
   *(cloud)* It needs a token of the workspace (401 without one, as for RPC). The cloud's
   server-wide `GET /healthz` (`{"ok": true, "protocol", "workspaces_open", "skipped_events",
   "storage"}`) stays for the server's operators and is *deprecated* as the protocol's health: a
