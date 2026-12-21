@@ -766,6 +766,10 @@ pub struct State {
     pub open: BTreeMap<String, std::collections::BTreeSet<String>>,
     #[serde(skip)]
     pub open_built: bool,
+    /// The agents by name, in order of appearance: labels number those that share one, and every
+    /// line State writes has a label. Derived from `agents` and built with `open`.
+    #[serde(skip)]
+    pub named: BTreeMap<String, std::collections::BTreeSet<(Ms, String)>>,
 }
 
 /// `State::open`, from the conflicts.
@@ -773,6 +777,15 @@ fn open_by_key(conflicts: &BTreeMap<String, Conflict>) -> BTreeMap<String, std::
     let mut out: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
     for c in conflicts.values().filter(|c| c.status == "open") {
         out.entry(c.key.clone()).or_default().insert(c.id.clone());
+    }
+    out
+}
+
+/// `State::named`, from the agents.
+fn agents_by_name(agents: &BTreeMap<String, Agent>) -> BTreeMap<String, std::collections::BTreeSet<(Ms, String)>> {
+    let mut out: BTreeMap<String, std::collections::BTreeSet<(Ms, String)>> = BTreeMap::new();
+    for a in agents.values() {
+        out.entry(a.name.clone()).or_default().insert((a.first_seen, a.id.clone()));
     }
     out
 }
@@ -927,10 +940,12 @@ impl State {
         let ts = ev.ts;
         if !self.open_built {
             self.open = open_by_key(&self.conflicts);
+            self.named = agents_by_name(&self.agents);
             self.open_built = true;
         }
         match &ev.body {
             Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch } => {
+                let before = self.agents.get(agent).map(|a| (a.name.clone(), a.first_seen));
                 let a = self.agents.entry(agent.clone()).or_insert_with(|| Agent {
                     id: agent.clone(),
                     first_seen: ts,
@@ -947,6 +962,12 @@ impl State {
                 a.last_seen = ts;
                 if a.status != "ended" {
                     a.status = "active".into();
+                }
+                if before.as_ref().map(|(n, _)| n) != Some(name) {
+                    if let Some((old, first)) = before {
+                        self.named.entry(old).or_default().remove(&(first, agent.clone()));
+                    }
+                    self.named.entry(name.clone()).or_default().insert((a.first_seen, agent.clone()));
                 }
                 if let Some(wt) = worktree {
                     if let Some(w) = self.worktrees.get_mut(wt) {
@@ -1317,6 +1338,7 @@ impl State {
         self.unacked = unacked_by_key(&self.notifications);
         self.unacked_built = true;
         self.open = open_by_key(&self.conflicts);
+        self.named = agents_by_name(&self.agents);
         self.open_built = true;
     }
 
@@ -1402,19 +1424,27 @@ impl State {
         };
         // a subagent goes by its session's name: whose team it is on is what others need to know
         if let Some(lead) = self.lead_of(a) {
-            let mut same: Vec<&Agent> = self.agents.values().filter(|o| o.name == a.name && o.is_subagent() && o.kind == a.kind && o.family() == a.family()).collect();
-            same.sort_by_key(|o| (o.first_seen, &o.id));
+            let same: Vec<&Agent> = self.namesakes(a).into_iter().filter(|o| o.is_subagent() && o.kind == a.kind && o.family() == a.family()).collect();
             let n = same.iter().position(|o| o.id == a.id).unwrap_or(0) + 1;
             return a.team_label(&self.agent_label_bare(&lead.id), n, same.len());
         }
         // sessions of the same tool in the same worktree share a name: number them
-        let mut same: Vec<&Agent> = self.agents.values().filter(|o| o.name == a.name).collect();
+        let same = self.namesakes(a);
         if same.len() < 2 {
             return a.name.clone();
         }
-        same.sort_by_key(|o| o.first_seen);
         let n = same.iter().position(|o| o.id == a.id).unwrap_or(0) + 1;
         format!("{} #{n}", a.name)
+    }
+
+    /// The agents that share `a`'s name, itself included, in order of appearance.
+    fn namesakes(&self, a: &Agent) -> Vec<&Agent> {
+        if self.open_built {
+            return self.named.get(&a.name).into_iter().flatten().filter_map(|(_, id)| self.agents.get(id)).collect();
+        }
+        let mut same: Vec<&Agent> = self.agents.values().filter(|o| o.name == a.name).collect();
+        same.sort_by_key(|o| (o.first_seen, &o.id));
+        same
     }
 
     pub fn open_conflict_by_key(&self, key: &str) -> Option<&Conflict> {

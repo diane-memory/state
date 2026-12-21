@@ -291,3 +291,31 @@ fn what_ended_sessions_left_behind_is_forgotten() {
     assert!(again.replayed > 0);
     assert_eq!(json(&again), json(&e));
 }
+
+/// A label is found by name, not by a look at every agent there ever was, and stays what it was:
+/// numbered in order of appearance, also after a rename and a restart.
+#[test]
+fn labels_come_from_the_names() {
+    let d = Dir::new("labels");
+    let e = d.engine();
+    let named = |i: usize, name: &str, session: &str| match seen(i) {
+        Body::AgentSeen { agent, kind, cwd, repo, worktree, branch, .. } => Body::AgentSeen { agent, kind, name: name.into(), session: session.into(), cwd, repo, worktree, branch },
+        _ => unreachable!(),
+    };
+    e.commit("x", None, vec![named(3, "claude · a", "s3"), named(1, "claude · a", "s1"), named(2, "claude · b", "s2")]).unwrap();
+    e.commit("x", None, vec![named(2, "claude · a", "s2"), named(4, "claude · b", "s4")]).unwrap();
+    let labels = |e: &Engine| e.read(|s| (1..=4).map(|i| s.agent_label(&format!("claude-{i}"))).collect::<Vec<_>>());
+    let scan = |e: &Engine| {
+        let mut s = e.read(|s| s.clone());
+        s.open_built = false;
+        (1..=4).map(|i| s.agent_label(&format!("claude-{i}"))).collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&e), scan(&e));
+    assert_eq!(labels(&e)[3], "claude · b", "nobody else goes by that name any more");
+    e.read(|s| assert_eq!(crate::view::display_labels(s).into_values().collect::<Vec<_>>(), labels_of(s)));
+    assert_eq!(labels(&Engine::open(&d.0).unwrap()), labels(&e));
+}
+
+fn labels_of(s: &State) -> Vec<String> {
+    s.agents.keys().map(|id| s.agent_label(id)).collect()
+}
