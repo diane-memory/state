@@ -367,3 +367,24 @@ fn a_log_of_weeks_takes() {
         ms("      a snapshot saved", &|| e.snapshot_now());
     }
 }
+
+/// Two agents that report the same problem at the same moment open one.
+#[test]
+fn one_problem_reported_twice_at_once_is_one() {
+    let d = Dir::new("open");
+    let e = d.engine();
+    e.commit("x", None, vec![seen(1), seen(2)]).unwrap();
+    for n in 0..40 {
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|t| {
+            for i in 1..=2 {
+                let (e, start) = (&e, &start);
+                t.spawn(move || {
+                    start.wait();
+                    crate::rpc::call(e, "conflict.open", &serde_json::json!({"agent": format!("claude-{i}"), "title": "the build is red", "refs": [format!("r{n}")]})).unwrap()
+                });
+            }
+        });
+        assert_eq!(e.read(|s| s.conflicts.len()), n + 1);
+    }
+}

@@ -382,9 +382,6 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let refs = list(p, "refs");
             let kind = ps(p, "conflict_kind").or_else(|| ps(p, "kind")).unwrap_or("issue").to_string();
             let key = format!("manual:{kind}:{}", refs.join(","));
-            if let Some(c) = engine.read(|s| s.open_conflict_by_key(&key).map(|c| c.id.clone())) {
-                return Ok(json!({"id": c, "duplicate": true}));
-            }
             let mut agents = vec![agent.clone()];
             agents.extend(list(p, "agents"));
             let c = Conflict {
@@ -405,8 +402,16 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 resolved_at: None,
                 check: None,
             };
-            let ev = engine.commit(&agent, None, vec![Body::ConflictOpened { conflict: c }])?;
-            let id = ev.events.iter().find_map(|e| if let Body::ConflictOpened { conflict } = &e.body { Some(conflict.id.clone()) } else { None });
+            // looked up and opened in one step: two agents that report one problem at once open one
+            let mut dup = None;
+            let ev = engine.commit_if(&agent, |s| {
+                dup = s.open_conflict_by_key(&c.key).map(|c| c.id.clone());
+                if dup.is_some() { vec![] } else { vec![Body::ConflictOpened { conflict: c }] }
+            })?;
+            if let Some(id) = dup {
+                return Ok(json!({"id": id, "duplicate": true}));
+            }
+            let id = ev.iter().find_map(|e| if let Body::ConflictOpened { conflict } = &e.body { Some(conflict.id.clone()) } else { None });
             Ok(json!({"id": id}))
         }
         "note.send" => {
