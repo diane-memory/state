@@ -22,7 +22,7 @@ const GUESSES: &[(&str, &str, &[&str])] = &[
     ("state_digest", "agent", &["id", "name", "who"]),
     ("state_digest", "period", &["since", "when", "range"]),
     ("state_tell", "text", &["message", "msg", "body", "content", "question", "note"]),
-    ("state_tell", "to", &["recipient", "target", "agent", "agent_id", "id"]),
+    ("state_tell", "to", &["recipient", "recipients", "receiver", "target", "agent", "agents", "agent_id", "id", "name"]),
     ("state_intend", "text", &["intent", "task", "goal", "intention", "message", "description", "summary", "detail", "what", "plan", "title", "note"]),
     ("state_intend", "resources", FILES),
     ("state_claim", "resources", FILES),
@@ -104,7 +104,10 @@ pub fn read(offered: &Value, all: &Value, name: &str, args: &Value) -> Result<Ca
         });
     }
     let mut o: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
-    o.retain(|_, v| !v.is_null());
+    // some models fill in every parameter there is: what is empty was not given. (An empty list in a
+    // call without other blanks is meant: it clears.)
+    let blanks = o.values().any(|v| v == "");
+    o.retain(|_, v| !(v.is_null() || v == "" || blanks && v.as_array().is_some_and(|a| a.is_empty())));
     let json = o.get("format").and_then(|f| f.as_str()) == Some("json");
     o.remove("format");
     let tool = redirect(name, &mut o);
@@ -113,7 +116,7 @@ pub fn read(offered: &Value, all: &Value, name: &str, args: &Value) -> Result<Ca
         task(&mut o)?;
     }
     // a problem can only be closed: whatever `status` says about it, that is what is meant
-    if tool == "state_resolve" && o.get("id").and_then(|i| i.as_str()).map(|i| i.starts_with('x')).unwrap_or(false) {
+    if tool == "state_resolve" && o.get("id").and_then(|i| i.as_str().or_else(|| i[0].as_str())).is_some_and(|i| i.starts_with('x')) {
         o.remove("status");
     }
     // a note or a decision without a title takes its first sentence
@@ -134,8 +137,6 @@ pub fn read(offered: &Value, all: &Value, name: &str, args: &Value) -> Result<Ca
     let mut out = Map::new();
     for (k, v) in o {
         match props.get(&k) {
-            // some models fill in every optional parameter: an empty choice or number is none
-            Some(p) if v == "" && (p["enum"].is_array() || p["type"] != "string") => {}
             Some(p) => {
                 out.insert(k.clone(), fit(&tool, &k, p, v)?);
             }
@@ -316,7 +317,19 @@ mod tests {
         assert_eq!(ok("state_resolve", json!({"id": "x1", "status": "resolved", "reason": "done"})).1, json!({"id": "x1", "note": "done"}));
         assert_eq!(ok("state_digest", json!({"period": "", "agent": "codex"})).1, json!({"agent": "codex"}));
     }
+        assert_eq!(ok("state_resolve", json!({"ids": ["x1", "x2"], "status": "resolved"})).1, json!({"id": "x1, x2"}));
+        // a message for one must not go to all because its recipient has another name
+        assert_eq!(ok("state_tell", json!({"recipients": ["r4"], "text": "yours"})).1, json!({"to": "r4", "text": "yours"}));
+    }
 
+    #[test]
+    fn what_is_empty_was_not_given() {
+
+        assert_eq!(ok("state_tell", json!({"to": "r4", "text": "", "message": "hi"})).1, json!({"to": "r4", "text": "hi"}));
+        let filled = |action: &str, id: &str, title: &str| json!({"action": action, "id": id, "title": title, "detail": "", "deps": [], "resources": [], "assignee": "", "status": "", "note": ""});
+        assert_eq!(ok("state_task", filled("create", "", "Add retries")).1, json!({"action": "create", "title": "Add retries"}));
+        assert_eq!(ok("state_task", filled("release", "t4", "")).1, json!({"action": "update", "id": "t4", "status": "open"}));
+        assert_eq!(ok("state_task", json!({"action": "update", "id": "t4", "deps": []})).1["deps"], json!([]), "this clears them");
     #[test]
     fn notes_and_decisions_keep_their_text() {
         assert_eq!(ok("state_remember", json!({"text": "f10 is now computeTen. Importers updated.", "files": ["src/m10.ts"]})).1, json!({"title": "f10 is now computeTen", "body": "f10 is now computeTen. Importers updated.", "anchors": ["src/m10.ts"]}));
