@@ -333,6 +333,9 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 //    API says so too, and more: `contract_notice` takes this one back). Said once
                 //    until they read it again, and not to Claude Code, which says so by itself
                 if let Some(ts) = s.touches.get(resource) {
+                    let key = format!("file:{resource}");
+                    // (looked up once, however many readers: a log of weeks holds many notifications)
+                    let mut told: Option<Vec<&Notification>> = None;
                     for (other, t) in ts {
                         if other == agent || !live(s, other) || t.last_read == 0 || t.last_read < now - OVERLAP_WINDOW || t.last_write >= t.last_read || s.agents.get(other).is_some_and(|a| a.kind == "claude") {
                             continue;
@@ -345,14 +348,14 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                                 continue;
                             }
                         }
-                        let key = format!("file:{resource}");
-                        if s.notifications.values().any(|n| n.agent == *other && n.key == key && n.created > t.last_read)
+                        let told = told.get_or_insert_with(|| s.notifications.values().filter(|n| n.key == key).collect());
+                        if told.iter().any(|n| n.agent == *other && n.created > t.last_read)
                             || s.changes_of(resource).any(|cc| same_copy(s, cc, other) && s.undelivered(other, &cc.key(resource)).is_some())
                         {
                             continue;
                         }
                         let place = branch_of(s, s.agents.get(agent).and_then(|a| a.worktree.as_deref()));
-                        out.push(notify(other, "changed", "info", format!("{} changed since you read it: {me} edited it {place}.", short(resource)), vec![resource.clone()], key));
+                        out.push(notify(other, "changed", "info", format!("{} changed since you read it: {me} edited it {place}.", short(resource)), vec![resource.clone()], key.clone()));
                     }
                 }
                 // 4. a dependency conflict is not closed by an edit alone: the machine that has the
