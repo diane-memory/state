@@ -213,10 +213,13 @@ pub fn snapshot(engine: &Engine) -> Value {
         for c in s.claims.values() {
             locks.entry(&c.agent).or_default().push(short(&c.resource));
         }
+        // sessions that ended long ago stay in the log and in `labels`, not on the page
+        let recent = now_ms() - 7 * 86_400_000;
         let agents: Vec<Value> = s
             .agents
             .values()
             .rev()
+            .filter(|a| a.status != "ended" || a.last_seen >= recent)
             .map(|a| {
                 let mut v = json!(a);
                 v["stats"] = json!(stats.get(&a.id).cloned().unwrap_or_default());
@@ -304,13 +307,15 @@ pub fn impact(idx: &RwLock<Index>, s: &State, labels: &BTreeMap<String, String>)
     }
     let change_of = |r: &str| changed(r).map(|cc| json!({"by": cc.agent.as_deref().map(label), "diff": summarize_diff(&cc.removed, &cc.added), "ts": cc.ts}));
     // conflicts by resource, built once (a per-link scan was the hot spot at 100 agents)
-    let mut by_res: HashMap<&str, Vec<Value>> = HashMap::new();
+    let mut by_res: HashMap<&str, Vec<&Conflict>> = HashMap::new();
     for c in s.conflicts.values().filter(|c| c.status == "open" || now - c.created < 6 * 3600_000) {
         for r in &c.resources {
-            by_res.entry(r.as_str()).or_default().push(json!({"id": c.id, "title": c.title, "status": c.status, "kind": c.kind}));
+            by_res.entry(r.as_str()).or_default().push(c);
         }
     }
-    let conflicts_of = |r: &str| -> Vec<Value> { by_res.get(r).cloned().unwrap_or_default() };
+    let conflicts_of = |r: &str, with: Option<&String>| -> Vec<Value> {
+        by_res.get(r).into_iter().flatten().filter(|c| with.map(|a| c.agents.contains(a)).unwrap_or(true)).map(|c| json!({"id": c.id, "title": c.title, "status": c.status, "kind": c.kind})).collect()
+    };
     let dependents_of = |r: &str| -> Vec<(String, String)> {
         let mut v: BTreeSet<(String, String)> = idx.read().unwrap().dependents(r).into_iter().map(|d| (d.resource, d.via)).collect();
         for e in &s.edges {
@@ -378,7 +383,7 @@ pub fn impact(idx: &RwLock<Index>, s: &State, labels: &BTreeMap<String, String>)
         .into_iter()
         .map(|(a, how_a, r, via, d, b, how_b, same)| {
             // only the problems that involve the affected agent
-            let cs: Vec<Value> = s.conflicts.values().filter(|c| c.resources.iter().any(|x| *x == r) && c.agents.iter().any(|x| *x == b) && (c.status == "open" || now - c.created < 6 * 3600_000)).map(|c| json!({"id": c.id, "title": c.title, "status": c.status, "kind": c.kind})).collect();
+            let cs = conflicts_of(&r, Some(&b));
             json!({"repo": repo_of(&r), "aid": a.clone(), "bid": b.clone(), "a": label(&a), "how_a": how_a, "r": short(&r), "via": via, "d": short(&d), "b": label(&b), "how_b": how_b, "same": same, "change": change_of(&r), "conflicts": cs})
         })
         .collect();
@@ -409,7 +414,7 @@ pub fn impact(idx: &RwLock<Index>, s: &State, labels: &BTreeMap<String, String>)
                 "dependencies": idx.read().unwrap().dependencies(r).into_iter().map(|d| json!({"res": short(&d.resource), "via": d.via})).collect::<Vec<_>>(),
                 "decisions": s.decisions.values().filter(|d| d.status == "active" && d.scope.iter().any(|x| x == r)).map(|d| json!({"id": d.id, "title": d.title})).collect::<Vec<_>>(),
                 "notes": s.memories.values().filter(|m| m.live() && m.anchors.iter().any(|a| a.resource == *r)).map(|m| json!({"id": m.id, "title": m.title, "status": m.status})).collect::<Vec<_>>(),
-                "conflicts": conflicts_of(r),
+                "conflicts": conflicts_of(r, None),
             })
         })
         .collect();
@@ -452,14 +457,17 @@ fn awake(s: &State, v: &Value, now: Ms) -> bool {
     v["id"].as_str().and_then(|id| s.snoozed.get(id)).map(|until| *until <= now).unwrap_or(true)
 }
 
+/// How many of a repository's leftovers its line carries; `attention` with `all` has every one.
+const LEFTOVERS_MAX: usize = 100;
+
 /// Items nobody has worked on for hours and that are not urgent, folded per repository.
-fn fold_leftovers(items: Vec<Value>) -> Vec<Value> {
+pub(crate) fn fold_leftovers(items: Vec<Value>) -> Vec<Value> {
     let (old, mut out): (Vec<Value>, Vec<Value>) = items.into_iter().partition(|v| v["dormant"] == true && v["severity"] == "info" && v["repo"].is_string());
     let mut by_repo: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for v in old {
         by_repo.entry(v["repo"].as_str().unwrap_or("").to_string()).or_default().push(v);
     }
-    for (repo, items) in by_repo {
+    for (repo, mut items) in by_repo {
         if items.len() == 1 {
             out.extend(items);
             continue;
@@ -473,8 +481,12 @@ fn fold_leftovers(items: Vec<Value>) -> Vec<Value> {
         let detail = kinds.iter().map(|(k, n)| format!("{k}: {n}")).collect::<Vec<_>>().join(" · ");
         let since = items.iter().filter_map(|v| v["since"].as_i64()).max().unwrap_or(0);
         let id = format!("leftovers:{repo}");
+        let count = items.len();
+        // the newest: what is oldest is least likely to be anybody's any more
+        items.sort_by_key(|v| std::cmp::Reverse(v["since"].as_i64()));
+        items.truncate(LEFTOVERS_MAX);
         out.push(json!({"id": id, "kind": "Left over", "severity": "info", "dormant": true, "repo": repo,
-            "title": format!("{} things left in {} by work that stopped", items.len(), repo.split('~').next().unwrap_or(&repo)), "detail": detail,
+            "title": format!("{count} things left in {} by work that stopped", repo.split('~').next().unwrap_or(&repo)), "detail": detail,
             "agents": [], "resources": [], "since": since, "items": items,
             "actions": [act("Later", "attention.snooze", json!({"id": id, "hours": 4}))]}));
     }

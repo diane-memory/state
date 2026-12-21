@@ -407,13 +407,13 @@ parameters and the top-level shape of their results are as given; the content is
 
 | Method | Params | Result |
 |---|---|---|
-| `state.snapshot` | — | The dashboard's view of the workspace (`version`, `agents`, `claims`, `tasks`, `labels`, `impact`, …) |
+| `state.snapshot` | — | The dashboard's view of the workspace (`version`, `agents`, `claims`, `tasks`, `labels`, `impact`, …). `agents` leaves out sessions that ended more than 7 days ago; `labels` names all |
 | `state.overview` | caller | `{text, version}` |
 | `state.report` | `format` (`json` for the snapshot) | `{text}` |
 | `state.graph` | — | The dependency graph view |
 | `state.value` | `days` | What State did for the team, counted from the log |
 | `digest` | `agent` or `about`¹, `period`, `format` (`text`) | `{text, …}` |
-| `attention` | `all`, `format` (`text`) | `{items: [{kind, severity, title, detail, actions}]}` or `{text, count}` |
+| `attention` | `all`, `format` (`text`) | `{items: [{kind, severity, title, detail, actions}]}` or `{text, count}`. What work that stopped left behind is one item per repository, with up to 100 of the newest in its `items`; `all` lists every one on its own |
 | `events.search` | `query`, `type`, `agent` or `about`¹, `period` | `{text}` |
 | `view.agent` | `id` | One agent in detail |
 | `view.file` | caller, `resource` | One file in detail |

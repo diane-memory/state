@@ -182,3 +182,26 @@ fn history_and_snapshots_span_memory_and_the_log() {
     let again = Engine::open(&d.0).unwrap();
     assert_eq!((again.replayed, json(&again)), (0, json(&e)));
 }
+
+/// The dashboard's page stays readable, and small, on a log of months: old sessions are named but
+/// not listed, and thousands of leftovers are counted, with the newest at hand.
+#[test]
+fn the_page_leaves_out_what_is_long_over() {
+    let d = Dir::new("page");
+    let e = d.engine();
+    let long_ago = now_ms() - 8 * 86_400_000;
+    TEST_NOW.with(|t| t.set(Some(long_ago)));
+    e.commit("x", None, vec![seen(1), Body::AgentState { agent: "claude-1".into(), status: "ended".into() }]).unwrap();
+    TEST_NOW.with(|t| t.set(None));
+    e.commit("x", None, vec![seen(2), Body::AgentState { agent: "claude-2".into(), status: "ended".into() }]).unwrap();
+    let snap = crate::view::snapshot(&e);
+    let listed: Vec<&str> = snap["agents"].as_array().unwrap().iter().filter_map(|a| a["id"].as_str()).collect();
+    assert_eq!(listed, ["claude-2"]);
+    assert_eq!(snap["labels"]["claude-1"], "claude · w1");
+
+    let left = (0..150).map(|i| serde_json::json!({"id": format!("problem:x{i}"), "kind": "Problem", "severity": "info", "dormant": true, "repo": "shop~1", "since": i})).collect();
+    let folded = crate::view::fold_leftovers(left);
+    assert_eq!(folded.len(), 1);
+    assert_eq!(folded[0]["title"], "150 things left in shop by work that stopped");
+    assert_eq!((folded[0]["items"].as_array().unwrap().len(), folded[0]["items"][0]["since"].as_i64()), (100, Some(149)));
+}

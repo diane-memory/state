@@ -111,7 +111,7 @@ pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &
     let claims: Vec<Claimed> = s.claims.values().map(|c| Claimed { holder: &c.agent, resource: &c.resource, expires: c.expires }).collect();
     let mut who: BTreeSet<&str> = touches.into_iter().flat_map(|t| t.keys()).map(String::as_str).collect();
     who.extend(claims.iter().map(|c| c.holder));
-    who.extend(s.agents.values().filter(|a| a.intention.is_some()).map(|a| a.id.as_str()));
+    who.extend(s.agents.values().filter(|a| a.status != "ended" && a.intention.is_some()).map(|a| a.id.as_str()));
     let mut out = BTreeMap::new();
     for a in who {
         let t = touches.and_then(|t| t.get(a));
