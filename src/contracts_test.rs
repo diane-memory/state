@@ -85,6 +85,7 @@ fn a_change_asks_something_exactly_when_it_breaks_who_used_the_old_api() {
         ("ts: required made optional", false, "ts", "export function f(a: string): void {}", "export function f(a?: string): void {}"),
         ("ts: parameter type changed", true, "ts", "export function f(a: string): void {}", "export function f(a: number): void {}"),
         ("ts: return type written down", false, "ts", "export function f(a: string) { return 1 }", "export function f(a: string): number { return 1 }"),
+        ("ts: an annotation dropped", false, "ts", "export const MAX: number = 3", "export const MAX = 3"),
         ("ts: return type changed", true, "ts", "export function f(a: string): number {}", "export function f(a: string): string {}"),
         ("ts: optional parameter of an exported arrow", false, "ts", "export const f = async (a: string): Promise<void> => {}", "export const f = async (a: string, b?: X): Promise<void> => {}"),
         ("ts: optional parameter of a method", false, "ts", "export class A { f(a: string): void {} }", "export class A { f(a: string, b?: X): void {} }"),

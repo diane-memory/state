@@ -233,8 +233,8 @@ fn arity(params: &[&str]) -> What {
 fn call(old: &Line, new: &Line) -> Option<What> {
     let (Some((b0, p0, a0)), Some((b1, p1, a1))) = (bracket(old.rest, '('), bracket(new.rest, '(')) else { return Some(What::Fit) };
     let has = |k: &str| old.kind.contains(&k);
-    // a return type written down where there was none tells more and changes nothing
-    if b0 != b1 || a0 != a1 && (has("fn") || has("func") || !a0.trim().is_empty()) {
+    // a return type written down where there was none, or left to be inferred, changes nothing
+    if b0 != b1 || a0 != a1 && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
         return Some(What::Fit);
     }
     let (mut before, mut after) = (split(p0, &[',']), split(p1, &[',']));
@@ -246,7 +246,7 @@ fn call(old: &Line, new: &Line) -> Option<What> {
         let (o, n) = (part(o), part(n));
         // the name of a parameter matters where callers may give it, or where it says all there is
         let same = o.name == n.name || !has("def") && !o.ty.is_empty() || same_keys(o.name, n.name);
-        same && (o.ty.is_empty() || widened(o.ty, n.ty)) && (n.optional || !o.optional)
+        same && (o.ty.is_empty() || n.ty.is_empty() || widened(o.ty, n.ty)) && (n.optional || !o.optional)
     };
     if !before.iter().zip(&after).all(|(o, n)| fits(o, n)) {
         return Some(What::Fit);
@@ -328,7 +328,7 @@ fn changed(old: &Line, new: &Line, now: &[String]) -> Vec<Ask> {
         _ if !fits => ask(old.users(), What::Fit),
         // (calls of a function are counted; other types may have a method of the same name)
         _ if old.callable() && new.callable() => call(old, new).map(|what| ask(old.users(), if old.owner.is_none() || old.constructor() { what } else { What::Fit })).unwrap_or_default(),
-        _ if old.rest.is_empty() => vec![],
+        _ if old.rest.is_empty() || new.rest.is_empty() => vec![],
         _ => ask(old.users(), What::Fit),
     }
 }
