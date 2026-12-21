@@ -86,7 +86,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
 | note stored | an `[fyi]` to the agents that work on what it is anchored to; one anchored to nothing is named, with the others, in the answer to a team-mate's next `state_*` call |
 | decision with the same `topic` but a different `choice`, in one project or about one thing | `contradiction` conflict; each author is told both ids and how to close the one that loses |
-| decision `supersedes` / withdrawn | the old one → superseded, its author is told, a `contradiction` it was part of closes; notes `derived_from` it → `invalid`. A human's decision is changed by the human only |
+| decision `supersedes` / withdrawn | the old one → superseded, its author and those who heard of it are told, a `contradiction` it was part of closes; notes `derived_from` it → `invalid`. A human's decision is changed by the human only |
 | decision without a scope | told to the agents in its author's repository (outside one: in the same folder); a human's, to everyone |
 | task completed / cancelled | dependents are unblocked: whom each is meant for, or who made it, is told, and whoever finished the task reads it in the answer / `broken_dependency` conflict |
 | agent ended or quiet past the lease | its claimed tasks go back to the backlog; one it marked blocked stays marked, held by nobody |

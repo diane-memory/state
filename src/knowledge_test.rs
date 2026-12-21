@@ -232,6 +232,41 @@ fn a_message_to_who_has_left_says_where_it_is_read() {
 }
 
 #[test]
+fn whoever_follows_a_decision_hears_that_it_ended() {
+    let t = Team::new("ended");
+    let (a, b, c, late) = (t.agent("a", "lab", true), t.agent("b", "lab", true), t.agent("c", "lab", true), t.agent("late", "lab", true));
+    let x = t.decide(&a, "Use catalyst X", "catalyst", "X");
+    let y = t.decide(&b, "Use catalyst Y", "catalyst", "Y");
+    let both = t.news(&c);
+    assert!(both.contains(&x) && both.contains(&y));
+    // b's stands: c, who was told of both, hears which one is over
+    t.call(&b, "decision.record", json!({"title": "Use catalyst Y", "rationale": "X failed", "supersedes": x}));
+    let news = t.news(&c);
+    assert!(news.contains(&format!("[fyi] Decision {x} \"Use catalyst X\" was replaced by")) && news.contains(&y), "{news}");
+    // who had not heard of the one that is over hears only of the one that holds
+    for who in [&b, &late] {
+        let news = t.news(who);
+        assert!(!news.contains("New decision by claude · lab #1") && !news.contains("was replaced"), "{news}");
+    }
+    // a new decision says what it takes the place of, in one line
+    let z = t.call(&b, "decision.record", json!({"title": "Use catalyst Z", "rationale": "Y failed", "supersedes": y}))["id"].as_str().unwrap().to_string();
+    let news = t.news(&c);
+    assert!(news.contains(&format!("\"Use catalyst Z\" ({z}), in place of {y} \"Use catalyst Y\"")) && !news.contains("was replaced"), "{news}");
+}
+
+#[test]
+fn a_revoked_decision_is_told_on_the_next_step() {
+    let t = Team::new("revoked");
+    t.agent("a", "lab", true);
+    let step = |n: &str| crate::hooks::handle(&t.e, "claude", json!({"hook_event_name": "PostToolUse", "session_id": "a", "cwd": t.dir.join("lab"), "tool_name": "Bash", "tool_use_id": n, "tool_input": {"command": "true"}}).to_string().as_bytes());
+    let h = t.call("human", "decision.record", json!({"title": "Stop at six"}))["id"].as_str().unwrap().to_string();
+    assert!(step("1").contains("Stop at six"));
+    t.call("human", "decision.status", json!({"id": h, "status": "revoked"}));
+    let out = step("2");
+    assert!(out.contains("no longer holds"), "a rule told a moment ago is still followed: {out}");
+}
+
+#[test]
 fn what_two_projects_decide_is_no_disagreement() {
     let t = Team::new("projects");
     let (shop, blog, blog2) = (t.agent("shop", "shop", true), t.agent("blog", "blog", true), t.agent("blog2", "blog", true));

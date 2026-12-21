@@ -127,7 +127,9 @@ The reactor ([LOG-5]) derives many events; most are informative (section "Scope"
   outside the author's family that works on an anchor of the note: it read or edited it lately,
   holds a claim on it, or declared it in an intention.
 - `decision_status` `superseded` by another agent's decision → `decision` (severity `high`) to the
-  live author of the decision replaced.
+  live author of the decision replaced. When that other decision was there before, and so was not
+  announced as its replacement, also `decision` (severity `info`) to the others the replaced one
+  concerns, except those whose news of it was still unacknowledged: that is `withdrawn`.
 - `agent_control` → `paused` or `resumed` (severity `high`) to the agent.
 - `agent_state` `ended` → `claim_released` (reason `session ended`) for each of the agent's claims,
   and `task_changed` for each task it held: back to `open` with no assignee, or, if it was

@@ -226,6 +226,19 @@ def two_projects_decide_for_themselves(srv):
     expect(r["conflicts"], f"two choices for one resource: {r}")
 
 
+@check("LOG-5")
+def who_heard_of_a_decision_hears_that_it_ended(srv):
+    a, b, c, late = srv.agent(), srv.agent(), srv.agent(), srv.agent()
+    topic = srv.uniq("catalyst")
+    x, y = [srv.ok("decision.record", {"title": f"Use {topic} {w}", "topic": topic, "choice": w}, who)["id"] for w, who in [("X", a), ("Y", b)]]
+    heard = lambda who: [n["refs"] for n in srv.ok("notify.list", {}, who) if n["kind"] == "decision"]
+    expect([x] in heard(c), "c did not hear of the first decision")
+    srv.ok("notify.ack", {}, c)
+    srv.ok("decision.record", {"title": f"Use {topic} Y", "supersedes": x}, b)
+    expect(any(x in r for r in heard(c)), "whoever heard of a decision did not hear that it was replaced")
+    expect(not any(x in r for r in heard(late)), "a decision that is over is still news")
+
+
 @check("M-DEC-1")
 def superseding_and_contradicting(srv):
     a, b = srv.agent(), srv.agent()

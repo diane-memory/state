@@ -634,11 +634,13 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             // an agent's waits for the others' next digest
             let sev = if is_operator(&d.by) { "high" } else { "info" };
             // the author of the decision this one replaces hears that instead
-            told.extend(d.supersedes.as_ref().and_then(|x| s.decisions.get(x)).filter(|o| o.status == "active").map(|o| &o.by));
+            let old = d.supersedes.as_ref().and_then(|x| s.decisions.get(x)).filter(|o| o.status == "active");
+            told.extend(old.map(|o| &o.by));
+            let instead = old.map(|o| format!(", in place of {} {}", o.id, crate::words::quote_to(&o.title, 80))).unwrap_or_default();
             for a in audience(s, idx, d, now) {
                 if !told.contains(&a) {
                     let why = if d.rationale.is_empty() { String::new() } else { format!(" (why: {})", crate::words::quote_to(&d.rationale, if is_operator(&d.by) { crate::words::SHORT } else { 160 })) };
-                    let text = if is_operator(&d.by) { format!("Your human decided: {} ({}){why}. It applies to work already done and under way, yours included.", quote(&d.title), d.id) } else { format!("New decision by {}: {} ({}){why}", s.agent_label(&d.by), quote(&d.title), d.id) };
+                    let text = if is_operator(&d.by) { format!("Your human decided: {} ({}){instead}{why}. It applies to work already done and under way, yours included.", quote(&d.title), d.id) } else { format!("New decision by {}: {} ({}){instead}{why}", s.agent_label(&d.by), quote(&d.title), d.id) };
                     let n = notify(&a, "decision", sev, text, vec![d.id.clone()], format!("decision:{}", d.id));
                     out.push(if is_operator(&d.by) { from_human(n) } else { n });
                 }
@@ -655,20 +657,28 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 out.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: format!("{id} was {status}") });
             }
             let Some(d) = s.decisions.get(id) else { return out };
-            match by.as_ref().and_then(|b| s.decisions.get(b)) {
-                // its author would go on following it
-                Some(n) if n.by != d.by && ev.actor != d.by && live(s, &d.by) => {
-                    out.push(notify(&d.by, "decision", "high", format!("Your decision {id} {} was replaced by {}: {} ({}).", quote(&d.title), s.agent_label(&n.by), quote(&n.title), n.id), vec![id.clone(), n.id.clone()], format!("decision:{id}")));
-                }
-                Some(_) => {}
-                None => {
-                    let who = by.as_deref().filter(|b| is_operator(b)).map(|_| "your human").unwrap_or("the author");
-                    for a in audience(s, idx, d, now).into_iter().chain([d.by.clone()]).collect::<BTreeSet<_>>() {
-                        if by.as_ref() != Some(&a) && live(s, &a) && !is_operator(&a) {
-                            out.push(notify(&a, "decision", "high", format!("Decision {id} {} no longer holds: {who} marked it {status}.", quote(&d.title)), vec![id.clone()], format!("decision:{id}")));
-                        }
-                    }
-                }
+            // who has not heard of it yet need not hear of it any more
+            let key = format!("decision:{id}");
+            let unheard: BTreeSet<&String> = s.notifications.values().filter(|n| n.key == key && !n.acked).map(|n| &n.agent).collect();
+            out.extend(unheard.iter().map(|a| notify(a, "withdrawn", "info", String::new(), vec![], key.clone())));
+            let new = by.as_ref().and_then(|b| s.decisions.get(b));
+            let mut to = BTreeSet::from([d.by.clone()]);
+            // (a decision made to replace this one says so itself: reactions to it, above)
+            if new.is_none_or(|n| n.supersedes.as_ref() != Some(id)) {
+                to.extend(audience(s, idx, d, now));
+            }
+            for a in to.iter().filter(|a| live(s, a) && !is_operator(a) && !unheard.contains(a) && ev.actor != **a && by.as_ref() != Some(a)) {
+                let mine = *a == d.by;
+                let title = quote(&d.title);
+                let text = match new {
+                    Some(n) if n.by == *a => continue,
+                    Some(n) => format!("{} {id} {title} was replaced by {}: {} ({}).", if mine { "Your decision" } else { "Decision" }, s.agent_label(&n.by), quote(&n.title), n.id),
+                    None => format!("Decision {id} {title} no longer holds: {} marked it {status}.", if by.as_deref().is_some_and(is_operator) { "your human" } else { "the author" }),
+                };
+                // its author, and whoever the human told, would go on following it
+                let severity = if mine || new.is_none() { "high" } else { "info" };
+                // (its own key: the news that it was made may be a minute old, and would hold this back)
+                out.push(notify(a, "decision", severity, text, new.map(|n| vec![id.clone(), n.id.clone()]).unwrap_or_else(|| vec![id.clone()]), format!("{key}:over")));
             }
         }
         Body::TaskCreated { task } => {
