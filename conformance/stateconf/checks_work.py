@@ -568,7 +568,7 @@ def a_call_belongs_to_the_session_in_its_process(srv):
     expect(third not in (a.id, b.id), "a client in a third process was taken for a session known to call from its own")
 
 
-@check("RPC-7")
+@check("RPC-8")
 def a_call_asked_again_is_done_once(srv):
     a, cid, title = srv.agent(), srv.uniq("call"), srv.uniq("write the migration")
     first = srv.ok("task.create", {"title": title, "call_id": cid}, a)

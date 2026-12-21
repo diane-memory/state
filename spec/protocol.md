@@ -48,7 +48,7 @@ Everything authoritative in a workspace is an **event** in its log. An event is 
 | Field | Type | Meaning |
 |---|---|---|
 | `seq` | integer ≥ 1 | Position in the log |
-| `ts` | integer, ms | When the step that appended it was committed; for a step an edge sent late, when it happened (EDGE-6) |
+| `ts` | integer, ms | When the step that appended it was committed; for a step an edge sent late, when it happened (EDGE-7) |
 | `v` | integer | Event schema version; 1 in this version |
 | `actor` | string | Who caused it: an agent id, an operator identity, `"reactor"`, `"system"`, `"git"`, or `"<edge> (edge)"` |
 | `idem` | string, optional | Idempotency key of the step (first event of a step only) |
@@ -471,7 +471,7 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   value such as `key = 'sk_live_…'`; types stay).
 - **[RPC-5]** A successful call's `result` MUST validate against `$defs.result` of the method's
   schema in [`schemas/methods/`](schemas/methods/). The suite validates every result it receives.
-- **[RPC-7]** A call that changes state may carry `params.call_id`, a random string of the client's
+- **[RPC-8]** A call that changes state may carry `params.call_id`, a random string of the client's
   choice. A server that answered a call of the same method with that `call_id` in the last 10
   minutes MUST give the same answer and do nothing: a client that got no answer can ask again
   without doing it twice.
@@ -633,7 +633,7 @@ agent news, or, for `PreToolUse`,
   `commit`, `stash`, `checkout`, …), and when its tests or build fail; each file once in a while,
   not on every command.
 
-- **[HOOK-17]** Of a prompt a cloud server or an edge MUST NOT append more than its goal, one
+- **[HOOK-18]** Of a prompt a cloud server or an edge MUST NOT append more than its goal, one
   line: the rest of a human's words stays on their machine (a local server MAY keep it, `asked`).
 
 ### 9.4 Observing edits
@@ -690,8 +690,10 @@ what happens on its machine.
 - **[EDGE-4]** A push whose `batches` is a list MUST NOT be refused as a whole: a body the server
   cannot read (a kind newer than the server) counts in `refused` and the rest of its batch is
   appended. When the server could not finish (storage, another server took over) it MUST answer 503
-  (`unavailable`); the edge MUST then keep the batches and send them again with the same `seq`.
-- **[EDGE-6]** A batch may carry `late_ms`, how long it waited at the edge. If that is more than 5
+  (`unavailable`); the edge MUST then keep the batches and send them again with the same `seq`. A
+  batch the server fails on by a fault of its own, whenever it is sent, MUST NOT hold up the rest: its
+  bodies count in `refused`.
+- **[EDGE-7]** A batch may carry `late_ms`, how long it waited at the edge. If that is more than 5
   seconds, the step's `ts` is that much before the server's time, but not before the last event's.
 - **[EDGE-5]** `POST /w/<ws>/v1/edge/continue` with `{"token": <the machine's token before>}`, sent
   with its new token, gives a machine that joined again its name back and answers `{"name"}`: the

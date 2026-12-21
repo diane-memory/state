@@ -44,7 +44,7 @@ def a_subagent_is_an_agent_of_its_own_family(srv):
     expect(sub.id == hook_agent_id("claude", f"{a.session}/{sub.sub}"), "the subagent's id")
 
 
-@check("HOOK-17")
+@check("HOOK-18")
 def the_rest_of_a_prompt_stays_on_its_machine(srv):
     a = srv.agent()
     before, word = srv.version(), srv.uniq("secretplan")

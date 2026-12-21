@@ -213,7 +213,7 @@ def a_removed_worktree_leaves_the_state(srv):
     expect(r.ok and "gone" not in srv.snapshot()["state"]["worktrees"][path], f"a worktree in the same place: {r!r}")
 
 
-@check("EDGE-6", profiles=("cloud",))
+@check("EDGE-7", profiles=("cloud",))
 def a_late_step_keeps_its_time(srv):
     t, edge = srv.token("laptop", "agent")
     me, before = srv.uniq("codex-edge"), srv.version()
