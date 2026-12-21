@@ -592,8 +592,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             told.extend(d.supersedes.as_ref().and_then(|x| s.decisions.get(x)).filter(|o| o.status == "active").map(|o| &o.by));
             for a in audience(s, idx, d, now) {
                 if !told.contains(&a) {
-                    let why = if d.rationale.is_empty() { String::new() } else { format!(" (why: {})", quote(&d.rationale)) };
-                    let text = if is_operator(&d.by) { format!("Your human decided: {} ({}){why}. It applies to work already done and under way, yours included.", quote(&d.title), d.id) } else { format!("New decision by {}: {} ({})", s.agent_label(&d.by), quote(&d.title), d.id) };
+                    let why = if d.rationale.is_empty() { String::new() } else { format!(" (why: {})", crate::words::quote_to(&d.rationale, if is_operator(&d.by) { crate::words::SHORT } else { 160 })) };
+                    let text = if is_operator(&d.by) { format!("Your human decided: {} ({}){why}. It applies to work already done and under way, yours included.", quote(&d.title), d.id) } else { format!("New decision by {}: {} ({}){why}", s.agent_label(&d.by), quote(&d.title), d.id) };
                     let n = notify(&a, "decision", sev, text, vec![d.id.clone()], format!("decision:{}", d.id));
                     out.push(if is_operator(&d.by) { from_human(n) } else { n });
                 }

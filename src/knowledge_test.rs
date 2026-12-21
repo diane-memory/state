@@ -122,8 +122,8 @@ fn a_decision_reaches_those_who_work_together() {
     let t = Team::new("reach");
     let (shop, papers, notes) = (t.agent("shop", "shop", true), t.agent("p1", "papers", false), t.agent("p2", "papers/notes", false));
     let elsewhere = t.agent("q", "taxes", false);
-    let d = t.call(&papers, "decision.record", json!({"title": "All chapters are in the past tense"}))["id"].as_str().unwrap().to_string();
-    assert!(t.news(&notes).contains(&format!("past tense\" ({d})")));
+    let d = t.call(&papers, "decision.record", json!({"title": "All chapters are in the past tense", "rationale": "house style: dialogue is exempt"}))["id"].as_str().unwrap().to_string();
+    assert!(t.news(&notes).contains(&format!("past tense\" ({d}) (why: \"house style: dialogue is exempt\")")));
     assert!(!t.news(&shop).contains("past tense") && !t.news(&elsewhere).contains("past tense"));
     // a human's reaches everyone, and so does its end
     let h = t.call("human", "decision.record", json!({"title": "Stop at six"}))["id"].as_str().unwrap().to_string();
