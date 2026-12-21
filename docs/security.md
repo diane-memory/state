@@ -12,7 +12,11 @@ attention list, changing a decision's status or replacing a human's decision, is
 - **The key** is a random secret in `$STATE_DIR/operator.token`, made on first start with mode
   0600. A call carries it in the `X-State-Operator` header, or as the dashboard's cookie.
 - **Who has it.** `state rpc` in your own terminal, an MCP server you configured as `state mcp
-  operator` or `state mcp supervisor`, and the dashboard after `state open`. A browser
+  operator` or `state mcp supervisor`, and the dashboard after `state open`. `state up` configures
+  the operator server for every Claude Code and Codex session of yours, so that you can ask any of
+  them to pause an agent; each of those sessions can then act as you if it decides to. The log and
+  the agents see which one did ("the human (via claude-code in shop)"), an agent State woke gets
+  no such server, and `state up --no-operator` leaves it out. A browser
   without the key gets no data, only the sign-in screen. "Sign out" makes a browser forget the
   key; the key itself stays the same. Programs on this machine, agents included, still read the
   state through the API: that is how they coordinate.

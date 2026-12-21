@@ -1782,3 +1782,24 @@ fn long_text_leaves_room_for_the_rest() {
     let new = hook(e, "codex", "s-new", &f.u, json!({"hook_event_name": "SessionStart"}));
     assert!(new.contains("KEEP-THIS") && new.len() < 11_000, "{} {new}", new.len());
 }
+
+/// Several sessions may have the operator server; what one of them does as the human says which.
+#[test]
+fn what_an_assistant_does_for_the_human_names_the_assistant() {
+    let f = fixture("via");
+    let e = &f.engine;
+    let codex = codex_id();
+    let p = |more: serde_json::Value| { let mut p = json!({"kind": "human", "cwd": f.a, "via": "claude-code in shop"}); for (k, v) in more.as_object().unwrap() { p[k] = v.clone(); } p };
+    crate::rpc::call(e, "agent.control", &p(json!({"id": codex, "paused": true, "reason": "wait"}))).unwrap();
+    assert_eq!(e.read(|s| s.agents[&codex].paused.clone().unwrap().by), "human via claude-code in shop");
+    crate::rpc::call(e, "note.send", &p(json!({"to": codex, "text": "hold on"}))).unwrap();
+    assert!(e.read(|s| s.pending_for(&codex).iter().any(|n| n.from.is_some() && n.text.contains("hold on"))));
+    // a lock it freezes is the human's, whoever asked for it
+    crate::rpc::call(e, "lock.freeze", &p(json!({"resources": ["db:prod"], "reason": "release"}))).unwrap();
+    assert!(e.read(|s| s.claims.values().all(|c| c.agent == "human")));
+    // (and what says who calls is no field of a task)
+    crate::rpc::call(e, "task.create", &p(json!({"title": "x", "process": "1", "ancestors": ["1"], "tool_use": "t"}))).unwrap();
+    // an agent that names one is still itself
+    let r = crate::rpc::call(e, "note.send", &json!({"agent": codex, "via": "x", "to": crate::hooks::agent_id("claude", "s-claude"), "text": "hi"}));
+    assert!(r.is_ok() && e.read(|s| s.pending_for(&crate::hooks::agent_id("claude", "s-claude")).iter().all(|n| n.from.is_none())));
+}

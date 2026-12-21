@@ -662,8 +662,10 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         }
         "lock.freeze" => {
             // a human (or supervisor) lock: agents with hooks are blocked from editing it
-            let by = operator(engine, p)?;
+            // (held as "human", whichever assistant asked: the human's any session may release it)
             let mut q = p.clone();
+            q["via"] = Value::Null;
+            let by = operator(engine, &q)?;
             q["agent"] = json!(by);
             q["mode"] = json!("exclusive");
             q["force"] = json!(true);
@@ -744,7 +746,10 @@ fn operator(engine: &Engine, p: &Value) -> Result<String, String> {
         return Ok(b.to_string());
     }
     let me = caller(engine, p)?;
-    if crate::reactor::is_operator(&me) {
+    if let Some(via) = ps(p, "via").filter(|_| me == "human") {
+        // their own assistant (mcp.rs): several sessions may have the human's key, so say which
+        Ok(format!("human via {}", line(via, 80)))
+    } else if crate::reactor::is_operator(&me) {
         Ok(me)
     } else {
         Ok(format!("human via {}", engine.read(|s| s.agent_label(&me))))

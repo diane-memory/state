@@ -39,7 +39,7 @@ const TABLE: &str = "processes.json";
 
 /// What any call may carry about who makes it and how it travels, beside the method's own
 /// parameters. A method that refuses what it does not know (tasks) lets these through.
-pub const ABOUT_THE_CALL: &[&str] = &["agent", "kind", "cwd", "process", "ancestors", "tool_use", "session", "by", "targets", "call_id", "idem"];
+pub const ABOUT_THE_CALL: &[&str] = &["agent", "kind", "cwd", "process", "ancestors", "tool_use", "session", "by", "via", "targets", "call_id", "idem"];
 
 /// The table a daemon left behind.
 pub fn load(dir: &std::path::Path) -> HashMap<String, Bound> {

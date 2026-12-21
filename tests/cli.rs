@@ -302,3 +302,15 @@ fn the_service_gets_the_address_and_the_folder() {
     let (rc, out, _) = run(&["down"]);
     assert!(rc == 0 && health(&h).is_null(), "{out}");
 }
+
+/// `state up` puts the operator server into the user's settings, where an agent State woke finds
+/// it as well: it must not get the human's key.
+#[test]
+fn a_woken_agent_gets_no_operator_server() {
+    let h = Home::new("woken");
+    for who in ["operator", "supervisor"] {
+        let (code, _, err) = said(h.cmd(&["mcp", who]).env("STATE_AGENT", "1").output().unwrap());
+        assert!(code == 1 && err.contains("does not act as the human"), "{who}: {code} {err}");
+    }
+    assert!(!h.dir.join(".state/operator.token").exists());
+}
