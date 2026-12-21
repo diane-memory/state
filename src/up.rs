@@ -510,7 +510,8 @@ pub fn up(args: &[String]) {
     }
     let after = crate::hub::Config::load();
     restart |= serde_json::to_string(&before.workspaces).ok() != serde_json::to_string(&after.workspaces).ok() || before.projects != after.projects || before.default != after.default;
-    let here = crate::hub::project_here(&cwd);
+    let at = crate::git::resolve(&cwd);
+    let here = at.as_ref().map(|i| after.project(i));
     let cloud = if o.dry { o.url.clone() } else { after.workspace_for(here.as_deref()).map(|s| s.to_string()) };
 
     // 2. the daemon, on an address its hooks and MCP servers can find
@@ -539,7 +540,8 @@ pub fn up(args: &[String]) {
     println!("{}", if o.dry { "State would be up:" } else { "State is up." });
     line("daemon", &format!("http://{}  {daemon}", address::call()));
     line("this repo", &match (&cloud, &here) {
-        (Some(u), _) => format!("shared with {u}"),
+        // another machine sees the same work only under the same name
+        (Some(u), _) => format!("shared with {u} as {}", at.as_ref().map(|i| if i.origin.is_empty() { format!("{} (no remote: known by its first commit)", i.repo) } else { format!("{} ({})", i.repo, i.origin) }).unwrap_or("-".into())),
         (None, Some(_)) => "stays on this machine (state up URL here shares it)".into(),
         (None, None) => "not a git repository".into(),
     });

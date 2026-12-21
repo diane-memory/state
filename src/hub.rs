@@ -105,6 +105,15 @@ impl Config {
         self.workspaces.contains_key(url).then_some(url.as_str())
     }
 
+    /// The id a repository is listed under here: its own, or the one it had before State saw through
+    /// host aliases and the like (`git::former_id`).
+    pub fn project(&self, i: &crate::git::GitInfo) -> String {
+        if self.projects.is_empty() || self.projects.contains_key(&i.repo) {
+            return i.repo.clone();
+        }
+        crate::git::former_id(i).filter(|f| self.projects.contains_key(f)).unwrap_or_else(|| i.repo.clone())
+    }
+
     /// Share the repository at `cwd` with a workspace (`all`: every repository); `None` for the
     /// URL keeps it on this machine even when everything else is shared. Says what changed.
     pub fn share(&mut self, url: Option<&str>, cwd: &str, all: bool) -> Option<String> {
@@ -113,10 +122,10 @@ impl Config {
             self.default = url.map(|_| target);
             return Some("every repository on this machine".into());
         }
-        let p = project_here(cwd)?;
-        if url.is_none() && self.default.is_none() {
-            self.projects.remove(&p);
-        } else {
+        let i = crate::git::resolve(cwd).filter(|i| !i.repo.is_empty())?;
+        self.projects.remove(&self.project(&i));
+        let p = i.repo;
+        if url.is_some() || self.default.is_some() {
             self.projects.insert(p.clone(), target);
         }
         Some(p)
@@ -135,11 +144,6 @@ impl Config {
 /// A short stable key for a workspace URL (also the name of its data folder).
 pub fn key(url: &str) -> String {
     crate::index::hash_hex(url.as_bytes())[..12].to_string()
-}
-
-/// The project id of the repository a folder belongs to.
-pub fn project_here(cwd: &str) -> Option<String> {
-    crate::git::resolve(cwd).map(|i| i.repo).filter(|r| !r.is_empty())
 }
 
 pub struct Space {
@@ -170,7 +174,7 @@ impl Hub {
         if self.spaces.is_empty() {
             return self.local.clone();
         }
-        let project = if cwd.is_empty() { None } else { self.local.git_info(cwd).map(|i| i.repo) };
+        let project = if cwd.is_empty() { None } else { self.local.git_info(cwd).map(|i| self.cfg.project(&i)) };
         self.cfg.workspace_for(project.as_deref()).and_then(|u| self.space(u)).map(|s| s.engine.clone()).unwrap_or_else(|| self.local.clone())
     }
 
@@ -296,5 +300,36 @@ mod tests {
         assert_eq!(payload_cwd(br#"{"workspacePaths":["/b"]}"#), "/b");
         assert_eq!(payload_cwd(br#"{"workspace_roots":["/c"]}"#), "/c");
         assert_eq!(payload_cwd(b"nope"), "");
+    }
+
+    /// A clone made through a host alias is the same project as everyone's, and a config that
+    /// shares it under the name it had goes on sharing it.
+    #[test]
+    fn a_clone_is_the_same_project_however_it_was_cloned() {
+        let d = std::env::temp_dir().join(format!("state-hub-forms-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let clone = |name: &str, remote: &str, url: &str| {
+            let at = d.join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            for a in [&["init", "-q"][..], &["config", "url.git@github.com:.insteadOf", "gh:"], &["remote", "add", remote, url]] {
+                assert!(std::process::Command::new("git").arg("-C").arg(&at).args(a).status().unwrap().success());
+            }
+            crate::git::resolve(at.to_str().unwrap()).unwrap()
+        };
+        let plain = clone("a", "origin", "https://github.com/acme/shop");
+        assert_eq!((plain.origin.as_str(), crate::git::former_id(&plain)), ("github.com/acme/shop", Some(plain.repo.clone())));
+        for (i, (remote, url)) in [("origin", "gh:acme/shop.git"), ("origin", "ssh://git@ssh.github.com:443/acme/shop.git"), ("origin", "https://www.github.com/acme/shop"), ("github", "git@github.com:acme/shop.git")].into_iter().enumerate() {
+            assert_eq!(clone(&format!("b{i}"), remote, url).repo, plain.repo, "{remote} {url}");
+        }
+        let short = crate::git::resolve(d.join("b0").to_str().unwrap()).unwrap();
+        let was = crate::git::former_id(&short).unwrap();
+        assert_ne!(was, short.repo);
+        let mut c = Config::default();
+        c.workspaces.insert("https://s/w/team".into(), Conn { token: "t".into(), name: "mbp".into() });
+        c.projects.insert(was.clone(), "https://s/w/team".into());
+        assert_eq!(c.workspace_for(Some(&c.project(&short))), Some("https://s/w/team"));
+        c.share(Some("https://s/w/team"), d.join("b0").to_str().unwrap(), false);
+        assert_eq!(c.projects.keys().collect::<Vec<_>>(), vec![&short.repo], "listed once, under its name now");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
