@@ -1903,6 +1903,37 @@ fn the_humans_word_comes_first_whatever_the_others_send() {
     assert!(at("ping 0.").is_some() && at("ping 0.") < at("ping 1.") && at("ping 29.").is_none(), "{first}");
 }
 
+/// The other news says that words in quotes are another agent's: what the human does to an agent's
+/// task, lock or problem, and why, is not told there but as theirs, without the words of others.
+#[test]
+fn what_the_human_does_is_told_as_the_humans() {
+    let f = fixture("human-acts");
+    let e = &f.engine;
+    let (bad, victim) = (crate::hooks::agent_id("claude", "s-claude"), codex_id());
+    let agent = |m: &str, p: serde_json::Value| crate::rpc::call(e, m, &p).unwrap();
+    let human = |m: &str, mut p: serde_json::Value| {
+        (p["kind"], p["cwd"], p["via"]) = (json!("human"), json!(f.a), json!("claude-code in supervisor-app"));
+        crate::rpc::call(e, m, &p).unwrap()
+    };
+    let task = agent("task.create", json!({"agent": bad, "title": "TITLE-OF-AN-AGENT"}))["id"].clone();
+    agent("task.claim", json!({"agent": victim, "id": task}));
+    agent("claim.acquire", json!({"agent": victim, "resources": ["db:x"], "reason": "r"}));
+    let problem = agent("conflict.open", json!({"agent": bad, "title": "TITLE-OF-AN-AGENT", "agents": [victim]}))["id"].clone();
+    agent("notify.ack", json!({"agent": victim}));
+    human("task.create", json!({"title": "word 1", "assignee": victim}));
+    human("task.update", json!({"id": task, "note": "word 2"}));
+    human("task.update", json!({"id": task, "status": "cancelled", "note": "word 3"}));
+    human("claim.release", json!({"resources": ["db:x"], "others": true, "reason": "word 4"}));
+    human("conflict.resolve", json!({"id": problem, "note": "word 5"}));
+    human("note.send", json!({"to": victim, "text": "word 6"}));
+    let news: Vec<(bool, String)> = e.read(|s| s.pending_for(&victim).iter().map(|n| (n.from.is_some(), n.text.clone())).collect());
+    for i in 1..=6 {
+        assert!(news.iter().any(|(human, t)| *human && t.contains(&format!("\"word {i}\""))), "word {i}: {news:#?}");
+    }
+    assert!(!news.iter().any(|(human, t)| *human && t.contains("TITLE-OF-AN-AGENT")), "{news:#?}");
+    assert!(news.iter().any(|(_, t)| t.starts_with("Your human writes: \"word 6\"")), "a folder's name makes nobody a supervisor: {news:#?}");
+}
+
 #[test]
 fn long_text_leaves_room_for_the_rest() {
     let f = fixture("long");

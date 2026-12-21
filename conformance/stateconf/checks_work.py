@@ -384,6 +384,9 @@ def the_humans_word_comes_first(srv):
         srv.ok("note.send", {"to": b.id, "text": f"ping {i}."}, a)
     lst = [n for n in b.notifications() if n["kind"] == "directive"]
     expect("human-word" in lst[0]["text"] and lst[0].get("from") == "human", f"first: {lst[0]}")
+    srv.ok("task.create", {"title": "human-task", "assignee": b.id}, srv.operator())
+    task = [n for n in b.notifications() if n["kind"] == "task"]
+    expect(task and "human-task" in task[0]["text"] and task[0].get("from") == "human", f"a task the human gave: {task}")
     expect("ping 0." in lst[1]["text"] and "ping 11." in lst[-1]["text"] and not lst[1].get("from"), f"order: {[n['text'] for n in lst]}")
 
 

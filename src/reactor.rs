@@ -15,10 +15,11 @@ pub(crate) fn notify(agent: &str, kind: &str, severity: &str, text: String, refs
     }
 }
 
-/// The same news, said by the human (or the supervisor they run): it is shown first, as theirs.
-fn from_human(b: Body) -> Body {
+/// The same news, `by` whom: the human's (or the supervisor's they run) is shown first, as theirs.
+/// So the only words in it are theirs, not the title some agent gave to what it is about.
+fn said(by: &str, b: Body) -> Body {
     match b {
-        Body::Notified { n } => Body::Notified { n: Notification { from: Some("human".into()), ..n } },
+        Body::Notified { n } if is_operator(by) => Body::Notified { n: Notification { from: Some("human".into()), ..n } },
         other => other,
     }
 }
@@ -644,7 +645,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     let why = if d.rationale.is_empty() { String::new() } else { format!(" (why: {})", crate::words::quote_to(&d.rationale, if is_operator(&d.by) { crate::words::SHORT } else { 160 })) };
                     let text = if is_operator(&d.by) { format!("Your human decided: {} ({}){instead}{why}. It applies to work already done and under way, yours included.", quote(&d.title), d.id) } else { format!("New decision by {}: {} ({}){instead}{why}", s.agent_label(&d.by), quote(&d.title), d.id) };
                     let n = notify(&a, "decision", sev, text, vec![d.id.clone()], format!("decision:{}", d.id));
-                    out.push(if is_operator(&d.by) { from_human(n) } else { n });
+                    out.push(said(&d.by, n));
                 }
             }
         }
@@ -686,7 +687,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         Body::TaskCreated { task } => {
             if let Some(a) = &task.assignee {
                 if a != &task.created_by {
-                    out.push(notify(a, "task", "info", format!("{} assigned you a task: {} ({}).", s.agent_label(&task.created_by), quote(&task.title), task.id), vec![task.id.clone()], format!("task:{}", task.id)));
+                    out.push(said(&task.created_by, notify(a, "task", "info", format!("{} assigned you a task: {} ({}).", s.agent_label(&task.created_by), quote(&task.title), task.id), vec![task.id.clone()], format!("task:{}", task.id))));
                 }
             }
         }
@@ -701,14 +702,15 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 let ended = status.as_deref().filter(|st| ["done", "cancelled"].contains(st));
                 let what = match (ended, assignee.as_deref() == Some(holder), note) {
                     (Some(st), ..) => Some(("high", format!("marked your task {id} {st}"))),
-                    (_, true, _) => Some(("warn", format!("gave you task {id}"))),
+                    (_, true, _) => Some(("warn", format!("gave you task {id}{}", if is_operator(by) { " (state_task action=get)" } else { "" }))),
                     _ if edit.is_some() => Some(("warn", format!("changed what your task {id} says (state_task action=get)"))),
                     (_, _, Some(_)) => Some(("warn", format!("left a note on your task {id}"))),
                     _ => None,
                 };
                 if let Some((severity, what)) = what {
                     let note = note.as_ref().map(|n| format!(": {}", quote(n))).unwrap_or_default();
-                    out.push(notify(holder, "task", severity, format!("{} {what} {}{note}", s.agent_label(by), quote(&t.title)), vec![id.clone()], format!("task:{id}:{}", ev.seq)));
+                    let title = if is_operator(by) { String::new() } else { format!(" {}", quote(&t.title)) };
+                    out.push(said(by, notify(holder, "task", severity, format!("{} {what}{title}{note}", s.agent_label(by)), vec![id.clone()], format!("task:{id}:{}", ev.seq))));
                 }
             }
             let st = status.as_deref().unwrap_or_default();
@@ -754,14 +756,14 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 Some(a) => vec![a.clone()],
                 None => s.active_agents().filter(|a| a.id != *from && s.agent_label(&a.id) != *from).map(|a| a.id.clone()).collect(),
             };
-            let said = quote_to(text, crate::words::MESSAGE);
+            let words = quote_to(text, crate::words::MESSAGE);
             for a in targets.into_iter().filter(|a| !is_operator(a)) {
                 let key = format!("note:{}", ev.seq);
                 out.push(if human {
-                    let who = if from.contains("supervisor") { "The supervisor your human runs" } else { "Your human" };
-                    from_human(notify(&a, "directive", severity, format!("{who} writes: {said}"), vec![], key))
+                    let who = if from.trim_start_matches("the ").starts_with("supervisor") { "The supervisor your human runs" } else { "Your human" };
+                    said("human", notify(&a, "directive", severity, format!("{who} writes: {words}"), vec![], key))
                 } else {
-                    notify(&a, "directive", severity, format!("{}, another agent, writes: {said}", line(from, 120)), vec![], key)
+                    notify(&a, "directive", severity, format!("{}, another agent, writes: {words}", line(from, 120)), vec![], key)
                 });
             }
         }
@@ -771,7 +773,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             // a lock taken away (expired, or released by someone else) must not go unnoticed
             if by != &c.agent && !is_operator(&c.agent) && live(s, &c.agent) {
                 let who = if by == "system" { String::new() } else { format!(" by {}", s.agent_label(by)) };
-                out.push(notify(&c.agent, "lock_lost", "high", format!("Your lock on {what} was released{who}: {}. If you still need it, claim it again (state_claim) before editing; someone else may have taken it.", if by == "system" { line(reason, 200) } else { quote(reason) }), vec![c.resource.clone()], format!("lost:{id}")));
+                out.push(said(by, notify(&c.agent, "lock_lost", "high", format!("Your lock on {what} was released{who}: {}. If you still need it, claim it again (state_claim) before editing; someone else may have taken it.", if by == "system" { line(reason, 200) } else { quote(reason) }), vec![c.resource.clone()], format!("lost:{id}"))));
             }
             let owner = s.agent_label(&c.agent);
             for w in c.waiters.keys() {
@@ -853,7 +855,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 ("resumed", format!("Resumed by {from}{}. You can continue.", because(reason)))
             };
             let n = notify(agent, kind, "high", text, vec![], format!("pause:{agent}"));
-            out.push(if is_operator(by) { from_human(n) } else { n });
+            out.push(said(by, n));
         }
         // the branch stopped merging into its base, or collides on one more file: the agents in
         // that folder hear it once, and the news is taken back if it merges again before they do
@@ -884,7 +886,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                             out.push(notify(a, "withdrawn", "info", String::new(), vec![], key.clone()));
                         } else if by != "system" || c.kind != "overlap" {
                             // (an overlap that is over by itself asks nothing of anyone)
-                            out.push(notify(a, "resolved", "info", format!("{} closed {}: {}", s.agent_label(by), quote(&c.title), if by == "system" { clip(note, 120) } else { quote_to(note, 120) }), vec![id.clone()], key.clone()));
+                            let what = if is_operator(by) { format!("problem {id}{}", c.resources.first().map(|r| format!(" on {}", short(r))).unwrap_or_default()) } else { quote(&c.title) };
+                            out.push(said(by, notify(a, "resolved", "info", format!("{} closed {what}: {}", s.agent_label(by), if by == "system" { clip(note, 120) } else { quote_to(note, 120) }), vec![id.clone()], key.clone())));
                         }
                     }
                 }

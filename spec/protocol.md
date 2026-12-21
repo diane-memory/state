@@ -623,7 +623,8 @@ agent news, or, for `PreToolUse`,
   `[check]`, `[fyi]` or `[state]` in it changed, and attributed to its author. The log keeps what
   was written.
 - **[HOOK-11]** Pending notifications are delivered in this order: those with `from` set (an
-  operator's words, which the answer sets apart from the rest); then by severity; within one
+  operator's words: a message, a decision, and what an operator does to the agent, its task, lock
+  or problem; the answer sets them apart from the rest); then by severity; within one
   severity the server's own news, newest first, before messages (`directive`), oldest first. An
   answer carries as many as fit in 10,000 characters; the rest stay pending.
 
