@@ -395,6 +395,12 @@ impl Follower {
         }
     }
 
+    /// A worktree is gone; one in the same place later is announced again.
+    pub fn forget(&self, wt: &str) {
+        self.announced.lock().unwrap().remove(wt);
+        self.announce.lock().unwrap().retain(|i| i.toplevel != wt);
+    }
+
     /// The overlay's view of the last time `agent` did `action` on `res` (0 if none).
     pub fn recent(&self, agent: &str, action: &str, res: &str) -> Ms {
         *self.recent_touch.lock().unwrap().get(&(format!("{agent}\u{1}{action}"), res.to_string())).unwrap_or(&0)
@@ -820,8 +826,11 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
             }
         }
         let actor = if b.actor == "git" || speaks_for(engine, &prefix, &fresh, &b.actor) { b.actor.clone() } else { format!("{edge} (edge)") };
+        let mut gone: Vec<String> = Vec::new();
         for body in &bodies {
-            if let Body::Touched { worktree: Some(w), .. } | Body::WorktreeState { wt: Worktree { path: w, .. } } = body {
+            if let Body::WorktreeState { wt: Worktree { path, gone: true, .. } } = body {
+                gone.push(path.clone());
+            } else if let Body::Touched { worktree: Some(w), .. } | Body::WorktreeState { wt: Worktree { path: w, .. } } = body {
                 if !engine.index.read().unwrap().scanned.contains(w) {
                     need_index.insert(w.clone());
                 }
@@ -829,6 +838,10 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
         }
         if !bodies.is_empty() {
             engine.commit(&actor, Some(format!("edge:{edge}:{}", b.seq)), bodies)?;
+        }
+        for wt in gone {
+            engine.forget_worktree(&wt);
+            need_index.remove(&wt);
         }
     }
     // acknowledge only what the log holds: the edge drops acknowledged batches

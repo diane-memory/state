@@ -31,7 +31,7 @@ left. A server MAY keep only the newest notes (State: 50, dropping its own first
 
 **Edge** `{from, rel, to, by (opt "")}`: a declared dependency, `rel` usually `depends_on` or `uses`.
 
-**Worktree** `{path, repo, name, branch, head, subject, dirty: [{path, status, add, del}], agent (opt), updated, base (opt ""), ahead (opt 0), behind (opt 0), origin (opt ""), upstream (opt ""), unpushed (opt 0), unpulled (opt 0), trial (opt): {files, since (opt 0)}, more (opt 0)}`. `dirty` lists the uncommitted files; `more` counts those it leaves out: a server MAY leave out untracked files that no agent touched.
+**Worktree** `{path, repo, name, branch, head, subject, dirty: [{path, status, add, del}], agent (opt), updated, base (opt ""), ahead (opt 0), behind (opt 0), origin (opt ""), upstream (opt ""), unpushed (opt 0), unpulled (opt 0), trial (opt): {files, since (opt 0)}, more (opt 0), gone (opt false)}`. `dirty` lists the uncommitted files; `more` counts those it leaves out: a server MAY leave out untracked files that no agent touched. `gone` says that the worktree was removed: no worktree in the state has it.
 
 **Commit** `{sha, repo, worktree, branch, subject, author, ts, files, agent (opt)}`.
 
@@ -67,7 +67,7 @@ export surface, and the surface itself.
 |---|---|---|---|
 | `touched` | `agent, resource, action, worktree (opt), file (opt FileVer), via (opt "")` | In `touches[resource][agent]`: if `via` is `sync`, nothing; else if `action` is `read`, `last_read = ts`, `reads += 1`; else `last_write = ts`, `writes += 1` and the agent's `writes += 1`. Set its `worktree`. With both `worktree` and `file`: `files[resource][worktree]` becomes `file`, keeping the stored `exports` when `file.exports` is empty and the contract is unchanged. Sign of life | Hooks (`PostToolUse`), git scanning, edges |
 | `contract_changed` | `agent (opt), resource, worktree (opt), removed, added, contract (opt), exports (opt [])` | With `worktree`: `files[resource][worktree]`'s contract and exports become these. The change it belongs to ([protocol, 11.4](protocol.md#114-guarantee-3-who-hears-of-a-change)) becomes the resource's latest: `{agent, worktree, ts, seq, removed, added, contract, exports, notified, first, branch, since, undone, told}`, with `removed`/`added` the difference over all its edits, `first` the `seq` of the first, `branch` the one checked out in the worktree, `since` the `seq` each line came with, `undone` the lines this edit put back as they were, `told` the `seq` each agent knows it up to. The other changes to the resource that still stand and are not over two hours old are in `other_changes[resource]` | Hooks via the index, edges |
-| `worktree_state` | `wt` (Worktree) | Insert or replace `worktrees[wt.path]`, keeping the stored `agent` when `wt.agent` is absent | Git scanning, edges |
+| `worktree_state` | `wt` (Worktree) | Insert or replace `worktrees[wt.path]`, keeping the stored `agent` when `wt.agent` is absent. With `wt.gone`: remove `worktrees[wt.path]`, and `files[resource][wt.path]` of every resource (a resource left without versions goes too) | Git scanning, edges |
 | `commit` | `commit` (Commit) | If a commit with this `sha` is held: replace it when it has no `agent`, else nothing. Otherwise put it first; keep the latest 300 | Git scanning, edges |
 | `edge_set` | `edge` (Edge), `removed` | Remove every edge with the same `from`, `rel`, `to`; unless `removed`, append `edge` | `edge.add`, `edge.remove` |
 

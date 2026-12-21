@@ -1013,7 +1013,7 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
         None => true,
     });
     if changed {
-        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: started, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial, more } });
+        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: started, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial, more, gone: false } });
     }
     // what could not be recorded is news again for the next scan
     if !bodies.is_empty() && engine.commit("git", None, bodies).is_err() {

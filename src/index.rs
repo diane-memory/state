@@ -1077,6 +1077,18 @@ impl Index {
         old
     }
 
+    /// A worktree is gone: what only it held depends on nothing any more.
+    pub fn forget(&mut self, wt: &str) {
+        let had: Vec<String> = self.files.iter().filter(|(_, m)| m.contains_key(wt)).map(|(r, _)| r.clone()).collect();
+        for res in had {
+            self.remove(&res, wt);
+        }
+        self.files.retain(|_, m| !m.is_empty());
+        self.blobs.retain(|_, a| Arc::strong_count(a) > 1);
+        self.scanned.remove(wt);
+        self.scan_ms.remove(wt);
+    }
+
     fn any_version(&self, res: &str) -> impl Iterator<Item = &FileInfo> {
         self.files.get(res).into_iter().flat_map(|m| m.values().map(|a| a.as_ref()))
     }

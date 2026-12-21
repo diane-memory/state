@@ -2,7 +2,8 @@
 //!
 //! File-system notifications (inotify, FSEvents) on every worktree and its git directory say where
 //! something changed, and so do hooks; a short debounce later only those worktrees are scanned. A
-//! slow round looks at the rest, so a missed notification costs latency, not correctness.
+//! slow round looks at the rest, so a missed notification costs latency, not correctness. A
+//! worktree that is gone from disk and from git leaves the shared state here.
 
 use crate::engine::Engine;
 use crate::git::{git, open_worktree, scan_one, GitInfo, WtScan};
@@ -25,6 +26,7 @@ const QUIET: Duration = Duration::from_secs(30);
 const SLICE: Duration = Duration::from_millis(200);
 /// How long to wait before asking the system for notifications again after it had none to give.
 const RETRY: Duration = Duration::from_secs(60);
+const DAY: Ms = 24 * 3600_000;
 
 /// One notification, as far as the loop cares.
 pub(crate) enum Seen {
@@ -70,6 +72,8 @@ pub(crate) struct Scanner {
     /// path prefix -> worktree, the longest first (a linked worktree's git directory lies inside
     /// the main one's)
     roots: Vec<(PathBuf, String)>,
+    /// said to be gone already (an edge's copy of the state learns it later)
+    dropped: HashSet<String>,
     discover: Instant,
     /// when looking without a reason may go on
     slice: Instant,
@@ -181,7 +185,7 @@ fn there(root: &str) -> bool {
 impl Scanner {
     pub fn new(engine: Arc<Engine>, tx: mpsc::Sender<Seen>) -> Self {
         let now = Instant::now();
-        let mut s = Scanner { engine, tx, watcher: None, refused: String::new(), retry: now, folders: HashSet::new(), budget: limit("max_user_watches") / 2, known: HashMap::new(), roots: Vec::new(), discover: now, slice: now };
+        let mut s = Scanner { engine, tx, watcher: None, refused: String::new(), retry: now, folders: HashSet::new(), budget: limit("max_user_watches") / 2, known: HashMap::new(), roots: Vec::new(), dropped: HashSet::new(), discover: now, slice: now };
         s.start_watcher();
         s.report();
         s
@@ -300,6 +304,7 @@ impl Scanner {
     fn add(&mut self, info: GitInfo) {
         let gitdir = git(&info.root, &["rev-parse", "--absolute-git-dir"]).map(|s| PathBuf::from(s.trim())).unwrap_or_default();
         let gitdir = std::fs::canonicalize(&gitdir).unwrap_or(gitdir);
+        self.dropped.remove(&info.toplevel);
         self.roots.push((PathBuf::from(&info.root), info.toplevel.clone()));
         if !gitdir.as_os_str().is_empty() {
             self.roots.push((gitdir.clone(), info.toplevel.clone()));
@@ -308,9 +313,13 @@ impl Scanner {
         self.known.insert(info.toplevel.clone(), Known { scan: open_worktree(&self.engine, info), gitdir, watched: false, retry: Instant::now(), next: None });
     }
 
-    /// Every worktree a session sits in, plus every worktree of their repositories.
+    /// Every worktree a session sits in, plus every worktree of their repositories; and those that
+    /// are gone leave.
     fn look_around(&mut self) {
         let e = self.engine.clone();
+        // where a worktree that is gone now was one of
+        let commons = |known: &HashMap<String, Known>| known.values().map(|k| (k.scan.info.common.clone(), k.scan.info.repo.clone())).collect::<BTreeMap<_, _>>();
+        let mut repositories = commons(&self.known);
         self.known.retain(|_, k| there(&k.scan.info.root));
         let known = &self.known;
         self.roots.retain(|(_, w)| known.contains_key(w));
@@ -322,9 +331,12 @@ impl Scanner {
                 }
             }
         }
-        let commons: BTreeSet<String> = self.known.values().map(|k| k.scan.info.common.clone()).collect();
-        for common in commons {
+        repositories.extend(commons(&self.known));
+        let mut listed: HashSet<String> = HashSet::new();
+        let mut repos: HashSet<String> = HashSet::new();
+        for (common, repo) in repositories {
             let Some(list) = git(&common, &["worktree", "list", "--porcelain"]) else { continue };
+            repos.insert(repo);
             for p in list.lines().filter_map(|l| l.strip_prefix("worktree ")) {
                 let p = real_path(Path::new(p));
                 let id = e.ns(&p);
@@ -332,6 +344,16 @@ impl Scanner {
                     if let Some(info) = e.git_info(&p).filter(|i| !self.known.contains_key(&i.toplevel)) {
                         self.add(info);
                     }
+                }
+                listed.insert(id);
+            }
+        }
+        let gone: Vec<Worktree> = gone(&e, &listed, &repos, now_ms()).into_iter().filter(|w| !self.dropped.contains(&w.path)).collect();
+        for some in gone.chunks(50) {
+            if e.commit("git", None, some.iter().map(|w| Body::WorktreeState { wt: w.clone() }).collect()).is_ok() {
+                for w in some {
+                    e.forget_worktree(&w.path);
+                    self.dropped.insert(w.path.clone());
                 }
             }
         }
@@ -409,4 +431,24 @@ fn live_worktrees(engine: &Engine) -> HashSet<String> {
 /// Resolves links as far as the path exists, so that a folder that is gone keeps its name.
 fn real_path(p: &Path) -> String {
     std::fs::canonicalize(p).or_else(|e| p.parent().map(std::fs::canonicalize).unwrap_or(Err(e)).map(|d| d.join(p.file_name().unwrap_or_default()))).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_string()
+}
+
+/// This machine's worktrees that are no more: not on disk, and git no longer lists them. The disk
+/// alone proves nothing (it may not be mounted), so where git cannot say, or still lists the
+/// folder somebody deleted, a day without anyone at work there decides.
+pub(crate) fn gone(engine: &Engine, listed: &HashSet<String>, repos: &HashSet<String>, now: Ms) -> Vec<Worktree> {
+    engine.read(|s| {
+        s.worktrees
+            .values()
+            .filter(|w| {
+                let real = engine.real(&w.path);
+                if !Path::new(&real).is_absolute() || there(&real) {
+                    return false;
+                }
+                let unlisted = repos.contains(&w.repo) && !listed.contains(&w.path);
+                unlisted || s.agents.values().filter(|a| a.worktree.as_deref() == Some(w.path.as_str())).map(|a| a.last_seen).fold(w.updated, Ms::max) < now - DAY
+            })
+            .map(|w| Worktree { gone: true, dirty: vec![], more: 0, ahead: 0, unpushed: 0, trial: None, updated: now, ..w.clone() })
+            .collect()
+    })
 }

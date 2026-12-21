@@ -813,6 +813,18 @@ impl Engine {
         }
     }
 
+    /// A worktree is gone: drop what this process remembers of it, so that a new one in the same
+    /// place starts afresh.
+    pub fn forget_worktree(&self, wt: &str) {
+        self.index.write().unwrap().forget(wt);
+        self.trials.lock().unwrap().remove(wt);
+        self.git_cache.lock().unwrap().remove(&self.real(wt));
+        self.remote_git.lock().unwrap().retain(|_, i| i.toplevel != wt);
+        if let Some(f) = self.follower.lock().unwrap().as_ref() {
+            f.forget(wt);
+        }
+    }
+
     pub fn submit_semantic(&self, job: crate::semantic::Job) {
         if let Some(tx) = self.semantic_tx.lock().unwrap().as_ref() {
             if tx.try_send(job).is_ok() {

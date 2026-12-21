@@ -509,6 +509,9 @@
     },
     "more": {
      "type": "integer"
+    },
+    "gone": {
+     "type": "boolean"
     }
    },
    "required": [

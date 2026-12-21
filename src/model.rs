@@ -597,6 +597,9 @@ pub struct Worktree {
     /// uncommitted files that `dirty` does not list: untracked ones no agent touched, past a limit
     #[serde(default, skip_serializing_if = "none")]
     pub more: u32,
+    /// it was removed: the row leaves the state (never set on a row of the state itself)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
 }
 
 fn none(n: &u32) -> bool {
@@ -1059,6 +1062,13 @@ impl State {
                 if !removed {
                     self.edges.push(edge.clone());
                 }
+            }
+            Body::WorktreeState { wt } if wt.gone => {
+                self.worktrees.remove(&wt.path);
+                self.files.retain(|_, by| {
+                    by.remove(&wt.path);
+                    !by.is_empty()
+                });
             }
             Body::WorktreeState { wt } => {
                 let mut w = wt.clone();

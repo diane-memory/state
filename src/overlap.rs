@@ -23,11 +23,13 @@ pub fn one_folder(s: &State, a: &str, b: &str, resource: &str) -> bool {
 const SCAN_LAG: Ms = 30_000;
 
 /// Whether the file is changed in the agent's folder and not committed there. An edit newer than
-/// what the last scan found counts: the scan comes after the hook that reported the edit.
+/// what the last scan found counts: the scan comes after the hook that reported the edit. A folder
+/// the state does not list, though a scan had the time, was removed: nothing is changed there.
 pub fn unsettled(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
-    let Some(w) = folder(s, agent, resource).and_then(|w| s.worktrees.get(w)) else { return true };
-    let rel = resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p).unwrap_or(resource);
+    let Some(place) = folder(s, agent, resource) else { return true };
     let edited = s.touches.get(resource).and_then(|t| t.get(agent)).map(|t| t.last_write).unwrap_or(0);
+    let Some(w) = s.worktrees.get(place) else { return now - edited < SCAN_LAG };
+    let rel = resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p).unwrap_or(resource);
     w.dirty.iter().any(|d| d.path == rel) || edited >= w.updated && now - edited < SCAN_LAG
 }
 

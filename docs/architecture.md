@@ -216,6 +216,10 @@ the system gives no watches, worktrees with a session are looked at every 2 s, a
 and the dashboard say so, with the limit to raise. Looking without a reason takes a tenth of a core
 at most, however many worktrees there are.
 
+**A removed worktree leaves the state.** When its folder is gone and git no longer lists it (or
+nobody has worked there for a day: a disk may not be mounted), a `worktree_state` with `gone`
+removes its row, its files and its index entries, and what was open only because of it closes.
+
 **git CLI instead of libgit2.** Git is present everywhere agents run, the semantics match what
 agents see, and no C build is needed. The cost is about 5–10 ms per process; the scanner runs in
 the background.

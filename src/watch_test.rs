@@ -14,6 +14,13 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// A repository with one commit, and an engine with a session in it.
 fn repo(name: &str) -> (PathBuf, Arc<Engine>) {
+    let (dir, engine) = empty(name);
+    session(&engine, "s1", &dir);
+    (dir, engine)
+}
+
+/// The same with nobody in it yet.
+fn empty(name: &str) -> (PathBuf, Arc<Engine>) {
     let tmp = std::env::temp_dir().join(format!("state-watch-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(tmp.join("shop/src")).unwrap();
@@ -23,7 +30,6 @@ fn repo(name: &str) -> (PathBuf, Arc<Engine>) {
     git(&dir, &["add", "."]);
     git(&dir, &["commit", "-qm", "init"]);
     let engine = Engine::open(&tmp.join("data")).unwrap();
-    session(&engine, "s1", &dir);
     (dir, engine)
 }
 
@@ -97,6 +103,75 @@ fn ignored_folders_take_no_watches_and_new_ones_are_seen() {
     std::fs::write(dir.join("lib/deep/b.ts"), "export const b = 1;\n").unwrap();
     // sooner than the slow round would find it
     within(3, "a file in a new folder", || dirty(&engine, &dir).contains(&"lib/deep/b.ts".to_string()));
+}
+
+/// Two sessions commit to one file on two branches: an overlap, open while both are around.
+fn two_branches(name: &str) -> (PathBuf, Arc<Engine>, tokio::runtime::Runtime, [PathBuf; 2]) {
+    let (dir, engine) = empty(name);
+    let rt = scanner(&engine);
+    let trees = ["x", "y"].map(|b| {
+        git(&dir, &["worktree", "add", "-q", &format!("../{b}"), "-b", b]);
+        let tree = dir.parent().unwrap().join(b);
+        session(&engine, b, &tree);
+        tree
+    });
+    for t in &trees {
+        let id = t.file_name().unwrap().to_str().unwrap();
+        std::fs::write(t.join("src/a.ts"), format!("export const a = '{id}';\n")).unwrap();
+        let step = json!({"hook_event_name": "PostToolUse", "session_id": id, "cwd": t, "tool_name": "Edit", "tool_use_id": id, "tool_input": {"file_path": t.join("src/a.ts")}});
+        crate::hooks::handle(&engine, "claude", step.to_string().as_bytes());
+        git(t, &["commit", "-qam", id]);
+        within(10, "the commit is seen", || engine.read(|s| s.worktrees.get(t.to_str().unwrap()).is_some_and(|w| w.ahead == 1)));
+    }
+    assert!(overlap(&engine));
+    (dir, engine, rt, trees)
+}
+
+fn overlap(engine: &Engine) -> bool {
+    engine.read(|s| s.conflicts.values().any(|c| c.kind == "overlap" && c.status == "open"))
+}
+
+#[test]
+fn a_removed_worktree_leaves_with_its_problems() {
+    let (dir, engine, _rt, trees) = two_branches("removed");
+    for t in &trees {
+        let id = t.file_name().unwrap().to_str().unwrap();
+        crate::hooks::handle(&engine, "claude", json!({"hook_event_name": "SessionEnd", "session_id": id, "cwd": t}).to_string().as_bytes());
+        git(&dir, &["worktree", "remove", "--force", t.to_str().unwrap()]);
+        git(&dir, &["branch", "-qD", id]);
+    }
+    within(15, "both rows leave", || engine.read(|s| s.worktrees.len() == 1));
+    let res = engine.read(|s| s.touches.keys().next().cloned()).unwrap();
+    assert!(engine.read(|s| s.files.values().all(|by| by.keys().all(|w| Path::new(w) == dir))));
+    assert_eq!(engine.index.read().unwrap().files[&res].len(), 1, "only the main checkout's copy is indexed");
+    engine.tick_at(crate::model::now_ms() + 60_000);
+    assert!(!overlap(&engine));
+    // a new worktree in the same place starts afresh
+    git(&dir, &["worktree", "add", "-q", trees[0].to_str().unwrap(), "-b", "again"]);
+    session(&engine, "again", &trees[0]);
+    within(15, "the new one is listed", || engine.read(|s| s.worktrees.get(trees[0].to_str().unwrap()).is_some_and(|w| w.branch == "again" && w.ahead == 0)));
+    assert_eq!(engine.index.read().unwrap().files[&res].len(), 2);
+    // also when it follows at once, and it is watched again: seen before a slow round is due
+    git(&dir, &["worktree", "remove", "--force", trees[0].to_str().unwrap()]);
+    git(&dir, &["worktree", "add", "-q", trees[0].to_str().unwrap(), "-b", "third"]);
+    within(15, "the third is listed", || engine.read(|s| s.worktrees.get(trees[0].to_str().unwrap()).is_some_and(|w| w.branch == "third")));
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(trees[0].join("src/a.ts"), "export const a = 3;\n").unwrap();
+    within(3, "a write in the third", || dirty(&engine, &trees[0]) == ["src/a.ts"]);
+}
+
+#[test]
+fn a_worktree_that_may_come_back_stays_for_a_day() {
+    let (_dir, engine, rt, trees) = two_branches("unmounted");
+    rt.shutdown_background();
+    // its folder is not there, but git still lists it: a disk that is not mounted looks the same
+    std::fs::remove_dir_all(&trees[0]).unwrap();
+    let path = trees[0].to_str().unwrap().to_string();
+    let (listed, repos) = engine.read(|s| (s.worktrees.keys().cloned().collect(), s.worktrees.values().map(|w| w.repo.clone()).collect()));
+    let gone = |now| crate::watch::gone(&engine, &listed, &repos, now).into_iter().map(|w| w.path).collect::<Vec<_>>();
+    let now = crate::model::now_ms();
+    assert!(gone(now).is_empty());
+    assert_eq!(gone(now + 25 * 3600_000), [path]);
 }
 
 #[test]

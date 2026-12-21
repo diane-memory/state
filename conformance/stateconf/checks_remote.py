@@ -177,3 +177,27 @@ def a_machine_that_joins_again_keeps_its_name(srv):
     r = push(srv, new, [{"seq": 2, "actor": me, "bodies": [{"type": "intention", "agent": me, "text": "go on", "source": "declared"}]}])
     expect(r.ok and r.result["refused"] == 0, f"its agents are still its own: {r!r}")
     expect(push(srv, old, []).status == 401, "the replaced token still works")
+
+
+@check("EDGE-6", profiles=("cloud",))
+def a_removed_worktree_leaves_the_state(srv):
+    t, edge = srv.token("laptop", "agent")
+    me, path, repo = srv.uniq("codex-edge"), f"{edge}:/home/dev/app", srv.uniq("app")
+    res = f"file:{repo}/src/a.ts"
+    tree = {"path": path, "repo": repo, "name": "app", "branch": "x", "head": "1" * 40, "subject": "", "dirty": [], "updated": 1, "base": "main", "ahead": 1}
+    ver = {"hash": "h1", "contract": "c1", "exports": ["export const a"]}
+    r = push(srv, t, [{"seq": 1, "actor": me, "bodies": [
+        seen(edge, me, srv.uniq("s")),
+        {"type": "worktree_state", "wt": tree},
+        {"type": "touched", "agent": me, "resource": res, "action": "write", "worktree": path, "file": ver, "via": "hook"},
+    ]}])
+    expect(r.ok and r.result["refused"] == 0, f"push: {r!r}")
+    state = srv.snapshot()["state"]
+    expect(path in state["worktrees"] and path in state["files"][res], "the worktree and its file are not in the state")
+    r = push(srv, t, [{"seq": 2, "actor": "git", "bodies": [{"type": "worktree_state", "wt": {**tree, "ahead": 0, "gone": True}}]}])
+    expect(r.ok and r.result["refused"] == 0 and path not in r.result["need_index"], f"push of a removed worktree: {r!r}")
+    state = srv.snapshot()["state"]
+    expect(path not in state["worktrees"], "a removed worktree is still in the state")
+    expect(res not in state["files"], f"its files are still in the state: {state['files'].get(res)}")
+    r = push(srv, t, [{"seq": 3, "actor": "git", "bodies": [{"type": "worktree_state", "wt": tree}]}])
+    expect(r.ok and "gone" not in srv.snapshot()["state"]["worktrees"][path], f"a worktree in the same place: {r!r}")

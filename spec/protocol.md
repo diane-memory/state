@@ -685,6 +685,9 @@ what happens on its machine.
   with its new token, gives a machine that joined again its name back and answers `{"name"}`: the
   new token takes the old one's name, and the old one stops working. The server MUST refuse it (400)
   unless the new token was made for the same name (it is `<name>-<n>`) and the same person.
+- **[EDGE-6]** A `worktree_state` with `wt.gone` says that a worktree was removed: the server MUST
+  drop its row and its entries of the index, and MUST NOT ask for its index in `need_index`. A worktree
+  reported later under the same path is a new one.
 
 ## 11. Guarantees
 
