@@ -195,6 +195,21 @@ fn a_paused_leads_subagents_write_nothing() {
     assert!(write(Some("s1"), "x.ts").contains("You are paused") && !write(None, "x.ts").contains("deny") && !write(Some("new"), "y.ts").contains("deny"));
 }
 
+/// A shell behind an MCP server is a shell: Codex, whose hook has no tool filter, asks before it too.
+#[test]
+fn an_mcp_shell_is_held_like_any_other() {
+    let f = fixture("mcp-shell");
+    let run = |tool: &str, cmd: &str| hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"command": cmd}, "tool_use_id": "u"}));
+    for tool in ["Bash", "mcp__shell__exec"] {
+        assert!(run(tool, "cat ~/.state/operator.token").contains("deny"), "{tool} reads the human's key");
+        assert!(!run(tool, "touch x.ts").contains("deny"));
+    }
+    crate::rpc::call(&f.engine, "agent.control", &json!({"kind": "human", "id": crate::hooks::agent_id("codex", "s-codex"), "paused": true})).unwrap();
+    for tool in ["Bash", "mcp__shell__exec"] {
+        assert!(run(tool, "touch x.ts").contains("deny"), "{tool} runs in a paused session");
+    }
+}
+
 /// Two teams in one folder: a subagent's name says whose it is.
 #[test]
 fn a_subagent_goes_by_its_sessions_name() {

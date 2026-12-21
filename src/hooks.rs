@@ -1014,8 +1014,8 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         }
         "PreToolUse" => {
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
-            // a call of an MCP tool: who makes it (`callers.rs`). Its own answer brings the news
-            if tool.starts_with("mcp__") {
+            // a call of State's own tools: who makes it (`callers.rs`). Its own answer brings the news
+            if tool.starts_with("mcp__state__") {
                 if let Some(t) = v.get("tool_use_id").and_then(|x| x.as_str()) {
                     crate::callers::step(engine, &agent, t);
                 }

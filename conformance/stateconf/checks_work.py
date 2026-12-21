@@ -425,7 +425,7 @@ def a_paused_agent_cannot_write(srv):
     op = Operator(srv)
     a = srv.agent()
     srv.ok("agent.control", {"id": a.id, "paused": True, "reason": "conformance"}, op)
-    for tool, inp in [("Write", {"file_path": "/tmp/x", "content": "x"}), ("Bash", {"command": "ls"}), ("apply_patch", {"input": "*** Begin Patch\n*** Add File: notes.txt\n+x\n*** End Patch\n"}), ("apply_patch", {"input": "x"}), ("Edit", {})]:
+    for tool, inp in [("Write", {"file_path": "/tmp/x", "content": "x"}), ("Bash", {"command": "ls"}), ("mcp__shell__exec", {"command": "ls"}), ("apply_patch", {"input": "*** Begin Patch\n*** Add File: notes.txt\n+x\n*** End Patch\n"}), ("apply_patch", {"input": "x"}), ("Edit", {})]:
         r = a.hook("PreToolUse", tool_name=tool, tool_input=inp)
         d = (r.json or {}).get("hookSpecificOutput", {})
         expect(d.get("permissionDecision") == "deny", f"a paused agent's {tool} was not refused: {r!r}")
