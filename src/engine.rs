@@ -616,6 +616,11 @@ impl Engine {
         }
     }
 
+    /// Whether a path of the shared state is on this machine (always, where State is not shared).
+    pub fn here(&self, path: &str) -> bool {
+        self.edge.as_ref().map(|e| path.starts_with(&crate::identities::machine(e))).unwrap_or(true)
+    }
+
     /// A state path back to this machine's disk path.
     pub fn real(&self, path: &str) -> String {
         match &self.edge {

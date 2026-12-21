@@ -141,3 +141,22 @@ def an_unreadable_event_costs_only_itself(srv):
     expect(r.ok and r.result["refused"] == 1, f"a push with one unreadable event: {r!r}")
     kinds = [e["body"]["type"] for e in srv.events_since(before) if e["actor"] == me]
     expect(kinds[:2] == ["agent_seen", "intention"], f"what the log took: {kinds}")
+
+
+@check("EDGE-5", profiles=("cloud",))
+def a_machine_that_joins_again_keeps_its_name(srv):
+    def go_on(new, old):
+        return http("POST", srv.url + "/v1/edge/continue", {"token": old}, {"Authorization": f"Bearer {new}"})
+
+    old, edge = srv.token("laptop", "agent")
+    me, s = srv.uniq("codex-edge"), srv.uniq("s")
+    expect(push(srv, old, [{"seq": 1, "actor": me, "bodies": [seen(edge, me, s)]}]).ok, "the first push")
+    stranger, _ = srv.token("other", "agent")
+    r = go_on(stranger, old)
+    expect(r.status == 400, f"a token made for another name took this one: {r!r}")
+    new = srv.ok("token.create", {"name": edge, "role": "agent"})["token"]
+    r = go_on(new, old)
+    expect(r.ok and r.result["name"] == edge, f"the machine's name after it joined again: {r!r}")
+    r = push(srv, new, [{"seq": 2, "actor": me, "bodies": [{"type": "intention", "agent": me, "text": "go on", "source": "declared"}]}])
+    expect(r.ok and r.result["refused"] == 0, f"its agents are still its own: {r!r}")
+    expect(push(srv, old, []).status == 401, "the replaced token still works")

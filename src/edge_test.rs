@@ -112,3 +112,69 @@ fn a_step_the_cloud_cannot_read_goes_alone() {
     assert_eq!((got.len(), f.dropped.load(std::sync::atomic::Ordering::Relaxed)), (99, 1));
     assert!(got.windows(2).all(|w| w[0] < w[1]), "in order");
 }
+
+/// State's own cloud on a local port, with one workspace: (its URL, the server).
+fn cloud(name: &str) -> (String, Arc<crate::cloud::Cloud>) {
+    let c = crate::cloud::Cloud::open(tmp(name)).unwrap();
+    let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/w/{ws}", l.local_addr().unwrap());
+    let c2 = c.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(async move { axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), crate::cloud::router(c2)).await.unwrap() });
+    });
+    (url, c)
+}
+
+/// An edge of the workspace at `url` with its up and down links running.
+fn edge(url: &str, c: &crate::cloud::Cloud, name: &str) -> (Arc<Engine>, Arc<Follower>) {
+    let token = c.accounts.lock().unwrap().create_token("team", name, "operator").unwrap();
+    let (e, f) = (Engine::open_edge(&tmp(&format!("{name}-{}", crate::model::now_ms())), name).unwrap(), Follower::new(url, &token, name));
+    *e.follower.lock().unwrap() = Some(f.clone());
+    let (f1, e1, f2, e2) = (f.clone(), e.clone(), f.clone(), e.clone());
+    std::thread::spawn(move || f1.uplink(e1));
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        f2.downlink(e2, rt.handle().clone());
+    });
+    (e, f)
+}
+
+fn repo(at: PathBuf) -> String {
+    std::fs::write(at.join("price.ts"), "export const price = 1;\n").unwrap();
+    for a in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&at).args(a).output().unwrap().status.success());
+    }
+    std::fs::canonicalize(at).unwrap().to_string_lossy().to_string()
+}
+
+fn hook(e: &Arc<Engine>, cwd: &str, event: &str, mut v: Value) -> String {
+    v["session_id"] = json!("s1");
+    v["cwd"] = json!(cwd);
+    v["hook_event_name"] = json!(event);
+    crate::hooks::handle(e, "claude", v.to_string().as_bytes())
+}
+
+/// A session goes on at a second machine (or its machine joined again under a new name): what it does
+/// there reaches the team, and the team's freezes bind it.
+#[test]
+fn a_session_that_goes_on_elsewhere_is_still_seen_and_bound() {
+    let (url, c) = cloud("elsewhere");
+    let (a, _) = edge(&url, &c, "laptop");
+    let (b, fb) = edge(&url, &c, "devbox");
+    let (here, there) = (repo(tmp("elsewhere-a")), repo(tmp("elsewhere-b")));
+    let agent = crate::hooks::agent_id("claude", "s1");
+    hook(&a, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    until("devbox to know the session", || b.read(|s| s.agents.contains_key(&agent)));
+    let res = format!("file:{}/price.ts", b.git_info(&there).unwrap().repo);
+    fb.rpc("lock.freeze", json!({"resources": [res], "reason": "release day", "kind": "human"})).unwrap();
+    until("the freeze to arrive", || b.read(|s| !s.claims.is_empty()));
+    // the first thing it does there is a tool call, not a prompt
+    let out = hook(&b, &there, "PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{there}/price.ts")}}));
+    assert!(out.contains("deny"), "a frozen file: {out}");
+    hook(&b, &there, "UserPromptSubmit", json!({"prompt": "go on with the price"}));
+    let e = c.engine("team").unwrap();
+    until("its work to reach the team", || e.read(|s| s.agents.values().any(|x| x.id != agent && x.cwd.starts_with("devbox:/") && x.intention.as_ref().map(|i| i.text.contains("go on")).unwrap_or(false))));
+}

@@ -193,6 +193,12 @@ not commit, push or pull and does not touch branches.
   into main" and open PRs are visible without a fetch on the machines, and a link between an
   agent's branch and a PR.
 
+**Joining again.** A machine that joins with a new token (the old one was lost, revoked or expired)
+keeps its name when the new token was made for the same name and person: `state join` shows the
+server the old token, which stops working. Its open sessions, their locks and what waits in the
+outbox stay its own. Without the old token (after `state logout`, or on another machine) the server
+gives it a name of its own ("laptop-2"), and a session that goes on there is an agent of its own.
+
 ## Edge reliability
 
 Everything the edge sends to the cloud first goes into an on-disk outbox (SQLite in its data
@@ -201,4 +207,5 @@ from it only after the cloud confirms. The cloud confirms only what it has alrea
 its log. After a crash or restart the edge first resends the remainder, and batch numbers are not
 reused (they are idempotency keys in the cloud). This is checked by `demo/outbox_kill_test.sh`:
 the cloud is down, the edge accepts hooks, the edge is killed with SIGKILL, and after it comes
-back every step arrived exactly once. Hook latency did not change: 0.13 ms p50.
+back every step arrived exactly once. When the cloud cannot store a step or another server is taking over,
+it says so (503) and the edge keeps the step and sends it again. Hook latency did not change: 0.13 ms p50.

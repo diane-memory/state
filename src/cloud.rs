@@ -382,6 +382,27 @@ impl Accounts {
         Ok(token)
     }
 
+    /// A machine that joined again takes back the name of the token it had (`old`): its paths, its
+    /// agents and what waits in its outbox carry that name. Only for a token meant as that machine's
+    /// next one: made for the same name (so ours carries a suffix) and the same person. The old
+    /// token stops working and gives up the name. Returns the machine's name.
+    pub fn continue_token(&mut self, ws: &str, token: &str, old: &str) -> Result<String, String> {
+        let t = self.tokens_table();
+        let mut find = |h: &str| self.rows(&format!("SELECT name, COALESCE(owner,'') FROM {t} WHERE ws=$1 AND hash=$2"), &[s(ws), s(h)]).ok().and_then(|r| r.into_iter().next());
+        let (new_hash, old_hash) = (hash(token), hash(old));
+        let (Some(new), Some(was)) = (find(&new_hash), find(&old_hash)) else { return Err("no such token".into()) };
+        let next = new[0].strip_prefix(&was[0]).and_then(|r| r.strip_prefix('-')).map(|n| n.parse::<u32>().is_ok()).unwrap_or(false);
+        if !next || new[1] != was[1] {
+            return Err(format!("{} is not the next token of {}", new[0], was[0]));
+        }
+        // one statement, so that the name never belongs to both or to none
+        self.exec(
+            &format!("UPDATE {t} SET name = CASE WHEN hash=$1 THEN $2 ELSE $3 END, revoked = CASE WHEN hash=$1 OR COALESCE(revoked,0) > 0 THEN revoked ELSE $4 END WHERE ws=$5 AND hash IN ($1, $6)"),
+            &[s(&new_hash), s(&was[0]), s(&format!("{} (until {})", was[0], &old_hash[..8])), Val::I(crate::model::now_ms()), s(ws), s(&old_hash)],
+        )?;
+        Ok(was[0].clone())
+    }
+
     /// The token, if it works (`token_works`). A successful check records the use.
     pub fn check(&mut self, token: &str) -> Option<TokenInfo> {
         let h = hash(token);
@@ -946,13 +967,23 @@ async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>,
     ([(header::CONTENT_TYPE, "application/json")], out).into_response()
 }
 
-/// Edge endpoints: push batches, sync a worktree's index (manifest, then missing files).
+/// Edge endpoints: push batches, sync a worktree's index (manifest, then missing files), go on as
+/// the machine this one was before it joined again.
 async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let (e, info) = match gate(&c, &ws, &headers, &q) {
         Ok(x) => x,
         Err(r) => return r,
     };
     let edge = info.name.clone();
+    if what == "continue" {
+        let (Some((new, _)), Some(old)) = (bearer(&headers, &ws), body["token"].as_str()) else { return deny(StatusCode::BAD_REQUEST, "missing 'token'") };
+        let r = c.with_accounts(|acc| acc.continue_token(&ws, &new, old));
+        c.forget_credentials();
+        return match r {
+            Ok(name) => Json(json!({"ok": true, "result": {"name": name}})).into_response(),
+            Err(m) => deny(StatusCode::BAD_REQUEST, &m),
+        };
+    }
     let mut body = body;
     // a push that can be read fails only on this side (storage, another server taking over): the
     // edge keeps its batches and sends them again

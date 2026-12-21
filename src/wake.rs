@@ -180,7 +180,7 @@ pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Op
         let mut ok = false;
         // try to continue the agent's own session first, then fall back to a new one
         for fresh in [false, true] {
-            let Some((mut cmd, h)) = command(&a.kind, &a.session, &cwd, git_dir.as_deref(), if fresh { fresh_prompt.clone() } else { resume_prompt.clone() }, fresh) else { break };
+            let Some((mut cmd, h)) = command(&a.kind, a.session.split('@').next().unwrap_or(""), &cwd, git_dir.as_deref(), if fresh { fresh_prompt.clone() } else { resume_prompt.clone() }, fresh) else { break };
             how = h;
             let out = std::fs::OpenOptions::new().create(true).append(true).open(&log);
             if let Ok(f) = out {

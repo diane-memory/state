@@ -106,7 +106,8 @@ fn outbox_writer(mut db: rusqlite::Connection, rx: std::sync::mpsc::Receiver<Sto
 
 pub struct Follower {
     pub upstream: String,
-    pub token: String,
+    /// replaced when the machine joins again while this daemon runs (`renew_token`)
+    token: Mutex<String>,
     /// one pooled client: connections (and TLS sessions) are reused across batches
     http: ureq::Agent,
     pub name: String,
@@ -140,7 +141,7 @@ impl Follower {
         // batch numbers only need to grow: start from the clock so a restart never reuses one
         Arc::new(Follower {
             upstream: upstream.trim_end_matches('/').to_string(),
-            token: token.to_string(),
+            token: Mutex::new(token.to_string()),
             http: http(),
             name: name.to_string(),
             out: Mutex::new(VecDeque::new()),
@@ -161,13 +162,33 @@ impl Follower {
         })
     }
 
+    /// One request with this machine's token. A refused token may have been replaced meanwhile
+    /// (`state join` again): then once more with the new one.
+    fn send(&self, path: &str, body: &Value) -> Result<ureq::Response, Box<ureq::Error>> {
+        let go = || {
+            let token = self.token.lock().unwrap().clone();
+            self.http.post(&format!("{}{path}", self.upstream)).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").send_json(body)
+        };
+        match go() {
+            Err(ureq::Error::Status(401, r)) if !self.renew_token() => Err(Box::new(ureq::Error::Status(401, r))),
+            Err(ureq::Error::Status(401, _)) => go().map_err(Box::new),
+            r => r.map_err(Box::new),
+        }
+    }
+
+    /// Take the token the config has for this workspace now, if it is another one for the same name.
+    fn renew_token(&self) -> bool {
+        let Some(c) = crate::hub::Config::load_checked().ok().and_then(|c| c.workspaces.get(&self.upstream).cloned()) else { return false };
+        let mut t = self.token.lock().unwrap();
+        let new = c.name == self.name && c.token != *t;
+        if new {
+            *t = c.token;
+        }
+        new
+    }
+
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
-        let r = self
-            .http
-            .post(&format!("{}{}", self.upstream, path))
-            .set("Authorization", &format!("Bearer {}", self.token))
-            .set("X-State", "1")
-            .send_json(body.clone());
+        let r = self.send(path, body).map_err(|e| *e);
         match r {
             Ok(resp) => resp.into_json::<Value>().map_err(|e| e.to_string()),
             Err(ureq::Error::Status(code, resp)) => Err(format!("{code}: {}", resp.into_string().unwrap_or_default())),
@@ -178,7 +199,7 @@ impl Follower {
     /// A call the cloud decides. When the cloud cannot be reached the agent is told what that
     /// means for it, not shown a socket error; the cloud's own refusals come through as they are.
     pub fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
-        let r = self.http.post(&format!("{}/v1/rpc", self.upstream)).set("Authorization", &format!("Bearer {}", self.token)).set("X-State", "1").send_json(json!({"method": method, "params": params}));
+        let r = self.send("/v1/rpc", &json!({"method": method, "params": params})).map_err(|e| *e);
         let v = match r {
             Ok(resp) => resp.into_json::<Value>().map_err(|e| e.to_string())?,
             Err(ureq::Error::Status(code, resp)) => {
@@ -386,6 +407,9 @@ impl Follower {
                     forget(&self);
                     most = (most * 2).min(PUSH_MAX);
                     self.sent.fetch_add(n as u64, Relaxed);
+                    if let Some(k) = r["result"]["refused"].as_u64().filter(|k| *k > 0) {
+                        eprintln!("state edge: the cloud refused {k} event(s): they are about agents or folders it does not count as this machine's (\"{}\"), or it is older than this State", self.name);
+                    }
                     self.connected.store(true, Relaxed);
                     backoff = 200;
                     // the cloud lost a worktree's index (restart): send it again

@@ -129,7 +129,9 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
 - An agent that first appears over MCP or RPC with a kind and a working directory but no session
   gets the session `mcp<6 hex digits of FNV-1a of its namespaced cwd>`; a second such client of
   the same kind in the same folder at the same time gets that name followed by `-` and 6 hex
-  digits of its process's name (RPC-2). A remote MCP agent's
+  digits of its process's name (RPC-2). A session that starts or goes on at an edge while the
+  workspace knows it on another machine (resumed there, or the machine has a new name) is there
+  the session `<session>@<edge>`, an agent of its own. A remote MCP agent's
   session is `remote:<token name>`. A call with a kind but neither an agent nor a working
   directory acts as `<kind>-anon` (or `human` when it gives no kind either).
 
@@ -158,7 +160,8 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   level of the git worktree that contains it (resolved by the server, which runs git).
 - **[ID-7]** On an edge, and in a cloud workspace, a path on a machine is written
   `<edge>:/path`, where `<edge>` is the edge's name (in the cloud: the name of the token it
-  connects with), not empty and with no `/`; a server MUST NOT make a token with any other name.
+  connects with), not empty and with no `/`. A name another token of the workspace has, or had
+  before it stopped working, gets `-<n>` added (EDGE-5 gives a machine its own back); a server MUST NOT make a token with any other name.
   A path is on the machine named by what comes before its first `:/`, if that is such a name: an
   agent whose `cwd` has the form `<edge>:/…` lives on that machine.
 - A resource is about a repository, not a worktree: `file:<repo>/<path>` names the same file in
@@ -598,6 +601,10 @@ what happens on its machine.
   cannot read (a kind newer than the server) counts in `refused` and the rest of its batch is
   appended. When the server could not finish (storage, another server took over) it MUST answer 503
   (`unavailable`); the edge MUST then keep the batches and send them again with the same `seq`.
+- **[EDGE-5]** `POST /w/<ws>/v1/edge/continue` with `{"token": <the machine's token before>}`, sent
+  with its new token, gives a machine that joined again its name back and answers `{"name"}`: the
+  new token takes the old one's name, and the old one stops working. The server MUST refuse it (400)
+  unless the new token was made for the same name (it is `<name>-<n>`) and the same person.
 
 ## 11. Guarantees
 

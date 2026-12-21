@@ -330,6 +330,16 @@ fn config_path() -> PathBuf {
     hub::config_path()
 }
 
+/// This machine's name in a workspace it joins with `token`. If it was connected already, it goes on
+/// under the name it had (`Accounts::continue_token`), so that its open sessions and unsent work
+/// stay its own. A server that can't do that leaves it the new name.
+fn name_again(upstream: &str, token: &str, name: &str) -> String {
+    let was = hub::Config::load_checked().ok().and_then(|c| c.workspaces.get(upstream).map(|w| w.token.clone())).filter(|t| t != token);
+    let Some(was) = was else { return name.to_string() };
+    let r = ureq::post(&format!("{upstream}/v1/edge/continue")).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").send_json(serde_json::json!({"token": was}));
+    r.ok().and_then(|r| r.into_json::<serde_json::Value>().ok()).and_then(|v| v["result"]["name"].as_str().map(str::to_string)).unwrap_or_else(|| name.to_string())
+}
+
 /// Remember a workspace connection. Inside a repository, share that repository with it; with
 /// `all`, share every repository on this machine. Anything else stays on this machine.
 fn save(upstream: &str, token: &str, name: &str, all: bool) -> Option<String> {
@@ -421,6 +431,9 @@ fn login(url: Option<String>, all: bool) {
                 let v: serde_json::Value = r.into_json().unwrap_or_default();
                 if v["status"] == "approved" {
                     let (up, tok) = (v["upstream"].as_str().unwrap_or(""), v["token"].as_str().unwrap_or(""));
+                    // the server may know it by another name than its own ("laptop-2")
+                    let who = ureq::post(&format!("{up}/v1/session")).set("Authorization", &format!("Bearer {tok}")).set("X-State", "1").call().ok().and_then(|r| r.into_json::<serde_json::Value>().ok());
+                    let name = name_again(up, tok, who.as_ref().and_then(|w| w["name"].as_str()).unwrap_or(&name));
                     let shared = save(up, tok, &name, all);
                     connected(up, &name, shared);
                     return;
@@ -457,7 +470,7 @@ fn join(link: String, all: bool) {
             std::process::exit(1)
         }
     };
-    let name = who["name"].as_str().unwrap_or("machine").to_string();
+    let name = name_again(&url, &token, who["name"].as_str().unwrap_or("machine"));
     let shared = save(&url, &token, &name, all);
     connected(&url, &name, shared);
 }

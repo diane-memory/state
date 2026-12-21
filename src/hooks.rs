@@ -20,6 +20,20 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(|x| x.as_str()).unwrap_or("")
 }
 
+/// The name a session goes by on this machine. A session the workspace knows on another machine
+/// (resumed here, or this machine joined again under a new name) is an agent of its own here,
+/// `<session>@<machine>`: an edge speaks only for its machine, so under the other one's name nothing
+/// it does would reach the team.
+pub fn session_here(engine: &Engine, kind: &str, session: &str) -> String {
+    let (root, sub) = session.split_once('/').map(|(r, s)| (r, Some(s))).unwrap_or((session, None));
+    let away = engine.edge.as_ref().filter(|_| engine.read(|s| s.agents.get(&agent_id(kind, root)).map(|a| !engine.here(&a.cwd)).unwrap_or(false)));
+    match (away, sub) {
+        (None, _) => session.to_string(),
+        (Some(e), None) => format!("{root}@{e}"),
+        (Some(e), Some(s)) => format!("{root}@{e}/{s}"),
+    }
+}
+
 /// Ensure the agent exists and is current; returns its id and git context.
 pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (String, Option<GitInfo>, Vec<Body>) {
     ensure_agent_as(engine, kind, session, cwd, None, true)
@@ -35,7 +49,8 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
     let info = if cwd.is_empty() { None } else { engine.git_info(cwd) };
     if !may_move {
         let home = engine.read(|st| st.agents.get(&id).and_then(|a| a.worktree.clone().map(|w| (w, a.cwd.clone(), a.status.clone()))));
-        if let Some((w, home_cwd, status)) = home {
+        // a home on another machine says nothing about the file here: the call's own folder counts
+        if let Some((w, home_cwd, status)) = home.filter(|(w, ..)| engine.here(w)) {
             if info.as_ref().map(|i| i.toplevel != w).unwrap_or(true) {
                 let bodies = if status != "active" { vec![Body::AgentState { agent: id.clone(), status: "active".into() }] } else { vec![] };
                 return (id, engine.git_info(&engine.real(&home_cwd)), bodies);
@@ -802,6 +817,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     if session.is_empty() || session.starts_with('/') {
         return String::new();
     }
+    let session = session_here(engine, kind, &session);
     let (agent, info, mut bodies) = ensure_agent_as(engine, kind, &session, &cwd, role, hook == "SessionStart" || hook == "UserPromptSubmit");
     let idem = v.get("tool_use_id").and_then(|x| x.as_str()).map(|t| format!("{kind}:{session}:{hook}:{t}"));
     // every hook is a sign of life: it keeps this session's locks (and its family's) leased
