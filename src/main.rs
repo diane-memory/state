@@ -175,7 +175,6 @@ fn open_dashboard() {
     }
 }
 
-/// What State did for the team and what it cost them, in plain lines.
 /// What the agents did, as the human's assistant hears it (feed.rs), for this folder's seat.
 /// `--until` stops after the first news: run in the background by an assistant (Claude Code
 /// calls it back when a background command ends), it wakes it when there is something to say.
@@ -219,6 +218,7 @@ fn watch(args: &[String]) {
     }
 }
 
+/// What State did for the team and what it cost them, in plain lines.
 fn value(days: f64) {
     let v = match client::rpc("state.value", serde_json::json!({"days": days})) {
         Ok(v) => v,
@@ -279,6 +279,7 @@ fn value(days: f64) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     usage::check(&args);
+    let word = || args.iter().skip(1).find(|a| !a.starts_with('-')).cloned();
     match args.first().map(|s| s.as_str()) {
         Some("serve") => {
             let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
@@ -305,8 +306,8 @@ fn main() {
         Some("down") => up::down(&args[1..]),
         Some("status") => up::status(),
         Some("version") | Some("--version") | Some("-V") => println!("state {}", env!("CARGO_PKG_VERSION")),
-        Some("login") => login(args.get(1).cloned().filter(|a| !a.starts_with("--")), args.iter().any(|a| a == "--all")),
-        Some("join") => join(args.get(1).cloned().unwrap_or_else(|| usage::stop("join", "which workspace? it needs a link")), args.iter().any(|a| a == "--all")),
+        Some("login") => login(word(), args.iter().any(|a| a == "--all")),
+        Some("join") => join(word().unwrap_or_else(|| usage::stop("join", "which workspace? it needs a link")), args.iter().any(|a| a == "--all")),
         Some("logout") => logout(args.get(1).cloned()),
         Some("hook") => hook(args.get(1).map(|s| s.as_str()).unwrap_or("claude")),
         Some("mcp") => mcp::serve(args.get(1).map(|s| s.as_str()).unwrap_or("agent")),

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::address;
-use crate::daemon::{self, run, Found};
+use crate::daemon::{self, exe, run, Found};
 
 struct Opts {
     url: Option<String>,
@@ -24,10 +24,6 @@ struct Opts {
 
 fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
-}
-
-fn exe() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("state"))
 }
 
 fn hook_cmd(kind: &str) -> String {
@@ -485,9 +481,15 @@ pub fn up(args: &[String]) {
             std::process::exit(1)
         }
     };
+    // the same daemon, asked for on another address: it moves there
+    let moves = if running.is_none() { daemon::elsewhere() } else { None };
+    if let Some(h) = moves.as_ref().filter(|h| h.by_hand()) {
+        eprintln!("A `state serve` you started yourself (pid {}) runs with this data folder on {}. Nothing was changed.\nStop it first, then run `state up` again.", h.pid(), address::remembered());
+        std::process::exit(1)
+    }
     // 1. where this repository's agents coordinate: a cloud workspace, or here
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-    let mut restart = false;
+    let mut restart = moves.is_some();
     let before = crate::hub::Config::load_checked().unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)
@@ -526,6 +528,7 @@ pub fn up(args: &[String]) {
     // 2. the daemon, on an address its hooks and MCP servers can find
     let daemon = if o.dry {
         match (&running, o.service) {
+            _ if moves.is_some() => format!("runs on {}, would move here", address::remembered()),
             (Some(_), _) => "runs already".to_string(),
             (None, true) => "would install a login service and start it".into(),
             (None, false) => "would start in the background".into(),
@@ -533,7 +536,7 @@ pub fn up(args: &[String]) {
     } else {
         let was = std::fs::read_to_string(address::file()).ok();
         remember_address(Some(address::listen()).filter(|a| a != "127.0.0.1:7777"));
-        daemon::start(o.service, running, restart).unwrap_or_else(|e| {
+        daemon::start(o.service, running.or(moves), restart).unwrap_or_else(|e| {
             remember_address(was);
             eprintln!("could not start the daemon: {e}");
             std::process::exit(1)
@@ -644,11 +647,12 @@ pub fn down(args: &[String]) {
         left = daemon::look();
     }
     let still = match left {
-        Found::State(h) if h.mine() => Some(h.pid()),
+        Found::State(h) if h.mine() => Some((h.pid(), h.by_hand())),
         _ => None,
     };
     match &still {
-        Some(pid) => println!("A daemon you started yourself (`state serve`{}) still runs on {}: stop it where you started it.", if pid.is_empty() { String::new() } else { format!(", pid {pid}") }, address::call()),
+        Some((pid, false)) => println!("The daemon (pid {pid}) still runs on {}: {}.", address::call(), daemon::OUT_OF_REACH),
+        Some((pid, true)) => println!("A daemon you started yourself (`state serve`{}) still runs on {}: stop it where you started it.", if pid.is_empty() { String::new() } else { format!(", pid {pid}") }, address::call()),
         None if stopped && was => println!("The daemon is stopped."),
         None => println!("No daemon was running."),
     }

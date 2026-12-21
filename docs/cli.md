@@ -24,7 +24,7 @@ alone, and `state up` says that this agent has no hooks.
 
 If another program holds the port, it says so and changes nothing. `STATE_ADDR=127.0.0.1:7788 state
 up` picks another address and remembers it (`~/.state/addr`), so hooks, MCP servers and later
-commands find it. After an upgrade, `state up` restarts the daemon with the new build.
+commands find it. A daemon that runs on the old address moves: a data folder has one daemon. After an upgrade, `state up` restarts the daemon with the new build.
 
 ### `state status`
 
@@ -36,7 +36,8 @@ programs share `fs.inotify.max_user_instances` and `max_user_watches`, and edito
 ### `state down [--unwire]`
 
 Stops the daemon and removes the login service. A daemon you started yourself with `state serve` is
-yours to stop: it says so and exits with 1. `--unwire` also removes State's hooks and MCP
+yours to stop: it says so and exits with 1, and so it does when this shell cannot reach the login
+service (sudo, cron). `--unwire` also removes State's hooks and MCP
 entries from the agents' configs (and only those), and says what it could not remove.
 
 ## Running

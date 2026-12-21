@@ -278,18 +278,27 @@ fn down_stops_only_a_daemon_of_its_own() {
     let _ = own.wait();
 }
 
-/// The login service, with a systemctl that starts what the unit says.
+/// A systemctl that starts what the unit says, unless the file `nobus` is there: a shell without the
+/// user's session (sudo, cron) cannot reach the service manager.
+#[cfg(target_os = "linux")]
+fn with_a_service_manager(h: &Home) -> &'static str {
+    let unit = ".config/systemd/user/state.service";
+    let ctl = format!(
+        "#!/bin/sh\n[ -f \"$HOME/nobus\" ] && exit 1\nU=\"$HOME/{unit}\"\nstop() {{ [ -f \"$HOME/svc\" ] && kill $(cat \"$HOME/svc\") 2>/dev/null; rm -f \"$HOME/svc\"; sleep 0.3; }}\n[ \"$2\" = start ] && [ -f \"$HOME/svc\" ] && exit 0\ncase \"$2\" in\n restart|start) stop; cd /; eval \"env -i HOME='$HOME' $(sed -n 's/^Environment=//p' \"$U\" | tr '\\n' ' ') $(sed -n 's/^ExecStart=//p' \"$U\") >/dev/null 2>&1 &\"; echo $! > \"$HOME/svc\";;\n disable) stop;;\nesac\nexit 0\n"
+    );
+    h.write("bin/systemctl", &ctl);
+    unit
+}
+
+/// The login service gets the address and the folder.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_service_gets_the_address_and_the_folder() {
     let h = Home::new("service");
-    let unit = ".config/systemd/user/state.service";
-    let ctl = format!(
-        "#!/bin/sh\nU=\"$HOME/{unit}\"\nstop() {{ [ -f \"$HOME/svc\" ] && kill $(cat \"$HOME/svc\") 2>/dev/null; rm -f \"$HOME/svc\"; sleep 0.3; }}\n[ \"$2\" = start ] && [ -f \"$HOME/svc\" ] && exit 0\ncase \"$2\" in\n restart|start) stop; eval \"env -i HOME='$HOME' $(sed -n 's/^Environment=//p' \"$U\" | tr '\\n' ' ') $(sed -n 's/^ExecStart=//p' \"$U\") >/dev/null 2>&1 &\"; echo $! > \"$HOME/svc\";;\n disable) stop;;\nesac\nexit 0\n"
-    );
-    h.write("bin/systemctl", &ctl);
+    let unit = with_a_service_manager(&h);
     let data = h.dir.join("my data");
-    let run = |args: &[&str]| said(h.cmd(args).env("STATE_DIR", &data).output().unwrap());
+    // as a person types it: the service runs in another folder
+    let run = |args: &[&str]| said(h.cmd(args).env("STATE_DIR", "my data").output().unwrap());
     let (rc, out, err) = run(&["up"]);
     assert!(rc == 0 && out.contains("starts at login (systemd)"), "{out}{err}\n{}", h.read(unit));
     assert_eq!(health(&h)["started_by"], "service");
@@ -301,6 +310,83 @@ fn the_service_gets_the_address_and_the_folder() {
     assert!(rc == 0 && health(&h)["started_by"] == "up" && h.read(unit).is_empty(), "{out}{err}");
     let (rc, out, _) = run(&["down"]);
     assert!(rc == 0 && health(&h).is_null(), "{out}");
+}
+
+/// One data folder, one daemon: with another address it moves there, it is not started twice.
+#[test]
+fn another_address_moves_the_daemon() {
+    let h = Home::new("moves");
+    let old = Home { dir: h.dir.clone(), port: Home::new("moves-from").port };
+    #[cfg(target_os = "linux")]
+    let ways = {
+        with_a_service_manager(&h);
+        [&["up", "--no-service"][..], &["up"]]
+    };
+    #[cfg(not(target_os = "linux"))]
+    let ways = [&["up", "--no-service"][..]];
+    for up in ways {
+        assert_eq!(old.run(up).0, 0);
+        let (rc, out, err) = h.run(up);
+        assert!(rc == 0 && health(&h)["pid"].is_u64(), "{up:?} {out}{err}");
+        assert!(health(&old).is_null(), "{up:?}: two daemons on one folder");
+        assert_eq!(h.run(&["down"]).0, 0);
+    }
+    // one a person started is theirs to stop
+    let mut own = old.cmd(&["serve"]).stderr(std::process::Stdio::null()).spawn().unwrap();
+    wait_for(|| !health(&old).is_null());
+    h.write(".state/addr", &format!("127.0.0.1:{}", old.port));
+    let (rc, _, err) = h.run(&["up", "--no-service"]);
+    let pid = own.id();
+    let _ = own.kill();
+    let _ = own.wait();
+    assert!(rc == 1 && err.contains(&format!("pid {pid}")) && health(&h).is_null(), "{err}");
+    std::mem::forget(old); // the folder is h's
+}
+
+/// A shell that cannot reach the service manager neither loses the service nor misnames it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_service_out_of_reach_is_left_and_named() {
+    let h = Home::new("nobus");
+    let unit = with_a_service_manager(&h);
+    assert_eq!(h.run(&["up"]).0, 0);
+    let (was, pid) = (h.read(unit), health(&h)["pid"].clone());
+    h.write("nobus", "");
+    let (rc, out, err) = h.run(&["up"]);
+    assert!(rc == 0 && out.contains("(systemd)") && !h.dir.join(".state/daemon.pid").exists(), "{out}{err}");
+    let (rc, _, err) = h.run(&["up", "--no-service"]);
+    assert!(rc == 1 && err.contains("login service"), "{err}");
+    let (rc, out, _) = h.run(&["down"]);
+    assert!(rc == 1 && out.contains("login service") && !out.contains("yourself"), "{out}");
+    assert!(h.read(unit) == was && health(&h)["pid"] == pid);
+    std::fs::remove_file(h.dir.join("nobus")).unwrap();
+}
+
+/// Alpine's `ps` knows none of the options.
+#[cfg(target_os = "linux")]
+#[test]
+fn down_needs_no_ps() {
+    let h = Home::new("ps");
+    h.write("bin/ps", "#!/bin/sh\nexit 1\n");
+    std::fs::set_permissions(h.dir.join("bin/ps"), PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(h.run(&["up", "--no-service"]).0, 0);
+    let (rc, out, _) = h.run(&["down"]);
+    assert!(rc == 0 && out.contains("The daemon is stopped.") && health(&h).is_null(), "{out}");
+}
+
+/// Two that start at once: one daemon runs, and daemon.pid names that one.
+#[test]
+fn two_ups_at_once_leave_one_daemon_that_down_stops() {
+    let h = Home::new("race");
+    for _ in 0..4 {
+        let ups: Vec<_> = (0..4).map(|_| h.cmd(&["up", "--no-service"]).stdout(std::process::Stdio::null()).spawn().unwrap()).collect();
+        for mut u in ups {
+            assert!(u.wait().unwrap().success());
+        }
+        assert_eq!(h.read(".state/daemon.pid"), health(&h)["pid"].to_string());
+        let (rc, out, _) = h.run(&["down"]);
+        assert!(rc == 0 && health(&h).is_null(), "{out}");
+    }
 }
 
 /// A disk that fills up while a config is written costs nobody their settings.
@@ -330,6 +416,16 @@ fn a_renamed_binary_wires_once() {
         assert!(Command::new(&bin).args(["install", "shop"]).env("HOME", &h.dir).current_dir(&h.dir).output().unwrap().status.success());
     }
     assert_eq!(h.json("shop/.claude/settings.json")["hooks"]["Stop"].as_array().unwrap().len(), 1);
+}
+
+/// The options may come first, as in every other command.
+#[test]
+fn a_link_after_an_option_is_still_the_link() {
+    let h = Home::new("link");
+    for args in [["join", "--all", "http://127.0.0.1:1/w/x#token=t"], ["login", "--all", "http://127.0.0.1:1"]] {
+        let (rc, _, err) = h.run(&args);
+        assert!(rc == 1 && err.contains("cannot reach http://127.0.0.1:1"), "{err}");
+    }
 }
 
 /// `state up` puts the operator server into the user's settings, where an agent State woke finds

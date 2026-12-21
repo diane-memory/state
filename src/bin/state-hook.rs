@@ -5,6 +5,7 @@
 #[allow(dead_code)] // the MCP server's half
 #[path = "../process.rs"]
 mod process;
+#[allow(dead_code)] // `state up`'s half
 #[path = "../address.rs"]
 mod address;
 

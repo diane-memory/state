@@ -89,6 +89,15 @@ pub fn look_at(url: &str) -> Found {
     }
 }
 
+/// This folder's daemon on the address remembered so far, for a `state up` that is given another
+/// one: a folder has one daemon. (One too old to name its folder may be anybody's.)
+pub fn elsewhere() -> Option<Health> {
+    match look_at(&format!("http://{}", address::to_call(address::remembered()))) {
+        Found::State(h) if h.0["data"] == json!(data_key()) => Some(h),
+        _ => None,
+    }
+}
+
 fn mine_answers() -> bool {
     matches!(look(), Found::State(h) if h.mine())
 }
@@ -127,19 +136,21 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
     let log = data.join("daemon.log");
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     let mut env = vec![("PATH", format!("{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", std::env::var("HOME").unwrap_or_default())), ("STATE_STARTED_BY", "service".to_string())];
-    // a service does not see this shell's environment (the address is in the data folder)
-    env.extend(std::env::var("STATE_DIR").ok().map(|d| ("STATE_DIR", d)));
+    // a service sees neither this shell's environment (the address is in the data folder) nor its folder
+    env.extend(std::env::var("STATE_DIR").ok().map(|d| ("STATE_DIR", std::fs::canonicalize(&d).map(|p| p.to_string_lossy().to_string()).unwrap_or(d))));
+    let was_service = now.as_ref().is_some_and(|h| h.started_by() == "service");
     if let Some(f) = service_file().filter(|_| service) {
-        match start_service(&f, &env, &log, now.is_some(), restart) {
+        match start_service(&f, &env, &log, now.is_some(), was_service, restart) {
             Ok(Some(said)) => return wait(None, &log, said),
             Ok(None) => {}
             Err(e) => return Err(e),
         }
     }
     // no service manager, or none wanted: a detached process
-    let was_service = now.as_ref().is_some_and(|h| h.started_by() == "service");
     if was_service {
-        stop_service();
+        if !stop_service() {
+            return Err(OUT_OF_REACH.into());
+        }
     } else if restart {
         stop_detached();
     }
@@ -154,8 +165,12 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
     wait(child, &log, "runs in the background until you log out (state down stops it)")
 }
 
-/// `Ok(None)`: this machine has no service manager for a user.
-fn start_service(f: &PathBuf, env: &[(&str, String)], log: &std::path::Path, running: bool, restart: bool) -> Result<Option<&'static str>, String> {
+/// In a shell without the user's session (sudo, cron) `systemctl --user` answers nobody.
+pub const OUT_OF_REACH: &str = "it runs as a login service, which this shell cannot reach: try from your own login session";
+
+/// `Ok(None)`: this machine has no service manager for a user. `running`: a daemon of this folder
+/// is there; `as_service`: it is the service.
+fn start_service(f: &PathBuf, env: &[(&str, String)], log: &std::path::Path, running: bool, as_service: bool, restart: bool) -> Result<Option<&'static str>, String> {
     let es = exe().to_string_lossy().to_string();
     let was = std::fs::read_to_string(f).ok();
     let write = |text: &str| -> Result<bool, String> {
@@ -194,6 +209,7 @@ fn start_service(f: &PathBuf, env: &[(&str, String)], log: &std::path::Path, run
         }
         return Ok(Some("runs in the background and starts at login (launchd)"));
     }
+    const SYSTEMD: &str = "runs in the background and starts at login (systemd)";
     let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
     let vars: String = env.iter().map(|(k, v)| format!("Environment={}\n", q(&format!("{k}={v}")))).collect();
     let changed = write(&format!("[Unit]\nDescription=State daemon\n\n[Service]\nExecStart={} serve\n{vars}Restart=always\n\n[Install]\nWantedBy=default.target\n", q(&es)))?;
@@ -202,9 +218,12 @@ fn start_service(f: &PathBuf, env: &[(&str, String)], log: &std::path::Path, run
         stop_detached();
         ctl(&["enable", "state.service"]);
         if ctl(&[if restart || changed { "restart" } else { "start" }, "state.service"]) {
-            return Ok(Some("runs in the background and starts at login (systemd)"));
+            return Ok(Some(SYSTEMD));
         }
         ctl(&["disable", "state.service"]);
+    } else if let Some(was) = was.filter(|_| as_service) {
+        let _ = std::fs::write(f, was);
+        return if restart { Err(OUT_OF_REACH.into()) } else { Ok(Some(SYSTEMD)) };
     }
     let _ = std::fs::remove_file(f);
     Ok(None)
@@ -214,10 +233,18 @@ fn start_service(f: &PathBuf, env: &[(&str, String)], log: &std::path::Path, run
 fn wait(mut child: Option<Child>, log: &std::path::Path, said: &str) -> Result<String, String> {
     let (t0, mut told) = (Instant::now(), false);
     while t0.elapsed() < Duration::from_secs(20) {
-        if mine_answers() {
-            return Ok(said.to_string());
+        let ended = child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some());
+        if let Found::State(h) = look() {
+            if h.mine() {
+                // of two `state up` at once one daemon got the port: that is the one to stop later
+                if child.is_some() {
+                    let _ = std::fs::write(pid_file(), h.pid());
+                }
+                return Ok(said.to_string());
+            }
         }
-        if child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some()) {
+        // (that other one may still be opening the log)
+        if ended && t0.elapsed() > Duration::from_secs(2) {
             let _ = std::fs::remove_file(pid_file());
             break;
         }
@@ -231,7 +258,7 @@ fn wait(mut child: Option<Child>, log: &std::path::Path, said: &str) -> Result<S
     Err(format!("it does not answer on {}; see {why}", address::call()))
 }
 
-fn exe() -> PathBuf {
+pub fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("state"))
 }
 
@@ -248,13 +275,12 @@ fn detached() -> Option<String> {
     if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let o = Command::new("ps").args(["-ww", "-o", "args=", "-p", &pid]).output();
-    let args = match o {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        // a small container without ps
-        Err(_) => std::fs::read_to_string(format!("/proc/{pid}/cmdline")).ok()?.replace('\0', " ").trim().to_string(),
+    // (Alpine's ps does not know these options)
+    let args = match std::fs::read_to_string(format!("/proc/{pid}/cmdline")) {
+        Ok(a) => a.replace('\0', " "),
+        Err(_) => String::from_utf8_lossy(&Command::new("ps").args(["-ww", "-o", "args=", "-p", &pid]).output().ok()?.stdout).to_string(),
     };
-    let program = args.strip_suffix(" serve")?.rsplit('/').next()?.to_string();
+    let program = args.trim().strip_suffix(" serve")?.rsplit('/').next()?.to_string();
     let me = exe().file_name().map(|n| n.to_string_lossy().to_string());
     (program == "state" || Some(program) == me).then_some(pid)
 }
@@ -275,12 +301,13 @@ pub fn stop_detached() -> bool {
     true
 }
 
+/// Whether the service was there and is now stopped.
 pub fn stop_service() -> bool {
     let Some(f) = service_file().filter(|f| f.exists()) else { return false };
     if cfg!(target_os = "macos") {
         run(Command::new("launchctl").args(["bootout", &format!("gui/{}/{LABEL}", uid())]));
-    } else {
-        run(Command::new("systemctl").args(["--user", "disable", "--now", "state.service"]));
+    } else if !run(Command::new("systemctl").args(["--user", "disable", "--now", "state.service"])) && mine_answers() {
+        return false;
     }
     let _ = std::fs::remove_file(f);
     true
