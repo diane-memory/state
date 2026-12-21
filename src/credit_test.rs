@@ -402,3 +402,14 @@ fn a_build_does_not_fill_the_log_with_what_it_writes() {
     assert!(last.dirty.len() <= 210 && last.dirty.len() + last.more as usize == 301, "{} and {}", last.dirty.len(), last.more);
     assert_eq!(l.writers("new.txt"), vec![id("ana")]);
 }
+
+#[test]
+fn a_branch_made_and_merged_in_one_command_is_work_done_here() {
+    let mut l = lab("branch", &["w"]);
+    l.start("ana", "w");
+    l.start("ben", "w");
+    std::thread::sleep(std::time::Duration::from_millis(1100)); // the reflog counts in seconds
+    l.sh("ana", "w", &format!("git checkout -q -b net && {NET} && git commit -qam Net && git checkout -q main && git merge -q --no-ff net -m Merge"));
+    assert_eq!(l.commits(), vec![("Net".to_string(), Some(id("ana"))), ("Merge".to_string(), Some(id("ana")))]);
+    assert_eq!(l.api("api.js"), vec![Some(id("ana"))]);
+}

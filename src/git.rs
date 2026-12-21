@@ -808,8 +808,10 @@ struct Move {
     made: bool,
 }
 
-/// How HEAD came from `old` to `new` in this worktree. None when git keeps no record of it.
-fn head_moves(root: &str, old: &str, new: &str) -> Option<Vec<Move>> {
+/// How HEAD came from `old` to `new` in this worktree, the last move first. None when git keeps no
+/// record of it. `since`: `old` was last recorded then, and HEAD may have left it and come back
+/// more than once (a branch made, committed to and merged in one command).
+fn head_moves(root: &str, old: &str, new: &str, since: Ms) -> Option<Vec<Move>> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(git_dir(root)?.join("logs/HEAD")).ok()?;
     // the last moves are at the end
@@ -817,25 +819,25 @@ fn head_moves(root: &str, old: &str, new: &str) -> Option<Vec<Move>> {
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut text = Vec::new();
     f.read_to_end(&mut text).ok()?;
-    let mut moves = Vec::new();
+    let (mut moves, mut found) = (Vec::new(), false);
     for line in String::from_utf8_lossy(&text).lines().rev() {
         let (head, said) = line.split_once('\t').unwrap_or((line, ""));
         let mut ids = head.split(' ');
-        let (from, to) = (ids.next()?.to_string(), ids.next()?.to_string());
+        let (Some(from), Some(to)) = (ids.next(), ids.next().map(|t| t.to_string())) else { break };
         // HEAD may have moved on since it was read
         if moves.is_empty() && to != new {
             continue;
         }
-        let at = head.rsplit(' ').nth(1).and_then(|t| t.parse::<i64>().ok())? * 1000;
+        let Some(at) = head.rsplit(' ').nth(1).and_then(|t| t.parse::<i64>().ok()).map(|s| s * 1000) else { break };
+        if found && at < since {
+            break;
+        }
         let verb: String = said.chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
         let made = matches!(verb.as_str(), "commit" | "cherry-pick" | "revert" | "am") || ["Merge made by", "(pick)", "(continue)", "(squash)", "(fixup)", "(reword)", "(edit)"].iter().any(|w| said.contains(w));
-        let first = from == old;
+        found |= from == old;
         moves.push(Move { to, at, verb, made });
-        if first {
-            return Some(moves);
-        }
     }
-    None
+    found.then_some(moves)
 }
 
 /// When this file last changed: its inode's time, which a rename moves too; for a file that is
@@ -941,9 +943,8 @@ fn worktree_owner(engine: &Engine, path: &str) -> Option<String> {
 /// work done in this worktree, the files that came with the others, and the commit that work was
 /// built on when it is all on top of the others. A commit that came from elsewhere has no agent
 /// here: the folder it was made in says whose it is.
-fn new_commits(engine: &Engine, w: &WtScan, head: &str, branch: &str, agent: Option<&str>) -> (Vec<(CommitRec, bool)>, HashSet<String>, Option<String>) {
+fn new_commits(engine: &Engine, w: &WtScan, moves: Option<&[Move]>, head: &str, branch: &str, agent: Option<&str>) -> (Vec<(CommitRec, bool)>, HashSet<String>, Option<String>) {
     let (root, dir) = (&w.info.root, &w.info.toplevel);
-    let moves = head_moves(root, &w.head, head);
     let log = git(root, &["log", &format!("{}..{head}", w.head), "--no-renames", "--format=%x1e%H%x1f%an%x1f%at%x1f%s%x1f%P", "--name-only", "-n", "50"]).unwrap_or_default();
     let mut commits = Vec::new();
     let mut brought = HashSet::new();
@@ -955,7 +956,7 @@ fn new_commits(engine: &Engine, w: &WtScan, head: &str, branch: &str, agent: Opt
             continue;
         }
         let files: Vec<String> = lines.map(|l| l.trim()).filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
-        let made = moves.as_ref().and_then(|m| m.iter().find(|m| m.made && m.to == f[0]));
+        let made = moves.and_then(|m| m.iter().find(|m| m.made && m.to == f[0]));
         let mut c = CommitRec {
             sha: f[0].to_string(),
             repo: w.info.repo.clone(),
@@ -1057,8 +1058,9 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
     // of what moved with HEAD came from elsewhere (a pull, a rebase, another branch): its new
     // content is the baseline the next edit is measured against, and nobody's edit here.
     let mut own: HashMap<String, Option<String>> = HashMap::new();
+    let moves = if moved { head_moves(&root, &w.head, &head, engine.read(|s| s.worktrees.get(&dir).map(|o| o.updated)).unwrap_or(Ms::MAX)) } else { None };
     if moved {
-        let (commits, brought, under) = new_commits(engine, w, &head, &branch, agent.as_deref());
+        let (commits, brought, under) = new_commits(engine, w, moves.as_deref(), &head, &branch, agent.as_deref());
         for (c, here) in commits {
             if here {
                 own.extend(c.files.iter().map(|f| (f.clone(), c.agent.clone())));
@@ -1136,7 +1138,7 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
             }
         }
     }
-    if let Some(m) = head_moves(&root, &w.head, &head).filter(|_| !replaced.is_empty()).and_then(|m| m.into_iter().find(|m| m.verb != "commit")) {
+    if let Some(m) = moves.filter(|_| !replaced.is_empty()).and_then(|m| m.into_iter().find(|m| m.verb != "commit")) {
         let who = engine.live.lock().unwrap().ran.committed(&dir, "", &m.verb, m.at);
         let by = session(engine, who).flatten();
         let news = engine.read(|s| crate::under::news(s, &dir, by.as_deref(), &m.verb, &replaced));
