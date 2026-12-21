@@ -468,3 +468,55 @@ fn a_machine_with_a_number_in_its_name_gets_it_back_too() {
     assert_eq!(acc.continue_token("team", &new, &old), Ok("laptop-2".into()));
     assert!(acc.check(&old).is_none() && acc.check(&new).is_some_and(|t| t.name == "laptop-2"));
 }
+
+/// A task goes from an agent on one machine to one on another with its notes, a wait there ends on
+/// a message, and its tool calls keep the task when they leave no other mark.
+#[test]
+fn a_task_is_handed_over_between_machines() {
+    use crate::mcp::{handle_message, Ctx};
+    let (url, c) = cloud("handover");
+    let ((a, _), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "devbox"));
+    let team = c.engine("team").unwrap();
+    let (here, there) = (repo(tmp("handover-a")), repo(tmp("handover-b")));
+    let tool = |e: &Arc<Engine>, kind: &str, cwd: &str, name: &str, args: Value| {
+        let ctx = Ctx { kind: kind.into(), cwd: cwd.into(), process: None, agent: None, operator: false, channel: false };
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        handle_message(&msg, &ctx, &|m, p, _| crate::rpc::call(e, m, &p)).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    tool(&a, "claude", &here, "state_task", json!({"action": "create", "title": "Prices in cents", "assignee": "me"}));
+    tool(&a, "claude", &here, "state_task", json!({"action": "create", "title": "Dates"}));
+    until("the tasks to reach devbox", || b.read(|s| s.tasks.len() == 2));
+    let (t, dates) = b.read(|s| { let mut v: Vec<_> = s.tasks.values().collect(); v.sort_by_key(|t| t.title != "Prices in cents"); (v[0].id.clone(), v[1].id.clone()) });
+    let refused = tool(&b, "codex", &there, "state_task", json!({"action": "claim", "id": t}));
+    assert!(refused.contains("Not claimed") && refused.contains(&dates), "{refused}");
+    tool(&b, "codex", &there, "state_task", json!({"action": "update", "id": dates, "status": "cancelled"}));
+    until("no task to be free", || b.read(|s| s.tasks[&dates].status == "cancelled"));
+    let codex = team.read(|s| s.agents.values().find(|x| x.kind == "codex").unwrap().id.clone());
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| { let at = Instant::now(); (tool(&b, "codex", &there, "state_task", json!({"action": "list", "wait_s": 25})), at.elapsed()) });
+        std::thread::sleep(Duration::from_secs(1));
+        tool(&a, "claude", &here, "state_tell", json!({"to": codex, "text": "05978d9 is pushed"}));
+        let (text, took) = h.join().unwrap();
+        assert!(text.contains("05978d9") && took < Duration::from_secs(12) && took > Duration::from_millis(900), "{took:?}: {text}");
+    });
+    tool(&a, "claude", &here, "state_task", json!({"action": "update", "id": t, "status": "open", "note": "half done: the index is left"}));
+    until("the task to be free on devbox", || b.read(|s| s.tasks[&t].status == "open"));
+    let got = tool(&b, "codex", &there, "state_task", json!({"action": "claim", "id": t}));
+    assert!(got.contains("the index is left"), "{got}");
+    // ten quiet minutes, then a call that finds no news
+    until("the claim to arrive", || b.read(|s| s.tasks[&t].holder() == Some(codex.as_str())));
+    let ago = crate::model::now_ms() - 10 * 60_000;
+    for e in [&team, &b] {
+        let mut g = e.inner.lock().unwrap();
+        g.state.agents.get_mut(&codex).unwrap().last_seen = ago;
+        g.state.tasks.get_mut(&t).unwrap().taken = Some(ago);
+    }
+    tool(&b, "codex", &there, "state_sync", json!({}));
+    until("the sign of life to reach the team", || team.read(|s| s.agents[&codex].last_seen > ago));
+    // whoever claims the number on one machine has it on the other
+    let r = json!([format!("file:{}/migrations/0004", b.git_info(&there).unwrap().repo)]);
+    tool(&b, "codex", &there, "state_claim", json!({"resources": r}));
+    let r = json!([format!("file:{}/migrations/0004_x.sql", b.git_info(&there).unwrap().repo)]);
+    let no = tool(&a, "claude", &here, "state_claim", json!({"resources": r}));
+    assert!(!no.contains("Yours:") && team.read(|s| s.claims.values().count()) == 1, "{no}");
+}
