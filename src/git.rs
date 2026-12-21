@@ -90,8 +90,16 @@ pub fn project_name(id: &str) -> &str {
     id.split('~').next().unwrap_or(id)
 }
 
+/// A git command in `dir` that takes no locks and prints file names as they are: git escapes
+/// names outside ASCII by default, and an escaped name is no file on disk.
+pub fn command(dir: &str) -> Command {
+    let mut c = Command::new("git");
+    c.arg("-C").arg(dir).args(["-c", "core.quotePath=false"]).env("GIT_OPTIONAL_LOCKS", "0");
+    c
+}
+
 fn git(dir: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_OPTIONAL_LOCKS", "0").output().ok()?;
+    let out = command(dir).args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }

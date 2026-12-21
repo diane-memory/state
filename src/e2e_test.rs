@@ -59,6 +59,30 @@ fn change_contract(f: &Fixture) -> String {
     hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e1", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}))
 }
 
+/// A file whose name git would escape (`core.quotePath`) is indexed, watched and named like any other.
+#[test]
+fn a_name_outside_ascii_is_a_file_like_any_other() {
+    let f = fixture("names");
+    let (a, u) = (Path::new(&f.a), Path::new(&f.u));
+    for d in [a, u] {
+        std::fs::write(d.join("web/src/форма.ts"), "export function send(id: string): void {}\n").unwrap();
+        std::fs::write(d.join("web/src/page.ts"), "import { send } from './форма';\nsend('1');\n").unwrap();
+        sh(d, &["add", "."]);
+        sh(d, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "form"]);
+    }
+    hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r1", "tool_input": {"file_path": format!("{}/web/src/page.ts", f.u)}}));
+    let mut scan = crate::git::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    std::fs::write(a.join("web/src/форма.ts"), "export function send(id: string, to: string): void {}\n").unwrap();
+    scan.scan(&f.engine, &f.a);
+    let (dirty, told) = f.engine.read(|s| {
+        let dirty: Vec<String> = s.worktrees[&f.a].dirty.iter().map(|d| d.path.clone()).collect();
+        (dirty, s.notifications.values().filter(|n| n.agent == codex_id() && n.kind == "contract_changed").map(|n| n.text.clone()).collect::<Vec<_>>())
+    });
+    assert_eq!(dirty, ["web/src/форма.ts"]);
+    assert!(told.iter().any(|t| t.contains("to: string") && t.contains("форма.ts")), "{told:?}");
+}
+
 fn codex_id() -> String {
     crate::hooks::agent_id("codex", "s-codex")
 }

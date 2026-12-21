@@ -606,7 +606,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let wt = req(p, "worktree")?.to_string();
             let w = engine.read(|s| s.worktrees.get(&wt).cloned()).ok_or("unknown worktree")?;
             let base = if w.base.is_empty() { "HEAD".to_string() } else { w.base.clone() };
-            let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&wt).args(args).env("GIT_OPTIONAL_LOCKS", "0").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let run = |args: &[&str]| crate::git::command(&wt).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
             let parse = |out: String| -> Vec<Value> {
                 out.split('\u{1e}').filter(|r| !r.trim().is_empty()).filter_map(|rec| {
                     let mut lines = rec.lines();
@@ -715,7 +715,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             if !engine.read(|s| s.worktrees.contains_key(&wt)) {
                 return Err("unknown worktree".into());
             }
-            let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&wt).args(args).env("GIT_OPTIONAL_LOCKS", "0").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let run = |args: &[&str]| crate::git::command(&wt).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
             let mut patch = run(&["diff", "HEAD", "--no-color"]);
             let truncated = patch.len() > 120_000;
             if truncated {

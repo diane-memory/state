@@ -53,7 +53,7 @@ impl Git {
 
     fn cmd(&self, dir: &Path, args: &[&str]) -> Command {
         let mut c = Command::new("git");
-        c.arg("-C").arg(dir).args(["-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "commit.gpgsign=false"]);
+        c.arg("-C").arg(dir).args(["-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "commit.gpgsign=false"]);
         // LFS would keep a copy of every staged file inside the repository
         c.args(["-c", "filter.lfs.clean=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]).args(args);
         c.env("GIT_OBJECT_DIRECTORY", self.tmp.join("objects")).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.objects);
