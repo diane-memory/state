@@ -1132,9 +1132,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             if !hold {
                 context = deliver_for(engine, &agent, 4, Some(&focus));
                 let command = shell_command(&input).unwrap_or_default();
-                let note = if let Some(i) = info.as_ref().filter(|_| failure.is_some() && runs_code(&command)) {
+                let note = if let Some(place) = failure.as_ref().and_then(|_| code_run(engine, &command, &cwd)) {
                     // tests that fail in a shared folder may fail for what the others have half done
-                    unfinished_note(engine, &agent, &i.toplevel, "failure").map(|n| format!("{n} They may be why this failed."))
+                    unfinished_note(engine, &agent, &place, "failure").map(|n| format!("{n} They may be why this failed."))
                 } else {
                     // (an agent whose CLI shows nothing before a call hears it here)
                     git_work(engine, &command, &cwd).filter(|(verb, _)| verb == "status" || verb == "add").and_then(|(_, place)| commit_note(engine, &agent, &place))
@@ -1208,19 +1208,29 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     reply(&event, &context)
 }
 
+/// The commands of a shell line, each with the folder it runs in (`cd ../shop && npm test`).
+fn commands_in(cmd: &str, cwd: &str) -> Vec<(std::path::PathBuf, Vec<String>)> {
+    let mut dir = std::path::PathBuf::from(cwd);
+    let mut out = Vec::new();
+    for seg in shell_segments(&strip_heredocs(cmd)) {
+        if seg[0] == "cd" {
+            dir = dir.join(seg.get(1).map(String::as_str).unwrap_or("~"));
+        } else {
+            out.push((dir.clone(), seg));
+        }
+    }
+    out
+}
+
 /// The git command in a shell line that shows, takes or throws away what is changed in a folder:
 /// its verb and that folder (`cd ../shop && git commit`, `git -C ../shop commit`).
 fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
-    let mut dir = std::path::PathBuf::from(cwd);
-    for seg in shell_segments(cmd) {
-        if seg[0] == "cd" {
-            dir = dir.join(seg.get(1)?);
-        }
+    for (dir, seg) in commands_in(cmd, cwd) {
         let mut words = seg.iter().skip_while(|w| w.contains('=')).map(|w| w.as_str());
         if words.next() != Some("git") {
             continue;
         }
-        let mut at = dir.clone();
+        let mut at = dir;
         while let Some(w) = words.next() {
             match w {
                 "-C" => at = at.join(words.next()?),
@@ -1234,10 +1244,15 @@ fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
     None
 }
 
-/// Whether a command runs the project's code or checks it, so that it can fail for what is in it.
-fn runs_code(cmd: &str) -> bool {
+/// The folder where a command runs the project's code or checks it, so that it can fail for what
+/// is in it.
+fn code_run(engine: &Engine, cmd: &str, cwd: &str) -> Option<String> {
     const RUN: &[&str] = &["npm", "npx", "pnpm", "yarn", "bun", "deno", "node", "tsc", "jest", "vitest", "cargo", "go", "make", "just", "pytest", "python", "python3", "tox", "uv", "ruff", "mypy", "mvn", "gradle", "gradlew", "dotnet", "rspec", "rake", "bundle", "mix", "phpunit", "swift", "zig", "ctest", "bazel"];
-    shell_segments(cmd).iter().any(|seg| seg.iter().find(|w| !w.contains('=')).is_some_and(|w| RUN.contains(&w.rsplit('/').next().unwrap_or(w))))
+    // (`CI=1 timeout -k 5 60 npm test`)
+    let before = |w: &str| w.contains('=') || w.starts_with('-') || w.starts_with(|c: char| c.is_ascii_digit()) || matches!(w, "timeout" | "time" | "env" | "nice");
+    let runs = |seg: &[String]| seg.iter().find(|w| !before(w)).is_some_and(|w| RUN.contains(&w.rsplit('/').next().unwrap_or(w)));
+    let (dir, _) = commands_in(cmd, cwd).into_iter().find(|(_, seg)| runs(seg))?;
+    Some(engine.git_info(&dir.to_string_lossy())?.toplevel)
 }
 
 fn commit_note(engine: &Engine, agent: &str, place: &str) -> Option<String> {

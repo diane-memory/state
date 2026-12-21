@@ -225,6 +225,12 @@ fn a_test_that_fails_in_a_shared_folder_names_the_others_edits() {
     let said = failed("ana", "npm test 2>&1 | tail -5");
     assert!(said.contains("not yours: src/list.js") && said.contains("may be why this failed"), "{said}");
     assert!(!failed("ben", "npm test").contains("src/list.js"), "his own edit is not news to him");
+    // the folder is the one the tests ran in
+    s.start("cleo", "shop");
+    let there = format!("cd {} && npm test", s.dir("w1"));
+    assert!(!failed("cleo", &there).contains("Uncommitted"), "ben has nothing in w1");
+    assert!(!failed("cleo", "cat > run.sh <<'EOF'\nnpm test\nEOF\nfalse").contains("Uncommitted"), "text written to a file is no command");
+    assert!(failed("cleo", "CI=1 timeout -k 5 60 npm test").contains("src/list.js"));
 }
 
 #[test]
