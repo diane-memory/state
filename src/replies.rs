@@ -442,9 +442,7 @@ pub fn attention(items: &[Value], all: bool, url: &str) -> String {
                     "" => String::new(),
                     d => format!(" — {}", crate::reactor::clip(d, 300)),
                 };
-                // a task's and a note's title are an agent's words, the others State's
-                let title = if ["note:", "blocked:"].iter().any(|p| str(i, "id").starts_with(p)) { quote(str(i, "title")) } else { str(i, "title").to_string() };
-                format!("{title}{detail}{}", if id.is_empty() { String::new() } else { format!(" ({id})") })
+                format!("{}{detail}{}", str(i, "title"), if id.is_empty() { String::new() } else { format!(" ({id})") })
             }).collect()
         };
         let max = if all { usize::MAX - 1 } else if list[0]["severity"] == "info" { 5 } else { 8 };
