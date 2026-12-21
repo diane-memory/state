@@ -152,6 +152,10 @@ pub fn read(offered: &Value, all: &Value, name: &str, args: &Value) -> Result<Ca
         let got = if unused.is_empty() { String::new() } else { format!(" (it does not take {})", unused.join(", ")) };
         return Err(format!("{tool} needs {}{got}. {}", missing.join(" and "), example(&tool)));
     }
+    // without a name it releases all: a name under a word it does not know must not mean that
+    if tool == "state_release" && !unused.is_empty() && empty("ids") && empty("resources") {
+        return Err(format!("state_release does not take {}, and without ids or resources it would release all you hold: nothing was released. For example: state_release {{\"resources\":[\"package-lock.json\"]}}", crate::words::line(&unused.join(", "), 200)));
+    }
     Ok(Call { tool, args: Value::Object(out), unused, json })
 }
 
@@ -384,6 +388,9 @@ mod tests {
         let e = err("state_claim", json!({"resources": ["a.lock"], "mode": "write"}));
         assert!(e.contains("exclusive | shared"), "{e}");
         assert!(err("state_claim", json!({"resources": ["a.lock"], "ttl_s": "long"})).contains("whole number"));
+        // a release that names something this way must not let go of everything
+        let e = err("state_release", json!({"lock": "package-lock.json"}));
+        assert!(e.contains("does not take lock") && e.contains("nothing was released"), "{e}");
         assert!(call("state_sync", json!({"format": "json"})).unwrap().json);
     }
 
