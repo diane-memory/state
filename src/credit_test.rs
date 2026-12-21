@@ -270,6 +270,7 @@ fn a_renamed_file_is_gone_from_its_old_path() {
     l.read("b", "b", "src/page.js");
     l.sh("a", "a", "git mv src/api.js src/prices.js");
     assert_eq!((l.api("api.js"), l.told("b").len()), (vec![Some(id("a"))], 1), "{:?}", l.told("b"));
+    assert!(l.told("b")[0].contains("src/prices.js exports all it did") && !l.told("b")[0].contains("removed"), "{:?}", l.told("b"));
     l.sh("a", "a", "git commit -qam 'Move'");
     assert_eq!(l.api("api.js").len(), 1);
 }

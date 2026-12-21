@@ -840,6 +840,16 @@ fn news_to(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &s
     cc.news(mine.as_ref(), now.as_ref(), after)
 }
 
+/// Where a file that is gone went: the one file of that copy that exports what it did.
+fn moved_to(idx: &Index, res: &str, cc: &ContractChange) -> Option<String> {
+    let wt = cc.worktree.as_deref()?;
+    if cc.removed.is_empty() || !cc.exports.is_empty() || idx.get(res, wt).is_some() {
+        return None;
+    }
+    let mut to = idx.files.iter().filter(|(r, m)| r.as_str() != res && m.get(wt).map(|f| cc.removed.iter().all(|x| f.exports.contains(x))).unwrap_or(false));
+    to.next().filter(|_| to.next().is_none()).map(|(r, _)| r.clone())
+}
+
 /// Tell `recipient` what an author changed in the public API of `res`, as far as its own copy does
 /// not have it: once, and again when a later edit of the same change asks something more. Opens a
 /// dependency conflict when they build on it.
@@ -873,7 +883,10 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     if harmless && told.is_some() && waiting.is_none() {
         return;
     }
-    let diff = summarize_diff(&removed, &added);
+    let diff = match moved_to(idx, res, cc) {
+        Some(to) => format!("the file is gone, and {} exports all it did", short(&to)),
+        None => summarize_diff(&removed, &added),
+    };
     let by = cc.agent.as_deref().map(|a| s.agent_label(a)).unwrap_or("someone".into());
     let place = if cc.branch.is_empty() { branch_of(s, cc.worktree.as_deref()) } else { format!("on branch {}", cc.branch) };
     let read = how == "read";

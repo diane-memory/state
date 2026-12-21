@@ -947,12 +947,14 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
             check.extend(out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
         }
     }
-    // files that are gone come first, and are told of before the others are read again: a file
-    // that imports one of them no longer leads to it then, and nobody would know whom to tell
+    // files that are gone are told of before the others are read again: a file that imports one of
+    // them no longer leads to it then, and nobody would know whom to tell. New files come before
+    // that: a file that is gone may have moved to one.
     let (gone, there): (Vec<&String>, Vec<&String>) = check.iter().partition(|rel| std::fs::symlink_metadata(Path::new(&root).join(rel)).is_err());
-    let first = gone.len();
-    for (i, rel) in gone.into_iter().chain(there).enumerate() {
-        if i == first && !bodies.is_empty() && engine.commit("git", None, std::mem::take(&mut bodies)).is_err() {
+    let (known, new): (Vec<&String>, Vec<&String>) = there.into_iter().partition(|rel| gone.is_empty() || engine.index.read().unwrap().get(&file_res(&w.info.repo, rel), &dir).is_some());
+    let told = new.len() + gone.len();
+    for (i, rel) in new.into_iter().chain(gone).chain(known).enumerate() {
+        if i == told && !bodies.is_empty() && engine.commit("git", None, std::mem::take(&mut bodies)).is_err() {
             return;
         }
         let res = file_res(&w.info.repo, rel);
