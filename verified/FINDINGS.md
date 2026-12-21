@@ -49,6 +49,8 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 20 | The table takes any claim an event carries | relies on every writer | 561c8ad |
 | 21 | A key right after a letter beyond ASCII was kept | secret kept | 19d4dfd |
 | 22 | Two session families could share a key, and with it a lock | wrong result | 78fdb61 |
+| 23 | An invisible character before `human` let an agent go by the human's name | open to misuse | 2f454a0 |
+| 24 | An edge could speak for paths that name another machine | rule not exact | 2f454a0 |
 
 ## The findings
 
@@ -324,6 +326,56 @@ the key from the kind as agent ids keep it (letters, digits, `_`), which holds n
 against the protocol showed it made `claude-code` and `claudecode` one family, which ID-4 doesn't,
 so it was replaced before commit. Found while listing what feeds the routing proof,
 before a proof of the key was written: stating it showed the separator could occur in the parts.
+
+### 23. An invisible character before `human` let an agent go by the human's name
+
+Only operators may use the identities `human`, `supervisor`, `the human` and `the supervisor`
+(protocol ID-6), as a kind, an agent, or whom a note is from: the dashboard and every agent show
+them as the person, and an agent token or a call without the operator key using one is refused.
+`reserved` decided it on the id trimmed of Unicode white space and lowercased in ASCII. A
+character that is not white space but shows as nothing passed: a zero-width space (U+200B), a
+word joiner (U+2060), a soft hyphen (U+00AD), a byte-order mark (U+FEFF), before the word or
+inside it; so did punctuation inside it.
+
+*Input.* An agent token's call with `agent` set to `\u200bhuman` (or `hu\u00adman`, `h-u-m-a-n`)
+was allowed: the agent is listed, and its notes signed, under a name that reads as the human's.
+It gets no operator's powers (`is_operator` reads the exact word), but a person reading the
+dashboard or an agent reading a note can't tell it from the human. Raised when this round was
+planned (`trim` strips white space only) and confirmed before the fix: the old `reserved` passes
+every invisible character in front of `human`.
+
+*Fix.* `reserved` now reads only an id's ASCII letters and digits, lowercased, and every other
+byte is left out: an id is reserved exactly when that word begins with `human`, `supervisor`,
+`thehuman` or `thesupervisor`. Every id reserved before still is (tested on 200,000 ids built of
+the words, their parts, every Unicode white space, punctuation and invisible characters), and no
+character that is not an ASCII letter or digit, on every Unicode character, before the word or
+inside it, makes it pass. It is now a byte loop Rattle proves (`guarantees/identities`), where
+before it stayed tested because Rattle has no `str::to_ascii_lowercase` (2f454a0). Letters of other
+scripts that look like Latin ones (Cyrillic `һ`, fullwidth `ｈ`) are not covered: they are
+letters, not formatting, and which ones look alike is a matter of fonts.
+
+### 24. An edge could speak for paths that name another machine
+
+A path in a cloud workspace is written `<edge>:/path`, and which machine an agent lives on is
+read back by `edge_of`: what comes before the first `:/` (protocol ID-7). Guarantee 5's rule took
+"on this machine" as "starts with `<edge>:`", which is not the same thing: the edge `a` could
+push an `agent_seen` with the working directory `a:b:/home/x`, and index entries and git facts
+for the worktree `a:b:/home/x`, which `edge_of` puts on the machine `a:b`. Token names made over
+the API are slugs (letters, digits, `-`), so no machine is called `a:b` unless an admin made the
+token from the server's command line, which took any name, `/` included; and a name with a `/`
+made a machine whose agents `edge_of` put on no machine at all.
+
+*Input.* With tokens `a` and `a:b` (the second made with `state cloud token`), the edge `a`
+pushes `agent_seen` for `codex-x` in `a:b:/home/x`: it is admitted, and `codex-x` now belongs to
+the machine `a:b`.
+
+*Fix.* An edge's prefix is now `<edge>:/`, made by `identities::machine`, and every check of the
+edge's paths goes through the proved `push::on` and the new `push::describes` (`manifest` and
+`files`), where `edge::push` had its own `starts_with` for git facts and index entries. A token's
+name must be a machine's: not empty, no `/` (`identities::is_machine`). Rattle proves that, for
+such a name `e`, a path starts with `<e>:/` exactly when `edge_of` names `e`, and that no path
+names two machines (`under_machine`, `edge_unique`), so guarantees 1 and 5 read "this machine"
+the same way (2f454a0). Found while connecting `edge_of` to guarantee 5, where the two notions met.
 
 ## Smaller notes, no fix needed
 

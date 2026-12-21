@@ -1,14 +1,14 @@
 # Rattle: next steps
 
-Where things stand on 2026-12-20: guarantees 0 to 3 and 5 to 9 are proved in Rattle on the
-functions State runs (2 for every step State takes on its lock table, a table read from a snapshot
+Where things stand on 2026-12-21: guarantees 0 to 3 and 5 to 9 are proved in Rattle on the
+functions State runs (1 with who is reserved and which machine an agent is on; 2 for every step State takes on its lock table, a table read from a snapshot
 included; 3 from how a session's work and claims link it to a file to who is told, and which
 sessions are one family; 6 for every secret of the formats State knows, from the text's characters
 to the bytes hidden); 4 (replay) is tested on a recorded log of each vintage. Every release reruns
 the proofs (`tools/prove.sh`, `verified/PROVED`, the release workflow), and State's protocol is
 written down in `spec/` with a conformance suite in `conformance/` that CI runs on both profiles.
-The sixth round was merged into `dev` and released in v0.2.0. The seventh round (`REPORT.md`) was
-merged into `dev` and goes out with the next release. The steps below are in the order to take
+The sixth round was released in v0.2.0; the seventh and eighth rounds (`REPORT.md`) go into `dev`
+and out with the next release after v0.2.0. The steps below are in the order to take
 them; each says what done looks like.
 
 ## 1. Publish what is done
@@ -52,6 +52,10 @@ lookup, and one rule for whether a token works. What is left, each tested and no
   copy can't bring into Rattle (State, `Engine` and the event types it reads are serde types behind
   a mutex), where the proof would add little over the routing test's 120 random workspaces.
 - **Guarantee 4:** not provable while `apply` works on `BTreeMap`s and serde.
+- **Guarantee 1:** done in the eighth round for `reserved` (a byte loop over the id's ASCII
+  letters and digits, finding 23) and `edge_of` (`guarantees/identities`). Left, and staying
+  tested: the glue in `authorize` (which agent a call speaks as, the bindings), for the reasons of
+  guarantee 5 below. Not covered by design: letters of other scripts that look like Latin ones.
 
 ## 4. Prove more of State
 
@@ -75,7 +79,9 @@ property test: Rattle has no regular expressions), tasks, deadlocks and wake. Wh
   type, read through `Engine::read`, a closure over a mutex. Rattle has `BTreeMap` with contracts
   at the pinned commit, but not these types, so no verbatim copy can be made, and a rewritten one
   would leave the same gathering trusted. The one decision inside it, whose claim a renewal is,
-  now compares the proved family keys.
+  now compares the proved family keys. Done in the eighth round: the machine's prefix
+  (`identities::machine`, `<edge>:/`), proved to agree with `edge_of` (finding 24), and the check
+  on git facts, index entries, `manifest` and `files` (`push::on`, `push::describes`).
 
 ## 5. From guarantees to a standard (first version done)
 
@@ -87,8 +93,9 @@ specification and the suite alone; and a version 0.2 that drops what 0.1 marks d
 ## 6. Upstream
 
 Things Rattle lacked that cost us workarounds, worth reporting to its authors as feature requests
-(not bug reports): `str::to_ascii_lowercase` (so `reserved` stays tested, not proved), and the
-UTF-8 invariant of `&str` arguments in a function's goals. `BTreeMap` has contracts at the pinned
+(not bug reports): `str::to_ascii_lowercase` (`reserved` is now a byte loop over
+`u8::to_ascii_lowercase`, which Rattle has), and the UTF-8 invariant of `&str` arguments in a
+function's goals. `BTreeMap` has contracts at the pinned
 commit (`get`, `insert`, `iter`, `values`); what keeps State's fold and its gathering code out of
 Rattle is serde and the mutex around State, not the map.
 A short note on how State used Rattle may also be welcome as an example of outside use.

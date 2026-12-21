@@ -6,6 +6,7 @@
 //!   admin    — operator + managing tokens
 //! Tokens are stored only as SHA-256 hashes.
 
+use crate::identities::{edge_of, reserved};
 use crate::access::{self, Access, Refusal};
 use crate::engine::Engine;
 use crate::model::Body;
@@ -356,6 +357,10 @@ impl Accounts {
         if !["agent", "operator", "admin"].contains(&role) {
             return Err("role must be agent, operator or admin".into());
         }
+        // a token's name is a machine's ("<name>:/path"): `identities::edge_of` reads it back
+        if !crate::identities::is_machine(name) {
+            return Err("a token's name names a machine (\"<name>:/path\"): it can't be empty or hold a '/'".into());
+        }
         if !self.workspace_exists(ws) {
             return Err(format!("no workspace {ws}"));
         }
@@ -653,17 +658,6 @@ fn gate_sync(c: &Cloud, ws: &str, headers: &HeaderMap, _q: &HashMap<String, Stri
     }
     let e = c.engine(ws).map_err(|m| deny(StatusCode::NOT_FOUND, &m))?;
     Ok((e, info))
-}
-
-/// Identities only operators (people, or a supervisor they run) may use.
-pub fn reserved(id: &str) -> bool {
-    let id = id.trim().to_ascii_lowercase();
-    id.starts_with("human") || id.starts_with("supervisor") || id.starts_with("the human") || id.starts_with("the supervisor")
-}
-
-/// The machine an agent lives on, from its "<edge>:<path>" working directory.
-fn edge_of(cwd: &str) -> Option<&str> {
-    cwd.split_once(":/").map(|(e, _)| e).filter(|e| !e.is_empty() && !e.contains('/'))
 }
 
 /// Drops from an edge's push the sessions whose family another token holds (`Cloud::bind_family`).

@@ -38,6 +38,7 @@ mod hooks;
 mod hub;
 mod localauth;
 mod locktable;
+mod identities;
 mod index;
 mod mcp;
 mod memory;
@@ -64,6 +65,8 @@ mod e2e_test;
 mod locks_test;
 #[cfg(test)]
 mod access_test;
+#[cfg(test)]
+mod identities_test;
 #[cfg(test)]
 mod locktable_test;
 #[cfg(test)]

@@ -79,9 +79,12 @@ def an_edge_speaks_only_for_its_machine(srv):
         seen(edge, srv.uniq("codex-away"), srv.uniq("s"), cwd="/home/someone/else"),
         seen(edge, other.id, other.session),
         seen(edge, "human", srv.uniq("s")),
+        seen(edge, "\u200bhuman", srv.uniq("s")),
+        # "<edge>:beside:/…" is on the machine "<edge>:beside" (ID-7), not under "<edge>:/"
+        seen(edge, srv.uniq("codex-beside"), srv.uniq("s"), cwd=f"{edge}:beside:/home/dev/app"),
         {"type": "intention", "agent": other.id, "text": "speak for another", "source": "declared"},
     ]}])
-    expect(r.ok and r.result["refused"] == 5, f"push: {r!r}")
+    expect(r.ok and r.result["refused"] == 7, f"push: {r!r}")
     expect(r.result["seen"] == [me], f"seen: {r.result}")
     evs = srv.events_since(before)
     kinds = [e["body"]["type"] for e in evs if e["actor"] == me]
