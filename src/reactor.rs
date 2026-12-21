@@ -420,16 +420,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 };
                 h * 2 + if d.starts_with("file:") { 0 } else { 1 }
             };
-            let offer = |a: String, d: &String, via: &String, how: &'static str, affected: &mut BTreeMap<String, (String, String, &'static str)>| {
-                // the author's session and its subagents made the change (those in the same copy)
-                if agent.as_deref().map(|b| one_party(s, b, cc.worktree.as_ref(), &a, s.agents.get(&a).and_then(|x| x.worktree.as_ref()))).unwrap_or(false) {
-                    return;
-                }
-                let better = affected.get(&a).map(|(od, _, oh)| rank(d, how) < rank(od, oh)).unwrap_or(true);
-                if better {
-                    affected.insert(a, (d.clone(), via.clone(), how));
-                }
-            };
+            let asks = crate::contracts::asks(&cc.removed, &cc.added, &cc.exports);
             // every agent's link through each dependent and through the file itself; it is linked
             // to the change when `routing::reaches` says so, through its strongest link
             let mut links: BTreeMap<String, (Vec<(&String, &String, &'static str)>, &'static str)> = BTreeMap::new();
@@ -452,11 +443,19 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 if !crate::routing::reaches(&dep_hows, file_how, same) {
                     continue;
                 }
-                for (d, via, how) in through {
-                    offer(a.clone(), d, via, how, &mut affected);
+                // the author's session and its subagents made the change (those in the same copy)
+                let place = s.agents.get(&a).and_then(|x| x.worktree.as_ref());
+                if agent.as_deref().is_some_and(|b| one_party(s, b, cc.worktree.as_ref(), &a, place)) {
+                    continue;
                 }
-                if !file_how.is_empty() && crate::routing::offered_for_the_file(file_how, same) {
-                    offer(a, resource, &itself, file_how, &mut affected);
+                // of the files that depend on it, the strongest link that uses what changed, if any
+                let mut through = through;
+                through.sort_by_key(|(d, _, how)| rank(d, how));
+                let uses = |(d, via, _): &&(&String, &String, &str)| concerned(s, idx, resource, d, via, &a, &asks);
+                let dep = if through.len() > 1 { through.iter().find(uses) } else { None }.or(through.first()).copied();
+                let own = (!file_how.is_empty() && crate::routing::offered_for_the_file(file_how, same)).then_some((resource, &itself, file_how));
+                if let Some((d, via, how)) = dep.into_iter().chain(own).min_by_key(|(d, _, how)| rank(d, how)) {
+                    affected.insert(a, (d.clone(), via.clone(), how));
                 }
             }
             let mut told = Vec::new();
@@ -966,7 +965,9 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
         return;
     }
     let key = cc.key(res);
-    if out.iter().any(|b| matches!(b, Body::Notified { n } if n.agent == recipient && n.key == key)) {
+    // (of several files of theirs, one that uses what changed says more than one that does not)
+    let said = out.iter().position(|b| matches!(b, Body::Notified { n } if n.agent == recipient && n.key == key));
+    if said.is_some_and(|i| !matches!(&out[i], Body::Notified { n } if n.severity == "info")) {
         return;
     }
     // who read the file in this folder after it changed has the new version
@@ -1005,8 +1006,11 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     // how a handler makes its answer is read off its code: a reason to look, not a break for sure
     let answers = !(removed.is_empty() && added.is_empty()) && removed.iter().chain(&added).all(|l| l.starts_with("answer "));
     let harmless = if asks.is_empty() { !(answers && heard) } else { dep != res && !concerned(s, idx, res, dep, via, recipient, &asks) };
-    if harmless && told.is_some() && waiting.is_none() {
+    if harmless && (said.is_some() || told.is_some() && waiting.is_none()) {
         return;
+    }
+    if let Some(i) = said {
+        out.remove(i);
     }
     let diff = match moved_to(idx, res, cc) {
         Some(to) => format!("the file is gone, and {} exports all it did", short(&to)),

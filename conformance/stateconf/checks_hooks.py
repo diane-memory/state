@@ -328,6 +328,24 @@ def an_added_export_asks_nothing(srv):
         repo.close()
 
 
+@check("G-ROUTE-4", profiles=("local",), needs=("shared_fs",))
+def news_names_the_file_that_uses_what_changed(srv):
+    users = "export function load(id: string): void {}\nexport function count(%s): number {}\n"
+    repo = Repo(srv, ["a", "u"], files={"server/users.ts": users % ""})
+    try:
+        A, B = repo.agent("claude", "a"), repo.agent("codex", "u")
+        for rel, name in (("web/src/A.tsx", "load"), ("web/src/B.tsx", "count")):
+            repo.write("u", rel, f"import {{ {name} }} from '../../server/users';\n{name}();\n")
+            B.hook("PostToolUse", tool_name="Write", tool_use_id=rel, tool_input={"file_path": repo.path("u", rel)})
+        before = srv.version()
+        repo.write("a", "server/users.ts", users % "org: string")
+        A.hook("PostToolUse", tool_name="Edit", tool_use_id="a1", tool_input={"file_path": repo.path("a", "server/users.ts")})
+        told = [n for n in contract_notes(srv, before, "server/users.ts") if n["agent"] == B.id]
+        expect(len(told) == 1 and told[0]["severity"] != "info" and told[0]["refs"][1].endswith("web/src/B.tsx"), f"a change that breaks the second of two files: {told}")
+    finally:
+        repo.close()
+
+
 @check("HOOK-12", "HOOK-13", profiles=("local",), needs=("shared_fs",))
 def sessions_in_one_folder_hear_whose_unfinished_edits_are_there(srv):
     repo = Repo(srv, ["a", "u"])

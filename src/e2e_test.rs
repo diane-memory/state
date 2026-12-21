@@ -431,6 +431,25 @@ fn a_change_of_what_a_file_does_not_use_is_no_work_for_it() {
     assert!(status == "resolved" && note.contains("calls `countUsers` with the arguments it takes"), "{status} {note}");
 }
 
+/// Of several files of one agent that depend on the changed one, the news is about one that uses
+/// what changed.
+#[test]
+fn news_of_a_change_names_the_file_that_uses_it() {
+    let two = "export function loadUser(id: string): User {}\nexport function countUsers(org: string): number {}\n";
+    let f = users_and_page("one-of-two", "import { loadUser } from '../../server/users';\nloadUser('1');\n");
+    edit(&f, "codex", "web/src/stats.ts", "import { countUsers } from '../../server/users';\ncountUsers();\n");
+    edit(&f, "claude", "server/users.ts", two);
+    let (told, problem) = heard(&f);
+    assert!(matches!(&told[..], [(level, text)] if level == "warn" && text.contains("stats.ts")), "{told:?}");
+    assert_eq!(problem.expect("a problem").0, "open");
+    // also for whoever plans to change both after it
+    hook(&f.engine, "codex", "s-late", &f.u, json!({"hook_event_name": "SessionStart"}));
+    let late = crate::hooks::agent_id("codex", "s-late");
+    crate::rpc::call(&f.engine, "intent.set", &json!({"agent": late, "text": "both pages", "resources": ["web/src/page.ts", "web/src/stats.ts"]})).unwrap();
+    let told: Vec<String> = f.engine.read(|s| s.notifications.values().filter(|n| n.agent == late && n.kind == "contract_changed").map(|n| n.text.clone()).collect());
+    assert!(matches!(&told[..], [text] if text.contains("stats.ts") && text.contains("it has to match")), "{told:?}");
+}
+
 #[test]
 fn a_dependency_problem_closes_when_the_file_is_fine() {
     // the page stops importing the module

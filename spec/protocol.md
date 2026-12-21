@@ -796,9 +796,10 @@ stands.
   member that whoever builds or implements a type must now give (a field of a struct whose fields
   are all public, a field of a record without a default, a function of a trait or an abstract
   method without a body, an argument of a constructor) asks something, and so does everything
-  the server cannot tell apart. A change asks nothing **of an agent** whose dependent file uses
-  nothing of what it asks something about, as far as the names in its text and the routes it calls
-  show; where the server does not know them, it asks. News that asks
+  the server cannot tell apart. A change asks nothing **of an agent** when none of the
+  dependent files that link it to `res` uses anything of what it asks something about, as far as
+  the names in their text and the routes they call show; where the server does not know them, it
+  asks. News that asks
   nothing of the recipient MUST NOT be sent as `high` and MUST NOT open a `dependency` conflict.
 - **[G-ROUTE-5]** News names as removed or changed only what the author removed or changed, never
   what the recipient's copy has and the author's does not. News of a change in another worktree
