@@ -81,6 +81,10 @@ fn an_agent_cannot_replace_the_humans_decision() {
     // the human may replace their own
     t.call("human", "decision.record", json!({"title": "Use MySQL", "supersedes": h}));
     assert_eq!(t.status(&h), "superseded");
+    // what an agent decided before becomes the human's when the human says it too
+    let theirs = t.decide(&a, "Ship on Friday", "ship", "friday");
+    let r = t.call("human", "decision.record", json!({"title": "Ship on Friday"}));
+    assert!(r["id"] != json!(theirs) && t.news(&a).contains("Your human decided: \"Ship on Friday\""), "{r}");
 }
 
 #[test]
@@ -225,4 +229,35 @@ fn a_message_to_who_has_left_says_where_it_is_read() {
     assert!(sent["text"].as_str().unwrap().contains("session ended 0 min ago") && sent["text"].as_str().unwrap().contains("state_remember"), "{sent}");
     assert!(t.e.read(|s| s.pending_for(&b).iter().any(|n| n.text.contains("Order.total"))), "it waits for the session to be resumed");
     assert!(t.ask(&a, "note.send", json!({"to": "nobody", "text": "x"})).unwrap_err().contains("Working now"));
+}
+
+#[test]
+fn what_two_projects_decide_is_no_disagreement() {
+    let t = Team::new("projects");
+    let (shop, blog, blog2) = (t.agent("shop", "shop", true), t.agent("blog", "blog", true), t.agent("blog2", "blog", true));
+    let one = t.decide(&shop, "Use Postgres", "db", "postgres");
+    t.decide(&blog, "Use SQLite", "db", "sqlite");
+    assert!(t.e.read(|s| s.conflicts.is_empty()));
+    assert!(!t.news(&shop).contains("[act]") && !t.news(&blog).contains("[act]"));
+    t.news(&blog2);
+    // nor is one project's decision there already because the other has it
+    let r = t.call(&blog, "decision.record", json!({"title": "Use Postgres", "rationale": "it grew"}));
+    assert!(r["id"] != json!(one) && t.news(&blog2).contains("Use Postgres"), "{r}");
+    // on one and the same thing they do disagree
+    for (who, how) in [(&shop, "json"), (&blog, "xml")] {
+        t.call(who, "decision.record", json!({"title": format!("Orders are {how}"), "rationale": "r", "topic": "orders", "choice": how, "scope": ["api:/orders"]}));
+    }
+    assert!(t.news(&shop).contains("[act]"));
+}
+
+#[test]
+fn what_several_say_at_once_is_recorded_once() {
+    for k in 0..5 {
+        let t = Team::new(&format!("once{k}"));
+        let who: Vec<String> = (0..8).map(|i| t.agent(&format!("a{i}"), "lab", i == 0)).collect();
+        for (method, p) in [("decision.record", json!({"title": "Use X", "rationale": "r"})), ("memory.remember", json!({"title": "X is slow", "body": "seen twice"}))] {
+            std::thread::scope(|s| for w in &who { s.spawn(|| t.call(w, method, p.clone())); });
+        }
+        assert_eq!(t.e.read(|s| (s.decisions.len(), s.memories.len())), (1, 1));
+    }
 }

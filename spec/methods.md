@@ -208,17 +208,22 @@ severity `high`, on which it should stop waiting. A sign of life.
 
 Result `{id, conflicts: [string]}`, or `{id, duplicate: true}` when an active decision already says
 this (M-DEC-1). Appends `decision_recorded`; the reactor marks a superseded decision `superseded`
-and opens a `contradiction` conflict for an active decision with the same topic and another choice.
-It closes that conflict when either decision stops being active. Errors: `title` missing;
+and opens a `contradiction` conflict for an active decision with the same topic and another choice
+that concerns the same agents (M-DEC-4). It closes that conflict when either decision stops being
+active. Errors: `title` missing;
 `supersedes` unknown, or an operator's decision (M-DEC-3).
 - **[M-DEC-1]** The id is `d<base36 seq>`; recording the same title again answers the first id
   with `duplicate: true` and appends nothing. A `topic`, `choice` or `scope` that the first one
   does not have, or a title that differs in a word, a number or a letter, makes it another
   decision. With `supersedes` naming another active decision, the first one stands and that other
   becomes `superseded`: `{id, duplicate: true, superseded: <its id>}`, and `decision_status` is
-  appended.
+  appended. Of several callers that record one decision at the same moment, one records it. An
+  operator who says what an agent decided records a decision of their own.
 - **[M-DEC-3]** An operator's decision is changed by operators only: `decision.record` with
   `supersedes` naming it, from anyone else, is refused and appends nothing.
+- **[M-DEC-4]** Two decisions are duplicates or contradict each other only if they concern the same
+  agents: their authors work in one repository or, outside any, in one folder or a folder inside
+  it; or an operator made one of them; or their scopes share a resource.
 
 ### `decision.status` — operator. Durable.
 Params: `id`, `status` (required: `active`, `superseded`, `revoked` or `rejected`). Result

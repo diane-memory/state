@@ -1,10 +1,10 @@
 //! Decisions and notes as agents use them: recording one, finding them again, and hearing of
 //! those the others wrote. What makes two of them the same, and the search, are in `memory.rs`.
 
-use crate::engine::{short, Engine};
+use crate::engine::{short, Committed, Engine};
 use crate::memory;
 use crate::model::*;
-use crate::reactor::{clip, is_operator};
+use crate::reactor::{clip, colleagues, is_operator};
 use crate::rpc::{caller, list, ps, req, res_list, R};
 use crate::words::quote;
 use serde_json::{json, Value};
@@ -29,45 +29,51 @@ pub fn decide(engine: &Arc<Engine>, p: &Value) -> R {
     let topic = ps(p, "topic").map(|s| s.trim().to_lowercase());
     let choice = ps(p, "choice").map(|s| s.to_string());
     let scope = res_list(engine, &agent, p, "scope");
-    // the same decision recorded twice (e.g. by the slow path and by the agent) is one decision;
-    // with another topic, choice or scope it says something the first one does not
-    let standing = engine.read(|s| {
-        let says = |d: &Decision| {
-            memory::same(&d.title, &title)
-                && (topic.is_none() || d.topic == topic)
-                && choice.as_ref().map(|c| d.choice.as_ref().is_some_and(|o| memory::same(o, c))).unwrap_or(true)
-                && scope.iter().all(|r| d.scope.contains(r))
-        };
-        s.decisions.values().find(|d| d.status == "active" && old.as_ref().map(|o| o.id != d.id).unwrap_or(true) && says(d)).map(|d| d.id.clone())
-    });
-    if let Some(id) = standing {
-        // the winner of a disagreement, recorded before: it stands, and the other one goes
-        if let Some(o) = &old {
-            if o.status == "active" {
-                engine.commit(&agent, None, vec![Body::DecisionStatus { id: o.id.clone(), status: "superseded".into(), by: Some(id.clone()) }])?;
-            }
-            return Ok(json!({"id": id, "duplicate": true, "superseded": o.id}));
-        }
-        return Ok(json!({"id": id, "duplicate": true}));
-    }
     // what replaces a decision is about the same topic, or its disagreements would go unnoticed
-    let topic = topic.or_else(|| old.as_ref().and_then(|o| o.topic.clone()));
-    let choice = choice.or_else(|| old.as_ref().filter(|o| memory::same(&o.title, &title)).and_then(|o| o.choice.clone()));
+    let inherited = topic.clone().or_else(|| old.as_ref().and_then(|o| o.topic.clone()));
     let d = Decision {
         id: String::new(),
-        title,
+        title: title.clone(),
         rationale: ps(p, "rationale").unwrap_or("").to_string(),
-        topic,
-        choice,
-        scope,
+        topic: inherited,
+        choice: choice.clone().or_else(|| old.as_ref().filter(|o| memory::same(&o.title, &title)).and_then(|o| o.choice.clone())),
+        scope: scope.clone(),
         evidence: list(p, "evidence"),
         status: "active".into(),
-        supersedes: old.map(|o| o.id),
+        supersedes: old.as_ref().map(|o| o.id.clone()),
         by: agent.clone(),
         created: now_ms(),
         history: vec![],
     };
-    let c = engine.commit(&agent, None, vec![Body::DecisionRecorded { decision: d }])?;
+    // the same decision recorded twice (e.g. by the slow path and by the agent) is one decision;
+    // with another topic, choice or scope it says something the first one does not. Another
+    // project's is not this one's, and an agent's does not stand in for the human's.
+    let says = |s: &State, d: &Decision| {
+        memory::same(&d.title, &title)
+            && (topic.is_none() || d.topic == topic)
+            && choice.as_ref().is_none_or(|c| d.choice.as_ref().is_some_and(|o| memory::same(o, c)))
+            && scope.iter().all(|r| d.scope.contains(r))
+            && (is_operator(&d.by) || !is_operator(&agent))
+            && (!scope.is_empty() || colleagues(s, &d.by, &agent))
+    };
+    let mut standing = None;
+    // looked up and recorded in one step: several agents may say it at the same moment
+    let events = engine.commit_if(&agent, |s| {
+        standing = s.decisions.values().find(|d| d.status == "active" && old.as_ref().is_none_or(|o| o.id != d.id) && says(s, d)).map(|d| d.id.clone());
+        match (&standing, &old) {
+            (None, _) => vec![Body::DecisionRecorded { decision: d }],
+            // the winner of a disagreement, recorded before: it stands, and the other one goes
+            (Some(id), Some(o)) if o.status == "active" => vec![Body::DecisionStatus { id: o.id.clone(), status: "superseded".into(), by: Some(id.clone()) }],
+            _ => vec![],
+        }
+    })?;
+    if let Some(id) = standing {
+        return Ok(match old {
+            Some(o) => json!({"id": id, "duplicate": true, "superseded": o.id}),
+            None => json!({"id": id, "duplicate": true}),
+        });
+    }
+    let c = Committed { events, duplicate: false };
     let id = c.first_id("decision");
     let conflicts: Vec<String> = c.events.iter().filter_map(|e| if let Body::ConflictOpened { conflict } = &e.body { Some(format!("{} {}", conflict.id, conflict.title)) } else { None }).collect();
     Ok(json!({"id": id, "conflicts": conflicts}))
@@ -93,20 +99,15 @@ pub fn remember(engine: &Arc<Engine>, p: &Value) -> R {
     let title = clip(req(p, "title")?, 120);
     let body = clip(ps(p, "body").unwrap_or(""), 1200);
     let anchors: Vec<Anchor> = res_list(engine, &agent, p, "anchors").iter().map(|r| anchor_now(engine, &agent, r)).collect();
-    let dup = engine.read(|s| memory::find_duplicate(s.memories.values().filter(|m| m.live()), &title, &body).map(|m| m.id.clone()));
-    if let Some(id) = dup {
-        engine.commit(&agent, None, vec![Body::MemoryConfirmed { id: id.clone(), agent: agent.clone(), anchors }])?;
-        return Ok(json!({"id": id, "merged": true}));
-    }
     let m = Memory {
         id: String::new(),
         fingerprint: memory::fingerprint(&title, &body),
-        title,
-        body,
+        title: title.clone(),
+        body: body.clone(),
         keywords: list(p, "keywords"),
         // `kind` here is deprecated (spec M-MEM-2): it also names the caller's kind
         kind: ps(p, "note_kind").or_else(|| ps(p, "kind")).unwrap_or("fact").to_string(),
-        anchors,
+        anchors: anchors.clone(),
         derived_from: list(p, "derived_from"),
         status: "active".into(),
         status_reason: None,
@@ -116,8 +117,17 @@ pub fn remember(engine: &Arc<Engine>, p: &Value) -> R {
         created: now_ms(),
         updated: now_ms(),
     };
-    let c = engine.commit(&agent, None, vec![Body::MemoryStored { memory: m }])?;
-    Ok(json!({"id": c.first_id("memory"), "merged": false}))
+    let mut known = None;
+    // (as with decisions: several may find out the same thing at the same moment)
+    let events = engine.commit_if(&agent, |s| {
+        known = memory::find_duplicate(s.memories.values().filter(|m| m.live()), &title, &body).map(|m| m.id.clone());
+        vec![match &known {
+            Some(id) => Body::MemoryConfirmed { id: id.clone(), agent: agent.clone(), anchors },
+            None => Body::MemoryStored { memory: m },
+        }]
+    })?;
+    let merged = known.is_some();
+    Ok(json!({"id": known.or_else(|| Committed { events, duplicate: false }.first_id("memory")), "merged": merged}))
 }
 
 /// What a session was shown of the team's knowledge, so that it is not shown it again. In memory

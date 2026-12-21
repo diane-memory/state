@@ -200,6 +200,32 @@ def the_humans_decision_is_the_humans(srv):
     expect(srv.snapshot()["state"]["decisions"][d]["status"] == "superseded", "an operator could not replace it")
 
 
+@check("M-DEC-1", "M-DEC-3")
+def the_human_may_say_what_an_agent_decided(srv):
+    op, a = Operator(srv), srv.agent()
+    title = srv.uniq("Ship on Friday")
+    d = srv.ok("decision.record", {"title": title}, a)["id"]
+    h = srv.ok("decision.record", {"title": title}, op)["id"]
+    expect(h != d, "the human's decision is still the agent's to change")
+    r = srv.rpc("decision.record", {"title": srv.uniq("Ship on Monday"), "supersedes": h}, a, validate=False)
+    expect(r.status == 400, f"an agent replaced it: {r!r}")
+
+
+@check("M-DEC-4")
+def two_projects_decide_for_themselves(srv):
+    a, b = srv.agent(cwd=f"/conformance/{srv.uniq('shop')}"), srv.agent(cwd=f"/conformance/{srv.uniq('blog')}")
+    topic, res = srv.uniq("db"), srv.uniq("api:/orders")
+    said = lambda who, choice, **p: srv.ok("decision.record", {"title": f"{topic} is {choice}", "topic": topic, "choice": choice, **p}, who)
+    one = said(a, "postgres")
+    r = said(b, "sqlite")
+    expect(not r["conflicts"], f"another project's choice is called a disagreement: {r}")
+    r = said(b, "postgres")
+    expect(r["id"] != one["id"], f"another project's decision stands in for this one's: {r}")
+    said(a, "json", scope=[res])
+    r = said(b, "xml", scope=[res])
+    expect(r["conflicts"], f"two choices for one resource: {r}")
+
+
 @check("M-DEC-1")
 def superseding_and_contradicting(srv):
     a, b = srv.agent(), srv.agent()

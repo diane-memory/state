@@ -150,6 +150,11 @@ pub fn together(s: &State, by: &str, a: &Agent) -> bool {
     a.repo.as_ref() == repo && (repo.is_some() || inside(&a.cwd, cwd) || inside(cwd, &a.cwd))
 }
 
+/// The same for two authors. Whoever State does not know, or no longer, counts as one of them.
+pub fn colleagues(s: &State, one: &str, other: &str) -> bool {
+    is_operator(one) || !s.agents.contains_key(one) || s.agents.get(other).is_none_or(|a| together(s, one, a))
+}
+
 /// Whom a decision concerns: the agents whose work it governs. One that names no files concerns
 /// everyone its author works with; a human's, everyone.
 fn audience(s: &State, idx: &Index, d: &Decision, now: Ms) -> BTreeSet<String> {
@@ -604,6 +609,10 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             if let Some(topic) = &d.topic {
                 for o in s.decisions.values() {
                     if o.id == d.id || o.status != "active" || o.topic.as_ref() != Some(topic) || Some(&o.id) == d.supersedes.as_ref() {
+                        continue;
+                    }
+                    // two projects may choose differently, unless both decide on one thing
+                    if !colleagues(s, &o.by, &d.by) && !o.scope.iter().any(|r| d.scope.contains(r)) {
                         continue;
                     }
                     let (Some(theirs), Some(choice)) = (&o.choice, &d.choice) else { continue };
