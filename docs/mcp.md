@@ -29,7 +29,7 @@ What was done in a period, per agent, in a few lines: files changed, public API 
 
 ### `state_overview`
 
-Who else is working here, on what, what is claimed, open tasks, conflicts, active decisions and key knowledge.
+The workspace as it concerns you: who else is working here and on what, what is claimed, open tasks, conflicts, active decisions and key knowledge.
 
 No parameters.
 
