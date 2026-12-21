@@ -60,33 +60,60 @@ fn backup(path: &Path, dry: bool) {
     }
 }
 
-/// A missing or empty file reads as `{}`. A file we cannot parse (comments, trailing commas, a
-/// half-written file) is an error: State never rewrites what it could not read.
+/// A missing or empty file reads as `{}`. A file we cannot read or parse (comments, trailing
+/// commas, a half-written file) is an error: State never rewrites what it could not read.
 fn read_json(path: &Path) -> Result<Value, String> {
-    match std::fs::read_to_string(path) {
-        Err(_) => Ok(json!({})),
-        Ok(s) if s.trim().is_empty() => Ok(json!({})),
-        Ok(s) => serde_json::from_str(&s).map_err(|_| format!("{} is not plain JSON, left it alone", path.display())),
+    let left = |why: &str| format!("{} {why}, left it alone", path.display());
+    let text = match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => return Err(left(&format!("cannot be read ({e})"))),
+        Ok(s) => s,
+    };
+    if text.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    match serde_json::from_str(&text) {
+        Ok(v @ Value::Object(_)) => Ok(v),
+        Ok(_) => Err(left("is not a JSON object")),
+        Err(_) => Err(left("is not plain JSON (a comment or a trailing comma?)")),
     }
 }
 
+/// Only what changed is written anew: the rest of the file keeps its order and formatting.
 fn write_json(path: &Path, v: &Value, dry: bool) -> Result<(), String> {
     if dry {
         return Ok(());
     }
     backup(path, dry);
+    let e = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(d).map_err(e)?;
     }
-    std::fs::write(path, serde_json::to_string_pretty(v).unwrap() + "\n").map_err(|e| e.to_string())
+    std::fs::write(path, crate::keepjson::rewrite(&std::fs::read_to_string(path).unwrap_or_default(), v)).map_err(e)
 }
 
-fn ours(group: &Value) -> bool {
-    group["hooks"].as_array().map(|hs| hs.iter().any(is_ours)).unwrap_or(false) || is_ours(group)
-}
-
+/// Whether a hook command is State's: it runs `state-hook KIND` or `state hook KIND`.
 fn is_ours(h: &Value) -> bool {
-    h["command"].as_str().map(|c| c.contains("state-hook") || c.contains("' hook ")).unwrap_or(false)
+    let words: Vec<&str> = h["command"].as_str().unwrap_or("").split_whitespace().map(|w| w.trim_matches(['\'', '"']).rsplit('/').next().unwrap_or("")).collect();
+    words.contains(&"state-hook") || words.windows(2).any(|w| w == ["state", "hook"])
+}
+
+/// An event's hook groups without State's own hooks. A group that also holds someone else's stays.
+fn without_ours(groups: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    for g in groups.as_array().into_iter().flatten() {
+        let Some(hs) = g["hooks"].as_array().filter(|hs| hs.iter().any(is_ours)) else {
+            out.push(g.clone());
+            continue;
+        };
+        let rest: Vec<Value> = hs.iter().filter(|h| !is_ours(h)).cloned().collect();
+        if !rest.is_empty() {
+            let mut g = g.clone();
+            g["hooks"] = json!(rest);
+            out.push(g);
+        }
+    }
+    out
 }
 
 /// Antigravity: `~/.gemini/config/hooks.json` maps hook names to definitions; ours is "state".
@@ -122,13 +149,17 @@ fn merge_grok_hooks(path: &Path, add: bool, dry: bool) -> Result<bool, String> {
     if cfg["version"].is_null() && add {
         cfg["version"] = json!(1);
     }
-    if !cfg["hooks"].is_object() {
+    if cfg["hooks"].is_null() {
         if !add {
             return Ok(false);
         }
         cfg["hooks"] = json!({});
     }
-    for ev in ["sessionStart", "beforeSubmitPrompt", "preToolUse", "postToolUse", "afterFileEdit", "stop", "sessionEnd"] {
+    let events = ["sessionStart", "beforeSubmitPrompt", "preToolUse", "postToolUse", "afterFileEdit", "stop", "sessionEnd"];
+    if !cfg["hooks"].as_object().is_some_and(|o| events.iter().all(|e| o.get(*e).is_none_or(|v| v.is_array()))) {
+        return Err(format!("{} has hooks in a form State does not know, left it alone", path.display()));
+    }
+    for ev in events {
         let mut kept: Vec<Value> = cfg["hooks"][ev].as_array().cloned().unwrap_or_default().into_iter().filter(|h| !is_ours(h)).collect();
         if add {
             kept.push(json!({"command": hook_cmd("grok"), "timeout": 5}));
@@ -146,33 +177,60 @@ fn merge_grok_hooks(path: &Path, add: bool, dry: bool) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Add (or refresh) State's hook group for every event, keeping everyone else's.
-fn merge_hooks(cfg: &mut Value, kind: &str, add: bool) -> bool {
-    let events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"];
-    if !cfg["hooks"].is_object() {
-        if !add {
-            return false;
-        }
-        cfg["hooks"] = json!({});
+/// Claude Code's and Codex's hooks file: add (or refresh) State's group for every event, or take it
+/// out, keeping everyone else's hooks. Whether the file changed.
+fn wire_hooks(path: &Path, kind: &str, add: bool, dry: bool) -> Result<bool, String> {
+    let by_hand = |e| if add { format!("{e}; no hooks, so no news: fix the file and run this again, or run `{}` on {} by hand", hook_cmd(kind), EVENTS.join(", ")) } else { e };
+    let mut cfg = read_json(path).map_err(by_hand)?;
+    if !merge_hooks(&mut cfg, kind, add).map_err(|e| by_hand(format!("{} {e}, left it alone", path.display())))? {
+        return Ok(false);
     }
+    write_json(path, &cfg, dry)?;
+    Ok(true)
+}
+
+const EVENTS: [&str; 6] = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"];
+
+fn merge_hooks(cfg: &mut Value, kind: &str, add: bool) -> Result<bool, String> {
     let before = cfg["hooks"].clone();
-    for ev in events {
-        let list = cfg["hooks"][ev].as_array().cloned().unwrap_or_default();
-        let mut kept: Vec<Value> = list.into_iter().filter(|g| !ours(g)).collect();
+    if before.is_null() && !add {
+        return Ok(false);
+    }
+    let mut hooks = match &before {
+        Value::Null => serde_json::Map::new(),
+        Value::Object(o) if EVENTS.iter().all(|e| o.get(*e).is_none_or(|v| v.is_array())) => o.clone(),
+        _ => return Err("has hooks in a form State does not know".into()),
+    };
+    for ev in EVENTS {
+        let was = hooks.get(ev).cloned().unwrap_or(json!([]));
+        let mut g = json!({"hooks": [{"type": "command", "command": hook_cmd(kind), "timeout": 3}]});
+        if kind == "claude" && ev == "PreToolUse" {
+            g["matcher"] = json!("Write|Edit|MultiEdit|NotebookEdit|apply_patch|Bash");
+        }
+        let mut kept = without_ours(&was);
         if add {
-            let mut g = json!({"hooks": [{"type": "command", "command": hook_cmd(kind), "timeout": 3}]});
-            if kind == "claude" && ev == "PreToolUse" {
-                g["matcher"] = json!("Write|Edit|MultiEdit|NotebookEdit|apply_patch|Bash");
+            // already there: it keeps its place among the others
+            if was.as_array().is_some_and(|w| w.contains(&g) && w.len() == kept.len() + 1) {
+                continue;
             }
             kept.push(g);
         }
         if kept.is_empty() {
-            cfg["hooks"].as_object_mut().unwrap().remove(ev);
+            hooks.remove(ev);
         } else {
-            cfg["hooks"][ev] = Value::Array(kept);
+            hooks.insert(ev.into(), Value::Array(kept));
         }
     }
-    cfg["hooks"] != before
+    let after = Value::Object(hooks);
+    if after == before {
+        return Ok(false);
+    }
+    if !add && after == json!({}) {
+        cfg.as_object_mut().map(|o| o.remove("hooks"));
+    } else {
+        cfg["hooks"] = after;
+    }
+    Ok(true)
 }
 
 fn merge_mcp(path: &Path, args: &[&str], add: bool, dry: bool) -> Result<bool, String> {
@@ -183,8 +241,10 @@ fn merge_mcp(path: &Path, args: &[&str], add: bool, dry: bool) -> Result<bool, S
         return Ok(false);
     }
     if add {
-        if !cfg["mcpServers"].is_object() {
-            cfg["mcpServers"] = json!({});
+        match &cfg["mcpServers"] {
+            Value::Null => cfg["mcpServers"] = json!({}),
+            Value::Object(_) => {}
+            _ => return Err(format!("{} has MCP servers in a form State does not know, left it alone", path.display())),
         }
         cfg["mcpServers"]["state"] = want;
     } else if let Some(m) = cfg["mcpServers"].as_object_mut() {
@@ -202,46 +262,72 @@ fn run(cmd: &mut Command) -> bool {
 
 // ---------------------------------------------------------------- agents
 
+#[derive(Default)]
 struct Wired {
     name: &'static str,
-    what: Vec<String>,
-    note: Option<String>,
+    /// in place now (when unwiring: taken out)
+    what: Vec<&'static str>,
+    /// a dry run: what would be added
+    todo: Vec<&'static str>,
+    /// what did not work, or is left to the person
+    notes: Vec<String>,
+}
+
+impl Wired {
+    /// One part of the wiring: `Ok(true)` when it changed something.
+    fn part(&mut self, o: &Opts, add: bool, what: &'static str, r: Result<bool, String>) -> bool {
+        match r {
+            Ok(true) if o.dry => self.todo.push(what),
+            Ok(changed) if add || changed => self.what.push(what),
+            Ok(_) => {}
+            Err(e) => {
+                self.notes.push(e);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The agent gets State's news and can be held: its hooks are in place.
+    fn hears(&self) -> bool {
+        self.what.contains(&"hooks")
+    }
+
+    /// An MCP server the agent's own CLI keeps.
+    fn cli_mcp(&mut self, o: &Opts, add: bool, cli: &str, server: &str, mode: &str, present: bool) {
+        let what = if mode == "operator" { "operator MCP" } else { "MCP" };
+        if add == present {
+            self.part(o, add, what, Ok(false));
+            return;
+        }
+        let mut args = vec!["mcp", if add { "add" } else { "remove" }];
+        if cli == "claude" {
+            args.extend(["--scope", "user"]);
+        }
+        args.push(server);
+        let e = exe().to_string_lossy().to_string();
+        if add {
+            args.extend(["--", &e, "mcp", mode]);
+        }
+        let done = on_path(cli) && (o.dry || run(Command::new(cli).args(&args)));
+        let r = if done { Ok(true) } else { Err(format!("{} the MCP server with: {cli} {}", args[1], args.join(" "))) };
+        self.part(o, add, what, r);
+    }
 }
 
 fn wire_agents(o: &Opts, add: bool) -> Vec<Wired> {
     let h = home();
+    let app = |a: &str| Path::new("/Applications").join(a).exists();
     let mut out = Vec::new();
-    let e = exe();
-    let es = e.to_string_lossy().to_string();
 
     // Claude Code: global hooks in ~/.claude/settings.json, MCP at user scope
     if on_path("claude") || h.join(".claude").exists() {
-        let mut w = Wired { name: "Claude Code", what: vec![], note: None };
-        let p = h.join(".claude/settings.json");
-        match read_json(&p) {
-            Ok(mut cfg) => {
-                if merge_hooks(&mut cfg, "claude", add) {
-                    let _ = write_json(&p, &cfg, o.dry);
-                }
-                if add {
-                    w.what.push("hooks".into());
-                }
-            }
-            Err(e) => w.note = Some(e),
-        }
+        let mut w = Wired { name: "Claude Code", ..Default::default() };
+        w.part(o, add, "hooks", wire_hooks(&h.join(".claude/settings.json"), "claude", add, o.dry));
         let user = read_json(&h.join(".claude.json")).unwrap_or(json!({}));
-        for (name, mode, wanted) in [("state", "claude", true), ("state-operator", "operator", o.operator)] {
-            let present = user["mcpServers"][name].is_object();
-            if add && wanted && !present {
-                if on_path("claude") && (o.dry || run(Command::new("claude").args(["mcp", "add", "--scope", "user", name, "--", &es, "mcp", mode]))) {
-                    w.what.push(if mode == "operator" { "operator MCP".into() } else { "MCP".into() });
-                } else {
-                    w.note = Some(format!("add the MCP server with: claude mcp add --scope user {name} -- {es} mcp {mode}"));
-                }
-            } else if add && wanted && present {
-                w.what.push(if mode == "operator" { "operator MCP".into() } else { "MCP".into() });
-            } else if !add && present && on_path("claude") && !o.dry {
-                run(Command::new("claude").args(["mcp", "remove", "--scope", "user", name]));
+        for (server, mode, wanted) in [("state", "claude", true), ("state-operator", "operator", o.operator)] {
+            if wanted || !add {
+                w.cli_mcp(o, add, "claude", server, mode, user["mcpServers"][server].is_object());
             }
         }
         out.push(w);
@@ -249,75 +335,71 @@ fn wire_agents(o: &Opts, add: bool) -> Vec<Wired> {
 
     // Codex: global hooks in ~/.codex/hooks.json (approved once in its TUI), MCP in config.toml
     if on_path("codex") || h.join(".codex").exists() {
-        let mut w = Wired { name: "Codex", what: vec![], note: None };
-        let p = h.join(".codex/hooks.json");
-        match read_json(&p) {
-            Ok(mut cfg) => {
-                let changed = merge_hooks(&mut cfg, "codex", add);
-                if changed {
-                    let _ = write_json(&p, &cfg, o.dry);
-                }
-                if add {
-                    w.what.push("hooks".into());
-                    if changed {
-                        w.note = Some("approve the new hooks once in Codex: /hooks".into());
-                    }
-                }
-            }
-            Err(e) => w.note = Some(e),
+        let mut w = Wired { name: "Codex", ..Default::default() };
+        let r = wire_hooks(&h.join(".codex/hooks.json"), "codex", add, o.dry);
+        if add && r == Ok(true) {
+            w.notes.push("approve the new hooks once in Codex: /hooks".into());
         }
+        w.part(o, add, "hooks", r);
         // the operator server too, so that a person who runs the agents from Codex hears about them
         let toml = std::fs::read_to_string(h.join(".codex/config.toml")).unwrap_or_default();
-        for (name, mode, wanted) in [("state", "codex", true), ("state-operator", "operator", o.operator)] {
-            let present = toml.contains(&format!("[mcp_servers.{name}]")) || toml.contains(&format!("[mcp_servers.\"{name}\"]"));
-            let label = if mode == "operator" { "operator MCP" } else { "MCP" };
-            if add && wanted && !present {
-                if on_path("codex") && (o.dry || run(Command::new("codex").args(["mcp", "add", name, "--", &es, "mcp", mode]))) {
-                    w.what.push(label.into());
-                } else {
-                    w.note = Some(format!("add the MCP server with: codex mcp add {name} -- {es} mcp {mode}"));
-                }
-            } else if add && wanted {
-                w.what.push(label.into());
-            } else if !add && present && on_path("codex") && !o.dry {
-                run(Command::new("codex").args(["mcp", "remove", name]));
+        for (server, mode, wanted) in [("state", "codex", true), ("state-operator", "operator", o.operator)] {
+            if wanted || !add {
+                w.cli_mcp(o, add, "codex", server, mode, toml.contains(&format!("[mcp_servers.{server}]")) || toml.contains(&format!("[mcp_servers.\"{server}\"]")));
             }
         }
         out.push(w);
     }
 
     // Grok Build (formerly Cursor): hooks in ~/.cursor/hooks.json, MCP in ~/.cursor/mcp.json
-    if on_path("cursor") || h.join(".cursor").exists() || Path::new("/Applications/Cursor.app").exists() || Path::new("/Applications/Grok Build.app").exists() {
-        let mut w = Wired { name: "Grok Build", what: vec![], note: None };
-        match merge_grok_hooks(&h.join(".cursor/hooks.json"), add, o.dry) {
-            Ok(_) if add => w.what.push("hooks".into()),
-            Err(e) => w.note = Some(e),
-            _ => {}
-        }
-        match merge_mcp(&h.join(".cursor/mcp.json"), &["mcp", "grok"], add, o.dry) {
-            Ok(_) if add => w.what.push("MCP".into()),
-            Err(e) => w.note = Some(e),
-            _ => {}
-        }
+    if on_path("cursor") || h.join(".cursor").exists() || app("Cursor.app") || app("Grok Build.app") {
+        let mut w = Wired { name: "Grok Build", ..Default::default() };
+        w.part(o, add, "hooks", merge_grok_hooks(&h.join(".cursor/hooks.json"), add, o.dry));
+        w.part(o, add, "MCP", merge_mcp(&h.join(".cursor/mcp.json"), &["mcp", "grok"], add, o.dry));
         out.push(w);
     }
 
     // Antigravity (IDE, 2.0 and CLI share ~/.gemini/config/mcp_config.json)
-    if h.join(".gemini/antigravity").exists() || Path::new("/Applications/Antigravity.app").exists() || on_path("agy") {
-        let mut w = Wired { name: "Antigravity", what: vec![], note: None };
-        match merge_antigravity_hooks(&h.join(".gemini/config/hooks.json"), add, o.dry) {
-            Ok(_) if add => w.what.push("hooks".into()),
-            Err(e) => w.note = Some(e),
-            _ => {}
-        }
-        match merge_mcp(&h.join(".gemini/config/mcp_config.json"), &["mcp", "antigravity"], add, o.dry) {
-            Ok(_) if add => w.what.push("MCP".into()),
-            Err(e) => w.note = Some(e),
-            _ => {}
-        }
+    if h.join(".gemini/antigravity").exists() || app("Antigravity.app") || on_path("agy") {
+        let mut w = Wired { name: "Antigravity", ..Default::default() };
+        w.part(o, add, "hooks", merge_antigravity_hooks(&h.join(".gemini/config/hooks.json"), add, o.dry));
+        w.part(o, add, "MCP", merge_mcp(&h.join(".gemini/config/mcp_config.json"), &["mcp", "antigravity"], add, o.dry));
         out.push(w);
     }
     out
+}
+
+/// `state install REPO`: the same wiring for one repository only, in its own files.
+pub fn install(repo: &str) {
+    let repo = match std::fs::canonicalize(repo) {
+        Ok(p) if p.is_dir() => p,
+        _ => {
+            eprintln!("no such folder: {repo}");
+            std::process::exit(1)
+        }
+    };
+    let e = exe().display().to_string();
+    let mut failed = false;
+    println!("Wiring {}:", repo.display());
+    for (file, what, r) in [
+        (".claude/settings.json", "Claude Code's hooks", wire_hooks(&repo.join(".claude/settings.json"), "claude", true, false)),
+        (".mcp.json", "Claude Code's MCP server \"state\"", merge_mcp(&repo.join(".mcp.json"), &["mcp", "claude"], true, false)),
+        (".codex/hooks.json", "Codex's hooks (approve them once in Codex: /hooks)", wire_hooks(&repo.join(".codex/hooks.json"), "codex", true, false)),
+    ] {
+        match r {
+            Ok(true) => println!("  {file:<22} {what}: added"),
+            Ok(false) => println!("  {file:<22} {what}: already there"),
+            Err(e) => {
+                failed = true;
+                println!("  {file:<22} NOT WIRED: {e}");
+            }
+        }
+    }
+    println!("Your own Claude Code as operator (any folder):\n  claude mcp add --scope user state-operator -- {e} mcp operator");
+    println!("Codex MCP (once per machine):\n  codex mcp add state -- {e} mcp codex");
+    if failed {
+        std::process::exit(1)
+    }
 }
 
 // ---------------------------------------------------------------- the daemon
@@ -538,9 +620,16 @@ pub fn up(args: &[String]) {
     if wired.is_empty() {
         line("agents", "none found (Claude Code, Codex, Grok Build, Antigravity)");
     }
-    for w in &wired {
-        let what = if w.what.is_empty() { "not wired".to_string() } else { w.what.join(" + ") };
-        line(if std::ptr::eq(w, &wired[0]) { "agents" } else { "" }, &format!("{:<12} {what}{}", w.name, w.note.as_ref().map(|n| format!("  ({n})")).unwrap_or_default()));
+    for (i, w) in wired.iter().enumerate() {
+        let mut said = if w.what.is_empty() { vec![] } else { vec![w.what.join(" + ")] };
+        if !w.todo.is_empty() {
+            said.push(format!("would add {}", w.todo.join(" + ")));
+        }
+        if !w.hears() && !o.dry {
+            said.push("NO HOOKS".into());
+        }
+        line(if i == 0 { "agents" } else { "" }, &format!("{:<12} {}", w.name, said.join(", ")));
+        w.notes.iter().for_each(|n| line("", &format!("{:<12} - {n}", "")));
     }
     if let Some(u) = &cloud {
         line("cloud MCP", &format!("{u}/mcp  for agents without a machine (token: Add machine in the dashboard)"));
@@ -569,7 +658,9 @@ pub fn down(args: &[String]) {
     if unwire {
         let o = Opts { url: None, local: false, service: false, dry: false, operator: true, all: false };
         for w in wire_agents(&o, false) {
-            println!("  {:<12} unwired", w.name);
+            let what = if w.what.is_empty() { "nothing to remove".to_string() } else { format!("removed {}", w.what.join(" + ")) };
+            println!("  {:<12} {what}", w.name);
+            w.notes.iter().for_each(|n| println!("  {:<12} - {n}", ""));
         }
     } else {
         println!("Agents stay wired (their hooks do nothing while it is stopped). Remove them too: state down --unwire");

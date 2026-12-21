@@ -7,7 +7,7 @@ You do not have to open the dashboard to run a project with several agents. Add 
 In any folder:
 
 ```bash
-claude mcp add --scope user state -- state mcp operator
+claude mcp add --scope user state-operator -- state mcp operator
 ```
 
 The daemon (`state serve`) must be running on the same machine, or the machine must be connected to a workspace. See [Connect machines](connect.md).

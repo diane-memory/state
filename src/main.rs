@@ -43,6 +43,7 @@ mod localauth;
 mod locktable;
 mod identities;
 mod index;
+mod keepjson;
 mod mcp;
 mod memory;
 mod model;
@@ -284,7 +285,7 @@ fn main() {
                 }
             }
         }
-        Some("install") => install(args.get(1).map(|s| s.as_str()).unwrap_or(".")),
+        Some("install") => up::install(args.get(1).map(|s| s.as_str()).unwrap_or(".")),
         Some("bench") if args.get(1).map(|s| s == "swarm").unwrap_or(false) => swarm::run(&args[2..]),
         Some("bench") if args.get(1).map(|s| s == "chaos").unwrap_or(false) => chaos::run(&args[2..]),
         Some("bench") if args.get(1).map(|s| s == "scale").unwrap_or(false) => {
@@ -664,55 +665,4 @@ fn serve(cfg: hub::Config) {
         };
         axum::serve(listener, api::router(hub)).with_graceful_shutdown(shutdown).await.ok();
     });
-}
-
-fn install(repo: &str) {
-    let repo = std::fs::canonicalize(repo).unwrap_or_else(|_| PathBuf::from(repo));
-    let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "state".into());
-    // hooks run on every tool call: use the tiny dedicated binary when it sits next to this one
-    let hook_exe = std::env::current_exe().ok().map(|p| p.with_file_name("state-hook")).filter(|p| p.exists()).map(|p| p.to_string_lossy().to_string());
-    let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let hook = |kind: &str, ev: &str, matcher: Option<&str>| {
-        let cmd = match &hook_exe {
-            Some(h) => format!("{} {kind}", q(h)),
-            None => format!("{} hook {kind}", q(&exe)),
-        };
-        let mut h = serde_json::json!({"hooks": [{"type": "command", "command": cmd, "timeout": 3}]});
-        if let Some(m) = matcher {
-            h["matcher"] = serde_json::json!(m);
-        }
-        let _ = ev;
-        h
-    };
-    let events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"];
-    let mut claude = serde_json::Map::new();
-    let mut codex = serde_json::Map::new();
-    for ev in events {
-        let m = if ev == "PreToolUse" { Some("Write|Edit|MultiEdit|NotebookEdit|apply_patch|Bash") } else { None };
-        claude.insert(ev.into(), serde_json::json!([hook("claude", ev, m)]));
-        codex.insert(ev.into(), serde_json::json!([hook("codex", ev, None)]));
-    }
-    // Claude Code: merge into .claude/settings.json
-    let cdir = repo.join(".claude");
-    let _ = std::fs::create_dir_all(&cdir);
-    let sp = cdir.join("settings.json");
-    let mut settings: serde_json::Value = std::fs::read_to_string(&sp).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(serde_json::json!({}));
-    settings["hooks"] = serde_json::Value::Object(claude);
-    let _ = std::fs::write(&sp, serde_json::to_string_pretty(&settings).unwrap());
-    // MCP for Claude Code (.mcp.json)
-    let mp = repo.join(".mcp.json");
-    let mut mcpj: serde_json::Value = std::fs::read_to_string(&mp).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(serde_json::json!({"mcpServers": {}}));
-    mcpj["mcpServers"]["state"] = serde_json::json!({"command": exe, "args": ["mcp", "claude"]});
-    let _ = std::fs::write(&mp, serde_json::to_string_pretty(&mcpj).unwrap());
-    // Codex: project hooks
-    let xdir = repo.join(".codex");
-    let _ = std::fs::create_dir_all(&xdir);
-    let _ = std::fs::write(xdir.join("hooks.json"), serde_json::to_string_pretty(&serde_json::json!({"hooks": codex})).unwrap());
-    let hook_cmd = hook_exe.clone().unwrap_or(format!("{exe} hook"));
-    println!("wired {}:", repo.display());
-    println!("  .claude/settings.json  hooks -> {hook_cmd} claude");
-    println!("  .mcp.json              MCP server \"state\"");
-    println!("  .codex/hooks.json      hooks -> {hook_cmd} codex (approve once in Codex: /hooks)");
-    println!("Your own Claude Code as operator (any folder):\n  claude mcp add --scope user state -- {exe} mcp operator");
-    println!("Codex MCP (once per machine):\n  codex mcp add state -- {exe} mcp codex");
 }

@@ -16,7 +16,9 @@ sees. With `URL` it first connects this machine to a workspace on that server (`
 `state join` for a link with `#token=`) and shares the current repository with it; `--all` shares
 every repository. It prints where this repository goes and every workspace with its repositories.
 `--local` keeps the current repository on this machine. `--dry-run` shows the plan and changes
-nothing. Agent configs are only extended, and each file gets a `.before-state` copy the first time.
+nothing. Agent configs are only extended: everything else in them keeps its order and formatting,
+and each file gets a `.before-state` copy the first time. A file that is not plain JSON is left
+alone, and `state up` says that this agent has no hooks.
 
 ### `state down [--unwire]`
 
@@ -75,8 +77,10 @@ See [Connect machines](connect.md).
 
 Writes hooks and the MCP server into a repository (default: the current folder):
 `.claude/settings.json` (Claude Code hooks), `.mcp.json` (MCP server `state`), `.codex/hooks.json`
-(Codex hooks; approve them once in Codex with `/hooks`). Prints the commands to register your own
-agent as operator and Codex's MCP server.
+(Codex hooks; approve them once in Codex with `/hooks`). It adds State's entries and leaves the
+rest of each file as it is, with a `.before-state` copy the first time. A file it cannot read as
+plain JSON (a comment, a trailing comma) stays untouched: it says so and exits with 1. Prints the
+commands to register your own agent as operator and Codex's MCP server.
 
 ### `state mcp KIND`
 
@@ -85,7 +89,7 @@ a working agent; `operator` for your own assistant acting as you; `supervisor` f
 supervisor with its own identity. See [MCP reference](mcp.md).
 
 ```bash
-claude mcp add --scope user state -- state mcp operator
+claude mcp add --scope user state-operator -- state mcp operator
 codex mcp add state -- state mcp codex
 ```
 
