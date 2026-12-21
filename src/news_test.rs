@@ -150,9 +150,12 @@ fn the_other_worktree_hears_a_break_after_two_harmless_edits() {
     using(3);
     assert_eq!((news(&f, "ua").len(), problems(&f)), (0, 0));
     edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, tenant) {}\nexport function list() {}\nexport function foo(a, b) {}\n");
+    // the [fyi] did not use up the heads-up on the file: the next step on it brings the [check]
     let n = news(&f, "ua");
     assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("login(a, tenant)"), "{n:?}");
     assert_eq!(problems(&f), 1);
+    let out = read(&f, "ua", &f.u, "src/use.ts");
+    assert!(out.contains("[check]") && out.contains("login(a, tenant)"), "{out}");
 }
 
 #[test]
@@ -310,4 +313,11 @@ fn a_reader_of_a_dependent_is_not_its_author() {
     std::thread::sleep(std::time::Duration::from_millis(5));
     read(&f, "late", &f.a, "src/api.ts");
     assert_eq!(told(&f, "late"), vec![]);
+}
+
+#[test]
+fn a_function_is_shown_whole_and_a_type_by_its_fields() {
+    let diff = |a: &str, b: &str| crate::reactor::summarize_diff(&[a.to_string()], &[b.to_string()]);
+    assert_eq!(diff("export function list({ store })", "export function list({ config, store })"), "`export function list({ store })` is now `export function list({ config, store })`");
+    assert_eq!(diff("export interface User { name: string }", "export interface User { name: string; age: number }"), "User gained `age: number`");
 }

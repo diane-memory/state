@@ -58,8 +58,9 @@ pub fn subject(line: &str) -> &str {
             break;
         }
     }
-    // a Go method: its receiver is part of its name
-    let from = if l.starts_with("func (") { l.find(')').map(|i| i + 1).unwrap_or(0) } else { 0 };
+    // a method after its owner: `func (s *Store) Get(…)`, `impl Store: pub fn get(…)`
+    let owner = l.find(": ").filter(|i| l[..*i].rsplit("::").next().is_some_and(|o| o.starts_with("impl ") || o.starts_with("trait ")));
+    let from = if l.starts_with("func (") { l.find(')').map(|i| i + 1).unwrap_or(0) } else { owner.map(|i| i + 2).unwrap_or(0) };
     let end = l[from..].find(['(', '{', '<', '=', ':']).map(|i| from + i).unwrap_or(l.len());
     l[..end].trim()
 }
@@ -254,6 +255,7 @@ mod tests {
             ("pub(crate) fn login(a: &str) -> bool", "fn login"),
             ("pub struct Metrics.failed: AtomicU64", "struct Metrics.failed"),
             ("func (s *Store) Get(id string) error", "func (s *Store) Get"),
+            ("impl Store: pub fn get(&self, id: &str) -> Row", "impl Store: pub fn get"),
             ("route GET /api/users", "route GET /api/users"),
             ("def sales(query)", "def sales"),
         ] {

@@ -1036,7 +1036,8 @@ fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, out: &mut 
             let back: Vec<String> = cc.undone.keys().filter(knew).filter(|l| cc.exports.contains(l)).map(|l| format!("`{}` is as it was", clip(l, 90))).collect();
             let gone: Vec<String> = cc.undone.keys().filter(knew).filter(|l| !now.contains(crate::changes::subject(l))).map(|l| format!("`{}` is gone again", clip(l, 90))).collect();
             if !back.is_empty() || !gone.is_empty() {
-                let severity = if back.is_empty() { "info" } else { "warn" };
+                // in the same folder, code adapted to the change is broken now
+                let severity = if !back.is_empty() && same_copy(s, cc, a) { "high" } else { "info" };
                 let what = back.into_iter().chain(gone).collect::<Vec<_>>().join("; ");
                 out.push(notify(a, "contract_undone", severity, format!("{by}'s change to the public API of {} {} was taken back: {what}. If you adapted code to it, adapt it back.", short(res), branch_of(s, cc.worktree.as_deref())), vec![res.to_string()], format!("undone:{}", cc.key(res))));
             }

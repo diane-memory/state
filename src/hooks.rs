@@ -573,7 +573,8 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
     // went out as urgent or with a step on its file: the agent already knows that file is busy
     // (so is a file it already heard news about with an earlier step: one heads-up per file per
     // quiet period, however many branches change it; the rest comes with the digest)
-    let fresh = |n: &Notification| n.key.is_empty() || !recent.contains(&n.key);
+    // (an [fyi] does not use that up for news of the same subject that asks something)
+    let fresh = |n: &Notification| n.key.is_empty() || !recent.contains(&n.key) && !(n.severity == "info" && recent.contains(&format!("~{}", n.key)));
     let urgent = |n: &Notification| n.severity == "high" && fresh(n);
     let choose = |st: &State, delivered: &std::collections::HashSet<String>| {
         // (an [fyi] about a file does not use up its heads-up for a [check])
@@ -586,7 +587,7 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
             used <= room || used == n.text.chars().count()
         });
         let max = fit.count();
-        let mut told: Vec<String> = pending.iter().take(max).filter(|n| !n.key.is_empty()).map(|n| n.key.clone()).collect();
+        let mut told: Vec<String> = pending.iter().take(max).filter(|n| !n.key.is_empty()).map(|n| if n.severity == "info" { format!("~{}", n.key) } else { n.key.clone() }).collect();
         if !due {
             // news that went out with a step on its file: the file has had its heads-up
             told.extend(pending.iter().take(max).filter(|n| n.severity != "high").flat_map(|n| {
