@@ -81,6 +81,23 @@ def remote_mcp_takes_only_its_tools_and_their_parameters(srv):
     expect(held and other.id not in held and "human" not in held, f"the claim went to {held}")
 
 
+@check("MCP-9", profiles=("cloud",))
+def remote_mcp_answers_in_words(srv):
+    t, _ = srv.token("mcp", "agent")
+
+    def text(name, args):
+        r = mcp(srv, t, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        return ((r.json or {}).get("result") or {}).get("content", [{}])[0].get("text", "")
+
+    title = srv.uniq("Add retries")
+    calls = [("state_task", {"action": "create", "title": title}), ("state_claim", {"resources": [srv.uniq("db:words")]}), ("state_recall", {"query": title}), ("state_deps", {"resource": "src/none.ts"}), ("state_release", {})]
+    for name, args in calls:
+        got = text(name, args)
+        expect(got and not got.lstrip().startswith(("{", "[{")) and '":' not in got, f"{name} answers JSON: {got[:300]}")
+    raw = text("state_claim", {"resources": [srv.uniq("db:raw")], "format": "json"})
+    expect(json.loads(raw).get("granted") is True, f"format json: {raw[:300]}")
+
+
 def push(srv, token, batches):
     return http("POST", srv.url + "/v1/edge/push", {"batches": batches}, {"Authorization": f"Bearer {token}"})
 

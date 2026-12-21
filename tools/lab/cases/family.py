@@ -296,9 +296,9 @@ def shim(W):
         ids = {w.id(s) for s in w.subs}
         by = [b["agent"] for _, _, k, _, b in w.d.events() if k == "intention" and b["source"] == "declared"]
         hears = w.other.mcp("state_intend", {"text": "I take part5", "resources": ["src/part5.js"]})
-        task = json.loads(w.other.mcp("state_task", {"action": "create", "title": "Shared task"}).split("\n")[0])["id"]
-        claims = [w.subs[i].mcp("state_task", {"action": "claim", "id": task}).split("\n")[0] for i in (0, 1)]
-        locks = [w.subs[i].mcp("state_claim", {"resources": ["db:test"], "reason": f"sub {i} runs migrations"}).split("\n")[0] for i in (0, 1)]
+        task = json.loads(w.other.mcp("state_task", {"action": "create", "title": "Shared task", "format": "json"}).split("\n")[0])["id"]
+        claims = [w.subs[i].mcp("state_task", {"action": "claim", "id": task, "format": "json"}).split("\n")[0] for i in (0, 1)]
+        locks = [w.subs[i].mcp("state_claim", {"resources": ["db:test"], "reason": f"sub {i} runs migrations", "format": "json"}).split("\n")[0] for i in (0, 1)]
         agents = {a["id"]: a for a in rpc(w.d.url, "agents.list", {})}
         out["credit"] = {"intents_credited_to_their_subagent": f"{sum(b in ids for b in by)}/{len(by)}", "intents_still_visible": sum((a.get("intention") or {}).get("source") == "declared" for a in agents.values() if a["id"] != w.id(w.other)), "lead_status_while_they_work": agents[w.id(w.lead)]["status"], "outsider_told_part5_is_taken": "part5" in hears, "same_task_claimed_by_two": claims, "same_lock_granted_to_two": locks}
     with World(W, "sync") as w:  # a subagent calls state_sync: whose news does it get, and use up?

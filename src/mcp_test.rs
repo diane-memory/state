@@ -35,6 +35,7 @@ fn a_tool_call_speaks_for_its_own_session_only() {
     let got = codex(&f, "state_sync", json!({}));
     assert!(got.contains("drop it") && got.contains("claude"), "{got}");
     // whom a question is about is another matter
+    claude(&f, "state_decide", json!({"title": "Use cents", "rationale": "floats lose money"}));
     let got = claude(&f, "state_digest", json!({"agent": "codex"}));
     assert!(got.contains("codex") && !got.contains("- claude"), "{got}");
     assert!(claude(&f, "state_digest", json!({})).contains("- claude"));
@@ -48,4 +49,113 @@ fn a_name_that_is_not_a_tool_runs_nothing() {
         assert!(error && text.len() < 600, "{name}: {text}");
     }
     assert!(f.engine.read(|s| s.conflicts.is_empty() && s.claims.values().next().is_none()));
+}
+
+/// Thirty agents hit by one change, thirty unread notes, a decision: what a busy day leaves.
+fn busy(name: &str) -> Fixture {
+    use crate::model::{now_ms, Body, Conflict};
+    let f = fixture(name);
+    let (me, other) = f.engine.read(|s| (s.agents.values().find(|a| a.kind == "claude").unwrap().id.clone(), s.agents.values().find(|a| a.kind == "codex").unwrap().id.clone()));
+    let change = "`export function money(n: number): string` is now `export function money(n: number, cur: string): string`";
+    let hit = |i: usize| Body::ConflictOpened {
+        conflict: Conflict {
+            id: String::new(), key: format!("dep:shared:{i}"), kind: "dependency".into(), severity: "high".into(),
+            title: format!("claude · a's change to src/shared.ts may break codex · u{i}'s src/m{i}.ts"),
+            detail: format!("src/m{i}.ts imports, served by src/shared.ts (on branch a). Change: {change}"),
+            agents: vec![me.clone(), other.clone()], resources: vec!["file:shop/src/shared.ts".into()], refs: vec![],
+            status: "open".into(), created: now_ms(), resolved_by: None, resolution: None, resolved_at: None, check: None,
+        },
+    };
+    f.engine.commit(&me, None, (0..30).map(hit).collect()).unwrap();
+    f
+}
+
+#[test]
+fn a_change_that_hits_thirty_agents_is_told_once() {
+    let f = busy("mcp-busy");
+    let human = |name: &str, args: Value| call(&f, "human", &f.a, name, args).0;
+    for (what, text, max) in [
+        ("report", claude(&f, "state_report", json!({})), 2_500),
+        ("overview", claude(&f, "state_overview", json!({})), 1_500),
+        ("attention", human("state_attention", json!({})), 1_800),
+        ("agent", human("state_agent", json!({"id": "claude"})), 2_500),
+    ] {
+        assert!(text.len() < max && text.contains("may break 30 files") && text.contains("and 24 more"), "{what}, {} bytes: {text}", text.len());
+        assert!(text.matches("is now").count() <= 1, "{what} spells the change out again: {text}");
+    }
+    // everything needed to act on it is there, in calls a model can make
+    let text = human("state_attention", json!({}));
+    let ids: Vec<String> = f.engine.read(|s| s.conflicts.keys().cloned().collect());
+    assert!(ids.iter().all(|id| text.contains(id.as_str())) && text.contains("state_resolve id="), "{text}");
+    assert!(!text.contains("conflict.resolve") && !text.contains("note.send"), "{text}");
+    let text = human("state_resolve", json!({"ids": ids, "note": "callers updated"}));
+    assert_eq!(text, "Closed 30 problems.");
+    assert!(human("state_attention", json!({})).starts_with("Nothing needs attention"));
+}
+
+#[test]
+fn replies_are_sentences_with_the_next_step() {
+    let f = fixture("mcp-replies");
+    let no_json = |t: String| {
+        assert!(!t.contains("{\"") && !t.contains("file:") && !t.contains("[]"), "{t}");
+        t
+    };
+    let mine = |name: &str, args: Value| no_json(claude(&f, name, args));
+    let theirs = |name: &str, args: Value| no_json(codex(&f, name, args));
+    assert!(mine("state_claim", json!({"resources": ["package-lock.json"], "reason": "add zod"})).starts_with("Yours: package-lock.json (c"));
+    let t = theirs("state_claim", json!({"resources": ["package-lock.json"]}));
+    assert!(t.starts_with("Not granted: package-lock.json is held by claude") && t.contains("\"add zod\"") && t.contains("wait_s"), "{t}");
+    let t = mine("state_claim", json!({"resources": ["server/auth.ts"]}));
+    assert!(t.starts_with("Noted that you work on server/auth.ts") && t.contains("no lock"), "{t}");
+    assert!(mine("state_release", json!({"ids": ["c999"]})).starts_with("Nothing released: c999 is not claimed by you."));
+    assert!(mine("state_release", json!({})).starts_with("Released 2 claims."));
+    assert!(mine("state_release", json!({})).starts_with("You hold no claims."));
+
+    let t = mine("state_task", json!({"action": "create", "title": "Add retries"}));
+    let id = t.trim_start_matches("Created ").split('.').next().unwrap().to_string();
+    let t = mine("state_task", json!({"action": "claim", "id": id}));
+    assert!(t.starts_with(&format!("{id} is yours: \"Add retries\"")) && t.contains("status=done"), "{t}");
+    assert!(theirs("state_task", json!({"action": "claim", "id": id})).starts_with(&format!("Not claimed: {id} is claimed by claude")));
+    assert!(mine("state_task", json!({"action": "release", "id": id, "reason": "out of time"})).starts_with(&format!("{id} is open again.")));
+    assert!(mine("state_task", json!({"action": "get", "id": id})).contains("out of time"));
+    assert!(mine("state_task", json!({"action": "list", "status": "open"})).starts_with(&format!("1 task open:\n- {id} \"Add retries\"")));
+    assert!(mine("state_task", json!({"action": "list", "status": "done"})).starts_with("No task is done."));
+    assert!(call(&f, "claude", &f.a, "state_task", json!({"action": "claim", "id": "tzz"})).1, "no such task is an error");
+
+    assert!(mine("state_decide", json!({"title": "Use cents", "rationale": "floats lose money"})).starts_with("Recorded as d"));
+    assert!(mine("state_remember", json!({"title": "Tokens live an hour", "body": "The refresh job runs every 50 minutes.", "anchors": ["server/auth.ts"]})).starts_with("Saved as m"));
+    let t = mine("state_recall", json!({"query": "tokens hour"}));
+    assert!(t.contains("\"Tokens live an hour\"") && t.contains("server/auth.ts") && t.contains("50 minutes") && !t.contains("score"), "{t}");
+    assert!(mine("state_recall", json!({"query": "zebra"})).starts_with("No notes or decisions match \"zebra\""));
+    assert!(mine("state_deps", json!({"resource": "server/auth.ts"})).contains("server/auth.ts"));
+    let t = call(&f, "human", &f.a, "state_file", json!({"resource": "server/auth.ts"})).0;
+    assert!(no_json(t).starts_with("server/auth.ts"));
+
+    // names that fit no one say who there is
+    let (t, error) = call(&f, "claude", &f.a, "state_tell", json!({"to": "r7", "text": "x"}));
+    assert!(error && t.contains("Working now:") && t.contains("codex"), "{t}");
+    // scripts still get the daemon's JSON
+    let v: Value = serde_json::from_str(&claude(&f, "state_claim", json!({"resources": ["db:x"], "format": "json"}))).unwrap();
+    assert_eq!(v["granted"], true);
+}
+
+#[test]
+fn news_comes_once_with_a_reply() {
+    let f = fixture("mcp-once");
+    codex(&f, "state_tell", json!({"to": "claude", "text": "the form is yours"}));
+    let t = claude(&f, "state_intend", json!({"text": "Rework the form", "resources": ["web/src/main.tsx"]}));
+    assert_eq!(t.matches("the form is yours").count(), 1, "{t}");
+}
+
+#[test]
+fn a_message_says_who_got_it() {
+    let f = fixture("mcp-sent");
+    for sid in ["s-2", "s-3"] {
+        crate::e2e_test::hook(&f.engine, "codex", sid, &f.u, json!({"hook_event_name": "SessionStart"}));
+    }
+    let (t, error) = call(&f, "claude", &f.a, "state_tell", json!({"to": "codex", "text": "x"}));
+    assert!(error && t.contains("all_matching=true"), "{t}");
+    let t = claude(&f, "state_tell", json!({"to": "codex", "text": "x", "all_matching": true}));
+    assert!(t.starts_with("Sent to 3 agents: codex"), "{t}");
+    assert!(claude(&f, "state_tell", json!({"text": "x"})).starts_with("Sent to every active agent."));
 }

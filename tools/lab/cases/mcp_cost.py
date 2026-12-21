@@ -50,7 +50,7 @@ def team(url):
         s.start(f"Work package {i}: improve module m{i:02d} and its callers")
         ss.append(s)
     call = lambda i, tool, **args: ss[i].mcp(tool, args)
-    ident = lambda reply: json.loads(reply.split("\n\n")[0])["id"]
+    ident = lambda reply: json.loads(reply.split("\n")[0])["id"]
     for i, s in enumerate(ss):
         call(i, "state_intend", text=f"Rework m{i:02d}: new error handling and tests", resources=[f"src/m{i:02d}.ts"])
     for i, s in enumerate(ss):
@@ -125,7 +125,7 @@ with Daemon(W / "daemon") as d:
     w("release nothing", "state_release", ids=["c999"])
     w("task list", "state_task", action="list")
     w("task list done", "state_task", action="list", status="done")
-    tid = json.loads(me.mcp("state_task", {"action": "create", "title": "Probe two", "format": "json"}).split("\n\n")[0])["id"]
+    tid = json.loads(me.mcp("state_task", {"action": "create", "title": "Probe two", "format": "json"}).split("\n")[0])["id"]
     w("task create", "state_task", action="create", title="Probe task", detail="d")
     w("task claim", "state_task", action="claim", id=tid)
     w("task claim again", "state_task", action="claim", id="t1")

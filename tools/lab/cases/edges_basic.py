@@ -38,8 +38,8 @@ try:
         res = {}
         tid = c.rpc("task.create", {"title": f"job {i}", "kind": "human"})["id"]
         def go(who, s):
-            r = s.mcp("state_claim", {"resources": [f"migrations/{100+i}.sql"], "reason": "race"})
-            t = s.mcp("state_task", {"action": "claim", "id": tid})
+            r = s.mcp("state_claim", {"resources": [f"migrations/{100+i}.sql"], "reason": "race", "format": "json"})
+            t = s.mcp("state_task", {"action": "claim", "id": tid, "format": "json"})
             res[who] = ('"granted":true' in r.replace(" ", ""), '"claimed":true' in t.replace(" ", ""), r[:160], t[:160])
         ts = [threading.Thread(target=go, args=x) for x in (("a", a), ("b", b))]
         [t.start() for t in ts]; [t.join() for t in ts]

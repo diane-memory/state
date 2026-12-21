@@ -420,7 +420,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 Some(t) => {
                     let found = resolve_agents(engine, t);
                     if found.is_empty() {
-                        return Err(format!("no active agent matches '{t}'"));
+                        return Err(format!("no active agent matches '{t}'. Working now: {}", working(engine)));
                     }
                     if found.len() > 1 && !p.get("all_matching").and_then(|v| v.as_bool()).unwrap_or(false) {
                         let names: Vec<String> = engine.read(|s| found.iter().map(|a| format!("{a} ({})", s.agent_label(a))).collect());
@@ -429,10 +429,14 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                     found.into_iter().map(Some).collect()
                 }
             };
-            let n = targets.len();
+            let to = match &targets[..] {
+                [None] => "every active agent".to_string(),
+                [Some(one)] => engine.read(|s| s.agent_label(one)),
+                several => format!("{} agents: {}", several.len(), engine.read(|s| several.iter().flatten().map(|a| s.agent_label(a)).collect::<Vec<_>>().join(", "))),
+            };
             let bodies = targets.into_iter().map(|to| Body::Note { from: from.clone(), to, text: text.clone() }).collect();
             engine.commit(&actor, None, bodies)?;
-            Ok(json!({"ok": true, "text": format!("Sent to {}.", if n == 1 && ps(p, "to").is_some() { ps(p, "to").unwrap().to_string() } else { "every active agent".into() })}))
+            Ok(json!({"ok": true, "text": format!("Sent to {to}.")}))
         }
         "events.search" => {
             // the Activity page as text: stories that match a query, a type, an agent and a period
@@ -448,7 +452,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 "files" => Some(vec!["touched"]),
                 _ => None,
             };
-            let agent = about(p).and_then(|a| resolve_agents(engine, a).into_iter().next().or_else(|| engine.read(|s| s.agents.contains_key(a).then(|| a.to_string()))));
+            let agent = about(p).map(|a| one_agent(engine, a)).transpose()?;
             let q = ps(p, "query").unwrap_or("").to_lowercase();
             let evs = engine.history_before(u64::MAX / 2, 20_000);
             let lines = engine.read(|s| {
@@ -472,13 +476,13 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                         }
                     }
                 }
-                stories.into_iter().rev().filter(|x| x.4).take(40).map(|(_, ts, head, kids, _)| {
+                stories.into_iter().rev().filter(|x| x.4).map(|(_, ts, head, kids, _)| {
                     let hhmm = { let secs = ts / 1000; format!("{:02}:{:02} UTC", (secs / 3600) % 24, (secs / 60) % 60) };
-                    if kids.is_empty() { format!("- {hhmm} {head}") } else { format!("- {hhmm} {head}\n    → {}", kids.iter().take(4).cloned().collect::<Vec<_>>().join("\n    → ")) }
+                    if kids.is_empty() { format!("- {hhmm} {head}") } else { format!("- {hhmm} {head}\n    → {}", crate::replies::rows(told_once(&kids).iter().map(|k| crate::reactor::clip(k, 240)).collect(), 4).join("\n    → ")) }
                 }).collect::<Vec<_>>()
             });
             let url = format!("{}/#activity", dashboard_url());
-            Ok(json!({"text": if lines.is_empty() { "Nothing matches.".to_string() } else { format!("{} matching stor{} (newest first):\n{}\nOpen in the dashboard: {url}", lines.len(), if lines.len() == 1 { "y" } else { "ies" }, lines.join("\n")) }}))
+            Ok(json!({"text": if lines.is_empty() { "Nothing matches.".to_string() } else { format!("{} matching stor{} (newest first):\n{}\nOpen in the dashboard: {url}", lines.len(), if lines.len() == 1 { "y" } else { "ies" }, crate::replies::rows(lines, 20).join("\n")) }}))
         }
         "branch.report" => {
             // one branch, for an operator: verdict, commits ahead/behind, what is not committed
@@ -510,7 +514,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 None if behind > 0 => why.push(format!("{behind} commit(s) behind {base}")),
                 None => {}
             }
-            why.extend(open.iter().map(|t| format!("open problem: {t}")));
+            let titles: Vec<&str> = open.iter().map(String::as_str).collect();
+            why.extend(crate::replies::rows(crate::replies::by_cause(&titles).into_iter().map(|(_, t)| format!("open problem: {t}")).collect(), 6));
             let commits = |k: &str| log[k].as_array().map(|a| a.iter().map(|c| format!("  {} {}", &c["sha"].as_str().unwrap_or("")[..7.min(c["sha"].as_str().unwrap_or("").len())], c["subject"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
             let agent = w["agent"].as_str().map(|a| engine.read(|s| s.agent_label(a))).unwrap_or("nobody".into());
             let text = format!(
@@ -527,12 +532,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         }
         "digest" => {
             let mut q = p.clone();
-            q["agent"] = json!(about(p));
-            if let Some(a) = about(p) {
-                if let Some(id) = resolve_agents(engine, a).into_iter().next().or_else(|| engine.read(|s| s.agents.contains_key(a).then(|| a.to_string()))) {
-                    q["agent"] = json!(id);
-                }
-            }
+            q["agent"] = json!(about(p).map(|a| one_agent(engine, a)).transpose()?);
             let d = crate::view::digest(engine, &q);
             if ps(p, "format") == Some("text") {
                 Ok(json!({"text": d["text"]}))
@@ -577,21 +577,16 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             // `all`: what work that stopped left behind item by item, not one line per repository
             let items = if p["all"] == json!(true) { crate::view::attention_items(engine) } else { crate::view::attention(engine) };
             if ps(p, "format") == Some("text") {
-                let lines: Vec<String> = items.iter().map(|i| {
-                    let acts: Vec<String> = i["actions"].as_array().map(|a| a.iter().map(|x| format!("{} → {} {}", x["label"].as_str().unwrap_or(""), x["method"].as_str().unwrap_or(""), x["params"])).collect()).unwrap_or_default();
-                    format!("- [{}] {}: {}{}{}", i["severity"].as_str().unwrap_or(""), i["kind"].as_str().unwrap_or(""), i["title"].as_str().unwrap_or(""), i["detail"].as_str().filter(|d| !d.is_empty()).map(|d| format!(" — {d}")).unwrap_or_default(), if acts.is_empty() { String::new() } else { format!("\n    actions: {}", acts.join("; ")) })
-                }).collect();
-                Ok(json!({"text": if lines.is_empty() { "Nothing needs attention.".to_string() } else { format!("{} item(s) need attention:\n{}\nOpen in the dashboard: {}/#home", lines.len(), lines.join("\n"), dashboard_url()) }, "count": items.len()}))
+                Ok(json!({"text": crate::replies::attention(&items, p["all"] == json!(true), &dashboard_url()), "count": items.len()}))
             } else {
                 Ok(json!({"items": items}))
             }
         }
         "view.agent" => {
-            let id = match ps(p, "id") {
-                Some(i) => resolve_agents(engine, i).into_iter().next().or_else(|| engine.read(|s| s.agents.contains_key(i).then(|| i.to_string()))).ok_or(format!("no agent matches '{i}'"))?,
-                None => return Err("missing 'id'".into()),
-            };
-            Ok(crate::view::agent_view(engine, &id))
+            let id = one_agent(engine, req(p, "id")?)?;
+            let mut page = crate::view::agent_view(engine, &id);
+            page["url"] = json!(format!("{}/#agent/{id}", dashboard_url()));
+            Ok(page)
         }
         "view.file" => {
             let agent = caller(engine, p).unwrap_or_default();
@@ -714,76 +709,24 @@ pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
     })
 }
 
+/// The agent that a question is about: by id, by the name of one at work, or of one that ended.
+fn one_agent(engine: &Engine, q: &str) -> Result<String, String> {
+    let ended = |s: &State| s.agents.values().filter(|a| a.id == q || s.agent_label(&a.id).to_lowercase().contains(&q.to_lowercase())).max_by_key(|a| a.last_seen).map(|a| a.id.clone());
+    resolve_agents(engine, q).into_iter().next().or_else(|| engine.read(ended)).ok_or_else(|| format!("no agent matches '{q}'. Working now: {}", working(engine)))
+}
+
+/// The names an agent can be called by, for an answer to a name that fits none.
+fn working(engine: &Engine) -> String {
+    let names: Vec<String> = engine.read(|s| s.active_agents().map(|a| s.agent_label(&a.id)).collect());
+    if names.is_empty() { "nobody".into() } else { crate::replies::some(&names, 12) }
+}
+
 /// The whole project as text, for a human asking through their own agent.
 fn report(engine: &Arc<Engine>) -> String {
-    let snap = crate::view::snapshot(engine);
-    let mut out = Vec::new();
-    let v = snap["version"].as_u64().unwrap_or(0);
-    out.push(format!("Workspace v{v}"));
-    let agents: Vec<&Value> = snap["agents"].as_array().map(|a| a.iter().filter(|x| x["status"] != "ended").collect()).unwrap_or_default();
-    let label = |id: &Value| snap["labels"][id.as_str().unwrap_or("")].as_str().unwrap_or("?").to_string();
-    out.push(format!("\nAgents ({}):", agents.len()));
-    // with many agents, the busiest first and the rest counted: the report must fit a context
-    let mut agents = agents;
-    agents.sort_by_key(|a| (a["status"] != "active", std::cmp::Reverse(a["editing"].as_array().map(|e| e.len()).unwrap_or(0))));
-    let hidden = agents.len().saturating_sub(25);
-    agents.truncate(25);
-    for a in &agents {
-        let intent = a["intention"]["text"].as_str().map(|t| quote_to(t, 120)).unwrap_or("no stated intention".into());
-        let plan = a["intention"]["plan"].as_array().map(|p| {
-            let done = p.iter().filter(|x| x["status"] == "completed").count();
-            let now = p.iter().find(|x| x["status"] == "in_progress").and_then(|x| x["text"].as_str()).unwrap_or("");
-            if p.is_empty() { String::new() } else { format!(" | plan {done}/{}{}", p.len(), if now.is_empty() { String::new() } else { format!(", now: {now}") }) }
-        }).unwrap_or_default();
-        let editing: Vec<String> = a["editing"].as_array().map(|e| e.iter().take(5).filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-        out.push(format!("- {} [{}] on {}: {}{}{}", label(&a["id"]), a["status"].as_str().unwrap_or(""), a["branch"].as_str().unwrap_or("-"), intent, plan, if editing.is_empty() { String::new() } else { format!(" | editing {}", editing.join(", ")) }));
-    }
-    if hidden > 0 {
-        out.push(format!("- … and {hidden} more (the dashboard lists them all)"));
-    }
-    let links = snap["impact"]["links"].as_array().cloned().unwrap_or_default();
-    if !links.is_empty() {
-        out.push("\nWhere work meets:".into());
-        let mut seen = BTreeSet::new();
-        let total = links.len();
-        for l in links {
-            if seen.len() >= 20 {
-                out.push(format!("- … and {} more", total - seen.len()));
-                break;
-            }
-            let line = if l["same"] == json!(true) {
-                format!("- {} {} {}; {} {} it", l["a"].as_str().unwrap_or(""), l["how_a"].as_str().unwrap_or(""), l["r"].as_str().unwrap_or(""), l["b"].as_str().unwrap_or(""), if l["via"] == "read" { "has read" } else { "also edits" })
-            } else {
-                format!("- {} {} {}; {} {} {} which {}", l["a"].as_str().unwrap_or(""), l["how_a"].as_str().unwrap_or(""), l["r"].as_str().unwrap_or(""), l["b"].as_str().unwrap_or(""), l["how_b"].as_str().unwrap_or(""), l["d"].as_str().unwrap_or(""), l["via"].as_str().unwrap_or(""))
-            };
-            let chg = l["change"]["diff"].as_str().map(|d| format!(" (contract changed: {d})")).unwrap_or_default();
-            if seen.insert(line.clone()) {
-                out.push(format!("{line}{chg}"));
-            }
-        }
-    }
-    let section = |title: &str, key: &str, f: &dyn Fn(&Value) -> Option<String>| -> Vec<String> {
-        let items: Vec<String> = snap[key].as_array().map(|a| a.iter().filter_map(f).collect()).unwrap_or_default();
-        if items.is_empty() { vec![] } else { std::iter::once(format!("\n{title} ({}):", items.len())).chain(items.into_iter().take(12)).collect() }
-    };
-    out.extend(section("Open conflicts", "conflicts", &|c| (c["status"] == "open").then(|| format!("- {} {} — {}", c["id"].as_str().unwrap_or(""), c["title"].as_str().unwrap_or(""), c["detail"].as_str().unwrap_or("")))));
-    out.extend(section("Claims", "claims", &|c| Some(format!("- {} {} by {} ({})", c["id"].as_str()?, short(c["resource"].as_str()?), label(&c["agent"]), c["reason"].as_str().unwrap_or("")))));
-    out.extend(section("Open tasks", "tasks", &|t| ["open", "claimed", "blocked"].contains(&t["status"].as_str()?).then(|| format!("- {} [{}] {}{}", t["id"].as_str().unwrap_or(""), t["status"].as_str().unwrap_or(""), t["title"].as_str().unwrap_or(""), t["assignee"].as_str().map(|a| format!(" → {}", label(&json!(a)))).unwrap_or_default()))));
-    out.extend(section("Active decisions", "decisions", &|d| (d["status"] == "active").then(|| format!("- {} {}", d["id"].as_str().unwrap_or(""), d["title"].as_str().unwrap_or("")))));
-    out.extend(section("Notes to verify", "memories", &|m| (m["status"] == "stale").then(|| format!("- {} {} ({})", m["id"].as_str().unwrap_or(""), m["title"].as_str().unwrap_or(""), m["status_reason"].as_str().unwrap_or("")))));
-    out.extend(section("Uncommitted work", "worktrees", &|w| {
-        let n = w["dirty"].as_array()?.len();
-        (n > 0).then(|| format!("- {} ({}): {n} file(s)", w["name"].as_str().unwrap_or(""), w["branch"].as_str().unwrap_or("")))
-    }));
-    if let Ok(evs) = events(engine, &json!({"limit": 60})) {
-        let lines: Vec<String> = evs.as_array().map(|a| a.iter().filter(|e| !["notified", "worktree_state", "agent_state", "touched"].contains(&e["kind"].as_str().unwrap_or(""))).take(10).map(|e| format!("- {}", e["text"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
-        if !lines.is_empty() {
-            out.push("\nRecent:".into());
-            out.extend(lines);
-        }
-    }
-    out.push(format!("\nDashboard: {}", dashboard_url()));
-    out.join("\n")
+    let quiet = ["notified", "worktree_state", "agent_state", "touched"];
+    let evs = events(engine, &json!({"limit": 60})).unwrap_or_default();
+    let recent: Vec<String> = evs.as_array().into_iter().flatten().filter(|e| !quiet.contains(&e["kind"].as_str().unwrap_or(""))).take(10).map(|e| e["text"].as_str().unwrap_or("").to_string()).collect();
+    crate::replies::report(&crate::view::snapshot(engine), recent, &dashboard_url())
 }
 
 /// Where the dashboard lives, for links in answers to operators.
@@ -924,7 +867,11 @@ fn pending_text(engine: &Engine, agent: &str) -> Vec<String> {
 fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
     // reading must not consume anyone's messages
-    Ok(json!({"text": hooks::briefing_sized(engine, &agent, 30, 16_000), "version": engine.durable_seq()}))
+    let text = hooks::briefing_sized(engine, &agent, hooks::OVERVIEW_ROWS, 16_000);
+    // the first line tells a new session how to work with State; whoever asks has read it
+    let rest = text.split_once('\n').map(|x| x.1).unwrap_or("Nobody else is working here, and nothing is claimed, planned or decided yet.");
+    let me = if agent.is_empty() { String::new() } else { format!("You are {} ({agent}).\n", engine.read(|s| s.agent_label(&agent))) };
+    Ok(json!({"text": format!("{me}{rest}"), "version": engine.durable_seq()}))
 }
 
 /// Is this event relevant to `agent`? Significant kinds only; raw traces never appear here.
@@ -1013,6 +960,19 @@ pub fn describe(s: &State, ev: &Event) -> String {
     }
 }
 
+/// Lines of what happened, with the same news to several agents told once: "Told a, b and 27 more: …".
+fn told_once(lines: &[String]) -> Vec<String> {
+    let mut out: Vec<(Vec<String>, &str)> = Vec::new();
+    for l in lines {
+        let (who, text) = l.strip_prefix("Told ").and_then(|t| t.split_once(": ")).unwrap_or(("", l));
+        match out.iter_mut().find(|o| !who.is_empty() && !o.0.is_empty() && o.1 == text) {
+            Some(o) => o.0.push(who.to_string()),
+            None => out.push((if who.is_empty() { vec![] } else { vec![who.to_string()] }, text)),
+        }
+    }
+    out.into_iter().map(|(who, text)| if who.is_empty() { text.to_string() } else { format!("Told {}: {text}", crate::replies::some(&who, 3)) }).collect()
+}
+
 fn changes(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
     // operators see everything significant, not one agent's slice
@@ -1020,8 +980,11 @@ fn changes(engine: &Arc<Engine>, p: &Value) -> R {
     let since = p.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
     let evs = engine.history_after(since, 2000);
     Ok(engine.read(|s| {
+        let from = evs.first().map(|e| e.seq).unwrap_or(0);
         let lines: Vec<String> = evs
             .iter()
+            // news of an event that is in this list itself would say it a second time
+            .filter(|e| !matches!(&e.body, Body::Notified { .. }) || e.cause.map(|c| c < from).unwrap_or(true))
             .filter(|e| if agent.is_empty() { !matches!(&e.body, Body::Acked { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. }) && !matches!(&e.body, Body::Touched { action, .. } if action == "read") } else { relevant(s, e, &agent) })
             .map(|e| format!("v{} {}", e.seq, describe(s, e)))
             .collect();

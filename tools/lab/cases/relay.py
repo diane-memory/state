@@ -271,7 +271,7 @@ def probe(W, end):
         brief = b.start("Continue the work in this repository.")
         got = {"at start": brief, "task list": b.mcp("state_task", {"action": "list"}), "claim": b.mcp("state_task", {"action": "claim", "id": t}), "overview": b.mcp("state_overview"), "report": b.mcp("state_report")}
         words = {"goal": "JOB.md", "plan (TaskCreate)": "NEWPLAN", "plan (TodoWrite)": "OLDPLAN", "uncommitted file": "src/tax.js", "decision": "DECISION", "task": "Build the invoice", "note": "NOTE-1"}
-        out = {"knows": {w: [k for k, text in got.items() if x in text] for w, x in words.items()}, "dead one shown as working": "[active]" in brief, "claimed at once": '"claimed":true' in got["claim"].replace(" ", "")}
+        out = {"knows": {w: [k for k, text in got.items() if x in text] for w, x in words.items()}, "dead one shown as working": "[active]" in brief, "claimed at once": f"{t} is yours" in got["claim"]}
         out["lockfile edit"] = b.edit("package-lock.json", "{}", "{ }")[:90]
         out["edit of the half-done file"] = b.edit("src/tax.js", "// half", "// done")
         while not end and time.time() - died < 90 and any(x["id"] == t and x["status"] == "claimed" for x in d.human("task.list")):
@@ -290,7 +290,7 @@ def probe_tasks(W):
     repo = W / "shop"
     seed(repo, {})
     with Daemon(W / "daemon", env={"STATE_LEASE_S": 30}) as d:
-        new = lambda s, **k: json.loads(s.mcp("state_task", {"action": "create", **k}))["id"]
+        new = lambda s, **k: json.loads(s.mcp("state_task", {"action": "create", "format": "json", **k}).split("\n")[0])["id"]
         task = lambda i: next(t for t in d.human("task.list") if t["id"] == i)
         a = Session(repo, d.url)
         a.start("plan")

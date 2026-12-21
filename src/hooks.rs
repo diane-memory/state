@@ -1285,7 +1285,7 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
                 let near = a.intention.as_ref().map(|i| i.resources.iter().any(|r| mine.contains(r))).unwrap_or(false);
                 let rank = if wt.is_some() && a.worktree == wt { 0 } else if near { 1 } else if branch.is_some() && a.branch == branch { 2 } else { 3 };
                 let what = a.intention.as_ref().map(|i| format!(": {}", quote_to(&i.text, 100))).unwrap_or_default();
-                (rank, a.last_seen, format!("- {} [{}] on {}{}", a.name, a.status, a.branch.clone().unwrap_or_default(), what))
+                (rank, a.last_seen, format!("- {} [{}] on {}{}", st.agent_label(&a.id), a.status, a.branch.clone().unwrap_or_default(), what))
             })
             .collect();
         others.sort_by_key(|(rank, seen, _)| (*rank, std::cmp::Reverse(*seen)));
@@ -1293,7 +1293,7 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
             let n = others.len();
             let mut lines: Vec<String> = others.into_iter().take(rows).map(|x| x.2).collect();
             if n > rows {
-                lines.push(format!("- … and {} more agents ({})", n - rows, if rows < 30 { "state_overview lists more" } else { "the dashboard lists them all" }));
+                lines.push(format!("- … and {} more agents ({})", n - rows, if rows < OVERVIEW_ROWS { "state_overview lists more" } else { "the dashboard lists them all" }));
             }
             out.push(format!("Agents ({n}):\n{}", lines.join("\n")));
         }
@@ -1310,16 +1310,17 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
             let n = claims.len();
             let mut lines: Vec<String> = claims.into_iter().take(rows).map(|x| x.1).collect();
             if n > rows {
-                lines.push(format!("- … and {} more (an edit to a locked file is refused with who holds it)", n - 8));
+                lines.push(format!("- … and {} more (an edit to a locked file is refused with who holds it)", n - rows));
             }
             out.push(format!("Claimed ({n}):\n{}", lines.join("\n")));
         }
         let (mut open, other): (Vec<&Conflict>, Vec<&Conflict>) = st.conflicts.values().filter(|c| c.status == "open").partition(|c| here(&c.resources, &c.agents.iter().collect::<Vec<_>>()));
         left_out(other.len(), "open conflict");
         open.sort_by_key(|c| (!c.agents.iter().any(|a| a == agent), std::cmp::Reverse(c.created)));
-        let conflicts: Vec<String> = open.iter().take(5).map(|c| format!("- {} {}", c.id, c.title)).collect();
-        if !conflicts.is_empty() {
-            out.push(format!("Open conflicts:\n{}", conflicts.join("\n")));
+        let titles: Vec<&str> = open.iter().map(|c| c.title.as_str()).collect();
+        let causes: Vec<String> = crate::replies::by_cause(&titles).into_iter().map(|(at, text)| format!("- {} {text}", open[at[0]].id)).collect();
+        if !causes.is_empty() {
+            out.push(format!("Open conflicts:\n{}", crate::replies::rows(causes, 5).join("\n")));
         }
         let (tasks, other): (Vec<&Task>, Vec<&Task>) = st.tasks.values().filter(|t| t.status == "open" || t.status == "claimed" || t.status == "blocked").partition(|t| t.assignee.as_deref() == Some(agent) || here(&t.resources, &t.assignee.iter().chain([&t.created_by]).collect::<Vec<_>>()));
         left_out(other.len(), "task");
@@ -1351,6 +1352,8 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
     })
 }
 
+/// Agents and locks that state_overview lists.
+pub const OVERVIEW_ROWS: usize = 16;
 const BRIEFING_MAX: usize = 6_000;
 
 /// How many characters of news one answer carries (one message may be `words::MESSAGE` long).

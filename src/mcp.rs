@@ -39,7 +39,7 @@ fn tools() -> Value {
         {"name": "state_link", "description": "Declare a dependency the code does not show (e.g. a doc, a schema, a service).",
          "inputSchema": {"type": "object", "properties": {"from": s("dependent"), "to": s("dependency"), "rel": s("default depends_on")}, "required": ["from", "to"]}},
         {"name": "state_resolve", "description": "Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked (the human's assistant only: an agent asks the human with state_tell).",
-         "inputSchema": {"type": "object", "properties": {"id": s("conflict, note or decision id"), "note": s("how it was resolved / why"), "status": {"type": "string", "enum": ["active", "stale", "invalid", "archived", "revoked", "superseded"], "description": "a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded"}}, "required": ["id"]}}
+         "inputSchema": {"type": "object", "properties": {"id": s("conflict, note or decision id; several conflicts: x1,x2"), "note": s("how it was resolved / why"), "status": {"type": "string", "enum": ["active", "stale", "invalid", "archived", "revoked", "superseded"], "description": "a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded"}}, "required": ["id"]}}
     ])
 }
 
@@ -48,8 +48,8 @@ fn operator_tools() -> Value {
     let s = |d: &str| json!({"type": "string", "description": d});
     let a = |d: &str| json!({"type": "array", "items": {"type": "string"}, "description": d});
     json!([
-        {"name": "state_attention", "description": "Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Each item lists the exact actions (method + params) that resolve it. What work that stopped left behind is one line per repository; all=true lists it item by item.",
-         "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean", "description": "list leftovers of stopped work item by item"}}}},
+        {"name": "state_attention", "description": "Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Problems with one cause are one item, and the calls that settle each kind come at the end. Long lists are cut and what work that stopped left behind is one line per repository: all=true lists everything.",
+         "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean", "description": "every item, nothing cut or folded"}}}},
         {"name": "state_search", "description": "Search what happened, like the Activity page: stories (an event and what followed from it) filtered by words, type, agent and period. E.g. 'what happened with auth today', 'all API changes this week', 'what did codex do in the last hour'.",
          "inputSchema": {"type": "object", "properties": {"query": s("words to look for"), "type": {"type": "string", "enum": ["all", "problems", "api", "decisions", "commits", "messages", "tasks", "files"]}, "agent": s("agent id or part of its name"), "period": {"type": "string", "enum": ["hour", "today", "week"]}}}},
         {"name": "state_branch", "description": "One branch in detail: who works on it, whether it looks safe to merge and why not, its commits, what it is missing from the base, what is not committed.",
@@ -69,42 +69,6 @@ fn operator_tools() -> Value {
         {"name": "state_freeze", "description": "Freeze files so no agent edits them (agents with hooks are blocked) until unlocked. Give a reason.",
          "inputSchema": {"type": "object", "properties": {"resources": a("repo-relative paths or ids; a trailing * freezes a folder"), "reason": s("why"), "ttl_s": {"type": "integer"}}, "required": ["resources", "reason"]}}
     ])
-}
-
-/// Render an agent page compactly for a model's context.
-fn agent_text(v: &Value) -> String {
-    let mut o = Vec::new();
-    let st = &v["stats"];
-    o.push(format!("{} [{}] on {} — session {} min, active {} min, quiet for {} min{}", v["label"].as_str().unwrap_or(""), v["status"].as_str().unwrap_or(""), v["branch"].as_str().unwrap_or("-"), st["session_ms"].as_i64().unwrap_or(0) / 60000, st["active_ms"].as_i64().unwrap_or(0) / 60000, st["quiet_for_ms"].as_i64().unwrap_or(0) / 60000, if v["paused"].is_null() { "" } else { " — PAUSED" }));
-    if let Some(t) = v["intention"]["text"].as_str() {
-        o.push(format!("Working on: {t}"));
-    }
-    if let Some(plan) = v["intention"]["plan"].as_array() {
-        for p in plan.iter().take(8) {
-            o.push(format!("  [{}] {}", if p["status"] == "completed" { "x" } else if p["status"] == "in_progress" { ">" } else { " " }, p["text"].as_str().unwrap_or("")));
-        }
-    }
-    let list = |title: &str, items: Vec<String>, o: &mut Vec<String>| {
-        if !items.is_empty() {
-            o.push(format!("{title}:"));
-            o.extend(items.into_iter().map(|i| format!("- {i}")));
-        }
-    };
-    let arr = |k: &str| v[k].as_array().cloned().unwrap_or_default();
-    list("Waiting for it", arr("waiting").iter().map(|n| n["text"].as_str().unwrap_or("").to_string()).collect(), &mut o);
-    list("Needs attention", arr("attention").iter().map(|n| format!("{}: {}", n["kind"].as_str().unwrap_or(""), n["title"].as_str().unwrap_or(""))).collect(), &mut o);
-    list("Coupled with", arr("coupled").iter().map(|c| format!("{} {} via {} → {} ({}) — {}", c["direction"].as_str().unwrap_or(""), c["agent"].as_str().unwrap_or(""), c["file"].as_str().unwrap_or(""), c["dependent"].as_str().unwrap_or(""), c["via"].as_str().unwrap_or(""), c["state"].as_str().unwrap_or(""))).collect(), &mut o);
-    list("Files changed", arr("files").iter().take(15).map(|f| format!("{}{}", f["file"].as_str().unwrap_or(""), if f["uncommitted"] == json!(true) { " (uncommitted)" } else { "" })).collect(), &mut o);
-    list("Commits", arr("commits").iter().take(8).map(|c| c["subject"].as_str().unwrap_or("").to_string()).collect(), &mut o);
-    list("Locks", arr("locks").iter().map(|c| format!("{} {} ({})", c["id"].as_str().unwrap_or(""), c["resource"].as_str().unwrap_or(""), c["reason"].as_str().unwrap_or(""))).collect(), &mut o);
-    list("Told, and what it did next", arr("told").iter().take(8).map(|t| format!("{} → {}", t["text"].as_str().unwrap_or(""), t["then"]["text"].as_str().unwrap_or(if t["sent"] == json!(true) { "no action yet" } else { "not delivered yet" }))).collect(), &mut o);
-    list("Recent", arr("timeline").iter().take(12).map(|e| e["text"].as_str().unwrap_or("").to_string()).collect(), &mut o);
-    if let Some(r) = v["wake"]["report"].as_str().filter(|r| !r.is_empty()) {
-        o.push(format!("What it said after its last wake-up: {r}"));
-    }
-    o.push(format!("Open in the dashboard: {}/#agent/{}", crate::rpc::dashboard_url(), v["id"].as_str().unwrap_or("")));
-    o.push(format!("Stats: {} commits, {} uncommitted, problems caused {} / received {} / closed itself {}, {} failed of {} tool calls", st["commits"], st["uncommitted"], st["problems_caused"], st["problems_received"], st["self_resolved"], st["failed_calls"], st["calls"]));
-    o.join("\n")
 }
 
 /// Wait for changes (long-poll) and push what concerns this session as channel events:
@@ -220,6 +184,9 @@ fn route(name: &str, mut p: Value) -> (String, Value) {
                 }
                 ("decision.status".into(), p)
             } else if id.starts_with('m') {
+                if let Some(why) = p.get("note").cloned() {
+                    p["reason"] = why;
+                }
                 if p.get("status").is_none() {
                     p["status"] = json!("active");
                 }
@@ -235,13 +202,6 @@ fn route(name: &str, mut p: Value) -> (String, Value) {
 /// A plain list request (no status filter): the agent gets the short text form.
 fn args_status_free(p: &Value) -> bool {
     p.get("status").is_none()
-}
-
-fn text_of(v: &Value) -> String {
-    if let Some(t) = v.get("text").and_then(|t| t.as_str()) {
-        return t.to_string();
-    }
-    serde_json::to_string(v).unwrap_or_default()
 }
 
 /// Who is on the other end of an MCP connection.
@@ -282,7 +242,7 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
             "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": if ctx.channel { json!({"tools": {"listChanged": false}, "experimental": {"claude/channel": {}}}) } else { json!({"tools": {"listChanged": false}}) },
             "serverInfo": {"name": "state", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": if ctx.operator { "You oversee a workspace where several AI agents work in parallel, for the person you talk to. When the person you talk to asks about the other agents, call state_attention once: from then on, news about the others comes to you on your own steps, marked \"[state] For your human\". Pass it on as a short aside (one to three lines, in the user's language) in your next message to them, and keep doing what they asked; pass on a message an agent wrote to them as it is. The agents settle things among themselves: only report, do not act on the news unless the user asks. state_report for the big picture, state_attention for what needs action (each item lists the exact actions), state_agent / state_file for detail, state_watch to wait for changes while the user waits on the agents. Intervene only when asked or when an item clearly needs it, always with a reason: state_tell, state_pause/state_resume, state_freeze, state_release (others=true), state_resolve." } else { "Shared state of a multi-agent workspace. Other agents work in parallel on the same repository. Call state_sync at the start of a task and after finishing; state_intend before changing shared code (code needs no lock: pull before you push); state_claim only for what git cannot merge (migrations, lockfiles, generated files, a shared database); state_decide for decisions; state_remember for durable facts (anchored to files)." }
+            "instructions": if ctx.operator { "You oversee a workspace where several AI agents work in parallel, for the person you talk to. When the person you talk to asks about the other agents, call state_attention once: from then on, news about the others comes to you on your own steps, marked \"[state] For your human\". Pass it on as a short aside (one to three lines, in the user's language) in your next message to them, and keep doing what they asked; pass on a message an agent wrote to them as it is. The agents settle things among themselves: only report, do not act on the news unless the user asks. state_report for the big picture, state_attention for what needs action (it ends with the calls that settle each kind), state_agent / state_file for detail, state_watch to wait for changes while the user waits on the agents. Intervene only when asked or when an item clearly needs it, always with a reason: state_tell, state_pause/state_resume, state_freeze, state_release (others=true), state_resolve." } else { "Shared state of a multi-agent workspace. Other agents work in parallel on the same repository. Call state_sync at the start of a task and after finishing; state_intend before changing shared code (code needs no lock: pull before you push); state_claim only for what git cannot merge (migrations, lockfiles, generated files, a shared database); state_decide for decisions; state_remember for durable facts (anchored to files)." }
         }))),
         "ping" => Some(Ok(json!({}))),
         "tools/list" => Some(Ok(json!({"tools": offered(ctx.operator)}))),
@@ -313,10 +273,20 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
     if ["state_digest", "state_search", "state_branch"].contains(&tool.as_str()) {
         args["about"] = args.as_object_mut().and_then(|o| o.remove("agent")).unwrap_or(json!(""));
     }
-    let (m, p) = route(&tool, ident(args));
+    let (m, p) = route(&tool, ident(args.clone()));
     if m == "decision.status" && !ctx.operator {
         // say so instead of calling a method the agent may not use (spec MCP-6)
         return Err(crate::knowledge::only_the_human(p["id"].as_str().unwrap_or("this")));
+    }
+    // one cause can have many problems (state_attention lists them as one): their ids in one call
+    let ids: Vec<&str> = p["id"].as_str().filter(|_| m == "conflict.resolve").map(|i| i.split(',').map(str::trim).filter(|i| !i.is_empty()).collect()).unwrap_or_default();
+    if ids.len() > 1 {
+        for id in &ids {
+            let mut one = p.clone();
+            one["id"] = json!(id);
+            call(&m, one, CALL_MS)?;
+        }
+        return Ok(format!("Closed {}.", crate::replies::plural(ids.len(), "problem")));
     }
     let mut res = call(&m, p.clone(), if m == "state.wait" { 60_000 } else { CALL_MS });
     // state_task list with wait_s: when every task left waits on tasks others are doing,
@@ -357,14 +327,10 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
     if json {
         return Ok(v.to_string());
     }
-    let mut text = match tool.as_str() {
-        "state_agent" => agent_text(&v),
-        _ if m == "task.list" && args_status_free(&p) => call("task.text", p.clone(), CALL_MS).ok().and_then(|v| v["text"].as_str().map(|s| s.to_string())).unwrap_or_default(),
-        "state_watch" => {
-            let lines: Vec<String> = v["changes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-            format!("version {} — {} change(s), {} item(s) need attention{}", v["version"], v["total"], v["attention"], if lines.is_empty() { String::new() } else { format!("\n{}", lines.join("\n")) })
-        }
-        _ => text_of(&v),
+    let mut text = if m == "task.list" && args_status_free(&p) {
+        call("task.text", p.clone(), CALL_MS).ok().and_then(|v| v["text"].as_str().map(|s| s.to_string())).unwrap_or_default()
+    } else {
+        crate::replies::text(&tool, &args, &v)?
     };
     if !unused.is_empty() {
         text.push_str(&format!("\n(Not used, because {tool} does not take it: {}.)", crate::words::line(&unused.join(", "), 200)));

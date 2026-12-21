@@ -156,7 +156,7 @@ Close something by id: a conflict (x…) as resolved, a note (m…) as verified/
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `id` | string | yes | conflict, note or decision id |
+| `id` | string | yes | conflict, note or decision id; several conflicts: x1,x2 |
 | `note` | string |  | how it was resolved / why |
 | `status` | string (active \| stale \| invalid \| archived \| revoked \| superseded) |  | a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded |
 
@@ -164,11 +164,11 @@ Close something by id: a conflict (x…) as resolved, a note (m…) as verified/
 
 ### `state_attention`
 
-Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Each item lists the exact actions (method + params) that resolve it. What work that stopped left behind is one line per repository; all=true lists it item by item.
+Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Problems with one cause are one item, and the calls that settle each kind come at the end. Long lists are cut and what work that stopped left behind is one line per repository: all=true lists everything.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `all` | boolean |  | list leftovers of stopped work item by item |
+| `all` | boolean |  | every item, nothing cut or folded |
 
 ### `state_search`
 

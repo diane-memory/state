@@ -839,7 +839,8 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
                 }
             }
         }
-        let mut rows: Vec<(Ms, Value, String)> = per
+        // the text has a line for each agent that did something of its own; the rest is counted
+        let mut rows: Vec<(Ms, Value, Option<String>)> = per
             .into_iter()
             .map(|(id, a)| {
                 let label = labels.get(&id).cloned().unwrap_or(id.clone());
@@ -848,22 +849,23 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
                     parts.push(format!("changed {} file{} ({})", a.files.len(), if a.files.len() == 1 { "" } else { "s" }, a.files.iter().take(3).cloned().collect::<Vec<_>>().join(", ")));
                 }
                 for x in a.api.iter().take(2) {
-                    parts.push(format!("changed the public API of {x}"));
+                    parts.push(format!("changed the public API of {}", crate::reactor::clip(x, 140)));
                 }
                 for x in a.decisions.iter().take(2) {
-                    parts.push(format!("decided: {x}"));
+                    parts.push(format!("decided {}", crate::words::quote(x)));
                 }
                 for x in a.notes.iter().take(2) {
                     parts.push(format!("noted: {x}"));
                 }
                 for x in a.commits.iter().take(3) {
-                    parts.push(format!("committed \"{x}\""));
+                    parts.push(format!("committed {}", crate::words::quote(x)));
                 }
                 for x in a.tasks_done.iter().take(3) {
-                    parts.push(format!("finished \"{x}\""));
+                    parts.push(format!("finished {}", crate::words::quote(x)));
                 }
+                let own = !parts.is_empty() || only.is_some();
                 if a.problems_got > 0 {
-                    parts.push(format!("ran into {} problem{} (closed {} itself)", a.problems_got, if a.problems_got == 1 { "" } else { "s" }, a.closed));
+                    parts.push(format!("ran into {} problem{}{}", a.problems_got, if a.problems_got == 1 { "" } else { "s" }, if a.closed > 0 { format!(" (closed {} itself)", a.closed) } else { String::new() }));
                 }
                 let line = if parts.is_empty() { "no significant changes".to_string() } else { parts.join("; ") };
                 let status = s.agents.get(&id).map(|x| if x.paused.is_some() { "paused".to_string() } else { x.status.clone() }).unwrap_or_default();
@@ -873,14 +875,14 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
                     "tasks_done": a.tasks_done, "tasks_taken": a.tasks_taken, "problems_caused": a.problems_caused, "problems_got": a.problems_got,
                     "closed": a.closed, "told": a.told, "first": a.first, "last": a.last, "buckets": a.buckets,
                 });
-                (a.last, v, format!("- {label}: {line}"))
+                (a.last, v, own.then(|| format!("- {label}: {line}")))
             })
             .collect();
         rows.sort_by_key(|r| std::cmp::Reverse(r.0));
         let t = |k: &str| *totals.get(k).unwrap_or(&0);
         let what = match period { "hour" => "In the last hour", "week" => "In the last 7 days", _ => "In the last 24 hours" };
         let mut head = vec![format!("{} agent{} active", rows.len(), if rows.len() == 1 { "" } else { "s" })];
-        for (n, w) in [(t("commits"), "commit"), (t("api"), "API change"), (t("decisions"), "decision"), (t("tasks_done"), "task done")] {
+        for (n, w) in [(t("commits"), "commit"), (t("api"), "API change"), (t("decisions"), "decision"), (t("tasks_done"), "finished task")] {
             if n > 0 {
                 head.push(format!("{n} {w}{}", if n == 1 { "" } else { "s" }));
             }
@@ -888,7 +890,13 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
         if t("problems") > 0 {
             head.push(format!("{} problem{} ({} handled)", t("problems"), if t("problems") == 1 { "" } else { "s" }, t("problems_handled")));
         }
-        let text = format!("{what}: {}.\n{}", head.join(", "), rows.iter().map(|r| r.2.clone()).collect::<Vec<_>>().join("\n"));
+        let lines: Vec<String> = rows.iter().filter_map(|r| r.2.clone()).collect();
+        let idle = rows.len() - lines.len();
+        let mut lines = crate::replies::rows(lines, 15);
+        if idle > 0 {
+            lines.push(format!("- {idle} more changed, decided and finished nothing in this time"));
+        }
+        let text = format!("{what}: {}.\n{}", head.join(", "), lines.join("\n"));
         json!({"since": since, "now": now, "period": period, "headline": head.join(" · "), "agents": rows.into_iter().map(|r| r.1).collect::<Vec<_>>(), "text": text, "buckets": BUCKETS})
     })
 }

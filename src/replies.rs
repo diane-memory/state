@@ -1,0 +1,539 @@
+//! What a model reads. The daemon answers with JSON for programs; here each tool's answer becomes
+//! the few lines an agent needs: names instead of internal ids, one line per cause instead of one
+//! per agent it touches, lists cut to a size with the number left out, and what to do next.
+
+use crate::engine::short;
+use crate::words::{line, quote, quote_to};
+use serde_json::Value;
+
+/// Rows of a list before the rest is counted.
+const ROWS: usize = 10;
+
+fn str<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
+    v[k].as_array().map(|a| a.as_slice()).unwrap_or(&[])
+}
+fn strs(v: &Value, k: &str) -> Vec<String> {
+    arr(v, k).iter().filter_map(|x| x.as_str().map(|s| line(&short(s), 300))).collect()
+}
+pub fn plural(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// "a, b, c and 7 more"
+pub fn some(items: &[String], max: usize) -> String {
+    if items.len() <= max + 1 {
+        return items.join(", ");
+    }
+    format!("{} and {} more", items[..max].join(", "), items.len() - max)
+}
+
+/// The first `max` lines, and a line that counts the rest.
+pub fn rows(lines: Vec<String>, max: usize) -> Vec<String> {
+    let n = lines.len();
+    if n <= max + 1 {
+        return lines;
+    }
+    let dash = if lines[0].starts_with("- ") { "- " } else { "" };
+    lines.into_iter().take(max).chain([format!("{dash}… and {} more", n - max)]).collect()
+}
+
+/// Problems with one cause told as one: a change that may break 29 agents' files is one change.
+/// Each group holds the indexes of its problems; the text names the cause once and then whom it
+/// may break.
+pub fn by_cause(titles: &[&str]) -> Vec<(Vec<usize>, String)> {
+    let mut groups: Vec<(&str, Vec<usize>, Vec<String>)> = Vec::new();
+    for (i, t) in titles.iter().enumerate() {
+        let (cause, whom) = t.split_once(" may break ").unwrap_or((t, ""));
+        match groups.iter_mut().find(|g| !whom.is_empty() && g.0 == cause && !g.2[0].is_empty()) {
+            Some(g) => {
+                g.1.push(i);
+                g.2.push(whom.to_string());
+            }
+            None => groups.push((cause, vec![i], vec![whom.to_string()])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(cause, ids, whom)| {
+            let text = match ids.len() {
+                1 => titles[ids[0]].to_string(),
+                n => format!("{cause} may break {n} files: {}", some(&whom, 6)),
+            };
+            (ids, text)
+        })
+        .collect()
+}
+
+/// What changed, from the detail of a problem that a change caused: the rest repeats the title.
+fn change(detail: &str) -> Option<&str> {
+    detail.split_once("Change: ").map(|x| x.1)
+}
+
+/// Problems by cause, a line each. The same change is spelled out once: `said` is what the text
+/// around it has told already.
+pub fn problems(list: &[(&str, &str, &str)], said: &mut Vec<String>) -> Vec<String> {
+    let titles: Vec<&str> = list.iter().map(|x| x.1).collect();
+    let mut groups = by_cause(&titles);
+    // what touches the most comes first: it must not fall under "and 3 more"
+    groups.sort_by_key(|g| std::cmp::Reverse(g.0.len()));
+    groups
+        .into_iter()
+        .map(|(at, text)| {
+            let ids: Vec<&str> = at.iter().map(|i| list[*i].0).collect();
+            let detail = list[at[0]].2;
+            let more = match change(detail) {
+                Some(c) if said.iter().any(|s| s == c) => String::new(),
+                Some(c) => {
+                    said.push(c.to_string());
+                    format!(". Change: {c}")
+                }
+                None if detail.is_empty() => String::new(),
+                None => format!(" — {detail}"),
+            };
+            format!("{text}{more} ({})", ids.join(","))
+        })
+        .collect()
+}
+
+/// The text of a tool's answer; `args` is the call.
+pub fn text(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
+    if let Some(t) = v["text"].as_str() {
+        return Ok(t.to_string());
+    }
+    Ok(match tool {
+        "state_intend" => "Recorded: the others see that you are on this.".into(),
+        "state_claim" => claim(args, v),
+        "state_freeze" => format!("Frozen: {}, for {}. To end it sooner: state_release ids={} others=true reason=…", strs(args, "resources").join(", "), minutes((v["expires_in_s"].as_i64().unwrap_or(0) / 60).max(1)), strs(v, "claims").join(",")),
+        "state_release" => release(args, v),
+        "state_task" => return task(args, v),
+        "state_decide" => {
+            let id = str(v, "id");
+            if v["duplicate"] == true {
+                return Ok(format!("Already decided: this is {id}."));
+            }
+            let against = strs(v, "conflicts");
+            match against.is_empty() {
+                true => format!("Recorded as {id}."),
+                false => format!("Recorded as {id}, but it disagrees with another decision: {}. Settle it with the one who made it; whoever replaces theirs calls state_decide with supersedes.", against.join("; ")),
+            }
+        }
+        "state_remember" if v["merged"] == true => format!("Already known as {}: your confirmation was added to it.", str(v, "id")),
+        "state_remember" => format!("Saved as {}.", str(v, "id")),
+        "state_recall" => recall(args, v),
+        "state_deps" => deps(v),
+        "state_link" => format!("Recorded: {} {} {}.", line(str(args, "from"), 200), if str(args, "rel").is_empty() { "depends on".into() } else { line(&str(args, "rel").replace('_', " "), 40) }, line(str(args, "to"), 200)),
+        "state_resolve" => {
+            let id = str(args, "id");
+            match id.as_bytes().first() {
+                Some(b'm') => format!("{id} is marked {}.", if str(args, "status").is_empty() { "active: still true" } else { str(args, "status") }),
+                Some(b'd') => format!("{id} is {}.", if str(args, "status").is_empty() { "revoked" } else { str(args, "status") }),
+                _ if v["already"] == true => format!("{id} was closed already."),
+                _ => format!("{id} is closed."),
+            }
+        }
+        "state_agent" => agent(v),
+        "state_file" => file(v),
+        "state_watch" => {
+            let lines = strs(v, "changes");
+            let left = (v["total"].as_u64().unwrap_or(0) as usize).saturating_sub(lines.len());
+            let head = format!("Version {}: {}, {} need attention.", v["version"], plural(v["total"].as_u64().unwrap_or(0) as usize, "change"), v["attention"]);
+            std::iter::once(head).chain((left > 0).then(|| format!("({left} earlier ones are left out)"))).chain(lines).collect::<Vec<_>>().join("\n")
+        }
+        _ => v.to_string(),
+    })
+}
+
+fn minutes(m: i64) -> String {
+    if m >= 120 { format!("{} hours", m / 60) } else { format!("{m} min") }
+}
+
+fn claim(args: &Value, v: &Value) -> String {
+    let asked = strs(args, "resources");
+    if v["granted"] != true {
+        let mut held: Vec<String> = arr(v, "denied").iter().map(|d| {
+            let why = str(d, "reason");
+            format!("{} is held by {}{}, for {} more{}", line(&short(str(d, "resource")), 200), str(d, "held_by"), if why.is_empty() { String::new() } else { format!(" ({})", quote(why)) }, minutes(d["expires_in_min"].as_i64().unwrap_or(0)), if d["renewed_while_active"] == true { " and longer while it works" } else { "" })
+        }).collect();
+        held.dedup();
+        let holder = arr(v, "denied").first().map(|d| str(d, "held_by")).unwrap_or("");
+        let waited = str(v, "next").starts_with("Still locked");
+        let next = if waited { format!(" {}", str(v, "next")) } else { format!(" You will be told when it is free; do something else until then. Nothing else to do: state_claim again with wait_s=600. To ask for it: state_tell to={}.", quote_to(holder, 120)) };
+        return format!("Not granted{}: {}.{next}", if asked.len() > 1 { " (all or nothing)" } else { "" }, held.join("; "));
+    }
+    let ids = strs(v, "claims").join(",");
+    let code = strs(v, "advisory");
+    let kept: Vec<String> = asked.iter().filter(|r| !code.iter().any(|c| r.trim_start_matches("./").ends_with(c.as_str()))).cloned().collect();
+    let mut out = Vec::new();
+    if !kept.is_empty() || code.is_empty() {
+        out.push(format!("Yours: {} ({ids}), until you finish your task, stop working or call state_release.", kept.join(", ")));
+    }
+    if !code.is_empty() {
+        out.push(format!("Noted that you work on {}{}. Git merges code, so this keeps nobody out and you need no lock: pull before you push.", code.join(", "), if kept.is_empty() { format!(" ({ids})") } else { String::new() }));
+    }
+    out.join("\n")
+}
+
+fn release(args: &Value, v: &Value) -> String {
+    let n = v["released"].as_u64().unwrap_or(0) as usize;
+    let named: Vec<String> = strs(args, "ids").into_iter().chain(strs(args, "resources")).collect();
+    match (n, named.is_empty()) {
+        (0, true) => "You hold no claims.".into(),
+        (0, false) => format!("Nothing released: {} {} not claimed{}.", named.join(", "), if named.len() == 1 { "is" } else { "are" }, if args["others"] == true { "" } else { " by you" }),
+        _ => format!("Released {}.", plural(n, "claim")),
+    }
+}
+
+fn task(args: &Value, v: &Value) -> Result<String, String> {
+    let id = str(args, "id");
+    Ok(match str(args, "action") {
+        "create" if v["duplicate"] == true => format!("That task exists already: {}.", str(v, "id")),
+        "create" => format!("Created {}.", str(v, "id")),
+        "claim" if v["claimed"] != true => {
+            let why = str(v, "reason");
+            if why.starts_with("no task") {
+                return Err(format!("{why}. state_task action=list shows the tasks there are."));
+            }
+            let open: Vec<String> = arr(v, "open").iter().map(|t| format!("- {} {}", str(t, "id"), quote(str(t, "title")))).collect();
+            let free = if open.is_empty() { String::new() } else { format!("\nYou can claim:\n{}", rows(open, ROWS).join("\n")) };
+            format!("Not claimed: {id} {}.{free}", why.trim_start_matches("task ").trim_end_matches('.'))
+        }
+        "claim" | "get" => {
+            let mut out = vec![match str(args, "action") {
+                "claim" => format!("{id} is yours: {}", quote(str(v, "title"))),
+                _ => format!("{id} [{}]{}: {}", str(v, "status"), if str(v, "holder").is_empty() { String::new() } else { format!(" {}", str(v, "holder")) }, quote(str(v, "title"))),
+            }];
+            if !str(v, "detail").is_empty() {
+                out.push(quote_to(str(v, "detail"), 6_000));
+            }
+            let notes = |t: &Value| -> Vec<String> { arr(t, "notes").iter().map(|n| format!("{} ({} ago) {}", str(n, "by"), minutes(n["ago_min"].as_i64().unwrap_or(0)), quote_to(str(n, "text"), 1_000))).collect() };
+            let files = strs(v, "resources");
+            if !files.is_empty() {
+                out.push(format!("Files: {}", some(&files, 12)));
+            }
+            out.extend(notes(v).into_iter().map(|n| format!("- note of {n}")));
+            for t in arr(v, "after") {
+                out.push(format!("After {} [{}] {}{}", str(t, "id"), str(t, "status"), quote(str(t, "title")), notes(t).into_iter().map(|n| format!("\n- {n}")).collect::<String>()));
+            }
+            if str(args, "action") == "claim" {
+                out.push(format!("When it is finished: state_task action=update id={id} status=done, with a note if someone continues from it."));
+            }
+            out.join("\n")
+        }
+        "update" => {
+            let status = if str(args, "status").is_empty() { "updated".into() } else { str(args, "status").replace("open", "open again") };
+            let freed = v["locks_released"].as_u64().unwrap_or(0) as usize;
+            format!("{id} is {status}.{}", if freed > 0 { format!(" {} released with it.", plural(freed, "claim")) } else { String::new() })
+        }
+        // the list by status (without one the daemon writes the text: what can be claimed now)
+        _ => {
+            let tasks = v.as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+            let lines = tasks.iter().map(|t| format!("- {} {}{}", str(t, "id"), quote(str(t, "title")), t["assignee"].as_str().filter(|a| !a.is_empty()).map(|a| format!(" → {a}")).unwrap_or_default())).collect();
+            match tasks.len() {
+                0 => format!("No task is {}.", str(args, "status")),
+                n => format!("{} {}:\n{}", plural(n, "task"), str(args, "status"), rows(lines, 40).join("\n")),
+            }
+        }
+    })
+}
+
+fn recall(args: &Value, v: &Value) -> String {
+    let (notes, decisions) = (arr(v, "memories"), arr(v, "decisions"));
+    if notes.is_empty() && decisions.is_empty() {
+        return format!("No notes or decisions match {}. What you find out, save with state_remember.", quote(str(args, "query")));
+    }
+    let by = |x: &Value| {
+        let who = some(&strs(x, "by_names"), 2);
+        let who = if who.is_empty() { str(x, "by_name").to_string() } else { who };
+        if who.is_empty() { who } else { format!(", {who}") }
+    };
+    let seen = |x: &Value| if x["seen"] == true { " (you have read it; ask for its id to see it again)" } else { "" };
+    let mut out = Vec::new();
+    for d in decisions {
+        let status = if ["", "active"].contains(&str(d, "status")) { String::new() } else { format!(", {}", str(d, "status").to_uppercase()) };
+        let scope = strs(d, "scope");
+        out.push(format!("{} decision{}{}{status}: {}{}{}", str(d, "id"), if scope.is_empty() { String::new() } else { format!(" on {}", some(&scope, 3)) }, by(d), quote(str(d, "title")), if str(d, "rationale").is_empty() { String::new() } else { format!(", because {}", quote_to(str(d, "rationale"), 1_200)) }, seen(d)));
+    }
+    for m in notes {
+        let files = strs(m, "anchors");
+        let status = match str(m, "status") {
+            "" | "active" => String::new(),
+            "stale" => format!(", STALE, check it first ({}): state_resolve id={} status=active if still true, invalid if not", line(str(m, "why_stale"), 200), str(m, "id")),
+            s => format!(", {}", s.to_uppercase()),
+        };
+        let (title, body) = (str(m, "title"), str(m, "body"));
+        let words = if body.is_empty() || body.starts_with(title.trim_end_matches('…')) { quote_to(if body.is_empty() { title } else { body }, 1_500) } else { format!("{} {}", quote(title), quote_to(body, 1_500)) };
+        out.push(format!("{} note{}{}{status}: {words}{}", str(m, "id"), if files.is_empty() { String::new() } else { format!(" on {}", some(&files, 3)) }, by(m), seen(m)));
+    }
+    let more: u64 = v["more"].as_object().into_iter().flat_map(|o| o.values()).filter_map(|n| n.as_u64()).sum();
+    if more > 0 {
+        out.push(format!("… and {more} more that fit less well."));
+    }
+    out.join("\n")
+}
+
+/// The files of a dependency list, gathered by how they are linked.
+fn linked(list: &[Value]) -> String {
+    let mut by: Vec<(String, Vec<String>)> = Vec::new();
+    for d in list {
+        let via = match str(d, "by") {
+            "" => str(d, "via").to_string(),
+            who => format!("{}, says {who}", line(&str(d, "via").replace('_', " "), 40)),
+        };
+        let file = line(&short(str(d, "resource")), 200);
+        match by.iter_mut().find(|b| b.0 == via) {
+            Some(b) => b.1.push(file),
+            None => by.push((via, vec![file])),
+        }
+    }
+    by.into_iter().map(|(via, files)| format!("{} ({via})", some(&files, 30))).collect::<Vec<_>>().join("; ")
+}
+
+fn deps(v: &Value) -> String {
+    let file = line(&short(str(v, "resource")), 200);
+    let (uses, used) = (arr(v, "depends_on"), arr(v, "dependents"));
+    let one = |n: usize, what: &str| if n == 0 { String::new() } else { format!(" {n} {what}") };
+    if uses.is_empty() && used.is_empty() {
+        return format!("State sees nothing that {file} depends on or that depends on it. A link the code does not show: state_link.");
+    }
+    let used = if used.is_empty() { format!("Nothing State sees depends on {file}.") } else { format!("Used by{}: {}.", one(used.len(), if used.len() == 1 { "file" } else { "files" }), linked(used)) };
+    let uses = if uses.is_empty() { "It depends on nothing State sees.".into() } else { format!("It depends on: {}.", linked(uses)) };
+    format!("{file}\n{used}\n{uses}")
+}
+
+/// A block of an agent's or a file's page, when it has anything.
+fn block(out: &mut Vec<String>, title: &str, lines: Vec<String>, max: usize) {
+    if !lines.is_empty() {
+        out.push(format!("{title}{}:", if lines.len() > max { format!(" ({})", lines.len()) } else { String::new() }));
+        out.extend(rows(lines.into_iter().map(|l| format!("- {l}")).collect(), max));
+    }
+}
+
+/// One agent's page.
+fn agent(v: &Value) -> String {
+    let st = &v["stats"];
+    let min = |k: &str| st[k].as_i64().unwrap_or(0) / 60_000;
+    let mut out = vec![format!("{} [{}] on {}: session {} min, active {} min, quiet for {} min{}", str(v, "label"), str(v, "status"), v["branch"].as_str().unwrap_or("-"), min("session_ms"), min("active_ms"), min("quiet_for_ms"), if v["paused"].is_null() { "" } else { ", PAUSED" })];
+    if let Some(t) = v["intention"]["text"].as_str().filter(|t| !t.is_empty()) {
+        out.push(format!("Working on: {}", quote(t)));
+    }
+    for p in arr(&v["intention"], "plan").iter().take(8) {
+        out.push(format!("  [{}] {}", match str(p, "status") { "completed" => "x", "in_progress" => ">", _ => " " }, line(str(p, "text"), 200)));
+    }
+    let texts = |k: &str| -> Vec<String> { arr(v, k).iter().map(|e| str(e, "text").to_string()).collect() };
+    block(&mut out, "Waiting for it", texts("waiting"), 5);
+    let attention: Vec<&str> = arr(v, "attention").iter().map(|a| str(a, "title")).collect();
+    block(&mut out, "Needs attention", by_cause(&attention).into_iter().map(|(at, t)| format!("{}: {t}", str(&arr(v, "attention")[at[0]], "kind"))).collect(), 8);
+    // one line per file and direction, however many agents are on the other side
+    let mut met: Vec<((&str, &str, &str), Vec<String>)> = Vec::new();
+    for c in arr(v, "coupled") {
+        let key = (str(c, "direction"), str(c, "file"), str(c, "state"));
+        let who = format!("{} ({})", str(c, "agent"), str(c, "dependent"));
+        match met.iter_mut().find(|m| m.0 == key) {
+            Some(m) => m.1.push(who),
+            None => met.push((key, vec![who])),
+        }
+    }
+    let met = met.into_iter().map(|((dir, file, state), who)| format!("{dir} {} through {file}: {state}", some(&who, 6)));
+    block(&mut out, "Shares code with", met.collect(), 8);
+    block(&mut out, "Files changed", arr(v, "files").iter().map(|f| format!("{}{}", str(f, "file"), if f["uncommitted"] == true { " (uncommitted)" } else { "" })).collect(), 15);
+    block(&mut out, "Commits", arr(v, "commits").iter().map(|c| quote(str(c, "subject"))).collect(), 8);
+    block(&mut out, "Claims", arr(v, "locks").iter().map(|c| format!("{} {}{}", str(c, "id"), short(str(c, "resource")), if str(c, "reason").is_empty() { String::new() } else { format!(" ({})", quote(str(c, "reason"))) })).collect(), ROWS);
+    block(&mut out, "Tasks", arr(v, "tasks").iter().filter(|t| str(t, "status") == "claimed" && t["assignee"] == v["id"]).map(|t| format!("{} {}", str(t, "id"), quote(str(t, "title")))).collect(), ROWS);
+    block(&mut out, "Told, and what it did next", arr(v, "told").iter().map(|t| format!("{} → {}", str(t, "text"), t["then"]["text"].as_str().unwrap_or(if t["sent"] == true { "no action yet" } else { "not delivered yet" }))).collect(), 6);
+    block(&mut out, "Recent", texts("timeline"), 10);
+    if let Some(r) = v["wake"]["report"].as_str().filter(|r| !r.is_empty()) {
+        out.push(format!("What it said after its last wake-up: {}", quote_to(r, 1_000)));
+    }
+    out.push(format!("Stats: {} commits, {} uncommitted, problems caused {} / received {} / closed itself {}, {} failed of {} tool calls", st["commits"], st["uncommitted"], st["problems_caused"], st["problems_received"], st["self_resolved"], st["failed_calls"], st["calls"]));
+    if !str(v, "url").is_empty() {
+        out.push(format!("Dashboard: {}", str(v, "url")));
+    }
+    out.join("\n")
+}
+
+/// One file's page.
+fn file(v: &Value) -> String {
+    let s = &v["sheet"];
+    let mut out = vec![str(v, "res").to_string()];
+    let mut say = |what: &str, items: Vec<String>, max: usize| {
+        if !items.is_empty() {
+            out.push(format!("{what}: {}", some(&items, max)));
+        }
+    };
+    say("Edited by", strs(s, "editors"), 8);
+    say("Read by", strs(s, "readers"), 8);
+    say("About to be changed by", strs(s, "planners"), 8);
+    say("Claimed by", arr(s, "claims").iter().map(|c| format!("{}{}", str(c, "agent"), if str(c, "reason").is_empty() { String::new() } else { format!(" ({})", quote(str(c, "reason"))) })).collect(), 5);
+    if !s["change"].is_null() {
+        say("API last changed", vec![format!("{}{}", str(&s["change"], "diff"), s["change"]["by"].as_str().map(|b| format!(", by {b}")).unwrap_or_default())], 1);
+    }
+    say("Public API", strs(v, "api").into_iter().map(|a| format!("`{a}`")).collect(), 20);
+    // the same API on several branches is one version
+    let mut versions: Vec<(&Value, Vec<String>)> = Vec::new();
+    for x in arr(v, "versions") {
+        let on = line(x["branch"].as_str().filter(|b| !b.is_empty()).unwrap_or(str(x, "worktree")), 100);
+        match versions.iter_mut().find(|g| g.0 == &x["api"]) {
+            Some(g) => g.1.push(on),
+            None => versions.push((&x["api"], vec![on])),
+        }
+    }
+    if versions.len() > 1 {
+        versions.sort_by_key(|g| g.1.len());
+        say("Its API differs between branches", vec![versions.iter().map(|g| some(&g.1, 4)).collect::<Vec<_>>().join(" | ")], 1);
+    }
+    let users: Vec<String> = arr(s, "dependents").iter().map(|d| format!("{}{}", str(d, "res"), if arr(d, "agents").is_empty() { String::new() } else { format!(" [{}]", some(&strs(d, "agents"), 2)) })).collect();
+    say(&format!("Used by {}", plural(users.len(), "file")), users, 12);
+    say("Depends on", arr(s, "dependencies").iter().map(|d| str(d, "res").to_string()).collect(), 20);
+    say("Decisions", arr(s, "decisions").iter().map(|d| format!("{} {}", str(d, "id"), quote(str(d, "title")))).collect(), 6);
+    say("Notes", arr(s, "notes").iter().map(|m| format!("{} {}{}", str(m, "id"), quote(str(m, "title")), if str(m, "status") == "stale" { " (STALE)" } else { "" })).collect(), 6);
+    let open: Vec<(&str, &str, &str)> = arr(s, "conflicts").iter().filter(|c| str(c, "status") == "open").map(|c| (str(c, "id"), str(c, "title"), "")).collect();
+    block(&mut out, "Open problems", problems(&open, &mut vec![]), 5);
+    let history: Vec<&str> = arr(v, "history").iter().map(|h| str(h, "text")).collect();
+    block(&mut out, "History, newest first", by_cause(&history).into_iter().map(|x| x.1).collect(), 12);
+    if s.is_null() && arr(v, "history").is_empty() && arr(v, "versions").is_empty() {
+        return format!("State knows nothing about {}: no agent has touched it.", str(v, "res"));
+    }
+    out.join("\n")
+}
+
+/// What needs a person or a supervisor, gathered by kind and cause: what to look at first, the
+/// ids to act on, and once at the end the calls that settle each kind.
+pub fn attention(items: &[Value], all: bool, url: &str) -> String {
+    if items.is_empty() {
+        return "Nothing needs attention.".into();
+    }
+    let mut kinds: Vec<(&str, Vec<&Value>)> = Vec::new();
+    for i in items {
+        match kinds.iter_mut().find(|k| k.0 == str(i, "kind")) {
+            Some(k) => k.1.push(i),
+            None => kinds.push((str(i, "kind"), vec![i])),
+        }
+    }
+    // the id a call takes: of the problem, note or task, or the claims to release
+    let id = |i: &Value| -> String {
+        let claims: Vec<String> = arr(i, "actions").iter().filter(|a| a["method"] == "claim.release").flat_map(|a| strs(&a["params"], "ids")).collect();
+        match str(i, "id").split_once(':') {
+            _ if !claims.is_empty() => claims.join(","),
+            Some(("problem" | "note" | "blocked" | "task", id)) => id.to_string(),
+            _ => String::new(),
+        }
+    };
+    let mut out = vec![match items.len() {
+        1 => "One thing needs attention:".to_string(),
+        n => format!("{n} things need attention, most urgent first:"),
+    }];
+    let mut how: Vec<&str> = Vec::new();
+    let mut said = Vec::new();
+    let mut hidden = false;
+    for (kind, list) in &kinds {
+        let ids: Vec<String> = list.iter().map(|i| id(i)).collect();
+        let lines: Vec<String> = if list.iter().any(|i| str(i, "id").starts_with("problem:")) {
+            let ps: Vec<(&str, &str, &str)> = list.iter().zip(&ids).map(|(i, id)| (id.as_str(), str(i, "title"), str(i, "detail"))).collect();
+            problems(&ps, &mut said)
+        } else {
+            list.iter().zip(&ids).map(|(i, id)| {
+                let detail = match str(i, "detail") {
+                    "" => String::new(),
+                    d => format!(" — {}", crate::reactor::clip(d, 300)),
+                };
+                // a task's and a note's title are an agent's words, the others State's
+                let title = if ["note:", "blocked:"].iter().any(|p| str(i, "id").starts_with(p)) { quote(str(i, "title")) } else { str(i, "title").to_string() };
+                format!("{title}{detail}{}", if id.is_empty() { String::new() } else { format!(" ({id})") })
+            }).collect()
+        };
+        let max = if all { usize::MAX - 1 } else if list[0]["severity"] == "info" { 5 } else { 8 };
+        hidden |= lines.len() > max.saturating_add(1);
+        out.push(format!("[{}] {kind}{}:", str(list[0], "severity"), if list.len() > 1 { format!(" ({})", list.len()) } else { String::new() }));
+        out.extend(rows(lines.into_iter().map(|l| format!("- {l}")).collect(), max));
+        let quiet = list.iter().any(|i| arr(i, "actions").iter().any(|a| a["method"] == "agent.wake"));
+        for (applies, act) in [
+            (list.iter().any(|i| str(i, "id").starts_with("problem:")), "a problem (x…): state_tell one of its agents, or state_resolve id=x1,x2 note=… once it is handled"),
+            (list.iter().any(|i| str(i, "id").starts_with("note:")), "a note (m…): state_resolve id=m1 status=active if it is still true, status=invalid if not"),
+            (list.iter().any(|i| ["blocked:", "task:"].iter().any(|p| str(i, "id").starts_with(p))), "a task (t…): state_task action=update id=t1 status=open or cancelled"),
+            (list.iter().any(|i| str(i, "id").starts_with("locks:")), "a claim (c…): state_release ids=c1 others=true reason=…"),
+            (list.iter().any(|i| str(i, "id").starts_with("paused:")), "a paused agent: state_resume id=<agent>"),
+            (quiet, "a quiet agent: state_wake id=<agent> text=<what to do> (starts it again, spends tokens)"),
+        ] {
+            if applies && !how.contains(&act) {
+                how.push(act);
+            }
+        }
+    }
+    if !how.is_empty() {
+        out.push("What settles it, if your human wants it settled:".into());
+        out.extend(how.into_iter().map(|h| format!("- {h}")));
+    }
+    if hidden {
+        out.push("state_attention all=true lists every item.".into());
+    }
+    out.push(format!("Dashboard: {url}/#home"));
+    out.join("\n")
+}
+
+/// The whole project, from the dashboard's snapshot.
+pub fn report(snap: &Value, recent: Vec<String>, url: &str) -> String {
+    let label = |id: &Value| str(&snap["labels"], id.as_str().unwrap_or("")).to_string();
+    let mut out = vec![format!("Workspace v{}", snap["version"])];
+    let mut section = |title: &str, lines: Vec<String>, max: usize| {
+        if !lines.is_empty() {
+            out.push(format!("\n{title} ({}):", lines.len()));
+            out.extend(rows(lines.into_iter().map(|l| format!("- {l}")).collect(), max));
+        }
+    };
+
+    // the busiest first: with many agents the rest is counted, the report must fit a context
+    let mut agents: Vec<&Value> = arr(snap, "agents").iter().filter(|a| a["status"] != "ended").collect();
+    agents.sort_by_key(|a| (a["status"] != "active", std::cmp::Reverse(arr(a, "editing").len())));
+    let agents = agents.into_iter().map(|a| {
+        let plan = arr(&a["intention"], "plan");
+        let done = plan.iter().filter(|p| p["status"] == "completed").count();
+        let now = plan.iter().find(|p| p["status"] == "in_progress").map(|p| format!(", now: {}", quote_to(str(p, "text"), 100))).unwrap_or_default();
+        let plan = if plan.is_empty() { String::new() } else { format!(" | plan {done}/{}{now}", plan.len()) };
+        let editing = strs(a, "editing");
+        let editing = if editing.is_empty() { String::new() } else { format!(" | editing {}", some(&editing, 4)) };
+        let goal = a["intention"]["text"].as_str().filter(|t| !t.is_empty()).map(|t| quote_to(t, 120)).unwrap_or("no stated intention".into());
+        format!("{} [{}] on {}: {goal}{plan}{editing}", label(&a["id"]), str(a, "status"), a["branch"].as_str().unwrap_or("-"))
+    });
+    section("Agents", agents.collect(), 16);
+
+    // where work meets: one line per file and who changes it, with the others gathered behind it
+    let mut said: Vec<String> = Vec::new();
+    let mut met: Vec<(String, &Value, Vec<String>)> = Vec::new();
+    for l in arr(&snap["impact"], "links") {
+        let head = format!("{} {} {}", str(l, "a"), str(l, "how_a"), str(l, "r"));
+        let other = match l["same"] == true {
+            true => format!("{} {}", str(l, "b"), if str(l, "via") == "read" { "has read it" } else { "edits it too" }),
+            false => format!("{} {} {} ({})", str(l, "b"), str(l, "how_b"), str(l, "d"), str(l, "via")),
+        };
+        match met.iter_mut().find(|m| m.0 == head) {
+            Some(m) => m.2.push(other),
+            None => met.push((head, l, vec![other])),
+        }
+    }
+    let met = met.into_iter().map(|(head, l, others)| {
+        let changed = l["change"]["diff"].as_str().map(|d| {
+            said.push(d.to_string());
+            format!(", its API changed: {d}")
+        });
+        format!("{head}{}; {}", changed.unwrap_or_default(), some(&others, 5))
+    });
+    section("Where work meets", met.collect(), 8);
+
+    let open: Vec<(&str, &str, &str)> = arr(snap, "conflicts").iter().filter(|c| c["status"] == "open").map(|c| (str(c, "id"), str(c, "title"), str(c, "detail"))).collect();
+    section("Open problems, by cause", problems(&open, &mut said), ROWS);
+    section("Claims", arr(snap, "claims").iter().map(|c| format!("{} {} by {}{}", str(c, "id"), short(str(c, "resource")), label(&c["agent"]), if str(c, "reason").is_empty() { String::new() } else { format!(" ({})", quote(str(c, "reason"))) })).collect(), ROWS);
+    // the work under way first, then what can be taken, then what waits
+    let rank = |t: &Value| ["claimed", "open", "blocked"].iter().position(|s| t["status"] == *s);
+    let mut tasks: Vec<&Value> = arr(snap, "tasks").iter().filter(|t| rank(t).is_some()).collect();
+    tasks.sort_by_key(|t| rank(t));
+    section("Tasks not done", tasks.into_iter().map(|t| format!("{} [{}] {}{}", str(t, "id"), str(t, "status"), quote(str(t, "title")), t["assignee"].as_str().map(|_| format!(" → {}", label(&t["assignee"]))).unwrap_or_default())).collect(), ROWS);
+    section("Decisions", arr(snap, "decisions").iter().filter(|d| d["status"] == "active").map(|d| format!("{} {}", str(d, "id"), quote(str(d, "title")))).collect(), ROWS);
+    section("Notes to verify", arr(snap, "memories").iter().filter(|m| m["status"] == "stale").map(|m| format!("{} {} ({})", str(m, "id"), quote(str(m, "title")), line(str(m, "status_reason"), 200))).collect(), 6);
+    section("Uncommitted work", arr(snap, "worktrees").iter().filter(|w| !arr(w, "dirty").is_empty()).map(|w| format!("{} ({}): {}", str(w, "name"), str(w, "branch"), plural(arr(w, "dirty").len(), "file"))).collect(), ROWS);
+    section("Recent", recent, 10);
+    out.push(format!("\nDashboard: {url}"));
+    out.join("\n")
+}

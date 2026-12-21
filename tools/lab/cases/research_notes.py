@@ -33,7 +33,7 @@ def check(name, ok, got):
 
 def ask(session, tool, **args):
     """The tool's own JSON answer, without the news under it."""
-    return json.loads(session.mcp(tool, args).split("\n\n[state]")[0])
+    return json.loads(session.mcp(tool, {**args, "format": "json"}).split("\n")[0])
 
 
 def team(d, folder, n, **kw):
