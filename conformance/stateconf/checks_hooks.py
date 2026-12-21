@@ -307,6 +307,8 @@ def an_added_export_asks_nothing(srv):
         told, opened = change(old + "export const VERSION = 1;\nexport function signIn(r: LoginRequest, retry = 2): void {}\n", "a2")
         told, opened = change(old + "export const VERSION = 1;\nexport function signIn(r: LoginRequest, retry = 3, trace?: string): void {}\n", "a3")
         expect(not opened and not [n for n in told if n["severity"] == "high"], f"optional parameters asked something: {told} {opened}")
+        told, opened = change(old + "export const VERSION = 1;\nexport function signIn(user: string, code: string): void {}\n", "a3b")
+        expect(not opened and not [n for n in told if n["severity"] != "info"], f"a change of what the file does not use asked something of it: {told} {opened}")
         told, opened = change("export interface LoginRequest {\n  login: string;\n}\nexport const VERSION = 1;\n", "a4")
         expect(len(told) == 1, f"a break after an addition was told {len(told)} times")
         expect(opened, "a break of an API the agent builds on opened no dependency problem")

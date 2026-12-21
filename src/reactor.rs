@@ -881,8 +881,10 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     if removed.is_empty() && added.is_empty() {
         return; // the recipient has all of it, or nothing of it is left
     }
-    // more to use and nothing to change: good to know, but no work for whoever uses the file
-    let harmless = crate::contracts::asks_nothing(&removed, &added, &cc.exports);
+    // more to use and nothing to change, or a change of what this file does not use: good to know,
+    // but no work
+    let asks = crate::contracts::asks(&removed, &added, &cc.exports);
+    let harmless = asks.is_empty() || dep != res && !concerned(s, idx, res, dep, via, recipient, &asks);
     if harmless && told.is_some() && waiting.is_none() {
         return;
     }
@@ -916,7 +918,11 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     // what follows from it, and when: an API the recipient's copy does not have yet cannot be
     // matched there before the merge
     let todo = if harmless {
-        if dep == res { String::new() } else { "; nothing in it has to change".to_string() }
+        match (dep == res, asks.is_empty()) {
+            (true, _) => String::new(),
+            (_, true) => "; nothing in it has to change".to_string(),
+            _ => "; it uses nothing of what changed".to_string(),
+        }
     } else if !same_copy {
         let (meets, shown) = where_it_is(s, cc, res, recipient);
         match (dep == res, how) {
@@ -954,7 +960,10 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
         out.push(notify(recipient, "withdrawn", "info", String::new(), vec![], format!("file:{res}")));
     }
     out.push(notify(recipient, "contract_changed", severity, text, vec![res.to_string(), dep.to_string()], key));
-    if !harmless && (how == "edits" || how == "claims" || how == "plans to change") {
+    // a problem is opened where State will see it solved: in the text of the dependent file, or, for
+    // the file itself, when the change comes to the other copy
+    let ends = if dep == res { !same_copy } else { crate::contracts::can_check(&asks) };
+    if !harmless && ends && (how == "edits" || how == "claims" || how == "plans to change") {
         let key = format!("dep:{res}:{recipient}");
         if s.open_conflict_by_key(&key).is_none() {
             let author = cc.agent.clone().unwrap_or_default();
@@ -970,6 +979,15 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
             ));
         }
     }
+}
+
+/// Whether what a change of `res` asks is asked of the file `dep`, as `recipient` has it. In doubt
+/// (a file this machine does not have the text of) it is.
+fn concerned(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: &[crate::contracts::Ask]) -> bool {
+    let wt = s.agents.get(recipient).and_then(|a| a.worktree.clone()).unwrap_or_default();
+    let Some(f) = idx.get(dep, &wt) else { return true };
+    let imports = via == "imports" || f.imports.iter().any(|i| res.split_once('/').is_some_and(|(_, p)| p == i));
+    crate::contracts::concerns(asks, &crate::contracts::Uses { has: &|n| f.has(n), imports })
 }
 
 /// For a change made in another copy: what brings it into the recipient's, and where to see it.

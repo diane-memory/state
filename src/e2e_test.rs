@@ -367,6 +367,26 @@ fn heard(f: &Fixture) -> (Vec<(String, String)>, Option<(String, String)>) {
 }
 
 #[test]
+fn a_change_of_what_a_file_does_not_use_is_no_work_for_it() {
+    let two = "export function loadUser(id: string): User {}\nexport function countUsers(org: string): number {}\n";
+    let f = users_and_page("unused", "import { loadUser } from '../../server/users';\nloadUser('1');\n");
+    edit(&f, "claude", "server/users.ts", two);
+    let (told, problem) = heard(&f);
+    assert!(matches!(&told[..], [(level, text)] if level == "info" && text.contains("uses nothing of what changed")), "{told:?}");
+    assert!(problem.is_none(), "{problem:?}");
+    // the page that calls it has work
+    let f = users_and_page("used", "import { countUsers } from '../../server/users';\ncountUsers();\n");
+    edit(&f, "claude", "server/users.ts", two);
+    let (told, problem) = heard(&f);
+    assert!(matches!(&told[..], [(level, text)] if level == "warn" && text.contains("it has to match when")), "{told:?}");
+    assert_eq!(problem.expect("a problem").0, "open");
+    // and is done when its calls give what the function takes
+    edit(&f, "codex", "web/src/page.ts", "import { countUsers } from '../../server/users';\ncountUsers('acme');\n");
+    let (status, note) = heard(&f).1.unwrap();
+    assert!(status == "resolved" && note.contains("calls `countUsers` with the arguments it takes"), "{status} {note}");
+}
+
+#[test]
 fn a_dependency_problem_closes_when_the_file_is_fine() {
     // the page stops importing the module
     let f = users_and_page("gone", "import { countUsers } from '../../server/users';\ncountUsers();\n");

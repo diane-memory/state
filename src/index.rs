@@ -64,6 +64,24 @@ pub struct FileInfo {
     /// the text did not parse as a whole, so exports may be missing here
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub broken: bool,
+    /// hashes of the names in its text (`contracts::names`), sorted, if it depends on anything:
+    /// news of an API change says whether this file uses what changed. Not sent anywhere.
+    #[serde(skip)]
+    pub names: Vec<u32>,
+}
+
+fn name_hash(n: &str) -> u32 {
+    fnv64(n.as_bytes()) as u32
+}
+
+impl FileInfo {
+    /// Whether the text has this name, or calls this path; in doubt (a file of another machine) yes.
+    pub fn has(&self, n: &str) -> bool {
+        if n.starts_with('/') {
+            return self.api_used.contains(n);
+        }
+        self.names.is_empty() || self.names.binary_search(&name_hash(n)).is_ok()
+    }
 }
 
 pub fn file_res(repo: &str, rel: &str) -> String {
@@ -798,6 +816,17 @@ pub fn analyze(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool) -> FileI
 /// `analyze`, also resolving bare JS/TS imports (tsconfig `paths`/`baseUrl`, workspace packages)
 /// through the repository's configs in `js`: one `JsConfigs` per index build.
 pub fn analyze_with(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js: Option<&JsConfigs>) -> FileInfo {
+    let mut info = analyze_api(rel, content, exists, js);
+    if !info.imports.is_empty() || !info.api_used.is_empty() {
+        crate::contracts::names(content, &mut |n| info.names.push(name_hash(n)));
+        info.names.sort_unstable();
+        info.names.dedup();
+        info.names.shrink_to_fit();
+    }
+    info
+}
+
+fn analyze_api(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js: Option<&JsConfigs>) -> FileInfo {
     let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("");
     // STATE_INDEX=regex: the older scan by regular expressions, kept as an escape hatch
     if std::env::var("STATE_INDEX").map(|v| v != "regex").unwrap_or(true) {

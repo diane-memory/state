@@ -106,7 +106,7 @@ fn a_change_on_another_branch_says_where_it_is_and_when_it_matters() {
 fn a_break_survives_the_next_edit_of_the_file() {
     let f = shop("next-edit");
     read(&f, "near", &f.a, "src/api.ts");
-    edit(&f, "near", &f.a, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    edit(&f, "near", &f.a, "src/use.ts", "import { list, login } from './api';\nlogin(2);\nlist();\n");
     prompt(&f, "near", &f.a);
     let broken = "export function login(a, b) {}\nexport function list() {}\n";
     edit(&f, "ab", &f.a, "src/api.ts", broken);

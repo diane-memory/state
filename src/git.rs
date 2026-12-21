@@ -525,17 +525,16 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
         let rel = |r: &str| r.strip_prefix(&file_res(&info.repo, "")).unwrap_or(r).to_string();
         let source = rel(changed);
         let asks = asks(&cc.removed, &cc.added, &cc.exports);
-        let (mine, file, linked) = {
+        let (mine, file, imports, linked) = {
             let idx = engine.index.read().unwrap();
             let get = |r: &str| idx.get(r, &info.toplevel);
             let (mine, file) = (get(changed).cloned(), get(dep).cloned());
             // it imports the file, directly or through one that does, or calls a route it has or had
             let imports = |f: &FileInfo| f.imports.contains(&source);
-            let linked = file.as_ref().is_none_or(|f| {
-                let routed = |p: &String| mine.as_ref().is_some_and(|m| m.api_provided.contains(p)) || asks.iter().any(|a| a.users.contains(p));
-                imports(f) || f.imports.iter().any(|i| get(&file_res(&info.repo, i)).is_some_and(|f| imports(f))) || f.api_used.iter().any(routed)
-            });
-            (mine, file, linked)
+            let imported = file.as_ref().is_some_and(|f| imports(f) || f.imports.iter().any(|i| get(&file_res(&info.repo, i)).is_some_and(imports)));
+            let routed = |p: &String| mine.as_ref().is_some_and(|m| m.api_provided.contains(p)) || asks.iter().any(|a| a.users.contains(p));
+            let linked = imported || file.as_ref().is_none_or(|f| f.api_used.iter().any(routed));
+            (mine, file, imported, linked)
         };
         let linked = linked || engine.read(|s| s.edges.iter().any(|e| e.from == *dep && e.to == *changed));
         // the copy came to have the change (a pull, a merge)
@@ -551,7 +550,6 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
             names(&text, &mut |n| {
                 has.insert(n.to_string());
             });
-            let imports = file.as_ref().is_some_and(|f| f.imports.contains(&source));
             let calls = |p: &str| file.as_ref().map(|f| f.api_used.contains(p)).unwrap_or_else(|| text.contains(p));
             let uses = Uses { has: &|n| if n.starts_with('/') { calls(n) } else { has.contains(n) }, imports };
             match check(&asks, &text, &uses) {
