@@ -49,8 +49,8 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 20 | The table takes any claim an event carries | relies on every writer | 561c8ad |
 | 21 | A key right after a letter beyond ASCII was kept | secret kept | 19d4dfd |
 | 22 | Two session families could share a key, and with it a lock | wrong result | 78fdb61 |
-| 23 | An invisible character before `human` let an agent go by the human's name | open to misuse | @C1@ |
-| 24 | An edge could speak for paths that name another machine | rule not exact | @C1@ |
+| 23 | An invisible character before `human` let an agent go by the human's name | open to misuse | 2f454a0 |
+| 24 | An edge could speak for paths that name another machine | rule not exact | 2f454a0 |
 
 ## The findings
 
@@ -350,7 +350,7 @@ byte is left out: an id is reserved exactly when that word begins with `human`, 
 the words, their parts, every Unicode white space, punctuation and invisible characters), and no
 character that is not an ASCII letter or digit, on every Unicode character, before the word or
 inside it, makes it pass. It is now a byte loop Rattle proves (`guarantees/identities`), where
-before it stayed tested because Rattle has no `str::to_ascii_lowercase` (@C1@). Letters of other
+before it stayed tested because Rattle has no `str::to_ascii_lowercase` (2f454a0). Letters of other
 scripts that look like Latin ones (Cyrillic `һ`, fullwidth `ｈ`) are not covered: they are
 letters, not formatting, and which ones look alike is a matter of fonts.
 
@@ -375,7 +375,7 @@ edge's paths goes through the proved `push::on` and the new `push::describes` (`
 name must be a machine's: not empty, no `/` (`identities::is_machine`). Rattle proves that, for
 such a name `e`, a path starts with `<e>:/` exactly when `edge_of` names `e`, and that no path
 names two machines (`under_machine`, `edge_unique`), so guarantees 1 and 5 read "this machine"
-the same way (@C1@). Found while connecting `edge_of` to guarantee 5, where the two notions met.
+the same way (2f454a0). Found while connecting `edge_of` to guarantee 5, where the two notions met.
 
 ## Smaller notes, no fix needed
 

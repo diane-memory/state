@@ -1,6 +1,6 @@
 # Written by tools/prove.sh after every proof in verified/ checked with no axioms. The release
 # workflow (tools/check-proved.sh) refuses a release whose verified/ sources no longer hash to this.
-sources=cf6d72c80779529da2c50ed9a82a3680b477a41379738b9bb177dfa566c53315
+sources=d3b69984589844c0070a6cfd99fbf8f964694091d819425ceab448885022124d
 rattle=3237c1496bb7566637d2bacf51c67d8c984d4e56
 rattle_binary=f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
-date=2026-12-20T19:51Z
+date=2026-12-21T12:22Z

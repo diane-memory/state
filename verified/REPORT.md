@@ -359,6 +359,64 @@ agents the reactor asks about a file, and for replay (out of scope this round).
 - Mutation found a test too weak: the loader test missed ordering claims by id as text until a
   freeze's id was made `c10`.
 
+## Eighth round: who is who, and which machine
+
+On 2026-12-21 three small pieces that stayed tested were proved, in the new crate
+`guarantees/identities` and in `guarantees/pushing`, on branch `rattle/eighth`.
+
+- **Who is reserved** (guarantee 1). `reserved` decided on the id trimmed of Unicode white space
+  and lowercased; Rattle has no `str::to_ascii_lowercase`, so it stayed tested. Looking at what
+  `trim` leaves showed a gap: a zero-width space, a word joiner or a soft hyphen before `human`, or
+  punctuation inside it, made an operator's name pass for an agent's (finding 23). `reserved` is
+  now a byte loop that reads only the id's ASCII letters and digits, lowercased, and is reserved
+  when that word begins with `human`, `supervisor`, `thehuman` or `thesupervisor`. Proved exactly
+  that; every id reserved before still is (200,000 ids), and no character that is not an ASCII
+  letter or digit, of all of Unicode, hides the word. Protocol ID-6 says so now.
+- **Which machine** (guarantees 1 and 5). `edge_of`, which reads an agent's machine from its
+  working directory, is now a byte loop giving what `split_once(":/")` and the filter gave (on all
+  335,923 strings of up to 7 of `:`, `/`, `a`, `b`, `é`, `日`), proved to give `e` exactly when the
+  path is `<e>:/…` with `e` not empty and with no `/`. Connecting it to guarantee 5 showed the two
+  read "this machine" differently: the edge's rule took paths starting with `<edge>:`, so the edge
+  `a` could push an agent or a worktree at `a:b:/…`, which `edge_of` puts on the machine `a:b`
+  (finding 24). The prefix is now `identities::machine(edge)`, `<edge>:/`, and Rattle proves that
+  for a machine's name a path starts with it exactly when `edge_of` names that machine, and that no
+  path names two machines. A token's name must be a machine's (`is_machine`), as ID-7 already said.
+- **The edge's other checks** (guarantee 5). The git facts and index entries of a push, and
+  `manifest` and `files`, had their own `starts_with` on `format!("{edge}:")`. They go through the
+  proved `push::on` and the new `push::describes` (the worktree is on the machine and the
+  repository is named), with the proved prefix. EDGE-2 says `<edge>:/`.
+
+Rattle refuses 13 broken versions (11 of the identities, 2 of `describes`); the tests catch 7
+broken versions of the glue (the old prefix in `push` and in `manifest`, git facts or index entries
+let through, token names unchecked, the old rule on the local daemon, the old `edge_of` in the
+cloud), the git facts and index entries only after a test of `edge::push` itself was added: the
+first run let both through. The conformance suite checks the new reserved ids on both profiles
+and an `agent_seen` at `<edge>:beside:/…`.
+
+`tools/prove.sh` builds all ten crates of `guarantees/` and the locks crate, with no axioms, and
+writes the receipt `verified/PROVED`.
+
+**What each now proves, and what stays tested.**
+
+| | Proved | Tested |
+|---|---|---|
+| 1 | who is reserved; which machine an agent is on; that a token's name is a machine's | the glue in `authorize`; letters of other scripts that look like Latin ones are not covered |
+| 5 | the machine's prefix, and that it is `edge_of`'s machine; git facts, index entries, `manifest` and `files` | what `edge::admitted` gathers from State |
+
+**Where the plan was off.**
+
+- `reserved` was thought to need `str::to_ascii_lowercase`. It needed `u8::to_ascii_lowercase`,
+  which Rattle has: reading bytes instead of the trimmed text closed finding 23 and the proof gap
+  at once. Rattle's default tactic proved the four `starts_with` from the contract of
+  `str::starts_with` with no help; a misspelled word is refused.
+- `edge_of`'s `split_once` and closures could have been proved through Rattle's pattern contracts,
+  but whether a byte starts a character would have had to be reasoned about at every position; a
+  loop over bytes needs only that `:` is never inside a character, which is the definition of a
+  boundary.
+- The change is visible to clients: ids such as `h-u-m-a-n` and `\u200bhuman` are now refused to
+  agents, and an edge's path `<edge>:x` (no `/`) is no longer its own. Both are in the protocol
+  (ID-6, ID-7, EDGE-2) and the conformance suite; the protocol version stays 0.1.
+
 ## Next
 
 See [`NEXT.md`](NEXT.md).
