@@ -83,6 +83,51 @@ fn a_name_outside_ascii_is_a_file_like_any_other() {
     assert!(told.iter().any(|t| t.contains("to: string") && t.contains("форма.ts")), "{told:?}");
 }
 
+/// Every worktree of a big repository is indexed whole, not only the one seen first.
+#[test]
+fn a_big_repository_is_indexed_whole_in_every_worktree() {
+    let f = fixture("big");
+    for i in 0..5100 {
+        std::fs::write(Path::new(&f.a).join(format!("web/src/m{i:04}.ts")), "export const m = 1;\n").unwrap();
+    }
+    let a = Path::new(&f.a);
+    sh(a, &["add", "."]);
+    sh(a, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "many"]);
+    sh(Path::new(&f.u), &["merge", "-q", "a"]);
+    let e = Engine::open(&f._tmp.join("data2")).unwrap();
+    for wt in [&f.a, &f.u] {
+        crate::git::index_worktree(&e, &e.git_info(wt).unwrap());
+        let idx = e.index.read().unwrap();
+        let last = idx.files.iter().find(|(r, _)| r.ends_with("/web/src/m5099.ts")).unwrap().1;
+        assert!(last.contains_key(wt), "{wt}");
+    }
+}
+
+/// The first index of a big repository takes longer than an agent's step may wait: the step goes
+/// on, and what it wrote is looked at when the index is there.
+#[test]
+fn a_step_does_not_wait_for_a_slow_first_index() {
+    let f = fixture("slow-index");
+    let e = Engine::open(&f._tmp.join("data2")).unwrap();
+    hook(&e, "claude", "s-claude", &f.a, json!({"hook_event_name": "SessionStart"}));
+    let p = Path::new(&f.a).join("server/auth.ts");
+    std::fs::write(&p, "export interface LoginRequest {\n  email: string;\n}\n").unwrap();
+    let busy = e.scan_lock.lock().unwrap();
+    let t0 = std::time::Instant::now();
+    hook(&e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e1", "tool_input": {"file_path": p}}));
+    assert!(t0.elapsed().as_millis() < 1400, "{:?}", t0.elapsed());
+    drop(busy);
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    let changed = || e.read(|s| s.contract_changes.values().any(|c| c.agent.as_ref() == Some(&claude) && c.removed.iter().any(|l| l.contains("password"))));
+    for _ in 0..200 {
+        if changed() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("the edit was never looked at");
+}
+
 fn codex_id() -> String {
     crate::hooks::agent_id("codex", "s-codex")
 }

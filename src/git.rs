@@ -221,7 +221,47 @@ pub fn rel_path(info: &GitInfo, path: &str, cwd: &str) -> Option<String> {
     abs.strip_prefix(&info.root).ok().map(|r| r.to_string_lossy().to_string()).filter(|r| !r.is_empty() && !r.starts_with(".git/"))
 }
 
-/// First sight of a worktree: index every tracked code file (bounded). Serialized by a lock so
+/// How long a hook waits for the first index of a worktree. An agent's step waits 1.5 s for the
+/// whole hook; 20,000 files take longer to read.
+const INDEX_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// What an agent read and wrote in one step, as events. When its worktree has never been indexed
+/// and that takes long, the step goes on without it: the files are looked at when the index is
+/// there (an edit is a change of an API only against what was there before), and the news it makes
+/// arrives with a later step.
+pub fn observe(engine: &Arc<Engine>, agent: &str, info: &GitInfo, files: Vec<(String, bool)>) -> Vec<Body> {
+    let look = |e: &Engine, agent: &str, info: &GitInfo, files: &[(String, bool)]| -> Vec<Body> {
+        files.iter().flat_map(|(rel, write)| if *write { observe_write(e, Some(agent), info, rel, "hook") } else { observe_read(e, agent, info, rel) }).collect()
+    };
+    let ready = || engine.remote || info.root.is_empty() || engine.index.read().unwrap().scanned.contains(&info.toplevel);
+    if files.is_empty() || ready() {
+        return look(engine, agent, info, &files);
+    }
+    let (e, i) = (engine.clone(), info.clone());
+    std::thread::spawn(move || {
+        let missed = index_worktree(&e, &i);
+        if !missed.is_empty() {
+            let _ = e.commit("git", None, missed);
+        }
+    });
+    let until = std::time::Instant::now() + INDEX_WAIT;
+    while std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        if ready() {
+            return look(engine, agent, info, &files);
+        }
+    }
+    let (e, a, i) = (engine.clone(), agent.to_string(), info.clone());
+    std::thread::spawn(move || {
+        let bodies = look(&e, &a, &i, &files); // (waits for the index)
+        if !bodies.is_empty() {
+            let _ = e.commit(&a, None, bodies);
+        }
+    });
+    vec![]
+}
+
+/// First sight of a worktree: index every tracked code file. Serialized by a lock so
 /// a concurrent observer never sees a half-built index. Returns contract changes that happened
 /// while nobody was watching (the persisted baseline disagrees with the files on disk).
 pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
@@ -252,9 +292,6 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
         let Some((meta, rel)) = line.split_once('\t') else { continue };
         if !index::is_code(rel) {
             continue;
-        }
-        if batch.len() >= 5000 {
-            break;
         }
         let blob = meta.split_whitespace().nth(1).unwrap_or("");
         let res = file_res(&info.repo, rel);

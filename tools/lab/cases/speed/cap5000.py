@@ -1,5 +1,5 @@
 """cap5000.py FILES: two agents in two worktrees; one breaks the API of the alphabetically first and last module, the other reads both before.
-Is the break seen? (git.rs index_worktree stops after 5000 cached files)"""
+Is the break seen, and how long do the first hooks wait for the index? (0.3.0 stopped after 5000 files in every worktree but the first)"""
 import sys,os,subprocess,time,shutil,pathlib,json,sqlite3
 sys.path.insert(0,os.path.dirname(__file__))
 from daemon import D

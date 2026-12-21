@@ -1103,20 +1103,11 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             engine.live.lock().unwrap().ran.end(&agent, s(&v, "tool_use_id"), now_ms());
             if let Some(i) = &info {
                 // (a call that failed read and wrote no file)
-                for (p, w) in paths.iter().filter(|_| !failed_call) {
-                    let Some(rel) = git::rel_path(i, p, &cwd) else { continue };
-                    if *w {
-                        bodies.extend(git::observe_write(engine, Some(&agent), i, &rel, "hook"));
-                    } else {
-                        bodies.extend(git::observe_read(engine, &agent, i, &rel));
-                    }
-                }
-                if let Some(cmd) = shell_command(&input) {
-                    for p in shell_reads(&cmd) {
-                        if let Some(rel) = git::rel_path(i, &p, &cwd) {
-                            bodies.extend(git::observe_read(engine, &agent, i, &rel));
-                        }
-                    }
+                let named = paths.iter().filter(|_| !failed_call).map(|(p, w)| (p.clone(), *w));
+                let read = shell_command(&input).map(|cmd| shell_reads(&cmd)).unwrap_or_default().into_iter().map(|p| (p, false));
+                let files = named.chain(read).filter_map(|(p, w)| Some((git::rel_path(i, &p, &cwd)?, w))).collect();
+                bodies.extend(git::observe(engine, &agent, i, files));
+                if shell_command(&input).is_some() {
                     // shell commands may write anything: let the scanner diff the worktree now
                     engine.request_scan(&i.toplevel);
                 } else if tool == "apply_patch" {
