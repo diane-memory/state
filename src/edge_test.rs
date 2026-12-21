@@ -453,3 +453,18 @@ fn a_step_that_breaks_the_server_does_not_block_the_line() {
     assert_eq!(r.map(|r| r["refused"].clone()), Ok(json!(2)));
     assert_eq!(e.read(|s| s.agents.keys().cloned().collect::<Vec<_>>()), vec!["a3"]);
 }
+
+/// "laptop" was taken, so this machine has always been "laptop-2". Its next token is made for "laptop"
+/// again and called "laptop-3": it gets "laptop-2" back.
+#[test]
+fn a_machine_with_a_number_in_its_name_gets_it_back_too() {
+    let (_, c) = cloud("numbered");
+    let mut acc = c.accounts.lock().unwrap();
+    let mut token = |name: &str| acc.create_token("team", name, "operator").unwrap();
+    let (_first, old, new) = (token("laptop"), token("laptop"), token("laptop"));
+    // names somebody chose, not a number State gave
+    let (node2, node3) = (token("node-2"), token("node-3"));
+    assert!(acc.continue_token("team", &node3, &node2).is_err() && acc.continue_token("team", &node3, &old).is_err());
+    assert_eq!(acc.continue_token("team", &new, &old), Ok("laptop-2".into()));
+    assert!(acc.check(&old).is_none() && acc.check(&new).is_some_and(|t| t.name == "laptop-2"));
+}

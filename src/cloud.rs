@@ -384,14 +384,16 @@ impl Accounts {
 
     /// A machine that joined again takes back the name of the token it had (`old`): its paths, its
     /// agents and what waits in its outbox carry that name. Only for a token meant as that machine's
-    /// next one: made for the same name (so ours carries a suffix) and the same person. The old
-    /// token stops working and gives up the name. Returns the machine's name.
+    /// next one: made for the same name (so ours carries a suffix, and the old one may too) and the
+    /// same person. The old token stops working and gives up the name. Returns the machine's name.
     pub fn continue_token(&mut self, ws: &str, token: &str, old: &str) -> Result<String, String> {
         let t = self.tokens_table();
         let mut find = |h: &str| self.rows(&format!("SELECT name, COALESCE(owner,'') FROM {t} WHERE ws=$1 AND hash=$2"), &[s(ws), s(h)]).ok().and_then(|r| r.into_iter().next());
         let (new_hash, old_hash) = (hash(token), hash(old));
         let (Some(new), Some(was)) = (find(&new_hash), find(&old_hash)) else { return Err("no such token".into()) };
-        let next = new[0].strip_prefix(&was[0]).and_then(|r| r.strip_prefix('-')).map(|n| n.parse::<u32>().is_ok()).unwrap_or(false);
+        // "laptop-3" was made for "laptop"; so was "laptop-2" while another token has that name
+        let made_for = |n: &str| n.rsplit_once('-').filter(|(_, i)| i.parse::<u32>().is_ok()).map(|(name, _)| name.to_string());
+        let next = made_for(&new[0]).is_some_and(|name| was[0] == name || (made_for(&was[0]).as_ref() == Some(&name) && self.rows(&format!("SELECT name FROM {t} WHERE ws=$1 AND name=$2"), &[s(ws), s(&name)]).is_ok_and(|r| !r.is_empty())));
         if !next || new[1] != was[1] {
             return Err(format!("{} is not the next token of {}", new[0], was[0]));
         }
