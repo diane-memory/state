@@ -8,9 +8,13 @@ use serde_json::{json, Value};
 /// A tool call by an agent (`kind` in `cwd`) or by a human's assistant (kind "human"): the text,
 /// and whether it is an error.
 fn call(f: &Fixture, kind: &str, cwd: &str, name: &str, args: Value) -> (String, bool) {
-    let ctx = Ctx { kind: kind.into(), cwd: cwd.into(), process: None, agent: None, operator: kind == "human", channel: false };
-    let rpc = |m: &str, p: Value, _ms: u64| crate::rpc::call(&f.engine, m, &p);
-    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let ctx = Ctx { kind: kind.into(), cwd: cwd.into(), process: Some(format!("test-{kind}")), agent: None, operator: kind == "human", channel: false };
+    // with all that the real server adds to a call (mcp.rs `serve`)
+    let rpc = |m: &str, mut p: Value, _ms: u64| {
+        p["ancestors"] = json!(["test-1", "test-2"]);
+        crate::rpc::call(&f.engine, m, &p)
+    };
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args, "_meta": {"claudecode/toolUseId": "toolu_test"}}});
     let r = handle_message(&msg, &ctx, &rpc).unwrap()["result"].clone();
     (r["content"][0]["text"].as_str().unwrap().to_string(), r["isError"] == true)
 }
