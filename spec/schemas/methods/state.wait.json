@@ -69,12 +69,16 @@
       },
       "boot": {
        "type": "integer"
+      },
+      "now": {
+       "type": "integer"
       }
      },
      "required": [
       "events",
       "version",
-      "boot"
+      "boot",
+      "now"
      ]
     }
    ]

@@ -250,3 +250,57 @@ fn a_machine_whose_token_stopped_says_it_is_cut_off() {
     assert_eq!((told("UserPromptSubmit"), told("UserPromptSubmit")), (true, false), "said once per quiet period");
     assert!(f.queued() > 0, "what it did waits");
 }
+
+/// A machine back after a while does not start a CLI on an old request: it says that it was away. One
+/// asked while its edge was down and still fresh is seen to.
+#[test]
+fn a_wake_up_asked_of_a_machine_that_was_away_is_answered() {
+    let (url, c) = cloud("wakes");
+    let e = c.engine("team").unwrap();
+    let agent = crate::hooks::agent_id("claude", "s1");
+    // an ended session of the laptop, and requests made while no edge of it runs
+    let seen = |ago: i64| {
+        let s = json!({"type": "agent_seen", "agent": agent, "kind": "claude", "name": "claude", "session": "s1", "cwd": "laptop:/gone", "repo": null, "worktree": null, "branch": null});
+        e.commit("system", None, vec![serde_json::from_value(s).unwrap(), Body::AgentState { agent: agent.clone(), status: "ended".into() }]).unwrap();
+        crate::model::TEST_NOW.with(|t| t.set(Some(crate::model::now_ms() - ago)));
+        let r = crate::rpc::call(&e, "agent.wake", &json!({"by": "human", "id": agent, "text": "please rebase"})).unwrap();
+        crate::model::TEST_NOW.with(|t| t.set(None));
+        r["text"].as_str().unwrap().to_string()
+    };
+    seen(24 * 3_600_000);
+    let answers = || {
+        let evs = e.history_after(0, 1000);
+        evs.iter().filter_map(|ev| if let Body::Wake { phase, detail, .. } = &ev.body { Some(format!("{phase}: {detail}")) } else { None }).collect::<Vec<_>>()
+    };
+    let _laptop = edge(&url, &c, "laptop");
+    until("an answer to the old request", || !answers().is_empty());
+    assert!(answers()[0].starts_with("failed: its machine was not connected when you asked, 1440 min ago"), "{:?}", answers());
+    // a fresh one is tried (here its folder is gone)
+    seen(0);
+    until("an answer to the new request", || answers().len() == 2);
+    assert!(answers()[1].starts_with("failed: its folder"), "{:?}", answers());
+}
+
+/// Leases run by the server's clock: on a machine whose clock is 16 minutes fast, another machine's
+/// lock still binds.
+#[test]
+fn a_wrong_clock_does_not_open_a_lock() {
+    let (url, c) = cloud("clock");
+    let ((a, _), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "devbox"));
+    let (here, there) = (repo(tmp("clock-a")), repo(tmp("clock-b")));
+    hook(&a, &here, "UserPromptSubmit", json!({"prompt": "add a column"}));
+    crate::rpc::call(&a, "claim.acquire", &json!({"kind": "claude", "cwd": here, "resources": [format!("file:{}/migrations/1.sql", b.git_info(&there).unwrap().repo)]})).unwrap();
+    until("the lock to arrive", || b.read(|s| !s.claims.is_empty()));
+    assert!(b.clock.load(std::sync::atomic::Ordering::Relaxed).abs() < 5_000);
+    // from here this machine's clock is wrong, and the last answer of the server said by how much
+    let fast = 16 * 60_000;
+    crate::model::TEST_NOW.with(|t| t.set(Some(crate::model::now_ms() + fast)));
+    let write = |cwd: &str, e: &Arc<Engine>, session: &str| {
+        let v = json!({"session_id": session, "cwd": cwd, "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": format!("{cwd}/migrations/1.sql")}});
+        crate::hooks::handle(e, "claude", v.to_string().as_bytes())
+    };
+    b.clock.store(-fast, std::sync::atomic::Ordering::Relaxed);
+    let out = write(&there, &b, "s2");
+    assert!(out.contains("is locked by"), "{out}");
+    crate::model::TEST_NOW.with(|t| t.set(None));
+}

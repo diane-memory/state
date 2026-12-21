@@ -886,6 +886,9 @@ async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
     if let Err(m) = c.authorize(&e, &ws, &info, &method, &mut body["params"]) {
         return deny(StatusCode::FORBIDDEN, &m);
     }
+    if method == "state.wait" && body["params"]["events"] == json!(true) {
+        e.live.lock().unwrap().edges.insert(info.name.clone(), crate::model::now_ms());
+    }
     // admins manage the workspace's tokens over the same endpoint
     if method == "token.create" {
         let p = &body["params"];

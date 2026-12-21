@@ -50,6 +50,9 @@ pub struct GitInfoAt {
     pub info: GitInfo,
 }
 
+/// A wake-up asked longer ago than this is reported as failed, not run.
+pub const WAKE_WITHIN: Ms = 10 * 60_000;
+
 /// A link silent for this long is down.
 const CUT_OFF: Ms = 40_000;
 
@@ -144,6 +147,8 @@ pub struct Follower {
     /// when the cloud last answered the downlink (0: not since this daemon started)
     heard: AtomicI64,
     started: Ms,
+    /// wake-ups up to this event have been seen to
+    woke: AtomicU64,
     /// the cloud's last answer was that this machine's token doesn't work
     token_refused: AtomicBool,
 }
@@ -177,6 +182,7 @@ impl Follower {
             dropped: AtomicU64::new(0),
             heard: AtomicI64::new(0),
             started: now_ms(),
+            woke: AtomicU64::new(0),
             token_refused: AtomicBool::new(false),
         })
     }
@@ -517,7 +523,11 @@ impl Follower {
                                 State::default()
                             }));
                             self.heard.store(now_ms(), Relaxed);
+                            if let Some(theirs) = v["now"].as_i64() {
+                                engine.clock.store(theirs - now_ms(), Relaxed);
+                            }
                             engine.snapshot_now();
+                            self.missed_wakes(&engine, &rt);
                             break;
                         }
                     }
@@ -526,6 +536,46 @@ impl Follower {
                 std::thread::sleep(Duration::from_secs(2));
             }
             self.follow(&engine, &rt);
+        }
+    }
+
+    /// The wake-ups asked while this machine did not listen: a snapshot holds no requests, so the
+    /// last events are read once after it.
+    fn missed_wakes(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
+        let since = engine.version().saturating_sub(2_000);
+        if let Ok(v) = self.rpc("log.after", json!({"since": since, "limit": 2_000}), Duration::from_secs(60)) {
+            let events: Vec<Event> = v["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+            self.run_wakes(engine, rt, &events);
+        }
+    }
+
+    /// Wake-ups asked of this machine's agents run here, each once, only on a person's (or a
+    /// supervisor's) word, and only soon after it: a CLI that starts by itself a day later, on a
+    /// message that is no longer true, is not what they asked for.
+    fn run_wakes(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, events: &[Event]) {
+        let prefix = crate::identities::machine(&self.name);
+        for (i, ev) in events.iter().enumerate() {
+            if self.woke.fetch_max(ev.seq, Relaxed) >= ev.seq {
+                continue;
+            }
+            for (agent, text, by) in wakes_to_start(engine, &prefix, std::slice::from_ref(ev)) {
+                // this machine answered it before it restarted
+                if events[i..].iter().any(|e| matches!(&e.body, Body::Wake { agent: a, .. } if *a == agent)) {
+                    continue;
+                }
+                let late = engine.now() - ev.ts;
+                let eng = engine.clone();
+                rt.spawn_blocking(move || {
+                    let r = if late > WAKE_WITHIN {
+                        Err(format!("its machine was not connected when you asked, {} min ago. Ask again if it still matters", late / 60_000))
+                    } else {
+                        crate::wake::wake(&eng, &agent, &text, &by).map(|_| ())
+                    };
+                    if let Err(why) = r {
+                        let _ = eng.commit(&agent, None, vec![Body::Wake { agent: agent.clone(), by: by.as_str().into(), text, phase: "failed".into(), detail: why }]);
+                    }
+                });
+            }
         }
     }
 
@@ -549,6 +599,10 @@ impl Follower {
                 }
             };
             self.heard.store(now_ms(), Relaxed);
+            // leases run by the server's clock, whatever this machine's says
+            if let Some(theirs) = v["now"].as_i64() {
+                engine.clock.store(theirs - now_ms(), Relaxed);
+            }
             let raw = v["events"].as_array().cloned().unwrap_or_default();
             let events: Vec<Event> = raw.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
             let cloud_boot = v["boot"].as_i64();
@@ -559,14 +613,7 @@ impl Follower {
                 eprintln!("state edge: replica out of line with the cloud ({}); taking a fresh snapshot", if gap { "gap" } else { "cloud restarted" });
                 return;
             }
-            // wake-ups asked of this machine's agents run here, only on a person's (or a
-            // supervisor's) word
-            for (agent, text, by) in wakes_to_start(&engine, &crate::identities::machine(&self.name), &events) {
-                let eng = engine.clone();
-                rt.spawn(async move {
-                    let _ = tokio::task::spawn_blocking(move || crate::wake::wake(&eng, &agent, &text, &by)).await;
-                });
-            }
+            self.run_wakes(engine, rt, &events);
             engine.apply_remote(events);
             // the replica now has what we sent: retire overlay entries older than its view
             let cutoff = now_ms() - 120_000;

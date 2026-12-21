@@ -160,7 +160,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         // the raw log, for edge replicas
         "log.snapshot" => {
             engine.wait_durable(engine.version(), 3_000);
-            Ok(engine.survey(|s| json!({"state": s, "version": s.version, "boot": engine.started})))
+            Ok(engine.survey(|s| json!({"state": s, "version": s.version, "boot": engine.started, "now": now_ms()})))
         }
         // `state up`: index every worktree of the repository here and show what State sees
         "debug.hooks" => Ok(json!(engine.live.lock().unwrap().shapes.iter().cloned().collect::<Vec<_>>())),
@@ -216,6 +216,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 "events": evs.iter().filter(|e| e.seq <= durable).map(|e| serde_json::to_value(&**e).unwrap_or_default()).collect::<Vec<_>>(),
                 "version": durable,
                 "boot": engine.started,
+                "now": now_ms(),
             }))
         }
         // blocking long-poll for in-process callers (remote MCP); HTTP clients get the async one
@@ -624,7 +625,15 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 // the agent's machine does the waking: its edge picks this up from the log
                 let text = ps(p, "text").unwrap_or("Continue where you left off.").to_string();
                 engine.commit(by.as_str(), None, vec![Body::WakeRequested(crate::wakes::Request { agent: target.clone(), by: by.clone(), text })])?;
-                return Ok(json!({"ok": true, "text": "Asked the agent's machine to wake it up."}));
+                // an edge that listens asks for news at least every 25 s
+                let machine = engine.read(|s| s.agents.get(&target).and_then(|a| crate::identities::edge_of(&a.cwd).map(str::to_string)));
+                let heard = machine.as_ref().and_then(|m| engine.live.lock().unwrap().edges.get(m).copied()).unwrap_or(0);
+                let away = (now_ms() - heard.max(engine.started)) / 60_000;
+                let text = match machine {
+                    Some(m) if away >= 1 => format!("{m} is not connected (nothing heard from it for {away} min{}): the agent wakes up if the machine comes back within {} min. After that, ask again.", if heard == 0 { " or more" } else { "" }, crate::edge::WAKE_WITHIN / 60_000),
+                    _ => "Asked the agent's machine to wake it up.".into(),
+                };
+                return Ok(json!({"ok": true, "text": text}));
             }
             if tokio::runtime::Handle::try_current().is_err() {
                 return Err("waking needs the daemon".into());

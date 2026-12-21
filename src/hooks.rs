@@ -963,7 +963,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                 if let Some(cmd) = shell_command(&input) {
                     targets.extend(shell_writes(&cmd));
                 }
-                let now = now_ms();
+                let now = engine.now();
                 let mut warn = Vec::new();
                 for p in &targets {
                     let Some(rel) = git::rel_path(i, p, &cwd) else { continue };
@@ -1198,7 +1198,7 @@ fn unfinished_note(engine: &Engine, agent: &str, place: &str, reason: &str) -> O
 /// Leases of this agent's family that are past half their time: renewed from now. Asked at most
 /// once per 30 s per claim from this machine (an edge sees its own renewal only after a round trip).
 fn renewals(engine: &Engine, agent: &str, kind: &str, session: &str) -> Vec<Body> {
-    let now = now_ms();
+    let now = engine.now();
     let family = session.split('/').next().unwrap_or(session);
     // a lock someone is waiting for is not renewed: it runs out unless its holder releases it first;
     // nor is one that ran out (`locktable::renews`)

@@ -336,6 +336,10 @@ appends `wake_requested`). Out of scope beyond its access rule and:
   cloud workspace, a call that is not refused appends one `wake_requested` naming the target agent,
   with `by` the one who asks.
 
+The edge of the agent's machine answers each request once with a `wake`, also one made while it was
+away: it starts the tool when the request is at most 10 minutes old, else (or when it can't start it)
+it pushes phase `failed` with the reason.
+
 ### `attention.snooze` — operator. Durable.
 Params: `id` (attention item, required), `hours` (default 4, clamped to [0.1, 336]). Result
 `{ok: true}`. Appends `snoozed`.
@@ -356,13 +360,14 @@ Params: `id` (a prefix of at least 4 characters of the token's id) or `name`. Re
 
 ### `log.after`
 Params: `since` (default 0), `limit` (default 2000, max 10000). Result `{events: [Event],
-version, boot}`: the events with `seq > since` in order, only those durable; `version` is the
-last durable `seq`; `boot` identifies the server's start (ms).
+version, boot, now}`: the events with `seq > since` in order, only those durable; `version` is the
+last durable `seq`; `boot` identifies the server's start (ms); `now` is the server's clock (ms).
+Leases run by that clock: an edge checks and renews claims by it, not by its machine's own.
 - **[M-LOG-1]** The events are contiguous from `since + 1` and each validates ([LOG-2]);
   `version` is at least the last event's `seq`.
 
 ### `log.snapshot`
-Result `{state, version, boot}`: the whole folded state (the `State` structure: `version,
+Result `{state, version, boot, now}`: the whole folded state (the `State` structure: `version,
 owners, agents, claims, tasks, decisions, memories, edges, worktrees, commits, conflicts,
 notifications, touches, files, notes, contract_changes, other_changes, snoozed`), after waiting for durability.
 - **[M-LOG-2]** `state.version` equals `version` and the `seq` of the last event in the log.

@@ -165,6 +165,8 @@ pub struct Live {
     pub steps: HashMap<String, (String, Ms)>,
     /// the tool calls that ran lately: whose work a change on disk is
     pub ran: crate::steps::Steps,
+    /// machine -> when its edge last asked for news (cloud)
+    pub edges: HashMap<String, Ms>,
     /// method and `call_id` -> its answer and when, for a caller that never got it (spec RPC-7)
     pub answered: HashMap<String, (Ms, serde_json::Value)>,
 }
@@ -247,6 +249,8 @@ pub struct Engine {
     /// edge mode: this machine's name (prefixes its worktree ids) and the link to the cloud
     pub edge: Option<String>,
     pub follower: Mutex<Option<Arc<crate::edge::Follower>>>,
+    /// what to add to this machine's clock to get the cloud's (0 where State is not shared)
+    pub clock: std::sync::atomic::AtomicI64,
 }
 
 pub struct Committed {
@@ -357,6 +361,7 @@ impl Engine {
             persister,
             edge,
             follower: Mutex::new(None),
+            clock: Default::default(),
         });
         let tdb = TraceDb::open(dir)?;
         let e2 = engine.clone();
@@ -712,6 +717,11 @@ impl Engine {
             Some(e) if !path.is_empty() && !path.starts_with(&format!("{e}:")) => format!("{e}:{path}"),
             _ => path.to_string(),
         }
+    }
+
+    /// The time by the clock that leases run by: the cloud's, on an edge.
+    pub fn now(&self) -> Ms {
+        now_ms() + self.clock.load(Relaxed)
     }
 
     /// On an edge that lost the cloud: what that means for an agent, in a sentence or two.
