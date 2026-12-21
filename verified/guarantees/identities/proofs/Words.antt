@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Words ⦃this_target : ThisTarget⦄ where
+
+-- `reserved`: the word an id is compared by.
+
+from RattleGenerated.Prelude use Bool, List, Some, false, true, inl, inr, length, refl, ℕ, [], ◌+◌, ◌++◌, ◌∷◌, ◌<◌, ◌≡◌, ◌≤◌
+from Prim.Native.Nat use suc, zero
+from native.List use drop, get_elem?
+from std.Bool use cond
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Text.Char use is_ascii_alphanumeric, to_ascii_lowercase
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.identities.crate.needs use reserved-loop-i-preserved-goal
+from Rattle.identities.specs use Word
+
+pub app_snoc : (xs : List ℕ) (c : ℕ) (ys : List ℕ) → xs ++ (c ∷ ys) ≡ (xs ++ (c ∷ [])) ++ ys
+app_snoc [] c ys = refl
+app_snoc (x ∷ xs) c ys = ap (λ z. x ∷ z) (app_snoc xs c ys)
+
+pub drop_at : (xs : List ℕ) (i c : ℕ) → get_elem? xs i ≡ Some c → drop i xs ≡ c ∷ drop (suc i) xs
+drop_at [] i c at = absurd (grind_qf only (at))
+drop_at (x ∷ xs) zero c at = ap (λ z. z ∷ xs) (grind_qf only (at))
+drop_at (x ∷ xs) (suc j) c at = drop_at xs j c at
+
+-- A letter or digit in lowercase is still ASCII.
+pub lower_small : (c : ℕ) → is_ascii_alphanumeric c ≡ true → to_ascii_lowercase c < 128
+lower_small c al = grind only (al)
+
+pub word_kept : (c : ℕ) (r : List ℕ) → is_ascii_alphanumeric c ≡ true → Word (c ∷ r) ≡ to_ascii_lowercase c ∷ Word r
+word_kept c r al = ap (λ z. cond z (to_ascii_lowercase c ∷ Word r) (Word r)) al
+
+pub word_skipped : (c : ℕ) (r : List ℕ) → is_ascii_alphanumeric c ≡ false → Word (c ∷ r) ≡ Word r
+word_skipped c r al = ap (λ z. cond z (to_ascii_lowercase c ∷ Word r) (Word r)) al
+
+-- One more byte: kept in lowercase if it is a letter or a digit, else skipped.
+pub reserved-loop-i-preserved {𝓁} : reserved-loop-i-preserved-goal {𝓁}
+reserved-loop-i-preserved known =
+    let bb = known.as_bytes-b.result.now in
+    let i = known.loop-i.i in
+    let v = known.element-b.value in
+    let w = known.loop-i.word in
+    let d : drop known.i.result bb ≡ drop (suc i) bb =
+        ap (λ z. drop z bb) (let o : known.i.result ≡ suc i = omega (known.i.is) in o) in
+    let before : Word bb ≡ w ++ Word (v ∷ drop (suc i) bb) =
+        known.loop-i.invariant.0 ∙ ap (λ z. w ++ Word z) (drop_at bb i v known.element-b.is) in
+    let al : known.is_ascii_alphanumeric.result ≡ is_ascii_alphanumeric v = known.is_ascii_alphanumeric.ensures.value in
+    ( elim known.if-is_ascii_alphanumeric.branch [
+        | inl way ↦
+            let yes : is_ascii_alphanumeric v ≡ true = sym al ∙ way.if-is_ascii_alphanumeric.is in
+            let lc : way.to_ascii_lowercase.result ≡ to_ascii_lowercase v = way.to_ascii_lowercase.ensures.value in
+            before ∙ ap (λ z. w ++ z) (word_kept v (drop (suc i) bb) yes)
+              ∙ app_snoc w (to_ascii_lowercase v) (Word (drop (suc i) bb))
+              ∙ ap (λ z. (w ++ z) ++ Word (drop (suc i) bb))
+                  (sym (encode_ascii (lower_small v yes)) ∙ ap (λ z. encode z) (sym lc))
+              ∙ ap (λ z. z ++ Word (drop (suc i) bb)) (sym way.push.ensures.value ∙ sym way.word-is)
+              ∙ ap (λ z. known.if-is_ascii_alphanumeric.word ++ Word z) (sym d)
+        | inr way ↦
+            let no : is_ascii_alphanumeric v ≡ false = sym al ∙ way.if-is_ascii_alphanumeric.is in
+            before ∙ ap (λ z. w ++ z) (word_skipped v (drop (suc i) bb) no)
+              ∙ ap (λ z. z ++ Word (drop (suc i) bb)) (sym way.word-is)
+              ∙ ap (λ z. known.if-is_ascii_alphanumeric.word ++ Word z) (sym d)
+      ]
+    , omega (known.i.is, known.loop-i-test.is, known.len.ensures.value) )

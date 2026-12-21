@@ -12,7 +12,7 @@ those are proved; the code around them is tested.
 | Guarantee | What it means for you | Status |
 |---|---|---|
 | Lock overlap | Two locks conflict exactly when some file is covered by both. No conflict is missed, and none is invented | Proved |
-| Access isolation | An agent's token can't act as you, use your controls, or speak for another machine's agent | Proved; the code that gathers its inputs is tested |
+| Access isolation | An agent's token can't act as you, use your controls, or speak for another machine's agent | Proved, who goes by your name included; the code that gathers its inputs is tested |
 | The lock table | Two sessions never both hold a lock that binds, such as a migration or a lockfile | Proved; the table is a type that changes only through the proved steps, and a table read back from a snapshot is taken only if those steps could have built it |
 | Who hears of a change | When a file's API changes, State tells the agents working on that file or on files that import it, once | Proved, from how a session's work and claims link it to a file to who is told, and which sessions are one family; the import graph and the touch times that feed it are tested |
 | Replay | The same event log always folds to the same state | Tested on a recorded log of every release that changed one, not proved |
@@ -41,7 +41,11 @@ doesn't know is refused.
 
 The decision is a pure function, `access::decide`, that `Cloud::authorize` asks on every call.
 Nine theorems about it are proved. A differential test checks `authorize` against its earlier
-version on 6,000 random calls.
+version on 6,000 random calls. What it is told is proved too: an id is yours or a supervisor's
+exactly when its ASCII letters and digits, read in lowercase, begin with `human`, `supervisor`,
+`thehuman` or `thesupervisor`, so no space, dash or invisible character before or inside the word
+lets an agent go by your name; and an agent's machine is what comes before the first `:/` of its
+working directory.
 
 ## The lock table
 
@@ -101,8 +105,11 @@ operator token, and a wake it reports is one someone else asked for.
 The rule is a pure function, `push::admits`, that the cloud asks for every event an edge pushes.
 It is proved equal to the rule, kind of event by kind, and two theorems follow: an admitted event
 names no other machine's agent or worktree, and it is one of twelve kinds of fact. A test checks
-that the rule admits exactly what the code it replaced did, on 20,000 random events. What stays
-trusted is the code that reads each event's agent and worktree for the rule. An edge can still
+that the rule admits exactly what the code it replaced did, on 20,000 random events. The git facts
+and file index a machine sends are kept only for its own worktrees, by the same proved check, and
+"its own" means what it means for access isolation: a path starts with `<machine>:/` exactly when
+that machine is the one the path names. What stays trusted is the code that reads each event's
+agent and worktree for the rule. An edge can still
 report untrue facts about its own machine: the guarantee is whom it speaks for, not what it says.
 
 ## Secrets stay out
@@ -186,6 +193,10 @@ changed to match the rule, with the proof now covering it. What proving made exa
   such races recorded it twice. And an agent can't take or close a task another agent holds.
 - Every session stuck in a deadlock is told. Before, State told the sessions along one path of the
   cycle it found; when more than one cycle went through the new wait, the others weren't told.
+- An agent can't go by your name with an invisible character in front of it (a zero-width space
+  before `human` used to pass).
+- A machine speaks only for paths that name it: `laptop` could report a worktree at
+  `laptop:beside:/…`, which State reads as the machine `laptop:beside`.
 
 The large random runs that hold State to the proved models also pointed at the fold of the event
 log, which slowed down with many broad locks. It is now 66 times faster on an 81,908-event log.

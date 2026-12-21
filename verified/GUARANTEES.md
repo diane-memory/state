@@ -10,11 +10,11 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 | | Guarantee | Status |
 |---|---|---|
 | 0 | [Two claims conflict exactly when some file is covered by both](#0-lock-overlap) | Proved |
-| 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, with the glue around it tested |
+| 1 | [Tokens can't act beyond their role](#1-access-isolation) | Proved, who is reserved and which machine an agent is on included, with the glue around it tested |
 | 2 | [No two sessions hold one lock that binds](#2-the-lock-table) | Proved for every step State can take on its table, a table read from a snapshot included: the table is a type whose only changes are the proved steps |
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions, for how an agent's work links it to a file, for the claims it holds and for the session family keys; what else feeds them (the index's dependents, touch times, plans) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
-| 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, with the code that gathers its inputs tested |
+| 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, its git facts and index entries and the machine's prefix included, with the code that gathers its inputs tested |
 | 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Proved for every secret of the formats State knows, from the text's characters to the bytes hidden |
 | 7 | [A claimed task has one holder, and is done at most once](#7-tasks-one-holder-done-at-most-once) | Proved, with the code that gathers its inputs tested |
 | 8 | [Sessions stuck waiting for each other's locks are told, and nobody else](#8-deadlocks-those-stuck-are-told-and-nobody-else) | Proved, with the code that gathers the waits tested |
@@ -35,7 +35,10 @@ only an admin makes admin tokens.
 
 **Where.** `Cloud::authorize` (`src/cloud.rs`) gathers what it needs to know and asks
 [`access::decide`](../src/access.rs), a pure function with no JSON, engine or locks, then applies the
-answer. The proof is in [`guarantees/isolation`](guarantees/isolation).
+answer. The proof is in [`guarantees/isolation`](guarantees/isolation). Who is reserved, and which
+machine an agent lives on, are decided by [`identities::reserved` and
+`identities::edge_of`](../src/identities.rs), proved in [`guarantees/identities`](guarantees/identities)
+since the eighth round.
 
 **The theorems**, as contracts of `decide` (`guarantees/isolation/src/lib.rt`). The call comes from a
 token with role `role` and name `token`; `kind_reserved` and `agent_reserved` say whether the kind
@@ -58,6 +61,25 @@ the agents that a pause or wake reaches, and `mine` the person behind the token.
 The helpers have contracts too: `operator_only` is true exactly for the methods in `OPERATOR_ONLY`;
 `speaks_for`, `foreign` and `first_foreign` say exactly what they answer. Every function is
 `#[total]`: no undefined behavior, no panic, and it ends.
+
+**Who is reserved, and which machine** (`guarantees/identities`, since the eighth round), feeding
+`kind_reserved`, `agent_reserved` and `edge`:
+
+| Statement | |
+|---|---|
+| `reserved` | true exactly when the id's ASCII letters and digits, read in lowercase with every other byte left out, begin with `human`, `supervisor`, `thehuman` or `thesupervisor` (`Reserved`, over `Word`) |
+| `edge_of` | gives `e` exactly when the path is `<e>:/…` with `e` a machine's name, not empty and with no `/` (`EdgeOf`); and nothing when there is no such `e` |
+| `edge_unique` | no path is on two machines |
+| `is_machine` | true exactly for a machine's name; a token can't be made with any other name |
+| `machine` | gives `<edge>:/` |
+| `under_machine` | for a machine's name `e`, a path starts with `<e>:/` exactly when it is on the machine `e`: guarantee 5's "on this machine" is `edge_of`'s |
+
+So no character that isn't an ASCII letter or digit, white space, punctuation or one that shows as
+nothing, placed before the word or inside it, makes the human's or the supervisor's name pass for
+an agent's (finding 23). Refused on purpose (11): `reserved` without lowercasing, keeping every
+byte, with a word misspelled or one left out; `edge_of` letting a `/` before `:/` through, taking an
+empty name, keeping the `:` in it, or missing a `:/` at the end; `is_machine` true for empty names
+only, or checking a backslash for `/`; `machine` without the `/`.
 
 **Proved.** `bazel build //isolation` in `guarantees/` exits with 0 and uses no axioms. Breaking the
 code on purpose is refused: without the `operator_only` check, with only the kind checked against
@@ -90,6 +112,23 @@ role.
 - `what_is_not_reserved_is_no_operator`: what `reserved` lets through is never an identity that
   `reactor::is_operator` treats as the human or the supervisor.
 
+And `src/identities_test.rs`:
+
+- `rattle_copy_of_the_identities_is_verbatim`: the four functions are State's, the only ones in
+  both, `cloud.rs` uses them and has no copy of its own, and every prefix `edge.rs` builds is
+  `machine`'s.
+- `what_was_reserved_still_is`: on 200,000 ids built of the words, their parts, every Unicode white
+  space, punctuation and invisible characters, `reserved` is the rule as written another way, and
+  every id reserved before the eighth round still is.
+- `no_character_hides_an_operator`: on every Unicode character that is not an ASCII letter or
+  digit, the character before `human`, inside `human` or `supervisor`, or between `the` and the
+  word, leaves the id reserved.
+- `edge_of_reads_as_before`: the loop gives what `split_once(":/")` and the filter gave, on all
+  335,923 strings of up to 7 of `:`, `/`, `a`, `b`, `é`, `日`.
+- `machine_and_edge_of_agree`: `push::on(machine(e), p)` exactly when `edge_of(p)` is `e`, for every
+  machine name and path of those pieces; the old prefix `<e>:` did not.
+- `a_token_is_named_as_a_machine`: an empty name, or one with a `/`, gets no token.
+
 **What stays trusted.**
 
 - The glue in `authorize`: which agent a call speaks as (the one it names, else `<kind>-<token>`),
@@ -101,7 +140,9 @@ role.
   applying the answer, which removes `by`, `from`, `force` and `others` from an agent's call, sets
   its `agent` and, for a note, its `from`, and gives a pause the agents it checked. The tests above
   cover it.
-- `reserved`, which is tested, not proved (Rattle has no `str::to_ascii_lowercase`).
+- Letters of other scripts that look like Latin ones (Cyrillic `һ`, fullwidth `ｈ`): `reserved` reads
+  ASCII letters and digits only, so `һuman` is not reserved. Which letters look alike depends on
+  the font; refusing every id beyond ASCII would refuse agents' own session ids.
 - What the other methods do with the parameters that `authorize` leaves.
 - Rattle's trusted base, as for guarantee 0.
 
@@ -450,10 +491,14 @@ the normal API, and a wake it reports is one someone else requested.
 knows about it into a `Pushed` (the agent it speaks for, where State has that agent working,
 whether this push introduced it, the worktree it names, whose claim it renews, whose conflict it
 checks) and asks [`push::admits`](../src/push.rs), which decides. `on` (is a path on this
-machine) and `speaks` (is the agent this machine's) are its parts. The proof is in
-[`guarantees/pushing`](guarantees/pushing).
+machine) and `speaks` (is the agent this machine's) are its parts. The git facts and index
+entries of a push are kept only for worktrees `on` the machine, and `edge::manifest` and
+`edge::files` describe a worktree only when `push::describes` says so. The machine's prefix is
+`identities::machine(edge)`, `<edge>:/` (since the eighth round; `<edge>:` before, finding 24). The
+proof is in [`guarantees/pushing`](guarantees/pushing), and the prefix's in
+[`guarantees/identities`](guarantees/identities).
 
-**The exact statement.** An edge whose paths start with `<edge>:` gets an event into the log
+**The exact statement.** An edge whose paths start with `<edge>:/` gets an event into the log
 exactly when it is one of:
 
 - an `agent_seen` from a working directory on the machine, naming no worktree or one on the
@@ -469,13 +514,15 @@ exactly when it is one of:
 - a `conflict_checked` of the machine's agent, the dependent side of that conflict;
 
 where the machine's agent is one this push introduced or one State has working on the machine, and
-a worktree the event names is on the machine whatever its kind.
+a worktree the event names is on the machine whatever its kind. A path is on the machine exactly
+when `edge_of`, which guarantee 1 reads an agent's machine with, names it (`under_machine`).
 
 **Proved** (`bazel build //pushing`, exit 0, no axioms):
 
 | Statement | |
 |---|---|
 | `on` | true exactly when the path begins with the machine's prefix |
+| `describes` | true exactly when the worktree is on the machine and the repository is named |
 | `speaks` | true exactly when the event names an agent, and this push introduced it or State has it working on the machine |
 | `requested` | true exactly when a wake's phase is `requested` |
 | `admits` | true exactly when the statement above holds (`Admits`) |
@@ -487,11 +534,15 @@ or knows on another machine, speaking; an `agent_seen` that takes another machin
 introduces the human, or comes from another machine's directory; a missing worktree counted as on
 the machine, or any named worktree accepted; a requested wake let through; a change whose agent
 isn't checked; a renewal of another family's claim; a check of the other side of a conflict; a
-note pushed by an edge.
+note pushed by an edge. And 2 of `describes` (eighth round): either part sufficing; the repository
+not checked.
 
 **Tested** (`src/push_test.rs`):
 
-- `rattle_copy_is_verbatim`: the four functions and `Pushed` are State's.
+- `rattle_copy_is_verbatim`: the five functions and `Pushed` are State's.
+- `an_edge_keeps_only_its_own_worktrees`: `edge::push` keeps the git facts and index entries of its
+  own machine's worktrees and drops another machine's, `<edge>:beside:/…` included, and `manifest`
+  and `files` refuse them.
 - `an_edge_pushes_only_its_own_machines_facts`: 20,000 random events of fifteen kinds, in pushes of
   up to eight, from one machine of a workspace with agents on two machines and one State doesn't
   place: `edge::admitted` gives the same answer as the code it replaced, and exactly what the
@@ -507,8 +558,8 @@ but not these types, and a rewritten copy would leave the same gathering trusted
 
 **What it doesn't cover.** An edge can still push untrue facts about its own machine (a touch that
 didn't happen, a commit with another subject): the token is the machine's, and the guarantee is
-that it speaks only for the machine. What an edge pushes besides events (git facts and index
-entries) is checked by prefix in `edge::push` and `edge::manifest`, tested, not proved.
+that it speaks only for the machine. Which worktree a git fact or an index entry is about is read
+from it (`toplevel`, `wt`) in `edge::push`, as an event's agent is in `edge::admitted`.
 
 ## 6. Secrets never enter the log
 
