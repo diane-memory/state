@@ -418,29 +418,26 @@ impl Engine {
     /// One at a time, so no survey inside a survey. The copy's lock comes before the index and
     /// the writer lock: never call this while holding either.
     pub fn survey<T>(&self, f: impl FnOnce(&State) -> T) -> T {
-        let mut guard = self.copy.lock().unwrap();
-        let (copy, used) = &mut *guard;
-        *used = now_ms();
-        let missed: Vec<Arc<Event>> = {
+        let mut copy = self.copy.lock().unwrap();
+        copy.1 = now_ms();
+        // (taken out while it is brought up to date: a bug on the way must not leave half of it)
+        let (mut state, missed) = {
+            let had = copy.0.take();
             let g = self.inner.lock().unwrap();
             let first = g.recent.front().map(|e| e.seq).unwrap_or(g.state.version + 1);
-            match copy.as_ref().map(|s| s.version) {
-                Some(v) if v <= g.state.version && first <= v + 1 => {
-                    let mut missed: Vec<_> = g.recent.iter().rev().take_while(|e| e.seq > v).cloned().collect();
+            match had {
+                Some(s) if s.version <= g.state.version && first <= s.version + 1 => {
+                    let mut missed: Vec<Arc<Event>> = g.recent.iter().rev().take_while(|e| e.seq > s.version).cloned().collect();
                     missed.reverse();
-                    missed
+                    (s, missed)
                 }
-                _ => {
-                    *copy = Some(g.state.clone());
-                    vec![]
-                }
+                _ => (g.state.clone(), vec![]),
             }
         };
-        let state = copy.get_or_insert_with(State::default);
         for ev in missed {
             state.apply(&ev);
         }
-        f(state)
+        f(copy.0.insert(state))
     }
 
     /// Run an RPC call with first contacts held back (spec HTTP-5): a caller met for the first

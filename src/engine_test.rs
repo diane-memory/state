@@ -2,6 +2,7 @@
 
 use crate::engine::{Engine, BREAK};
 use crate::model::*;
+use crate::store::StoreCfg;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
@@ -156,10 +157,18 @@ fn a_look_at_the_whole_workspace_does_not_stop_the_writer() {
 
 /// History is read from memory as far as it goes and from the log before that, without a gap; the
 /// snapshots are written in the background, and a start from one gives the same state.
+/// (On Postgres too, which is written behind the engine, when STATE_TEST_PG points at one.)
 #[test]
 fn history_and_snapshots_span_memory_and_the_log() {
-    let d = Dir::new("history");
-    let e = d.engine();
+    spans(&Dir::new("history"), StoreCfg::Sqlite);
+    if let Ok(url) = std::env::var("STATE_TEST_PG") {
+        spans(&Dir::new("history-pg"), StoreCfg::Postgres { url, workspace: format!("history-{}", now_ms()) });
+    }
+}
+
+fn spans(d: &Dir, cfg: StoreCfg) {
+    let open = || Engine::open_cfg(&d.0, &cfg, false).unwrap();
+    let e = open();
     e.commit("claude-1", None, vec![seen(1)]).unwrap();
     for n in 0..45 {
         e.commit("claude-1", None, (0..500).map(|i| touch(1, &format!("f{}.ts", (n * 500 + i) % 300), "read")).collect()).unwrap();
@@ -183,7 +192,10 @@ fn history_and_snapshots_span_memory_and_the_log() {
     }
     assert!(e.metrics.snapshots.load(Relaxed) > 0);
     e.snapshot_now();
-    let again = Engine::open(&d.0).unwrap();
+    if e.persister.is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(2)); // (its snapshot follows the events)
+    }
+    let again = open();
     assert_eq!((again.replayed, json(&again)), (0, json(&e)));
 }
 
