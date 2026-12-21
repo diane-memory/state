@@ -104,3 +104,17 @@ def an_edge_speaks_only_for_its_machine(srv):
     expect(r.ok and r.result["refused"] == 1, f"an edge renewed another family's claim: {r!r}")
     r = push(srv, t, [{"seq": 4, "actor": "human", "bodies": [{"type": "wake_requested", "agent": me, "by": "human", "text": "go"}, {"type": "wake", "agent": me, "by": "human", "text": "go", "phase": "requested", "detail": ""}]}])
     expect(r.ok and r.result["refused"] == 2, f"an edge pushed a wake-up request: {r!r}")
+
+
+@check("EDGE-4", profiles=("cloud",))
+def an_unreadable_event_costs_only_itself(srv):
+    t, edge = srv.token("laptop", "agent")
+    me = srv.uniq("codex-edge")
+    before = srv.version()
+    r = push(srv, t, [
+        {"seq": 1, "actor": me, "bodies": [seen(edge, me, srv.uniq("s")), {"type": "from_the_future", "agent": me}]},
+        {"seq": 2, "actor": me, "bodies": [{"type": "intention", "agent": me, "text": "fix the build", "source": "declared"}]},
+    ])
+    expect(r.ok and r.result["refused"] == 1, f"a push with one unreadable event: {r!r}")
+    kinds = [e["body"]["type"] for e in srv.events_since(before) if e["actor"] == me]
+    expect(kinds[:2] == ["agent_seen", "intention"], f"what the log took: {kinds}")

@@ -71,6 +71,8 @@ mod e2e_test;
 #[cfg(test)]
 mod engine_test;
 #[cfg(test)]
+mod edge_test;
+#[cfg(test)]
 mod locks_test;
 #[cfg(test)]
 mod access_test;

@@ -585,6 +585,10 @@ what happens on its machine.
   own family.
 - **[EDGE-3]** A batch's `actor` is kept only if it is `git` or an agent the edge speaks for; else
   the step's actor is `<edge> (edge)`.
+- **[EDGE-4]** A push whose `batches` is a list MUST NOT be refused as a whole: a body the server
+  cannot read (a kind newer than the server) counts in `refused` and the rest of its batch is
+  appended. When the server could not finish (storage, another server took over) it MUST answer 503
+  (`unavailable`); the edge MUST then keep the batches and send them again with the same `seq`.
 
 ## 11. Guarantees
 

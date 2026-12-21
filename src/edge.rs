@@ -52,6 +52,23 @@ pub struct GitInfoAt {
 
 const OUTBOX_MAX: usize = 20_000;
 
+/// Most batches in one push.
+const PUSH_MAX: usize = 500;
+
+/// Whether the cloud will never take a request it answered with `e` (`Follower::post`'s error):
+/// one it cannot read, or one too big. Anything else (storage that did not confirm, another server
+/// taking over, a proxy's own error) may pass later, so the work waits.
+fn never_taken(e: &str) -> bool {
+    match e.split_once(": ") {
+        Some(("413" | "422", _)) => true,
+        Some(("400", body)) => serde_json::from_str::<Value>(body).map(|v| v["error"].as_str().unwrap_or("").starts_with(UNREADABLE)).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// How the cloud's refusal of a push it cannot read starts.
+pub const UNREADABLE: &str = "bad batches";
+
 enum StoreOp {
     Put(Batch),
     Del(Vec<u64>),
@@ -309,6 +326,7 @@ impl Follower {
     /// Uplink: ship queued steps (and index manifests) in batches, oldest first.
     pub fn uplink(self: Arc<Self>, engine: Arc<Engine>) {
         let mut backoff = 200u64;
+        let mut most = PUSH_MAX;
         loop {
             {
                 let q = self.out.lock().unwrap();
@@ -334,7 +352,7 @@ impl Follower {
                 let q = self.out.lock().unwrap();
                 let mut out = Vec::new();
                 let mut bytes = 0usize;
-                for b in q.iter().take(500) {
+                for b in q.iter().take(most) {
                     let n = serde_json::to_vec(b).map(|v| v.len()).unwrap_or(0);
                     if !out.is_empty() && bytes + n > 2_000_000 {
                         break;
@@ -355,15 +373,18 @@ impl Follower {
                 }
             };
             match self.post("/v1/edge/push", &json!({"batches": batches})) {
-                // a request the cloud will never take (malformed, too big): drop it, keep going
-                Err(e) if e.starts_with("400") || e.starts_with("413") || e.starts_with("422") => {
-                    eprintln!("state edge: the cloud refused {} batch(es), dropping them: {}", batches.len(), e.chars().take(200).collect::<String>());
-                    self.dropped.fetch_add(batches.len() as u64, Relaxed);
+                // a request the cloud will never take: send less at a time until the one batch it
+                // is about stands alone, and drop only that one
+                Err(e) if never_taken(&e) && batches.len() > 1 => most = batches.len() / 2,
+                Err(e) if never_taken(&e) => {
+                    eprintln!("state edge: the cloud can't take a step of {}, dropping it: {}", batches[0].actor, e.chars().take(200).collect::<String>());
+                    self.dropped.fetch_add(1, Relaxed);
                     forget(&self);
                 }
                 Ok(r) => {
                     let n = batches.len();
                     forget(&self);
+                    most = (most * 2).min(PUSH_MAX);
                     self.sent.fetch_add(n as u64, Relaxed);
                     self.connected.store(true, Relaxed);
                     backoff = 200;
@@ -588,16 +609,33 @@ pub(crate) fn admitted(engine: &Engine, prefix: &str, fresh: &mut HashSet<String
     ok
 }
 
+/// A batch as an edge sent it. What this server can't read (an event kind of a newer edge) is
+/// refused by itself: the rest of the step counts.
+fn read_batch(v: &Value, refused: &mut usize) -> Option<Batch> {
+    use serde::Deserialize;
+    if let Ok(b) = Batch::deserialize(v) {
+        return Some(b);
+    }
+    let mut v = v.clone();
+    if let Some(bodies) = v.get_mut("bodies").and_then(|b| b.as_array_mut()) {
+        let n = bodies.len();
+        bodies.retain(|b| Body::deserialize(b).is_ok());
+        *refused += n - bodies.len();
+    }
+    Batch::deserialize(&v).map_err(|_| *refused += 1).ok()
+}
+
 /// Apply batches pushed by an edge: their git facts and index changes first (so the reactor
 /// sees new dependencies), then their events. Each batch is idempotent by (edge, batch seq).
 pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
-    let batches: Vec<Batch> = serde_json::from_value(body["batches"].clone()).map_err(|e| format!("bad batches: {e}"))?;
+    let batches = body["batches"].as_array().ok_or(format!("{UNREADABLE}: a list is needed"))?;
     let mut need_index: HashSet<String> = HashSet::new();
     let prefix = crate::identities::machine(edge);
     let mut fresh: HashSet<String> = HashSet::new();
     let mut refused = 0usize;
     let mut seen: Vec<String> = Vec::new();
     for b in batches {
+        let Some(b) = read_batch(b, &mut refused) else { continue };
         for g in &b.git {
             if crate::push::on(&prefix, &g.info.toplevel) {
                 engine.remote_git.lock().unwrap().insert(g.cwd.clone(), GitInfo { root: String::new(), ..g.info.clone() });

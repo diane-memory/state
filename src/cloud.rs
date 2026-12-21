@@ -954,6 +954,9 @@ async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, Stri
     };
     let edge = info.name.clone();
     let mut body = body;
+    // a push that can be read fails only on this side (storage, another server taking over): the
+    // edge keeps its batches and sends them again
+    let failed = if what == "push" && body["batches"].is_array() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::BAD_REQUEST };
     // a session family belongs to one token, an edge's as a hook's: a session this machine names
     // after another token's is not taken in, and counts as refused
     let dropped = if what == "push" { family_filter(&c, &ws, &edge, &mut body) } else { 0 };
@@ -978,7 +981,7 @@ async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, Stri
     .await;
     match res {
         Ok(Ok(v)) => Json(json!({"ok": true, "result": v})).into_response(),
-        Ok(Err(m)) => deny(StatusCode::BAD_REQUEST, &m),
+        Ok(Err(m)) => deny(failed, &m),
         Err(_) => deny(StatusCode::INTERNAL_SERVER_ERROR, "panic"),
     }
 }
