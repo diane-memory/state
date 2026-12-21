@@ -217,6 +217,17 @@ fn a_text_that_many_tasks_share_is_shown_once() {
         let t = codex(&f, "state_task", json!({"action": "create", "title": format!("Part {i}"), "detail": "All tests pass and no TODO is left.", "assignee": "me"}));
         assert!(t.starts_with("Created t"), "{t}");
     }
+    // said again while it works, it is no news
+    codex(&f, "state_claim", json!({"resources": ["web/src/main.tsx"]}));
+    assert!(!claude(&f, "state_sync", json!({})).contains("works on"));
+    // a plan for the file does not call the claim a lock either, to neither of them
+    let from = f.engine.version();
+    let t = claude(&f, "state_intend", json!({"text": "Rework the header", "resources": ["web/src/main.tsx"]}));
+    assert!(t.contains("codex · u claimed it") && !t.contains("locked"), "{t}");
+    assert!(!codex(&f, "state_sync", json!({})).contains("locked"));
+    // looking back, it finds what it was told about its own step, which no other line says
+    let t = claude(&f, "state_sync", json!({"since": from}));
+    assert!(t.contains("Others on web/src/main.tsx"), "{t}");
     let t = claude(&f, "state_task", json!({"action": "list"}));
     assert!(t.contains("Part 2") && t.matches("no TODO is left").count() == 1, "{t}");
 }

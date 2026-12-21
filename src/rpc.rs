@@ -1026,12 +1026,14 @@ fn changes(engine: &Arc<Engine>, p: &Value) -> R {
     let since = p.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
     let evs = engine.history_after(since, 2000);
     Ok(engine.read(|s| {
-        let from = evs.first().map(|e| e.seq).unwrap_or(0);
+        let mut told = BTreeSet::new();
         let lines: Vec<String> = evs
             .iter()
-            // news of an event that is in this list itself would say it a second time
-            .filter(|e| !matches!(&e.body, Body::Notified { .. }) || e.cause.map(|c| c < from).unwrap_or(true))
+            // a claim taken again is given back first, on paper
+            .filter(|e| !matches!(&e.body, Body::ClaimReleased { reason, .. } if reason == "renewed"))
             .filter(|e| if agent.is_empty() { !matches!(&e.body, Body::Acked { .. } | Body::Asked { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. } | Body::Forgotten { .. }) && !matches!(&e.body, Body::Touched { action, .. } if action == "read") } else { relevant(s, e, &agent) })
+            // news of an event that is in this list itself would say it a second time
+            .filter(|e| told.insert(e.seq) && !(matches!(&e.body, Body::Notified { .. }) && e.cause.is_some_and(|c| told.contains(&c))))
             .map(|e| format!("v{} {}", e.seq, describe(s, e)))
             .collect();
         let n = lines.len();

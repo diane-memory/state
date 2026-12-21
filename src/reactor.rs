@@ -516,13 +516,18 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             // a claim on code says who works there and keeps nobody out: news, not a lock
             let locks = crate::model::locks(claim);
             let mut told = BTreeSet::new();
+            // (said once: agents claim the same file again and again while they work)
+            let heard = |a: &str, text: &str| s.notifications.values().any(|n| n.kind == "claimed" && n.agent == a && n.text == text && n.created >= ev.ts - OVERLAP_WINDOW);
             for o in s.claims.values() {
                 if o.id == claim.id || o.agent == claim.agent || !patterns_overlap(lock_key(&o.resource), lock_key(&claim.resource)) || (o.mode != "exclusive" && claim.mode != "exclusive") {
                     continue;
                 }
                 if !locks && !crate::model::locks(o) {
                     if !same_family(s, &o.agent, &claim.agent) && told.insert(o.agent.clone()) {
-                        out.push(notify(&o.agent, "claimed", "info", format!("{me} works on {} too{}. Git merges your changes: pull before you push.", short(&claim.resource), because(&claim.reason)), vec![claim.id.clone()], format!("claimed:{}", claim.id)));
+                        let text = format!("{me} works on {} too{}. Git merges your changes: pull before you push.", short(&claim.resource), because(&claim.reason));
+                        if !heard(&o.agent, &text) {
+                            out.push(notify(&o.agent, "claimed", "info", text, vec![claim.id.clone()], format!("claimed:{}", claim.id)));
+                        }
                     }
                     continue;
                 }
@@ -544,7 +549,9 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                                 true => ("warn", format!("{me} locked {}{}. You edited {} recently — coordinate before you continue.", short(&claim.resource), because(&claim.reason), short(res))),
                                 false => ("info", format!("{me} works on {}{}, which you edited recently. Git merges your changes: pull before you push.", short(res), because(&claim.reason))),
                             };
-                            out.push(notify(a, "claimed", severity, text, vec![claim.id.clone()], format!("claimed:{}", claim.id)));
+                            if locks || !heard(a, &text) {
+                                out.push(notify(a, "claimed", severity, text, vec![claim.id.clone()], format!("claimed:{}", claim.id)));
+                            }
                         }
                     }
                 }
@@ -557,14 +564,17 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             for r in resources {
                 // who else is on this file, grouped: one line for the announcer, however many
                 let mut elsewhere = false;
-                let mut on: [(&str, Vec<String>); 3] = [("editing it", vec![]), ("locked it", vec![]), ("plan to change it", vec![])];
+                // (a claim on code locks nothing)
+                let claimed = if crate::model::serial(r) { "locked" } else { "claimed" };
+                let claimed_it = format!("{claimed} it");
+                let mut on: [(&str, Vec<String>); 3] = [("editing it", vec![]), (&claimed_it, vec![]), ("plan to change it", vec![])];
                 for (other, how) in agents_on(s, r, now - OVERLAP_WINDOW, now) {
                     if other == *agent || same_family(s, agent, &other) || private_file(s, r) {
                         continue;
                     }
                     let you = match how {
                         "edits" => "are editing",
-                        "claims" => "locked",
+                        "claims" => claimed,
                         "read" => "read",
                         _ => "plan to change",
                     };

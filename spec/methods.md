@@ -401,7 +401,8 @@ The `version` it reports is durable ([LOG-10]): `log.after` holds every event up
 
 ### `state.changes` — caller
 Params: `since`. Result `{version, since, changes: [string], total}`: one line per event after
-`since` that concerns the caller (informative wording; at most the last 40 lines).
+`since` that concerns the caller (informative wording; at most the last 40 lines). A notification
+whose cause has a line of its own is left out.
 
 ### `state.sync` — caller
 Params: `since` (optional). Delivers the caller's pending notifications (and acknowledges them,
