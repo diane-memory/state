@@ -5,6 +5,7 @@ use crate::engine::{percentile, short, Engine};
 use crate::index::Index;
 use crate::model::*;
 use crate::sync::RwLock;
+use crate::words::quote;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::Ordering::Relaxed;
@@ -579,9 +580,9 @@ fn items(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -> Vec<V
             }
             for t in holds.remove(a.id.as_str()).unwrap_or_default() {
                 out.push((2, a.last_seen, json!({"id": format!("task:{}", t.id), "kind": "Task held by a quiet agent", "severity": "info",
-                    "title": format!("{} took \"{}\" and {}", label(&a.id), t.title, if a.status == "ended" { "ended" } else { "went quiet" }),
+                    "title": format!("{} took {} and {}", label(&a.id), quote(&t.title), if a.status == "ended" { "ended" } else { "went quiet" }),
                     "detail": "Put it back so another agent can pick it up.", "agents": [a.id], "resources": [], "since": a.last_seen,
-                    "actions": [act("Put task back", "task.update", json!({"id": t.id, "status": "open"})), wake_act("Wake it to finish", &a.id, &format!("You took the task \"{}\" and stopped. Finish it and mark it done (state_task update), or put it back if you cannot.", t.title))]})));
+                    "actions": [act("Put task back", "task.update", json!({"id": t.id, "status": "open"})), wake_act("Wake it to finish", &a.id, &format!("You took the task {} and stopped. Finish it and mark it done (state_task update), or put it back if you cannot.", quote(&t.title)))]})));
             }
             if let Some(w) = a.worktree.as_ref().and_then(|w| s.worktrees.get(w)) {
                 let woke = engine.wakes.lock().unwrap().runs.get(&a.id).cloned();
@@ -590,7 +591,7 @@ fn items(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -> Vec<V
                 let latest = latest_in.get(w.path.as_str()).map(|o| o.id == a.id).unwrap_or(false);
                 let busy = busy_in.get(w.path.as_str()).map(|b| b.iter().any(|o| *o != a.id)).unwrap_or(false);
                 if latest && !busy && !w.dirty.is_empty() && now - a.last_seen > 10 * 60_000 && !woke.as_ref().map(|r| r.status == "running").unwrap_or(false) {
-                    let last = woke.filter(|r| !r.report.is_empty()).map(|r| format!(" Last time it was woken it said: {}", crate::reactor::clip(&r.report, 240))).unwrap_or_default();
+                    let last = woke.filter(|r| !r.report.is_empty()).map(|r| format!(" Last time it was woken it said: {}", crate::words::quote_to(&r.report, 240))).unwrap_or_default();
                     out.push((2, a.last_seen, json!({"id": format!("dirty:{}", a.id), "kind": "Uncommitted work", "severity": "info",
                         "title": format!("{} stopped with {} uncommitted file{} on {}", label(&a.id), w.dirty.len() + w.more as usize, if w.dirty.len() == 1 { "" } else { "s" }, w.branch),
                         "detail": format!("{}. Commit it, or look at it first.{last}", w.dirty.iter().take(5).map(|d| d.path.clone()).collect::<Vec<_>>().join(", ")), "agents": [a.id], "resources": [], "since": a.last_seen,
@@ -607,13 +608,13 @@ fn items(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -> Vec<V
         }
     }
     for m in s.memories.values().filter(|m| m.status == "stale") {
-        out.push((2, m.updated, json!({"id": format!("note:{}", m.id), "kind": "Note needs a check", "severity": "info", "title": m.title, "detail": m.status_reason.clone().unwrap_or_default(),
+        out.push((2, m.updated, json!({"id": format!("note:{}", m.id), "kind": "Note needs a check", "severity": "info", "title": quote(&m.title), "detail": m.status_reason.clone().unwrap_or_default(),
             "agents": m.provenance, "resources": m.anchors.iter().map(|a| short(&a.resource)).collect::<Vec<_>>(), "since": m.updated,
             "actions": [act("Still true", "memory.status", json!({"id": m.id, "status": "active", "reason": "checked"})), act("Wrong", "memory.status", json!({"id": m.id, "status": "invalid", "reason": "no longer true"}))]})));
     }
     for t in s.tasks.values().filter(|t| t.status == "blocked") {
-        let waits: Vec<String> = t.deps.iter().map(|d| s.tasks.get(d).map(|x| format!("\"{}\"", x.title)).unwrap_or(d.clone())).collect();
-        out.push((2, t.updated, json!({"id": format!("blocked:{}", t.id), "kind": "Blocked task", "severity": "info", "title": t.title, "detail": format!("Waits for {}", waits.join(", ")), "agents": [], "resources": [], "since": t.updated,
+        let waits: Vec<String> = t.deps.iter().map(|d| s.tasks.get(d).map(|x| quote(&x.title)).unwrap_or(d.clone())).collect();
+        out.push((2, t.updated, json!({"id": format!("blocked:{}", t.id), "kind": "Blocked task", "severity": "info", "title": quote(&t.title), "detail": format!("Waits for {}", waits.join(", ")), "agents": [], "resources": [], "since": t.updated,
             "actions": [act("Unblock", "task.update", json!({"id": t.id, "status": "open"})), act("Cancel", "task.update", json!({"id": t.id, "status": "cancelled"}))]})));
     }
     // Each item names its repository, so a dashboard filtered to one project counts only its own.

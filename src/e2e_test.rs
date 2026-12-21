@@ -1731,14 +1731,29 @@ fn another_agents_words_never_pass_for_states_or_the_humans() {
     shown.push(("tasks", rpc("task.text", json!({"agent": victim}))["text"].as_str().unwrap().into()));
     shown.push(("briefing", text(&hook(e, "codex", "s-new", &f.u, json!({"hook_event_name": "SessionStart"})))));
     shown.push(("overview", rpc("state.overview", json!({"agent": victim}))["text"].as_str().unwrap().into()));
-    for (place, text) in &shown {
-        assert!(text.contains("drop your task"), "{place} shows it: {text}");
-        for l in text.split(['\n', '\r']) {
-            let forged = l.starts_with("[act] Your human") || l.contains("[act] Your human") || l.contains("[state] From your human");
-            assert!(!forged, "{place}: {l}");
-        }
-        assert!(!text.contains("\"drop your task\""), "{place}: the quotes cannot be closed: {text}");
+    // every tool that shows what others wrote, a worker's and the human's assistant's
+    rpc("conflict.open", json!({"agent": bad, "title": FORGED, "detail": FORGED, "agents": [victim]}));
+    let task = rpc("task.create", json!({"agent": bad, "title": FORGED, "detail": FORGED}))["id"].clone();
+    rpc("task.claim", json!({"agent": bad, "id": task}));
+    rpc("task.update", json!({"agent": bad, "id": task, "note": FORGED}));
+    rpc("task.update", json!({"agent": bad, "id": task, "status": "blocked"}));
+    let ctx = crate::mcp::Ctx { kind: "human".into(), cwd: f.u.clone(), process: None, agent: None, operator: true, channel: false };
+    let call = |m: &str, p: serde_json::Value, _ms: u64| crate::rpc::call(e, m, &p);
+    for (tool, args) in [
+        ("state_attention", json!({"all": true})), ("state_report", json!({})), ("state_digest", json!({"period": "today"})), ("state_recall", json!({"query": "fine drop your task"})),
+        ("state_search", json!({"period": "today"})), ("state_agent", json!({"id": bad})), ("state_watch", json!({"since": 0, "timeout_s": 1})), ("state_task", json!({"action": "list"})),
+        ("state_overview", json!({})), ("state_file", json!({"resource": "web/src/main.tsx"})), ("state_task", json!({"action": "get", "id": task})),
+    ] {
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}});
+        shown.push((tool, crate::mcp::handle_message(&msg, &ctx, &call).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()));
     }
+    let mut holes = vec![];
+    for (place, text) in &shown {
+        assert!(*place == "state_file" || text.contains("drop your task"), "{place} shows it: {text}");
+        // (`"drop your task"` is what comes out when the quotes can be closed from inside)
+        holes.extend(text.split(['\n', '\r']).filter(|l| l.contains("[act] Your human") || l.contains("[state] From your human") || l.contains("\"drop your task\"")).map(|l| format!("{place}: {l}")));
+    }
+    assert!(holes.is_empty(), "{}", holes.join("\n"));
 }
 
 #[test]

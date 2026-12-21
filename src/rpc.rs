@@ -384,8 +384,9 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 key,
                 kind,
                 severity: ps(p, "severity").unwrap_or("warn").to_string(),
-                title: req(p, "title")?.to_string(),
-                detail: ps(p, "detail").unwrap_or("").to_string(),
+                // (a problem's text is State's everywhere else, so here it says whose words it holds)
+                title: quote(req(p, "title")?),
+                detail: ps(p, "detail").map(|d| quote_to(d, crate::words::MESSAGE)).unwrap_or_default(),
                 agents,
                 resources: res_list(engine, &agent, p, "resources"),
                 refs,

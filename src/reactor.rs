@@ -743,7 +743,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 if t.status == "claimed" && t.assignee.as_deref() == Some(agent.as_str()) {
                     if let Some(lead) = lead {
                         out.push(Body::TaskChanged { id: t.id.clone(), status: None, assignee: Some(lead.id.clone()), note: None, edit: None, by: "system".into() });
-                        out.push(notify(&lead.id, "task_yours", "warn", format!("Your subagent {} stopped with task {} ({}) still claimed: it is yours now. Mark it done if it is, or finish it.", s.agent_label(agent), t.id, t.title), vec![], format!("task-yours:{}", t.id)));
+                        out.push(notify(&lead.id, "task_yours", "warn", format!("Your subagent {} stopped with task {} ({}) still claimed: it is yours now. Mark it done if it is, or finish it.", s.agent_label(agent), t.id, quote(&t.title)), vec![], format!("task-yours:{}", t.id)));
                         continue;
                     }
                     out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: Some(String::new()), note: Some(format!("reopened: {} ended before finishing it", s.agent_label(agent))), edit: None, by: "system".into() });
