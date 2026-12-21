@@ -254,3 +254,14 @@ fn a_migration_is_locked_by_its_number() {
         }
     }
 }
+
+/// Claimed by its number before the file has a name, a migration is released by the file's name.
+#[test]
+fn a_migration_is_released_by_its_number() {
+    let f = crate::e2e_test::fixture("migrelease");
+    let (claude, codex) = (crate::hooks::agent_id("claude", "s-claude"), crate::hooks::agent_id("codex", "s-codex"));
+    let call = |method: &str, who: &str, r: &str| crate::rpc::call(&f.engine, method, &serde_json::json!({"agent": who, "resources": [r]})).unwrap();
+    call("claim.acquire", &claude, "migrations/0004");
+    assert_eq!(call("claim.release", &claude, "migrations/0004_cents.sql")["released"], 1);
+    assert_eq!(call("claim.acquire", &codex, "migrations/0004_dates.sql")["granted"], true);
+}

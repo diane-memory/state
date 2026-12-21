@@ -901,7 +901,7 @@ fn claim_release(engine: &Arc<Engine>, p: &Value) -> R {
     let bodies: Vec<Body> = engine.read(|s| {
         s.claims
             .values()
-            .filter(|c| (human || s.same_family(&c.agent, &agent)) && (all || ids.contains(&c.id) || resources.contains(&c.resource)))
+            .filter(|c| (human || s.same_family(&c.agent, &agent)) && (all || ids.contains(&c.id) || resources.iter().any(|r| lock_key(r) == lock_key(&c.resource))))
             .filter(|_| !(human && all && ps(p, "by").is_none())) // operators must name what to release
             .map(|c| Body::ClaimReleased { id: c.id.clone(), by: ps(p, "by").unwrap_or(&agent).to_string(), reason: ps(p, "reason").unwrap_or("released").to_string(), resource: c.resource.clone() })
             .collect()

@@ -88,7 +88,7 @@ missing or empty; `mode` not `exclusive`/`shared`.
 | Param | | |
 |---|---|---|
 | `ids` | list of claim ids | |
-| `resources` | list of patterns | Claims whose `resource` equals one of these |
+| `resources` | list of patterns | Claims whose `resource` equals one of these, a migration by its number ([RES-5]) |
 | `others` | bool | Release another agent's claims (an operator acting through an agent) |
 | `reason` | string | Required with `others` (unless `by` is given) |
 | `by` | string | An operator releasing anyone's claims (operators only, [AUTH-L4]) |

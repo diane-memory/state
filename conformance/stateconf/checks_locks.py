@@ -140,6 +140,7 @@ def a_migration_number_is_one_resource(srv):
     for name in ["0005_cents.sql", "00045_x.sql", "2024-01-02_a.sql", "2024-01-02_b.sql"]:
         expect(b.claim(m + name)["granted"], f"{name} was refused beside 0004")
     expect(a.claim(m + "2024-01-02_c.sql")["granted"], "a date alone was taken for a number")
+    expect(srv.ok("claim.release", {"resources": [m + "0004_cents.sql"]}, a)["released"] == 1, "the number was not released by the file's name")
 
 
 @check("M-CLAIM-4", "M-CLAIM-5")
