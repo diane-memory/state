@@ -100,8 +100,8 @@ struct Work {
 
 /// The statement: an agent hears of a change to `res` by `author` exactly when it isn't in the
 /// author's session family (the author or its subagents), is a live session (or the human or the
-/// supervisor), wasn't told of this change yet, its copy of `res` doesn't already have the new
-/// version, and it is linked to the change: it reads, edits, claims or plans to change `res` or a
+/// supervisor), wasn't told of this change yet (or what followed asks something more), its copy of
+/// `res` doesn't already have the new version, and it is linked to the change: it reads, edits, claims or plans to change `res` or a
 /// file that depends on `res`. (An edit of `res` in the very copy where it changed is no link to
 /// the news; the changes here come from no copy in particular, and `a_change_reaches_who_…` and
 /// the proof of `offered_for_the_file` cover that case.)
@@ -205,13 +205,19 @@ fn state_tells_exactly_whom_the_statement_says() {
         // the author: often the first session, whose subagents then are its family
         let author = if rand(3) == 0 { agents[0].clone() } else { agents[rand(agents.len() as u64) as usize].clone() };
         let family = |a: &str| engine.read(|s| s.family_key(a));
-        // the change, then more work, then a follow-up change by the same author
+        // the change, then more work, then a follow-up by the same author that adds an export: who
+        // heard of the change is not told again. Then one that breaks another: everyone linked is.
+        let more: Vec<String> = vec![new[0].clone(), "export function g(a)".into()];
+        let last: Vec<String> = vec!["export function f(a, b, c)".into(), more[1].clone()];
         let mut heard: BTreeSet<String> = BTreeSet::new();
-        for pass in 0..2 {
-            engine.commit(&author, None, vec![Body::ContractChanged { agent: Some(author.clone()), resource: res.clone(), worktree: None, removed: old.clone(), added: new.clone(), contract: Some(new.join(";")), exports: new.clone() }]).unwrap();
+        for pass in 0..3 {
+            let (from, to) = [(&old, &new), (&new, &more), (&more, &last)][pass];
+            let gone = |x: &Vec<String>, y: &Vec<String>| x.iter().filter(|l| !y.contains(l)).cloned().collect::<Vec<_>>();
+            let done = engine.commit(&author, None, vec![Body::ContractChanged { agent: Some(author.clone()), resource: res.clone(), worktree: None, removed: gone(from, to), added: gone(to, from), contract: Some(to.join(";")), exports: to.clone() }]).unwrap();
             let now_told: BTreeSet<String> = engine.read(|s| s.contract_changes.get(&res).map(|c| c.notified.clone()).unwrap_or_default());
-            let expected: BTreeSet<String> = everyone.iter().filter(|a| should_hear(a, &work[*a], &family, &author, &res, &deps, &new, heard.contains(*a))).cloned().collect();
-            let fresh: BTreeSet<String> = now_told.difference(&heard).cloned().collect();
+            let expected: BTreeSet<String> = everyone.iter().filter(|a| should_hear(a, &work[*a], &family, &author, &res, &deps, to, pass == 1 && heard.contains(*a))).cloned().collect();
+            // (news still waiting is brought up to date, which tells nobody twice)
+            let fresh: BTreeSet<String> = done.events.iter().filter_map(|e| match &e.body { Body::Notified { n } if n.kind == "contract_changed" => Some(n.agent.clone()), _ => None }).filter(|a| pass != 1 || !heard.contains(a)).collect();
             assert_eq!(fresh, expected, "round {round}, pass {pass}: told {fresh:?}, the statement says {expected:?}");
             told_total += fresh.len();
             checked += everyone.len();

@@ -364,7 +364,7 @@ last durable `seq`; `boot` identifies the server's start (ms).
 ### `log.snapshot`
 Result `{state, version, boot}`: the whole folded state (the `State` structure: `version,
 owners, agents, claims, tasks, decisions, memories, edges, worktrees, commits, conflicts,
-notifications, touches, files, notes, contract_changes, snoozed`), after waiting for durability.
+notifications, touches, files, notes, contract_changes, other_changes, snoozed`), after waiting for durability.
 - **[M-LOG-2]** `state.version` equals `version` and the `seq` of the last event in the log.
 
 ### `state.wait` — caller

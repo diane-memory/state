@@ -727,27 +727,45 @@ mine, target_owners, admin_token)` has nine proved theorems. Each is a requireme
 When `contract_changed` for resource `res` by `author` is appended, the server notifies agents
 (`notified`, kind `contract_changed`, `refs[0] = res`).
 
-- **[G-ROUTE-1]** At that moment the server MUST notify an agent exactly when all of these hold:
-  it is not in the author's session family; it is a live session (not `ended`) or an operator
-  identity; it was not told of this change yet (a follow-up change by the same author from the
-  same worktree is the same change, but see G-ROUTE-4); its own copy of `res` does not already have the new export
-  surface; and it is linked to the change: it reads or edits (within two hours), holds a live
-  claim on, or plans to change (an intention, while its session is `active`) `res` or a resource
-  that depends directly on `res` (through the code index, a declared `depends_on`/`uses` edge, or
-  an API `res` serves); an edit of `res` in the very worktree where it changed is not a link.
-  (The decisions `routing::offered_for_the_file` and `routing::tells` are proved in
-  `verified/guarantees/routing`; the routing is tested against this statement in
+A **change** is what one author changed in one copy (worktree) of the file, over all its edits that
+are at most two hours apart: the difference between the file's API before the first of them and
+after the last. An edit made after another branch was checked out there begins a new change. What
+others changed in that copy (in the same folder, by a pull, by a merge being settled) is not part of
+it. A server keeps every change of the last two hours, not only the latest per file.
+
+**News** of a change, for one agent, is the part of it that the agent's own copy of `res` does not
+have and that still stands in the changed copy.
+
+- **[G-ROUTE-1]** When `contract_changed` is appended, the server MUST notify an agent exactly when
+  all of these hold: it is not in the author's session family; it is a live session (not `ended`)
+  or an operator identity; there is news of the change for it, and it was not told of the change
+  yet or the exports changed since it was told ask something of it (G-ROUTE-4); and it is linked to
+  the change: it reads or edits (within two hours), holds a live claim on, or plans to change (an
+  intention, while its session is `active`) `res` or a resource that depends directly on `res`
+  (through the code index, a declared `depends_on`/`uses` edge, or an API `res` serves); an edit of
+  `res` in the very worktree where it changed is not a link, nor is having read it there since.
+  News the agent has not seen yet is replaced by the news as it is now, whole, so nothing in it is
+  lost to a later edit. (The decisions `routing::offered_for_the_file` and `routing::tells` are
+  proved in `verified/guarantees/routing`; the routing is tested against this statement in
   `src/routing_test.rs`.)
-- **[G-ROUTE-2]** Each agent is told of one change at most once.
+- **[G-ROUTE-2]** An agent is told of each changed export at most once per version of it: a
+  follow-up that asks nothing of it is not told again, and one that does names only the exports
+  that changed since.
 - **[G-ROUTE-3]** An agent that links itself to `res` or a direct dependent later (reads, edits),
-  within two hours of the change, MUST then be told, once.
+  within two hours of a change, MUST then be told of every change there is news of, once.
 - **[G-ROUTE-4]** A change **asks nothing** when code that worked with the old API works with the
   new one as it is: exports, routes and members were only added, or a type gained only optional
-  fields (a changed signature, or a field that must be given, asks something). News of such a
-  change, compared with the recipient's own version, MUST NOT be sent as `high` and MUST NOT open
-  a `dependency` conflict. When a follow-up change by the same author from the same worktree asks
-  something and the change before it asked nothing, it counts as a new change (G-ROUTE-1): agents
-  told of the first MUST be told of it.
+  fields (a changed signature, or a field that must be given, asks something). News that asks
+  nothing of the recipient MUST NOT be sent as `high` and MUST NOT open a `dependency` conflict.
+- **[G-ROUTE-5]** News names as removed or changed only what the author removed or changed, never
+  what the recipient's copy has and the author's does not. News of a change in another worktree
+  MUST NOT ask the recipient to match it now: it says that the change is not in its copy.
+- **[G-ROUTE-6]** When a change, or an export in it, is taken back (edited back, or undone through
+  git on the branch it was made on), an agent that has not seen the news of it MUST NOT get it any
+  more, an agent that has is told (kind `contract_undone`), and the `dependency` conflict it opened
+  is resolved. News an agent has not seen is also withdrawn when its own copy gets the change.
+- **[G-ROUTE-7]** A file that does not parse as a whole (half-written, or with conflict markers in
+  it) has removed none of its exports.
 - Only direct dependents count: an agent on a file that imports a file that imports `res` is not
   told, unless that middle file's own export surface changes.
 

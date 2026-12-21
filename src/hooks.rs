@@ -1216,7 +1216,7 @@ fn renewals(engine: &Engine, agent: &str, kind: &str, session: &str) -> Vec<Body
 fn decision_nudge(engine: &Engine, agent: &str) -> Vec<Body> {
     engine.read(|st| {
         let Some(start) = st.agents.get(agent).and_then(|a| a.intention.as_ref()).map(|i| i.ts) else { return vec![] };
-        let changed: Vec<String> = st.contract_changes.iter().filter(|(_, c)| c.agent.as_deref() == Some(agent) && c.ts >= start).map(|(r, _)| short(r)).collect();
+        let changed: Vec<String> = st.contract_changes.keys().filter(|r| st.changes_of(r).any(|c| c.agent.as_deref() == Some(agent) && c.ts >= start && c.stands())).map(|r| short(r)).collect();
         let committed = st.commits.iter().filter(|c| c.agent.as_deref() == Some(agent) && c.ts >= start).count();
         let decided = st.decisions.values().any(|d| d.by == agent && d.created >= start);
         if decided || (changed.is_empty() && committed == 0) {

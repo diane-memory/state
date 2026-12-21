@@ -56,7 +56,7 @@ pub fn overlap_stands(s: &State, c: &Conflict, now: Ms) -> bool {
     carrying.len() > 1 || editing.values().any(|n| *n > 1)
 }
 
-fn agent_branch(s: &State, a: &str) -> Option<String> {
+pub fn agent_branch(s: &State, a: &str) -> Option<String> {
     s.agents.get(a).and_then(|a| a.worktree.as_ref()).and_then(|w| s.worktrees.get(w)).map(|w| w.branch.clone()).filter(|b| !b.is_empty())
 }
 

@@ -242,7 +242,7 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
         }
         for (_, res, fi) in batch {
             if let Some(base) = baseline.get(&res) {
-                if base.contract != fi.contract && crate::index::comparable(&base.contract, &fi.contract) {
+                if !is_test(&res) && base.contract != fi.contract && crate::index::comparable(&base.contract, &fi.contract) {
                     let old: BTreeSet<String> = base.exports.iter().cloned().collect();
                     out.push(contract_body(agent.as_deref(), &res, &info.toplevel, &old, &fi));
                 }
@@ -316,9 +316,19 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     let mut out = index_worktree(engine, info);
     let res = file_res(&info.repo, rel);
     let root = Path::new(&info.root);
-    let new = analyze_any(root, rel);
+    let mut new = analyze_any(root, rel);
+    if new.is_none() && root.join(rel).is_file() {
+        return out; // it is there and cannot be read (or is too big to look at): not deleted
+    }
     let old_idx = {
         let mut idx = engine.index.write().unwrap();
+        // half-written, or half-merged with conflict markers in it: an export that cannot be read
+        // is not one removed, so the file keeps what it last was until it parses again
+        if let (Some(n), Some(o)) = (&mut new, idx.get(&res, &info.toplevel)) {
+            if n.broken && !o.broken && !o.exports.is_subset(&n.exports) {
+                *n = FileInfo { hash: n.hash.clone(), ..o.clone() };
+            }
+        }
         match &new {
             Some(n) => idx.put(res.clone(), &info.toplevel, Arc::new(n.clone())),
             None => idx.remove(&res, &info.toplevel),
@@ -356,12 +366,28 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
         return out;
     }
     let new_contract = new.as_ref().and_then(|n| n.contract.clone());
-    let contract_changed = existed && old_contract.is_some() && old_contract != new_contract && crate::index::comparable(&old_contract, &new_contract);
+    // nothing builds on the names in a test file (shared helpers have other names)
+    let contract_changed = !is_test(rel) && existed && old_contract.is_some() && old_contract != new_contract && crate::index::comparable(&old_contract, &new_contract);
     if via == "sync" {
         // the new baseline, contract included, without a contract-change notice: whoever made
         // the change was reported when they made it
         if let Some(agent) = agent {
             out.push(Body::Touched { agent: agent.to_string(), resource: res.clone(), action: if new.is_none() { "delete".into() } else { "write".into() }, worktree: Some(info.toplevel.clone()), file: new.as_ref().map(filever), via: via.into() });
+        }
+        // but a change that was made here and is gone (checkout --, reset --hard, a revert pulled
+        // in) is over; one made on another branch than the one checked out now is still there
+        if let Some(n) = new.as_ref().filter(|_| !is_test(rel)) {
+            let gone: Vec<Body> = engine.read(|s| {
+                let here = |c: &&crate::model::ContractChange| c.worktree.as_deref() == Some(info.toplevel.as_str()) && (c.branch.is_empty() || c.branch == info.branch);
+                s.changes_of(&res)
+                    .filter(here)
+                    .filter_map(|c| {
+                        let (removed, added) = c.undone_by(&aligned(&c.removed.iter().chain(&c.added).cloned().collect(), &n.exports));
+                        (!removed.is_empty() || !added.is_empty()).then(|| Body::ContractChanged { agent: c.agent.clone(), resource: res.clone(), worktree: c.worktree.clone(), removed, added, contract: n.contract.clone(), exports: aligned(&old_exports, &n.exports).into_iter().collect() })
+                    })
+                    .collect()
+            });
+            out.extend(gone);
         }
         out.extend(check_dependents(engine, info, rel, &res));
         return out;
@@ -385,10 +411,31 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
         let n = new.unwrap_or_default();
         let now_exports = aligned(&old_exports, &n.exports);
         if old_exports.difference(&now_exports).next().is_some() || now_exports.difference(&old_exports).next().is_some() || new_contract.is_none() {
-            out.push(contract_body(agent, &res, &info.toplevel, &old_exports, &n));
+            let mut body = contract_body(agent, &res, &info.toplevel, &old_exports, &n);
+            if let Body::ContractChanged { removed, added, .. } = &mut body {
+                // in the middle of a merge or a rebase the file also takes in what others changed
+                if git_busy(&info.root) {
+                    engine.read(|s| {
+                        let others = |c: &&crate::model::ContractChange| c.agent.as_deref() != agent;
+                        removed.retain(|l| !s.changes_of(&res).filter(others).any(|c| c.removed.contains(l)));
+                        added.retain(|l| !s.files.get(&res).map(|m| m.iter().any(|(w, f)| *w != info.toplevel && f.exports.contains(l))).unwrap_or(false));
+                    });
+                    if removed.is_empty() && added.is_empty() {
+                        return out;
+                    }
+                }
+            }
+            out.push(body);
         }
     }
     out
+}
+
+/// Whether a file holds tests, by its name: test_x.py, x_test.go, x.test.ts, x.spec.ts.
+fn is_test(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let stem = name.split('.').next().unwrap_or(name);
+    stem.starts_with("test_") || stem.ends_with("_test") || name.contains(".test.") || name.contains(".spec.")
 }
 
 /// This file is the dependent side of open dependency conflicts in this worktree: check its text
@@ -404,7 +451,7 @@ fn check_dependents(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> Ve
                 if s.agents.get(&agent).and_then(|a| a.worktree.as_deref()) != Some(info.toplevel.as_str()) {
                     return None;
                 }
-                let cc = s.contract_changes.get(c.resources.first()?)?;
+                let cc = s.changes_of(c.resources.first()?).find(|cc| cc.agent == c.agents.first().cloned())?;
                 Some((c.id.clone(), agent, cc.removed.clone(), cc.added.clone(), c.check.clone()))
             })
             .collect()
@@ -485,10 +532,18 @@ pub fn base_branch(dir: &str) -> String {
 
 /// A rebase, merge or cherry-pick is in progress: what the files hold now is git's, half done.
 fn git_busy(root: &str) -> bool {
-    git(root, &["rev-parse", "--git-dir"]).map(|d| {
-        let d = Path::new(root).join(d.trim());
-        ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].iter().any(|f| d.join(f).exists())
-    }).unwrap_or(false)
+    git_dir(root).map(|d| ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].iter().any(|f| d.join(f).exists())).unwrap_or(false)
+}
+
+fn git_dir(root: &str) -> Option<std::path::PathBuf> {
+    git(root, &["rev-parse", "--git-dir"]).map(|d| Path::new(root).join(d.trim()))
+}
+
+/// The branch a rebase in progress is rewriting: git shows no branch until it is done.
+fn rebased_branch(root: &str) -> Option<String> {
+    let dir = git_dir(root)?;
+    let name = ["rebase-merge", "rebase-apply"].iter().find_map(|d| std::fs::read_to_string(dir.join(d).join("head-name")).ok())?;
+    name.trim().strip_prefix("refs/heads/").map(|b| b.to_string())
 }
 
 /// One worktree's last trial merge: what it was tried on, and what came out.
@@ -769,7 +824,11 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
     let dir = w.info.toplevel.clone();
     let root = w.info.root.clone();
     let Some(status) = git(&root, &["status", "--porcelain=v1", "-b", "--no-renames", "--untracked-files=all"]) else { return };
-    let (branch, files) = parse_status(&status);
+    let (mut branch, files) = parse_status(&status);
+    if branch.starts_with("HEAD (") {
+        branch = rebased_branch(&root).unwrap_or(branch);
+    }
+    w.info.branch = branch.clone();
     let head = git(&root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
     let subject = if head.is_empty() { String::new() } else { git(&root, &["log", "-1", "--format=%s"]).unwrap_or_default().trim().to_string() };
     let stats = numstat(&root);
@@ -803,9 +862,13 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
     let now_dirty: BTreeSet<String> = files.iter().map(|f| f.0.clone()).collect();
     let mut check: BTreeSet<String> = now_dirty.clone();
     check.extend(w.dirty.iter().cloned());
-    let moved = !w.head.is_empty() && !head.is_empty() && w.head != head;
-    // a rebase, merge or cherry-pick in progress: git writes others' work into the files
+    // a rebase, merge or cherry-pick in progress: git writes others' work into the files and
+    // commits it anew. What came of it is looked at in one piece when it is done.
     let git_op = git_busy(&root);
+    if git_op {
+        check.clear();
+    }
+    let moved = !git_op && !w.head.is_empty() && !head.is_empty() && w.head != head;
     // file -> who committed it, for the work that was committed here since the last scan. The rest
     // of what moved with HEAD came from elsewhere (a pull, a rebase, another branch): its new
     // content is the baseline the next edit is measured against, and nobody's edit here.
@@ -813,7 +876,7 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
     if moved {
         let (commits, brought, under) = new_commits(engine, w, &head, &branch, agent.as_deref());
         for (c, here) in commits {
-            if here && !git_op {
+            if here {
                 own.extend(c.files.iter().map(|f| (f.clone(), c.agent.clone())));
             }
             // one commit is told once, not again by each clone that pulls it: only when now it is
@@ -847,11 +910,10 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
     }
     for rel in &check {
         let res = file_res(&w.info.repo, rel);
-        // a file back in line with the commit (pulled, checked out, stashed, reset) or written by
-        // git mid-rebase moved the baseline; one committed here was somebody's edit, also when the
+        // a file back in line with the commit (pulled, checked out, stashed, reset) moved the
+        // baseline; one committed here was somebody's edit, also when the
         // edit and the commit were one command and nobody saw the file in between
         let (who, via) = match own.get(rel) {
-            _ if git_op => (agent.clone(), "sync"),
             None if !now_dirty.contains(rel) => (agent.clone(), "sync"),
             by => (writer(engine, &dir, &root, rel, &res, by.cloned().flatten().as_deref().or(agent.as_deref())), "git"),
         };
@@ -895,9 +957,10 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
     if !bodies.is_empty() && engine.commit("git", None, bodies).is_err() {
         return;
     }
-    w.head = head;
-    w.dirty = now_dirty;
-    w.info.branch = branch;
+    if !git_op {
+        w.head = head;
+        w.dirty = now_dirty;
+    }
     engine.metrics.git_scans.fetch_add(1, Relaxed);
     engine.metrics.git_scan_us.fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
 }

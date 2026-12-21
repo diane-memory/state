@@ -268,12 +268,13 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
             flight.insert(c.resource.clone());
         }
     }
-    for (r, cc) in &s.contract_changes {
-        if cc.ts >= since {
+    let changed = |r: &str| s.contract_changes.get(r).filter(|cc| cc.ts >= since && cc.stands());
+    for r in s.contract_changes.keys() {
+        if changed(r).is_some() {
             flight.insert(r.clone());
         }
     }
-    let change_of = |r: &str| s.contract_changes.get(r).filter(|cc| cc.ts >= since).map(|cc| json!({"by": cc.agent.as_deref().map(label), "diff": summarize_diff(&cc.removed, &cc.added), "ts": cc.ts}));
+    let change_of = |r: &str| changed(r).map(|cc| json!({"by": cc.agent.as_deref().map(label), "diff": summarize_diff(&cc.removed, &cc.added), "ts": cc.ts}));
     // conflicts by resource, built once (a per-link scan was the hot spot at 100 agents)
     let mut by_res: HashMap<&str, Vec<Value>> = HashMap::new();
     for c in s.conflicts.values().filter(|c| c.status == "open" || now - c.created < 6 * 3600_000) {
@@ -341,7 +342,7 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
     raw.retain(|(a, _, _, _, _, b, _, _)| family(a) != family(b));
     let total_links = raw.len();
     raw.sort_by_cached_key(|(_, _, r, _, _, b, _, _)| {
-        let changed = s.contract_changes.get(r).filter(|cc| cc.ts >= since).map(|cc| cc.ts).unwrap_or(0);
+        let changed = changed(r).map(|cc| cc.ts).unwrap_or(0);
         (if open_pairs.contains(&(r.as_str(), b.as_str())) { 0 } else if changed > 0 { 1 } else { 2 }, -changed)
     });
     raw.truncate(LINKS_MAX);
@@ -359,7 +360,7 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
     let mut ranked: Vec<&String> = flight.iter().collect();
     ranked.sort_by_cached_key(|r| {
         let open = open_res.contains(r.as_str());
-        let changed = s.contract_changes.get(*r).filter(|cc| cc.ts >= since).map(|cc| cc.ts).unwrap_or(0);
+        let changed = changed(r).map(|cc| cc.ts).unwrap_or(0);
         let last = s.touches.get(*r).map(|m| m.values().map(|t| t.last_write).max().unwrap_or(0)).unwrap_or(0);
         (if open { 0 } else if changed > 0 { 1 } else { 2 }, -changed, -last)
     });

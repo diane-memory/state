@@ -60,6 +60,9 @@ pub struct FileInfo {
     pub imports: BTreeSet<String>,
     pub api_used: BTreeSet<String>,
     pub api_provided: BTreeSet<String>,
+    /// the text did not parse as a whole, so exports may be missing here
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub broken: bool,
 }
 
 pub fn file_res(repo: &str, rel: &str) -> String {
@@ -807,7 +810,7 @@ pub fn analyze_with(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js:
 fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn Fn(&str) -> bool, js: Option<&JsConfigs>) -> FileInfo {
     use crate::syntax::Import;
     let r = rx();
-    let mut info = FileInfo { hash: hash_hex(content.as_bytes()), ..Default::default() };
+    let mut info = FileInfo { hash: hash_hex(content.as_bytes()), broken: fx.broken, ..Default::default() };
     let mut contract = fx.exports;
     for i in &fx.imports {
         match i {

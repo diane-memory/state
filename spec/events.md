@@ -66,7 +66,7 @@ export surface, and the surface itself.
 | Kind | Fields | Apply | Who appends it |
 |---|---|---|---|
 | `touched` | `agent, resource, action, worktree (opt), file (opt FileVer), via (opt "")` | In `touches[resource][agent]`: if `via` is `sync`, nothing; else if `action` is `read`, `last_read = ts`, `reads += 1`; else `last_write = ts`, `writes += 1` and the agent's `writes += 1`. Set its `worktree`. With both `worktree` and `file`: `files[resource][worktree]` becomes `file`, keeping the stored `exports` when `file.exports` is empty and the contract is unchanged. Sign of life | Hooks (`PostToolUse`), git scanning, edges |
-| `contract_changed` | `agent (opt), resource, worktree (opt), removed, added, contract (opt), exports (opt [])` | With `worktree`: `files[resource][worktree]`'s contract and exports become these. The resource's latest contract change becomes `{agent, worktree, ts, seq, removed, added, contract, exports, notified}`, where `notified` is kept from the previous change only if it had the same agent and worktree (a follow-up), else empty | Hooks via the index, edges |
+| `contract_changed` | `agent (opt), resource, worktree (opt), removed, added, contract (opt), exports (opt [])` | With `worktree`: `files[resource][worktree]`'s contract and exports become these. The change it belongs to ([protocol, 11.4](protocol.md#114-guarantee-3-who-hears-of-a-change)) becomes the resource's latest: `{agent, worktree, ts, seq, removed, added, contract, exports, notified, first, branch, since, undone, told}`, with `removed`/`added` the difference over all its edits, `first` the `seq` of the first, `branch` the one checked out in the worktree, `since` the `seq` each line came with, `undone` the lines this edit put back as they were, `told` the `seq` each agent knows it up to. The other changes to the resource that still stand and are not over two hours old are in `other_changes[resource]` | Hooks via the index, edges |
 | `worktree_state` | `wt` (Worktree) | Insert or replace `worktrees[wt.path]`, keeping the stored `agent` when `wt.agent` is absent | Git scanning, edges |
 | `commit` | `commit` (Commit) | If a commit with this `sha` is held: replace it when it has no `agent`, else nothing. Otherwise put it first; keep the latest 300 | Git scanning, edges |
 | `edge_set` | `edge` (Edge), `removed` | Remove every edge with the same `from`, `rel`, `to`; unless `removed`, append `edge` | `edge.add`, `edge.remove` |
@@ -100,7 +100,7 @@ export surface, and the surface itself.
 | `conflict_joined` | `id, agent` | Add `agent` to its agents if absent | Reactor |
 | `conflict_checked` | `id, agent, verdict, evidence` | Its `check = "<verdict>: <evidence>"` | Edges, the machine that has the dependent file |
 | `conflict_resolved` | `id, by, note` | Status `resolved`, `resolved_by = by`, `resolution = note`, `resolved_at = ts` | `conflict.resolve`, tick, reactor |
-| `notified` | `n` (Notification) | If `n.key` is not empty: remove the recipient's unacknowledged notifications with that key. If `n.kind` is `contract_changed`: add `n.agent` to the `notified` set of the contract change of `n.refs[0]`. Unless `n.kind` is `withdrawn`: insert `notifications[n.id]` | Reactor, tick |
+| `notified` | `n` (Notification) | If `n.key` is not empty: remove the recipient's unacknowledged notifications with that key. If `n.kind` is `contract_changed`: add `n.agent` to the `notified` set of the change to `n.refs[0]` it is about, and set its `told` to that change's `seq`. Unless `n.kind` is `withdrawn`: insert `notifications[n.id]` | Reactor, tick |
 | `acked` | `agent, ids` | Mark each notification `acked`; then keep at most the 400 newest acknowledged notifications (by `created`, then id), removing older acknowledged ones | `notify.ack`, hooks (delivery), `state.sync`, edges |
 | `note` | `from, to (opt null), text` | Put `(ts, from, to, text)` first in the notes; keep the latest 100 | `note.send` |
 | `snoozed` | `id, until, by` | Drop snoozes whose time is not after `ts`; set `snoozed[id] = until` | `attention.snooze` |
@@ -112,7 +112,7 @@ The reactor ([LOG-5]) derives many events; most are informative (section "Scope"
 
 - `contract_changed` → `notified` of kind `contract_changed` exactly to the agents of
   [G-ROUTE-1](protocol.md#114-guarantee-3-who-hears-of-a-change), and kind `impact` to the author
-  when anyone was told.
+  when anyone was told; `contract_undone` and `withdrawn` as [G-ROUTE-6] says.
 - `claim_released` (not `renewed`) by someone other than the holder → `lock_lost` to a live,
   non-operator holder ([LOCK-10]).
 - `claim_blocked` → `lock_wanted` (severity `high`) to a live non-operator holder of another family.

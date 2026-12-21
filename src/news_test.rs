@@ -1,0 +1,313 @@
+//! What agents are told of a change to a file's public API, through the hooks and the scanner on a
+//! real repository: only what its author did and they do not have, all of it, and no longer than it
+//! is true.
+
+use crate::e2e_test::{fixture, hook, sh, Fixture};
+use serde_json::json;
+use std::path::Path;
+
+const BASE: &str = "export function login(a) {}\nexport function list() {}\n";
+
+/// Two worktrees (`a`, `u`) with src/api.ts and a file that uses it, committed on both.
+fn shop(name: &str) -> Fixture {
+    let mut f = fixture(name);
+    for wt in [&f.a, &f.u] {
+        std::fs::create_dir_all(Path::new(wt).join("src")).unwrap();
+        std::fs::write(Path::new(wt).join("src/api.ts"), BASE).unwrap();
+        std::fs::write(Path::new(wt).join("src/use.ts"), "import { login } from './api';\nlogin(1);\n").unwrap();
+    }
+    commit(&f.a, "api");
+    sh(Path::new(&f.u), &["clean", "-fdq"]);
+    sh(Path::new(&f.u), &["merge", "-q", "a"]);
+    // a daemon that starts now: it has looked at no folder yet
+    f.engine = crate::engine::Engine::open(&Path::new(&f.a).parent().unwrap().join("data-shop")).unwrap();
+    for (sid, wt) in [("ab", &f.a), ("ua", &f.u)] {
+        hook(&f.engine, "claude", sid, wt, json!({"hook_event_name": "SessionStart"}));
+    }
+    f
+}
+
+fn commit(wt: &str, msg: &str) {
+    sh(Path::new(wt), &["add", "-A"]);
+    sh(Path::new(wt), &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", msg]);
+}
+
+/// An agent by its session name, `s-claude` (in `a`), `s-codex` (in `u`) or another.
+fn id(sid: &str) -> String {
+    crate::hooks::agent_id("claude", sid)
+}
+
+fn step(f: &Fixture, sid: &str, wt: &str, tool: &str, input: serde_json::Value) -> String {
+    let n = f.engine.read(|s| s.version);
+    hook(&f.engine, "claude", sid, wt, json!({"hook_event_name": "PostToolUse", "tool_name": tool, "tool_use_id": format!("t{n}"), "tool_input": input}))
+}
+
+fn edit(f: &Fixture, sid: &str, wt: &str, rel: &str, text: &str) -> String {
+    let p = Path::new(wt).join(rel);
+    std::fs::write(&p, text).unwrap();
+    step(f, sid, wt, "Edit", json!({"file_path": p.to_string_lossy()}))
+}
+
+fn read(f: &Fixture, sid: &str, wt: &str, rel: &str) -> String {
+    step(f, sid, wt, "Read", json!({"file_path": Path::new(wt).join(rel).to_string_lossy()}))
+}
+
+/// What an agent was told of changed APIs, delivered or not: (severity, text).
+fn told(f: &Fixture, sid: &str) -> Vec<(String, String)> {
+    f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id(sid) && n.kind == "contract_changed").map(|n| (n.severity.clone(), n.text.clone())).collect())
+}
+
+/// What of that waits for it, and what else is new about a file it read.
+fn news(f: &Fixture, sid: &str) -> Vec<(String, String)> {
+    f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id(sid) && !n.acked && ["contract_changed", "contract_undone", "changed"].contains(&n.kind.as_str())).map(|n| (n.severity.clone(), n.text.clone())).collect())
+}
+
+fn problems(f: &Fixture) -> usize {
+    f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency").count())
+}
+
+fn prompt(f: &Fixture, sid: &str, wt: &str) -> String {
+    hook(&f.engine, "claude", sid, wt, json!({"hook_event_name": "UserPromptSubmit", "prompt": "go on"}))
+}
+
+#[test]
+fn nobody_removed_what_only_the_reader_has() {
+    let f = shop("only-mine");
+    edit(&f, "ua", &f.u, "src/api.ts", &format!("{BASE}export function mine() {{}}\n"));
+    edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function theirs() {{}}\n"));
+    for (who, own, other) in [("ua", "mine", "theirs"), ("ab", "theirs", "mine")] {
+        let n = told(&f, who);
+        assert!(n.len() == 1 && n[0].0 == "info", "an addition is no work: {n:?}");
+        assert!(n[0].1.contains(&format!("added `export function {other}()`")) && !n[0].1.contains(own) && !n[0].1.contains("removed"), "{n:?}");
+    }
+    assert_eq!(problems(&f), 0);
+}
+
+#[test]
+fn a_change_on_another_branch_says_where_it_is_and_when_it_matters() {
+    let f = shop("elsewhere");
+    let mut scan = crate::git::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("it has to match when a is merged into yours, not before. It is not committed there yet"), "{n:?}");
+    assert!(!n[0].1.contains("update it to match"), "{n:?}");
+    // a later reader is told where to see it
+    commit(&f.a, "login takes b");
+    scan.scan(&f.engine, &f.a);
+    read(&f, "late", &f.u, "src/use.ts");
+    let seen: Vec<String> = told(&f, "late").into_iter().map(|n| n.1).collect();
+    assert!(seen.len() == 1 && seen[0].contains("src/use.ts, which you read, imports that file") && seen[0].contains("`git show a:src/api.ts`"), "{seen:?}");
+}
+
+#[test]
+fn a_break_survives_the_next_edit_of_the_file() {
+    let f = shop("next-edit");
+    read(&f, "near", &f.a, "src/api.ts");
+    edit(&f, "near", &f.a, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    prompt(&f, "near", &f.a);
+    let broken = "export function login(a, b) {}\nexport function list() {}\n";
+    edit(&f, "ab", &f.a, "src/api.ts", broken);
+    // the body of a function, then an export more
+    edit(&f, "ab", &f.a, "src/api.ts", &broken.replace("list() {}", "list() { return 1 }"));
+    edit(&f, "ab", &f.a, "src/api.ts", &format!("{broken}export function extra() {{}}\n"));
+    let n = news(&f, "near");
+    assert!(n.len() == 1 && n[0].0 == "high" && n[0].1.contains("login") && n[0].1.contains("extra"), "one message, and it asks for work: {n:?}");
+    // delivered; a second break of the same author is heard, without the first
+    let out = step(&f, "near", &f.a, "Bash", json!({"command": "ls"}));
+    assert!(out.contains("[act]") && out.contains("`export function login(a)` is now `export function login(a, b)`"), "{out}");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list(page) {}\nexport function extra() {}\n");
+    let n = news(&f, "near");
+    assert!(n.len() == 1 && n[0].0 == "high" && n[0].1.contains("list(page)") && !n[0].1.contains("login"), "{n:?}");
+}
+
+#[test]
+fn an_addition_followed_by_a_break_is_one_message_of_a_break() {
+    let f = shop("add-break");
+    read(&f, "near", &f.a, "src/api.ts");
+    read(&f, "near", &f.a, "src/use.ts");
+    edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function extra(a) {{}}\n"));
+    let n = news(&f, "near");
+    assert!(n.len() == 1 && n[0].0 == "info", "one edit, one message: {n:?}");
+    edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function extra(a, b) {{}}\n"));
+    let n = news(&f, "near");
+    assert!(n.len() == 1 && n[0].0 == "info" && n[0].1.contains("extra(a, b)"), "a function still being written breaks nobody: {n:?}");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\nexport function extra(a, b) {}\n");
+    let n = news(&f, "near");
+    assert!(n.len() == 1 && n[0].0 == "high" && !n[0].1.contains("nothing in it has to change"), "{n:?}");
+}
+
+#[test]
+fn the_other_worktree_hears_a_break_after_two_harmless_edits() {
+    let f = shop("s3");
+    let using = |k: u8| edit(&f, "ua", &f.u, "src/use.ts", &format!("import {{ login }} from './api';\nlogin({k});\n"));
+    using(2);
+    edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function foo(a) {{}}\n"));
+    prompt(&f, "ua", &f.u);
+    edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function foo(a, b) {{}}\n"));
+    using(3);
+    assert_eq!((news(&f, "ua").len(), problems(&f)), (0, 0));
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, tenant) {}\nexport function list() {}\nexport function foo(a, b) {}\n");
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("login(a, tenant)"), "{n:?}");
+    assert_eq!(problems(&f), 1);
+}
+
+#[test]
+fn two_branches_that_change_one_file_are_both_told() {
+    let f = shop("both");
+    let main = Path::new(&f.a).parent().unwrap().join("shop").to_string_lossy().to_string();
+    sh(Path::new(&main), &["merge", "-q", "a"]);
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list(page) {}\n");
+    edit(&f, "ub", &f.u, "src/api.ts", &format!("{BASE}export function extra() {{}}\n"));
+    // someone who comes to the file afterwards, in a third copy
+    edit(&f, "late", &main, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    let seen: Vec<String> = told(&f, "late").into_iter().map(|n| n.1).collect();
+    assert!(seen.len() == 2, "{seen:?}");
+    assert!(seen.iter().any(|t| t.contains("login(a, b)") && t.contains("list(page)")) && seen.iter().any(|t| t.contains("extra") && t.contains("nothing in it has to change")), "{seen:?}");
+}
+
+#[test]
+fn a_reader_who_has_the_change_is_not_told_of_it() {
+    let f = shop("pulled");
+    let mut scan = crate::git::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    commit(&f.u, "use");
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    assert_eq!(news(&f, "ua").len(), 1);
+    commit(&f.a, "login takes b");
+    scan.scan(&f.engine, &f.a);
+    sh(Path::new(&f.u), &["-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", "--no-edit", "a"]);
+    scan.scan(&f.engine, &f.u);
+    assert_eq!(news(&f, "ua"), vec![], "news it has not seen of a change it has now");
+    // and whoever comes later in that copy has it too
+    read(&f, "late", &f.u, "src/use.ts");
+    assert!(told(&f, "late").is_empty());
+}
+
+/// Taken back by an edit, by `git checkout --`, by `git reset --hard`.
+#[test]
+fn a_change_taken_back_is_taken_back_for_everyone() {
+    for (how, committed) in [("edit", false), ("checkout", false), ("reset", true)] {
+        let f = shop(&format!("undone-{how}"));
+        let mut scan = crate::git::TestScanner::new();
+        scan.scan(&f.engine, &f.a);
+        edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+        edit(&f, "ub", &f.u, "src/use.ts", "import { login } from './api';\nlogin(3);\n");
+        edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+        assert!(prompt(&f, "ua", &f.u).contains("login(a, b)"));
+        assert_eq!((news(&f, "ub").len(), problems(&f)), (1, 2));
+        if committed {
+            commit(&f.a, "login takes b");
+        }
+        scan.scan(&f.engine, &f.a);
+        match how {
+            "edit" => drop(edit(&f, "ab", &f.a, "src/api.ts", BASE)),
+            "checkout" => sh(Path::new(&f.a), &["checkout", "-q", "--", "src/api.ts"]),
+            _ => sh(Path::new(&f.a), &["reset", "-q", "--hard", "HEAD~1"]),
+        }
+        scan.scan(&f.engine, &f.a);
+        let n = news(&f, "ua");
+        assert!(n.len() == 1 && n[0].1.contains("was taken back: `export function login(a)` is as it was"), "{how}: {n:?}");
+        assert_eq!(news(&f, "ub"), vec![], "{how}: who had not heard of it is spared both");
+        assert_eq!(problems(&f), 0, "{how}");
+        read(&f, "late", &f.u, "src/use.ts");
+        assert!(told(&f, "late").is_empty(), "{how}");
+    }
+}
+
+/// Another branch checked out in the author's folder takes nothing back: the change is where it was.
+#[test]
+fn a_branch_switch_takes_nothing_back() {
+    let f = shop("switch");
+    let mut scan = crate::git::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    commit(&f.a, "login takes b");
+    scan.scan(&f.engine, &f.a);
+    sh(Path::new(&f.a), &["checkout", "-q", "-b", "other", "HEAD~1"]);
+    scan.scan(&f.engine, &f.a);
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].1.contains("login(a, b)"), "{n:?}");
+    read(&f, "late", &f.u, "src/use.ts");
+    let seen: Vec<String> = told(&f, "late").into_iter().map(|n| n.1).collect();
+    assert!(seen.len() == 1 && seen[0].contains("on branch a ") && seen[0].contains("`git show a:src/api.ts`"), "{seen:?}");
+}
+
+/// A file with conflict markers or half of a function in it has lost no exports, and what a merge
+/// brings in was not made by whoever settles it.
+#[test]
+fn a_half_merged_file_removes_nothing() {
+    let f = shop("half");
+    let mut scan = crate::git::TestScanner::new();
+    let g = |wt: &str, args: &[&str]| std::process::Command::new("git").arg("-C").arg(wt).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).output().unwrap();
+    let third = Path::new(&f.a).parent().unwrap().join("third").to_string_lossy().to_string();
+    assert!(g(&f.a, &["worktree", "add", "-q", "-b", "third", &third]).status.success());
+    edit(&f, "far", &third, "src/use.ts", "import { login } from './api';\nlogin(3);\n");
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ua", &f.u, "src/api.ts", &BASE.replace("list() {}", "list() { return 1 }\nexport function ours() {}"));
+    commit(&f.u, "ours");
+    edit(&f, "ab", &f.a, "src/api.ts", &BASE.replace("list() {}", "list() { return 2 }\nexport function theirs() {}"));
+    commit(&f.a, "theirs");
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    let before = f.engine.read(|s| s.version);
+    assert!(!g(&f.a, &["rebase", "u"]).status.success(), "the two conflict");
+    let api = Path::new(&f.a).join("src/api.ts");
+    let marked = std::fs::read_to_string(&api).unwrap();
+    assert!(marked.contains("<<<<<<<"));
+    scan.scan(&f.engine, &f.a);
+    assert_eq!(f.engine.read(|s| s.worktrees[&f.a].branch.clone()), "a", "a rebase is not another branch");
+    // half of it settled, then all of it
+    edit(&f, "ab", &f.a, "src/api.ts", &marked.replacen("<<<<<<<", "", 1));
+    edit(&f, "ab", &f.a, "src/api.ts", &BASE.replace("list() {}", "list() { return 3 }\nexport function ours() {}\nexport function theirs() {}"));
+    g(&f.a, &["add", "-A"]);
+    assert!(g(&f.a, &["-c", "core.editor=true", "rebase", "--continue"]).status.success());
+    scan.scan(&f.engine, &f.a);
+    let said: Vec<String> = f.engine.history_after(before, 1000).iter().filter_map(|e| match &e.body { crate::model::Body::ContractChanged { removed, added, .. } => Some(format!("-{removed:?} +{added:?}")), _ => None }).collect();
+    assert_eq!(said, Vec::<String>::new());
+    // the next real change is measured against the merged file
+    prompt(&f, "far", &third);
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\nexport function ours() {}\nexport function theirs() {}\n");
+    let n = news(&f, "far");
+    assert!(n.len() == 1 && n[0].1.contains("login(a, b)") && !n[0].1.contains("ours()") && !n[0].1.contains("theirs"), "{n:?}");
+}
+
+#[test]
+fn a_test_file_has_no_api() {
+    let f = shop("tests");
+    for (rel, news) in [("src/api.test.ts", 0), ("src/helpers.ts", 1)] {
+        for wt in [&f.a, &f.u] {
+            std::fs::write(Path::new(wt).join(rel), "export function one() {}\n").unwrap();
+            read(&f, if *wt == f.a { "ab" } else { "ua" }, wt, rel);
+        }
+        edit(&f, "ab", &f.a, rel, "export function one() {}\nexport function two() {}\n");
+        edit(&f, "ab", &f.a, rel, "export function one() {}\nexport function three() {}\n");
+        assert_eq!(told(&f, "ua").len(), news, "{rel}");
+    }
+}
+
+/// Who only read a file that uses the API is told so, and is not told to change it.
+#[test]
+fn a_reader_of_a_dependent_is_not_its_author() {
+    let f = shop("reader");
+    edit(&f, "writer", &f.a, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    read(&f, "reader", &f.a, "src/use.ts");
+    let reply = edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    let (w, r) = (told(&f, "writer"), told(&f, "reader"));
+    assert!(w.len() == 1 && w[0].0 == "high" && w[0].1.contains("Your src/use.ts imports that file — update it to match"), "{w:?}");
+    assert!(r.len() == 1 && r[0].0 == "warn" && r[0].1.ends_with("src/use.ts, which you read, imports that file."), "{r:?}");
+    assert!(reply.contains("they will be told"), "nothing was delivered yet: {reply}");
+    // who reads the changed file afterwards has seen the new version
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    read(&f, "late", &f.a, "src/api.ts");
+    assert_eq!(told(&f, "late"), vec![]);
+}

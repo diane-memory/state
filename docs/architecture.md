@@ -57,6 +57,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `hooks.rs` | Claude Code / Codex hook adapter (one JSON protocol), lock enforcement before writes (edit tools and the files a shell command visibly writes), lease renewal, briefing at session start, notification delivery |
 | `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process |
 | `overlap.rs` | several agents changing one file: whose copy still has an open change, and what that means in one folder, on one branch, on several |
+| `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
 | `rpc.rs` | internal API shared by HTTP, MCP, and CLI |
 | `mcp.rs` | MCP stdio server: a thin proxy to RPC that attaches fresh notifications to every response |
@@ -75,7 +76,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each |
 | a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |
 | write to a file that another agent in the **same worktree** read | notification "changed since you read it", once until it reads the file again (another branch's edit does not change the reader's copy; Claude Code notices by itself and is not told) |
-| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that read, claim, plan or edit the file itself (an edit only from another copy), never the author's own session or subagents; the diff is computed against the recipient's version; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for, and an `[fyi]` without a conflict when it only adds to the API (`contracts.rs`); `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
+| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that read, claim, plan or edit the file itself (an edit only from another copy), never the author's own session or subagents; the news is what the author changed, over all its edits (`changes.rs`), less what the recipient's copy already has, and is withdrawn when it is no longer true; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for, and an `[fyi]` without a conflict when it only adds to the API (`contracts.rs`); `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
 | note stored | an `[fyi]` to the agents that work on what it is anchored to; one anchored to nothing is named, with the others, in the answer to a team-mate's next `state_*` call |

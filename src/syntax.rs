@@ -23,6 +23,8 @@ pub struct Facts {
     /// the source with comments and string literals blanked (same byte offsets): for scans that
     /// must not match inside them
     pub code_only: Option<String>,
+    /// the text does not parse as a whole: half-written, half-merged, or newer than the grammar
+    pub broken: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,7 +84,7 @@ pub fn facts(ext: &str, src: &str) -> Option<Facts> {
     let tree = parse(lang, &code)?;
     let root = tree.root_node();
     let b = code.as_bytes();
-    let mut f = Facts::default();
+    let mut f = Facts { broken: root.has_error(), ..Default::default() };
     match lang {
         Lang::Ts | Lang::Tsx => js(root, b, &mut f),
         Lang::Py => py(root, b, &mut f),

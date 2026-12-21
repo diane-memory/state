@@ -29,6 +29,7 @@ mod backlog;
 mod bench;
 mod brand;
 mod callers;
+mod changes;
 mod chaos;
 mod client;
 mod cloud;
@@ -82,6 +83,8 @@ mod credit_test;
 mod e2e_test;
 #[cfg(test)]
 mod mcp_test;
+#[cfg(test)]
+mod news_test;
 #[cfg(test)]
 mod engine_test;
 #[cfg(test)]

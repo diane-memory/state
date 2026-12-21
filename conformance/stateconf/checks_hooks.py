@@ -156,6 +156,7 @@ class Repo:
         self.write_main("web/src/LoginForm.tsx", "import type { LoginRequest } from '../../server/auth';\nexport const form = 1;\n")
         self.write_main("web/src/main.tsx", "export const App = 1;\n")
         self.write_main("db/migrations/0001_init.sql", "create table t (id int);\n")
+        self.write_main("README", srv.uniq("a project of its own, whatever other checks change in theirs"))
         self.git("init", "-q", "-b", "main")
         self.git("add", ".")
         self.git("-c", "user.email=conformance@example.invalid", "-c", "user.name=conformance", "commit", "-qm", "init")
@@ -226,12 +227,21 @@ def exactly_the_linked_sessions_hear_of_a_change(srv):
         names = {A.id: "author", E.id: "author's subagent", B.id: "dependent's editor", C.id: "intention", R.id: "reader", K.id: "claim holder", D.id: "unrelated intention", Z.id: "ended reader", F.id: "unrelated reader", L.id: "later"}
         expect(told == want, f"told {[names.get(t, t) for t in told]}, expected {[names[w] for w in want]}")
 
-        # a follow-up change by the same author from the same worktree is the same change
-        before = srv.version()
-        repo.write("a", "server/auth.ts", "export interface LoginRequest {\n  email: string;\n  password: string;\n  tenantId: string;\n  otp: string;\n}\n")
-        A.hook("PostToolUse", tool_name="Edit", tool_use_id="a2", tool_input={"file_path": repo.path("a", "server/auth.ts")})
-        again = [n["agent"] for n in contract_notes(srv, before, "server/auth.ts")]
-        expect(not [x for x in again if x in want], f"agents told twice of one change: {[names.get(t, t) for t in again]}")
+        # a follow-up by the same author from the same worktree that asks nothing is not told again
+        def told_of(text, use):
+            before = srv.version()
+            repo.write("a", "server/auth.ts", text)
+            A.hook("PostToolUse", tool_name="Edit", tool_use_id=use, tool_input={"file_path": repo.path("a", "server/auth.ts")})
+            return [n for n in contract_notes(srv, before, "server/auth.ts") if n["agent"] in want]
+
+        for x in (B, C, R, K):  # the news is delivered
+            x.hook("UserPromptSubmit", prompt="go on")
+        body = "export interface LoginRequest {\n  email: string;\n  password: string;\n  tenantId: string;\n%s}\n"
+        again = told_of(body % "" + "export const VERSION = 1;\n", "a2")
+        expect(not again, f"agents told twice of one change: {[names.get(n['agent']) for n in again]}")
+        # and one that asks something more is, once
+        again = sorted(n["agent"] for n in told_of(body % "  otp: string;\n" + "export const VERSION = 1;\n", "a3"))
+        expect(again == want, f"told of a second break: {[names.get(t, t) for t in again]}, expected {[names[w] for w in want]}")
 
         # an agent that links itself later is told, once
         before = srv.version()
@@ -350,6 +360,44 @@ def work_belongs_to_who_did_it(srv):
         wrote = {b["resource"].rsplit("/", 1)[-1]: b["agent"] for b in evs if b["type"] == "touched" and b["action"] != "read" and b.get("via") != "sync"}
         expect(wrote == {"LoginForm.tsx": U.id}, f"written by {U.id}: {wrote}")
         expect(not api(evs), "a merge was reported as a change of the API")
+    finally:
+        repo.close()
+
+
+@check("G-ROUTE-5", "G-ROUTE-6", "G-ROUTE-7", profiles=("local",), needs=("shared_fs",))
+def news_is_what_the_author_changed_while_it_is_true(srv):
+    repo = Repo(srv, ["a", "u"])
+    try:
+        A = repo.agent("claude", "a")
+        B = repo.agent("codex", "u")
+        N = repo.agent("codex", "u")  # hears nothing until the change is gone
+        with open(repo.path("a", "server/auth.ts")) as f:
+            old = f.read()
+
+        def write(who, wt, text, use):
+            before = srv.version()
+            repo.write(wt, "server/auth.ts", text)
+            who.hook("PostToolUse", tool_name="Edit", tool_use_id=use, tool_input={"file_path": repo.path(wt, "server/auth.ts")})
+            return before
+
+        write(B, "u", old + "export const MINE = 1;\n", "b1")
+        N.hook("PostToolUse", tool_name="Read", tool_use_id="n1", tool_input={"file_path": repo.path("u", "server/auth.ts")})
+        before = write(A, "a", old + "export const THEIRS = 1;\n", "a1")
+        told = [n for n in contract_notes(srv, before, "server/auth.ts") if n["agent"] == B.id]
+        expect(len(told) == 1 and "THEIRS" in told[0]["text"] and "MINE" not in told[0]["text"], f"news of an addition beside the reader's own: {told}")
+
+        # conflict markers remove nothing
+        before = write(A, "a", "<<<<<<< ours\n" + old[: len(old) // 2] + "\n=======\n        expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "contract_changed"], "a half-merged file changed the API")
+
+        write(A, "a", "export interface LoginRequest {\n  login: string;\n}\n", "a3")
+        expect("login: string" in answer(B.hook("UserPromptSubmit", prompt="go on")).get("additionalContext", ""), "the break was not delivered")
+        before = write(A, "a", old, "a4")
+        evs = [e["body"] for e in srv.events_since(before)]
+        kinds = {who: [e["n"]["kind"] for e in evs if e["type"] == "notified" and e["n"]["agent"] == who] for who in (B.id, N.id)}
+        expect("contract_undone" in kinds[B.id], f"who heard of the change was not told that it is gone: {kinds[B.id]}")
+        expect("LoginRequest" not in answer(N.hook("UserPromptSubmit", prompt="go on")).get("additionalContext", ""), "news of a change that is gone was delivered")
+        expect([e for e in evs if e["type"] == "conflict_resolved"], "the problem the change made is still open")
+>>>>>>> 5546dbd (News of an API change is what its author changed, all of it, while it is true)
     finally:
         repo.close()
 

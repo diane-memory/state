@@ -5,7 +5,7 @@
 use crate::engine::{short, OVERLAP_WINDOW};
 use crate::index::Index;
 use crate::model::*;
-use crate::overlap::{carries, folder, one_folder, overlap_news, same_branch, unsettled};
+use crate::overlap::{agent_branch, carries, folder, one_folder, overlap_news, same_branch, unsettled};
 use crate::words::{line, quote, quote_to};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -184,11 +184,12 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
     match &ev.body {
         // git brought the file in line with a commit (a pull, a rebase, a checkout): the worktree
         // caught up with others' work, nobody edited anything
-        Body::Touched { via, .. } if via == "sync" => {}
-        Body::Touched { agent, resource, action, file, .. } => {
+        Body::Touched { via, resource, worktree, .. } if via == "sync" => caught_up(s, idx, resource, worktree.as_deref(), &mut out),
+        Body::Touched { agent, resource, action, file, worktree, .. } => {
             let me = s.agent_label(agent);
             let write = action != "read";
             if write {
+                caught_up(s, idx, resource, worktree.as_deref(), &mut out);
                 // 0. two migrations with one number: git keeps both files, so nothing conflicts
                 //    and the numbers collide on main
                 if let Some((dir, num, name)) = migration(resource) {
@@ -272,8 +273,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     }
                     out.push(notify(agent, "claim_violation", "high", format!("{} is locked by {owner}{}. Undo your edit or ask them first.", short(resource), because(&c.reason)), vec![resource.clone(), c.id.clone()], format!("c:{key}")));
                 }
-                // 3. agents who read this file before it changed hold an outdated view (a contract
-                //    notice in the same batch replaces this one: same coalescing key). Said once
+                // 3. agents who read this file before it changed hold an outdated view (news of its
+                //    API says so too, and more: `contract_notice` takes this one back). Said once
                 //    until they read it again, and not to Claude Code, which says so by itself
                 if let Some(ts) = s.touches.get(resource) {
                     for (other, t) in ts {
@@ -289,7 +290,9 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                             }
                         }
                         let key = format!("file:{resource}");
-                        if s.notifications.values().any(|n| n.agent == *other && n.key == key && n.created > t.last_read) {
+                        if s.notifications.values().any(|n| n.agent == *other && n.key == key && n.created > t.last_read)
+                            || s.changes_of(resource).any(|cc| same_copy(s, cc, other) && s.undelivered(other, &cc.key(resource)).is_some())
+                        {
                             continue;
                         }
                         let place = branch_of(s, s.agents.get(agent).and_then(|a| a.worktree.as_deref()));
@@ -310,11 +313,9 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             deps.insert((resource.clone(), "self".into()));
             let how = if write { "edits" } else { "read" };
             for (r, via) in deps {
-                if let Some(cc) = s.contract_changes.get(&r) {
-                    if cc.ts >= now - OVERLAP_WINDOW {
-                        let dep = if r == *resource { r.clone() } else { resource.clone() };
-                        contract_notice(s, idx, &r, cc, agent, &dep, &via, how, &mut out);
-                    }
+                for cc in s.changes_of(&r).filter(|cc| cc.ts >= now - OVERLAP_WINDOW) {
+                    let dep = if r == *resource { r.clone() } else { resource.clone() };
+                    contract_notice(s, idx, &r, cc, agent, &dep, &via, how, &mut out);
                 }
             }
         }
@@ -348,13 +349,15 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             }
             // per agent keep the strongest link: a file they edit beats a claim, a plan, a read;
-            // a concrete file beats an API they only mentioned
+            // a concrete file beats an API they only mentioned, and of two files they only read the
+            // changed one says more
             let rank = |d: &str, how: &str| -> u8 {
                 let h = match how {
                     "edits" => 0,
                     "claims" => 1,
                     "plans to change" => 2,
-                    _ => 3,
+                    _ if d == resource => 3,
+                    _ => 4,
                 };
                 h * 2 + if d.starts_with("file:") { 0 } else { 1 }
             };
@@ -402,9 +405,10 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     told.push(s.agent_label(a));
                 }
             }
+            taken_back(s, idx, resource, cc, &mut out);
             if let Some(by) = agent {
                 if !told.is_empty() {
-                    out.push(notify(by, "impact", "info", format!("Your change to {} affects {} — they have been told.", short(resource), few(&told)), vec![resource.clone()], format!("impact:{resource}")));
+                    out.push(notify(by, "impact", "info", format!("Your change to {} affects {} — they will be told.", short(resource), few(&told)), vec![resource.clone()], format!("impact:{resource}")));
                 }
             }
             // knowledge anchored to the old contract is now an outdated assumption
@@ -759,6 +763,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             }
         }
+        // (whoever knew of the change hears that it was taken back, which says it all)
+        Body::ConflictResolved { note, .. } if note == TAKEN_BACK => {}
         Body::ConflictResolved { id, by, note } => {
             if let Some(c) = s.conflicts.get(id) {
                 let key = format!("c:{}", c.key);
@@ -782,7 +788,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
     out
 }
 
-/// The contract of `res` as `agent` sees it in its own worktree.
+/// The exports of `res` in `agent`'s own copy; none if that copy has no such file, None if the
+/// copy is not known.
 fn view_of(s: &State, idx: &Index, res: &str, agent: &str) -> Option<BTreeSet<String>> {
     let wt = s.agents.get(agent)?.worktree.clone()?;
     if let Some(f) = s.files.get(res).and_then(|m| m.get(&wt)) {
@@ -790,7 +797,7 @@ fn view_of(s: &State, idx: &Index, res: &str, agent: &str) -> Option<BTreeSet<St
             return Some(f.exports.iter().cloned().collect());
         }
     }
-    idx.get(res, &wt).map(|f| f.exports.clone())
+    idx.get(res, &wt).map(|f| f.exports.clone()).or_else(|| idx.scanned.contains(&wt).then(BTreeSet::new))
 }
 
 /// Whether `recipient` works in the very copy (worktree) where the change was made.
@@ -798,67 +805,127 @@ fn same_copy(s: &State, cc: &ContractChange, recipient: &str) -> bool {
     cc.worktree.is_some() && s.agents.get(recipient).and_then(|a| a.worktree.as_ref()) == cc.worktree.as_ref()
 }
 
-/// Tell `recipient` about the latest contract change of `res`, diffed against the version the
-/// recipient actually has, once per change. Opens a dependency conflict when they build on it.
+/// What of the change `recipient` does not have (`ContractChange::news`), as (removed, added).
+fn news_to(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &str, after: Option<Seq>) -> (Vec<String>, Vec<String>) {
+    // the changed copy today, unless another branch is checked out there now: the change is still
+    // on the one it was made on
+    let now: Option<BTreeSet<String>> = cc
+        .worktree
+        .as_ref()
+        .filter(|w| cc.branch.is_empty() || s.worktrees.get(*w).map(|w| w.branch == cc.branch).unwrap_or(true))
+        .and_then(|w| s.files.get(res)?.get(w))
+        .filter(|f| f.contract.is_none() || !f.exports.is_empty())
+        .map(|f| f.exports.iter().cloned().collect());
+    // a machine that withholds its API sends fingerprints of the lines: compare like with like
+    let hidden = |l: &String| l.starts_with("api#");
+    let withheld = cc.removed.iter().chain(&cc.added).any(hidden);
+    let mine = if same_copy(s, cc, recipient) { None } else { view_of(s, idx, res, recipient) };
+    let mine = match mine {
+        Some(m) if withheld => Some(m.iter().map(|l| if hidden(l) { l.clone() } else { crate::index::api_line(l) }).collect()),
+        Some(m) if m.iter().any(hidden) => None,
+        m => m,
+    };
+    cc.news(mine.as_ref(), now.as_ref(), after)
+}
+
+/// Tell `recipient` what an author changed in the public API of `res`, as far as its own copy does
+/// not have it: once, and again when a later edit of the same change asks something more. Opens a
+/// dependency conflict when they build on it.
+#[allow(clippy::too_many_arguments)]
 fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &str, dep: &str, via: &str, how: &str, out: &mut Vec<Body>) {
     let same_copy = same_copy(s, cc, recipient);
     // not the author's session family, not twice, only live sessions; and one folder holds one
     // copy of the file: whoever edits it there edits the changed version
     let author = cc.agent.as_deref().map(|a| s.family_key(a));
-    if !crate::routing::tells(author.as_deref(), &s.family_key(recipient), cc.notified.contains(recipient), live(s, recipient), same_copy, dep == res, how) {
+    let told = cc.told_up_to(recipient);
+    if !cc.stands() || !crate::routing::tells(author.as_deref(), &s.family_key(recipient), told.map(|t| t >= cc.seq).unwrap_or(false), live(s, recipient), same_copy, dep == res, how) {
         return;
     }
-    if out.iter().any(|b| matches!(b, Body::Notified { n } if n.agent == recipient && n.kind == "contract_changed" && n.refs.first().map(|r| r == res).unwrap_or(false))) {
+    let key = cc.key(res);
+    if out.iter().any(|b| matches!(b, Body::Notified { n } if n.agent == recipient && n.key == key)) {
         return;
     }
-    let mine = view_of(s, idx, res, recipient);
-    let theirs: BTreeSet<String> = cc.exports.iter().cloned().collect();
-    let (removed, added): (Vec<String>, Vec<String>) = match &mine {
-        // the recipient's copy is the changed one, and may have moved on since: the news is what
-        // of that change still stands there, not how the old version differs from today's
-        Some(v) if same_copy => (cc.removed.iter().filter(|l| !v.contains(*l)).cloned().collect(), cc.added.iter().filter(|l| v.contains(*l)).cloned().collect()),
-        Some(v) => (v.difference(&theirs).cloned().collect(), theirs.difference(v).cloned().collect()),
-        None => (cc.removed.clone(), cc.added.clone()),
-    };
-    if mine.is_some() && removed.is_empty() && added.is_empty() {
-        return; // the recipient already has this version
+    // who read the file in this folder after it changed has the new version
+    let last_read = s.touches.get(res).and_then(|t| t.get(recipient)).map(|t| t.last_read).unwrap_or(0);
+    if same_copy && dep == res && last_read > cc.ts {
+        return;
     }
-    let diff = summarize_diff(&removed, &added);
+    // news that still waits is replaced, so it is told whole; what was delivered is not repeated
+    let waiting = s.undelivered(recipient, &key);
+    let (removed, added) = news_to(s, idx, res, cc, recipient, told.filter(|_| waiting.is_none()));
+    if removed.is_empty() && added.is_empty() {
+        return; // the recipient has all of it, or nothing of it is left
+    }
     // more to use and nothing to change: good to know, but no work for whoever uses the file
     let harmless = crate::contracts::asks_nothing(&removed, &added);
+    if harmless && told.is_some() && waiting.is_none() {
+        return;
+    }
+    let diff = summarize_diff(&removed, &added);
     let by = cc.agent.as_deref().map(|a| s.agent_label(a)).unwrap_or("someone".into());
-    let place = branch_of(s, cc.worktree.as_deref());
+    let place = if cc.branch.is_empty() { branch_of(s, cc.worktree.as_deref()) } else { format!("on branch {}", cc.branch) };
+    let read = how == "read";
     let link = if dep == res {
         match how {
-            "plans to change" => "You plan to change this file — start from the new version".to_string(),
-            "claims" => "You claimed this file — start from the new version".to_string(),
-            "edits" if harmless => "You edit this file too".to_string(),
-            "edits" => "You edit this file too — bring the new version into yours before you go on".to_string(),
-            _ if harmless => "You read the version before it".to_string(),
-            _ => "You read the old version — re-read it".to_string(),
+            "plans to change" => "You plan to change this file",
+            "claims" => "You claimed this file",
+            "edits" => "You edit this file too",
+            _ => "You read the version before it",
         }
-    } else if let Some(api) = via.strip_prefix("calls ") {
-        format!("Your {} calls {api}, which that file serves{}", short(dep), if harmless { "; nothing in it has to change" } else { " — update the call" })
-    } else if let Some(api) = via.strip_prefix("serves ") {
-        format!("You plan to work on {api}, which that file serves")
-    } else if via == "imports" {
-        format!("Your {} imports that file{}", short(dep), if harmless { "; nothing in it has to change" } else { " — update it to match" })
+        .to_string()
     } else {
-        format!("Your {} depends on that file", short(dep))
+        let whose = if read { format!("{}, which you read,", short(dep)) } else { format!("Your {}", short(dep)) };
+        if let Some(api) = via.strip_prefix("calls ") {
+            format!("{whose} calls {api}, which that file serves")
+        } else if let Some(api) = via.strip_prefix("serves ") {
+            format!("You plan to work on {api}, which that file serves")
+        } else if via == "imports" {
+            format!("{whose} imports that file")
+        } else {
+            format!("{whose} depends on that file")
+        }
     };
-    // urgent only once it is in the recipient's own copy; from another branch it is a merge to
-    // prepare for (their code cannot match an API their branch does not have yet), and it arrives
-    // when they next touch the file or the code that depends on it
+    // what follows from it, and when: an API the recipient's copy does not have yet cannot be
+    // matched there before the merge
+    let todo = if harmless {
+        if dep == res { String::new() } else { "; nothing in it has to change".to_string() }
+    } else if !same_copy {
+        let (meets, shown) = where_it_is(s, cc, res, recipient);
+        match (dep == res, how) {
+            (true, "read") => format!(", which your copy keeps until {meets}. {shown}"),
+            (true, _) => format!(": the two versions meet when {meets}. {shown}"),
+            _ if via.starts_with("serves ") => format!(": your copy has the old version until {meets}. {shown}"),
+            _ => format!(": it has to match when {meets}, not before. {shown}"),
+        }
+    } else {
+        match (dep == res, how) {
+            (true, "read") => " — re-read it".to_string(),
+            (true, "edits") => String::new(),
+            (true, _) => " — start from the new version".to_string(),
+            _ if via.starts_with("serves ") || read => String::new(),
+            _ if via.starts_with("calls ") => " — update the call".to_string(),
+            _ => " — update it to match".to_string(),
+        }
+    };
+    // urgent only once it is in the recipient's own copy and in what it works on; from another
+    // branch it is a merge to prepare for, and it arrives when they next touch the file or the
+    // code that depends on it
     let severity = match (harmless, same_copy) {
         // whoever is about to change this very copy starts from the new version; the rest can wait
-        (true, true) if dep == res && how != "read" => "warn",
+        (true, true) if dep == res && !read => "warn",
         (true, _) => "info",
-        (false, true) => "high",
-        (false, false) => "warn",
+        (false, true) if dep == res || !read => "high",
+        (false, _) => "warn",
     };
-    // under a key of its own, so that it never replaces an undelivered change that asks something
-    let key = format!("{}:{res}", if harmless { "added" } else { "file" });
-    out.push(notify(recipient, "contract_changed", severity, format!("{by} changed the public API of {} {place}{}: {diff}. {link}.", short(res), if same_copy { "" } else { " (not merged into yours)" }), vec![res.to_string(), dep.to_string()], key));
+    let text = format!("{by} changed the public API of {} {place}{}: {diff}. {link}{todo}.", short(res), if same_copy { "" } else { " (not merged into yours)" });
+    if waiting.map(|n| n.text == text).unwrap_or(false) {
+        return;
+    }
+    // it says more than "changed since you read it", which this step may be about to send
+    if same_copy && last_read > 0 {
+        out.push(notify(recipient, "withdrawn", "info", String::new(), vec![], format!("file:{res}")));
+    }
+    out.push(notify(recipient, "contract_changed", severity, text, vec![res.to_string(), dep.to_string()], key));
     if !harmless && (how == "edits" || how == "claims" || how == "plans to change") {
         let key = format!("dep:{res}:{recipient}");
         if s.open_conflict_by_key(&key).is_none() {
@@ -873,6 +940,83 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
                 vec![res.to_string(), dep.to_string()],
                 vec![],
             ));
+        }
+    }
+}
+
+/// For a change made in another copy: what brings it into the recipient's, and where to see it.
+fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (String, String) {
+    let rel = res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p).unwrap_or(res);
+    let theirs = cc.worktree.as_ref().and_then(|w| s.worktrees.get(w));
+    let branch = if cc.branch.is_empty() { theirs.map(|w| w.branch.clone()).unwrap_or_default() } else { cc.branch.clone() };
+    let one_branch = !branch.is_empty() && agent_branch(s, recipient).as_ref() == Some(&branch);
+    let meets = if one_branch {
+        "you pull it".to_string()
+    } else if branch.is_empty() {
+        "the two are merged".to_string()
+    } else {
+        format!("{branch} is merged into yours")
+    };
+    let shown = match theirs {
+        Some(w) if w.branch != branch => format!("See it: `git show {branch}:{rel}`"),
+        Some(w) if w.updated >= cc.ts && !w.dirty.iter().any(|d| d.path == rel) => {
+            if !w.upstream.is_empty() && w.unpushed == 0 {
+                format!("See it: `git fetch`, then `git show {}:{rel}`", w.upstream)
+            } else if one_branch {
+                "It is committed there and not pushed yet".to_string()
+            } else {
+                format!("See it: `git show {branch}:{rel}`")
+            }
+        }
+        _ => "It is not committed there yet".to_string(),
+    };
+    (meets, shown)
+}
+
+/// The copy `wt` of `res` has a new version (a pull, an edit): news about changes elsewhere that
+/// its agents have not seen yet, and that this version already has, is taken back.
+fn caught_up(s: &State, idx: &Index, res: &str, wt: Option<&str>, out: &mut Vec<Body>) {
+    let Some(wt) = wt else { return };
+    for cc in s.changes_of(res).filter(|cc| cc.worktree.as_deref() != Some(wt)) {
+        for a in cc.told.keys().filter(|a| s.agents.get(*a).and_then(|a| a.worktree.as_deref()) == Some(wt)) {
+            if s.undelivered(a, &cc.key(res)).is_some() && news_to(s, idx, res, cc, a, None) == (vec![], vec![]) {
+                out.push(notify(a, "withdrawn", "info", String::new(), vec![], cc.key(res)));
+            }
+        }
+    }
+}
+
+/// How a dependency problem ends whose change is no longer there.
+const TAKEN_BACK: &str = "the change was taken back";
+
+/// The last edit of a change may undo part of it, or all. Who has not seen the news of that part
+/// is spared it, who has is told that it is gone, and a problem it made is closed.
+fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, out: &mut Vec<Body>) {
+    if cc.undone.is_empty() {
+        return;
+    }
+    let by = cc.agent.as_deref().map(|a| s.agent_label(a)).unwrap_or("someone".into());
+    let now: BTreeSet<&str> = cc.exports.iter().map(|l| crate::changes::subject(l)).collect();
+    for a in cc.notified.iter().filter(|a| live(s, a)) {
+        let left = news_to(s, idx, res, cc, a, None);
+        if s.undelivered(a, &cc.key(res)).is_some() {
+            if left == (vec![], vec![]) {
+                out.push(notify(a, "withdrawn", "info", String::new(), vec![], cc.key(res)));
+            }
+        } else {
+            let knew = |l: &&String| cc.undone[*l] <= cc.told_up_to(a).unwrap_or(0);
+            let back: Vec<String> = cc.undone.keys().filter(knew).filter(|l| cc.exports.contains(l)).map(|l| format!("`{}` is as it was", clip(l, 90))).collect();
+            let gone: Vec<String> = cc.undone.keys().filter(knew).filter(|l| !now.contains(crate::changes::subject(l))).map(|l| format!("`{}` is gone again", clip(l, 90))).collect();
+            if !back.is_empty() || !gone.is_empty() {
+                let severity = if back.is_empty() { "info" } else { "warn" };
+                let what = back.into_iter().chain(gone).collect::<Vec<_>>().join("; ");
+                out.push(notify(a, "contract_undone", severity, format!("{by}'s change to the public API of {} {} was taken back: {what}. If you adapted code to it, adapt it back.", short(res), branch_of(s, cc.worktree.as_deref())), vec![res.to_string()], format!("undone:{}", cc.key(res))));
+            }
+        }
+        if left.0.is_empty() && left.1.is_empty() || crate::contracts::asks_nothing(&left.0, &left.1) {
+            if let Some(c) = s.open_conflict_by_key(&format!("dep:{res}:{a}")).filter(|c| c.agents.first() == cc.agent.as_ref()) {
+                out.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: TAKEN_BACK.into() });
+            }
         }
     }
 }

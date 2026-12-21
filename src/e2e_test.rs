@@ -7,7 +7,7 @@ use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
 
-fn sh(dir: &Path, args: &[&str]) {
+pub(crate) fn sh(dir: &Path, args: &[&str]) {
     let ok = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().status.success();
     assert!(ok, "git {args:?}");
 }

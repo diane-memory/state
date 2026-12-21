@@ -78,20 +78,7 @@ pub struct FileVer {
     pub exports: Vec<String>,
 }
 
-/// The latest contract change of a resource, kept so that agents who start depending on it
-/// later (in any order) are still told.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct ContractChange {
-    pub agent: Option<String>,
-    pub worktree: Option<String>,
-    pub ts: Ms,
-    pub seq: Seq,
-    pub removed: Vec<String>,
-    pub added: Vec<String>,
-    pub contract: Option<String>,
-    pub exports: Vec<String>,
-    pub notified: std::collections::BTreeSet<String>,
-}
+pub use crate::changes::ContractChange;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -710,8 +697,13 @@ pub struct State {
     /// resource -> worktree -> last known version (from agent touches)
     pub files: BTreeMap<String, BTreeMap<String, FileVer>>,
     pub notes: VecDeque<(Ms, String, Option<String>, String)>,
+    /// The latest contract change of a resource, kept so that agents who start depending on it
+    /// later (in any order) are still told; and those of other authors, copies and branches that
+    /// still stand. Read them all with `changes_of`.
     #[serde(default)]
     pub contract_changes: BTreeMap<String, ContractChange>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other_changes: BTreeMap<String, Vec<ContractChange>>,
     /// attention item id -> hidden until
     #[serde(default)]
     pub snoozed: BTreeMap<String, Ms>,
@@ -911,20 +903,15 @@ impl State {
                     f.contract = contract.clone();
                     f.exports = exports.clone();
                 }
-                let prev = self.contract_changes.remove(resource);
-                // a follow-up edit by the same agent extends the change: who heard of it is not told
-                // again, unless they heard it asked nothing of them and now it does
-                let mut notified = std::collections::BTreeSet::new();
-                if let Some(p) = prev {
-                    let now_asks = crate::contracts::asks_nothing(&p.removed, &p.added) && !crate::contracts::asks_nothing(removed, added);
-                    if p.agent == *agent && p.worktree == *worktree && !now_asks {
-                        notified = p.notified;
-                    }
+                let mut all = self.other_changes.remove(resource).unwrap_or_default();
+                all.extend(self.contract_changes.remove(resource));
+                let branch = worktree.as_ref().and_then(|w| self.worktrees.get(w)).map(|w| w.branch.clone()).unwrap_or_default();
+                let edit = crate::changes::Edit { agent, worktree, branch: &branch, ts, seq: ev.seq, removed, added, contract, exports };
+                let (change, others) = crate::changes::record(all, &edit);
+                self.contract_changes.insert(resource.clone(), change);
+                if !others.is_empty() {
+                    self.other_changes.insert(resource.clone(), others);
                 }
-                self.contract_changes.insert(
-                    resource.clone(),
-                    ContractChange { agent: agent.clone(), worktree: worktree.clone(), ts, seq: ev.seq, removed: removed.clone(), added: added.clone(), contract: contract.clone(), exports: exports.clone(), notified },
-                );
             }
             Body::ClaimAcquired { claim } => {
                 let agents = &self.agents;
@@ -1102,8 +1089,13 @@ impl State {
                     }
                 }
                 if n.kind == "contract_changed" {
-                    if let Some(cc) = n.refs.first().and_then(|r| self.contract_changes.get_mut(r)) {
-                        cc.notified.insert(n.agent.clone());
+                    if let Some(r) = n.refs.first() {
+                        // the change this news is about; a key of an older build names none
+                        let other = self.other_changes.get_mut(r).and_then(|all| all.iter_mut().find(|c| c.key(r) == n.key));
+                        if let Some(cc) = other.or(self.contract_changes.get_mut(r)) {
+                            cc.notified.insert(n.agent.clone());
+                            cc.told.insert(n.agent.clone(), cc.seq);
+                        }
                     }
                 }
                 // a withdrawal only takes back what was not delivered yet
@@ -1259,6 +1251,19 @@ impl State {
             return self.conflicts.values().find(|c| c.key == key && c.status == "open");
         }
         self.open.get(key).and_then(|ids| ids.first()).and_then(|id| self.conflicts.get(id))
+    }
+
+    /// The changes to the public API of `resource` that still count, the latest first.
+    pub fn changes_of(&self, resource: &str) -> impl Iterator<Item = &ContractChange> {
+        self.contract_changes.get(resource).into_iter().chain(self.other_changes.get(resource).into_iter().flatten())
+    }
+
+    /// What `agent` has not seen yet under this coalescing key.
+    pub fn undelivered(&self, agent: &str, key: &str) -> Option<&Notification> {
+        if !self.unacked_built {
+            return self.notifications.values().find(|n| !n.acked && n.agent == agent && n.key == key);
+        }
+        self.unacked.get(&(agent.to_string(), key.to_string())).and_then(|ids| ids.first()).and_then(|id| self.notifications.get(id))
     }
 
     pub fn pending_for(&self, agent: &str) -> Vec<&Notification> {
