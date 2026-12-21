@@ -175,6 +175,17 @@ fn a_worktree_that_may_come_back_stays_for_a_day() {
 }
 
 #[test]
+fn an_edge_speaks_only_of_its_own_worktrees() {
+    let tmp = std::env::temp_dir().join(format!("state-watch-edge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let engine = Engine::open_edge(&tmp, "lap").unwrap();
+    let row = |path: &str| crate::model::Body::WorktreeState { wt: crate::model::Worktree { path: path.into(), repo: "shop~1".into(), ahead: 1, updated: crate::model::now_ms(), ..Default::default() } };
+    engine.commit("git", None, vec![row("lap:/nowhere/a"), row("desk:/nowhere/a"), row("lap:/nowhere/b")]).unwrap();
+    let gone = crate::watch::gone(&engine, &["lap:/nowhere/b".to_string()].into(), &["shop~1".to_string()].into(), crate::model::now_ms());
+    assert_eq!(gone.iter().map(|w| (w.path.as_str(), w.gone, w.ahead)).collect::<Vec<_>>(), [("lap:/nowhere/a", true, 0)]);
+}
+
+#[test]
 fn what_cannot_be_watched_is_said_and_still_looked_at() {
     let (dir, engine) = repo("limit");
     let problem = || engine.metrics.watch_problem.lock().unwrap().clone();

@@ -29,7 +29,9 @@ commands find it. After an upgrade, `state up` restarts the daemon with the new 
 ### `state status`
 
 Is it working: whether the daemon runs and is this build, which agents are wired and what is
-missing, and which agents it has heard from, the last one and when. Exits with 1 when it does not run.
+missing, and which agents it has heard from, the last one and when. Exits with 1 when it does not run. A line `WATCHING` says that the system
+does not let the daemon watch all your worktrees, and which limit to raise (on Linux all your
+programs share `fs.inotify.max_user_instances` and `max_user_watches`, and editors take many).
 
 ### `state down [--unwire]`
 
