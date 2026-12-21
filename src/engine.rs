@@ -714,6 +714,19 @@ impl Engine {
         got
     }
 
+    /// The last seq before `ts` (the log's times never run backwards): where a period begins.
+    pub fn seq_before(&self, ts: Ms) -> Seq {
+        let (mut before, mut after) = (0, self.version() + 1);
+        while after - before > 1 {
+            let middle = before + (after - before) / 2;
+            match self.history_after(middle - 1, 1).first() {
+                Some(e) if e.ts < ts => before = e.seq,
+                _ => after = middle,
+            }
+        }
+        before
+    }
+
     /// Edge: fold events from the cloud into the replica (no reactor: the cloud already reacted).
     pub fn apply_remote(&self, events: Vec<Event>) {
         if events.is_empty() {
@@ -917,13 +930,26 @@ impl Engine {
             // waits for other tasks may wait; one its agent marked blocked may not wait for an
             // agent that is gone
             let lease = lease_ms();
+            // (when each session family was last heard of: gathered once, for the first task held)
+            let families: std::cell::OnceCell<HashMap<String, Ms>> = Default::default();
+            let last_seen = |a: &str| {
+                let all = families.get_or_init(|| {
+                    let mut last: HashMap<String, Ms> = HashMap::new();
+                    for x in s.agents.values() {
+                        let seen = last.entry(s.family_key(&x.id)).or_default();
+                        *seen = (*seen).max(x.last_seen);
+                    }
+                    last
+                });
+                all.get(&s.family_key(a)).copied().unwrap_or(0)
+            };
             for t in s.tasks.values() {
                 let ready = || t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true));
                 let Some(a) = t.holder().filter(|_| t.status == "claimed" || t.status == "blocked" && ready()) else { continue };
                 if crate::reactor::is_operator(a) || !s.agents.contains_key(a) {
                     continue;
                 }
-                let seen = s.agents.values().filter(|x| s.same_family(&x.id, a)).map(|x| x.last_seen).max().unwrap_or(0);
+                let seen = last_seen(a);
                 let taken = t.taken.unwrap_or(t.updated);
                 // alive but on it for long: a task bigger than it looked holds up whoever needs it.
                 // (Asked in the two minutes after; `key`: once.)

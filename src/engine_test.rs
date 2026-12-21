@@ -173,6 +173,10 @@ fn history_and_snapshots_span_memory_and_the_log() {
         on.extend(on.last().copied().unwrap_or(0) + 1..=last);
     }
     assert_eq!(on.len() as Seq, all);
+    // a period starts where the log has it, without a read of what came before
+    let half = e.history_after(9_999, 1)[0].ts;
+    let first = e.history_after(0, 1_000_000).iter().find(|e| e.ts >= half).unwrap().seq;
+    assert_eq!((e.seq_before(half), e.seq_before(0), e.seq_before(now_ms() + 1000)), (first - 1, 0, all));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while e.metrics.snapshots.load(Relaxed) == 0 && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -318,4 +322,36 @@ fn labels_come_from_the_names() {
 
 fn labels_of(s: &State) -> Vec<String> {
     s.agents.keys().map(|id| s.agent_label(id)).collect()
+}
+
+/// How long the engine takes over a log of weeks, on a copy of it:
+/// `STATE_AGED=/path/to/data cargo test --release a_log_of_weeks_takes -- --ignored --nocapture`
+/// (tools/lab/cases/speed makes such logs). What holds the writer lock is marked `lock`.
+#[test]
+#[ignore = "measures a log given in STATE_AGED"]
+fn a_log_of_weeks_takes() {
+    let Ok(from) = std::env::var("STATE_AGED") else { return };
+    let d = Dir::new("aged");
+    std::fs::copy(format!("{from}/state.db"), d.0.join("state.db")).unwrap();
+    let _ = std::fs::copy(format!("{from}/state.db-wal"), d.0.join("state.db-wal"));
+    let ms = |what: &str, f: &dyn Fn()| {
+        let t: Vec<f64> = (0..5).map(|_| { let t = std::time::Instant::now(); f(); t.elapsed().as_secs_f64() * 1000.0 }).collect();
+        eprintln!("{what:<34} first {:>8.2} ms, then {:>8.2} ms", t[0], t[1..].iter().copied().fold(f64::MAX, f64::min));
+    };
+    let t = std::time::Instant::now();
+    let e = d.engine();
+    eprintln!("start {:?}: {} events, {} sessions", t.elapsed(), e.version(), e.read(|s| s.agents.len()));
+    let me = e.read(|s| s.agents.values().max_by_key(|a| a.last_seen).unwrap().id.clone());
+    for round in ["as it was", "after forgetting"] {
+        eprintln!("-- {round}: {:.1} MB of state", e.survey(|s| serde_json::to_vec(s).unwrap().len()) as f64 / 1e6);
+        ms("lock  the state cloned", &|| drop(e.read(|s| s.clone())));
+        ms("lock  a briefing", &|| drop(crate::hooks::briefing_sized(&e, &me, 16, 16_000)));
+        ms("lock  a label", &|| drop(e.read(|s| s.agent_label(&me))));
+        ms("lock  what waits for an agent", &|| { e.read(|s| s.pending_for(&me).len()); });
+        ms("lock  a step", &|| drop(e.commit(&me, None, vec![Body::Note { from: me.clone(), to: Some(me.clone()), text: "x".into() }])));
+        ms("      the dashboard", &|| drop(crate::view::snapshot(&e)));
+        ms("      the queue", &|| drop(crate::view::attention(&e)));
+        ms("lock  a tick", &|| e.tick());
+        ms("      a snapshot saved", &|| e.snapshot_now());
+    }
 }

@@ -989,7 +989,7 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
 pub fn value(engine: &Engine, days: f64) -> Value {
     use std::collections::HashMap as Map;
     let since = now_ms() - (days.max(0.01) * 86_400_000.0) as Ms;
-    let mut seq = 0;
+    let mut seq = engine.seq_before(since);
     // working time: from one step of an agent to its next, where that is no longer than a break
     let (mut worked, mut last_step): (Ms, Map<String, Ms>) = (0, Map::new());
     let mut c: Map<&'static str, u64> = Map::new();
