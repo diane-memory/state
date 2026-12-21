@@ -770,10 +770,12 @@ it. A server keeps every change of the last two hours, not only the latest per f
 A test file (`test_x.py`, `x_test.go`, `x.test.ts`, `x.spec.ts`) has no API to change.
 
 **News** of a change, for one agent, is the part of it that the agent's own copy of `res` does not
-have, in that version or a later one, and that still stands in the changed copy. Lines the agent was already
-told of as another author's change (the same work, squashed or copied to another branch) are no
-news, unless they are now in the agent's own copy and were not then. A change that was stashed still
-stands.
+have, in that version or a later one, and that still stands in the changed copy. Lines the agent was
+already told of as another author's change (the same work, squashed or copied to another branch) are
+no news, unless they are now in the agent's own copy and were not then. An export that the change
+brought or changed and then changed again or took out counts as changed or removed for an agent
+whose copy has that version in between, or that has seen the news of it in the changed copy: its
+code may use it. A change that was stashed still stands.
 
 - **[G-ROUTE-1]** When `contract_changed` is appended, the server MUST notify an agent exactly when
   all of these hold: it is not the author, nor a member of its session family unless the two work
@@ -810,10 +812,12 @@ stands.
 - **[G-ROUTE-5]** News names as removed or changed only what the author removed or changed, never
   what the recipient's copy has and the author's does not. News of a change in another worktree
   MUST NOT ask the recipient to match it now: it says that the change is not in its copy.
-- **[G-ROUTE-6]** When a change, or an export in it, is taken back (edited back, or undone through
-  git on the branch it was made on), an agent that has not seen the news of it MUST NOT get it any
-  more, an agent that has is told (kind `contract_undone`), and the `dependency` conflict it opened
-  is resolved. News an agent has not seen is also withdrawn when its own copy gets the change.
+- **[G-ROUTE-6]** When a change, or an export in it, is taken back (edited back by anyone in that
+  copy, or undone through git on the branch it was made on), an agent that has not seen the news of
+  it MUST NOT get it any more, an agent that has is told (kind `contract_undone`, or
+  `contract_changed` when what it had heard of or has in its copy is gone, which may ask something
+  of its code), and the `dependency` conflict it opened is resolved unless that does. News an agent
+  has not seen is also withdrawn when its own copy gets the change.
 - **[G-ROUTE-7]** A file that does not parse as a whole (half-written, or with conflict markers in
   it) has removed none of its exports.
 - **[G-ROUTE-8]** The machine that holds the dependent file of an open `dependency` conflict MUST

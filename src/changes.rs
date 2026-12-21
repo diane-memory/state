@@ -33,13 +33,24 @@ pub struct ContractChange {
     /// the event each line of `removed` and `added` came with
     #[serde(default)]
     pub since: BTreeMap<String, u64>,
-    /// what the last edit took back: the lines that are again as they were, and the event each had
-    /// come with
+    /// what an earlier edit of the change did and a later one took back or changed again
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub undone: BTreeMap<String, u64>,
+    pub undone: BTreeMap<String, Undone>,
     /// the last event of the change each agent was told of
     #[serde(default)]
     pub told: BTreeMap<String, u64>,
+    /// the last event of the change in the news each agent has seen
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub heard: BTreeMap<String, u64>,
+}
+
+/// A line that a change took out and that is back, or that it brought and that is gone again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Undone {
+    /// the event that did it, and the one that took it back
+    pub from: u64,
+    pub to: u64,
+    pub back: bool,
 }
 
 /// Which export a line of an API is about: the line without how it is declared and what follows
@@ -105,15 +116,11 @@ impl ContractChange {
         removed.extend(e.removed.iter().filter(|l| !p.added.contains(l) && !removed.contains(l)).cloned().collect::<Vec<_>>());
         added.extend(e.added.iter().filter(|l| !p.removed.contains(l) && !added.contains(l)).cloned().collect::<Vec<_>>());
         let since = removed.iter().chain(&added).map(|l| (l.clone(), p.since.get(l).copied().unwrap_or(if p.removed.contains(l) || p.added.contains(l) { p.seq } else { e.seq }))).collect();
-        // an export this edit brought back to where it was before the change
-        let left: BTreeSet<&str> = removed.iter().chain(&added).map(|l| subject(l)).collect();
-        let undone = p
-            .removed
-            .iter()
-            .chain(&p.added)
-            .filter(|l| !left.contains(subject(l)) && !passed.contains(subject(l)))
-            .map(|l| (l.clone(), p.since.get(l).copied().unwrap_or(p.seq)))
-            .collect();
+        let mut undone = p.undone;
+        undone.retain(|l, _| !removed.contains(l) && !added.contains(l));
+        for (lines, by, back) in [(&p.removed, e.added, true), (&p.added, e.removed, false)] {
+            undone.extend(lines.iter().filter(|l| by.contains(l)).map(|l| (l.clone(), Undone { from: p.since.get(l).copied().unwrap_or(p.seq), to: e.seq, back })));
+        }
         ContractChange {
             agent: e.agent.clone(),
             worktree: e.worktree.clone(),
@@ -125,6 +132,7 @@ impl ContractChange {
             first: p.first,
             branch: if e.branch.is_empty() { p.branch } else { e.branch.to_string() },
             told: p.told,
+            heard: p.heard,
             removed,
             added,
             since,
@@ -149,6 +157,13 @@ impl ContractChange {
         !self.removed.is_empty() || !self.added.is_empty()
     }
 
+    /// The exports that the last edit brought back to where they were before the change: their
+    /// lines, and the event each had come with.
+    pub fn taken_back(&self) -> Vec<(u64, String)> {
+        let left: BTreeSet<&str> = self.removed.iter().chain(&self.added).map(|l| subject(l)).collect();
+        self.undone.iter().filter(|(l, u)| u.to == self.seq && !left.contains(subject(l))).map(|(l, u)| (u.from, l.clone())).collect()
+    }
+
     /// The coalescing key of the news about this change: newer news of it replaces what the agent
     /// has not seen yet, and news of another change to the same file does not.
     pub fn key(&self, resource: &str) -> String {
@@ -161,6 +176,11 @@ impl ContractChange {
         self.told.get(agent).copied().or_else(|| self.notified.contains(agent).then_some(0))
     }
 
+    /// The event up to which `agent` has seen news of the change; None if it saw none.
+    pub fn heard_up_to(&self, agent: &str) -> Option<u64> {
+        self.heard.get(agent).copied().or_else(|| (self.notified.contains(agent) && !self.told.contains_key(agent)).then_some(0))
+    }
+
     /// What of the change is news, as (removed, added), export by export:
     /// - to an agent whose own copy of the file has the exports `mine` (None: it works in the
     ///   changed copy, or its copy is not known) and has moved on from the lines `past` (see
@@ -169,6 +189,8 @@ impl ContractChange {
     /// - `now`, the exports of the changed copy today, if known: not what was taken back there or
     ///   changed again by someone else since;
     /// - after the event `after`: only exports that changed since then.
+    /// What the change had made of an export for a while counts as removed for whoever has that
+    /// version, or (in the changed copy) had heard of it: its code may use it.
     pub fn news(&self, mine: Option<&BTreeSet<String>>, past: &BTreeSet<String>, now: Option<&BTreeSet<String>>, after: Option<u64>) -> (Vec<String>, Vec<String>) {
         let mut by: BTreeMap<&str, (Vec<&String>, Vec<&String>)> = BTreeMap::new();
         for l in &self.removed {
@@ -176,6 +198,20 @@ impl ContractChange {
         }
         for l in &self.added {
             by.entry(subject(l)).or_default().1.push(l);
+        }
+        let when = |l: &String| self.since.get(l).copied().or_else(|| self.undone.get(l).map(|u| u.to)).unwrap_or(0);
+        let known = |l: &String, u: &Undone| !u.back && mine.map_or(after.is_some_and(|t| u.from <= t && t < u.to), |m| m.contains(l));
+        let mut between: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+        for (l, _) in self.undone.iter().filter(|(l, u)| known(l, u)) {
+            between.entry(subject(l)).or_default().push(l);
+        }
+        for (what, lines) in between {
+            let (gone, new) = by.entry(what).or_default();
+            if gone.is_empty() && new.is_empty() {
+                new.extend(self.undone.iter().filter(|(l, u)| u.back && subject(l) == what).map(|(l, _)| l));
+            }
+            gone.retain(|l| mine.is_some_and(|m| m.contains(*l)));
+            gone.extend(lines);
         }
         let (mut removed, mut added) = (Vec::new(), Vec::new());
         for (what, (mut gone, mut new)) in by {
@@ -185,7 +221,7 @@ impl ContractChange {
                 }
             }
             if let Some(t) = after {
-                if !gone.iter().chain(&new).any(|l| self.since.get(*l).copied().unwrap_or(0) > t) {
+                if !gone.iter().chain(&new).any(|l| when(l) > t) {
                     continue;
                 }
             }
@@ -235,7 +271,7 @@ pub fn past<'a>(mine: &BTreeSet<String>, all: impl Iterator<Item = &'a ContractC
 /// older than the window and still stand.
 pub fn record(mut all: Vec<ContractChange>, e: &Edit) -> (ContractChange, Vec<ContractChange>) {
     let prev = all.iter().position(|c| c.goes_on(e)).map(|i| all.remove(i));
-    all.retain(|c| c.ts >= e.ts - CHANGE_WINDOW && c.stands());
+    all.retain(|c| c.ts >= e.ts - CHANGE_WINDOW && (c.stands() || !c.undone.is_empty()));
     for c in all.iter_mut().filter(|c| c.worktree.is_some()) {
         c.exports.clear(); // its copy's exports are in `State::files`
     }
@@ -298,7 +334,7 @@ mod tests {
         // taken back: nothing is left, and what it was is known
         let c = edits("a", &[&["f(a)"], &["f(a, b)"], &["f(a)"]]);
         assert!(!c.stands());
-        assert_eq!(c.undone.keys().cloned().collect::<Vec<_>>(), v(&["f(a)", "f(a, b)"]));
+        assert_eq!(c.taken_back(), [(1, "f(a)".to_string()), (1, "f(a, b)".to_string())]);
     }
 
     #[test]
@@ -345,8 +381,26 @@ mod tests {
         assert_eq!(c.news(None, &set(&[]), Some(&set(&["f(z)", "h()"])), None), (v(&["g()"]), v(&["h()"])));
         // only what came after the event the reader knows
         let c = edits("a", &[&["f(a)"], &["f(a, b)"], &["f(a, b)", "h()"], &["f(a, b, c)", "h()"]]);
-        assert_eq!(c.news(None, &set(&[]), None, Some(2)), (v(&["f(a)"]), v(&["f(a, b, c)"])));
+        assert_eq!(c.news(None, &set(&[]), None, Some(2)), (v(&["f(a, b)"]), v(&["f(a, b, c)"])));
         assert_eq!(c.news(None, &set(&[]), None, Some(3)), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_version_in_between_is_what_goes_for_who_knows_it() {
+        // added, changed, then removed again
+        let versions: [&[&str]; 4] = [&["f(a)"], &["f(a)", "h(x)"], &["f(a)", "h(x, y)"], &["f(a)"]];
+        let c = edits("a", &versions[..3]);
+        assert_eq!(c.news(None, &set(&[]), None, Some(1)), (v(&["h(x)"]), v(&["h(x, y)"])));
+        assert_eq!(c.news(Some(&set(versions[1])), &set(&[]), None, None), (v(&["h(x)"]), v(&["h(x, y)"])));
+        assert_eq!(c.news(None, &set(&[]), None, None), (vec![], v(&["h(x, y)"])), "to who never heard of it, it is only new");
+        let c = edits("a", &versions);
+        assert_eq!(c.news(None, &set(&[]), None, Some(1)), (v(&["h(x)"]), vec![]));
+        assert_eq!(c.news(None, &set(&[]), None, Some(2)), (v(&["h(x, y)"]), vec![]));
+        assert_eq!(c.news(None, &set(&[]), None, None), (vec![], vec![]));
+        // a break taken back, for a copy that had pulled it
+        let c = edits("a", &[&["f(a)"], &["f(a, b)"], &["f(a)"]]);
+        assert_eq!(c.news(Some(&set(&["f(a, b)"])), &set(&[]), Some(&set(&["f(a)"])), None), (v(&["f(a, b)"]), v(&["f(a)"])));
+        assert_eq!(c.news(Some(&set(&["f(a)"])), &set(&[]), Some(&set(&["f(a)"])), Some(1)), (vec![], vec![]));
     }
 
     #[test]

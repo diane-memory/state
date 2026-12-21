@@ -381,7 +381,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 _ => {}
             }
         }
-        Body::ContractChanged { agent, resource, contract, worktree, removed, exports, .. } => {
+        Body::ContractChanged { agent, resource, contract, worktree, removed, added, exports } => {
             let Some(cc) = s.contract_changes.get(resource) else { return out };
             let by = agent.as_deref().unwrap_or("someone");
             let me = s.agent_label(by);
@@ -398,14 +398,16 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             }
             let mut affected: BTreeMap<String, (String, String, &'static str)> = BTreeMap::new(); // agent -> (dependent, via, how)
-            let mut deps: BTreeSet<(String, String)> = idx.dependents_of_change(resource, &cc.removed, &cc.added).into_iter().map(|d| (d.resource, d.via)).collect();
+            let taken = cc.taken_back();
+            let gone: Vec<String> = cc.removed.iter().chain(taken.iter().map(|(_, l)| l)).cloned().collect();
+            let mut deps: BTreeSet<(String, String)> = idx.dependents_of_change(resource, &gone, &cc.added).into_iter().map(|d| (d.resource, d.via)).collect();
             for e in &s.edges {
                 if e.to == *resource && (e.rel == "depends_on" || e.rel == "uses") {
                     deps.insert((e.from.clone(), "declared".into()));
                 }
             }
             // agents who said they will work on an API this change is about
-            for api in crate::index::routes_of(cc.removed.iter().chain(&cc.added)) {
+            for api in crate::index::routes_of(gone.iter().chain(&cc.added)) {
                 deps.insert((crate::index::api_res(api), format!("serves {api}")));
             }
             // per agent keep the strongest link: a file they edit beats a claim, a plan, a read;
@@ -421,7 +423,6 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 };
                 h * 2 + if d.starts_with("file:") { 0 } else { 1 }
             };
-            let asks = crate::contracts::asks(&cc.removed, &cc.added, &cc.exports);
             // every agent's link through each dependent and through the file itself; it is linked
             // to the change when `routing::reaches` says so, through its strongest link
             let mut links: BTreeMap<String, (Vec<(&String, &String, &'static str)>, &'static str)> = BTreeMap::new();
@@ -452,8 +453,14 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 // of the files that depend on it, the strongest link that uses what changed, if any
                 let mut through = through;
                 through.sort_by_key(|(d, _, how)| rank(d, how));
+                let asks = if through.len() > 1 {
+                    let (removed, added) = news_to(s, idx, resource, cc, &a, cc.heard_up_to(&a));
+                    crate::contracts::asks(&removed, &added, &cc.exports)
+                } else {
+                    vec![]
+                };
                 let uses = |(d, via, _): &&(&String, &String, &str)| !asked_of(s, idx, resource, d, via, &a, asks.clone()).is_empty();
-                let dep = if through.len() > 1 { through.iter().find(uses) } else { None }.or(through.first()).copied();
+                let dep = through.iter().find(uses).or(through.first()).copied();
                 let own = (!file_how.is_empty() && crate::routing::offered_for_the_file(file_how, same)).then_some((resource, &itself, file_how));
                 if let Some((d, via, how)) = dep.into_iter().chain(own).min_by_key(|(d, _, how)| rank(d, how)) {
                     affected.insert(a, (d.clone(), via.clone(), how));
@@ -469,7 +476,15 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     told.push(s.agent_label(a));
                 }
             }
-            taken_back(s, idx, resource, cc, &mut out);
+            taken_back(s, idx, resource, cc, taken, exports, &mut out);
+            // it may also take back what someone else had changed in this copy
+            let now: BTreeSet<String> = exports.iter().cloned().collect();
+            for c in s.changes_of(resource).filter(|c| c.first != cc.first && c.worktree.is_some() && c.worktree == cc.worktree && c.branch == cc.branch) {
+                let (gone, back) = c.undone_by(&now);
+                let taken = gone.into_iter().filter(|l| removed.contains(l)).chain(back.into_iter().filter(|l| added.contains(l)));
+                let came = |l: &String| c.since.get(l).copied().unwrap_or(0);
+                taken_back(s, idx, resource, c, taken.map(|l| (came(&l), l)).collect(), exports, &mut out);
+            }
             if let Some(by) = agent {
                 if !told.is_empty() {
                     out.push(notify(by, "impact", "info", format!("Your change to {} affects {} — they will be told.", short(resource), few(&told)), vec![resource.clone()], format!("impact:{resource}")));
@@ -937,7 +952,10 @@ fn news_to(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &s
         m => m,
     };
     let past = mine.as_ref().map(|m| crate::changes::past(m, s.changes_of(res))).unwrap_or_default();
-    cc.news(mine.as_ref(), &past, now.as_ref(), after)
+    let (mut removed, added) = cc.news(mine.as_ref(), &past, now.as_ref(), after);
+    // (what the file still offers through a re-export did not go)
+    removed.retain(|l| !cc.worktree.as_deref().is_some_and(|wt| idx.hands_on(res, wt, l)));
+    (removed, added)
 }
 
 /// Where a file that is gone went: the one file of that copy that exports what it did.
@@ -965,7 +983,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     let apart = cc.agent.as_deref().is_some_and(|a| s.same_family(a, recipient) && !one_party(s, a, cc.worktree.as_ref(), recipient, place));
     let party = |a: &str| if apart { a.to_string() } else { s.family_key(a) };
     let told = cc.told_up_to(recipient);
-    if !cc.stands() || !crate::routing::tells(cc.agent.as_deref().map(party).as_deref(), &party(recipient), told.map(|t| t >= cc.seq).unwrap_or(false), live(s, recipient), same_copy, dep == res, how) {
+    if !crate::routing::tells(cc.agent.as_deref().map(party).as_deref(), &party(recipient), told.map(|t| t >= cc.seq).unwrap_or(false), live(s, recipient), same_copy, dep == res, how) {
         return;
     }
     let key = cc.key(res);
@@ -981,16 +999,15 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     }
     // news that still waits is replaced, so it is told whole; what was delivered is not repeated
     let waiting = s.undelivered(recipient, &key);
-    let (mut removed, mut added) = news_to(s, idx, res, cc, recipient, told.filter(|_| waiting.is_none()));
-    removed.retain(|l| !cc.worktree.as_deref().is_some_and(|wt| idx.hands_on(res, wt, l)));
+    let heard = cc.heard_up_to(recipient);
+    let (mut removed, mut added) = news_to(s, idx, res, cc, recipient, heard);
     // what a route answers goes without saying when the route itself came or went, and is no
     // news to who never heard of another answer
-    let heard = told.is_some() && waiting.is_none();
     let route_of = |l: &String| l.strip_prefix("answer ").map(|a| a.split(": ").next().unwrap_or(a).to_string());
     let routes: Vec<String> = removed.iter().chain(&added).filter_map(|l| l.strip_prefix("route ")).map(String::from).collect();
     let answered: Vec<String> = removed.iter().filter_map(route_of).collect();
     removed.retain(|l| route_of(l).is_none_or(|r| !routes.contains(&r)));
-    added.retain(|l| route_of(l).is_none_or(|r| !routes.contains(&r) && (heard || answered.contains(&r))));
+    added.retain(|l| route_of(l).is_none_or(|r| !routes.contains(&r) && (heard.is_some() || answered.contains(&r))));
     if removed.is_empty() && added.is_empty() {
         return; // the recipient has all of it, or nothing of it is left
     }
@@ -1012,8 +1029,8 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     let asks = if dep == res { all } else { asked_of(s, idx, res, dep, via, recipient, all) };
     // how a handler makes its answer is read off its code: a reason to look, not a break for sure
     let answers = !(removed.is_empty() && added.is_empty()) && removed.iter().chain(&added).all(|l| l.starts_with("answer "));
-    let harmless = asks.is_empty() && !(additive && answers && heard);
-    if harmless && (said.is_some() || told.is_some() && waiting.is_none()) {
+    let harmless = asks.is_empty() && !(additive && answers && heard.is_some());
+    if harmless && (said.is_some() || heard.is_some() && waiting.is_none()) {
         return;
     }
     if let Some(i) = said {
@@ -1169,32 +1186,40 @@ fn caught_up(s: &State, idx: &Index, res: &str, wt: Option<&str>, out: &mut Vec<
 /// How a dependency problem ends whose change is no longer there.
 const TAKEN_BACK: &str = "the change was taken back";
 
-/// The last edit of a change may undo part of it, or all. Who has not seen the news of that part
-/// is spared it, who has is told that it is gone, and a problem it made is closed.
-fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, out: &mut Vec<Body>) {
-    if cc.undone.is_empty() {
+/// An edit may undo part of a change, or all: the lines `taken`, each after the event it had come
+/// with; the file has the exports `now`. Who has not seen the news of that part is spared it, who
+/// has is told that it is gone, and a problem it made is closed.
+fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, taken: Vec<(u64, String)>, now: &[String], out: &mut Vec<Body>) {
+    use crate::changes::subject;
+    if taken.is_empty() {
         return;
     }
     let by = cc.agent.as_deref().map(|a| s.agent_label(a)).unwrap_or("someone".into());
-    let now: BTreeSet<&str> = cc.exports.iter().map(|l| crate::changes::subject(l)).collect();
     for a in cc.notified.iter().filter(|a| live(s, a)) {
-        let left = news_to(s, idx, res, cc, a, None);
-        if s.undelivered(a, &cc.key(res)).is_some() {
-            if left == (vec![], vec![]) {
-                out.push(notify(a, "withdrawn", "info", String::new(), vec![], cc.key(res)));
-            }
-        } else {
-            let knew = |l: &&String| cc.undone[*l] <= cc.told_up_to(a).unwrap_or(0);
-            let back: Vec<String> = cc.undone.keys().filter(knew).filter(|l| cc.exports.contains(l)).map(|l| format!("`{}` is as it was", clip(l, 90))).collect();
-            let gone: Vec<String> = cc.undone.keys().filter(knew).filter(|l| !now.contains(crate::changes::subject(l))).map(|l| format!("`{}` is gone again", clip(l, 90))).collect();
-            if !back.is_empty() || !gone.is_empty() {
-                // in the same folder, code adapted to the change is broken now
-                let severity = if !back.is_empty() && same_copy(s, cc, a) { "high" } else { "info" };
-                let what = back.into_iter().chain(gone).collect::<Vec<_>>().join("; ");
-                out.push(notify(a, "contract_undone", severity, format!("{by}'s change to the public API of {} {} was taken back: {what}. If you adapted code to it, adapt it back.", short(res), branch_of(s, cc.worktree.as_deref())), vec![res.to_string()], format!("undone:{}", cc.key(res))));
+        let left = news_to(s, idx, res, cc, a, cc.heard_up_to(a));
+        let nothing = left.0.is_empty() && left.1.is_empty();
+        if nothing && s.undelivered(a, &cc.key(res)).is_some() {
+            out.push(notify(a, "withdrawn", "info", String::new(), vec![], cc.key(res)));
+        }
+        // what this step tells it of the file already says so
+        let said = out.iter().any(|b| matches!(b, Body::Notified { n } if n.agent == *a && n.kind == "contract_changed" && n.refs.first().is_some_and(|r| r == res)));
+        let told = |l: &str| said && (same_copy(s, cc, a) || left.0.iter().chain(&left.1).any(|x| subject(x) == subject(l)));
+        let knew = |l: &str, came: u64| cc.heard_up_to(a).is_some_and(|t| came <= t) && !told(l);
+        let (mut back, mut gone) = (Vec::new(), Vec::new());
+        for (_, l) in taken.iter().filter(|(came, l)| knew(l, *came)) {
+            if now.contains(l) {
+                back.push(format!("`{}` is as it was", clip(l, 90)));
+            } else if !now.iter().any(|x| subject(x) == subject(l)) {
+                gone.push(format!("`{}` is gone again", clip(l, 90)));
             }
         }
-        if left.0.is_empty() && left.1.is_empty() || crate::contracts::asks_nothing(&left.0, &left.1, &cc.exports) {
+        if !back.is_empty() || !gone.is_empty() {
+            // in the same folder, code adapted to the change is broken now
+            let severity = if !back.is_empty() && same_copy(s, cc, a) { "high" } else { "info" };
+            back.extend(gone);
+            out.push(notify(a, "contract_undone", severity, format!("{by}'s change to the public API of {} {} was taken back: {}. If you adapted code to it, adapt it back.", short(res), branch_of(s, cc.worktree.as_deref()), back.join("; ")), vec![res.to_string()], format!("undone:{}", cc.key(res))));
+        }
+        if nothing || crate::contracts::asks_nothing(&left.0, &left.1, now) {
             if let Some(c) = s.open_conflict_by_key(&format!("dep:{res}:{a}")).filter(|c| c.agents.first() == cc.agent.as_ref()) {
                 out.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: TAKEN_BACK.into() });
             }

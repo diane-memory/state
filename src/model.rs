@@ -1276,6 +1276,12 @@ impl State {
                 }
                 for id in ids {
                     if let Some(n) = self.notifications.get_mut(id) {
+                        if let Some(r) = n.refs.first().filter(|_| n.kind == "contract_changed" && !n.acked) {
+                            let changes = self.contract_changes.get_mut(r).into_iter().chain(self.other_changes.get_mut(r).into_iter().flatten());
+                            for cc in changes.filter(|c| c.key(r) == n.key) {
+                                cc.heard.extend(cc.told.get(&n.agent).map(|t| (n.agent.clone(), *t)));
+                            }
+                        }
                         n.acked = true;
                         if let Some(ids) = self.unacked.get_mut(&(n.agent.clone(), n.key.clone())) {
                             ids.remove(id);

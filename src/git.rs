@@ -515,7 +515,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
                 out.extend(gone);
             }
         }
-        out.extend(check_dependents(engine, info, &res));
+        out.extend(check_dependents(engine, info, &res, None));
         return out;
     }
     if let Some(agent) = agent {
@@ -532,7 +532,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             });
         }
     }
-    out.extend(check_dependents(engine, info, &res));
+    let mut change = None;
     if contract_changed {
         let n = new.unwrap_or_default();
         let now_exports = aligned(&old_exports, &n.exports);
@@ -546,14 +546,14 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
                         removed.retain(|l| !s.changes_of(&res).filter(others).any(|c| c.removed.contains(l)));
                         added.retain(|l| !s.files.get(&res).map(|m| m.iter().any(|(w, f)| *w != info.toplevel && f.exports.contains(l))).unwrap_or(false));
                     });
-                    if removed.is_empty() && added.is_empty() {
-                        return out;
-                    }
                 }
             }
-            out.push(body);
+            change = Some(body).filter(|b| !matches!(b, Body::ContractChanged { removed, added, .. } if removed.is_empty() && added.is_empty()));
         }
     }
+    let checked = check_dependents(engine, info, &res, change.as_ref());
+    out.extend(change);
+    out.extend(checked);
     out
 }
 
@@ -566,8 +566,8 @@ fn is_test(rel: &str) -> bool {
 
 /// This file is one side of open dependency conflicts in this worktree: check the text of the
 /// dependent file against each contract change and log the verdict (only when it changed since the
-/// last check).
-fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
+/// last check). `edit`: the change of this file's API that is about to be logged.
+fn check_dependents(engine: &Engine, info: &GitInfo, res: &str, edit: Option<&Body>) -> Vec<Body> {
     use crate::contracts::{asks, check, names, Uses};
     let open: Vec<(String, String, Vec<String>, ContractChange, Option<String>)> = engine.read(|s| {
         s.conflicts
@@ -579,8 +579,14 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
                 if s.agents.get(&agent).and_then(|a| a.worktree.as_deref()) != Some(info.toplevel.as_str()) {
                     return None;
                 }
-                let cc = s.changes_of(&c.resources[0]).find(|cc| cc.agent == c.agents.first().cloned())?;
-                Some((c.id.clone(), agent, c.resources.clone(), cc.clone(), c.check.clone()))
+                let mut cc = s.changes_of(&c.resources[0]).find(|cc| cc.agent == c.agents.first().cloned())?.clone();
+                if let Some(Body::ContractChanged { agent, worktree, removed, added, contract, exports, .. }) = edit.filter(|_| c.resources[0] == res) {
+                    if *agent == cc.agent {
+                        let edit = crate::changes::Edit { agent, worktree, branch: &info.branch, ts: now_ms(), seq: s.version + 1, removed, added, contract, exports };
+                        cc = crate::changes::record(vec![cc], &edit).0;
+                    }
+                }
+                Some((c.id.clone(), agent, c.resources.clone(), cc, c.check.clone()))
             })
             .collect()
     });

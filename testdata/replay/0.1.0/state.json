@@ -3166,6 +3166,34 @@
   "other_changes": {
     "db:test": [
       {
+        "agent": "claude-08d8fc07b5",
+        "worktree": "/w/2",
+        "ts": 1797755033560,
+        "seq": 35,
+        "removed": [],
+        "added": [],
+        "contract": "export function f0(x0)",
+        "exports": [],
+        "notified": [
+          "claude-08d8fe07b5",
+          "codex-08d8ff07b5"
+        ],
+        "first": 25,
+        "branch": "",
+        "since": {},
+        "undone": {
+          "export function f0(x0)": {
+            "from": 25,
+            "to": 35,
+            "back": false
+          }
+        },
+        "told": {
+          "claude-08d8fe07b5": 25,
+          "codex-08d8ff07b5": 25
+        }
+      },
+      {
         "agent": "codex-08d8ff07b5",
         "worktree": "/w/1",
         "ts": 1797755033571,
@@ -3340,6 +3368,13 @@
           "export function f0(x0)": 43,
           "export function f0(x2)": 254,
           "export function f1(x0)": 254
+        },
+        "undone": {
+          "export function f0(x0)": {
+            "from": 43,
+            "to": 254,
+            "back": false
+          }
         },
         "told": {
           "claude-08d8fc07b5": 43,

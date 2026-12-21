@@ -413,3 +413,80 @@ fn one_change_by_two_hands_is_told_once() {
     let n = news(&f, "ua");
     assert!(n.len() == 1 && n[0].0 == "high", "{n:?}");
 }
+
+/// A function that came, was heard of and used, and then takes more, has another name or is gone:
+/// against the file as it was before, that is still only an addition, or nothing at all.
+#[test]
+fn whoever_uses_an_addition_hears_that_it_changed_or_went() {
+    let after = [("more", "export function send(to, body) {}\n", "`export function send(to)` is now `export function send(to, body)`"), ("renamed", "export function post(to) {}\n", "removed `export function send(to)`"), ("gone", "", "removed `export function send(to)`")];
+    for (how, text, says) in after {
+        let f = shop(&format!("addition-{how}"));
+        edit(&f, "near", &f.a, "src/use.ts", "import { login } from './api';\nlogin(1);\n");
+        edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function send(to) {{}}\n"));
+        edit(&f, "near", &f.a, "src/use.ts", "import { send } from './api';\nsend(1);\n");
+        assert_eq!((told(&f, "near").len(), news(&f, "near")), (1, vec![]), "it heard of the addition");
+        edit(&f, "near", &f.a, "src/first.ts", "import { login } from './api';\nlogin(1);\n");
+        edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}{text}"));
+        let n = news(&f, "near");
+        assert!(n.len() == 1 && n[0].0 == "high" && n[0].1.contains(says) && n[0].1.contains("Your src/use.ts"), "{how}: {n:?}");
+    }
+}
+
+/// A copy that pulled a break and was adapted to it hears that its author went back on it, also
+/// when nobody there was ever told of the break.
+#[test]
+fn whoever_pulled_a_change_hears_that_it_was_taken_back() {
+    let f = shop("pulled-back");
+    let mut scan = crate::git::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    commit(&f.a, "login takes b");
+    scan.scan(&f.engine, &f.a);
+    sh(Path::new(&f.u), &["merge", "-q", "a"]);
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2, 3);\n");
+    assert_eq!(told(&f, "ua"), vec![]);
+    edit(&f, "ab", &f.a, "src/api.ts", BASE);
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("`export function login(a, b)` is now `export function login(a)`"), "{n:?}");
+    assert_eq!(problems(&f), 1);
+}
+
+/// Two breaks, one heard of and one not yet; then the first is taken back.
+#[test]
+fn a_break_that_was_heard_of_and_undone_is_told_with_the_one_that_waits() {
+    let f = shop("two-one-back");
+    edit(&f, "near", &f.a, "src/use.ts", "import { list, login } from './api';\nlogin(2);\nlist();\n");
+    edit(&f, "ua", &f.u, "src/use.ts", "import { list, login } from './api';\nlogin(2);\nlist();\n");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    for (sid, wt) in [("near", &f.a), ("ua", &f.u)] {
+        assert!(prompt(&f, sid, wt).contains("login(a, b)"));
+    }
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list(page) {}\n");
+    assert!(!news(&f, "near")[0].1.contains("login"), "it was heard of");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a) {}\nexport function list(page) {}\n");
+    let n = news(&f, "near");
+    assert!(n.len() == 1 && n[0].1.contains("list(page)") && n[0].1.contains("`export function login(a, b)` is now `export function login(a)`"), "{n:?}");
+    let n = news(&f, "ua");
+    assert!(n.len() == 2 && n.iter().any(|n| n.1.contains("list(page)") && !n.1.contains("login")) && n.iter().any(|n| n.1.contains("taken back: `export function login(a)` is as it was")), "{n:?}");
+    // what State says of the file afterwards is about the API as it is now
+    let checks: Vec<String> = f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id("near") && n.kind == "check" && !n.acked).map(|n| n.text.clone()).collect());
+    assert!(checks.iter().all(|t| !t.contains("`login`")), "{checks:?}");
+}
+
+/// A change that someone else takes back is over as well.
+#[test]
+fn a_change_undone_by_another_agent_is_undone() {
+    let f = shop("undone-by-another");
+    for (sid, n) in [("ua", 2), ("ub", 3)] {
+        edit(&f, sid, &f.u, "src/use.ts", &format!("import {{ login }} from './api';\nlogin({n});\n"));
+    }
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    assert!(prompt(&f, "ua", &f.u).contains("login(a, b)"));
+    assert_eq!((news(&f, "ub").len(), problems(&f)), (1, 2));
+    edit(&f, "ac", &f.a, "src/api.ts", BASE);
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].1.contains("was taken back: `export function login(a)` is as it was"), "{n:?}");
+    assert_eq!((news(&f, "ub"), problems(&f)), (vec![], 0));
+}

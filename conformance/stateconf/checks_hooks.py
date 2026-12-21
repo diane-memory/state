@@ -476,6 +476,36 @@ def news_is_what_the_author_changed_while_it_is_true(srv):
         repo.close()
 
 
+@check("G-ROUTE-1", "G-ROUTE-6", profiles=("local",), needs=("shared_fs",))
+def whoever_uses_a_version_in_between_hears_that_it_went(srv):
+    repo = Repo(srv, ["a"])
+    try:
+        A = repo.agent("claude", "a")
+        B = repo.agent("codex", "a")
+        with open(repo.path("a", "server/auth.ts")) as f:
+            old = f.read()
+
+        def write(who, rel, text, use):
+            before = srv.version()
+            repo.write("a", rel, text)
+            who.hook("PostToolUse", tool_name="Edit", tool_use_id=use, tool_input={"file_path": repo.path("a", rel)})
+            return before
+
+        form = "import { send } from '../../server/auth';\nsend(%d);\n"
+        write(B, "web/src/LoginForm.tsx", form % 1, "b1")
+        write(A, "server/auth.ts", old + "export function send(to) {}\n", "a1")
+        B.hook("UserPromptSubmit", prompt="go on")
+        write(B, "web/src/LoginForm.tsx", form % 2, "b2")
+        # against the file as it was at first these are still only an addition, and nothing at all
+        for use, text, says in [("a2", old + "export function send(to, body) {}\n", "send(to, body)"), ("a3", old, "send(to, body)")]:
+            before = write(A, "server/auth.ts", text, use)
+            told = [n for n in contract_notes(srv, before, "server/auth.ts") if n["agent"] == B.id]
+            expect(len(told) == 1 and told[0]["severity"] == "high" and says in told[0]["text"], f"{use}: {told}")
+            B.hook("UserPromptSubmit", prompt="go on")
+    finally:
+        repo.close()
+
+
 @check("G-ROUTE-9", "G-ROUTE-10", profiles=("local",), needs=("shared_fs",))
 def a_change_reaches_the_code_that_uses_it(srv):
     files = {
