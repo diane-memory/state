@@ -3,7 +3,7 @@ told, and nobody else. Every case is a small repository of its own with a State 
 shimmed agents (real hooks, no model): A makes the change, B works on something the change breaks (or
 does not), C works on something unrelated and must never hear anything.
 
-    STATE_LAB_BIN=... python3 tools/lab/cases/git_news.py [--only REGEX] [--jobs 10] [--out DIR] [--errors]
+    STATE_LAB_BIN=... python3 tools/lab/cases/git_news.py [--only REGEX] [--jobs 10] [--out DIR]
 
 What is scored is the text that reached B and C (hook output), not what was queued. Labels for B:
   yes  its code breaks (or it holds a claim that is now false) once it meets the change: it must hear

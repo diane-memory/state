@@ -632,3 +632,14 @@ fn news_from_another_clone_names_no_branch_it_does_not_have() {
     let n = heard(&mut scan, "three");
     assert!(n.ends_with("See it: `git fetch`, then `git show origin/login-b:src/api.ts`."), "{n}");
 }
+
+/// The map of the dashboard shows a change that stands, also when another to the file is over.
+#[test]
+fn the_map_shows_the_change_that_stands() {
+    let f = shop("map");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    edit(&f, "ua", &f.u, "src/api.ts", &format!("{BASE}export function extra() {{}}\n"));
+    edit(&f, "ua", &f.u, "src/api.ts", BASE);
+    let map = f.engine.read(|s| crate::view::impact(&f.engine.index, s, &Default::default())).to_string();
+    assert!(map.contains("is now `export function login(a, b)`"), "{map}");
+}

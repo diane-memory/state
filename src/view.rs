@@ -300,7 +300,7 @@ pub fn impact(idx: &RwLock<Index>, s: &State, labels: &BTreeMap<String, String>)
             flight.insert(c.resource.clone());
         }
     }
-    let changed = |r: &str| s.contract_changes.get(r).filter(|cc| cc.ts >= since && cc.stands());
+    let changed = |r: &str| s.changes_of(r).find(|cc| cc.ts >= since && cc.stands());
     for r in s.contract_changes.keys() {
         if changed(r).is_some() {
             flight.insert(r.clone());
