@@ -33,7 +33,7 @@ pub(crate) enum Seen {
     Changed(PathBuf),
     /// a folder appeared here, or what git ignores below it changed: it needs watching (again)
     Folder(PathBuf),
-    /// a folder is gone, and the system has dropped its watch
+    /// a folder is gone from here with those below it, and so are their watches
     Gone(PathBuf),
     /// notifications were lost: anything may have changed
     Lost,
@@ -66,7 +66,7 @@ pub(crate) struct Scanner {
     refused: String,
     retry: Instant,
     /// the folders watched, and how many this process may take of what the user has
-    folders: HashSet<PathBuf>,
+    pub folders: BTreeSet<PathBuf>,
     pub budget: usize,
     pub known: HashMap<String, Known>,
     /// path prefix -> worktree, the longest first (a linked worktree's git directory lies inside
@@ -145,15 +145,16 @@ fn limit(name: &str) -> usize {
 
 /// The folders at and below `from` in which git would notice a change: not the ignored ones, and
 /// not other checkouts, which are watched as worktrees of their own or not at all.
-fn folders(root: &Path, from: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn folders(root: &Path, from: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
     // a branch switched to can bring thousands of folders: more than a command line takes
     let whole = BTreeSet::from([root.to_path_buf()]);
     let from = if from.len() > 200 { &whole } else { from };
-    let mut args = vec!["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--"];
+    // ("matching": a folder that so far holds only ignored files is not an ignored one)
+    let mut args = vec!["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--"];
     let rel: Vec<String> = from.iter().filter_map(|p| p.strip_prefix(root).ok()).map(|p| if p.as_os_str().is_empty() { ".".into() } else { format!(":(literal){}", p.display()) }).collect();
     args.extend(rel.iter().map(String::as_str));
     let Some(listing) = git(&root.to_string_lossy(), &args) else { return vec![] };
-    let ignored: HashSet<PathBuf> = listing.split('\0').filter_map(|p| p.strip_suffix('/')).map(|p| root.join(p)).collect();
+    let ignored: HashSet<PathBuf> = listing.split('\0').filter_map(|p| p.strip_prefix("!! ")?.strip_suffix('/')).map(|p| root.join(p)).collect();
     below(from, |p| p != root && (ignored.contains(p) || p.ends_with("node_modules") || p.join(".git").exists()))
 }
 
@@ -187,7 +188,7 @@ fn there(root: &str) -> bool {
 impl Scanner {
     pub fn new(engine: Arc<Engine>, tx: mpsc::Sender<Seen>) -> Self {
         let now = Instant::now();
-        let mut s = Scanner { engine, tx, watcher: None, refused: String::new(), retry: now, folders: HashSet::new(), budget: limit("max_user_watches") / 2, known: HashMap::new(), roots: Vec::new(), dropped: HashSet::new(), discover: now, slice: now };
+        let mut s = Scanner { engine, tx, watcher: None, refused: String::new(), retry: now, folders: BTreeSet::new(), budget: limit("max_user_watches") / 2, known: HashMap::new(), roots: Vec::new(), dropped: HashSet::new(), discover: now, slice: now };
         s.start_watcher();
         s.report();
         s
@@ -216,7 +217,7 @@ impl Scanner {
     }
 
     /// Note what was seen; false when it concerns no worktree.
-    fn take(&mut self, s: Seen, news: &mut News) -> bool {
+    pub fn take(&mut self, s: Seen, news: &mut News) -> bool {
         let gone = matches!(s, Seen::Gone(_));
         let (path, folder) = match s {
             Seen::Lost => {
@@ -224,7 +225,8 @@ impl Scanner {
                 return true;
             }
             Seen::Gone(p) => {
-                self.folders.remove(&p);
+                let below: Vec<PathBuf> = self.folders.range(p.clone()..).take_while(|f| f.starts_with(&p)).cloned().collect();
+                below.iter().for_each(|f| drop(self.folders.remove(f)));
                 (p, false)
             }
             Seen::Folder(p) => (p, true),
@@ -437,7 +439,8 @@ fn real_path(p: &Path) -> String {
 
 /// This machine's worktrees that are no more: not on disk, and git no longer lists them. The disk
 /// alone proves nothing (it may not be mounted), so where git cannot say, or still lists the
-/// folder somebody deleted, a day without anyone at work there decides.
+/// folder somebody deleted, a day without anyone at work there decides. (A clone counts as unlisted
+/// where another clone of the project answers: clones are deleted more often than unmounted.)
 pub(crate) fn gone(engine: &Engine, listed: &HashSet<String>, repos: &HashSet<String>, now: Ms) -> Vec<Worktree> {
     engine.read(|s| {
         s.worktrees

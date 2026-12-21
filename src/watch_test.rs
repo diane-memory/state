@@ -105,6 +105,28 @@ fn ignored_folders_take_no_watches_and_new_ones_are_seen() {
     within(3, "a file in a new folder", || dirty(&engine, &dir).contains(&"lib/deep/b.ts".to_string()));
 }
 
+#[test]
+fn a_folder_that_holds_only_ignored_files_is_watched_and_an_ignored_one_is_not() {
+    let (dir, _engine) = empty("which");
+    std::fs::write(dir.join(".gitignore"), "*.log\ndist/\n").unwrap();
+    for f in ["logs/x.log", "pkg/dist/deep/x.js", "dist/x.js", "node_modules/m/x.js"] {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), "x").unwrap();
+    }
+    let mut watched: Vec<String> = crate::watch::folders(&dir, &[dir.clone()].into()).iter().map(|p| p.strip_prefix(&dir).unwrap().display().to_string()).collect();
+    watched.sort();
+    assert_eq!(watched, ["", "logs", "pkg", "src"]);
+}
+
+#[test]
+fn a_folder_that_moves_away_takes_those_below_it_off_the_count() {
+    let (dir, engine) = repo("moved");
+    let mut scanner = crate::watch::Scanner::new(engine, tokio::sync::mpsc::channel(16).0);
+    scanner.folders.extend(["lib", "lib/a", "lib/a/b", "lib2"].map(|f| dir.join(f)));
+    scanner.take(crate::watch::Seen::Gone(dir.join("lib")), &mut Default::default());
+    assert_eq!(scanner.folders.into_iter().collect::<Vec<_>>(), [dir.join("lib2")]);
+}
+
 /// Two sessions commit to one file on two branches: an overlap, open while both are around.
 fn two_branches(name: &str) -> (PathBuf, Arc<Engine>, tokio::runtime::Runtime, [PathBuf; 2]) {
     let (dir, engine) = empty(name);
