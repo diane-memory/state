@@ -57,6 +57,27 @@ fn told(f: &Fixture, sid: &str) -> Vec<(String, String)> {
     f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id(sid) && n.kind == "contract_changed").map(|n| (n.severity.clone(), n.text.clone())).collect())
 }
 
+/// Another answer of a route is news for whoever calls it: to look at, no problem to close.
+#[test]
+fn the_callers_of_a_route_hear_that_it_answers_something_else() {
+    let f = shop("answer");
+    let api = |answer: &str| format!("{BASE}app.get('/api/users', (req, res) => {{\n  const users = list();\n  res.json({answer});\n}});\napp.get('/api/health', (req, res) => res.json('ok'));\n");
+    edit(&f, "ab", &f.a, "src/api.ts", &api("users"));
+    edit(&f, "ua", &f.u, "src/page.ts", "fetch('/api/users');\n");
+    let other = id("uo");
+    hook(&f.engine, "claude", "uo", &f.u, json!({"hook_event_name": "SessionStart"}));
+    edit(&f, "uo", &f.u, "src/health.ts", "fetch('/api/health');\n");
+    commit(&f.a, "users");
+    let before = told(&f, "uo").len();
+    // (it heard of the new route, and builds on what that answered)
+    hook(&f.engine, "claude", "ua", &f.u, json!({"hook_event_name": "UserPromptSubmit", "prompt": "go on"}));
+    edit(&f, "ab", &f.a, "src/api.ts", &api("{ items: users }"));
+    let news = told(&f, "ua");
+    assert!(news.iter().any(|(s, t)| s == "warn" && t.contains("GET /api/users answers `{ items: users }` now") && t.contains("check what it reads from the answer")), "{news:?}");
+    assert_eq!(told(&f, "uo").len(), before, "{other} calls another route");
+    assert_eq!(f.engine.read(|s| s.conflicts.values().filter(|c| c.kind == "dependency").count()), 0);
+}
+
 /// What of that waits for it, and what else is new about a file it read.
 fn news(f: &Fixture, sid: &str) -> Vec<(String, String)> {
     f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id(sid) && !n.acked && ["contract_changed", "contract_undone", "changed"].contains(&n.kind.as_str())).map(|n| (n.severity.clone(), n.text.clone())).collect())

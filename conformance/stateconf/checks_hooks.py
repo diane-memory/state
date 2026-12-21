@@ -465,6 +465,7 @@ def a_change_reaches_the_code_that_uses_it(srv):
         "lib/order.ts": "export function loadOrder(id: string) {}\n",
         "lib/index.ts": "export * from './user';\nexport { loadOrder as order } from './order';\n",
         "server/routes.ts": "app.get('/api/users/:id', h);\napp.get('/api/orders', h);\n",
+        "server/orders.ts": "app.get('/api/list', (req, res) => {\n  res.json([]);\n});\n",
     }
     repo = Repo(srv, ["a", "u"], files)
     try:
@@ -474,6 +475,7 @@ def a_change_reaches_the_code_that_uses_it(srv):
             "takes order": "import { order } from '../../lib';\n",
             "calls a user": "fetch('/api/users/' + id);\n",
             "calls orders": "fetch('/api/orders');\n",
+            "calls the list": "fetch('/api/list');\n",
         }
         who = {}
         for i, (name, text) in enumerate(users.items()):
@@ -494,6 +496,14 @@ def a_change_reaches_the_code_that_uses_it(srv):
         expect(got == ["takes order"], f"told of a function a barrel renames: {got}")
         got = told("server/routes.ts", "/api/users/", "/api/people/")
         expect(got == ["calls a user"], f"told of a renamed route: {got}")
+
+        # what a route answers is news for its callers, to look at: no alarm and no problem
+        before = srv.version()
+        got = told("server/orders.ts", "res.json([])", "res.json({ items: [] })")
+        expect(got == ["calls the list"], f"told of another answer of a route: {got}")
+        evs = [e["body"] for e in srv.events_since(before)]
+        expect(not [e for e in evs if e["type"] == "notified" and e["n"]["severity"] == "high"], "another answer was sent as high")
+        expect(not [e for e in evs if e["type"] == "conflict_opened" and e["conflict"]["kind"] == "dependency"], "another answer opened a problem")
     finally:
         repo.close()
 

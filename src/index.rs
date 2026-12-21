@@ -161,7 +161,8 @@ pub fn concerns<'a>(via: &str, lines: impl IntoIterator<Item = &'a String>) -> b
         // a machine that withholds its API sends fingerprints: any line may be the one
         Some(path) => lines.any(|l| l.starts_with("api#") || route_path(l) == Some(path)),
         None if via.starts_with("imports") => lines.any(|l| route_path(l).is_none()),
-        None => true,
+        // to who works on the file itself, another answer is another body of a function
+        None => lines.any(|l| !l.starts_with("answer ")),
     }
 }
 
@@ -1093,12 +1094,16 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
             info.api_provided.insert(p);
         }
     }
+    for (m, p, answer) in fx.answers.iter().filter(|(_, p, _)| !p.is_empty()) {
+        contract.extend(norm_api(p).map(|p| format!("answer {m} {p}: {answer}")));
+    }
     // Next.js app router: app/api/x/route.ts exporting GET/POST
     if rel.contains("/api/") && Path::new(rel).file_stem().map(|s| s == "route").unwrap_or(false) {
         let route = format!("/{}", Path::new(rel).parent().and_then(|p| p.to_str()).unwrap_or(""));
         let route = route.split("/app/").last().map(|s| format!("/{}", s.trim_start_matches('/'))).unwrap_or(route);
         let route = route.trim_start_matches("/app").to_string();
         if let Some(p) = norm_api(&route.replace('[', ":").replace(']', "")) {
+            contract.extend(fx.answers.iter().filter(|(_, p, _)| p.is_empty()).map(|(m, _, answer)| format!("answer {m} {p}: {answer}")));
             let methods: Vec<String> = contract.iter().filter_map(|e| r.next_method.captures(e).map(|c| c[1].to_string())).collect();
             for m in methods {
                 contract.insert(format!("route {m} {p}"));

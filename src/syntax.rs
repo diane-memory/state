@@ -18,6 +18,9 @@ pub struct Facts {
     pub imports: Vec<Import>,
     /// (METHOD, raw path)
     pub routes: Vec<(String, String)>,
+    /// (METHOD, raw path, what its handler sends back, as written in the code); the path is empty
+    /// for a function named after a method (`export function GET`), whose path is its file's
+    pub answers: Vec<(String, String, String)>,
     /// raw URLs or paths this file calls
     pub api_used: Vec<String>,
     /// Rust: the source with comments, strings and `use` lines blanked (same byte offsets), for
@@ -370,6 +373,7 @@ fn script_blocks(src: &str) -> String {
 
 fn js(root: Node, b: &[u8], f: &mut Facts) {
     // imports, requires, routes and calls anywhere in the file
+    let decls = js_decls(root, b);
     let mut controllers: Vec<(Node, String)> = Vec::new();
     let mut members: Members = HashMap::new();
     let mut imported: Vec<(String, Node)> = Vec::new();
@@ -389,7 +393,7 @@ fn js(root: Node, b: &[u8], f: &mut Facts) {
             if let Some(s) = js_required(n, b) {
                 imported.push((s, n));
             }
-            js_call(n, b, f)
+            js_call(n, b, &decls, f)
         }
         "class_declaration" | "abstract_class_declaration" | "class" => {
             // NestJS: @Controller('users') on the class
@@ -404,7 +408,9 @@ fn js(root: Node, b: &[u8], f: &mut Facts) {
         _ => {}
     });
     let locals = js_imports(imported, &members, b, f);
-    let decls = js_decls(root, b);
+    for (name, d) in decls.iter().filter(|(n, _)| HTTP.contains(&n.to_ascii_lowercase().as_str()) && n.chars().all(|c| c.is_ascii_uppercase())) {
+        f.answers.extend(js_answer(*d, b, &decls).map(|a| (name.clone(), String::new(), a)));
+    }
     for n in named(root) {
         match n.kind() {
             "export_statement" => js_export(n, b, &decls, &locals, f),
@@ -432,6 +438,7 @@ fn js(root: Node, b: &[u8], f: &mut Facts) {
                     let method = name.to_ascii_lowercase();
                     if HTTP.contains(&method.as_str()) {
                         let path = join_route(&format!("/{}", prefix.trim_start_matches('/')), &arg.unwrap_or_default());
+                        f.answers.extend(js_answer(m, b, &decls).map(|a| (method.to_uppercase(), path.clone(), a)));
                         f.routes.push((method.to_uppercase(), path));
                     }
                 }
@@ -520,6 +527,95 @@ fn is_router(name: &str) -> bool {
     matches!(l.as_str(), "app" | "router" | "routes" | "route" | "server" | "r" | "fastify" | "hono" | "api" | "express") || l.ends_with("router") || l.ends_with("routes") || l.ends_with("app") || l.ends_with("server")
 }
 
+/// More of an answer than this is not kept word for word, only whether it changed.
+const ANSWER: usize = 240;
+
+/// The different things a handler sends back as one line.
+fn one_answer(mut all: Vec<String>) -> Option<String> {
+    let mut seen = BTreeSet::new();
+    all.retain(|a| !a.is_empty() && seen.insert(a.clone()));
+    let a = all.join(" | ");
+    let cut = a.char_indices().nth(ANSWER).map(|(i, _)| i);
+    (!a.is_empty()).then(|| match cut {
+        Some(i) => format!("{}… #{}", &a[..i], &crate::index::hash_hex(a.as_bytes())[..8]),
+        None => a,
+    })
+}
+
+/// Whether a status written in the code says that this is no answer but an error.
+fn error_status(n: Node, b: &[u8]) -> bool {
+    matches!(n.kind(), "number" | "integer") && text(n, b).parse::<u32>().is_ok_and(|s| (400..600).contains(&s))
+}
+
+/// What a request handler sends back: `res.json(x)`, `c.json(x)`, `Response.json(x)`, else what it
+/// returns. A local name stands for the value it was given; errors (`res.status(404)`) are left out.
+fn js_answer(h: Node, b: &[u8], decls: &HashMap<String, Node>) -> Option<String> {
+    let mut h = h;
+    // listOrders, async (req, res) => {…}, wrap(async (req, res) => {…})
+    for _ in 0..4 {
+        h = match h.kind() {
+            "identifier" => *decls.get(text(h, b))?,
+            "variable_declarator" => field(h, "value")?,
+            "call_expression" => named(field(h, "arguments")?).into_iter().find(|a| matches!(a.kind(), "arrow_function" | "function_expression" | "identifier"))?,
+            _ => break,
+        };
+    }
+    let body = field(h, "body")?;
+    let mut values: HashMap<&str, Node> = HashMap::new();
+    let (mut sent, mut returned): (Vec<Node>, Vec<Node>) = (vec![], vec![]);
+    if body.kind() != "statement_block" {
+        returned.push(body);
+    }
+    each(body, |n| match n.kind() {
+        "variable_declarator" => {
+            if let (Some(name), Some(v)) = (field(n, "name"), field(n, "value")) {
+                values.insert(text(name, b), v);
+            }
+        }
+        "call_expression" => {
+            let Some(func) = field(n, "function").filter(|f| f.kind() == "member_expression") else { return };
+            let (Some(obj), Some(prop)) = (field(func, "object"), field(func, "property")) else { return };
+            let who = text(obj, b).split(['.', '(']).next().unwrap_or("");
+            if !matches!(text(prop, b), "json" | "send" | "jsonp") || !matches!(who, "res" | "response" | "reply" | "rep" | "c" | "ctx" | "context" | "Response" | "NextResponse") {
+                return;
+            }
+            let args = field(n, "arguments").map(named).unwrap_or_default();
+            // res.status(404).json(…), c.json(…, 404), Response.json(…, { status: 404 })
+            let mut error = false;
+            for x in std::iter::once(obj).chain(args.iter().skip(1).copied()) {
+                each(x, |y| error |= error_status(y, b));
+            }
+            sent.extend(args.first().filter(|_| !error));
+        }
+        "return_statement" => {
+            let mut up = n.parent();
+            while let Some(p) = up.filter(|p| !matches!(p.kind(), "arrow_function" | "function_expression" | "function_declaration" | "method_definition")) {
+                up = p.parent();
+            }
+            if up.is_some_and(|p| p.id() == h.id()) {
+                returned.extend(named(n).first());
+            }
+        }
+        _ => {}
+    });
+    let mut show = |n: &Node| -> String {
+        let mut n = *n;
+        for _ in 0..3 {
+            n = match n.kind() {
+                "identifier" => match values.get(text(n, b)) {
+                    Some(v) => *v,
+                    None => break,
+                },
+                "await_expression" | "parenthesized_expression" => named(n).first().copied().unwrap_or(n),
+                _ => break,
+            };
+        }
+        whole(n, b)
+    };
+    let all = if sent.is_empty() { returned.iter().filter(|r| !text(**r, b).starts_with("res.")).map(&mut show).collect() } else { sent.iter().map(&mut show).collect() };
+    one_answer(all)
+}
+
 fn decorators_of(n: Node) -> Vec<Node> {
     let mut out: Vec<Node> = named(n).into_iter().filter(|x| x.kind() == "decorator").collect();
     // `@Controller() export class X` hangs the decorator on the export statement
@@ -542,7 +638,7 @@ fn decorator_call(d: Node, b: &[u8]) -> Option<(String, Option<String>)> {
     }
 }
 
-fn js_call(n: Node, b: &[u8], f: &mut Facts) {
+fn js_call(n: Node, b: &[u8], decls: &HashMap<String, Node>, f: &mut Facts) {
     let Some(func) = field(n, "function") else { return };
     match func.kind() {
         "identifier" | "import" => {
@@ -570,7 +666,11 @@ fn js_call(n: Node, b: &[u8], f: &mut Facts) {
             if CLIENTS.contains(&last) || last.ends_with("Client") || last.ends_with("client") || path.contains("://") {
                 f.api_used.push(path);
             } else if path.starts_with('/') && is_router(last) {
-                f.routes.push((if method == "all" { "ANY".into() } else { method.to_uppercase() }, path));
+                let method = if method == "all" { "ANY".into() } else { method.to_uppercase() };
+                // the last argument handles the request, what stands before it is middleware
+                let handler = field(n, "arguments").and_then(|a| named(a).into_iter().rfind(|x| !is_comment(x.kind())));
+                f.answers.extend(handler.and_then(|h| js_answer(h, b, decls)).map(|a| (method.clone(), path.clone(), a)));
+                f.routes.push((method, path));
             }
         }
         _ => {}
@@ -948,7 +1048,7 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
         let Some(def) = def else { continue };
         let name = field(def, "name").map(|x| text(x, b)).unwrap_or("");
         for d in &decorators {
-            py_route(*d, b, &prefixes, f);
+            py_route(*d, def, b, &prefixes, f);
         }
         if !public(name) {
             continue;
@@ -1071,7 +1171,53 @@ fn py_default(v: Node, b: &[u8]) -> bool {
     })
 }
 
-fn py_route(d: Node, b: &[u8], prefixes: &BTreeMap<String, String>, f: &mut Facts) {
+/// What a request handler returns. A local name stands for what it was set to, with the keys put
+/// in later; errors (`return {…}, 404`) are left out.
+fn py_answer(def: Node, b: &[u8]) -> Option<String> {
+    let body = field(def, "body")?;
+    let mut values: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut returned: Vec<Node> = Vec::new();
+    let mut todo = vec![body];
+    while let Some(n) = todo.pop() {
+        match n.kind() {
+            "function_definition" | "class_definition" | "lambda" => continue,
+            "return_statement" => returned.extend(named(n).first()),
+            "assignment" => {
+                if let (Some(l), Some(v)) = (field(n, "left"), field(n, "right")) {
+                    match l.kind() {
+                        "identifier" => values.entry(text(l, b)).or_default().push(whole(v, b)),
+                        "subscript" => values.entry(field(l, "value").map(|x| text(x, b)).unwrap_or("")).or_default().push(whole(l, b)),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        todo.extend(named(n).into_iter().rev());
+    }
+    let show = |n: Node| match values.get(text(n, b)).filter(|_| n.kind() == "identifier") {
+        Some(v) => v.join(", "),
+        None => whole(n, b),
+    };
+    let error = |n: &Node| {
+        let parts = if n.kind() == "call" { field(*n, "arguments").map(named).unwrap_or_default() } else { named(*n) };
+        matches!(n.kind(), "call" | "expression_list" | "tuple") && parts.iter().any(|x| error_status(if x.kind() == "keyword_argument" { field(*x, "value").unwrap_or(*x) } else { *x }, b))
+    };
+    let answer = |n: &Node| match n.kind() {
+        "none" => String::new(),
+        // 200, orders
+        "expression_list" | "tuple" => named(*n).into_iter().map(show).collect::<Vec<_>>().join(", "),
+        // jsonify(orders), JSONResponse(orders)
+        "call" => match field(*n, "arguments").map(named).unwrap_or_default().as_slice() {
+            [one] if one.kind() == "identifier" => format!("{}({})", field(*n, "function").map(|f| text(f, b)).unwrap_or(""), show(*one)),
+            _ => show(*n),
+        },
+        _ => show(*n),
+    };
+    one_answer(returned.iter().filter(|n| !error(n)).map(answer).collect())
+}
+
+fn py_route(d: Node, def: Node, b: &[u8], prefixes: &BTreeMap<String, String>, f: &mut Facts) {
     let Some(call) = named(d).into_iter().find(|x| x.kind() == "call") else { return };
     let Some(func) = field(call, "function").filter(|x| x.kind() == "attribute") else { return };
     let (Some(obj), Some(attr)) = (field(func, "object"), field(func, "attribute")) else { return };
@@ -1082,19 +1228,19 @@ fn py_route(d: Node, b: &[u8], prefixes: &BTreeMap<String, String>, f: &mut Fact
     }
     let full = join_route(prefixes.get(text(obj, b)).map(|s| s.as_str()).unwrap_or(""), &path);
     let full = if full.starts_with('/') { full } else { format!("/{full}") };
-    match method.as_str() {
-        "get" | "post" | "put" | "patch" | "delete" | "head" | "options" => f.routes.push((method.to_uppercase(), full)),
-        "websocket" => f.routes.push(("WS".into(), full)),
-        "route" | "api_route" => {
-            let methods = py_kwarg(call, b, "methods");
-            if methods.is_empty() {
-                f.routes.push(("GET".into(), full.clone()));
-            }
-            for m in methods {
-                f.routes.push((m.to_uppercase(), full.clone()));
-            }
-        }
-        _ => {}
+    let methods = match method.as_str() {
+        "get" | "post" | "put" | "patch" | "delete" | "head" | "options" => vec![method.to_uppercase()],
+        "websocket" => vec!["WS".into()],
+        "route" | "api_route" => match py_kwarg(call, b, "methods") {
+            m if m.is_empty() => vec!["GET".into()],
+            m => m.iter().map(|m| m.to_uppercase()).collect(),
+        },
+        _ => return,
+    };
+    let answer = py_answer(def, b);
+    for m in methods {
+        f.answers.extend(answer.clone().map(|a| (m.clone(), full.clone(), a)));
+        f.routes.push((m, full.clone()));
     }
 }
 
@@ -1493,6 +1639,20 @@ const x = require('./lib/db');
         assert!(routes.contains(&"GET /orders/:id".into()) && routes.contains(&"POST /orders".into()), "{routes:?}");
         assert!(f.api_used.contains(&"/api/users/${}".to_string()), "{:?}", f.api_used);
         assert!(f.imports.iter().any(|i| i.from == Module::Js("./lib/db".into())));
+    }
+
+    #[test]
+    fn what_a_route_answers() {
+        let answers = |ext: &str, src: &str| facts(ext, src).unwrap().answers.into_iter().map(|(m, p, a)| format!("{m} {p}: {a}")).collect::<Vec<_>>();
+        let flask = "@app.route('/api/orders')\ndef orders():\n    if bad:\n        return {'error': 'no'}, 404\n    out = {'items': []}\n    out['count'] = 1\n    def inner():\n        return 7\n    return jsonify(out)\n";
+        assert_eq!(answers("py", flask), ["GET /api/orders: jsonify({\"items\": []}, out[\"count\"])"]);
+        assert_eq!(answers("py", "@app.get('/x')\ndef x(q):\n    return 200, [one(o) for o in all(q)]\n"), ["GET /x: 200, [one(o) for o in all(q)]"]);
+        let express = "app.get('/api/orders', auth, async (req, res) => {\n  if (!req.user) return res.status(401).json({ error: 'no' });\n  const orders = await store.list();\n  res.json({ items: orders });\n});\nrouter.post('/login', login);\nasync function login(req, res) { const user = find(); res.status(201).send(user); }\n";
+        assert_eq!(answers("ts", express), ["GET /api/orders: { items: orders }", "POST /login: find()"]);
+        assert_eq!(answers("ts", "app.get('/a', (c) => c.json(rows));\nfastify.get('/b', async () => ({ ok: true }));\nfastify.get('/c', async () => { rows.map((r) => { return r.id }); return { n: 1 } });"), ["GET /a: rows", "GET /b: { ok: true }", "GET /c: { n: 1 }"]);
+        assert_eq!(answers("ts", "@Controller('orders')\nexport class O {\n  @Get(':id') find() { return { id: 1 } }\n}"), ["GET /orders/:id: { id: 1 }"]);
+        assert_eq!(answers("ts", "export async function GET(req) { return NextResponse.json({ ok: 1 }) }"), ["GET : { ok: 1 }"]);
+        assert_eq!(answers("ts", "app.get('/x', imported);"), Vec::<String>::new());
     }
 
     #[test]

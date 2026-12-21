@@ -817,7 +817,9 @@ stands.
 - **[G-ROUTE-10]** Lines of the export surface about an HTTP route are news for the files that call
   that route, the other lines for the files that import `res`: a change MUST link only the
   dependents its removed and added lines are about. A file that calls a route the change removed
-  is linked although nobody serves the route any more.
+  is linked although nobody serves the route any more. When only what a route answers changed, as
+  far as the code of its handler shows it, the callers of the route MUST be told, nobody else is,
+  and it MUST NOT be sent as `high` nor open a `dependency` conflict.
 - No other indirect dependent counts: an agent on a file that imports a file that imports `res`
   is not told, unless that middle file's own export surface changes.
 

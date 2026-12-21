@@ -954,7 +954,15 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     }
     // news that still waits is replaced, so it is told whole; what was delivered is not repeated
     let waiting = s.undelivered(recipient, &key);
-    let (removed, added) = news_to(s, idx, res, cc, recipient, told.filter(|_| waiting.is_none()));
+    let (mut removed, mut added) = news_to(s, idx, res, cc, recipient, told.filter(|_| waiting.is_none()));
+    // what a route answers goes without saying when the route itself came or went, and is no
+    // news to who never heard of another answer
+    let heard = told.is_some() && waiting.is_none();
+    let route_of = |l: &String| l.strip_prefix("answer ").map(|a| a.split(": ").next().unwrap_or(a).to_string());
+    let routes: Vec<String> = removed.iter().chain(&added).filter_map(|l| l.strip_prefix("route ")).map(String::from).collect();
+    let answered: Vec<String> = removed.iter().filter_map(route_of).collect();
+    removed.retain(|l| route_of(l).is_none_or(|r| !routes.contains(&r)));
+    added.retain(|l| route_of(l).is_none_or(|r| !routes.contains(&r) && (heard || answered.contains(&r))));
     if removed.is_empty() && added.is_empty() {
         return; // the recipient has all of it, or nothing of it is left
     }
@@ -972,7 +980,9 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     // more to use and nothing to change, or a change of what this file does not use: good to know,
     // but no work
     let asks = crate::contracts::asks(&removed, &added, &cc.exports);
-    let harmless = asks.is_empty() || dep != res && !concerned(s, idx, res, dep, via, recipient, &asks);
+    // how a handler makes its answer is read off its code: a reason to look, not a break for sure
+    let answers = !(removed.is_empty() && added.is_empty()) && removed.iter().chain(&added).all(|l| l.starts_with("answer "));
+    let harmless = if asks.is_empty() { !(answers && heard) } else { dep != res && !concerned(s, idx, res, dep, via, recipient, &asks) };
     if harmless && told.is_some() && waiting.is_none() {
         return;
     }
@@ -1018,6 +1028,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
             (true, "read") => format!(", which your copy keeps until {meets}. {shown}"),
             (true, _) => format!(": the two versions meet when {meets}. {shown}"),
             _ if via.starts_with("serves ") => format!(": your copy has the old version until {meets}. {shown}"),
+            _ if answers => format!(": check what it reads from the answer, for when {meets}. {shown}"),
             _ => format!(": it has to match when {meets}, not before. {shown}"),
         }
     } else {
@@ -1026,6 +1037,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
             (true, "edits") => String::new(),
             (true, _) => " — start from the new version".to_string(),
             _ if via.starts_with("serves ") || read => String::new(),
+            _ if answers => " — check what it reads from the answer".to_string(),
             _ if via.starts_with("calls ") => " — update the call".to_string(),
             _ => " — update it to match".to_string(),
         }
@@ -1037,7 +1049,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
         // whoever is about to change this very copy starts from the new version; the rest can wait
         (true, true) if dep == res && !read => "warn",
         (true, _) => "info",
-        (false, true) if dep == res || !read => "high",
+        (false, true) if !answers && (dep == res || !read) => "high",
         (false, _) => "warn",
     };
     let text = format!("{by} changed the public API of {} {place}{}: {diff}. {link}{todo}.", short(res), if same_copy { "" } else { " (not merged into yours)" });
@@ -1185,12 +1197,20 @@ pub fn summarize_diff(removed: &[String], added: &[String]) -> String {
             }
             _ => None,
         };
+        // `answer GET /api/orders: orders`
+        if let Some(((route, was), (_, is))) = r.strip_prefix("answer ").and_then(|r| r.split_once(": ")).zip(a.split_once(": ")) {
+            parts.push(format!("{route} answers `{}` now, not `{}`", clip(is, 90), clip(was, 90)));
+            continue;
+        }
         parts.push(match fields {
             Some((name, f)) => format!("{name} {}", clip(&f, 100)),
             None => format!("`{}` is now `{}`", clip(r, 90), clip(a, 90)),
         });
     }
-    parts.extend(added.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, a)| format!("added `{}`", clip(a, 90))));
+    parts.extend(added.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, a)| match a.strip_prefix("answer ").and_then(|a| a.split_once(": ")) {
+        Some((route, is)) => format!("{route} answers `{}` now", clip(is, 90)),
+        None => format!("added `{}`", clip(a, 90)),
+    }));
     if parts.is_empty() {
         "export surface changed".into()
     } else {

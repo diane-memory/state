@@ -163,7 +163,8 @@ For a connected repository, the edge sends:
   (the repo-relative files each file imports, and the names it takes from them; the names stay
   here when you withhold the API).
 - **The public API of files:** exported names and signatures, the routes a file provides or
-  calls, plus a contract hash. The code index is first sent as a manifest of content hashes;
+  calls, what a route's handler sends back as its code writes it (the expression, at most 240
+  characters), plus a contract hash. The code index is first sent as a manifest of content hashes;
   only files the cloud does not know are described.
 - **Git state:** worktree status (branches, changed files, ahead/behind) and commit records
   (sha, branch, subject line, author, time, files).
