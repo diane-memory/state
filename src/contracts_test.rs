@@ -276,3 +276,13 @@ fn fingerprints_say_nothing_but_that_something_went() {
     assert!(!a.is_empty() && !can_check(&a) && verdict(&a, "x", true).2);
     assert!(!asks_nothing(&[], &[], &[]), "a change State cannot spell out");
 }
+
+/// The check runs inside the hook of the edit: a long test file must not hold it up.
+#[test]
+fn a_long_file_is_checked_in_one_pass() {
+    let more = asked("ts", "export function send(to: string): void {}", "export function send(to: string, body: string): void {}");
+    let text = "it('sends', () => { const r = send(address, 'hello'); expect(r).toEqual({ a: 1, b: [1, 2, 3] }) })\n".repeat(3000);
+    let start = std::time::Instant::now();
+    assert_eq!(verdict(&more, &text, true).0, "ok");
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+}

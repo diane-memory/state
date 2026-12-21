@@ -127,25 +127,27 @@ impl Line<'_> {
 
 /// The characters of `s` outside quotes, each with how many brackets it stands in (a bracket
 /// itself stands outside).
-fn outside(s: &str) -> Vec<(usize, char, usize)> {
-    let (mut out, mut depth, mut quote, mut prev) = (Vec::new(), 0usize, None, ' ');
-    for (i, c) in s.char_indices() {
+fn outside(s: &str) -> impl Iterator<Item = (usize, char, usize)> + '_ {
+    let (mut depth, mut quote, mut prev) = (0usize, None, ' ');
+    s.char_indices().filter_map(move |(i, c)| {
+        let before = std::mem::replace(&mut prev, c);
         if let Some(q) = quote {
-            if c == q && prev != '\\' {
+            if c == q && before != '\\' {
                 quote = None;
             }
-        } else if matches!(c, '"' | '`') || c == '\'' && !matches!(prev, '&' | '<' | '+') {
+            return None;
+        }
+        if matches!(c, '"' | '`') || c == '\'' && !matches!(before, '&' | '<' | '+') {
             // (not the apostrophe of a Rust lifetime)
             quote = Some(c);
-        } else {
-            let closes = matches!(c, ')' | ']' | '}') || c == '>' && !matches!(prev, '=' | '-');
-            depth -= (closes && depth > 0) as usize;
-            out.push((i, c, depth));
-            depth += matches!(c, '(' | '[' | '{' | '<') as usize;
+            return None;
         }
-        prev = c;
-    }
-    out
+        let closes = matches!(c, ')' | ']' | '}') || c == '>' && !matches!(before, '=' | '-');
+        depth -= (closes && depth > 0) as usize;
+        let at = depth;
+        depth += matches!(c, '(' | '[' | '{' | '<') as usize;
+        Some((i, c, at))
+    })
 }
 
 /// `s` cut at the separators that stand outside brackets and quotes.
@@ -164,7 +166,7 @@ fn split<'a>(s: &'a str, at: &[char]) -> Vec<&'a str> {
 
 /// The first `(…)` or `{…}` of `s`: what is before it, inside it, after it.
 fn bracket(s: &str, open: char) -> Option<(&str, &str, &str)> {
-    let mut chars = outside(s).into_iter().skip_while(|(_, c, _)| *c != open);
+    let mut chars = outside(s).skip_while(|(_, c, _)| *c != open);
     let (from, _, at) = chars.next()?;
     let (to, ..) = chars.find(|(_, c, depth)| *depth == at && matches!(c, ')' | '}' | ']'))?;
     Some((&s[..from], &s[from + 1..to], &s[to + 1..]))
@@ -183,7 +185,7 @@ fn part(mut p: &str) -> Part<'_> {
     while let Some((_, rest)) = p.strip_prefix("#[").and_then(|p| p.split_once("] ")) {
         p = rest;
     }
-    let sees = outside(p);
+    let sees: Vec<_> = outside(p).collect();
     let default = sees.iter().find(|(i, c, d)| *d == 0 && *c == '=' && !p[i + 1..].starts_with('>')).map(|(i, ..)| *i);
     let p = p[..default.unwrap_or(p.len())].trim();
     // a type starts at `:`, a method's at its parameters, an enum variant's at its fields
