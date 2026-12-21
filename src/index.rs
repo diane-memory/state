@@ -75,6 +75,10 @@ pub struct FileInfo {
     /// name -> `*`: the module itself)
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub passes: BTreeMap<String, BTreeMap<String, String>>,
+    /// what it imports that is no file here, by the last part of the name (`./ui/card` → card):
+    /// the file may be written later. Not sent anywhere.
+    #[serde(skip)]
+    pub missing: BTreeSet<String>,
 }
 
 fn name_hash(n: &str) -> u32 {
@@ -1010,10 +1014,13 @@ fn rust_imports(rel: &str, fx: &crate::syntax::Facts, exists: &dyn Fn(&str) -> b
         }
         None
     };
+    // `crate::late::go`, before late.rs is there
+    let module = |rest: &[String]| rest.first().filter(|m| rest.len() > 1 && m.starts_with(|c: char| c.is_ascii_lowercase())).cloned();
     for i in &fx.imports {
         let Module::Rs(path) = &i.from else { continue };
         if let Some((file, rest)) = find(path) {
             let there = rest.first().cloned();
+            info.missing.extend(module(&rest));
             let passes: Vec<(String, String)> = i.passes.keys().map(|here| (here.clone(), there.clone().unwrap_or("*".into()))).collect();
             info.import(file, there, passes);
         }
@@ -1023,6 +1030,7 @@ fn rust_imports(rel: &str, fx: &crate::syntax::Facts, exists: &dyn Fn(&str) -> b
         let path: Vec<String> = m.as_str().split("::").map(String::from).collect();
         let depth = fx.inline_mods.iter().filter(|(a, z)| *a <= m.start() && m.start() < *z).count();
         if let Some((file, rest)) = crate::syntax::rs_outside(&path, depth).and_then(|p| find(&p)) {
+            info.missing.extend(module(&rest));
             info.import(file, rest.into_iter().next(), []);
         }
     }
@@ -1067,14 +1075,20 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
     for i in fx.imports {
         match &i.from {
             Module::Js(spec) => {
-                if let Some(p) = resolve_js(rel, spec, exists, js) {
-                    info.import(p, i.names.into_keys(), i.passes);
+                match resolve_js(rel, spec, exists, js) {
+                    Some(p) => info.import(p, i.names.into_keys(), i.passes),
+                    None => info.missing.extend(spec.contains('/').then(|| module_name(spec).to_string())),
                 }
             }
             Module::Py { dots, module, whole } => {
                 let names: Vec<&str> = i.names.keys().map(|n| n.as_str()).filter(|_| !whole).collect();
                 let found = resolve_py(rel, dots, module, &names, exists, js);
                 let modules: Vec<&str> = found.iter().filter_map(|(_, n)| *n).collect();
+                // what a package does not have as a module may be one that is yet to be written
+                match found.iter().find(|(_, n)| n.is_none()) {
+                    Some((p, _)) if !p.ends_with("__init__.py") => {}
+                    _ => info.missing.extend(names.iter().filter(|n| !modules.contains(n)).chain(&module.rsplit('.').next().filter(|_| found.is_empty())).map(|n| n.to_string())),
+                }
                 // names a module imported are there for others to take from it
                 let passes = |f: &dyn Fn(&str) -> bool| i.passes.iter().filter(|(_, there)| f(there)).map(|(h, t)| (h.clone(), t.clone())).collect::<Vec<_>>();
                 // and a package offers them on purpose
@@ -1255,12 +1269,21 @@ pub struct Index {
     importers: HashMap<String, HashMap<String, u32>>,
     api_users: HashMap<String, HashMap<String, u32>>,
     api_providers: HashMap<String, HashMap<String, u32>>,
+    /// a name that some file imports and no file has -> those files
+    waiting: HashMap<String, HashMap<String, u32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Dependent {
     pub resource: String,
     pub via: String,
+}
+
+/// The name others import a file by: `ui/card.tsx`, `card/index.ts`, `card/__init__.py`, `./ui/card` → card.
+fn module_name(path: &str) -> &str {
+    let mut parts = path.rsplit('/').map(|p| p.split('.').next().unwrap_or(p));
+    let last = parts.next().unwrap_or("");
+    if matches!(last, "index" | "__init__" | "mod") { parts.next().unwrap_or(last) } else { last }
 }
 
 fn repo_of(res: &str) -> &str {
@@ -1332,6 +1355,9 @@ impl Index {
         for api in &info.api_provided {
             bump(&mut self.api_providers, api.clone(), res, up);
         }
+        for name in &info.missing {
+            bump(&mut self.waiting, format!("{repo}/{name}"), res, up);
+        }
     }
 
     pub fn put(&mut self, res: String, wt: &str, info: Arc<FileInfo>) -> Option<Arc<FileInfo>> {
@@ -1349,6 +1375,13 @@ impl Index {
             self.account(res, o, false);
         }
         old
+    }
+
+    /// The files of a worktree that import something by the name of `res` which was no file.
+    pub fn waiting_for(&self, res: &str, wt: &str) -> Vec<String> {
+        let name = module_name(path_of(res));
+        let by = self.waiting.get(&format!("{}/{name}", repo_of(res))).into_iter().flat_map(|m| m.keys());
+        by.filter(|r| self.get(r, wt).is_some_and(|f| f.missing.contains(name))).map(|r| path_of(r).to_string()).collect()
     }
 
     /// A worktree is gone: what only it held depends on nothing any more.
@@ -1852,32 +1885,6 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         assert_eq!(links(idx.dependencies("file:shop/d.ts")), ["imports index.ts", "imports through index.ts lib/user.ts"]);
     }
 
-    #[test]
-    fn a_name_passes_through_init_py_and_pub_use() {
-        let idx = index_of("init", &[("app/__init__.py", "from .models import load as load_user\nfrom . import jobs\n"), ("app/models.py", "def load(id): pass\n"), ("app/jobs.py", "def run(): pass\n"), ("a.py", "import app\napp.load_user(1)\n"), ("b.py", "from app import other\n")]);
-        assert_eq!(links(idx.dependents("file:shop/app/models.py")), ["imports through app/__init__.py a.py", "imports app/__init__.py"]);
-        // a name that goes from the package is a change of the package
-        assert!(idx.get("file:shop/app/__init__.py", "/w").unwrap().exports.iter().eq(["jobs", "load_user"]));
-        // from any module that imported the name, and to nobody who takes another one from it
-        let idx = index_of("plain", &[("m.py", "def load(id): pass\n"), ("n.py", "from m import load\ndef own(): pass\n"), ("a.py", "from n import load\n"), ("b.py", "from n import own\n")]);
-        assert_eq!(links(idx.dependents("file:shop/m.py")), ["imports through n.py a.py", "imports n.py"]);
-        let idx = index_of("pubuse", &[("src/main.rs", "mod model;\nmod page;"), ("src/model/mod.rs", "mod user;\npub use user::load;\n"), ("src/model/user.rs", "pub fn load() {}\npub fn drop_it() {}"), ("src/page.rs", "use crate::model::load;")]);
-        assert_eq!(links(idx.dependents("file:shop/src/model/user.rs")), ["imports src/model/mod.rs", "imports through src/model/mod.rs src/page.rs"]);
-    }
-
-    #[test]
-    fn a_route_change_is_news_for_its_callers_only() {
-        let idx = index_of("routes", &[("app.ts", "app.get('/api/users/:id', h);\napp.get('/api/orders', h);\nexport default app;\n"), ("main.ts", "import app from './app';\n"), ("user.ts", "fetch(`/api/users/${id}`);\n"), ("order.ts", "fetch('/api/orders');\n"), ("login.ts", "fetch('/api/login');\n")]);
-        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let hit = |removed: &[&str], added: &[&str]| links(idx.dependents_of_change("file:shop/app.ts", &lines(removed), &lines(added)));
-        assert_eq!(hit(&["route GET /api/orders"], &["route POST /api/orders"]), ["calls /api/orders order.ts"]);
-        // gone from every copy of the file: the callers are still known
-        assert_eq!(hit(&["route POST /api/login"], &[]), ["calls /api/login login.ts"]);
-        assert_eq!(idx.calls_removed("file:shop/login.ts", &lines(&["route POST /api/login"])).as_deref(), Some("calls /api/login"));
-        assert_eq!(hit(&["export const PORT"], &[]), ["imports main.ts"]);
-        assert_eq!(links(idx.dependents("file:shop/app.ts")), ["imports main.ts", "calls /api/orders order.ts", "calls /api/users/* user.ts"]);
-    }
-
     /// Two barrels that each hand on a part of one file, behind a third.
     #[test]
     fn each_name_is_followed_through_every_file_that_hands_it_on() {
@@ -1904,6 +1911,32 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         assert!(uses("x.ts", "load(") && !uses("x.ts", "save("));
         assert!(uses("y.ts", "save(") && !uses("y.ts", "load("));
         assert!(!uses("z.ts", "save("), "it is the one of other.ts");
+    }
+
+    #[test]
+    fn a_name_passes_through_init_py_and_pub_use() {
+        let idx = index_of("init", &[("app/__init__.py", "from .models import load as load_user\nfrom . import jobs\n"), ("app/models.py", "def load(id): pass\n"), ("app/jobs.py", "def run(): pass\n"), ("a.py", "import app\napp.load_user(1)\n"), ("b.py", "from app import other\n")]);
+        assert_eq!(links(idx.dependents("file:shop/app/models.py")), ["imports through app/__init__.py a.py", "imports app/__init__.py"]);
+        // a name that goes from the package is a change of the package
+        assert!(idx.get("file:shop/app/__init__.py", "/w").unwrap().exports.iter().eq(["jobs", "load_user"]));
+        // from any module that imported the name, and to nobody who takes another one from it
+        let idx = index_of("plain", &[("m.py", "def load(id): pass\n"), ("n.py", "from m import load\ndef own(): pass\n"), ("a.py", "from n import load\n"), ("b.py", "from n import own\n")]);
+        assert_eq!(links(idx.dependents("file:shop/m.py")), ["imports through n.py a.py", "imports n.py"]);
+        let idx = index_of("pubuse", &[("src/main.rs", "mod model;\nmod page;"), ("src/model/mod.rs", "mod user;\npub use user::load;\n"), ("src/model/user.rs", "pub fn load() {}\npub fn drop_it() {}"), ("src/page.rs", "use crate::model::load;")]);
+        assert_eq!(links(idx.dependents("file:shop/src/model/user.rs")), ["imports src/model/mod.rs", "imports through src/model/mod.rs src/page.rs"]);
+    }
+
+    #[test]
+    fn a_route_change_is_news_for_its_callers_only() {
+        let idx = index_of("routes", &[("app.ts", "app.get('/api/users/:id', h);\napp.get('/api/orders', h);\nexport default app;\n"), ("main.ts", "import app from './app';\n"), ("user.ts", "fetch(`/api/users/${id}`);\n"), ("order.ts", "fetch('/api/orders');\n"), ("login.ts", "fetch('/api/login');\n")]);
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let hit = |removed: &[&str], added: &[&str]| links(idx.dependents_of_change("file:shop/app.ts", &lines(removed), &lines(added)));
+        assert_eq!(hit(&["route GET /api/orders"], &["route POST /api/orders"]), ["calls /api/orders order.ts"]);
+        // gone from every copy of the file: the callers are still known
+        assert_eq!(hit(&["route POST /api/login"], &[]), ["calls /api/login login.ts"]);
+        assert_eq!(idx.calls_removed("file:shop/login.ts", &lines(&["route POST /api/login"])).as_deref(), Some("calls /api/login"));
+        assert_eq!(hit(&["export const PORT"], &[]), ["imports main.ts"]);
+        assert_eq!(links(idx.dependents("file:shop/app.ts")), ["imports main.ts", "calls /api/orders order.ts", "calls /api/users/* user.ts"]);
     }
 
     #[test]

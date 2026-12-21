@@ -494,6 +494,25 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             f.index_delta(crate::edge::IndexDelta { wt: info.toplevel.clone(), repo: info.repo.clone(), rel: rel.to_string(), info: new.clone() });
         }
     }
+    // a file that was imported before it was there: whoever did depends on it from now on
+    if old_idx.is_none() && new.is_some() {
+        let waiting = engine.index.read().unwrap().waiting_for(&res, &info.toplevel);
+        // (a hundred: `utils` or `types` may be missing in every file, and a hook waits for this)
+        for rel in waiting.into_iter().take(100) {
+            let Some(again) = index::analyze_path(root, &rel).filter(|f| !f.broken) else { continue };
+            {
+                let mut idx = engine.index.write().unwrap();
+                let importer = file_res(&info.repo, &rel);
+                if idx.get(&importer, &info.toplevel).is_none_or(|f| f.hash != again.hash) {
+                    continue; // it changed too, which is looked at on its own
+                }
+                idx.put(importer, &info.toplevel, Arc::new(again.clone()));
+            }
+            if let Some(f) = engine.follower.lock().unwrap().clone() {
+                f.index_delta(crate::edge::IndexDelta { wt: info.toplevel.clone(), repo: info.repo.clone(), rel, info: Some(again) });
+            }
+        }
+    }
     let (base, recent, contested, shared) = engine.read(|s| {
         let base = s.files.get(&res).and_then(|m| m.get(&info.toplevel)).cloned();
         let recent = agent.and_then(|a| s.touches.get(&res).and_then(|m| m.get(a)).map(|t| t.last_write)).unwrap_or(0).max(overlay(engine, agent.unwrap_or(""), "write", &res));

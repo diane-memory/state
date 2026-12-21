@@ -694,3 +694,23 @@ fn a_break_behind_several_barrels_is_told_and_stays_open() {
     edit(&f, "ua", &f.u, "src/use.ts", "// nothing of it\n");
     assert_eq!(problems(&f), 0);
 }
+
+/// Two agents share a folder and a plan: one uses a file the other has yet to write.
+#[test]
+fn whoever_imported_a_file_before_it_was_there_hears_of_its_changes() {
+    for (name, user, import, file, was, is) in [
+        ("later-ts", "src/page.ts", "import { late } from './late';\nlate(1);\n", "src/late.ts", "export function late(a) {}\n", "export function late(a, b) {}\n"),
+        ("later-py", "app/page.py", "from app import late\nlate.go(1)\n", "app/late.py", "def go(a): pass\n", "def go(a, b): pass\n"),
+        ("later-rs", "src/page.rs", "fn f() { crate::late::go(1) }\n", "src/late.rs", "pub fn go(a: u8) {}\n", "pub fn go(a: u8, b: u8) {}\n"),
+    ] {
+        let f = shop(name);
+        std::fs::create_dir_all(Path::new(&f.a).join("app")).unwrap();
+        edit(&f, "ab", &f.a, "app/__init__.py", "");
+        edit(&f, "ab", &f.a, "src/main.rs", "mod late;\nmod page;\n");
+        edit(&f, "cc", &f.a, user, import);
+        edit(&f, "ab", &f.a, file, was);
+        edit(&f, "ab", &f.a, file, is);
+        let n = told(&f, "cc");
+        assert!(n.len() == 1 && n[0].0 == "high" && n[0].1.contains(user), "{name}: {n:?}");
+    }
+}
