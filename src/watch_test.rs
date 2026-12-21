@@ -143,7 +143,7 @@ fn a_removed_worktree_leaves_with_its_problems() {
     within(15, "both rows leave", || engine.read(|s| s.worktrees.len() == 1));
     let res = engine.read(|s| s.touches.keys().next().cloned()).unwrap();
     assert!(engine.read(|s| s.files.values().all(|by| by.keys().all(|w| Path::new(w) == dir))));
-    assert_eq!(engine.index.read().unwrap().files[&res].len(), 1, "only the main checkout's copy is indexed");
+    within(5, "only the main checkout's copy is indexed", || engine.index.read().unwrap().files[&res].len() == 1);
     engine.tick_at(crate::model::now_ms() + 60_000);
     assert!(!overlap(&engine));
     // a new worktree in the same place starts afresh
@@ -234,4 +234,29 @@ fn what_cannot_be_watched_is_said_and_still_looked_at() {
         scanner.round(Default::default());
         assert_eq!(problem(), "");
     }
+}
+
+#[test]
+fn a_worktree_that_git_is_still_making_is_left_alone() {
+    let (dir, engine) = repo("making");
+    let tree = dir.parent().unwrap().join("x");
+    git(&dir, &["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "x"]);
+    // as it is in the middle of `git worktree add`
+    let own = dir.join(".git/worktrees/x");
+    let head = std::fs::read(own.join("HEAD")).unwrap();
+    std::fs::write(own.join("HEAD"), "0".repeat(40)).unwrap();
+    std::fs::write(own.join("locked"), "initializing").unwrap();
+    std::fs::rename(own.join("index"), own.join("index.lock")).unwrap();
+    let mut scanner = crate::watch::Scanner::new(engine.clone(), tokio::sync::mpsc::channel(16).0);
+    scanner.round(Default::default());
+    std::fs::write(own.join("HEAD"), head).unwrap();
+    std::fs::rename(own.join("index.lock"), own.join("index")).unwrap();
+    std::fs::remove_file(own.join("locked")).unwrap();
+    session(&engine, "x", &tree);
+    std::thread::sleep(Duration::from_millis(10_100));
+    scanner.round(Default::default());
+    let projects: std::collections::BTreeSet<String> = engine.read(|s| s.worktrees.values().map(|w| w.repo.clone()).collect());
+    assert_eq!((engine.read(|s| s.worktrees.len()), projects.len()), (2, 1), "two worktrees of one project: {projects:?}");
+    let res = format!("file:{}/src/a.ts", projects.first().unwrap());
+    assert_eq!(engine.index.read().unwrap().files[&res].len(), 2, "both copies are indexed");
 }

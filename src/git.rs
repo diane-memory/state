@@ -738,7 +738,7 @@ fn git_busy(root: &str) -> bool {
     git_dir(root).map(|d| ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].iter().any(|f| d.join(f).exists())).unwrap_or(false)
 }
 
-fn git_dir(root: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn git_dir(root: &str) -> Option<std::path::PathBuf> {
     let at = Path::new(root).join(".git");
     if at.is_dir() {
         return Some(at);

@@ -6,7 +6,7 @@
 //! worktree that is gone from disk and from git leaves the shared state here.
 
 use crate::engine::Engine;
-use crate::git::{git, open_worktree, scan_one, GitInfo, WtScan};
+use crate::git::{git, git_dir, open_worktree, scan_one, GitInfo, WtScan};
 use crate::model::*;
 use notify::event::{AccessKind, AccessMode, CreateKind, EventKind, Flag, ModifyKind, RemoveKind, RenameMode};
 use notify::{ErrorKind, RecursiveMode, Watcher};
@@ -177,9 +177,11 @@ fn below(from: &BTreeSet<PathBuf>, skip: impl Fn(&Path) -> bool) -> Vec<PathBuf>
     out
 }
 
-/// A worktree is where it was. (Its folder may stay behind without it, holding ignored files.)
+/// A worktree is where it was. (Its folder may stay behind without it, holding ignored files.) One
+/// that git is still making is not there yet: git keeps it locked, HEAD names no commit at first,
+/// and the index is written last. Read then, it would belong to another project and hold no files.
 fn there(root: &str) -> bool {
-    Path::new(root).join(".git").exists()
+    git_dir(root).is_some_and(|d| d.exists() && (d.join("index").exists() || !d.join("locked").exists()))
 }
 
 impl Scanner {
