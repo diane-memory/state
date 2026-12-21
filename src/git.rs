@@ -285,6 +285,27 @@ pub fn observe(engine: &Arc<Engine>, agent: &str, info: &GitInfo, files: Vec<(St
     vec![]
 }
 
+/// What the index held of files before they were read again.
+pub type Held = Vec<(String, Option<Arc<FileInfo>>)>;
+
+pub fn held(engine: &Engine, info: &GitInfo, rel: &str) -> (String, Option<Arc<FileInfo>>) {
+    let res = file_res(&info.repo, rel);
+    let old = engine.index.read().unwrap().files.get(&res).and_then(|m| m.get(&info.toplevel)).cloned();
+    (res, old)
+}
+
+/// The log could not take what came of reading these files: put back what the index held, or the
+/// next look would find nothing new in them.
+pub fn unsee(engine: &Engine, info: &GitInfo, seen: Held) {
+    let mut idx = engine.index.write().unwrap();
+    for (res, old) in seen.into_iter().rev() {
+        match old {
+            Some(old) => idx.put(res, &info.toplevel, old),
+            None => idx.remove(&res, &info.toplevel),
+        };
+    }
+}
+
 /// First sight of a worktree: index every tracked code file. Serialized by a lock so
 /// a concurrent observer never sees a half-built index. Returns contract changes that happened
 /// while nobody was watching (the persisted baseline disagrees with the files on disk).
@@ -1084,6 +1105,16 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
             .unwrap_or((0, 0))
     };
     let mut bodies = Vec::new();
+    // what could not be recorded is news again for the next scan (false: stop here); but a step
+    // that State itself fails on would fail each time, and hold up all that happens here after it
+    let mut seen: Held = vec![];
+    let record = |bodies: Vec<Body>, seen: Held| match engine.commit("git", None, bodies) {
+        Err(e) if e != crate::engine::BROKEN => {
+            unsee(engine, &w.info, seen);
+            false
+        }
+        _ => true,
+    };
 
     // file-level changes: anything dirty now, plus anything that was dirty and no longer is
     let now_dirty: BTreeSet<String> = files.iter().map(|f| f.0.clone()).collect();
@@ -1129,7 +1160,7 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
                 }
             }
         }
-        if !bodies.is_empty() && engine.commit("git", None, std::mem::take(&mut bodies)).is_err() {
+        if !record(std::mem::take(&mut bodies), vec![]) {
             return;
         }
         if let Some(out) = git(&root, &["diff", "--no-renames", "--name-only", &w.head, &head]) {
@@ -1148,10 +1179,11 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
     let untracked: HashSet<&String> = files.iter().filter(|f| f.1 == "??").map(|f| &f.0).collect();
     let mut output = 0;
     for (i, rel) in new.into_iter().chain(gone).chain(known).enumerate() {
-        if i == told && !bodies.is_empty() && engine.commit("git", None, std::mem::take(&mut bodies)).is_err() {
+        if i == told && !record(std::mem::take(&mut bodies), std::mem::take(&mut seen)) {
             return;
         }
-        let res = file_res(&w.info.repo, rel);
+        let (res, was) = held(engine, &w.info, rel);
+        seen.push((res.clone(), was.clone()));
         // a file back in line with the commit (pulled, checked out, stashed, reset) moved the
         // baseline; one committed here was somebody's edit, also when the edit and the commit were
         // one command and nobody saw the file in between
@@ -1159,13 +1191,11 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
             None if !now_dirty.contains(rel) => (agent.clone(), "sync"),
             by => (writer(engine, &dir, &root, rel, &res, by.cloned().flatten().as_deref().or(agent.as_deref())), "git"),
         };
-        let before = if shared && via == "sync" { engine.index.read().unwrap().get(&res, &dir).cloned() } else { None };
+        let before = was.clone().filter(|_| shared && via == "sync");
         let users = if before.is_some() { engine.index.read().unwrap().dependents(&res).into_iter().map(|d| d.resource).collect() } else { vec![] };
-        let hash = || engine.index.read().unwrap().get(&res, &dir).map(|f| f.hash.clone());
-        let old = if untracked.contains(rel) { hash() } else { None };
         let mut found = observe_write(engine, who.as_deref(), &w.info, rel, via);
         // a build that writes thousands of files nobody ignored: the first hundred say whose it is
-        if untracked.contains(rel) && hash() != old {
+        if untracked.contains(rel) && engine.index.read().unwrap().get(&res, &dir).map(|f| &f.hash) != was.as_ref().map(|f| &f.hash) {
             output += 1;
             if output > UNTRACKED_LISTED {
                 found.retain(|b| !matches!(b, Body::Touched { .. }));
@@ -1245,8 +1275,7 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
         let store = index::hash_hex(format!("{}{}", dir.strip_suffix(root.as_str()).unwrap_or(""), w.info.common).as_bytes());
         bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: started, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial, store, more, gone: false } });
     }
-    // what could not be recorded is news again for the next scan
-    if !bodies.is_empty() && engine.commit("git", None, bodies).is_err() {
+    if !record(bodies, seen) {
         return;
     }
     if !git_op {

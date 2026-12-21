@@ -1112,11 +1112,13 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         }
         "PostToolUse" => {
             engine.live.lock().unwrap().ran.end(&agent, s(&v, "tool_use_id"), now_ms());
+            let mut seen: git::Held = vec![];
             if let Some(i) = &info {
                 // (a call that failed read and wrote no file)
                 let named = paths.iter().filter(|_| !failed_call).map(|(p, w)| (p.clone(), *w));
                 let read = shell_command(&input).map(|cmd| shell_reads(&cmd)).unwrap_or_default().into_iter().map(|p| (p, false));
-                let files = named.chain(read).filter_map(|(p, w)| Some((git::rel_path(i, &p, &cwd)?, w))).collect();
+                let files: Vec<(String, bool)> = named.chain(read).filter_map(|(p, w)| Some((git::rel_path(i, &p, &cwd)?, w))).collect();
+                seen.extend(files.iter().filter(|(_, write)| *write).map(|(rel, _)| git::held(engine, i, rel)));
                 bodies.extend(git::observe(engine, &agent, i, files));
                 if shell_command(&input).is_some() {
                     // shell commands may write anything: let the scanner diff the worktree now
@@ -1139,8 +1141,10 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             if sub.is_some() && tool == "SubagentHandback" {
                 bodies.push(Body::AgentState { agent: agent.clone(), status: "ended".into() });
             }
-            if let Err(e) = engine.commit(&agent, idem, bodies) {
-                eprintln!("commit failed: {e}");
+            if let (Err(_), Some(i)) = (engine.commit(&agent, idem, bodies), &info) {
+                // (the scan finds the edit once the log takes it)
+                git::unsee(engine, i, seen);
+                engine.request_scan(&i.toplevel);
             }
             if !hold {
                 context = deliver_for(engine, &agent, 4, Some(&focus));

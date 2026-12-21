@@ -294,3 +294,42 @@ fn an_edit_made_while_the_worktree_is_first_read_counts() {
     crate::hooks::handle(&engine, "claude", step.to_string().as_bytes());
     within(5, "the edit and the changed API", || engine.read(|s| s.touches.iter().any(|(res, _)| s.changes_of(res).next().is_some())));
 }
+
+/// An API change that could not be recorded (the log was locked) is recorded by the next scan,
+/// whether a scan or the hook of the edit saw it first.
+#[test]
+fn a_change_the_log_could_not_take_is_found_again() {
+    let (dir, engine) = repo("locked-log");
+    let mut w = crate::git::open_worktree(&engine, engine.git_info(dir.to_str().unwrap()).unwrap());
+    crate::git::scan_one(&engine, &mut w);
+    let other = rusqlite::Connection::open(dir.parent().unwrap().join("data/state.db")).unwrap();
+    let res = crate::index::file_res(&w.info.repo, "src/a.ts");
+    let changes = || engine.history_after(0, 1000).iter().filter(|e| matches!(&e.body, crate::model::Body::ContractChanged { resource, .. } if *resource == res)).count();
+    let hook = || crate::hooks::handle(&engine, "claude", json!({"hook_event_name": "PostToolUse", "session_id": "s1", "cwd": dir, "tool_name": "Write", "tool_use_id": "t1", "tool_input": {"file_path": dir.join("src/a.ts")}, "tool_response": {}}).to_string().as_bytes());
+    for by_hook in [true, false] {
+        let before = changes();
+        std::fs::write(dir.join("src/a.ts"), format!("export const b{by_hook} = 1;\n")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        if by_hook { drop(hook()) } else { crate::git::scan_one(&engine, &mut w) }
+        other.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(changes(), before);
+        crate::git::scan_one(&engine, &mut w);
+        assert!(changes() > before, "by the hook: {by_hook}");
+    }
+}
+
+/// A bug in State costs the step it hits, not all that happens in the worktree after it.
+#[test]
+fn a_bug_does_not_stop_the_scan_of_a_worktree() {
+    let (dir, engine) = repo("scan-bug");
+    let mut w = crate::git::open_worktree(&engine, engine.git_info(dir.to_str().unwrap()).unwrap());
+    crate::git::scan_one(&engine, &mut w);
+    std::fs::write(dir.join("src/a.ts"), "export const b = 1;\n").unwrap();
+    crate::engine::BREAK.with(|b| b.set(Some("apply")));
+    for _ in 0..3 {
+        crate::git::scan_one(&engine, &mut w);
+    }
+    crate::engine::BREAK.with(|b| b.set(None));
+    assert_eq!(engine.metrics.failed_steps.load(Relaxed), 1);
+    assert_eq!(dirty(&engine, &dir), ["src/a.ts"]);
+}
