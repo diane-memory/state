@@ -19,7 +19,7 @@ Agents without a local machine (cloud agents) use the workspace's remote MCP end
 - state_overview: agents, locks, tasks, decisions, notes at a glance
 - state_intend: say what you are about to do
 - state_claim / state_release: lock files or resources (exclusive or shared)
-- state_task: create, claim (atomic), update tasks
+- state_task: create, claim (atomic; answers the notes left on the task), update, list, get tasks
 - state_decide: record a decision with its rationale
 - state_remember / state_recall: shared notes with provenance; they go stale when the code they describe changes
 - state_deps: who depends on a file (contract-level: exports, HTTP routes, imports)

@@ -417,8 +417,51 @@ pub struct Task {
     pub resources: Vec<String>,
     pub created: Ms,
     pub updated: Ms,
+    /// the last note an agent or the human left
     #[serde(default)]
     pub note: Option<String>,
+    /// every note with who left it and when, the oldest first
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<TaskNote>,
+}
+
+/// A note on a task. State leaves some too (`by` is `system`): why the task is open again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TaskNote {
+    pub by: String,
+    pub ts: Ms,
+    pub text: String,
+}
+
+impl TaskNote {
+    /// State's own words, not an agent's or the human's.
+    pub fn is_states(&self) -> bool {
+        self.by == "system" || self.by == "reactor"
+    }
+}
+
+/// How many notes a task keeps (the log keeps them all).
+const TASK_NOTES: usize = 50;
+
+impl Task {
+    /// A note stays beside the ones before it: whoever takes the task next needs them all. One of
+    /// State's own never replaces `note`, and is the first to go when there are too many.
+    fn add_note(&mut self, by: &str, ts: Ms, text: &str) {
+        let n = TaskNote { by: by.to_string(), ts, text: text.to_string() };
+        if !n.is_states() {
+            self.note = Some(n.text.clone());
+        }
+        self.notes.push(n);
+        if self.notes.len() > TASK_NOTES {
+            let i = self.notes.iter().position(|n| n.is_states()).unwrap_or(0);
+            self.notes.remove(i);
+        }
+    }
+
+    /// Who holds the task, or is meant to do it.
+    pub fn holder(&self) -> Option<&str> {
+        self.assignee.as_deref().filter(|a| !a.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -881,9 +924,13 @@ impl State {
                 self.claims.wait(claim, agent, ts);
             }
             Body::TaskCreated { task } => {
-                self.tasks.insert(task.id.clone(), task.clone());
+                let mut t = task.clone();
+                if let Some(n) = &task.note {
+                    t.add_note(&task.created_by, ts, n);
+                }
+                self.tasks.insert(t.id.clone(), t);
             }
-            Body::TaskChanged { id, status, assignee, note, .. } => {
+            Body::TaskChanged { id, status, assignee, note, by } => {
                 if let Some(t) = self.tasks.get_mut(id) {
                     if let Some(s) = status {
                         t.status = s.clone();
@@ -891,8 +938,8 @@ impl State {
                     if let Some(a) = assignee {
                         t.assignee = if a.is_empty() { None } else { Some(a.clone()) };
                     }
-                    if note.is_some() {
-                        t.note = note.clone();
+                    if let Some(n) = note {
+                        t.add_note(by, ts, n);
                     }
                     t.updated = ts;
                 }

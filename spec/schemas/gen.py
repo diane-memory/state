@@ -53,7 +53,7 @@ DEFS = {
     ),
     "Task": obj(
         {"id": S, "title": S, "status": {"enum": ["open", "claimed", "blocked", "done", "cancelled"]}, "created_by": S, "created": I, "updated": I},
-        {"detail": S, "assignee": opt(S), "deps": arr(), "resources": arr(), "note": opt(S)},
+        {"detail": S, "assignee": opt(S), "deps": arr(), "resources": arr(), "note": opt(S), "notes": arr(obj({"by": S, "ts": I, "text": S}))},
     ),
     "Decision": obj(
         {"id": S, "title": S, "status": S, "by": S, "created": I},
@@ -172,6 +172,10 @@ CLAIM_RESULT = {"oneOf": [
 ]}
 TEXT = obj({"text": S})
 DEP = obj({"resource": S, "via": S})
+TASK_NOTES = arr(obj({"by": S, "text": S}, {"ago_min": I}))
+# what a claim and task.get answer: (required, optional)
+TASK_FULL = ({"id": S, "title": S, "detail": S},
+             {"resources": arr(), "notes": TASK_NOTES, "after": arr(obj({"id": S, "title": S, "status": S}, {"notes": TASK_NOTES}))})
 
 
 def m(params_req=None, params_opt=None, result=ANY, caller=False):
@@ -196,13 +200,14 @@ METHODS = {
     "claim.release": m(None, {"ids": LIST, "resources": LIST, "others": B, "reason": S, "by": S}, obj({"released": I}), caller=True),
     "lock.freeze": m({"resources": LIST}, {"reason": S, "ttl_s": I, "as": S, "by": S}, CLAIM_RESULT, caller=True),
     # tasks
-    "task.create": m({"title": S}, {"detail": S, "assignee": S, "deps": LIST, "resources": LIST, "idem": S}, obj({"id": opt(S), "duplicate": B}), caller=True),
+    "task.create": m({"title": S}, {"detail": S, "assignee": S, "deps": LIST, "resources": LIST, "note": S, "idem": S}, obj({"id": opt(S), "duplicate": B}), caller=True),
     "task.claim": m({"id": S}, None, {"oneOf": [
-        obj({"claimed": {"const": True}, "id": S, "title": S, "detail": S}),
+        obj({"claimed": {"const": True}, **TASK_FULL[0]}, TASK_FULL[1]),
         obj({"claimed": {"const": False}, "reason": S}),
     ]}, caller=True),
     "task.update": m({"id": S}, {"status": {"enum": ["open", "claimed", "done", "cancelled", "blocked"]}, "assignee": S, "note": S},
                      obj({"ok": {"const": True}}, {"locks_released": I}), caller=True),
+    "task.get": m({"id": S}, None, obj({**TASK_FULL[0], "status": S, "created_by": S}, {**TASK_FULL[1], "holder": opt(S)}), caller=True),
     "task.list": m(None, {"status": S}, arr(ref("Task"))),
     "task.text": m(result=TEXT, caller=True),
     # decisions

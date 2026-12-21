@@ -484,7 +484,7 @@ endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per r
 
 | Tool | RPC method | | Tool | RPC method |
 |---|---|---|---|---|
-| `state_sync` | `state.sync` | | `state_task` | `task.<action>` (`create`, `claim`, `update`, `list`) |
+| `state_sync` | `state.sync` | | `state_task` | `task.<action>` (`create`, `claim`, `update`, `list`, `get`) |
 | `state_overview` | `state.overview` | | `state_decide` | `decision.record` |
 | `state_report` | `state.report` (with `text`: `intent.set`) | | `state_remember` | `memory.remember` |
 | `state_digest` | `digest` (text) | | `state_recall` | `memory.recall` |

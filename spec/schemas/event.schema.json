@@ -144,6 +144,28 @@
        "type": "null"
       }
      ]
+    },
+    "notes": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "by": {
+        "type": "string"
+       },
+       "ts": {
+        "type": "integer"
+       },
+       "text": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "by",
+       "ts",
+       "text"
+      ]
+     }
     }
    },
    "required": [

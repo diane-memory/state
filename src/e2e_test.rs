@@ -864,11 +864,54 @@ fn the_task_list_is_short_and_a_claim_brings_the_details() {
     let a = crate::rpc::call(&f.engine, "task.create", &json!({"kind": "human", "title": "Money in cents", "detail": "every amount in integer cents"})).unwrap();
     let a = a["id"].as_str().unwrap().to_string();
     crate::rpc::call(&f.engine, "task.create", &json!({"kind": "human", "title": "Invoices from orders", "detail": "long text", "deps": [a]})).unwrap();
-    let text = crate::rpc::task_text(&f.engine, &me);
+    let text = crate::backlog::list_text(&f.engine, &me);
     assert!(text.contains("Open, can be claimed now (1)") && text.contains("Waiting on other tasks (1)") && !text.contains("long text"), "{text}");
     let got = crate::rpc::call(&f.engine, "task.claim", &json!({"agent": me, "id": a})).unwrap();
     assert_eq!(got["detail"], json!("every amount in integer cents"));
-    assert!(crate::rpc::task_text(&f.engine, &me).contains("Yours (1)"));
+    assert!(crate::backlog::list_text(&f.engine, &me).contains("Yours (1)"));
+}
+
+/// A chain of sessions hands work over in notes: each note reaches whoever takes the task next,
+/// whatever State does to the task in between, and so do those on the tasks it comes after.
+#[test]
+fn a_note_on_a_task_reaches_whoever_takes_it_next() {
+    use crate::model::Body;
+    let f = fixture("notes");
+    let e = &f.engine;
+    let (claude, codex) = (crate::hooks::agent_id("claude", "s-claude"), codex_id());
+    let call = |m: &str, p: serde_json::Value| crate::rpc::call(e, m, &p).unwrap();
+    let new = |title: &str, deps: Vec<String>| call("task.create", json!({"kind": "human", "title": title, "deps": deps}))["id"].as_str().unwrap().to_string();
+    let build = new("build", vec![]);
+    let fix = new("fix", vec![build.clone()]);
+    call("task.claim", json!({"agent": claude, "id": build}));
+    call("task.update", json!({"agent": claude, "id": build, "note": "steps 1-3 are done"}));
+    call("task.update", json!({"agent": codex, "id": build, "note": "step 2 has a typo"}));
+    call("task.update", json!({"agent": claude, "id": fix, "note": "a finding"}));
+    // its holder hears what another wrote on it
+    let news = |a: &str| e.read(|s| s.notifications.values().filter(|n| n.agent == a).map(|n| n.text.clone()).collect::<Vec<_>>().join("\n"));
+    assert!(news(&claude).contains("left a note on your task") && news(&claude).contains("step 2 has a typo"), "{}", news(&claude));
+    // the holder ends: State puts the task back and says so, beside the notes
+    e.commit(&claude, None, vec![Body::AgentState { agent: claude.clone(), status: "ended".into() }]).unwrap();
+    let list = crate::backlog::list_text(e, &codex);
+    assert!(list.contains(&format!("- {build} ")) && list.contains("step 2 has a typo"), "the list says there is something to read: {list}");
+    let got = call("task.claim", json!({"agent": codex, "id": build}));
+    let texts = |v: &serde_json::Value| v["notes"].as_array().unwrap().iter().map(|n| n["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(texts(&got)[..2], ["steps 1-3 are done", "step 2 has a typo"], "{got}");
+    assert!(texts(&got)[2].starts_with("reopened:") && got["notes"][2]["by"] == "State", "{got}");
+    // done: the next one gets the note left on it before, and what was said on the one it follows
+    call("task.update", json!({"agent": codex, "id": build, "status": "done", "note": "all 8 done"}));
+    let got = call("task.claim", json!({"agent": codex, "id": fix}));
+    assert_eq!(texts(&got), ["a finding"], "{got}");
+    assert_eq!(texts(&got["after"][0]).last().unwrap(), "all 8 done", "{got}");
+    // and any of it can be read again
+    let again = call("task.get", json!({"agent": codex, "id": build}));
+    assert_eq!((again["status"].as_str(), texts(&again).len()), (Some("done"), 4), "{again}");
+    // a note too long for the claim is cut, and says so
+    call("task.update", json!({"agent": codex, "id": fix, "note": "x".repeat(9_000)}));
+    call("task.update", json!({"agent": codex, "id": fix, "status": "open"}));
+    let got = call("task.claim", json!({"agent": codex, "id": fix}));
+    assert!(got["notes"].to_string().contains("action=get"), "{got}");
+    assert!(call("task.get", json!({"agent": codex, "id": fix}))["notes"].to_string().contains(&"x".repeat(9_000)));
 }
 
 #[test]
@@ -900,7 +943,7 @@ fn a_task_whose_agent_ended_goes_back_to_the_backlog() {
     let (st, who) = f.engine.read(|s| (s.tasks[&t].status.clone(), s.tasks[&t].assignee.clone()));
     assert_eq!((st.as_str(), who), ("open", None));
     // and what depends on it is still waiting for it to be done, not for a dead session
-    assert!(crate::rpc::task_text(&f.engine, "someone").contains(&format!("(after {t})")), "{dep}");
+    assert!(crate::backlog::list_text(&f.engine, "someone").contains(&format!("(after {t})")), "{dep}");
 }
 
 #[test]

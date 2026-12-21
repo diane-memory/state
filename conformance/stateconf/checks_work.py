@@ -77,6 +77,23 @@ def task_dependencies_and_status(srv):
     expect(any(x["id"] == t for x in lst) and all(x["status"] == "claimed" for x in lst), "task.list filter")
 
 
+@check("M-TASK-5")
+def notes_reach_the_next_holder(srv):
+    a, b = srv.agent(), srv.agent()
+    dep = srv.ok("task.create", {"title": srv.uniq("build")}, a)["id"]
+    t = srv.ok("task.create", {"title": srv.uniq("review"), "deps": [dep], "note": "first"}, a)["id"]
+    srv.ok("task.claim", {"id": dep}, a)
+    srv.ok("task.update", {"id": dep, "note": "half done"}, a)
+    srv.ok("task.update", {"id": t, "note": "second"}, b)
+    srv.ok("task.update", {"id": dep, "status": "done", "note": "all done"}, a)
+    r = srv.ok("task.claim", {"id": t}, b)
+    expect([n["text"] for n in r["notes"]] == ["first", "second"], f"the notes on the task: {r}")
+    expect([n["text"] for n in r["after"][0]["notes"]] == ["half done", "all done"], f"the notes on the task before it: {r}")
+    g = srv.ok("task.get", {"id": dep}, b)
+    expect(g["status"] == "done" and len(g["notes"]) == 2, f"task.get of a done task: {g}")
+    expect(srv.rpc("task.get", {"id": "tzzzzzzzz"}, a, validate=False).status == 400, "task.get of an unknown task")
+
+
 @check("M-DEC-1", "ID-1")
 def a_decision(srv):
     a = srv.agent()

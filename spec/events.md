@@ -18,8 +18,10 @@ in the same step), the timer tick, git scanning, or an edge push.
 **Claim** `{id, agent, resource, mode, reason, created, expires, lease_ms (opt, 0), waiters (opt, {})}`:
 `mode` is `exclusive` or `shared`; `waiters` maps agent id → ms of its last refusal.
 
-**Task** `{id, title, detail (opt ""), status, assignee (opt null), created_by, deps (opt []), resources (opt []), created, updated, note (opt null)}`:
-`status` is `open`, `claimed`, `blocked`, `done` or `cancelled`.
+**Task** `{id, title, detail (opt ""), status, assignee (opt null), created_by, deps (opt []), resources (opt []), created, updated, note (opt null), notes (opt [])}`:
+`status` is `open`, `claimed`, `blocked`, `done` or `cancelled`; `notes` holds the notes left on it,
+the oldest first, each `{by, ts, text}`, and `note` the text of the last one an agent or an operator
+left. A server MAY keep only the newest notes (State: 50, dropping its own first).
 
 **Decision** `{id, title, rationale (opt ""), topic (opt), choice (opt), scope (opt []), evidence (opt []), status, supersedes (opt), by, created, history (opt [])}`.
 
@@ -82,8 +84,8 @@ export surface, and the surface itself.
 
 | Kind | Fields | Apply | Who appends it |
 |---|---|---|---|
-| `task_created` | `task` (Task) | Insert `tasks[task.id]` | `task.create` |
-| `task_changed` | `id, status (opt), assignee (opt), note (opt), by` | If given: set `status`; set `assignee` (empty string clears it); set `note`. `updated = ts` | `task.claim`, `task.update`, tick, reactor |
+| `task_created` | `task` (Task) | Insert `tasks[task.id]`; its `note`, if given, is its first in `notes`, by `created_by` | `task.create` |
+| `task_changed` | `id, status (opt), assignee (opt), note (opt), by` | If given: set `status`; set `assignee` (empty string clears it); add `note` to `notes`, and set `note` unless `by` is `system` or `reactor`. `updated = ts` | `task.claim`, `task.update`, tick, reactor |
 | `decision_recorded` | `decision` (Decision) | Insert `decisions[decision.id]` | `decision.record` |
 | `decision_status` | `id, status, by (opt)` | Append `"<ts> <status>[ by <by>]"` to its history; set its status | `decision.status`, reactor (`superseded`) |
 | `memory_stored` | `memory` (Memory) | Insert `memories[memory.id]` | `memory.remember` |

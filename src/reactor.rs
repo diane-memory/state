@@ -555,14 +555,29 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             }
         }
-        Body::TaskChanged { id, status: Some(st), by, .. } => {
+        Body::TaskChanged { id, status, assignee, note, by, .. } => {
+            // whoever holds the task hears what another did to it
+            if let Some((t, holder)) = s.tasks.get(id).and_then(|t| t.holder().map(|h| (t, h))).filter(|(_, h)| by != "system" && by != "reactor" && !s.same_family(h, by) && live(s, h)) {
+                let ended = status.as_deref().filter(|st| ["done", "cancelled"].contains(st));
+                let what = match (ended, assignee.as_deref() == Some(holder), note) {
+                    (Some(st), ..) => Some(("high", format!("marked your task {id} {st}"))),
+                    (_, true, _) => Some(("warn", format!("gave you task {id}"))),
+                    (_, _, Some(_)) => Some(("warn", format!("left a note on your task {id}"))),
+                    _ => None,
+                };
+                if let Some((severity, what)) = what {
+                    let note = note.as_ref().map(|n| format!(": {}", quote(n))).unwrap_or_default();
+                    out.push(notify(holder, "task", severity, format!("{} {what} {}{note}", s.agent_label(by), quote(&t.title)), vec![id.clone()], format!("task:{id}:{}", ev.seq)));
+                }
+            }
+            let st = status.as_deref().unwrap_or_default();
             if st == "done" {
                 for t in s.tasks.values() {
                     if t.deps.contains(id) && t.status == "blocked" || (t.deps.contains(id) && t.status == "open") {
                         let ready = t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true));
                         if ready {
                             if t.status == "blocked" {
-                                out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: None, note: Some(format!("unblocked by {id}")), by: "reactor".into() });
+                                out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: None, note: None, by: "reactor".into() });
                             }
                             let who: Vec<String> = match &t.assignee {
                                 Some(a) => vec![a.clone()],

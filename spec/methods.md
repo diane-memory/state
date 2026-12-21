@@ -118,6 +118,7 @@ resolves paths). A claim by the operator identity (`by`, or the caller as operat
 | `assignee` | agent id | The task starts `claimed` by it |
 | `deps` | list of task ids | |
 | `resources` | list of resources | |
+| `note` | string | Its first note |
 | `idem` | string | Idempotency key ([LOG-6]) |
 
 Status: `blocked` if a dependency is not `done`, else `claimed` if `assignee`, else `open`.
@@ -127,8 +128,10 @@ Result `{id: string|null, duplicate: bool}`. Appends `task_created`. Errors: `ti
 
 ### `task.claim` — caller. Durable.
 Params: `id` (required). Atomically: if the task is `open` and every dependency is `done`, it
-becomes `claimed` by the caller. Result `{claimed: true, id, title, detail}` or
-`{claimed: false, reason: string}`. Appends `task_changed`.
+becomes `claimed` by the caller. Result `{claimed: true, id, title, detail, resources?, notes?,
+after?}` or `{claimed: false, reason: string}`. `notes` are those left on the task, the oldest
+first, each `{by, ago_min, text}` (`by`: a label; `State` for the server's own); `after` are the
+tasks it depends on, `{id, title, status, notes?}`. Appends `task_changed`.
 - **[M-TASK-2]** Of concurrent `task.claim` calls on one open task, exactly one answers
   `claimed: true`.
 - **[M-TASK-3]** A task with a dependency that is not `done`, or that is not `open`, is not
@@ -140,13 +143,23 @@ becomes `claimed` by the caller. Result `{claimed: true, id, title, detail}` or
 | `id` | task id, required | |
 | `status` | `open`, `claimed`, `done`, `cancelled` or `blocked` | |
 | `assignee` | agent id, label, `me`/`self`, or `""` to clear | `open` always clears it |
-| `note` | string | |
+| `note` | string | For whoever holds the task now or takes it next |
 
 Result `{ok: true, locks_released?: n}`. Appends `task_changed`, and `claim_released` for the
 holder family's leases when the task ends (`done`, `open`, `cancelled`) and the family holds no
 other claimed task. Any caller may update any task (OPEN_QUESTIONS Q8). Errors: bad status; unknown task; `done` on a task already `done`; unknown
 assignee.
 - **[M-TASK-4]** Marking a task `done` twice is refused the second time.
+
+- **[M-TASK-5]** A note is added to those already on the task and never replaces one, whoever
+  changes the task afterwards (its holder, another agent, the server when the holder ends). A
+  granted `task.claim` and `task.get` answer the task's notes and those of the tasks it depends on;
+  text cut for length says so and says how to read the rest.
+
+### `task.get` — caller
+Params: `id` (required). Result: as a granted `task.claim`, with `status`, `holder` (label or null)
+and `created_by` (label) instead of `claimed`. For any task, done ones included. Errors: unknown
+task.
 
 ### `task.list`
 Params: `status` (filter). Result: array of Task.

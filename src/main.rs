@@ -25,6 +25,7 @@ mod address;
 mod api;
 mod args;
 mod auth;
+mod backlog;
 mod bench;
 mod brand;
 mod callers;

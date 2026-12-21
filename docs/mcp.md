@@ -83,16 +83,16 @@ Release your claims (all, or the given resources). With others=true and ids or r
 
 ### `state_task`
 
-Shared task list. action=create\|claim\|update\|list. Claiming is atomic and fails if the task is taken or its dependencies are not done.
+Shared task list. action=create\|claim\|update\|list\|get. Claiming is atomic and fails if the task is taken or its dependencies are not done; it answers the task's full text and every note left on it. Leave a note on a task for whoever takes it next: what you did, found, or left undone. get shows one task, done ones too.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `action` | string (create \| claim \| update \| list) | yes |  |
+| `action` | string (create \| claim \| update \| list \| get) | yes |  |
 | `assignee` | string |  | agent id |
 | `deps` | string[] |  | task ids this depends on |
 | `detail` | string |  |  |
 | `id` | string |  | task id |
-| `note` | string |  |  |
+| `note` | string |  | for whoever takes the task next; added to the notes already there |
 | `resources` | string[] |  | files it touches |
 | `status` | string (open \| claimed \| done \| cancelled \| blocked) |  |  |
 | `title` | string |  |  |

@@ -36,7 +36,7 @@ const GUESSES: &[(&str, &str, &[&str])] = &[
     ("state_task", "deps", &["depends_on", "dependencies", "after", "blocked_by"]),
     ("state_task", "resources", FILES),
     ("state_task", "assignee", &["assign_to", "assigned_to", "owner", "agent", "to"]),
-    ("state_task", "note", &["reason", "message", "summary", "comment", "result", "why", "text"]),
+    ("state_task", "note", &["notes", "reason", "message", "summary", "comment", "result", "why", "text"]),
     ("state_decide", "title", &["decision", "summary", "name"]),
     ("state_decide", "rationale", &["reason", "why", "because", "detail", "details", "text", "description", "body", "context", "decision", "summary"]),
     ("state_decide", "scope", FILES),
@@ -205,7 +205,7 @@ fn redirect(name: &str, o: &mut Map<String, Value>) -> String {
     }
 }
 
-/// `state_task`'s action as one of the four there are; finishing a task or giving it back is an
+/// `state_task`'s action as one of the five there are; finishing a task or giving it back is an
 /// update.
 fn task(o: &mut Map<String, Value>) -> Result<(), String> {
     if let Some(s) = o.get("status").and_then(|s| s.as_str()).map(|s| s.trim().to_lowercase()) {
@@ -223,6 +223,7 @@ fn task(o: &mut Map<String, Value>) -> Result<(), String> {
     let (action, status) = match given.as_str() {
         "create" | "add" | "new" => ("create", None),
         "claim" | "take" | "start" => ("claim", None),
+        "get" | "show" | "read" | "view" if has("id") => ("get", None),
         "list" | "show" | "get" => ("list", None),
         "release" | "abandon" | "unclaim" | "drop" | "return" | "give_back" | "reopen" | "open" => ("update", Some("open")),
         "done" | "complete" | "finish" | "close" => ("update", Some("done")),
@@ -233,7 +234,7 @@ fn task(o: &mut Map<String, Value>) -> Result<(), String> {
         "" if !has("id") => ("list", None),
         _ => {
             let what = if given.is_empty() { "state_task needs an action".to_string() } else { format!("state_task has no action {}", crate::words::quote_to(&given, 40)) };
-            return Err(format!("{what}: create | claim | update | list. To finish a task: action=update id=t4 status=done; to give one back: action=update id=t4 status=open."));
+            return Err(format!("{what}: create | claim | update | list | get. To finish a task: action=update id=t4 status=done; to give one back: action=update id=t4 status=open."));
         }
     };
     let (needs, example) = match action {
