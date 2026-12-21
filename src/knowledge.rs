@@ -96,8 +96,10 @@ pub fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
 
 pub fn remember(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
-    let title = clip(req(p, "title")?, 120);
-    let body = clip(ps(p, "body").unwrap_or(""), 1200);
+    let (whole, body) = (req(p, "title")?.trim(), ps(p, "body").unwrap_or(""));
+    let title = clip(whole, 120);
+    // a fact often stands in the title alone, and what matters at its end: the text keeps all of it
+    let body = clip(if whole.chars().count() <= 120 { body.to_string() } else { format!("{whole}\n{body}") }.trim(), 1200);
     let anchors: Vec<Anchor> = res_list(engine, &agent, p, "anchors").iter().map(|r| anchor_now(engine, &agent, r)).collect();
     let m = Memory {
         id: String::new(),

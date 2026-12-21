@@ -296,3 +296,14 @@ fn what_several_say_at_once_is_recorded_once() {
         assert_eq!(t.e.read(|s| (s.decisions.len(), s.memories.len())), (1, 1));
     }
 }
+
+#[test]
+fn a_long_title_is_not_cut_out_of_the_note() {
+    let t = Team::new("long");
+    let a = t.agent("a", "lab", true);
+    let say = |ph: u32| t.call(&a, "memory.remember", json!({"title": format!("After a night shift the reactor of the second line must be flushed twice, then refilled slowly from the lower valve, and its pH must be {ph}")}));
+    let (six, seven) = (say(6), say(7));
+    assert!(six["id"] != seven["id"] && say(6)["id"] == six["id"], "{six} {seven}");
+    let note = t.call(&a, "memory.recall", json!({"query": seven["id"]}));
+    assert!(note["memories"][0]["body"].as_str().unwrap().ends_with("pH must be 7"), "{note}");
+}

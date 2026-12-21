@@ -240,7 +240,7 @@ their ids as strings.
 ### `memory.remember` — caller. Durable.
 | Param | | |
 |---|---|---|
-| `title` | string, required | Clipped to 120 characters |
+| `title` | string, required | Clipped to 120 characters; a longer one stands whole at the start of the body |
 | `body` | string | Clipped to 1200 |
 | `keywords` | list | |
 | `note_kind` | string | The note's kind (`fact`, `gotcha`, …). Default `fact` |
