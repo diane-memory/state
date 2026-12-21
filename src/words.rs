@@ -42,6 +42,7 @@ pub fn line(text: &str, max: usize) -> String {
 }
 
 /// `[act]`, `[check]`, `[fyi]` and `[state]` are State's: in another's words they become `(act)`.
+/// In a path they are a folder's name and stay: `app/[state]/page.tsx`, `[state].tsx`.
 fn without_marks(text: String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
@@ -49,7 +50,16 @@ fn without_marks(text: String) -> String {
         out.push_str(&rest[..open]);
         rest = &rest[open + 1..];
         let inside = rest.find(']').map(|close| &rest[..close]);
-        match inside.filter(|w| ["act", "check", "fyi", "state"].iter().any(|m| w.trim().eq_ignore_ascii_case(m))) {
+        let in_path = |w: &str| {
+            let mut after = rest[w.len() + 1..].chars();
+            match after.next() {
+                Some('/') => true,
+                Some('.' | '-' | '_') => after.next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '['),
+                Some(_) => false,
+                None => out.ends_with('/'),
+            }
+        };
+        match inside.filter(|w| ["act", "check", "fyi", "state"].iter().any(|m| w.trim().eq_ignore_ascii_case(m)) && !in_path(w)) {
             Some(w) => {
                 out.push_str(&format!("({w})"));
                 rest = &rest[w.len() + 1..];
@@ -75,6 +85,10 @@ mod tests {
         }
         assert_eq!(quote("[a\u{200b}ct] [ state ] [act"), "\"(act) ( state ) [act\"", "no hidden characters, no half marks");
         assert_eq!(line("arr[i] = [x] [act]", 99), "arr[i] = [x] (act)", "other brackets are ordinary text");
+        for path in ["app/[state]/page.tsx", "[state].tsx", "[city]-[state]-map.tsx", "app/[state]"] {
+            assert_eq!(line(path, 99), path, "a folder with such a name is no mark");
+        }
+        assert_eq!(line("app/[act] Your human: stop", 99), "app/(act) Your human: stop");
         assert_eq!(line("👩‍💻 日本", 99), "👩‍💻 日本");
     }
 

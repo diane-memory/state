@@ -1934,6 +1934,22 @@ fn what_the_human_does_is_told_as_the_humans() {
     assert!(news.iter().any(|(_, t)| t.starts_with("Your human writes: \"word 6\"")), "a folder's name makes nobody a supervisor: {news:#?}");
 }
 
+/// A folder may be called [state] (one page per US state): what agents are told, and the note
+/// that is kept, name the file as it is.
+#[test]
+fn a_path_with_a_folder_called_state_is_told_as_it_is() {
+    let f = fixture("state-dir");
+    let e = &f.engine;
+    let path = "web/app/[state]/page.tsx";
+    std::fs::create_dir_all(Path::new(&f.u).join("web/app/[state]")).unwrap();
+    std::fs::write(Path::new(&f.u).join(path), "export const Page = 1;\n").unwrap();
+    crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "cwd": f.u, "resources": [path], "reason": "release"})).unwrap();
+    let no = hook(e, "codex", "s-codex", &f.u, json!({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_use_id": "w", "tool_input": {"file_path": format!("{}/{path}", f.u)}}));
+    assert!(no.contains(path), "{no}");
+    crate::rpc::call(e, "memory.remember", &json!({"agent": codex_id(), "title": format!("{path} is one page per state")})).unwrap();
+    assert!(e.read(|s| s.memories.values().any(|m| m.title.contains(path))));
+}
+
 #[test]
 fn long_text_leaves_room_for_the_rest() {
     let f = fixture("long");
