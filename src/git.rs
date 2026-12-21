@@ -1101,6 +1101,8 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
     // in a shared folder: what git replaced under the other sessions, and who had it do so
     let shared = moved && working_in(engine, &dir).iter().filter(|a| !a.is_subagent()).count() > 1;
     let mut replaced: Vec<crate::under::Replaced> = Vec::new();
+    let untracked: HashSet<&String> = files.iter().filter(|f| f.1 == "??").map(|f| &f.0).collect();
+    let mut output = 0;
     for (i, rel) in new.into_iter().chain(gone).chain(known).enumerate() {
         if i == told && !bodies.is_empty() && engine.commit("git", None, std::mem::take(&mut bodies)).is_err() {
             return;
@@ -1115,7 +1117,17 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
         };
         let before = if shared && via == "sync" { engine.index.read().unwrap().get(&res, &dir).cloned() } else { None };
         let users = if before.is_some() { engine.index.read().unwrap().dependents(&res).into_iter().map(|d| d.resource).collect() } else { vec![] };
-        bodies.extend(observe_write(engine, who.as_deref(), &w.info, rel, via));
+        let hash = || engine.index.read().unwrap().get(&res, &dir).map(|f| f.hash.clone());
+        let old = if untracked.contains(rel) { hash() } else { None };
+        let mut found = observe_write(engine, who.as_deref(), &w.info, rel, via);
+        // a build that writes thousands of files nobody ignored: the first hundred say whose it is
+        if untracked.contains(rel) && hash() != old {
+            output += 1;
+            if output > UNTRACKED_LISTED {
+                found.retain(|b| !matches!(b, Body::Touched { .. }));
+            }
+        }
+        bodies.extend(found);
         if let Some(before) = before.filter(|b| !b.exports.is_empty()) {
             let after = engine.index.read().unwrap().get(&res, &dir).map(|f| f.exports.clone()).unwrap_or_default();
             let (removed, added): (Vec<String>, Vec<String>) = (before.exports.difference(&after).cloned().collect(), after.difference(&before.exports).cloned().collect());

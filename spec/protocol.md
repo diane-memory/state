@@ -655,7 +655,8 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
   others that ran then. When commands of several sessions may have done it, the server MUST NOT
   pick one: `contract_changed` has no `agent`, and no `touched` is appended. (Subagents of one
   session: it is that session's.) When no command ran, the change MAY be credited to the session
-  at work in that worktree, but not if the file is older than the session.
+  at work in that worktree, but not if the file is older than the session. Of many untracked files
+  written at once (a build) the server MAY append `touched` for the first hundred only.
 - **[HOOK-15]** The `agent` of a `commit` is the session whose command made it, not one that
   pulled, merged or rebased it, or that edited its files. A server MUST NOT append a commit again
   for each worktree it arrives in. A commit whose maker is not known has no `agent`.

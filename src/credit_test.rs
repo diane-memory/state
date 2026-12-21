@@ -387,3 +387,18 @@ fn a_second_pull_does_not_take_back_the_news_of_the_first() {
     let told: Vec<String> = l.engine.read(|s| s.notifications.values().filter(|n| n.agent == id("ben") && n.kind == "replaced").map(|n| n.text.clone()).collect());
     assert_eq!(told.len(), 2, "{told:?}");
 }
+
+#[test]
+fn a_build_does_not_fill_the_log_with_what_it_writes() {
+    let mut l = lab("build", &["w"]);
+    l.start("ana", "w");
+    for i in 0..3 {
+        l.sh("ana", "w", &format!("mkdir -p out && for i in $(seq 300); do echo $i {i} > out/$i.txt; done"));
+    }
+    l.sh("ana", "w", "echo 1 > new.txt");
+    let touched = l.events().iter().filter(|b| matches!(b, Body::Touched { .. })).count();
+    let last = l.engine.read(|s| s.worktrees[&l.dir("w")].clone());
+    assert!(touched <= 310, "{touched}");
+    assert!(last.dirty.len() <= 210 && last.dirty.len() + last.more as usize == 301, "{} and {}", last.dirty.len(), last.more);
+    assert_eq!(l.writers("new.txt"), vec![id("ana")]);
+}
