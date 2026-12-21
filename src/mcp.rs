@@ -282,12 +282,14 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
     // one cause can have many problems (state_attention lists them as one): their ids in one call
     let ids: Vec<&str> = p["id"].as_str().filter(|_| m == "conflict.resolve").map(|i| i.split(',').map(str::trim).filter(|i| !i.is_empty()).collect()).unwrap_or_default();
     if ids.len() > 1 {
-        for id in &ids {
+        let close = |id: &&str| {
             let mut one = p.clone();
             one["id"] = json!(id);
-            call(&m, one, CALL_MS)?;
-        }
-        return Ok(format!("Closed {}.", crate::replies::plural(ids.len(), "problem")));
+            call(&m, one, CALL_MS).err()
+        };
+        let failed: Vec<String> = ids.iter().filter_map(close).collect();
+        let closed = format!("Closed {}.", crate::replies::plural(ids.len() - failed.len(), "problem"));
+        return if failed.is_empty() { Ok(closed) } else { Err(format!("{}. {closed}", failed.join("; "))) };
     }
     let mut res = call(&m, p.clone(), if m == "state.wait" { 60_000 } else { CALL_MS });
     // state_task list with wait_s: when every task left waits on tasks others are doing, an agent

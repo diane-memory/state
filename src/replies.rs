@@ -83,17 +83,22 @@ pub fn problems(list: &[(&str, &str, &str)], said: &mut Vec<String>) -> Vec<Stri
         .into_iter()
         .map(|(at, text)| {
             let ids: Vec<&str> = at.iter().map(|i| list[*i].0).collect();
-            let detail = list[at[0]].2;
-            let more = match change(detail) {
-                Some(c) if said.iter().any(|s| s == c) => String::new(),
-                Some(c) => {
-                    said.push(c.to_string());
-                    format!(". Change: {c}")
+            // one author can have changed the file more than once, each time for others
+            let mut more: Vec<String> = Vec::new();
+            for detail in at.iter().map(|i| list[*i].2) {
+                match change(detail) {
+                    Some(c) if said.iter().any(|s| s == c) => {}
+                    Some(c) => {
+                        said.push(c.to_string());
+                        more.push(format!(". Change: {c}"));
+                    }
+                    None if detail.is_empty() || !more.is_empty() => {}
+                    None => more.push(format!(" — {detail}")),
                 }
-                None if detail.is_empty() => String::new(),
-                None => format!(" — {detail}"),
-            };
-            format!("{text}{more} ({})", ids.join(","))
+            }
+            let left = more.len().saturating_sub(3);
+            let left = if left > 0 { format!(". And {}", plural(left, "more change")) } else { String::new() };
+            format!("{text}{}{left} ({})", more[..more.len().min(3)].concat(), ids.join(","))
         })
         .collect()
 }

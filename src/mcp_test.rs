@@ -55,12 +55,18 @@ fn a_name_that_is_not_a_tool_runs_nothing() {
     assert!(f.engine.read(|s| s.conflicts.is_empty() && s.claims.values().next().is_none()));
 }
 
-/// Thirty agents hit by one change, thirty unread notes, a decision: what a busy day leaves.
+const MONEY: &str = "`export function money(n: number): string` is now `export function money(n: number, cur: string): string`";
+
+/// Thirty agents hit by one change.
 fn busy(name: &str) -> Fixture {
-    use crate::model::{now_ms, Body, Conflict};
     let f = fixture(name);
+    hit(&f, 0..30, MONEY);
+    f
+}
+
+fn hit(f: &Fixture, who: std::ops::Range<usize>, change: &str) {
+    use crate::model::{now_ms, Body, Conflict};
     let (me, other) = f.engine.read(|s| (s.agents.values().find(|a| a.kind == "claude").unwrap().id.clone(), s.agents.values().find(|a| a.kind == "codex").unwrap().id.clone()));
-    let change = "`export function money(n: number): string` is now `export function money(n: number, cur: string): string`";
     let hit = |i: usize| Body::ConflictOpened {
         conflict: Conflict {
             id: String::new(), key: format!("dep:shared:{i}"), kind: "dependency".into(), severity: "high".into(),
@@ -70,8 +76,22 @@ fn busy(name: &str) -> Fixture {
             status: "open".into(), created: now_ms(), resolved_by: None, resolution: None, resolved_at: None, check: None,
         },
     };
-    f.engine.commit(&me, None, (0..30).map(hit).collect()).unwrap();
-    f
+    f.engine.commit(&me, None, who.map(hit).collect()).unwrap();
+}
+
+/// Problems with one author and one file can come from different changes: each is told.
+#[test]
+fn problems_of_one_cause_name_every_change() {
+    let f = busy("mcp-two-changes");
+    hit(&f, 30..32, "`export function tax` is gone");
+    for t in [call(&f, "human", &f.a, "state_attention", json!({})).0, claude(&f, "state_report", json!({}))] {
+        assert!(t.contains("may break 32 files") && t.matches("is now").count() == 1 && t.matches("tax` is gone").count() == 1, "{t}");
+    }
+    // one id that is wrong hides neither what was closed nor the others
+    let ids: Vec<String> = f.engine.read(|s| s.conflicts.keys().take(2).cloned().collect());
+    let (t, error) = call(&f, "human", &f.a, "state_resolve", json!({"ids": [ids[0], "x999", ids[1]]}));
+    assert!(error && t.contains("no conflict x999. Closed 2 problems."), "{t}");
+    assert_eq!(f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open").count()), 30);
 }
 
 #[test]

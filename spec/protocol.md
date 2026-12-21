@@ -524,8 +524,8 @@ endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per r
   by those names change the task's own text.
 - **[MCP-9]** The text of a reply is for a model: sentences and short lines, not the method's JSON,
   with `format: "json"` as the way to get that. A list that is cut says how many entries it leaves
-  out, and problems with one cause (a change that may break many agents' files) are told once, with
-  every id needed to act on them.
+  out, and problems with one cause (one author's changes to a file that may break many agents' files)
+  are told once, with each change and every id needed to act on them.
 
 | Tool | RPC method | | Tool | RPC method |
 |---|---|---|---|---|
