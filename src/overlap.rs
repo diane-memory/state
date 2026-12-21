@@ -30,14 +30,19 @@ pub fn one_party(s: &State, a: &str, at: Option<&String>, b: &str, bt: Option<&S
 /// How long after an edit the scan of its folder may still not have seen it.
 const SCAN_LAG: Ms = 30_000;
 
+/// The folder where `agent` worked on `resource` was removed: the state does not list it, though a
+/// scan had the time to find it since the last edit there.
+pub fn folder_gone(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
+    let edited = s.touches.get(resource).and_then(|t| t.get(agent)).map(|t| t.last_write.max(t.last_read)).unwrap_or(0);
+    folder(s, agent, resource).is_some_and(|w| !s.worktrees.contains_key(w)) && now - edited >= SCAN_LAG
+}
+
 /// Whether the file is changed in the agent's folder and not committed there. An edit newer than
-/// what the last scan found counts: the scan comes after the hook that reported the edit. A folder
-/// the state does not list, though a scan had the time, was removed: nothing is changed there.
+/// what the last scan found counts: the scan comes after the hook that reported the edit.
 pub fn unsettled(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
-    let Some(place) = folder(s, agent, resource) else { return true };
-    let edited = s.touches.get(resource).and_then(|t| t.get(agent)).map(|t| t.last_write).unwrap_or(0);
-    let Some(w) = s.worktrees.get(place) else { return now - edited < SCAN_LAG };
+    let Some(w) = folder(s, agent, resource).and_then(|w| s.worktrees.get(w)) else { return !folder_gone(s, agent, resource, now) };
     let rel = resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p).unwrap_or(resource);
+    let edited = s.touches.get(resource).and_then(|t| t.get(agent)).map(|t| t.last_write).unwrap_or(0);
     w.dirty.iter().any(|d| d.path == rel) || edited >= w.updated && now - edited < SCAN_LAG
 }
 

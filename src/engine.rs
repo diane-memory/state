@@ -896,6 +896,13 @@ impl Engine {
                     b.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: "At most one copy of this file, and one session in it, still has a change.".into() });
                 }
             }
+            // so does a dependency on a changed API whose own copy was removed: nothing is left to adapt
+            for c in s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency") {
+                let (Some(user), Some(file)) = (c.agents.get(1), c.resources.get(1)) else { continue };
+                if crate::overlap::folder_gone(s, user, file, now) {
+                    b.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: "The worktree with the code that depended on it was removed.".into() });
+                }
+            }
             // a task is a lease too: its agent (or its subagents) must keep working on it. One that
             // waits for other tasks may wait; one its agent marked blocked may not wait for an
             // agent that is gone

@@ -161,6 +161,32 @@ fn a_removed_worktree_leaves_with_its_problems() {
 }
 
 #[test]
+fn a_breaking_change_asks_nothing_of_a_removed_copy() {
+    let (dir, engine) = repo("dependent");
+    let _rt = scanner(&engine);
+    let tree = dir.parent().unwrap().join("x");
+    git(&dir, &["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "x"]);
+    session(&engine, "x", &tree);
+    let edit = |id: &str, at: &Path, file: &str, text: &str| {
+        std::fs::write(at.join(file), text).unwrap();
+        let step = json!({"hook_event_name": "PostToolUse", "session_id": id, "cwd": at, "tool_name": "Write", "tool_use_id": file, "tool_input": {"file_path": at.join(file)}});
+        crate::hooks::handle(&engine, "claude", step.to_string().as_bytes());
+    };
+    let open = || engine.read(|s| s.conflicts.values().filter(|c| c.kind == "dependency" && c.status == "open").count());
+    let listed = || engine.read(|s| s.worktrees.contains_key(tree.to_str().unwrap()));
+    edit("x", &tree, "src/b.ts", "import { a } from './a';\nexport const b = a + 1;\n");
+    edit("s1", &dir, "src/a.ts", "export const first = 1;\n");
+    within(10, "both are listed", || listed() && dirty(&engine, &dir) == ["src/a.ts"]);
+    let later = || engine.tick_at(crate::model::now_ms() + 60_000);
+    later();
+    assert_eq!(open(), 1, "the dependent copy is there");
+    git(&dir, &["worktree", "remove", "--force", tree.to_str().unwrap()]);
+    within(15, "it leaves", || !listed());
+    later();
+    assert_eq!(open(), 0);
+}
+
+#[test]
 fn a_worktree_that_may_come_back_stays_for_a_day() {
     let (_dir, engine, rt, trees) = two_branches("unmounted");
     rt.shutdown_background();
