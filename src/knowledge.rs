@@ -177,10 +177,12 @@ pub fn about(engine: &Engine, agent: &str, files: &[String]) -> Vec<String> {
         let why = |t: &str| if t.trim().is_empty() { String::new() } else { format!(": {}", quote(t)) };
         let ds = ds.into_iter().map(|d| (d.id.clone(), format!("decision {} by {}: {}{}", d.id, if is_operator(&d.by) { "your human".into() } else { s.agent_label(&d.by) }, quote(&d.title), why(&d.rationale).replacen(": ", ", because ", 1))));
         let ms = ms.into_iter().map(|m| (m.id.clone(), format!("note {}{}: {}{}", m.id, if m.status == "stale" { " (STALE: verify)" } else { "" }, quote(&m.title), why(&m.body))));
-        ds.chain(ms).take(7).collect()
+        ds.chain(ms).collect()
     });
-    knows(engine, agent, |k| k.full.extend(found.iter().map(|(id, _)| (id.clone(), now))));
-    found.into_iter().map(|(_, line)| line).collect()
+    const ROWS: usize = 7;
+    knows(engine, agent, |k| k.full.extend(found.iter().take(ROWS).map(|(id, _)| (id.clone(), now))));
+    let more = found.len().saturating_sub(ROWS);
+    found.into_iter().take(ROWS).map(|(_, line)| line).chain((more > 0).then(|| format!("… and {more} more (state_recall finds them)"))).collect()
 }
 
 /// Search notes and decisions. A query that is an id answers that one; an empty one or `*`, the

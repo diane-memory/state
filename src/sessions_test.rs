@@ -362,8 +362,6 @@ fn a_subagents_calls_are_its_own() {
     assert_eq!(e.read(|s| (s.tasks[&t].status.clone(), s.claims.values().count())), ("open".to_string(), 0));
 }
 
-/// An agent without hooks says what it will change by claiming a task or stating a plan: it hears
-/// of a change of the API below its files like one that has edited them, whichever came first.
 /// "You will be told when it frees": the subagent that asked for the lock is told, not its lead.
 #[test]
 fn a_subagent_that_waits_for_a_lock_hears_that_it_is_free() {
@@ -379,6 +377,8 @@ fn a_subagent_that_waits_for_a_lock_hears_that_it_is_free() {
     assert_eq!((told(&crate::hooks::agent_id("claude", "lead/s1")), told(&lead)), (true, false));
 }
 
+/// An agent without hooks says what it will change by claiming a task or stating a plan: it hears
+/// of a change of the API below its files like one that has edited them, whichever came first.
 #[test]
 fn a_claimed_task_is_a_plan() {
     for claims_first in [true, false] {
@@ -476,4 +476,9 @@ fn who_declares_work_on_a_file_hears_what_is_decided_about_it() {
     assert!(r["about"].as_array().unwrap().len() == 1 && r["about"][0].as_str().unwrap().contains("Tabs"), "{r}");
     let r = claude("intent.set", json!({"text": "logout", "resources": ["server/auth.ts"]}));
     assert_eq!(r["about"], json!([]));
+    // a list that was cut says so, also in the text the agent reads
+    (0..10).for_each(|i| drop(claude("decision.record", json!({"title": format!("Rule {i} of the logout"), "scope": ["server/auth.ts"]}))));
+    let r = codex("intent.set", json!({"text": "logout", "resources": ["server/auth.ts"]}));
+    let said = crate::replies::text("state_intend", &json!({}), &r).unwrap();
+    assert!(said.matches("- decision d").count() == 7 && said.contains("… and 3 more"), "{said}");
 }

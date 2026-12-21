@@ -48,7 +48,8 @@ Result `{ok: true, notes: [string], about?: [string]}` (up to 5 pending notifica
 Appends `intention` (source `declared`). Errors: `text` missing.
 - **[M-INTENT-2]** `about`, here and in the granted answers of `claim.acquire` and `task.claim`,
   names the active decisions whose scope overlaps the resources and the live notes anchored to
-  them, that others made. A server MAY leave out what it showed the caller lately.
+  them, that others made. A server MAY leave out what it showed the caller lately, and MAY cut a
+  long list if a last line says how many more there are.
 - **[M-INTENT-1]** The agent's intention afterwards has this text and these resources (resolved).
 
 ### `mcp.closed` — caller (`kind`, `cwd`, `process`)
