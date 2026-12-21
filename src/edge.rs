@@ -67,7 +67,7 @@ const CUT_OFF: Ms = 40_000;
 const CALL_WAIT: Duration = Duration::from_secs(4);
 
 /// How a call that got no answer in time is reported.
-const NO_ANSWER: &str = "The team's State server did not answer";
+const NO_ANSWER: &str = "No answer from the team's State server";
 
 const OUTBOX_MAX: usize = 20_000;
 
@@ -268,6 +268,7 @@ impl Follower {
     /// One call to the cloud. When it cannot be reached the agent is told what that means for it,
     /// not shown a socket error; the cloud's own refusals come through as they are.
     pub fn rpc(&self, method: &str, params: Value, wait: Duration) -> Result<Value, String> {
+        let asked = std::time::Instant::now();
         let r = self.send("/v1/rpc", &json!({"method": method, "params": params}), wait).map_err(|e| *e);
         let v = match r {
             Ok(resp) => resp.into_json::<Value>().map_err(|e| e.to_string())?,
@@ -280,7 +281,8 @@ impl Follower {
             }
             // connected, and then nothing: it may be done
             Err(ureq::Error::Transport(t)) if t.kind() == ureq::ErrorKind::Io => {
-                return Err(format!("{NO_ANSWER} in {} s, so this may or may not have gone through. Ask for the same thing again in a moment: it is not done twice, and you get the answer. What you do on this machine is still recorded.", wait.as_secs()));
+                let how = if asked.elapsed() >= wait { format!("in {} s", wait.as_secs()) } else { "(the connection broke)".into() };
+                return Err(format!("{NO_ANSWER} {how}, so this may or may not have gone through. Ask for the same thing again in a moment: it is not done twice, and you get the answer. Meanwhile go on with work that needs no lock: what you do is recorded on this machine."));
             }
             Err(e) => return Err(unreachable_text(&e.to_string())),
         };
@@ -449,9 +451,10 @@ impl Follower {
             let wts: Vec<GitInfo> = self.announce.lock().unwrap().drain(..).collect();
             for info in wts {
                 if let Err(e) = self.sync_index(&engine, &info) {
-                    eprintln!("state edge: index sync for {} failed: {e}", info.toplevel);
+                    if self.connected.swap(false, Relaxed) {
+                        eprintln!("state edge: index sync for {} failed, trying again until it works: {e}", info.toplevel);
+                    }
                     self.announce.lock().unwrap().push_back(info);
-                    self.connected.store(false, Relaxed);
                     std::thread::sleep(Duration::from_millis(backoff));
                     backoff = (backoff * 2).min(5_000);
                 }
