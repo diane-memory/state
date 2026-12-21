@@ -370,6 +370,29 @@ fn an_edit_that_takes_out_anothers_new_export_is_told_at_once() {
 }
 
 #[test]
+fn whoever_writes_over_anothers_new_file_is_told_at_once() {
+    let s = shop("lost-file");
+    let mut scan = crate::git::TestScanner::new();
+    s.start("ana", "shop");
+    s.start("ben", "shop");
+    scan.scan(&s.engine, &s.dir("shop"));
+    let write = |sid: &str, text: &str| {
+        let p = s.tmp.join("shop/src/money.js");
+        std::fs::write(&p, text).unwrap();
+        s.hook(sid, "shop", "PostToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": p.to_string_lossy()}, "tool_response": {}}))
+    };
+    write("ana", "export const cents = (d) => d * 100;\n");
+    scan.scan(&s.engine, &s.dir("shop"));
+    let said = write("ben", "export const dollars = (c) => c / 100;\n");
+    assert!(said.contains("[act] Your edit of src/money.js took out `const cents`"), "{said}");
+    assert!(!said.contains("holds their edits"), "it does not: {said}");
+    assert!(s.pending("ana").iter().any(|t| t.contains("took out `const cents`, which you added there")), "{:?}", s.pending("ana"));
+    // what he takes out later may be his own
+    let said = write("ben", "export const euros = 1;\n");
+    assert!(!said.contains("took out"), "{said}");
+}
+
+#[test]
 fn many_files_changed_in_copies_of_one_branch_are_one_line() {
     let s = shop("copies");
     for c in ["c1", "c2"] {

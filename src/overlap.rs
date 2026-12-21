@@ -113,7 +113,7 @@ pub fn overlap_news<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: 
     let mut severity = "info";
     if !here.is_empty() {
         severity = "warn";
-        said.push(format!("{} also changed {file} in this same folder, not committed yet: the file holds their edits and yours. Keep theirs when you write it, and mind them when you commit it.", names(&here)));
+        said.push(format!("{} also changed {file} in this same folder, not committed yet: you share that one file. Keep their edits when you write it, and mind them when you commit it.", names(&here)));
     }
     if !away.is_empty() && same_branch(s, to, &away) {
         said.push(format!("{} also changed {file} in their copy of {}, not pushed yet. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", names(&away), agent_branch(s, to).unwrap_or_default()));
@@ -162,6 +162,17 @@ pub fn taken_out(s: &State, by: &str, resource: &str, place: &str, removed: &[St
         let lost: Vec<String> = cc.added.iter().filter(|l| removed.contains(l) && !still.contains(subject(l))).map(|l| subject(l).to_string()).collect();
         if !lost.is_empty() {
             out.push((who.clone(), lost, cc.ts));
+        }
+    }
+    // a file that is new here came with its exports, which no change of an API records. They are
+    // not `by`'s if this was its first edit, and whose they are is certain when only one other made any
+    let new = s.worktrees.get(place).is_some_and(|w| w.dirty.iter().any(|d| d.path == path && (d.status == "??" || d.status.starts_with('A'))));
+    let touches = s.touches.get(resource).into_iter().flatten().filter(|(_, t)| t.writes > 0 && t.worktree.as_deref() == Some(place));
+    let (mine, others): (Vec<_>, Vec<_>) = touches.partition(|(a, _)| *a == by);
+    if let ([(who, t)], true) = (others.as_slice(), new && mine.iter().all(|(_, t)| t.writes == 1)) {
+        let lost: Vec<String> = removed.iter().map(|l| subject(l)).filter(|x| !still.contains(x) && !out.iter().any(|(_, told, _)| told.iter().any(|y| y == x))).map(str::to_string).collect();
+        if !lost.is_empty() {
+            out.push(((*who).clone(), lost, t.last_write));
         }
     }
     out
