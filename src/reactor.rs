@@ -5,7 +5,7 @@
 use crate::engine::{short, OVERLAP_WINDOW};
 use crate::index::Index;
 use crate::model::*;
-use crate::overlap::{agent_branch, carries, folder, one_folder, one_party, overlap_news, same_branch, unsettled};
+use crate::overlap::{ago, agent_branch, carries, folder, one_folder, one_party, overlap_news, same_branch, taken_out, unsettled};
 use crate::words::{line, quote, quote_to};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -329,10 +329,22 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 _ => out.push(notify(agent, "check", "info", format!("State cannot check {} against the change to {} automatically. When it works with the new version, close it with state_resolve {id}.", short(&dep), short(&res)), vec![res.clone(), dep.clone(), id.clone()], format!("check:{id}"))),
             }
         }
-        Body::ContractChanged { agent, resource, contract, .. } => {
+        Body::ContractChanged { agent, resource, contract, worktree, removed, exports, .. } => {
             let Some(cc) = s.contract_changes.get(resource) else { return out };
             let by = agent.as_deref().unwrap_or("someone");
             let me = s.agent_label(by);
+            // an edit that took out what someone else had just added there: whoever made it can put
+            // it back at once (a family is no exception: nobody meant to lose the work)
+            for (who, what, at) in worktree.as_ref().map(|w| taken_out(s, by, resource, w, removed, exports)).unwrap_or_default() {
+                let what: Vec<String> = what.iter().map(|w| format!("`{}`", line(w, 90))).collect();
+                let (what, file, refs, key) = (few(&what), short(resource), vec![resource.clone()], format!("lost:{resource}"));
+                if agent.is_some() {
+                    out.push(notify(by, "lost_work", "high", format!("Your edit of {file} took out {what}, which {} added there {} and nobody has committed. If that was not meant, put it back.", s.agent_label(&who), ago(now - at)), refs.clone(), key.clone()));
+                }
+                if live(s, &who) {
+                    out.push(notify(&who, "lost_work", "warn", format!("{me}'s edit of {file} took out {what}, which you added there and had not committed.{}", if agent.is_some() { " They were told." } else { "" }), refs, key));
+                }
+            }
             let mut affected: BTreeMap<String, (String, String, &'static str)> = BTreeMap::new(); // agent -> (dependent, via, how)
             let mut deps: BTreeSet<(String, String)> = idx.dependents(resource).into_iter().map(|d| (d.resource, d.via)).collect();
             for e in &s.edges {

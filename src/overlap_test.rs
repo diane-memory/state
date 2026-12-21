@@ -311,3 +311,34 @@ fn subagents_with_worktrees_of_their_own_hear_of_each_other() {
     assert!(told("b", "overlap").iter().any(|t| t.contains("on another branch")), "{:?}", told("b", "overlap"));
     assert!(!told("a", "overlap").iter().chain(told("c", "overlap").iter()).any(|t| t.contains("in this same folder")));
 }
+
+#[test]
+fn an_edit_that_takes_out_anothers_new_export_is_told_at_once() {
+    let s = shop("lost");
+    s.start("lead", "shop");
+    let mut scan = crate::git::TestScanner::new();
+    scan.scan(&s.engine, &s.dir("shop"));
+    let write = |sub: &str, text: &str| {
+        let p = s.tmp.join("shop/src/list.js");
+        std::fs::write(&p, text).unwrap();
+        s.hook("lead", "shop", "PostToolUse", json!({"agent_id": sub, "agent_type": "coder", "tool_name": "Write", "tool_input": {"file_path": p.to_string_lossy()}, "tool_response": {}}))
+    };
+    let told = |sub: &str| {
+        let me = crate::hooks::agent_id("codex", &format!("lead/{sub}"));
+        s.engine.read(|st| st.notifications.values().filter(|n| n.agent == me && n.kind == "lost_work").map(|n| n.text.clone()).collect::<Vec<_>>())
+    };
+    // two subagents write the file from one reading: the second write drops what the first added
+    write("a", "export const list = [];\nexport const cents = (d) => d * 100;\n");
+    let said = write("b", "export const list = [];\nexport const dollars = (c) => c / 100;\n");
+    assert!(said.contains("[act] Your edit of src/list.js took out `const cents`"), "{said}");
+    assert!(told("a").iter().any(|t| t.contains("took out `const cents`, which you added there")), "{:?}", told("a"));
+    // changing what another added is no loss, and what is committed is in git
+    write("a", "export const list = [];\nexport const dollars = (c, d) => c / 100;\n");
+    assert_eq!((told("a").len(), told("b").len()), (1, 1));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    git(&s.dir("shop"), &["commit", "-qam", "money"]);
+    scan.scan(&s.engine, &s.dir("shop"));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    write("b", "export const list = [];\n");
+    assert_eq!((told("a").len(), told("b").len()), (1, 1), "{:?}", told("b"));
+}

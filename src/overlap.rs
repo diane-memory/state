@@ -111,6 +111,34 @@ pub fn overlap_news<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: 
     (severity, said.join(" "))
 }
 
+/// "40 s ago", "12 min ago", "3 h ago".
+pub fn ago(ms: Ms) -> String {
+    match ms / 1000 {
+        s if s < 120 => format!("{} s ago", s.max(0)),
+        s if s < 7200 => format!("{} min ago", s / 60),
+        s => format!("{} h ago", s / 3600),
+    }
+}
+
+/// Exports that others added to this file in the folder `place`, not committed there yet, and that
+/// an edit by `by` just took out: (who added them, the exports, when). Two agents that write a file
+/// from the same reading lose the first one's work this way, and only the log still knows of it.
+pub fn taken_out(s: &State, by: &str, resource: &str, place: &str, removed: &[String], exports: &[String]) -> Vec<(String, Vec<String>, Ms)> {
+    use crate::changes::subject;
+    let still: BTreeSet<&str> = exports.iter().map(|l| subject(l)).collect();
+    let path = resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p.to_string()).unwrap_or_default();
+    let committed = s.commits.iter().filter(|c| c.worktree == place && c.files.contains(&path)).map(|c| c.ts + 1000).max().unwrap_or(0);
+    let mut out = Vec::new();
+    for cc in s.changes_of(resource).filter(|c| c.worktree.as_deref() == Some(place) && c.ts >= committed) {
+        let Some(who) = cc.agent.as_ref().filter(|a| *a != by) else { continue };
+        let lost: Vec<String> = cc.added.iter().filter(|l| removed.contains(l) && !still.contains(subject(l))).map(|l| subject(l).to_string()).collect();
+        if !lost.is_empty() {
+            out.push((who.clone(), lost, cc.ts));
+        }
+    }
+    out
+}
+
 /// The files changed and not committed in the folder `place` that others outside `agent`'s family
 /// edited there, the latest edit first: (file, who made it, when, whether `agent` edited it too).
 pub fn unfinished_by_others(s: &State, agent: &str, place: &str, now: Ms) -> Vec<(String, String, Ms, bool)> {

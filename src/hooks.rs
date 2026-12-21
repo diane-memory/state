@@ -1261,12 +1261,7 @@ fn unfinished_note(engine: &Engine, agent: &str, place: &str, reason: &str) -> O
     if all.is_empty() {
         return None;
     }
-    let ago = |at: Ms| match (now - at) / 1000 {
-        s if s < 120 => format!("{s} s ago"),
-        s if s < 7200 => format!("{} min ago", s / 60),
-        s => format!("{} h ago", s / 3600),
-    };
-    let mut list: Vec<String> = all.iter().take(5).map(|(file, who, at, mine)| format!("{} ({who}, {}{})", crate::words::line(file, 200), ago(*at), if *mine { "; you edited it too" } else { "" })).collect();
+    let mut list: Vec<String> = all.iter().take(5).map(|(file, who, at, mine)| format!("{} ({who}, {}{})", crate::words::line(file, 200), crate::overlap::ago(now - at), if *mine { "; you edited it too" } else { "" })).collect();
     if all.len() > 5 {
         list.push(format!("and {} more", all.len() - 5));
     }
