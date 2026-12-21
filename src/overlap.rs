@@ -168,15 +168,20 @@ pub fn unfinished_by_others(s: &State, agent: &str, place: &str, now: Ms) -> Vec
             *at = c.ts.max(*at);
         }
     }
+    // what git says is changed, and the edits of the last seconds, which the scan has not seen yet
+    let files = crate::index::file_res(&w.repo, "");
+    let mut paths: BTreeSet<&str> = w.dirty.iter().map(|d| d.path.as_str()).collect();
+    let recent = |t: &Touch| t.last_write >= w.updated && now - t.last_write < SCAN_LAG && t.worktree.as_deref() == Some(place);
+    paths.extend(s.touches.range(files.clone()..).take_while(|(r, _)| r.starts_with(&files)).filter(|(_, ts)| ts.values().any(recent)).map(|(r, _)| &r[files.len()..]));
     let mut out = Vec::new();
-    for d in &w.dirty {
-        let Some(touched) = s.touches.get(&crate::index::file_res(&w.repo, &d.path)) else { continue };
-        let since = committed.get(d.path.as_str()).map(|c| c + 1000).unwrap_or(0).max(now - 24 * 3_600_000);
+    for path in paths {
+        let Some(touched) = s.touches.get(&format!("{files}{path}")) else { continue };
+        let since = committed.get(path).map(|c| c + 1000).unwrap_or(0).max(now - 24 * 3_600_000);
         let open: Vec<(&String, Ms)> = touched.iter().filter(|(_, t)| t.worktree.as_deref() == Some(place) && t.last_write >= since).map(|(a, t)| (a, t.last_write)).collect();
         let mine = open.iter().any(|(a, _)| s.same_family(a, agent));
         if let Some((who, at)) = open.into_iter().filter(|(a, _)| !s.same_family(a, agent)).max_by_key(|(_, at)| *at) {
             let gone = s.agents.get(who).map(|a| a.status == "ended").unwrap_or(true);
-            out.push((d.path.clone(), format!("{}{}", s.agent_label(who), if gone { ", session ended" } else { "" }), at, mine));
+            out.push((path.to_string(), format!("{}{}", s.agent_label(who), if gone { ", session ended" } else { "" }), at, mine));
         }
     }
     out.sort_by_key(|x| std::cmp::Reverse(x.2));

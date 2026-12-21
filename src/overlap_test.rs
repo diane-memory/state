@@ -217,8 +217,9 @@ fn a_test_that_fails_in_a_shared_folder_names_the_others_edits() {
     let mut scan = crate::git::TestScanner::new();
     s.start("ana", "shop");
     s.start("ben", "shop");
-    s.edit("ben", "shop", "src/list.js", "// ben");
+    // (an edit made a moment ago, which no scan has seen, is the likeliest reason)
     scan.scan(&s.engine, &s.dir("shop"));
+    s.edit("ben", "shop", "src/list.js", "// ben");
     let failed = |sid: &str, cmd: &str| s.hook(sid, "shop", "PostToolUseFailure", json!({"tool_name": "Bash", "tool_input": {"command": cmd}, "error": "Exit code 1"}));
     assert!(!failed("ana", "grep -q x src/app.js").contains("Uncommitted"), "a search that finds nothing is no failed test");
     let said = failed("ana", "npm test 2>&1 | tail -5");
