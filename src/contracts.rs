@@ -423,6 +423,14 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
         };
         out.push(Ask { users: vec![user], what: give });
     }
+    // an overload, or a member that another type has too: that a text names it says nothing
+    let fields = all.iter().filter(|l| l.is_type()).filter_map(|l| bracket(l.rest, '{')).flat_map(|(_, f, _)| split(f, &[';', ','])).map(|f| part(f).name);
+    let offered: BTreeSet<&str> = all.iter().map(|l| l.name).chain(fields).collect();
+    for a in &mut out {
+        if matches!(&a.what, What::Drop(n) if offered.contains(n.as_str())) {
+            a.what = What::Fit;
+        }
+    }
     out
 }
 
@@ -514,20 +522,27 @@ pub fn can_check(asks: &[Ask]) -> bool {
 
 /// The numbers of arguments `f` is called with in a text; None when that does not show.
 fn calls(text: &str, f: &str) -> Option<Vec<usize>> {
-    let mut out = Vec::new();
+    // (`socket.send(…)` may be another's: it counts only where nothing else is called so)
+    let (mut own, mut others) = (Vec::new(), Vec::new());
     for (i, _) in text.match_indices(f) {
         let (before, after) = (&text[..i], text[i + f.len()..].trim_start_matches(' '));
         let declared = ["function", "def", "fn", "func"].iter().any(|k| before.trim_end().ends_with(k));
         if before.ends_with(word) || !after.starts_with('(') || declared {
             continue;
         }
-        let args = split(bracket(after, '(')?.1, &[',']);
+        let (_, args, then) = bracket(after, '(')?;
+        // `async send(to: string): Promise<void> {`: a method of the same name is declared
+        let mut line = before.rsplit('\n').next().unwrap_or("").split_whitespace();
+        if then.trim_start_matches(' ').starts_with(['{', ':']) && line.all(|w| KINDS.contains(&w) || matches!(w, "private" | "protected")) {
+            continue;
+        }
+        let args = split(args, &[',']);
         if args.iter().any(|a| a.starts_with("...") || a.starts_with('*') || a.ends_with("...")) {
             return None;
         }
-        out.push(args.len());
+        if before.ends_with('.') { &mut others } else { &mut own }.push(args.len());
     }
-    Some(out)
+    Some(if own.is_empty() { others } else { own })
 }
 
 /// Check a dependent file's text against what a change asks: (verdict, evidence).

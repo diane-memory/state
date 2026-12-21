@@ -205,6 +205,28 @@ fn whoever_builds_a_type_uses_it_however_it_is_written() {
     assert_eq!(verdict(&store, "use store::Store as S;\nimpl S for Mem {}", true).0, "missing");
 }
 
+/// What names cannot tell is not claimed: a problem said to be there for ever is worse than none.
+#[test]
+fn a_name_that_is_still_offered_is_not_called_gone() {
+    // one overload of two, and a field that another type has too
+    let overload = asked("ts", "export function f(a: string): A;\nexport function f(a: number): B;\nexport function f(a: any): any {}", "export function f(a: string): A;\nexport function f(a: any): any {}");
+    assert_eq!(verdict(&overload, "import { f } from './f'\nf('x')", true).0, "unknown");
+    let total = asked("py", "class Order:\n    total: float = 0\nclass Bill:\n    total: float\n", "class Order:\n    cents: int = 0\nclass Bill:\n    total: float\n");
+    assert_eq!(verdict(&total, "from shop import Order, Bill\nprint(order.cents, bill.total)\n", true).0, "unknown");
+    let id = asked("ts", "export interface A { id: string; x: string }\nexport interface B { id: string }", "export interface A { x: string }\nexport interface B { id: string }");
+    assert_eq!(verdict(&id, "import { B } from './m'\nshow(b.id)", true).0, "unknown");
+}
+
+#[test]
+fn only_calls_of_the_function_itself_are_counted() {
+    let more = asked("ts", "export function send(to: string): void {}", "export function send(to: string, body: string): void {}");
+    let v = |text: &str| verdict(&more, &format!("import {{ send }} from './mail'\n{text}"), true).0;
+    assert_eq!(v("send(to, body)\nsocket.send(data)"), "ok", "a method of something else");
+    assert_eq!(v("class Mailer {\n  async send(to: string): Promise<void> {\n    return send(to, this.body)\n  }\n}"), "ok", "a method of its own");
+    assert_eq!(v("if (send(to)) {}\nmail.send(to, body)"), "missing");
+    assert_eq!(verdict(&more, "import * as mail from './mail'\nmail.send(to)", true).0, "missing");
+}
+
 #[test]
 fn a_file_that_was_adapted_is_told_from_one_that_was_not() {
     // names that are gone, and fields to give
