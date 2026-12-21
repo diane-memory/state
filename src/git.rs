@@ -156,7 +156,13 @@ fn id(name: &str, key: &str) -> String {
 pub fn former_id(i: &GitInfo) -> Option<String> {
     let (name, url) = shared_remote(&i.common)?;
     if name != "origin" {
-        return Some(id(Path::new(&i.common).parent()?.file_name()?.to_str()?, &first_commit(&i.root)?));
+        // asked at every call from a repository that is not shared, and git walks the whole history for it
+        static FIRST: std::sync::OnceLock<crate::sync::Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
+        let known = FIRST.get_or_init(Default::default);
+        let had = known.lock().unwrap().get(&i.common).cloned();
+        let first = had.or_else(|| first_commit(&i.root))?;
+        known.lock().unwrap().insert(i.common.clone(), first.clone());
+        return Some(id(Path::new(&i.common).parent()?.file_name()?.to_str()?, &first));
     }
     Some(origin_id(&match remote_parts(&url) {
         // a number after "host:" was taken for a port in every form
@@ -1271,6 +1277,23 @@ mod tests {
         // a group with a number for a name is not a port
         assert_eq!((n("git@gitlab.com:2048/shop.git"), n("https://gitlab.com/2048/shop.git")), ("gitlab.com/2048/shop".into(), "gitlab.com/2048/shop".into()));
         assert_eq!((n("/srv/git/shop.git"), n("file:///srv/git/shop.git")), ("/srv/git/shop".into(), "/srv/git/shop".into()));
+    }
+
+    /// The id from before is looked up at every call from a repository that is not shared: git, which
+    /// walks the whole history for it, is asked once.
+    #[test]
+    fn the_id_from_before_costs_one_walk_of_the_history() {
+        let d = std::env::temp_dir().join(format!("state-git-former-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for a in [&["init", "-q"][..], &["remote", "add", "github", "git@github.com:me/other.git"], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init", "--allow-empty"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&d).args(a).status().unwrap().success());
+        }
+        let i = super::resolve(d.to_str().unwrap()).unwrap();
+        let first = super::former_id(&i);
+        std::fs::remove_dir_all(d.join(".git/objects")).unwrap();
+        assert!(first.is_some() && super::former_id(&i) == first);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// What one machine's ssh or git makes of a name everybody writes does not split the team.
