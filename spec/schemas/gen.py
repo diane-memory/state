@@ -205,7 +205,7 @@ METHODS = {
     "lock.freeze": m({"resources": LIST}, {"reason": S, "ttl_s": I, "as": S, "by": S}, CLAIM_RESULT, caller=True),
     # tasks
     "task.create": m({"title": S}, {"detail": S, "assignee": S, "deps": LIST, "resources": LIST, "note": S, "idem": S}, obj({"id": opt(S), "duplicate": B}), caller=True),
-    "task.claim": m({"id": S}, None, {"oneOf": [
+    "task.claim": m({"id": S}, {"note": S}, {"oneOf": [
         obj({"claimed": {"const": True}, **TASK_FULL[0]}, {**TASK_FULL[1], "about": arr()}),
         obj({"claimed": {"const": False}, "reason": S}, {"open": arr(obj({"id": S, "title": S}))}),
     ]}, caller=True),

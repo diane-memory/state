@@ -687,7 +687,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         Body::TaskCreated { task } => {
             if let Some(a) = &task.assignee {
                 if a != &task.created_by {
-                    out.push(said(&task.created_by, notify(a, "task", "info", format!("{} assigned you a task: {} ({}).", s.agent_label(&task.created_by), quote(&task.title), task.id), vec![task.id.clone()], format!("task:{}", task.id))));
+                    let more = if task.detail.is_empty() && task.note.is_none() { "" } else { " state_task action=get has its full text." };
+                    out.push(said(&task.created_by, notify(a, "task", "info", format!("{} assigned you a task: {} ({}).{more}", s.agent_label(&task.created_by), quote(&task.title), task.id), vec![task.id.clone()], format!("task:{}", task.id))));
                 }
             }
         }
@@ -708,7 +709,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     _ => None,
                 };
                 if let Some((severity, what)) = what {
-                    let note = note.as_ref().map(|n| format!(": {}", quote(n))).unwrap_or_default();
+                    let cut = |n: &str| if n.chars().count() > crate::words::SHORT { " (state_task action=get has all of it)" } else { "" };
+                    let note = note.as_ref().map(|n| format!(": {}{}", quote(n), cut(n))).unwrap_or_default();
                     let title = if is_operator(by) { String::new() } else { format!(" {}", quote(&t.title)) };
                     out.push(said(by, notify(holder, "task", severity, format!("{} {what}{title}{note}", s.agent_label(by)), vec![id.clone()], format!("task:{id}:{}", ev.seq))));
                 }

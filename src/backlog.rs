@@ -197,7 +197,8 @@ fn in_full(s: &State, t: &Task, room: usize) -> Value {
         .map(|d| {
             let mut v = json!({"id": d.id, "title": d.title, "status": d.status});
             if !d.notes.is_empty() {
-                v["notes"] = notes(s, d, 1_500);
+                // a task that joins the work of many gets a little of each
+                v["notes"] = notes(s, d, (room / t.deps.len()).clamp(200, 1_500));
             }
             v
         })
@@ -413,8 +414,12 @@ pub fn list_text(engine: &Engine, agent: &str) -> String {
             let whose = t.holder().filter(|h| *h != agent).map(|a| s.agent_label(a));
             match t.status.as_str() {
                 "done" | "cancelled" => done += 1,
-                "claimed" if t.holder() == Some(agent) => mine.push(line),
-                "blocked" if t.holder() == Some(agent) => mine.push(format!("{line} [blocked]{after}")),
+                "claimed" | "blocked" if t.holder() == Some(agent) => {
+                    // what another left on it, or handed over with it; its own notes it knows
+                    let note = if t.notes.iter().rev().find(|n| !n.is_states()).is_some_and(|n| n.by != agent) { last_note(s, t) } else { String::new() };
+                    let mark = if t.status == "blocked" { format!(" [blocked]{after}") } else { String::new() };
+                    mine.push(format!("{line}{mark}{note}"))
+                }
                 // work under way elsewhere is what your own change may have to fit: say what it is
                 // (once: a text that many tasks share says nothing about each)
                 "claimed" => {

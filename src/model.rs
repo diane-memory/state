@@ -1340,6 +1340,10 @@ impl State {
         self.open = open_by_key(&self.conflicts);
         self.named = agents_by_name(&self.agents);
         self.open_built = true;
+        // a task from before notes were a list has one, and nobody knows whose
+        for t in self.tasks.values_mut().filter(|t| t.notes.is_empty()) {
+            t.notes.extend(t.note.iter().map(|n| TaskNote { by: "someone".into(), ts: t.updated, text: n.clone() }));
+        }
     }
 
     /// A session and its own subagents: one task, one working copy, one set of locks. Two agents
