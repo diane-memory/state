@@ -353,15 +353,6 @@ fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v[k].as_array().map(|a| a.as_slice()).unwrap_or(&[])
 }
 
-fn ago(ms: i64) -> String {
-    let m = (crate::model::now_ms() - ms).max(0) / 60_000;
-    match m {
-        0..=59 => format!("{m} min ago"),
-        60..=2879 => format!("{} h ago", m / 60),
-        _ => format!("{} days ago", m / 1440),
-    }
-}
-
 fn some_files(f: &Value) -> String {
     let f: Vec<&str> = f.as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
     let more = f.len().saturating_sub(3);
@@ -369,11 +360,12 @@ fn some_files(f: &Value) -> String {
 }
 
 pub fn text(v: &Value) -> String {
+    let now = crate::model::now_ms();
     let s = |x: &Value, k: &str| x[k].as_str().unwrap_or("").to_string();
     let base = s(v, "base");
     let (order, blocked, with_base, contained, landed, skipped) = (list(v, "order"), list(v, "blocked"), list(v, "conflicts_with_base"), list(v, "contained"), list(v, "landed"), list(v, "skipped"));
     let total = order.len() + blocked.len() + with_base.len() + contained.len() + landed.len() + skipped.len();
-    let fetched = v["fetched"].as_i64().map(|t| format!(" as of the last fetch, {}", ago(t))).unwrap_or_default();
+    let fetched = v["fetched"].as_i64().map(|t| format!(" as of the last fetch, {}", crate::handover::ago(now - t))).unwrap_or_default();
     if total == 0 {
         return format!("No branch has work that is not in {base}{fetched}.");
     }
@@ -389,7 +381,7 @@ pub fn text(v: &Value) -> String {
         if u > 0 {
             p.push(format!("{u} uncommitted"));
         }
-        p.push(ago(b["touched"].as_i64().unwrap_or(0)));
+        p.push(crate::handover::ago(now - b["touched"].as_i64().unwrap_or(0)));
         p.join(" · ")
     };
     let mut o = vec![format!("{} with work that is not in {base}{fetched}. Nothing was changed.", plural(total as i64, "branch").replace("branchs", "branches"))];

@@ -277,6 +277,8 @@ fn the_next_session_hears_what_the_last_one_left() {
         let now = crate::model::now_ms();
         assert!(crate::handover::from_the_last(&s, me, now).is_some());
         assert_eq!(crate::handover::from_the_last(&s, me, now + 25 * 3_600_000), None);
+        // (the times are the cloud's on a connected machine, and its clock may be ahead)
+        assert!(crate::handover::from_the_last(&s, me, now - 3 * 60_000).unwrap().contains("it ended just now"));
     });
 }
 

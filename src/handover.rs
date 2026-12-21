@@ -27,7 +27,7 @@ pub fn asked(engine: &Engine, agent: &str, lines: &[&str], goal: &str) -> Option
 
 pub fn ago(ms: Ms) -> String {
     match ms / 60_000 {
-        0 => "just now".into(),
+        ..=0 => "just now".into(),
         m if m < 120 => format!("{m} min ago"),
         m if m < 48 * 60 => format!("{} h ago", m / 60),
         m => format!("{} days ago", m / (24 * 60)),
@@ -41,7 +41,8 @@ fn some(list: &[String], n: usize) -> String {
 }
 
 /// The last session in `me`'s folder that is over, and what it left: its human's words, its plan,
-/// its task, its files not committed. At most about 3 KB, usually a few hundred bytes. None when there was none lately, or nothing is left of it.
+/// its task, its files not committed. At most about 3 KB, usually a few hundred
+/// bytes. None when there was none lately, or nothing is left of it.
 pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
     let same_place = |a: &Agent| if me.worktree.is_some() { a.worktree == me.worktree } else { a.cwd == me.cwd };
     // (a session that goes on after a pause or a compaction knows what it was doing)
