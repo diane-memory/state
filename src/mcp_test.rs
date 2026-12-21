@@ -144,12 +144,20 @@ fn replies_are_sentences_with_the_next_step() {
     assert!(mine("state_task", json!({"action": "get", "id": id})).contains("out of time"));
     assert!(mine("state_task", json!({"action": "list", "status": "open"})).starts_with(&format!("1 task open:\n- {id} \"Add retries\"")));
     assert!(mine("state_task", json!({"action": "list", "status": "done"})).starts_with("No task is done."));
+    // what is said with a claim is kept, and a list names people, not ids
+    mine("state_task", json!({"action": "claim", "id": id, "note": "I start with the client"}));
+    assert!(theirs("state_task", json!({"action": "get", "id": id})).contains("I start with the client"));
+    assert!(theirs("state_task", json!({"action": "list", "status": "claimed"})).contains("→ claude · a"));
     assert!(call(&f, "claude", &f.a, "state_task", json!({"action": "claim", "id": "tzz"})).1, "no such task is an error");
 
     assert!(mine("state_decide", json!({"title": "Use cents", "rationale": "floats lose money"})).starts_with("Recorded as d"));
     assert!(mine("state_remember", json!({"title": "Tokens live an hour", "body": "The refresh job runs every 50 minutes.", "anchors": ["server/auth.ts"]})).starts_with("Saved as m"));
     let t = mine("state_recall", json!({"query": "tokens hour"}));
     assert!(t.contains("\"Tokens live an hour\"") && t.contains("server/auth.ts") && t.contains("50 minutes") && !t.contains("score"), "{t}");
+    // what was chosen, not only what was decided about
+    mine("state_decide", json!({"title": "Session storage", "topic": "auth.session", "choice": "redis", "rationale": "it survives restarts"}));
+    let t = theirs("state_recall", json!({"query": "session storage"}));
+    assert!(t.contains("chosen \"redis\"") && t.contains("topic \"auth.session\""), "{t}");
     assert!(mine("state_recall", json!({"query": "zebra"})).starts_with("No notes or decisions match \"zebra\""));
     assert!(mine("state_deps", json!({"resource": "server/auth.ts"})).contains("server/auth.ts"));
     let t = call(&f, "human", &f.a, "state_file", json!({"resource": "server/auth.ts"})).0;
@@ -158,6 +166,12 @@ fn replies_are_sentences_with_the_next_step() {
     // names that fit no one say who there is
     let (t, error) = call(&f, "claude", &f.a, "state_tell", json!({"to": "r7", "text": "x"}));
     assert!(error && t.contains("Working now:") && t.contains("codex"), "{t}");
+    // the supervisor reads a message whole, and its claims run their time
+    let since = f.engine.version();
+    mine("state_tell", json!({"to": "codex", "text": format!("{}the end", "word ".repeat(100))}));
+    assert!(call(&f, "human", &f.a, "state_watch", json!({"since": since, "timeout_s": 1})).0.contains("the end"));
+    let t = call(&f, "human", &f.a, "state_claim", json!({"resources": ["db:prod"]})).0;
+    assert!(t.contains("for 4 hours") && !t.contains("stop working"), "{t}");
     // scripts still get the daemon's JSON
     let v: Value = serde_json::from_str(&claude(&f, "state_claim", json!({"resources": ["db:x"], "format": "json"}))).unwrap();
     assert_eq!(v["granted"], true);
@@ -203,6 +217,17 @@ fn a_claim_on_code_is_told_as_news_not_as_a_lock() {
     assert!(f.engine.read(|s| s.conflicts.values().all(|c| c.kind != "claim_overlap")));
     let t = claude(&f, "state_sync", json!({}));
     assert!(t.contains("works on web/src/main.tsx too"), "{t}");
+    // said again while it works, it is no news
+    codex(&f, "state_claim", json!({"resources": ["web/src/main.tsx"]}));
+    assert!(!claude(&f, "state_sync", json!({})).contains("works on"));
+    // a plan for the file does not call the claim a lock either, to neither of them
+    let from = f.engine.version();
+    let t = claude(&f, "state_intend", json!({"text": "Rework the header", "resources": ["web/src/main.tsx"]}));
+    assert!(t.contains("codex · u claimed it") && !t.contains("locked"), "{t}");
+    assert!(!codex(&f, "state_sync", json!({})).contains("locked"));
+    // looking back, it finds what it was told about its own step, which no other line says
+    let t = claude(&f, "state_sync", json!({"since": from}));
+    assert!(t.contains("Others on web/src/main.tsx"), "{t}");
     // what git cannot merge is still a lock
     edit("codex", "s-codex", &f.u, "package-lock.json");
     claude(&f, "state_claim", json!({"resources": ["package-lock.json"]}));
@@ -217,17 +242,6 @@ fn a_text_that_many_tasks_share_is_shown_once() {
         let t = codex(&f, "state_task", json!({"action": "create", "title": format!("Part {i}"), "detail": "All tests pass and no TODO is left.", "assignee": "me"}));
         assert!(t.starts_with("Created t"), "{t}");
     }
-    // said again while it works, it is no news
-    codex(&f, "state_claim", json!({"resources": ["web/src/main.tsx"]}));
-    assert!(!claude(&f, "state_sync", json!({})).contains("works on"));
-    // a plan for the file does not call the claim a lock either, to neither of them
-    let from = f.engine.version();
-    let t = claude(&f, "state_intend", json!({"text": "Rework the header", "resources": ["web/src/main.tsx"]}));
-    assert!(t.contains("codex · u claimed it") && !t.contains("locked"), "{t}");
-    assert!(!codex(&f, "state_sync", json!({})).contains("locked"));
-    // looking back, it finds what it was told about its own step, which no other line says
-    let t = claude(&f, "state_sync", json!({"since": from}));
-    assert!(t.contains("Others on web/src/main.tsx"), "{t}");
     let t = claude(&f, "state_task", json!({"action": "list"}));
     assert!(t.contains("Part 2") && t.matches("no TODO is left").count() == 1, "{t}");
 }

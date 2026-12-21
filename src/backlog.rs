@@ -172,7 +172,12 @@ pub fn get(engine: &Engine, p: &Value) -> R {
 
 pub fn json_list(engine: &Engine, p: &Value) -> R {
     let st = ps(p, "status");
-    Ok(engine.read(|s| json!(s.tasks.values().filter(|t| st.map(|x| t.status == x).unwrap_or(true)).collect::<Vec<_>>())))
+    let row = |s: &State, t: &Task| {
+        let mut v = json!(t);
+        v["holder"] = json!(t.holder().map(|a| s.agent_label(a)));
+        v
+    };
+    Ok(engine.read(|s| json!(s.tasks.values().filter(|t| st.map(|x| t.status == x).unwrap_or(true)).map(|t| row(s, t)).collect::<Vec<_>>())))
 }
 
 /// What whoever takes the task needs: its text, the notes left on it, and the notes left on the

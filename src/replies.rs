@@ -151,7 +151,8 @@ fn answer(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
         "state_agent" => agent(v),
         "state_file" => file(v),
         "state_watch" => {
-            let lines = strs(v, "changes");
+            // State's own lines, whole: a message in one may be long
+            let lines: Vec<String> = arr(v, "changes").iter().filter_map(|l| l.as_str().map(str::to_string)).collect();
             let left = (v["total"].as_u64().unwrap_or(0) as usize).saturating_sub(lines.len());
             let head = format!("Version {}: {}, {} need attention.", v["version"], plural(v["total"].as_u64().unwrap_or(0) as usize, "change"), v["attention"]);
             std::iter::once(head).chain((left > 0).then(|| format!("({left} earlier ones are left out)"))).chain(lines).collect::<Vec<_>>().join("\n")
@@ -182,7 +183,9 @@ fn claim(args: &Value, v: &Value) -> String {
     let kept: Vec<String> = asked.iter().filter(|r| !code.iter().any(|c| r.trim_start_matches("./").ends_with(c.as_str()))).cloned().collect();
     let mut out = Vec::new();
     if !kept.is_empty() || code.is_empty() {
-        out.push(format!("Yours: {} ({ids}), until you finish your task, stop working or call state_release.", kept.join(", ")));
+        // an operator's claim is no lease that ends with its work: it runs its time
+        let until = if v["lease"] == false { format!("for {}, or until state_release", minutes(v["expires_in_s"].as_i64().unwrap_or(0) / 60)) } else { "until you finish your task, stop working or call state_release".into() };
+        out.push(format!("Yours: {} ({ids}), {until}.", kept.join(", ")));
     }
     if !code.is_empty() {
         out.push(format!("Noted that you work on {}{}. Git merges code, so this keeps nobody out and you need no lock: pull before you push.", code.join(", "), if kept.is_empty() { format!(" ({ids})") } else { String::new() }));
@@ -248,7 +251,7 @@ fn task(args: &Value, v: &Value) -> Result<String, String> {
         // the list by status (without one the daemon writes the text: what can be claimed now)
         _ => {
             let tasks = v.as_array().map(|a| a.as_slice()).unwrap_or(&[]);
-            let lines = tasks.iter().map(|t| format!("- {} {}{}", str(t, "id"), quote(str(t, "title")), t["assignee"].as_str().filter(|a| !a.is_empty()).map(|a| format!(" → {a}")).unwrap_or_default())).collect();
+            let lines = tasks.iter().map(|t| format!("- {} {}{}", str(t, "id"), quote(str(t, "title")), t["holder"].as_str().map(|a| format!(" → {a}")).unwrap_or_default())).collect();
             match tasks.len() {
                 0 => format!("No task is {}.", str(args, "status")),
                 n => format!("{} {}:\n{}", plural(n, "task"), str(args, "status"), rows(lines, 40).join("\n")),
@@ -272,7 +275,9 @@ fn recall(args: &Value, v: &Value) -> String {
     for d in decisions {
         let status = if ["", "active"].contains(&str(d, "status")) { String::new() } else { format!(", {}", str(d, "status").to_uppercase()) };
         let scope = strs(d, "scope");
-        out.push(format!("{} decision{}{}{status}: {}{}{}", str(d, "id"), if scope.is_empty() { String::new() } else { format!(" on {}", some(&scope, 3)) }, by(d), quote(str(d, "title")), if str(d, "rationale").is_empty() { String::new() } else { format!(", because {}", quote_to(str(d, "rationale"), 1_200)) }, seen(d)));
+        let topic = if str(d, "topic").is_empty() { String::new() } else { format!(", topic {}", quote_to(str(d, "topic"), 80)) };
+        let choice = if str(d, "choice").is_empty() { String::new() } else { format!(", chosen {}", quote(str(d, "choice"))) };
+        out.push(format!("{} decision{}{topic}{}{status}: {}{choice}{}{}", str(d, "id"), if scope.is_empty() { String::new() } else { format!(" on {}", some(&scope, 3)) }, by(d), quote(str(d, "title")), if str(d, "rationale").is_empty() { String::new() } else { format!(", because {}", quote_to(str(d, "rationale"), 1_200)) }, seen(d)));
     }
     for m in notes {
         let files = strs(m, "anchors");

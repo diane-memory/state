@@ -183,7 +183,7 @@ and `created_by` (label) instead of `claimed`. For any task, done ones included.
 task.
 
 ### `task.list`
-Params: `status` (filter). Result: array of Task.
+Params: `status` (filter). Result: array of Task, each with `holder` (label or null).
 
 ### `task.text` — caller
 Result `{text}`: the task list as short lines for an agent (informative). Asked again when nothing
