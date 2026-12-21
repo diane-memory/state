@@ -819,7 +819,8 @@ code may use it. A change that was stashed still stands.
   of its code), and the `dependency` conflict it opened is resolved unless that does. News an agent
   has not seen is also withdrawn when its own copy gets the change.
 - **[G-ROUTE-7]** A file that does not parse as a whole (half-written, or with conflict markers in
-  it) has removed none of its exports.
+  it) has removed none of its exports, also when the server starts and finds it so; a change that is
+  not committed when the server starts is no new one.
 - **[G-ROUTE-8]** The machine that holds the dependent file of an open `dependency` conflict MUST
   check it after every edit of that file, and of the changed file, in that copy
   (`conflict_checked`), and an `ok` MUST resolve the conflict. It is `ok` when the file gives what

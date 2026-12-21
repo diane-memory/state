@@ -362,8 +362,9 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
         for (k, a) in fresh {
             idx.blobs.insert(k, a);
         }
-        for (_, res, fi) in batch {
-            if let Some(base) = baseline.get(&res) {
+        for (rel, res, fi) in batch {
+            // (of a file with edits, this is the committed version: the scan looks at what is there)
+            if let Some(base) = baseline.get(&res).filter(|_| !modified.contains(&rel)) {
                 if !is_test(&res) && base.contract != fi.contract && crate::index::comparable(&base.contract, &fi.contract) {
                     let old: BTreeSet<String> = base.exports.iter().cloned().collect();
                     out.push(contract_body(agent.as_deref(), &res, &info.toplevel, &old, &fi));
@@ -442,13 +443,17 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     if new.is_none() && root.join(rel).is_file() {
         return out; // it is there and cannot be read (or is too big to look at): not deleted
     }
+    // half-written, or half-merged with conflict markers in it: an export that cannot be read is
+    // not one removed, so the file keeps what it last was (after a restart only the log knows)
+    // until it parses again
+    let broken = new.as_ref().is_some_and(|n| n.broken);
+    let logged = broken.then(|| engine.read(|s| s.files.get(&res)?.get(&info.toplevel).filter(|f| !f.exports.is_empty() && !f.exports.iter().any(|l| l.starts_with("api#"))).cloned())).flatten();
     let old_idx = {
         let mut idx = engine.index.write().unwrap();
-        // half-written, or half-merged with conflict markers in it: an export that cannot be read
-        // is not one removed, so the file keeps what it last was until it parses again
-        if let (Some(n), Some(o)) = (&mut new, idx.get(&res, &info.toplevel)) {
-            if n.broken && !o.broken && !o.exports.is_subset(&n.exports) {
-                *n = FileInfo { hash: n.hash.clone(), ..o.clone() };
+        if let (true, Some(n), Some(o)) = (broken, &mut new, idx.get(&res, &info.toplevel).filter(|o| !o.broken)) {
+            let (contract, exports) = logged.map(|f| (f.contract, f.exports.into_iter().collect())).unwrap_or_else(|| (o.contract.clone(), o.exports.clone()));
+            if !exports.is_subset(&n.exports) {
+                *n = FileInfo { hash: n.hash.clone(), contract, exports, ..o.clone() };
             }
         }
         match &new {
@@ -489,7 +494,9 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     }
     let new_contract = new.as_ref().and_then(|n| n.contract.clone());
     // nothing builds on the names in a test file (shared helpers have other names)
-    let contract_changed = !is_test(rel) && existed && old_contract.is_some() && old_contract != new_contract && crate::index::comparable(&old_contract, &new_contract);
+    // (a file that a change here deleted or emptied, and that is written again, had one)
+    let had_api = old_contract.is_some() || existed && engine.read(|s| s.changes_of(&res).any(|c| c.worktree.as_deref() == Some(info.toplevel.as_str()) && !c.removed.is_empty()));
+    let contract_changed = !is_test(rel) && existed && had_api && old_contract != new_contract && crate::index::comparable(&old_contract, &new_contract);
     if via == "sync" {
         // the new baseline, contract included, without a contract-change notice: whoever made
         // the change was reported when they made it
@@ -510,7 +517,9 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
                     })
                     .collect()
             });
-            let stashed = || git(&info.root, &["show", &format!("refs/stash:{rel}")]).is_some_and(|t| Some(index::hash_hex(t.as_bytes())) == old_hash);
+            // (the index saw the last edits of a body, the log may not have them)
+            let was = [old_hash.as_deref(), old_idx.as_ref().map(|o| o.hash.as_str())];
+            let stashed = || git(&info.root, &["show", &format!("refs/stash:{rel}")]).is_some_and(|t| was.contains(&Some(index::hash_hex(t.as_bytes()).as_str())));
             if !gone.is_empty() && !stashed() {
                 out.extend(gone);
             }

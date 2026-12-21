@@ -383,10 +383,12 @@ fn a_stash_is_no_news() {
     let f = shop("stash");
     let mut scan = crate::git::TestScanner::new();
     scan.scan(&f.engine, &f.a);
-    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    read(&f, "ua", &f.u, "src/use.ts");
     edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
-    scan.scan(&f.engine, &f.a);
     assert!(prompt(&f, "ua", &f.u).contains("login(a, b)"));
+    // (another edit of the same file soon after is not logged when its API stays)
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() { return 1 }\n");
+    scan.scan(&f.engine, &f.a);
     for (cmd, there) in [("push", false), ("pop", true)] {
         sh(Path::new(&f.a), &["-c", "user.email=t@t", "-c", "user.name=t", "stash", cmd, "-q"]);
         assert_eq!(std::fs::read_to_string(Path::new(&f.a).join("src/api.ts")).unwrap().contains("login(a, b)"), there);
@@ -489,4 +491,42 @@ fn a_change_undone_by_another_agent_is_undone() {
     let n = news(&f, "ua");
     assert!(n.len() == 1 && n[0].1.contains("was taken back: `export function login(a)` is as it was"), "{n:?}");
     assert_eq!((news(&f, "ub"), problems(&f)), (vec![], 0));
+}
+
+/// A daemon that starts anew finds a file with a change that is not committed, and one that is half
+/// merged: neither is another change, and nothing was lost.
+#[test]
+fn a_restart_changes_no_api() {
+    use crate::model::Body;
+    let mut f = shop("restart");
+    let top = Path::new(&f.a).parent().unwrap().to_path_buf();
+    edit(&f, "near", &f.a, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    let new = "export function login(a, b) {}\nexport function list() {}\n";
+    edit(&f, "ab", &f.a, "src/api.ts", new);
+    let half = format!("{} HEAD\n{new}{}\nexport function login(a) {{\n{} theirs\n", "<".repeat(7), "=".repeat(7), ">".repeat(7));
+    for (i, text) in [new, half.as_str()].into_iter().enumerate() {
+        std::fs::write(Path::new(&f.a).join("src/api.ts"), text).unwrap();
+        let (from, to) = (if i == 0 { "data-shop".to_string() } else { format!("data-{i}") }, format!("data-{}", i + 1));
+        assert!(std::process::Command::new("cp").args(["-r", &from, &to]).current_dir(&top).status().unwrap().success());
+        f.engine = crate::engine::Engine::open(&top.join(&to)).unwrap();
+        let before = f.engine.read(|s| s.version);
+        crate::git::TestScanner::new().scan(&f.engine, &f.a);
+        let said: Vec<String> = f.engine.history_after(before, 1000).iter().filter(|e| matches!(&e.body, Body::ContractChanged { .. }) || matches!(&e.body, Body::Notified { n } if n.kind != "check")).map(|e| format!("{:?}", e.body)).collect();
+        assert_eq!(said, Vec::<String>::new(), "{text}");
+    }
+}
+
+/// `rm` and a new file in its place is a change like an edit: what is there again is told.
+#[test]
+fn a_file_that_is_written_again_has_its_api_back() {
+    let f = shop("again");
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    std::fs::remove_file(Path::new(&f.a).join("src/api.ts")).unwrap();
+    crate::git::TestScanner::new().scan(&f.engine, &f.a);
+    assert!(prompt(&f, "ua", &f.u).contains("removed `export function login(a)`"));
+    assert_eq!(problems(&f), 1);
+    edit(&f, "ab", &f.a, "src/api.ts", BASE);
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].1.contains("`export function login(a)` is as it was"), "{n:?}");
+    assert_eq!(problems(&f), 0);
 }
