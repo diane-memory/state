@@ -180,6 +180,8 @@ fn a_file_that_was_adapted_is_told_from_one_that_was_not() {
     assert!(can_check(&py));
     assert_eq!(verdict(&py, "from shop import Order\nprint(o.total)", true).0, "missing");
     assert_eq!(verdict(&py, "from shop import Order\nOrder(total_cents=1)", true).0, "ok");
+    assert_eq!(verdict(&py, "from shop import Order\ndef total(o): return o.total\n", true).0, "missing");
+    assert_eq!(verdict(&py, "from shop import Order\ndef total(o): return o.total_cents\nprint(total(o))\n", true).0, "ok", "its own `total`");
     let rs = asked("rs", "pub struct Order { pub total: f64 }", "pub struct Order { pub total_cents: u64 }");
     assert_eq!(verdict(&rs, "o.total", true).0, "missing");
     assert_eq!(verdict(&rs, "o.total_cents", true).0, "ok");

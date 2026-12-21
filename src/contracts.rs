@@ -398,7 +398,9 @@ pub fn asks_nothing(removed: &[String], added: &[String], now: &[String]) -> boo
 }
 
 /// The names a file uses: its words, `f(` where one is called or built, `T{` where a record of it
-/// is written out, and `impl T` where a type names it as what it implements or extends.
+/// is written out, `impl T` where a type names it as what it implements or extends, and, to tell
+/// its own things from others' of the same name, `own f` where it declares one and `.f` where it
+/// reaches into something for one.
 pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
     // the words since `impl` or `class`, and the last word
     let (mut heads, mut last): (Vec<&str>, &str) = (Vec::new(), "");
@@ -425,7 +427,14 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
         let next = text[at..].trim_start_matches(' ').chars().next();
         // not where it is declared: `fn f(`, `struct T {`, `impl T {`, `-> T {`
         let before = text[..at - w.len()].trim_end_matches(|c| word(c) || c == ':').trim_end();
-        let declares = matches!(last, "fn" | "def" | "func" | "function" | "class" | "struct" | "enum" | "trait" | "union" | "interface") || next == Some('{') && (last == "impl" || last == "for" || before.ends_with("->"));
+        let after = |k: &[&str]| k.contains(&last) && text[..at - w.len()].trim_end().ends_with(last);
+        let own = after(&["fn", "def", "func", "function", "class", "struct", "enum", "trait", "union", "interface"]);
+        if own || after(&["let", "const", "var", "mut", "type"]) {
+            found(&format!("own {w}"));
+        } else if text[..at - w.len()].ends_with(['.', ':']) {
+            found(&format!(".{w}"));
+        }
+        let declares = own || next == Some('{') && (last == "impl" || last == "for" || before.ends_with("->"));
         if let Some(open @ ('(' | '{')) = next.filter(|_| !declares) {
             found(&format!("{w}{open}"));
         }
@@ -442,8 +451,13 @@ pub struct Uses<'a> {
 }
 
 impl Uses<'_> {
+    /// Whether it uses this name of another file: not one it has itself, unless it reaches for it.
+    fn uses(&self, n: &str) -> bool {
+        (self.has)(n) && (!(self.has)(&format!("own {n}")) || (self.has)(&format!(".{n}")))
+    }
+
     fn concerned(&self, a: &Ask) -> bool {
-        a.users.is_empty() || !self.imports && !a.users[0].starts_with('/') || a.users.iter().any(|u| (self.has)(u))
+        a.users.is_empty() || !self.imports && !a.users[0].starts_with('/') || a.users.iter().any(|u| self.uses(u))
     }
 }
 
@@ -486,7 +500,7 @@ pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
             u => ("use", u),
         };
         match &a.what {
-            What::Drop(n) if has(n) => wrong.insert(format!("still uses `{n}`")),
+            What::Drop(n) if uses.uses(n) => wrong.insert(format!("still uses `{n}`")),
             What::Drop(n) => right.insert(format!("no longer uses `{n}`")),
             _ if !uses.concerned(a) => right.insert(format!("does not {verb} `{user}`")),
             What::Give(n) if has(n) => right.insert(format!("now uses `{n}`")),
