@@ -64,6 +64,7 @@ mod syntax;
 mod up;
 mod view;
 mod wake;
+mod words;
 #[cfg(test)]
 mod e2e_test;
 #[cfg(test)]
