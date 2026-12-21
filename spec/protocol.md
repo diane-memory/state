@@ -467,7 +467,8 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
 - **[RPC-3]** Parameters that take a list of strings accept a JSON array or a comma-separated
   string; empty items are dropped.
 - **[RPC-4]** A server MUST redact secrets (API keys, tokens, passwords in recognizable form) in
-  parameters before they reach the log.
+  parameters before they reach the log, and in the lines of a file's export surface (a default
+  value such as `key = 'sk_live_…'`; types stay).
 - **[RPC-5]** A successful call's `result` MUST validate against `$defs.result` of the method's
   schema in [`schemas/methods/`](schemas/methods/). The suite validates every result it receives.
 - **[RPC-7]** A call that changes state may carry `params.call_id`, a random string of the client's

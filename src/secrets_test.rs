@@ -602,3 +602,21 @@ fn keys_after_letters_beyond_ascii_are_hidden() {
         assert!(!redact(text).contains(key), "{text:?}");
     }
 }
+/// A signature keeps its types, also of fields called password; only a value written into it goes.
+#[test]
+fn a_key_in_a_signature_is_redacted_and_its_types_are_not() {
+    let same = ["export interface LoginRequest { email: string; password: string; token?: string; apiKey: ApiKey }", "pub fn login(password: &str, token: Option<String>) -> Result<Session>", "export type Mode = 'dark' | 'light'", "def f(sep=', ', mode=\"it's\")", "fn f<'a>(x: &'a str)"];
+    for s in same {
+        assert_eq!(crate::secrets::redact_signature(s), s);
+    }
+    let key = format!("sk_live_{}", "a1B2c3D4".repeat(4));
+    let gone = [
+        (format!("export function charge(n: number, key = '{key}')"), "export function charge(n: number, key = '[redacted]')"),
+        (format!("export type T = '{key}' | 'x'"), "export type T = '[redacted]' | 'x'"),
+        ("def f(a, password='hunter2-hunter2', b=1)".into(), "def f(a, password='[redacted]', b=1)"),
+        ("def f(secret: str = \"abcdefgh1\")".into(), "def f(secret: str = \"[redacted]\")"),
+    ];
+    for (s, want) in gone {
+        assert_eq!(crate::secrets::redact_signature(&s), want);
+    }
+}

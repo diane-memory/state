@@ -23,6 +23,29 @@ pub fn redact(s: &str) -> String {
     String::from_utf8_lossy(&assemble(s.as_bytes(), &hidden(s))).into_owned()
 }
 
+/// A line of a file's public API, with the values written into it redacted: `key = 'sk_…'`. What
+/// is outside quotes stays, since `password: string` there is a type and no password.
+pub fn redact_signature(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code;
+    while let Some(open) = rest.find(['\'', '"', '`']) {
+        let quote = &rest[open..open + 1];
+        let (before, value) = (&rest[..open], &rest[open + 1..]);
+        let Some(end) = value.find(quote) else { break };
+        // the parameter a default value is for tells as much as the value: `password = '…'`
+        let name = before.trim_end().strip_suffix('=').map(|b| b.rsplit([',', '(', '{', ';', '|']).next().unwrap_or(b).trim_start()).map(|b| b.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or(b)).unwrap_or("");
+        let value = &value[..end];
+        let hidden = redact(value) != value || !name.is_empty() && !value.is_empty() && !redact(&format!("{name}={value}")).ends_with(value);
+        out.push_str(before);
+        out.push_str(quote);
+        out.push_str(if hidden { "[redacted]" } else { value });
+        out.push_str(quote);
+        rest = &rest[open + 2 + end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Every string in a JSON value, redacted in place.
 pub fn redact_json(v: &mut serde_json::Value) {
     match v {

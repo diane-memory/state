@@ -41,7 +41,9 @@ Bearer …"`, `export OPENAI_API_KEY=…`, a connection string with a password. 
 keeps from an agent's own text passes through one redactor (`src/secrets.rs`) on the agent's
 machine before it is stored or sent: tool targets (shell commands, search patterns), prompt
 goals, plan items, tool errors, commit subjects, and every string an agent sends through the
-`state_*` tools (notes, messages, decisions, tasks).
+`state_*` tools (notes, messages, decisions, tasks). In the public API State keeps of a file
+(signatures and types), the values written into it are redacted the same way: a default such as
+`key = 'sk_live_…'` goes, `password: string` stays.
 
 It replaces with `[redacted]`:
 

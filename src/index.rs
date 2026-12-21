@@ -879,7 +879,8 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
         let joined: Vec<&str> = contract.iter().map(|s| s.as_str()).collect();
         info.contract = Some(format!("{CONTRACT_SCHEME}:{}", hash_hex(joined.join("\n").as_bytes())));
     }
-    info.exports = contract;
+    // (the contract above tells a changed value from the same one, without showing it)
+    info.exports = contract.iter().map(|l| crate::secrets::redact_signature(l)).collect();
     info
 }
 
@@ -980,7 +981,8 @@ fn analyze_regex(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js: Op
         let joined: Vec<&str> = contract.iter().map(|s| s.as_str()).collect();
         info.contract = Some(hash_hex(joined.join("\n").as_bytes()));
     }
-    info.exports = contract;
+    // (the contract above tells a changed value from the same one, without showing it)
+    info.exports = contract.iter().map(|l| crate::secrets::redact_signature(l)).collect();
     info
 }
 
