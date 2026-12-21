@@ -957,7 +957,7 @@ function work() {
 const collides = w => (w.trial && w.trial.files) || [];
 function readiness(w) {
   const reasons = [];
-  if (w.dirty.length) reasons.push(`${plural(w.dirty.length, "file")} not committed`);
+  if (w.dirty.length) reasons.push(`${plural(w.dirty.length + (w.more || 0), "file")} not committed`);
   const hit = collides(w);
   if (hit.length) reasons.push(`collides with ${w.base} on ${hit.slice(0, 3).join(", ")}${hit.length > 3 ? ` and ${hit.length - 3} more` : ""}`);
   else if (w.behind && !w.trial) reasons.push(`${plural(w.behind, "commit")} behind ${w.base} — update it first`);
@@ -985,7 +985,7 @@ function branches() {
       <span class="clip">${w.agent ? esc(who(w.agent)) : `<span class="faint">—</span>`}</span>
       <span class="small">${isBase ? `<span class="faint">base</span>` : `${w.ahead ? `<span class="plus">↑${w.ahead}</span>` : `<span class="faint">↑0</span>`} ${w.behind ? `<span class="minus">↓${w.behind}</span>` : `<span class="faint">↓0</span>`}`}</span>
       <span class="small">${isBase || !w.trial ? `<span class="faint">—</span>` : collides(w).length ? `<span style="color:var(--orange)" title="${esc(collides(w).join("\n"))}">${plural(collides(w).length, "conflict")}</span>` : `<span class="faint">merges</span>`}</span>
-      <span class="small">${w.dirty.length ? `<span style="color:var(--orange)">${plural(w.dirty.length, "file")}</span>` : `<span class="faint">clean</span>`}</span>
+      <span class="small">${w.dirty.length ? `<span style="color:var(--orange)">${plural(w.dirty.length + (w.more || 0), "file")}</span>` : `<span class="faint">clean</span>`}</span>
       <span class="small">${remote(w)}</span>
       <span class="clip faint small">${esc(w.subject || "")}</span>
     </div>`; }).join("")}
@@ -1014,7 +1014,7 @@ function branchPage() {
   ${agent && openInput && openInput.item === "wc:" + agent.id ? inlineBox() : ""}
   ${w.branch !== w.base ? `<div class="banner" style="display:block"><span class="verdict ${r.length ? "check" : "ok"}">${r.length ? "Check before merging" : "Looks safe to merge"}</span>${r.length ? `<div class="muted small" style="margin-top:4px">${r.map(x => "· " + esc(x)).join("<br>")}</div>` : `<div class="muted small">Everything is committed, it merges into ${esc(b.base)} without conflicts, and no open problems involve it.</div>`}</div>` : ""}
   ${collides(w).length ? `<h2>Collides with ${esc(w.base)} <span class="n">${collides(w).length}</span></h2><div class="files">${collides(w).map(f => `<div><a class="link mono" data-file-link="${esc(f)}">${esc(f)}</a></div>`).join("")}</div><div class="faint small" style="margin-top:6px">Both changed the same lines. <span class="mono">git merge ${esc(w.base)}</span> in this branch settles it${w.trial.since ? `; first seen ${ago(w.trial.since)}` : ""}.</div>` : ""}
-  ${w.dirty.length ? `<h2>Not committed <span class="n">${w.dirty.length}</span></h2><div class="files">${w.dirty.map(f => `<div><span class="st">${esc(f.status)}</span><a class="link mono" data-file-link="${esc(f.path)}">${esc(f.path)}</a>${f.add || f.del ? `<span class="plus">+${f.add}</span><span class="minus">−${f.del}</span>` : ""}</div>`).join("")}</div>` : ""}
+  ${w.dirty.length ? `<h2>Not committed <span class="n">${w.dirty.length + (w.more || 0)}</span></h2><div class="files">${w.dirty.map(f => `<div><span class="st">${esc(f.status)}</span><a class="link mono" data-file-link="${esc(f.path)}">${esc(f.path)}</a>${f.add || f.del ? `<span class="plus">+${f.add}</span><span class="minus">−${f.del}</span>` : ""}</div>`).join("")}${w.more ? `<div class="faint">and ${w.more} more untracked files</div>` : ""}</div>` : ""}
   ${b.ahead.length ? `<h2>Its commits <span class="n">not in ${esc(b.base)} yet</span></h2>${commits(b.ahead)}` : ""}
   ${b.behind.length ? `<h2>Missing from this branch <span class="n">new in ${esc(b.base)} since it branched</span></h2>${commits(b.behind)}` : ""}
   <h2>${esc(b.base)} recently</h2>${commits(b.base_recent) || `<div class="empty">—</div>`}`;
@@ -1562,7 +1562,7 @@ function webmcpTools() {
        if (!w) return textOut(`No branch matches. Known: ${S.worktrees.map(x => x.branch).join(", ")}`);
        await navigate("#branch/" + encodeURIComponent(w.path)); said("opened " + w.branch);
        const r = readiness(w), b = BRANCH || {};
-       return textOut([`${w.branch} — ${w.branch === w.base ? "base branch" : r.length ? "check before merging: " + r.join("; ") : "looks safe to merge"}`, `${w.ahead} ahead of ${w.base}, ${w.behind} behind; ${w.dirty.length} uncommitted file(s).`, ...(b.ahead || []).map(c => `commit ${c.sha.slice(0, 7)} ${c.subject}`)].join("\n"), {worktree: w, log: b}); }},
+       return textOut([`${w.branch} — ${w.branch === w.base ? "base branch" : r.length ? "check before merging: " + r.join("; ") : "looks safe to merge"}`, `${w.ahead} ahead of ${w.base}, ${w.behind} behind; ${w.dirty.length + (w.more || 0)} uncommitted file(s).`, ...(b.ahead || []).map(c => `commit ${c.sha.slice(0, 7)} ${c.subject}`)].join("\n"), {worktree: w, log: b}); }},
     {name: "open_file", title: "Open a file", annotations: RO,
      description: "Open everything about one file across agents and branches: who edits or reads it, who depends on it, its public API, versions per branch, decisions and notes, history.",
      inputSchema: {type: "object", properties: {path: {type: "string", description: "repo-relative path, e.g. server/auth.ts"}}, required: ["path"]},

@@ -546,7 +546,7 @@ pub fn attention_items(engine: &Engine) -> Vec<Value> {
                     if latest && !busy && !w.dirty.is_empty() && now - a.last_seen > 10 * 60_000 && !woke.as_ref().map(|r| r.status == "running").unwrap_or(false) {
                         let last = woke.filter(|r| !r.report.is_empty()).map(|r| format!(" Last time it was woken it said: {}", crate::reactor::clip(&r.report, 240))).unwrap_or_default();
                         out.push((2, a.last_seen, json!({"id": format!("dirty:{}", a.id), "kind": "Uncommitted work", "severity": "info",
-                            "title": format!("{} stopped with {} uncommitted file{} on {}", label(&a.id), w.dirty.len(), if w.dirty.len() == 1 { "" } else { "s" }, w.branch),
+                            "title": format!("{} stopped with {} uncommitted file{} on {}", label(&a.id), w.dirty.len() + w.more as usize, if w.dirty.len() == 1 { "" } else { "s" }, w.branch),
                             "detail": format!("{}. Commit it, or look at it first.{last}", w.dirty.iter().take(5).map(|d| d.path.clone()).collect::<Vec<_>>().join(", ")), "agents": [a.id], "resources": [], "since": a.last_seen,
                             "actions": [wake_act("Wake it to commit", &a.id, &format!("You stopped with uncommitted changes on {}. Review them, commit with a clear message (or explain why not), then report what is left.", w.branch)), open_act("See changes", "diff", &w.path)]})));
                     }

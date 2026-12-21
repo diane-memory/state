@@ -938,7 +938,7 @@ pub fn describe(s: &State, ev: &Event) -> String {
             }
         }
         Body::EdgeSet { edge, removed } => format!("{} {} {}{}", short(&edge.from), if *removed { "no longer depends on" } else { "depends on" }, short(&edge.to), if edge.by.is_empty() { String::new() } else { format!(" (said {})", who(&edge.by)) }),
-        Body::WorktreeState { wt } => format!("{} ({}): {} uncommitted file(s)", wt.name, wt.branch, wt.dirty.len()),
+        Body::WorktreeState { wt } => format!("{} ({}): {} uncommitted file(s)", wt.name, wt.branch, wt.dirty.len() + wt.more as usize),
         Body::Commit { commit } => format!("{} committed on {}: {}", commit.agent.as_deref().map(who).unwrap_or(commit.author.clone()), commit.branch, quote(&commit.subject)),
         Body::ConflictOpened { conflict } => format!("Problem: {}", line(&conflict.title, crate::words::SHORT)),
         Body::ConflictJoined { id, agent } => format!("{} joined the problem {}", who(agent), conflict(id)),

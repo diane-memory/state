@@ -31,7 +31,7 @@ left. A server MAY keep only the newest notes (State: 50, dropping its own first
 
 **Edge** `{from, rel, to, by (opt "")}`: a declared dependency, `rel` usually `depends_on` or `uses`.
 
-**Worktree** `{path, repo, name, branch, head, subject, dirty: [{path, status, add, del}], agent (opt), updated, base (opt ""), ahead (opt 0), behind (opt 0), origin (opt ""), upstream (opt ""), unpushed (opt 0), unpulled (opt 0), trial (opt): {files, since (opt 0)}}`.
+**Worktree** `{path, repo, name, branch, head, subject, dirty: [{path, status, add, del}], agent (opt), updated, base (opt ""), ahead (opt 0), behind (opt 0), origin (opt ""), upstream (opt ""), unpushed (opt 0), unpulled (opt 0), trial (opt): {files, since (opt 0)}, more (opt 0)}`. `dirty` lists the uncommitted files; `more` counts those it leaves out: a server MAY leave out untracked files that no agent touched.
 
 **Commit** `{sha, repo, worktree, branch, subject, author, ts, files, agent (opt)}`.
 

@@ -490,6 +490,11 @@ pub fn observe_read(engine: &Engine, agent: &str, info: &GitInfo, rel: &str) -> 
 
 // ---------------------------------------------------------------- scanner
 
+/// How many untracked files that no agent touched a worktree's state lists by name.
+const UNTRACKED_LISTED: u32 = 100;
+/// How often a worktree's state is logged again when only the line counts in it moved.
+const LINES_EVERY: Ms = 30_000;
+
 struct WtScan {
     info: GitInfo,
     head: String,
@@ -901,8 +906,8 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
                 }
             }
         }
-        if !bodies.is_empty() {
-            let _ = engine.commit("git", None, std::mem::take(&mut bodies));
+        if !bodies.is_empty() && engine.commit("git", None, std::mem::take(&mut bodies)).is_err() {
+            return;
         }
         if let Some(out) = git(&root, &["diff", "--no-renames", "--name-only", &w.head, &head]) {
             check.extend(out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
@@ -920,13 +925,24 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
         bodies.extend(observe_write(engine, who.as_deref(), &w.info, rel, via));
     }
 
-    let dirty: Vec<DirtyFile> = files
+    let mut dirty: Vec<DirtyFile> = files
         .iter()
         .map(|(p, st)| {
             let (a, d) = stats.get(p).copied().unwrap_or((0, 0));
             DirtyFile { path: p.clone(), status: st.clone(), add: a, del: d }
         })
         .collect();
+    // build output that nobody ignored may be thousands of files: those no agent touched are
+    // counted, not listed, past the first hundred
+    let (mut others, all) = (0, dirty.len());
+    engine.read(|s| {
+        dirty.retain(|f| {
+            let other = f.status == "??" && !s.touches.contains_key(&file_res(&w.info.repo, &f.path));
+            others += other as u32;
+            !other || others <= UNTRACKED_LISTED
+        })
+    });
+    let more = (all - dirty.len()) as u32;
     let name = Path::new(&dir).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     // what the merge into the base would give (found by `try_merges`, beside this scan). Another
     // branch in the same folder starts over.
@@ -946,12 +962,15 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
             (None, before) => before,
         }
     };
+    let rest = |o: &Worktree| o.head != head || o.branch != branch || o.more != more || (agent.is_some() && o.agent != agent) || o.ahead != ahead || o.behind != behind || o.base != base || o.upstream != upstream || o.unpushed != unpushed || o.unpulled != unpulled || o.trial != trial;
     let changed = engine.read(|s| match s.worktrees.get(&dir) {
-        Some(o) => o.head != head || o.branch != branch || o.dirty != dirty || (agent.is_some() && o.agent != agent) || o.ahead != ahead || o.behind != behind || o.base != base || o.upstream != upstream || o.unpushed != unpushed || o.unpulled != unpulled || o.trial != trial,
+        // while someone types, the line counts of the same files are news once in a while
+        Some(o) if o.dirty != dirty && now - o.updated < LINES_EVERY && o.dirty.iter().map(|f| (&f.path, &f.status)).eq(dirty.iter().map(|f| (&f.path, &f.status))) => rest(o),
+        Some(o) => o.dirty != dirty || rest(o),
         None => true,
     });
     if changed {
-        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: started, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial } });
+        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: started, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial, more } });
     }
     // what could not be recorded is news again for the next scan
     if !bodies.is_empty() && engine.commit("git", None, bodies).is_err() {

@@ -70,7 +70,7 @@ DEFS = {
     "Trial": obj({"files": arr()}, {"since": I}),
     "Worktree": obj(
         {"path": S, "repo": S, "name": S, "branch": S, "head": S, "subject": S, "dirty": arr(ref("DirtyFile")), "updated": I},
-        {"agent": opt(S), "base": S, "ahead": I, "behind": I, "origin": S, "upstream": S, "unpushed": I, "unpulled": I, "trial": opt(ref("Trial"))},
+        {"agent": opt(S), "base": S, "ahead": I, "behind": I, "origin": S, "upstream": S, "unpushed": I, "unpulled": I, "trial": opt(ref("Trial")), "more": I},
     ),
     "Commit": obj({"sha": S, "repo": S, "worktree": S, "branch": S, "subject": S, "author": S, "ts": I, "files": arr()}, {"agent": opt(S)}),
     "Conflict": obj(

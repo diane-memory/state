@@ -594,6 +594,13 @@ pub struct Worktree {
     /// the merge into `base`, tried without making it; None = not tried (yet)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<Trial>,
+    /// uncommitted files that `dirty` does not list: untracked ones no agent touched, past a limit
+    #[serde(default, skip_serializing_if = "none")]
+    pub more: u32,
+}
+
+fn none(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What merging a worktree into its base would give, uncommitted work included.

@@ -224,6 +224,24 @@ fn work_that_was_there_before_the_session_is_not_its_own() {
 }
 
 #[test]
+fn a_folder_full_of_build_output_does_not_fill_the_log() {
+    let mut l = lab("output", &["w"]);
+    run(Path::new(&l.dir("w")), "mkdir out && for i in $(seq 300); do echo $i > out/$i.txt; done");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    l.start("ana", "w");
+    for i in 0..5 {
+        l.sh("ana", "w", &format!("echo {i} >> src/page.js && echo {i} > zz.txt"));
+    }
+    let wts: Vec<_> = l.events().into_iter().filter_map(|b| if let Body::WorktreeState { wt } = b { Some(wt) } else { None }).collect();
+    let last = l.engine.read(|s| s.worktrees[&l.dir("w")].clone());
+    // what agents touch is always listed, the rest up to a limit; the count is whole
+    assert!(["src/page.js", "zz.txt"].iter().all(|f| last.dirty.iter().any(|d| d.path == *f)));
+    assert!(last.dirty.len() <= 102 && last.dirty.len() + last.more as usize == 302, "{} and {}", last.dirty.len(), last.more);
+    // five edits of the same two files: one state when they appeared, not one for every line
+    assert!(wts.len() <= 3, "{}", wts.len());
+}
+
+#[test]
 fn an_agent_quiet_for_long_still_owns_its_edits() {
     let mut l = lab("quiet", &["w"]);
     l.start("ana", "w");
