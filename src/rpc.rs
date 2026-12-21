@@ -477,7 +477,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 }
                 stories.into_iter().rev().filter(|x| x.4).map(|(_, ts, head, kids, _)| {
                     let hhmm = { let secs = ts / 1000; format!("{:02}:{:02} UTC", (secs / 3600) % 24, (secs / 60) % 60) };
-                    if kids.is_empty() { format!("- {hhmm} {head}") } else { format!("- {hhmm} {head}\n    → {}", crate::replies::rows(told_once(&kids).iter().map(|k| crate::reactor::clip(k, 240)).collect(), 4).join("\n    → ")) }
+                    if kids.is_empty() { format!("- {hhmm} {head}") } else { format!("- {hhmm} {head}\n    → {}", crate::replies::rows(told_once(&kids).iter().map(|k| crate::reactor::clip(k, 200)).collect(), 3).join("\n    → ")) }
                 }).collect::<Vec<_>>()
             });
             let url = format!("{}/#activity", dashboard_url());

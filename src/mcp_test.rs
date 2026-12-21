@@ -189,3 +189,14 @@ fn a_claim_on_code_is_told_as_news_not_as_a_lock() {
     let t = codex(&f, "state_sync", json!({}));
     assert!(t.contains("[check]") && t.contains("locked package-lock.json"), "{t}");
 }
+
+#[test]
+fn a_text_that_many_tasks_share_is_shown_once() {
+    let f = fixture("mcp-shared-detail");
+    for i in 0..3 {
+        let t = codex(&f, "state_task", json!({"action": "create", "title": format!("Part {i}"), "detail": "All tests pass and no TODO is left.", "assignee": "me"}));
+        assert!(t.starts_with("Created t"), "{t}");
+    }
+    let t = claude(&f, "state_task", json!({"action": "list"}));
+    assert!(t.contains("Part 2") && t.matches("no TODO is left").count() == 1, "{t}");
+}

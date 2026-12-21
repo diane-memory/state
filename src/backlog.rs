@@ -324,6 +324,7 @@ pub fn list_text(engine: &Engine, agent: &str) -> String {
         let mut can = vec![];
         let mut waits = vec![];
         let mut taken = vec![];
+        let mut told = std::collections::HashSet::new();
         let mut mine = vec![];
         let mut done = 0;
         for t in ts {
@@ -331,9 +332,10 @@ pub fn list_text(engine: &Engine, agent: &str) -> String {
                 "done" | "cancelled" => done += 1,
                 "claimed" if t.assignee.as_deref() == Some(agent) => mine.push(format!("- {} {}", t.id, quote(&t.title))),
                 // work under way elsewhere is what your own change may have to fit: say what it is
+                // (once: a text that many tasks share says nothing about each)
                 "claimed" => {
                     let what = t.detail.split(" Files:").next().unwrap_or("").trim();
-                    let what = if what.is_empty() || what == t.title { String::new() } else { format!(": {}", quote_to(what, 110)) };
+                    let what = if what.is_empty() || what == t.title || !told.insert(what) { String::new() } else { format!(": {}", quote_to(what, 110)) };
                     taken.push(format!("- {} {} → {}{what}", t.id, quote(&t.title), t.assignee.as_deref().map(|a| s.agent_label(a)).unwrap_or_default()))
                 }
                 _ => {

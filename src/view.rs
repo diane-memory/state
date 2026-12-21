@@ -899,7 +899,7 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
                     parts.push(format!("decided {}", crate::words::quote(x)));
                 }
                 for x in a.notes.iter().take(2) {
-                    parts.push(format!("noted: {x}"));
+                    parts.push(format!("noted {}", crate::words::quote(x)));
                 }
                 for x in a.commits.iter().take(3) {
                     parts.push(format!("committed {}", crate::words::quote(x)));
