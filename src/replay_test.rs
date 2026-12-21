@@ -35,7 +35,7 @@ fn apply_reads_nothing_but_the_state_and_the_event() {
     // apply calls no free function of another module (its own in model.rs, such as
     // `unacked_by_key`, are under the checks below), only methods of containers and constructors,
     // and the lock table's rules in `locktable.rs`, which Rattle proves total and pure (the table's
-    // own steps, `acquire`, `release`, `renew` and `wait`, are its methods), a task's `add_note` and `contracts.rs`,
+    // own steps, `acquire`, `release`, `renew` and `wait`, are its methods), a task's `add_note` and `take`, and `contracts.rs`,
     // functions of two lists of strings that call nothing outside themselves
     assert!(!CONTRACTS.contains("crate::") && !CONTRACTS.replace("use super::", "").contains("super::"), "contracts.rs calls out");
     let calls: Vec<&str> = apply.match_indices("crate::").map(|(i, _)| &apply[i..(i + 40).min(apply.len())]).filter(|c| !c.starts_with("crate::locktable::") && !c.starts_with("crate::contracts::")).collect();
@@ -352,7 +352,7 @@ fn record_the_replay_log() {
     let bodies = vec![
         Body::ClaimRenewed { id: claim.0.clone(), agent: a0.clone(), expires: now + 900_000 },
         Body::ClaimBlocked { agent: a1.clone(), claim: claim.0.clone(), resource: claim.1.clone() },
-        Body::TaskChanged { id: task.clone(), status: Some("claimed".into()), assignee: Some(a1.clone()), note: None, by: a1.clone() },
+        Body::TaskChanged { id: task.clone(), status: Some("claimed".into()), assignee: Some(a1.clone()), note: None, edit: None, by: a1.clone() },
         Body::DecisionStatus { id: decision, status: "superseded".into(), by: Some("human".into()) },
         Body::MemoryConfirmed { id: memory.clone(), agent: a1.clone(), anchors: vec![Anchor { resource: files[0].into(), contract: None, hash: None }] },
         Body::MemoryStatus { id: memory, status: "stale".into(), reason: "the API changed".into(), anchors: None },

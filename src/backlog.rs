@@ -8,16 +8,81 @@ use crate::words::{quote, quote_to};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+/// The fields `task.create` and `task.update` take, beside those that say who calls (and through
+/// what). A field State would drop is refused by name: an agent told "ok" would believe that what
+/// it wrote there reaches the next one.
+fn only_known(p: &Value, own: &[&str]) -> Result<(), String> {
+    const CALLER: &[&str] = &["agent", "kind", "cwd", "process", "session", "by", "action", "wait_s", "idem", "targets"];
+    let text = ["id", "title", "detail", "status", "assignee", "note"];
+    for (k, v) in p.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+        if CALLER.contains(&k.as_str()) {
+            continue;
+        }
+        if !own.contains(&k.as_str()) {
+            return Err(format!("a task has no '{}': nothing was changed. It takes {}; what does not fit goes in 'note'.", crate::words::line(k, 40), own.join(", ")));
+        }
+        if text.contains(&k.as_str()) && !v.is_string() {
+            return Err(format!("'{k}' must be text: nothing was changed"));
+        }
+    }
+    Ok(())
+}
+
+/// Agents name each other by label ("claude · r3") or themselves ("me"): the id, or the task
+/// belongs to nobody State can follow.
+fn named_agent(engine: &Engine, me: &str, name: &str) -> Result<String, String> {
+    if name == "me" || name == "self" || name == me {
+        return Ok(me.to_string());
+    }
+    engine
+        .read(|s| if s.agents.contains_key(name) || crate::reactor::is_operator(name) { Some(name.to_string()) } else { s.agents.keys().find(|k| s.agent_label(k) == name).cloned() })
+        .ok_or_else(|| format!("no agent {name}: give its id or name from state_overview, or \"me\""))
+}
+
+/// The tasks a task waits for: each must exist, or it would wait for nothing, and none may wait
+/// for the task itself (`id`), or neither would ever start.
+fn check_deps(s: &State, id: &str, deps: &[String]) -> Result<(), String> {
+    if let Some(d) = deps.iter().find(|d| !s.tasks.contains_key(*d)) {
+        let mut open: Vec<&Task> = s.tasks.values().filter(|t| !matches!(t.status.as_str(), "done" | "cancelled")).collect();
+        open.sort_by_key(|t| std::cmp::Reverse(t.created));
+        let some: Vec<String> = open.iter().take(8).map(|t| format!("{} {}", t.id, quote_to(&t.title, 60))).collect();
+        return Err(format!("no task {}: deps takes the ids that action=create answered{}", crate::words::line(d, 60), if some.is_empty() { ". Create that task first".into() } else { format!(", such as {}", some.join(", ")) }));
+    }
+    let mut todo: Vec<&str> = deps.iter().map(|d| d.as_str()).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(d) = todo.pop() {
+        if d == id {
+            return Err(format!("{id} would wait for itself through {}", deps.join(", ")));
+        }
+        if seen.insert(d) {
+            todo.extend(s.tasks.get(d).into_iter().flat_map(|t| &t.deps).map(|d| d.as_str()));
+        }
+    }
+    Ok(())
+}
+
+/// Which of `deps` are not done yet.
+fn undone<'a>(s: &State, deps: &'a [String]) -> Vec<&'a str> {
+    deps.iter().filter(|d| s.tasks.get(*d).map(|x| x.status != "done").unwrap_or(false)).map(|d| d.as_str()).collect()
+}
+
 pub fn create(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
+    only_known(p, &["title", "detail", "assignee", "status", "deps", "resources", "note"])?;
+    let title = req(p, "title")?.to_string();
+    let assignee = ps(p, "assignee").map(|a| named_agent(engine, &agent, a)).transpose()?;
     let deps = list(p, "deps");
-    let blocked = engine.read(|s| deps.iter().any(|d| s.tasks.get(d).map(|t| t.status != "done").unwrap_or(false)));
+    let blocked = engine.read(|s| check_deps(s, "", &deps).map(|_| !undone(s, &deps).is_empty()))?;
+    let status = if blocked { "blocked" } else if assignee.is_some() { "claimed" } else { "open" };
+    if let Some(st) = ps(p, "status").filter(|st| *st != status) {
+        return Err(format!("this task would be {status}, not {}: nothing was created. Leave 'status' out, then change it with task.update.", quote_to(st, 20)));
+    }
     let task = Task {
         id: String::new(),
-        title: req(p, "title")?.to_string(),
+        title,
         detail: ps(p, "detail").unwrap_or("").to_string(),
-        status: if blocked { "blocked".into() } else if ps(p, "assignee").is_some() { "claimed".into() } else { "open".into() },
-        assignee: ps(p, "assignee").map(|s| s.to_string()),
+        status: status.into(),
+        assignee,
         created_by: agent.clone(),
         deps,
         resources: res_list(engine, &agent, p, "resources"),
@@ -46,12 +111,12 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
             why = format!("task is {}{}", t.status, t.assignee.as_ref().map(|a| format!(" by {}", s.agent_label(a))).unwrap_or_default());
             return vec![];
         }
-        let undone: Vec<&String> = t.deps.iter().filter(|d| s.tasks.get(*d).map(|x| x.status != "done").unwrap_or(false)).collect();
+        let undone = undone(s, &t.deps);
         if !undone.is_empty() {
-            why = format!("waiting on {}", undone.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+            why = format!("waiting on {}", undone.join(", "));
             return vec![];
         }
-        vec![Body::TaskChanged { id: id.clone(), status: Some("claimed".into()), assignee: Some(agent.clone()), note: None, by: agent.clone() }]
+        vec![Body::TaskChanged { id: id.clone(), status: Some("claimed".into()), assignee: Some(agent.clone()), note: None, edit: None, by: agent.clone() }]
     })?;
     if ev.is_empty() {
         return Ok(json!({"claimed": false, "reason": why}));
@@ -160,15 +225,19 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
             return Err(format!("bad status {st}"));
         }
     }
-    // agents name each other by label ("claude · r3") or themselves ("me"): store the id,
-    // or the task belongs to nobody State can follow
+    only_known(p, &["id", "title", "detail", "assignee", "status", "deps", "resources", "note"])?;
     let named = match ps(p, "assignee") {
         _ if status.as_deref() == Some("open") => Some(String::new()),
         None => None,
-        Some("") => Some(String::new()),
-        Some("me" | "self") => Some(agent.clone()),
-        Some(a) => Some(engine.read(|s| if s.agents.contains_key(a) || crate::reactor::is_operator(a) { Some(a.to_string()) } else { s.agents.keys().find(|k| s.agent_label(k) == a).cloned() }).ok_or_else(|| format!("no agent {a}: give its id or name from state_overview, or \"me\""))?),
+        Some(a) => Some(named_agent(engine, &agent, a)?),
     };
+    let edit = TaskEdit {
+        title: ps(p, "title").map(|t| t.to_string()),
+        detail: ps(p, "detail").map(|t| t.to_string()),
+        deps: p.get("deps").filter(|d| !d.is_null()).map(|_| list(p, "deps")),
+        resources: p.get("resources").filter(|r| !r.is_null()).map(|_| res_list(engine, &agent, p, "resources")),
+    };
+    let edits = edit.title.is_some() || edit.detail.is_some() || edit.deps.is_some() || edit.resources.is_some();
     // decided and recorded in one step, so two agents can't both finish or take the task
     let (mut why, mut freed) = (String::new(), 0);
     let ev = engine.commit_if(&agent, |s| {
@@ -182,15 +251,22 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
             None if status.as_deref() == Some("claimed") && holder.is_none() => Some(agent.clone()),
             n => n.clone(),
         };
+        let deps = edit.deps.as_ref().unwrap_or(&t.deps);
+        if let Err(e) = check_deps(s, &id, edit.deps.as_deref().unwrap_or(&[])) {
+            why = e;
+            return vec![];
+        }
+        let waits = undone(s, deps);
         let asked = crate::tasks::Asked {
             status: &t.status,
             held: holder.is_some() && (t.status == "claimed" || t.status == "blocked"),
             mine: holder.as_ref().map(|h| s.same_family(h, &agent)).unwrap_or(false),
             created: s.same_family(&t.created_by, &agent),
             operator: crate::reactor::is_operator(&agent),
-            ready: t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true)),
+            ready: waits.is_empty(),
             to: status.as_deref(),
-            names_holder: assignee.is_some(),
+            // what a task says changes by the same rule as who holds it
+            names_holder: assignee.is_some() || edits,
             held_after: match &assignee {
                 Some(a) => !a.is_empty(),
                 None => holder.is_some(),
@@ -205,12 +281,11 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
             } else if t.status == "done" {
                 format!("{id} is done: a done task stays done. Create a new task for what is left.")
             } else if asked.held && !asked.mine && !asked.created && !asked.operator {
-                format!("{id} is held by {}: only it, {}, the human or the supervisor can end it or give it to someone else. You can add a note.", label(&holder), s.agent_label(&t.created_by))
+                format!("{id} is held by {}: only it, {}, the human or the supervisor can end it, change it or give it to someone else. You can add a note.", label(&holder), s.agent_label(&t.created_by))
             } else if !asked.held_after {
                 format!("a claimed task needs someone to hold it: give assignee \"me\" or an agent id")
             } else {
-                let undone: Vec<&str> = t.deps.iter().filter(|d| s.tasks.get(*d).map(|x| x.status != "done").unwrap_or(false)).map(|d| d.as_str()).collect();
-                format!("{id} is waiting on {}", undone.join(", "))
+                format!("{id} is waiting on {}", waits.join(", "))
             };
             return vec![];
         }
@@ -224,7 +299,13 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
             _ => vec![],
         };
         freed = release.len();
-        let mut bodies = vec![Body::TaskChanged { id: id.clone(), status: status.clone(), assignee, note: ps(p, "note").map(|s| s.to_string()), by: agent.clone() }];
+        // new dependencies decide whether a task nobody works on can start
+        let status = status.clone().or_else(|| match t.status.as_str() {
+            "open" if edit.deps.is_some() && !waits.is_empty() => Some("blocked".to_string()),
+            "blocked" if edit.deps.is_some() && waits.is_empty() && !undone(s, &t.deps).is_empty() => Some("open".to_string()),
+            _ => None,
+        });
+        let mut bodies = vec![Body::TaskChanged { id: id.clone(), status, assignee, note: ps(p, "note").map(|s| s.to_string()), edit: edits.then(|| edit.clone()), by: agent.clone() }];
         bodies.extend(release);
         bodies
     })?;

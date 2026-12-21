@@ -134,7 +134,7 @@ pub fn summarize(s: &State, events: &[Arc<Event>], me: Option<&str>) -> Vec<(Lev
     };
     for e in events {
         match &e.body {
-            Body::TaskChanged { id, status: Some(st), by, assignee, note } => {
+            Body::TaskChanged { id, status: Some(st), by, assignee, note, .. } => {
                 let title = s.tasks.get(id).map(|t| t.title.clone()).unwrap_or_else(|| id.clone());
                 let a = assignee.clone().or_else(|| s.tasks.get(id).and_then(|t| t.assignee.clone())).unwrap_or_else(|| by.clone());
                 if mine(by) {

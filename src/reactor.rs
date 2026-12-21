@@ -583,13 +583,14 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             }
         }
-        Body::TaskChanged { id, status, assignee, note, by, .. } => {
+        Body::TaskChanged { id, status, assignee, note, edit, by } => {
             // whoever holds the task hears what another did to it
             if let Some((t, holder)) = s.tasks.get(id).and_then(|t| t.holder().map(|h| (t, h))).filter(|(_, h)| by != "system" && by != "reactor" && !s.same_family(h, by) && live(s, h)) {
                 let ended = status.as_deref().filter(|st| ["done", "cancelled"].contains(st));
                 let what = match (ended, assignee.as_deref() == Some(holder), note) {
                     (Some(st), ..) => Some(("high", format!("marked your task {id} {st}"))),
                     (_, true, _) => Some(("warn", format!("gave you task {id}"))),
+                    _ if edit.is_some() => Some(("warn", format!("changed what your task {id} says (state_task action=get)"))),
                     (_, _, Some(_)) => Some(("warn", format!("left a note on your task {id}"))),
                     _ => None,
                 };
@@ -605,7 +606,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         let ready = t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true));
                         if ready {
                             if t.status == "blocked" {
-                                out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: None, note: None, by: "reactor".into() });
+                                out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: None, note: None, edit: None, by: "reactor".into() });
                             }
                             let who: Vec<String> = match &t.assignee {
                                 Some(a) => vec![a.clone()],
@@ -725,11 +726,11 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             for t in s.tasks.values() {
                 if t.status == "claimed" && t.assignee.as_deref() == Some(agent.as_str()) {
                     if let Some(lead) = lead {
-                        out.push(Body::TaskChanged { id: t.id.clone(), status: None, assignee: Some(lead.id.clone()), note: None, by: "system".into() });
+                        out.push(Body::TaskChanged { id: t.id.clone(), status: None, assignee: Some(lead.id.clone()), note: None, edit: None, by: "system".into() });
                         out.push(notify(&lead.id, "task_yours", "warn", format!("Your subagent {} stopped with task {} ({}) still claimed: it is yours now. Mark it done if it is, or finish it.", s.agent_label(agent), t.id, t.title), vec![], format!("task-yours:{}", t.id)));
                         continue;
                     }
-                    out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: Some(String::new()), note: Some(format!("reopened: {} ended before finishing it", s.agent_label(agent))), by: "system".into() });
+                    out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: Some(String::new()), note: Some(format!("reopened: {} ended before finishing it", s.agent_label(agent))), edit: None, by: "system".into() });
                 }
             }
         }

@@ -914,6 +914,48 @@ fn a_note_on_a_task_reaches_whoever_takes_it_next() {
     assert!(call("task.get", json!({"agent": codex, "id": fix}))["notes"].to_string().contains(&"x".repeat(9_000)));
 }
 
+/// "ok" to an update means all of it was kept: what a task says can be changed, by whoever may
+/// change who holds it, and a field State does not know is refused by name.
+#[test]
+fn an_update_keeps_all_it_was_given_or_says_what_it_does_not_take() {
+    let f = fixture("edit");
+    let e = &f.engine;
+    let (claude, codex) = (crate::hooks::agent_id("claude", "s-claude"), codex_id());
+    let call = |m: &str, p: serde_json::Value| crate::rpc::call(e, m, &p);
+    let new = |p: serde_json::Value| call("task.create", p).unwrap()["id"].as_str().unwrap().to_string();
+    let task = |id: &str| e.read(|s| s.tasks[id].clone());
+    let build = new(json!({"agent": claude, "title": "build"}));
+    let fix = new(json!({"agent": claude, "title": "fix", "detail": "OLD"}));
+    // a planner that learns the ids only now chains the tasks, a reviewer writes the findings in
+    call("task.update", json!({"agent": claude, "id": fix, "detail": "F1: rounding", "deps": [build], "resources": ["web/src/main.tsx"]})).unwrap();
+    let t = task(&fix);
+    assert_eq!((t.detail.as_str(), t.status.as_str(), &t.deps, t.title.as_str()), ("F1: rounding", "blocked", &vec![build.clone()], "fix"));
+    assert!(t.resources[0].ends_with("web/src/main.tsx"), "{t:?}");
+    assert_eq!(call("task.claim", json!({"agent": codex, "id": fix})).unwrap()["claimed"], json!(false));
+    call("task.update", json!({"agent": claude, "id": fix, "deps": []})).unwrap();
+    assert_eq!(task(&fix).status, "open", "it waits for nothing any more");
+    // no words are lost in silence
+    for (p, says) in [(json!({"notes": "x"}), "notes"), (json!({"note": {"a": 1}}), "note"), (json!({"deps": ["T1-build"]}), "T1-build"), (json!({"deps": [fix]}), "wait for itself")] {
+        let mut q = p.clone();
+        q["agent"] = json!(claude);
+        q["id"] = json!(fix);
+        let err = call("task.update", q).unwrap_err();
+        assert!(err.contains(says), "{p}: {err}");
+    }
+    call("task.update", json!({"agent": claude, "id": build, "deps": [fix]})).unwrap();
+    assert!(call("task.update", json!({"agent": claude, "id": fix, "deps": [build]})).unwrap_err().contains("wait for itself"));
+    let err = call("task.create", json!({"agent": claude, "title": "x", "deps": ["T1-build"]})).unwrap_err();
+    assert!(err.contains("no task T1-build") && err.contains(&fix), "it names tasks that exist: {err}");
+    // what a held task says is its holder's and its creator's to change, and the holder hears it
+    call("task.claim", json!({"agent": codex, "id": fix})).unwrap();
+    let other = json!({"agent": "claude-other", "id": fix, "detail": "mine now"});
+    assert!(call("task.update", other).unwrap_err().contains("add a note"));
+    call("task.update", json!({"agent": claude, "id": fix, "detail": "F1, F2"})).unwrap();
+    assert!(e.read(|s| s.notifications.values().any(|n| n.agent == codex && n.text.contains("changed what your task"))));
+    call("task.update", json!({"agent": codex, "id": fix, "status": "done"})).unwrap();
+    assert!(call("task.update", json!({"agent": claude, "id": fix, "detail": "F3"})).is_err(), "a done task stays as it was done");
+}
+
 #[test]
 fn a_problem_that_cleared_before_anyone_heard_of_it_is_taken_back() {
     use crate::model::*;
@@ -985,6 +1027,12 @@ fn a_task_assigned_by_label_belongs_to_that_agent() {
     crate::rpc::call(&f.engine, "task.update", &json!({"agent": codex, "id": t, "status": "claimed", "assignee": label})).unwrap();
     assert_eq!(f.engine.read(|s| s.tasks[&t].assignee.clone()), Some(codex.clone()));
     assert!(crate::rpc::call(&f.engine, "task.update", &json!({"agent": codex, "id": t, "assignee": "nobody"})).is_err());
+    // a task made for someone is that agent's too, whichever way it is named
+    let claude = crate::hooks::agent_id("claude", "s-claude");
+    let new = |to: &str| crate::rpc::call(&f.engine, "task.create", &json!({"agent": claude, "title": "y", "assignee": to})).map(|t| f.engine.read(|s| s.tasks[t["id"].as_str().unwrap()].assignee.clone()));
+    assert_eq!((new("me").unwrap(), new(&f.engine.read(|s| s.agent_label(&codex))).unwrap()), (Some(claude.clone()), Some(codex.clone())));
+    assert!(f.engine.read(|s| s.notifications.values().any(|n| n.agent == codex && n.text.contains("assigned you a task"))));
+    assert!(new("nobody").unwrap_err().contains("no agent nobody"));
 }
 
 #[test]

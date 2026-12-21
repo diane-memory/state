@@ -115,14 +115,15 @@ resolves paths). A claim by the operator identity (`by`, or the caller as operat
 |---|---|---|
 | `title` | string, required | |
 | `detail` | string | |
-| `assignee` | agent id | The task starts `claimed` by it |
-| `deps` | list of task ids | |
+| `assignee` | agent id, label or `me` | The task starts `claimed` by it |
+| `deps` | list of task ids | Each must exist |
 | `resources` | list of resources | |
 | `note` | string | Its first note |
 | `idem` | string | Idempotency key ([LOG-6]) |
 
 Status: `blocked` if a dependency is not `done`, else `claimed` if `assignee`, else `open`.
-Result `{id: string|null, duplicate: bool}`. Appends `task_created`. Errors: `title` missing.
+Result `{id: string|null, duplicate: bool}`. Appends `task_created`. Errors: `title` missing; unknown
+assignee; [M-TASK-6].
 - **[M-TASK-1]** The new task's id is `t<base36 seq>` ([ID-1]); a second call with the same
   `idem` appends nothing and answers `duplicate: true`.
 
@@ -144,17 +145,26 @@ tasks it depends on, `{id, title, status, notes?}`. Appends `task_changed`.
 | `status` | `open`, `claimed`, `done`, `cancelled` or `blocked` | |
 | `assignee` | agent id, label, `me`/`self`, or `""` to clear | `open` always clears it |
 | `note` | string | For whoever holds the task now or takes it next |
+| `title`, `detail`, `deps`, `resources` | as in `task.create` | Replace what the task says |
 
 Result `{ok: true, locks_released?: n}`. Appends `task_changed`, and `claim_released` for the
 holder family's leases when the task ends (`done`, `open`, `cancelled`) and the family holds no
-other claimed task. Any caller may update any task (OPEN_QUESTIONS Q8). Errors: bad status; unknown task; `done` on a task already `done`; unknown
-assignee.
+other claimed task. Anyone may add a note. The status, the holder and the text of a task an agent
+holds are changed only by that agent's family, the task's creator or an operator, and those of a
+`done` task by nobody (`tasks::allows`, proved in Rattle). Without `status`, new `deps` that are
+not all `done` make an `open` task `blocked`, and a task that waited only for its old ones `open`.
+A live holder is notified of what another agent did to its task. Errors: bad status; unknown task;
+unknown assignee; a change the rule refuses, `done` on a `done` task among them; [M-TASK-6].
 - **[M-TASK-4]** Marking a task `done` twice is refused the second time.
 
 - **[M-TASK-5]** A note is added to those already on the task and never replaces one, whoever
   changes the task afterwards (its holder, another agent, the server when the holder ends). A
   granted `task.claim` and `task.get` answer the task's notes and those of the tasks it depends on;
   text cut for length says so and says how to read the rest.
+
+- **[M-TASK-6]** `task.create` and `task.update` keep every field they answer `ok` or an id for. A
+  call with a field they do not take, a text field that is not text, or `deps` that name an unknown
+  task or lead back to the task itself is refused with the field or task named, and appends nothing.
 
 ### `task.get` — caller
 Params: `id` (required). Result: as a granted `task.claim`, with `status`, `holder` (label or null)

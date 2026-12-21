@@ -754,7 +754,7 @@ impl Engine {
                     b.push(crate::reactor::notify(a, "task_long", "high", format!("You have held task {} ({}) for over {} min. If it is bigger than it looked, push what is done, mark the task done with a note saying what is left, and create a task for the rest (state_task action=create) so another agent can take it.", t.id, t.title, long / 60_000), vec![], key));
                 }
                 if seen < now - lease && t.updated < now - lease {
-                    b.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: Some(String::new()), note: Some(format!("reopened: {} did nothing for {} min", s.agent_label(a), lease / 60_000)), by: "system".into() });
+                    b.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: Some(String::new()), note: Some(format!("reopened: {} did nothing for {} min", s.agent_label(a), lease / 60_000)), edit: None, by: "system".into() });
                     b.push(crate::reactor::notify(a, "task_lost", "high", format!("Your task {} ({}) went back to the backlog after {} min without activity. If you are still on it, claim it again (state_task action=claim) before going on.", t.id, t.title, lease / 60_000), vec![], format!("task-lost:{}", t.id)));
                 }
             }

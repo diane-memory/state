@@ -94,6 +94,24 @@ def notes_reach_the_next_holder(srv):
     expect(srv.rpc("task.get", {"id": "tzzzzzzzz"}, a, validate=False).status == 400, "task.get of an unknown task")
 
 
+@check("M-TASK-6")
+def an_update_keeps_what_it_accepts(srv):
+    a, b = srv.agent(), srv.agent()
+    dep = srv.ok("task.create", {"title": srv.uniq("one")}, a)["id"]
+    t = srv.ok("task.create", {"title": srv.uniq("two"), "detail": "old"}, a)["id"]
+    srv.ok("task.update", {"id": t, "detail": "new", "deps": [dep]}, a)
+    got = srv.snapshot()["state"]["tasks"][t]
+    expect((got["detail"], got["deps"], got["status"]) == ("new", [dep], "blocked"), f"an accepted update was not kept: {got}")
+    before = srv.version()
+    for p in [{"id": t, "notes": "lost"}, {"id": t, "note": {"a": 1}}, {"id": t, "deps": ["t" + "z" * 9]}, {"id": dep, "deps": [t]}, {"id": t, "assignee": srv.uniq("nobody")}]:
+        expect(srv.rpc("task.update", p, a, validate=False).status == 400, f"accepted {p}")
+    for p in [{"title": "x", "deps": ["build"]}, {"title": "x", "notes": "lost"}, {"title": "x", "assignee": srv.uniq("nobody")}]:
+        expect(srv.rpc("task.create", p, a, validate=False).status == 400, f"accepted {p}")
+    expect(srv.version() == before, "a refused call appended")
+    mine = srv.ok("task.create", {"title": srv.uniq("three"), "assignee": "me"}, b)["id"]
+    expect(srv.snapshot()["state"]["tasks"][mine]["assignee"] == b.id, "a task for \"me\" is not the caller's")
+
+
 @check("M-DEC-1", "ID-1")
 def a_decision(srv):
     a = srv.agent()

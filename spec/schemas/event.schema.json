@@ -1141,6 +1141,29 @@
        "type": "null"
       }
      ]
+    },
+    "edit": {
+     "type": "object",
+     "properties": {
+      "title": {
+       "type": "string"
+      },
+      "detail": {
+       "type": "string"
+      },
+      "deps": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "resources": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     }
     }
    },
    "required": [

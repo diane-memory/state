@@ -179,6 +179,9 @@ pub enum Body {
         assignee: Option<String>,
         #[serde(default)]
         note: Option<String>,
+        /// what the task says from now on, where it changed
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<TaskEdit>,
         by: String,
     },
     DecisionRecorded {
@@ -425,6 +428,19 @@ pub struct Task {
     pub notes: Vec<TaskNote>,
 }
 
+/// What an update changes of a task's text; the rest stays.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TaskEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Vec<String>>,
+}
+
 /// A note on a task. State leaves some too (`by` is `system`): why the task is open again.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskNote {
@@ -456,6 +472,14 @@ impl Task {
             let i = self.notes.iter().position(|n| n.is_states()).unwrap_or(0);
             self.notes.remove(i);
         }
+    }
+
+    fn take(&mut self, e: &TaskEdit) {
+        let TaskEdit { title, detail, deps, resources } = e.clone();
+        self.title = title.unwrap_or(std::mem::take(&mut self.title));
+        self.detail = detail.unwrap_or(std::mem::take(&mut self.detail));
+        self.deps = deps.unwrap_or(std::mem::take(&mut self.deps));
+        self.resources = resources.unwrap_or(std::mem::take(&mut self.resources));
     }
 
     /// Who holds the task, or is meant to do it.
@@ -930,7 +954,7 @@ impl State {
                 }
                 self.tasks.insert(t.id.clone(), t);
             }
-            Body::TaskChanged { id, status, assignee, note, by } => {
+            Body::TaskChanged { id, status, assignee, note, edit, by } => {
                 if let Some(t) = self.tasks.get_mut(id) {
                     if let Some(s) = status {
                         t.status = s.clone();
@@ -940,6 +964,9 @@ impl State {
                     }
                     if let Some(n) = note {
                         t.add_note(by, ts, n);
+                    }
+                    if let Some(e) = edit {
+                        t.take(e);
                     }
                     t.updated = ts;
                 }

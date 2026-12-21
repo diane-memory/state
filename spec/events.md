@@ -85,7 +85,7 @@ export surface, and the surface itself.
 | Kind | Fields | Apply | Who appends it |
 |---|---|---|---|
 | `task_created` | `task` (Task) | Insert `tasks[task.id]`; its `note`, if given, is its first in `notes`, by `created_by` | `task.create` |
-| `task_changed` | `id, status (opt), assignee (opt), note (opt), by` | If given: set `status`; set `assignee` (empty string clears it); add `note` to `notes`, and set `note` unless `by` is `system` or `reactor`. `updated = ts` | `task.claim`, `task.update`, tick, reactor |
+| `task_changed` | `id, status (opt), assignee (opt), note (opt), edit (opt: {title (opt), detail (opt), deps (opt), resources (opt)}), by` | If given: set `status`; set `assignee` (empty string clears it); add `note` to `notes`, and set `note` unless `by` is `system` or `reactor`; replace each field `edit` gives. `updated = ts` | `task.claim`, `task.update`, tick, reactor |
 | `decision_recorded` | `decision` (Decision) | Insert `decisions[decision.id]` | `decision.record` |
 | `decision_status` | `id, status, by (opt)` | Append `"<ts> <status>[ by <by>]"` to its history; set its status | `decision.status`, reactor (`superseded`) |
 | `memory_stored` | `memory` (Memory) | Insert `memories[memory.id]` | `memory.remember` |
