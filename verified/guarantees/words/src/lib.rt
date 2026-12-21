@@ -66,8 +66,8 @@ pub fn rendered(text: &str, max: usize, quoted: bool) -> String
     out
 }
 
-/// Whether nothing in the text needs changing but its length: visible ASCII and spaces, no `[`, and if `quoted`
-/// no double quote.
+/// Whether nothing in the text needs changing but its length: visible ASCII and spaces, no `[`,
+/// and if `quoted` no double quote.
 #[total]
 pub fn plain(b: &[u8], quoted: bool) -> bool
     ensures { result ≡ specs.Plain quoted b.now }

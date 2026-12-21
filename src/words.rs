@@ -53,8 +53,8 @@ pub fn rendered(text: &str, max: usize, quoted: bool) -> String {
     out
 }
 
-/// Whether nothing in the text needs changing but its length: visible ASCII and spaces, no `[`, and if `quoted`
-/// no double quote.
+/// Whether nothing in the text needs changing but its length: visible ASCII and spaces, no `[`,
+/// and if `quoted` no double quote.
 pub fn plain(b: &[u8], quoted: bool) -> bool {
     let quote = if quoted { b'"' } else { b'[' };
     let mut ok = true;
