@@ -595,7 +595,9 @@ agent news, or, for `PreToolUse`,
   family binds (LOCK-6), and the server appends `claim_blocked` for the claim it waits for.
 - **[HOOK-8]** `PreToolUse` MUST be refused for a shell command or a file path that reaches for
   the operator key (the key file, the cookie, `state open`, starting an operator MCP server, or
-  unmasking the variables that mark an agent's shell).
+  unmasking the variables that mark an agent's shell). What counts is the program a command runs:
+  one that only has the words "state" and "open" in its text (a commit message, a search) MUST NOT
+  be refused for it.
 - **[HOOK-9]** Notifications delivered in an answer MUST be acknowledged by the server
   (`acked`), so each is delivered once.
 - **[HOOK-10]** Text an agent wrote (a message, a title, a reason, a goal) MUST NOT be able to

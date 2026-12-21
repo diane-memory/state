@@ -106,8 +106,9 @@ def agents_cannot_reach_for_the_key(srv):
         expect(denied(r), f"{cmd!r} was not refused: {r!r}")
     r = a.hook("PreToolUse", tool_name="Read", tool_input={"file_path": "/home/x/.local/share/state/operator.token"})
     expect(denied(r), f"reading the key file was not refused: {r!r}")
-    r = a.hook("PreToolUse", tool_name="Bash", tool_input={"command": "ls -la"})
-    expect(not denied(r), f"a plain command was refused: {r!r}")
+    for cmd in ["ls -la", 'git commit -m "modal: keep open state in url"', "rg -w open state src", "npm test -- -t 'restores open state after reload'"]:
+        r = a.hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd})
+        expect(not denied(r), f"a plain command was refused: {cmd!r}: {r!r}")
 
 
 @check("HOOK-9", "M-NOTE-1")

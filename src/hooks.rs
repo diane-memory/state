@@ -312,7 +312,7 @@ pub fn shell_segments(cmd: &str) -> Vec<Vec<String>> {
 }
 
 /// A here-document's lines are data, not commands.
-fn strip_heredocs(cmd: &str) -> String {
+pub(crate) fn strip_heredocs(cmd: &str) -> String {
     let mut out = Vec::new();
     let mut until: Option<String> = None;
     for line in cmd.lines() {
