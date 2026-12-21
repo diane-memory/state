@@ -345,7 +345,7 @@ fn wire_agents(o: &Opts, add: bool) -> Vec<Wired> {
     if on_path("codex") || h.join(".codex").exists() {
         let mut w = Wired { name: "Codex", ..Default::default() };
         let r = wire_hooks(&h.join(".codex/hooks.json"), "codex", add, o.dry);
-        if add && r == Ok(true) {
+        if add && !o.dry && r == Ok(true) {
             w.notes.push("approve the new hooks once in Codex: /hooks".into());
         }
         w.part(o, add, "hooks", r);
@@ -597,7 +597,14 @@ pub fn status() {
         let mut seen: Vec<(i64, String)> = v["agents"].as_array().into_iter().flatten().filter_map(|a| Some((a["last_seen"].as_i64()?, a["name"].as_str().or(a["id"].as_str())?.to_string()))).collect();
         seen.sort();
         line("heard from", &match seen.last() {
-            Some((t, name)) => format!("{} agent{}, last {name} {} min ago", seen.len(), if seen.len() == 1 { "" } else { "s" }, (crate::model::now_ms() - t).max(0) / 60_000),
+            Some((t, name)) => {
+                let when = match (crate::model::now_ms() - t).max(0) / 60_000 {
+                    0 => "just now".to_string(),
+                    m @ 1..=119 => format!("{m} min ago"),
+                    m => format!("{} h ago", m / 60),
+                };
+                format!("{} agent{}, last {name}, {when}", seen.len(), if seen.len() == 1 { "" } else { "s" })
+            }
             None => "nobody yet: agents show up with their next session".to_string(),
         });
     }

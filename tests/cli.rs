@@ -223,7 +223,7 @@ fn up_works_from_every_shell_and_down_takes_it_all_back() {
     let (_, brief, _) = said(hook.wait_with_output().unwrap());
     assert!(brief.contains("[state]"), "{brief}");
     let (rc, out, _) = said(elsewhere(env!("CARGO_BIN_EXE_state"), &["status"]).output().unwrap());
-    assert!(rc == 0 && out.contains("State is up.") && out.contains(&format!(":{}", h.port)) && out.contains("heard from 1 agent,"), "{out}");
+    assert!(rc == 0 && out.contains("State is up.") && out.contains(&format!(":{}", h.port)) && out.contains("heard from 1 agent, last"), "{out}");
     // the repository is on the Branches page
     wait_for(|| h.run(&["rpc", "state.snapshot"]).1.contains("\"branch\": \"main\""));
     // again: the same daemon, the same files

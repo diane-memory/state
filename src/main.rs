@@ -227,7 +227,9 @@ fn value(days: f64) {
         println!("No agent has worked here in the last {days} days. Is it set up: state status");
         return;
     }
-    println!("Last {days} days: {agents} agent{}, {} agent-hours of work.\n", if agents == 1 { "" } else { "s" }, v["agent_hours"]);
+    let hours = v["agent_hours"].as_f64().unwrap_or(0.0);
+    let work = if hours < 0.1 { "a few minutes".to_string() } else { format!("{hours} agent-hours") };
+    println!("Last {days} days: {agents} agent{}, {work} of work.\n", if agents == 1 { "" } else { "s" });
     println!("What State caught");
     let rows = [
         ("API changes told to the agents that use them", n("api_changes_delivered"), format!("{} acted on within 30 min", n("api_changes_acted_on"))),
@@ -253,18 +255,18 @@ fn value(days: f64) {
     let s = &v["since_start"];
     for (k, what) in [("task_races", "Task grabs refused because another agent had it"), ("second_done_refused", "Second \"done\" on one task refused")] {
         if s[k].as_u64().unwrap_or(0) > 0 {
-            println!("  {:>6}  {what} (since the daemon started)", s[k]);
+            println!("  {:>6}  {what} (since the daemon started)", s[k].to_string());
         }
     }
     println!();
     let k = &v["cost"];
     println!("What it cost the agents");
-    if v["agent_hours"].as_f64().unwrap_or(0.0) < 1.0 {
-        println!("  {:>6}  notes, {} of them urgent", k["notes"], k["urgent"]);
+    if hours < 1.0 {
+        println!("  {:>6}  notes, {} of them urgent", k["notes"].to_string(), k["urgent"]);
     } else {
-        println!("  {:>6}  notes per agent-hour, {} of them urgent", k["notes_per_agent_hour"], k["urgent_per_agent_hour"]);
+        println!("  {:>6}  notes per agent-hour, {} of them urgent", k["notes_per_agent_hour"].to_string(), k["urgent_per_agent_hour"]);
     }
-    println!("  {:>5}%  of what agents read came from State's hooks (since the daemon started)", k["context_share_pct"]);
+    println!("  {:>5}%  of what agents read came from State's hooks (since the daemon started)", k["context_share_pct"].to_string());
 }
 
 fn main() {
