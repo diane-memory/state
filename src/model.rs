@@ -996,9 +996,14 @@ impl State {
                 self.worktrees.insert(wt.path.clone(), w);
             }
             Body::Commit { commit } => {
-                if !self.commits.iter().any(|c| c.sha == commit.sha) {
-                    self.commits.push_front(commit.clone());
-                    self.commits.truncate(MAX_COMMITS);
+                match self.commits.iter_mut().find(|c| c.sha == commit.sha) {
+                    // a clone that pulled it told of it first; the one that made it knows by whom
+                    Some(c) if c.agent.is_none() => *c = commit.clone(),
+                    Some(_) => {}
+                    None => {
+                        self.commits.push_front(commit.clone());
+                        self.commits.truncate(MAX_COMMITS);
+                    }
                 }
             }
             Body::ConflictOpened { conflict } => {

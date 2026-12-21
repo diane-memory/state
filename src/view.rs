@@ -798,7 +798,7 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
                 a.buckets[b] += 1;
             }
             match &e.body {
-                Body::Touched { resource, action, .. } if action != "read" => {
+                Body::Touched { resource, action, via, .. } if action != "read" && via != "sync" => {
                     a.files.insert(short(resource));
                 }
                 Body::ContractChanged { resource, removed, added, .. } => {

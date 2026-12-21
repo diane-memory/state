@@ -166,7 +166,8 @@ commands that rewrite files, including inside `bash -c`.
 
 It cannot see what a program does once it runs: `python script.py` or `npm run codegen` may
 write a locked file. Such writes are caught afterwards by the file watcher and opened as a
-`claim_violation` problem for both agents. Hooks fail open: if the daemon is down or slow (over
+`claim_violation` problem for both agents. Whose write it was follows from when the file changed:
+it belongs to the session whose command ran at that moment, also when several share the folder. Hooks fail open: if the daemon is down or slow (over
 1.5 s), the agent goes on without State rather than hang. Agents without hooks (anything that
 only speaks MCP) are told about locks but not stopped. Hard isolation needs one worktree per
 agent, which State encourages, or an OS sandbox.

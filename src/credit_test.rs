@@ -1,0 +1,247 @@
+//! Who made a change: real git repositories, sessions with hooks, and the scanner run by hand.
+
+use crate::engine::Engine;
+use crate::git::TestScanner;
+use crate::model::{Body, Ms};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+struct Lab {
+    engine: Arc<Engine>,
+    scan: TestScanner,
+    tmp: PathBuf,
+}
+
+const API: &str = "export function price(cents) {}\nexport function tax(cents) {}\n";
+
+/// A bare origin and a clone of it for each name.
+fn lab(name: &str, clones: &[&str]) -> Lab {
+    let tmp = std::env::temp_dir().join(format!("state-credit-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("seed/src")).unwrap();
+    let tmp = std::fs::canonicalize(tmp).unwrap();
+    std::fs::write(tmp.join("seed/src/api.js"), API).unwrap();
+    std::fs::write(tmp.join("seed/src/page.js"), "import { price } from './api.js';\nexport const page = price(1);\n").unwrap();
+    std::fs::write(tmp.join("seed/notes.txt"), "one\n").unwrap();
+    run(&tmp.join("seed"), "git init -qb main && git add . && git -c user.name=seed -c user.email=s@x commit -qm init");
+    run(&tmp, "git clone -q --bare seed origin.git");
+    for c in clones {
+        run(&tmp, &format!("git clone -q origin.git {c} && cd {c} && git config user.name {c} && git config user.email {c}@x"));
+    }
+    Lab { engine: Engine::open(&tmp.join("data")).unwrap(), scan: TestScanner::new(), tmp }
+}
+
+fn run(dir: &Path, cmd: &str) {
+    let out = std::process::Command::new("sh").args(["-c", cmd]).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn id(sid: &str) -> String {
+    crate::hooks::agent_id("claude", sid)
+}
+
+impl Lab {
+    fn dir(&self, clone: &str) -> String {
+        self.tmp.join(clone).to_string_lossy().to_string()
+    }
+
+    fn hook(&self, sid: &str, clone: &str, body: serde_json::Value) -> String {
+        let mut body = body;
+        body["session_id"] = json!(sid);
+        body["cwd"] = json!(self.dir(clone));
+        crate::hooks::handle(&self.engine, "claude", body.to_string().as_bytes())
+    }
+
+    fn start(&mut self, sid: &str, clone: &str) {
+        self.hook(sid, clone, json!({"hook_event_name": "SessionStart"}));
+        self.look(clone);
+    }
+
+    fn look(&mut self, clone: &str) {
+        let dir = self.dir(clone);
+        self.scan.scan(&self.engine, &dir);
+    }
+
+    fn pre(&self, sid: &str, clone: &str, cmd: &str) {
+        self.hook(sid, clone, json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": cmd, "tool_input": {"command": cmd}}));
+    }
+
+    fn post(&self, sid: &str, clone: &str, cmd: &str) {
+        self.hook(sid, clone, json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": cmd, "tool_input": {"command": cmd}}));
+    }
+
+    /// The command as an agent runs it, and the scan its end asks for.
+    fn sh(&mut self, sid: &str, clone: &str, cmd: &str) {
+        self.pre(sid, clone, cmd);
+        run(Path::new(&self.dir(clone)), cmd);
+        self.post(sid, clone, cmd);
+        self.look(clone);
+    }
+
+    fn read(&self, sid: &str, clone: &str, file: &str) {
+        self.hook(sid, clone, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": format!("r{file}"), "tool_input": {"file_path": format!("{}/{file}", self.dir(clone))}}));
+    }
+
+    fn events(&self) -> Vec<Body> {
+        self.engine.history_before(u64::MAX / 2, 5000).iter().map(|e| e.body.clone()).collect()
+    }
+
+    /// (subject, by whom) of every commit event, oldest first
+    fn commits(&self) -> Vec<(String, Option<String>)> {
+        let mut e = self.engine.history_before(u64::MAX / 2, 5000);
+        e.sort_by_key(|e| e.seq);
+        e.iter().filter_map(|e| if let Body::Commit { commit } = &e.body { Some((commit.subject.clone(), commit.agent.clone())) } else { None }).collect()
+    }
+
+    /// who wrote this file, by the log (what git brought in is nobody's writing)
+    fn writers(&self, file: &str) -> Vec<String> {
+        let mut w: Vec<String> = self.events().iter().filter_map(|b| match b {
+            Body::Touched { agent, resource, action, via, .. } if action != "read" && via != "sync" && resource.ends_with(file) => Some(agent.clone()),
+            _ => None,
+        }).collect();
+        w.sort();
+        w.dedup();
+        w
+    }
+
+    /// who changed this file's API, by the log
+    fn api(&self, file: &str) -> Vec<Option<String>> {
+        self.events().iter().filter_map(|b| match b {
+            Body::ContractChanged { agent, resource, .. } if resource.ends_with(file) => Some(agent.clone()),
+            _ => None,
+        }).collect()
+    }
+
+    fn told(&self, sid: &str) -> Vec<String> {
+        self.engine.read(|s| s.notifications.values().filter(|n| n.agent == id(sid) && n.kind == "contract_changed").map(|n| n.text.clone()).collect())
+    }
+}
+
+const RENAME: &str = "sed -i.bak 's/price(cents)/price(amount)/' src/api.js && rm src/api.js.bak";
+
+#[test]
+fn a_shell_edit_belongs_to_the_session_that_ran_it() {
+    let mut l = lab("shell", &["w"]);
+    for s in ["ana", "ben", "cleo", "dan"] {
+        l.start(s, "w");
+    }
+    l.read("ana", "w", "src/api.js");
+    // ben wrote the file last, ana changes it with a script while cleo runs the tests
+    l.sh("ben", "w", "echo '// ben' >> src/api.js");
+    l.read("dan", "w", "src/api.js");
+    l.pre("cleo", "w", "npm test 2>&1 | tail -20");
+    let script = "python3 - <<'E'\np='src/api.js'\nt=open(p).read().replace('tax(cents)','tax(cents, rate)')\nopen(p,'w').write(t)\nE";
+    l.sh("ana", "w", script);
+    l.post("cleo", "w", "npm test 2>&1 | tail -20");
+    assert_eq!(l.writers("api.js"), { let mut w = vec![id("ana"), id("ben")]; w.sort(); w });
+    assert_eq!(l.api("api.js"), vec![Some(id("ana"))]);
+    // the other reader hears who it was; ana is not told of her own change
+    assert!(l.told("dan").iter().any(|t| !t.contains("someone")), "{:?}", l.told("dan"));
+    assert_eq!(l.told("ana"), Vec::<String>::new());
+    // two scripts at once: nobody rather than a guess
+    l.pre("cleo", "w", "node gen.js");
+    l.sh("ben", "w", "python3 -c \"open('notes.txt','a').write('two')\"");
+    assert_eq!(l.writers("notes.txt"), Vec::<String>::new());
+}
+
+#[test]
+fn a_commit_belongs_to_the_session_that_made_it() {
+    let mut l = lab("commit", &["w"]);
+    l.start("ana", "w");
+    l.start("ben", "w");
+    l.sh("ben", "w", "echo ben >> notes.txt");
+    l.sh("ana", "w", "git add -A && git commit -qm 'Notes'");
+    assert_eq!(l.commits(), vec![("Notes".to_string(), Some(id("ana")))]);
+    // a person commits in that folder: no session is blamed that wrote none of it
+    std::thread::sleep(std::time::Duration::from_millis(1100)); // git dates commits to the second
+    run(Path::new(&l.dir("w")), "echo x > new.txt && git add -A && git commit -qm 'By hand'");
+    l.look("w");
+    assert_eq!(l.commits()[1], ("By hand".to_string(), None));
+}
+
+#[test]
+fn a_pulled_commit_stays_its_makers() {
+    let mut l = lab("pull", &["a", "b", "c"]);
+    for s in ["a", "b", "c"] {
+        l.start(s, s);
+    }
+    l.sh("a", "a", "echo a >> notes.txt && git commit -qam 'By a' && git push -q");
+    // b has work of its own and rebases it over a's
+    l.sh("b", "b", "echo b > b.txt && git add -A && git commit -qm 'By b'");
+    l.sh("b", "b", "git pull -q --rebase && git push -q");
+    // c pulls both; so does a clone whose scan comes before the maker's
+    l.sh("c", "c", "git pull -q");
+    assert_eq!(l.commits(), vec![("By a".to_string(), Some(id("a"))), ("By b".to_string(), Some(id("b")))]);
+    assert_eq!((l.writers("notes.txt"), l.writers("b.txt")), (vec![id("a")], vec![id("b")]));
+    // seen first where it was pulled: it is nobody's there, and its maker's as soon as his folder is looked at
+    let late = "echo late >> notes.txt && git commit -qam 'Late' && git push -q";
+    l.sh("a", "a", "git pull -q");
+    l.pre("a", "a", late);
+    run(Path::new(&l.dir("a")), late);
+    l.post("a", "a", late);
+    let (b, dir) = (TestScanner::new(), l.dir("c"));
+    let mut only_c = b;
+    only_c.scan(&l.engine, &dir);
+    run(Path::new(&dir), "git pull -q");
+    only_c.scan(&l.engine, &dir);
+    assert_eq!(l.commits().last().unwrap(), &("Late".to_string(), None));
+    l.look("a");
+    let who = l.engine.read(|s| s.commits.iter().filter(|c| c.subject == "Late").map(|c| c.agent.clone()).collect::<Vec<_>>());
+    assert_eq!(who, vec![Some(id("a"))]);
+}
+
+#[test]
+fn an_edit_committed_in_the_same_command_is_an_edit() {
+    let mut l = lab("one", &["a", "b"]);
+    l.start("a", "a");
+    l.start("b", "b");
+    l.read("b", "b", "src/api.js");
+    l.sh("a", "a", &format!("{RENAME} && git commit -qam 'Rename' && git push -q"));
+    assert_eq!((l.writers("api.js"), l.api("api.js")), (vec![id("a")], vec![Some(id("a"))]));
+    assert_eq!(l.told("b").len(), 1);
+    // b pulls it: neither its edit nor its change of the API
+    l.sh("b", "b", "git pull -q");
+    assert_eq!((l.writers("api.js"), l.api("api.js").len()), (vec![id("a")], 1));
+    // a revert is a change as well; with a rebase in the same command too
+    l.sh("a", "a", "git revert --no-edit HEAD && git push -q");
+    assert_eq!(l.api("api.js").len(), 2);
+    l.sh("b", "b", "git pull -q && sed -i.bak 's/tax(cents)/tax(net)/' src/api.js && rm src/api.js.bak && git commit -qam 'Net' && git pull -q --rebase && git push -q");
+    assert_eq!(l.api("api.js").iter().filter(|a| **a == Some(id("b"))).count(), 1, "{:?}", l.api("api.js"));
+}
+
+#[test]
+fn work_that_was_there_before_the_session_is_not_its_own() {
+    let mut l = lab("before", &["w"]);
+    run(Path::new(&l.dir("w")), "mkdir out && for i in 1 2 3; do echo $i > out/$i.txt; done");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    l.start("ana", "w");
+    assert_eq!(l.writers(".txt"), Vec::<String>::new());
+    // without hooks State sees no command, only that she is the one at work here
+    run(Path::new(&l.dir("w")), "echo 4 > out/4.txt");
+    l.look("w");
+    assert_eq!((l.writers("4.txt"), l.writers("1.txt")), (vec![id("ana")], vec![]));
+}
+
+#[test]
+fn an_agent_quiet_for_long_still_owns_its_edits() {
+    let mut l = lab("quiet", &["w"]);
+    l.start("ana", "w");
+    let old: Ms = crate::model::now_ms() - 30 * 60_000;
+    l.engine.inner.lock().unwrap().state.agents.get_mut(&id("ana")).unwrap().last_seen = old;
+    run(Path::new(&l.dir("w")), "echo 2 >> notes.txt");
+    l.look("w");
+    assert_eq!(l.writers("notes.txt"), vec![id("ana")]);
+}
+
+#[test]
+fn a_renamed_file_is_gone_from_its_old_path() {
+    let mut l = lab("move", &["a", "b"]);
+    l.start("a", "a");
+    l.start("b", "b");
+    l.read("b", "b", "src/page.js");
+    l.sh("a", "a", "git mv src/api.js src/prices.js");
+    assert_eq!((l.api("api.js"), l.told("b").len()), (vec![Some(id("a"))], 1), "{:?}", l.told("b"));
+    l.sh("a", "a", "git commit -qam 'Move'");
+    assert_eq!(l.api("api.js").len(), 1);
+}

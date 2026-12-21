@@ -68,7 +68,7 @@ export surface, and the surface itself.
 | `touched` | `agent, resource, action, worktree (opt), file (opt FileVer), via (opt "")` | In `touches[resource][agent]`: if `via` is `sync`, nothing; else if `action` is `read`, `last_read = ts`, `reads += 1`; else `last_write = ts`, `writes += 1` and the agent's `writes += 1`. Set its `worktree`. With both `worktree` and `file`: `files[resource][worktree]` becomes `file`, keeping the stored `exports` when `file.exports` is empty and the contract is unchanged. Sign of life | Hooks (`PostToolUse`), git scanning, edges |
 | `contract_changed` | `agent (opt), resource, worktree (opt), removed, added, contract (opt), exports (opt [])` | With `worktree`: `files[resource][worktree]`'s contract and exports become these. The resource's latest contract change becomes `{agent, worktree, ts, seq, removed, added, contract, exports, notified}`, where `notified` is kept from the previous change only if it had the same agent and worktree (a follow-up), else empty | Hooks via the index, edges |
 | `worktree_state` | `wt` (Worktree) | Insert or replace `worktrees[wt.path]`, keeping the stored `agent` when `wt.agent` is absent | Git scanning, edges |
-| `commit` | `commit` (Commit) | Unless a commit with this `sha` is held: put it first; keep the latest 300 | Git scanning, edges |
+| `commit` | `commit` (Commit) | If a commit with this `sha` is held: replace it when it has no `agent`, else nothing. Otherwise put it first; keep the latest 300 | Git scanning, edges |
 | `edge_set` | `edge` (Edge), `removed` | Remove every edge with the same `from`, `rel`, `to`; unless `removed`, append `edge` | `edge.add`, `edge.remove` |
 
 ### Claims

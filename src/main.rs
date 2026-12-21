@@ -63,6 +63,7 @@ mod secrets;
 mod tasks;
 mod wakes;
 mod semantic;
+mod steps;
 mod store;
 mod swarm;
 mod sync;
@@ -73,6 +74,8 @@ mod usage;
 mod view;
 mod wake;
 mod words;
+#[cfg(test)]
+mod credit_test;
 #[cfg(test)]
 mod e2e_test;
 #[cfg(test)]

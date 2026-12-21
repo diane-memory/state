@@ -612,6 +612,22 @@ when the export surface changed, `contract_changed`. This needs the server to se
 file system: a local server does; a cloud server does not, and gets these facts from edges
 (section 10). A server without access to agents' files MAY skip this part.
 
+What a shell command or a script changed is found by scanning the worktree, and several sessions
+may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran:
+
+- **[HOOK-14]** A change found by scanning belongs to the session whose command ran when the file
+  changed, whoever edited the file before. A command that names the file as written comes before
+  others that ran then. When commands of several sessions may have done it, the server MUST NOT
+  pick one: `contract_changed` has no `agent`, and no `touched` is appended. (Subagents of one
+  session: it is that session's.) When no command ran, the change MAY be credited to the session
+  at work in that worktree, but not if the file is older than the session.
+- **[HOOK-15]** The `agent` of a `commit` is the session whose command made it, not one that
+  pulled, merged or rebased it, or that edited its files. A server MUST NOT append a commit again
+  for each worktree it arrives in. A commit whose maker is not known has no `agent`.
+- **[HOOK-16]** A file changed and committed before a scan saw it is an edit like any other
+  (`touched`, `contract_changed`). A file that a pull, a merge, a rebase or a checkout replaced is
+  not: its `touched` has `via` `sync`.
+
 ## 10. Edges
 
 An edge connects to a cloud workspace with a token whose name is the edge's name, and pushes

@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 
 from .core import Operator, Skip, check, expect, hook_agent_id, wait_for
 
@@ -290,6 +291,64 @@ def sessions_in_one_folder_hear_whose_unfinished_edits_are_there(srv):
         for who, what in [(A, "its own edit"), (C, "an edit in another folder")]:
             r = who.hook("PreToolUse", tool_name="Bash", tool_use_id="g3", tool_input={"command": "git commit -am x"})
             expect("Uncommitted" not in answer(r).get("additionalContext", ""), f"{what} was named: {r!r}")
+    finally:
+        repo.close()
+
+
+@check("HOOK-14", "HOOK-15", "HOOK-16", profiles=("local",), needs=("shared_fs",))
+def work_belongs_to_who_did_it(srv):
+    repo = Repo(srv, ["a", "u"])
+    try:
+        A, B = repo.agent("claude", "a"), repo.agent("claude", "a")  # two sessions in one folder
+        U = repo.agent("codex", "u")
+        me = "git -c user.email=conformance@example.invalid -c user.name=conformance"
+
+        def sh(agent, w, cmd):
+            step = {"tool_name": "Bash", "tool_use_id": srv.uniq("sh"), "tool_input": {"command": cmd}}
+            agent.hook("PreToolUse", **step)
+            subprocess.run(cmd, shell=True, cwd=repo.wt[w], check=True, capture_output=True)
+            agent.hook("PostToolUse", **step)
+
+        def seen(before, what):
+            """The events a scan appends, once `what` is among them (a scan may take its time)."""
+            until = time.time() + 25
+            while True:
+                evs = [e["body"] for e in srv.events_since(before)]
+                if any(what(b) for b in evs) or time.time() > until:
+                    return evs
+                time.sleep(0.2)
+
+        def api(evs):
+            return [b.get("agent") for b in evs if b["type"] == "contract_changed" and b["resource"].endswith("server/auth.ts")]
+
+        # B edited the file last; a script of A changes it
+        B.hook("PostToolUse", tool_name="Read", tool_use_id="b0", tool_input={"file_path": repo.path("a", "server/auth.ts")})
+        with open(repo.path("a", "server/auth.ts"), "a") as f:
+            f.write("// B was here\n")
+        B.hook("PostToolUse", tool_name="Edit", tool_use_id="b1", tool_input={"file_path": repo.path("a", "server/auth.ts")})
+        before = srv.version()
+        sh(A, "a", "python3 -c \"p='server/auth.ts'; t=open(p).read().replace('email', 'login'); open(p, 'w').write(t)\"")
+        evs = seen(before, lambda b: b["type"] == "contract_changed")
+        expect(api(evs) == [A.id], f"a script of {A.id} changed an API, credited to {api(evs)}")
+
+        # A commits what both did
+        before = srv.version()
+        subject = srv.uniq("Login by name")
+        sh(A, "a", f"{me} commit -qam '{subject}'")
+        evs = seen(before, lambda b: b["type"] == "commit")
+        by = [b["commit"].get("agent") for b in evs if b["type"] == "commit" and b["commit"]["subject"] == subject]
+        expect(by == [A.id], f"{A.id} committed, credited to {by}")
+
+        # U merges it, and changes and commits another file in the same command
+        before = srv.version()
+        other = srv.uniq("Form")
+        sh(U, "u", f"{me} merge -q a && echo 'export const extra = 1;' >> web/src/LoginForm.tsx && {me} commit -qam '{other}'")
+        evs = seen(before, lambda b: b["type"] == "commit" and b["commit"]["subject"] == other)
+        by = {b["commit"]["subject"]: b["commit"].get("agent") for b in evs if b["type"] == "commit"}
+        expect(by == {other: U.id}, f"{U.id} merged one commit and made another: {by}")
+        wrote = {b["resource"].rsplit("/", 1)[-1]: b["agent"] for b in evs if b["type"] == "touched" and b["action"] != "read" and b.get("via") != "sync"}
+        expect(wrote == {"LoginForm.tsx": U.id}, f"written by {U.id}: {wrote}")
+        expect(not api(evs), "a merge was reported as a change of the API")
     finally:
         repo.close()
 

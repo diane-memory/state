@@ -154,6 +154,8 @@ pub struct Live {
     pub processes: HashMap<String, crate::callers::Bound>,
     /// the id of an MCP call -> the agent that makes it, and when (see callers.rs)
     pub steps: HashMap<String, (String, Ms)>,
+    /// the tool calls that ran lately: whose work a change on disk is
+    pub steps: crate::steps::Steps,
 }
 
 impl Live {
