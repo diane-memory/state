@@ -247,10 +247,13 @@ fn call(old: &Line, new: &Line) -> Option<What> {
         before.pop();
         after.pop();
     }
+    let there = |of: &[&str], name: &str| of.iter().any(|p| part(p).name == name);
     let fits = |o: &&str, n: &&str| {
         let (o, n) = (part(o), part(n));
-        // the name of a parameter matters where callers may give it, or where it says all there is
-        let same = o.name == n.name || !has("def") && !o.ty.is_empty() || same_keys(o.name, n.name);
+        // the name of a parameter matters where callers may give it, where it says all there is, and
+        // where it now stands at another place
+        let renamed = !has("def") && !o.ty.is_empty() && !there(&after, o.name) && !there(&before, n.name);
+        let same = o.name == n.name || renamed || same_keys(o.name, n.name);
         same && (o.ty.is_empty() || n.ty.is_empty() || widened(o.ty, n.ty)) && (n.optional || !o.optional)
     };
     if !before.iter().zip(&after).all(|(o, n)| fits(o, n)) {
@@ -382,7 +385,7 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
         let give = What::Give(a.name.to_string());
         let ask = match of {
             "struct" if !of_t(&|l| l.is_type() && l.rest.ends_with(MORE)) => (format!("{t}{{"), give),
-            "trait" if !a.rest.ends_with(MORE) && !a.rest.contains(" = ") => (format!("impl {t}"), give),
+            "trait" if !a.rest.ends_with(MORE) && (a.callable() || !a.rest.contains(" = ")) => (format!("impl {t}"), give),
             "class" if a.is_abstract() => (format!("impl {t}"), give),
             "class" if a.constructor() => match arity(&split(bracket(a.rest, '(').map(|b| b.1).unwrap_or(""), &[','])) {
                 What::Call(0, _) => continue,
