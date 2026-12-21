@@ -339,3 +339,40 @@ fn a_withheld_api_is_compared_by_its_fingerprints() {
     let n = told(&f, "ua");
     assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains(&hide(&[old])[0]), "{n:?}");
 }
+
+/// A stash sets a change aside: it is not taken back, and not told again when it returns.
+#[test]
+fn a_stash_is_no_news() {
+    let f = shop("stash");
+    let mut scan = crate::git::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    scan.scan(&f.engine, &f.a);
+    assert!(prompt(&f, "ua", &f.u).contains("login(a, b)"));
+    for (cmd, there) in [("push", false), ("pop", true)] {
+        sh(Path::new(&f.a), &["-c", "user.email=t@t", "-c", "user.name=t", "stash", cmd, "-q"]);
+        assert_eq!(std::fs::read_to_string(Path::new(&f.a).join("src/api.ts")).unwrap().contains("login(a, b)"), there);
+        scan.scan(&f.engine, &f.a);
+        assert_eq!(news(&f, "ua"), vec![], "stash {cmd}");
+    }
+}
+
+/// The same change brought to a third branch by another agent is not told twice.
+#[test]
+fn one_change_by_two_hands_is_told_once() {
+    let f = shop("twice");
+    let third = Path::new(&f.a).parent().unwrap().join("third").to_string_lossy().to_string();
+    sh(Path::new(&f.a), &["worktree", "add", "-q", "-b", "third", &third]);
+    read(&f, "cc", &third, "src/api.ts");
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    let new = "export function login(a, b) {}\nexport function list() {}\n";
+    edit(&f, "ab", &f.a, "src/api.ts", new);
+    prompt(&f, "ua", &f.u);
+    edit(&f, "cc", &third, "src/api.ts", new);
+    assert_eq!(news(&f, "ua"), vec![]);
+    // but in the agent's own folder it is news: now the code has to match
+    edit(&f, "ub", &f.u, "src/api.ts", new);
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].0 == "high", "{n:?}");
+}

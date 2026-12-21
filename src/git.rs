@@ -473,7 +473,8 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             out.push(Body::Touched { agent: agent.to_string(), resource: res.clone(), action: if new.is_none() { "delete".into() } else { "write".into() }, worktree: Some(info.toplevel.clone()), file: new.as_ref().map(filever), via: via.into() });
         }
         // but a change that was made here and is gone (checkout --, reset --hard, a revert pulled
-        // in) is over; one made on another branch than the one checked out now is still there
+        // in) is over; one made on another branch than the one checked out now is still there, and
+        // one that was stashed is set aside
         if let Some(n) = new.as_ref().filter(|_| !is_test(rel)) {
             let gone: Vec<Body> = engine.read(|s| {
                 let here = |c: &&crate::model::ContractChange| c.worktree.as_deref() == Some(info.toplevel.as_str()) && (c.branch.is_empty() || c.branch == info.branch);
@@ -485,7 +486,10 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
                     })
                     .collect()
             });
-            out.extend(gone);
+            let stashed = || git(&info.root, &["show", &format!("refs/stash:{rel}")]).is_some_and(|t| Some(index::hash_hex(t.as_bytes())) == old_hash);
+            if !gone.is_empty() && !stashed() {
+                out.extend(gone);
+            }
         }
         out.extend(check_dependents(engine, info, &res));
         return out;

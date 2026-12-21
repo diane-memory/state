@@ -952,6 +952,13 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     if !vias.iter().any(|v| crate::index::concerns(v, removed.iter().chain(&added))) {
         return;
     }
+    // the same change by another hand (squashed or checked out onto another branch): one is enough,
+    // but that it is in the recipient's own copy now is news
+    let known = s.changes_of(res).filter(|c| c.first != cc.first && (!same_copy || self::same_copy(s, c, recipient)));
+    let knows = |c: &ContractChange, l: &String| (c.removed.contains(l) || c.added.contains(l)) && c.told_up_to(recipient).is_some_and(|t| t >= c.since.get(l).copied().unwrap_or(0));
+    if removed.iter().chain(&added).all(|l| known.clone().any(|c| knows(c, l))) {
+        return;
+    }
     // more to use and nothing to change, or a change of what this file does not use: good to know,
     // but no work
     let asks = crate::contracts::asks(&removed, &added, &cc.exports);

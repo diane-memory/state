@@ -757,7 +757,10 @@ it. A server keeps every change of the last two hours, not only the latest per f
 A test file (`test_x.py`, `x_test.go`, `x.test.ts`, `x.spec.ts`) has no API to change.
 
 **News** of a change, for one agent, is the part of it that the agent's own copy of `res` does not
-have, in that version or a later one, and that still stands in the changed copy.
+have, in that version or a later one, and that still stands in the changed copy. Lines the agent was already
+told of as another author's change (the same work, squashed or copied to another branch) are no
+news, unless they are now in the agent's own copy and were not then. A change that was stashed still
+stands.
 
 - **[G-ROUTE-1]** When `contract_changed` is appended, the server MUST notify an agent exactly when
   all of these hold: it is not the author, nor a member of its session family unless the two work
