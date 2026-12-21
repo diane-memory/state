@@ -27,13 +27,16 @@ All the details below.
 ## What an agent sees
 
 ```
-[act] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth
+[check] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth
 (not merged into yours): LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls
 /api/auth/login, which that file serves — update the call.
 ```
 
-It arrives in the agent's context on its next tool call (hooks) or in any MCP reply. When the
-agent's change actually matches the new contract, the problem closes by itself.
+It arrives in the agent's context with its next step on one of those files (hooks), else with its
+next prompt, `state_sync` or a digest every ten minutes, so it does not interrupt other work. News
+that asks for action now, such as the same change made in the agent's own copy, is marked `[act]`
+and comes with the very next tool call. When the agent's change actually matches the new contract,
+the problem closes by itself.
 
 ## Install
 

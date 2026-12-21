@@ -8,6 +8,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BIN="${BIN:-$HERE/../target/release/state}"
+[ -x "$BIN" ] || BIN="$(command -v state)" || { echo "no state binary: cargo build --release, or install it" >&2; exit 1; }
 ROOT="${ROOT:-/tmp/state-demo}"
 export STATE_URL="${STATE_URL:-http://127.0.0.1:7777}"
 # each agent may talk to its own daemon (demo/cloud.sh: two edges of one cloud workspace)
@@ -126,7 +127,7 @@ export function LoginForm() {
 }
 EOF
 says "Codex" "$(hook codex "$CODEX_SID" "$U" '"hook_event_name":"PostToolUse","tool_name":"apply_patch","tool_use_id":"cx2","tool_input":{"input":"*** Begin Patch\n*** Add File: web/src/LoginForm.tsx\n*** End Patch"},"tool_response":{"exit_code":0}')"
-rpc deps.of "{\"kind\":\"codex\",\"cwd\":\"$U\",\"resource\":\"web/src/LoginForm.tsx\"}" | python3 -c 'import sys,json; d=json.load(sys.stdin); print("  dependency graph: LoginForm.tsx ->", ", ".join(f"{x["resource"].split("/",1)[1]} ({x["via"]})" for x in d["depends_on"]))'
+rpc deps.of "{\"kind\":\"codex\",\"cwd\":\"$U\",\"resource\":\"web/src/LoginForm.tsx\"}" | python3 -c 'import sys,json; d=json.load(sys.stdin); print("  dependency graph: LoginForm.tsx ->", ", ".join("%s (%s)" % (x["resource"].split("/",1)[1], x["via"]) for x in d["depends_on"]))'
 sleep_
 
 bold "5. Claude claims server/auth.ts and changes the login contract"
@@ -143,11 +144,11 @@ rpc memory.remember "{\"kind\":\"claude\",\"cwd\":\"$A\",\"title\":\"Login API r
 dim "  decision + new note recorded"
 sleep_
 
-bold "6. Codex's next tool call carries the change — no message was sent between agents"
+bold "6. Codex runs its tests: news that is not about this step waits"
 says "Codex" "$(hook codex "$CODEX_SID" "$U" '"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"cx3","tool_input":{"command":["bash","-lc","npm run typecheck"]},"tool_response":{"exit_code":0}')"
 sleep_
 
-bold "7. Codex tries to patch server/auth.ts itself — it is claimed"
+bold "7. Codex goes to patch server/auth.ts: this step carries the change. No message was sent between agents"
 says "Codex" "$(hook codex "$CODEX_SID" "$U" '"hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_use_id":"cx4","tool_input":{"input":"*** Begin Patch\n*** Update File: server/auth.ts\n*** End Patch"}')"
 sleep_
 
@@ -161,7 +162,7 @@ EOF
 hook codex "$CODEX_SID" "$U" '"hook_event_name":"PostToolUse","tool_name":"apply_patch","tool_use_id":"cx5","tool_input":{"input":"*** Begin Patch\n*** Update File: web/src/LoginForm.tsx\n*** End Patch"},"tool_response":{"exit_code":0}' >/dev/null
 [ "$URL_CLAUDE" != "$URL_CODEX" ] && sleep 0.3  # across machines: let the cloud's answer reach the edge
 rpc state.snapshot '{}' | python3 -c 'import sys,json; d=json.load(sys.stdin)
-for c in d["conflicts"]: print(f"  conflict {c["id"]} [{c["status"]}] {c["title"]}" + (f" — {c["resolution"]}" if c.get("resolution") else ""))'
+for c in d["conflicts"]: print("  conflict %(id)s [%(status)s] %(title)s" % c + (" — " + c["resolution"] if c.get("resolution") else ""))'
 sleep_
 
 bold "9. Claude commits and hands off follow-up work through a task; Codex claims it atomically"
@@ -176,7 +177,7 @@ sleep 2.5
 
 bold "10. What a third agent would learn by asking — knowledge with provenance and invalidation"
 rpc memory.recall '{"query":"what does the login api accept"}' | python3 -c 'import sys,json; d=json.load(sys.stdin)
-for m in d["memories"]: print(f"  {m["id"]} [{m["status"]}] {m["title"]}" + (f"  ({m["why_stale"]})" if m.get("why_stale") else ""))
-for x in d["decisions"]: print(f"  {x["id"]} decision: {x["title"]}")'
+for m in d["memories"]: print("  %(id)s [%(status)s] %(title)s" % m + ("  (" + m["why_stale"] + ")" if m.get("why_stale") else ""))
+for x in d["decisions"]: print("  %(id)s decision: %(title)s" % x)'
 
 bold "Done. Open the dashboard: ${DASHBOARD:-$STATE_URL}"
