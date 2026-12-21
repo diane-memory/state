@@ -61,7 +61,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
 | `rpc.rs` | internal API shared by HTTP, MCP, and CLI |
 | `mcp.rs` | MCP stdio server: a thin proxy to RPC that attaches fresh notifications to every response |
-| `semantic.rs` | slow path: `Decision:` / `Learned:` markers always; optionally `STATE_LLM=claude`, one Haiku call via `claude -p` per turn, with secret redaction |
+| `semantic.rs` | slow path: `Decision:` / `Learned:` markers (not in a repository shared with a team); optionally `STATE_LLM=claude`, one Haiku call via `claude -p` per turn, with secret redaction |
 | `view.rs`, `web/index.html` | dashboard snapshot, graph, metrics; a no-build SPA embedded in the binary |
 | `swarm.rs` | `state bench swarm`: many simulated agents against a real daemon, for latency and context-load measurements (see [100 agents at once](scale.md)) |
 | `chaos.rs` | `state bench chaos`: kills the daemon, cuts edges off the cloud and makes an agent vanish while simulated agents work, and checks what survives |

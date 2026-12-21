@@ -304,3 +304,25 @@ fn a_wrong_clock_does_not_open_a_lock() {
     assert!(out.contains("is locked by"), "{out}");
     crate::model::TEST_NOW.with(|t| t.set(None));
 }
+
+/// Branch pages on a connected machine: git runs in the folder on disk, not under its shared name,
+/// and another machine's branch is no empty one.
+#[test]
+fn a_branch_on_a_connected_machine_has_its_commits() {
+    let (url, c) = cloud("branch");
+    let ((a, _), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "devbox"));
+    let here = repo(tmp("branch-a"));
+    for args in [&["checkout", "-qb", "feature"][..], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one ahead"]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&here).args(args).output().unwrap().status.success());
+    }
+    std::fs::write(format!("{here}/price.ts"), "export const price = 2;\n").unwrap();
+    hook(&a, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    crate::git::TestScanner::new().scan(&a, &here);
+    let wt = format!("laptop:{here}");
+    until("the worktree to come back", || a.read(|s| s.worktrees.contains_key(&wt)) && b.read(|s| s.worktrees.contains_key(&wt)));
+    let log = crate::rpc::call(&a, "branch.log", &json!({"worktree": wt})).unwrap();
+    assert_eq!(log["ahead"][0]["subject"], json!("one ahead"), "{log}");
+    assert!(crate::rpc::call(&a, "branch.diff", &json!({"worktree": wt})).unwrap()["patch"].as_str().unwrap().contains("+export const price = 2;"));
+    assert!(crate::rpc::call(&b, "branch.log", &json!({"worktree": wt})).unwrap_err().contains("another machine"));
+    assert!(crate::rpc::call(&b, "branch.report", &json!({"branch": "feature"})).unwrap()["text"].as_str().unwrap().contains("feature"));
+}

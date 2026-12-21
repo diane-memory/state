@@ -121,6 +121,19 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     f.decide(method, q)
 }
 
+/// What git says in a worktree of the shared state. A failure is the caller's to hear: an empty
+/// answer would read as "nothing on this branch".
+fn branch_git(engine: &Engine, wt: &str, args: &[&str]) -> Result<String, String> {
+    if !engine.here(wt) {
+        return Err(format!("{wt} is on another machine: ask there, or use state_branch"));
+    }
+    let o = crate::git::command(&engine.real(wt)).args(args).output().map_err(|e| format!("cannot run git: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("git {} in {wt}: {}", args[0], String::from_utf8_lossy(&o.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).to_string())
+}
+
 pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     let mut clean = p.clone();
     crate::secrets::redact_json(&mut clean);
@@ -492,8 +505,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 _ => None,
             }
             .ok_or("name a branch (or an agent) that state knows")?;
-            let log = if engine.remote {
-                // no git here: what the edge reported is enough for the verdict
+            let log = if engine.remote || !engine.here(&wt) {
+                // no git here (a server, or another machine's folder): what the edge reported is enough for the verdict
                 let w = engine.read(|s| s.worktrees.get(&wt).cloned()).ok_or("unknown worktree")?;
                 json!({"worktree": w, "base": w.base, "ahead": [], "behind": []})
             } else {
@@ -546,7 +559,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let wt = req(p, "worktree")?.to_string();
             let w = engine.read(|s| s.worktrees.get(&wt).cloned()).ok_or("unknown worktree")?;
             let base = if w.base.is_empty() { "HEAD".to_string() } else { w.base.clone() };
-            let run = |args: &[&str]| crate::git::command(&wt).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let run = |args: &[&str]| branch_git(engine, &wt, args);
             let parse = |out: String| -> Vec<Value> {
                 out.split('\u{1e}').filter(|r| !r.trim().is_empty()).filter_map(|rec| {
                     let mut lines = rec.lines();
@@ -557,9 +570,9 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 }).collect()
             };
             let fmt = "--format=%x1e%H%x1f%an%x1f%at%x1f%s";
-            let ahead = parse(run(&["log", &format!("{base}..HEAD"), fmt, "--name-only", "-n", "100"]));
-            let upstream = parse(run(&["log", &format!("HEAD..{base}"), fmt, "--name-only", "-n", "30"]));
-            let shared = parse(run(&["log", &base, fmt, "-n", "5"]));
+            let ahead = parse(run(&["log", &format!("{base}..HEAD"), fmt, "--name-only", "-n", "100"])?);
+            let upstream = parse(run(&["log", &format!("HEAD..{base}"), fmt, "--name-only", "-n", "30"])?);
+            let shared = parse(run(&["log", &base, fmt, "-n", "5"])?);
             Ok(json!({"worktree": w, "base": base, "ahead": ahead, "behind": upstream, "base_recent": shared}))
         }
         "state.report" => {
@@ -658,16 +671,16 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             if !engine.read(|s| s.worktrees.contains_key(&wt)) {
                 return Err("unknown worktree".into());
             }
-            let run = |args: &[&str]| crate::git::command(&wt).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-            let mut patch = run(&["diff", "HEAD", "--no-color"]);
+            let run = |args: &[&str]| branch_git(engine, &wt, args);
+            let mut patch = run(&["diff", "HEAD", "--no-color"])?;
             let truncated = patch.len() > 120_000;
             if truncated {
                 let cut = (0..=120_000).rev().find(|i| patch.is_char_boundary(*i)).unwrap_or(0);
                 patch.truncate(cut);
             }
-            let untracked: Vec<String> = run(&["ls-files", "--others", "--exclude-standard"]).lines().map(|l| l.to_string()).collect();
+            let untracked: Vec<String> = run(&["ls-files", "--others", "--exclude-standard"])?.lines().map(|l| l.to_string()).collect();
             let w = engine.read(|s| s.worktrees.get(&wt).cloned());
-            Ok(json!({"worktree": wt, "branch": w.as_ref().map(|w| w.branch.clone()), "name": w.as_ref().map(|w| w.name.clone()), "agent": w.and_then(|w| w.agent), "stat": run(&["diff", "HEAD", "--stat", "--no-color"]), "patch": patch, "truncated": truncated, "untracked": untracked}))
+            Ok(json!({"worktree": wt, "branch": w.as_ref().map(|w| w.branch.clone()), "name": w.as_ref().map(|w| w.name.clone()), "agent": w.and_then(|w| w.agent), "stat": run(&["diff", "HEAD", "--stat", "--no-color"])?, "patch": patch, "truncated": truncated, "untracked": untracked}))
         }
         "lock.freeze" => {
             // a human (or supervisor) lock: agents with hooks are blocked from editing it
