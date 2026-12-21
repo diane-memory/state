@@ -267,6 +267,21 @@ fn who_shares_the_folder_hears_what_a_pull_replaced() {
 }
 
 #[test]
+fn a_repaired_file_is_credited_to_who_repaired_it() {
+    let mut l = lab("adapt", &["a", "b"]);
+    l.start("a", "a");
+    l.start("ben", "b");
+    l.start("cleo", "b");
+    // ben works on the page, a renames what it imports; cleo repairs ben's page
+    l.sh("ben", "b", "echo '// ben' >> src/page.js");
+    l.sh("a", "a", "sed -i.bak 's/price/cost/' src/api.js && rm src/api.js.bak");
+    let open = |l: &Lab| l.engine.read(|s| s.conflicts.values().filter(|c| c.kind == "dependency").map(|c| (c.status.clone(), c.resolved_by.clone())).collect::<Vec<_>>());
+    assert_eq!(open(&l), vec![("open".to_string(), None)]);
+    l.sh("cleo", "b", "sed -i.bak 's/price/cost/g' src/page.js && rm src/page.js.bak");
+    assert_eq!(open(&l), vec![("resolved".to_string(), Some(id("cleo")))]);
+}
+
+#[test]
 fn a_folder_full_of_build_output_does_not_fill_the_log() {
     let mut l = lab("output", &["w"]);
     run(Path::new(&l.dir("w")), "mkdir out && for i in $(seq 300); do echo $i > out/$i.txt; done");

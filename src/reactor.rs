@@ -321,10 +321,13 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         }
         Body::ConflictChecked { id, agent, verdict, evidence } => {
             let Some(c) = s.conflicts.get(id).filter(|c| c.status == "open" && c.kind == "dependency") else { return out };
-            let me = s.agent_label(agent);
             let (res, dep) = (c.resources.first().cloned().unwrap_or_default(), c.resources.get(1).cloned().unwrap_or_default());
+            // the problem is `agent`'s, the edit that solved it may be another's in the same folder
+            let place = |a: &str| s.agents.get(a).and_then(|a| a.worktree.as_deref());
+            let writers = s.touches.get(&dep).into_iter().flatten().filter(|(a, t)| t.last_write > 0 && place(a) == place(agent));
+            let by = writers.max_by_key(|(_, t)| t.last_write).map(|(a, _)| a).unwrap_or(agent);
             match verdict.as_str() {
-                "ok" => out.push(Body::ConflictResolved { id: id.clone(), by: agent.clone(), note: format!("{me} adapted {}: {evidence}", short(&dep)) }),
+                "ok" => out.push(Body::ConflictResolved { id: id.clone(), by: by.clone(), note: format!("{} adapted {}: {evidence}", s.agent_label(by), short(&dep)) }),
                 "missing" => out.push(notify(agent, "check", "warn", format!("{} still does not match the new API of {}: {evidence}.", short(&dep), short(&res)), vec![res.clone(), dep.clone(), id.clone()], format!("check:{id}"))),
                 _ => out.push(notify(agent, "check", "info", format!("State cannot check {} against the change to {} automatically. When it works with the new version, close it with state_resolve {id}.", short(&dep), short(&res)), vec![res.clone(), dep.clone(), id.clone()], format!("check:{id}"))),
             }
