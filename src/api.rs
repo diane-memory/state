@@ -70,9 +70,14 @@ fn from_browser(h: &axum::http::HeaderMap) -> bool {
     h.contains_key("sec-fetch-site") || h.contains_key("origin")
 }
 
+/// The `host:port` of an address, which may be a URL.
+fn authority(address: &str) -> &str {
+    address.split_once("://").map(|x| x.1).unwrap_or(address).split('/').next().unwrap_or("")
+}
+
 /// The host of `host:port`, `[::1]:port` or `https://host:port/path`.
-fn host_of(authority: &str) -> &str {
-    let a = authority.split_once("://").map(|x| x.1).unwrap_or(authority).split('/').next().unwrap_or("");
+fn host_of(address: &str) -> &str {
+    let a = authority(address);
     match a.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(""),
         None => a.split(':').next().unwrap_or("").trim_end_matches('.'),
@@ -88,13 +93,14 @@ fn meant_for_us(h: &axum::http::HeaderMap, ours: &[String]) -> bool {
     let known = |a: &str| {
         let host = host_of(a).to_ascii_lowercase();
         let private = !host.is_empty() && !host.contains('.') || host.ends_with(".localhost") || host.ends_with(".internal");
-        private || host.parse::<std::net::IpAddr>().is_ok() || ours.iter().any(|o| *o == host)
+        private || host.parse::<std::net::IpAddr>().is_ok() || ours.iter().any(|o| host_of(o) == host)
     };
     let host = match h.get(header::HOST) {
         Some(v) => v.to_str().unwrap_or("?"),
         None => return !h.contains_key(header::ORIGIN),
     };
-    let same = |o: &str| o.split_once("://").map(|x| x.1.eq_ignore_ascii_case(host)).unwrap_or(false) || ours.iter().any(|x| x.eq_ignore_ascii_case(host_of(o)));
+    // (with its port: another program's page on this machine is another origin)
+    let same = |o: &str| o.contains("://") && (authority(o).eq_ignore_ascii_case(host) || ours.iter().any(|x| x.eq_ignore_ascii_case(authority(o))));
     known(host) && h.get(header::ORIGIN).map(|o| o.to_str().map(same).unwrap_or(false)).unwrap_or(true)
 }
 
@@ -309,7 +315,7 @@ async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
 }
 
 pub fn router(hub: Hb) -> Router {
-    let ours: Vec<String> = ["STATE_ADDR", "STATE_PUBLIC_URL"].iter().filter_map(|k| std::env::var(k).ok()).map(|a| host_of(&a).to_ascii_lowercase()).filter(|h| !h.is_empty()).collect();
+    let ours: Vec<String> = ["STATE_ADDR", "STATE_PUBLIC_URL"].iter().filter_map(|k| std::env::var(k).ok()).map(|a| authority(&a).to_ascii_lowercase()).filter(|a| !a.is_empty()).collect();
     crate::brand::routes(Router::new())
         .route("/", get(|| async { Html(INDEX) }))
         .route("/v1/rpc", post(rpc))
@@ -438,6 +444,9 @@ mod host_test {
         // behind the proxy it was told about
         assert!(ask("state.example.com", Some("https://state.example.com"), &["state.example.com"]));
         assert!(ask("127.0.0.1:7777", Some("https://state.example.com"), &["state.example.com"]));
+        // and a daemon given its address (STATE_ADDR) is not given every port of it
+        assert!(ask("127.0.0.1:7777", Some("http://127.0.0.1:7777"), &["127.0.0.1:7777"]));
+        assert!(!ask("127.0.0.1:7777", Some("http://127.0.0.1:3000"), &["127.0.0.1:7777"]));
     }
 }
 

@@ -199,7 +199,7 @@ def a_browser_without_the_key_sees_nothing(srv):
 @check("AUTH-L8", profiles=("local",))
 def a_page_under_another_name_gets_nothing(srv):
     before = srv.version()
-    for h in [{"Host": "evil.example"}, {"Host": "127.0.0.1.evil.example"}, {"Origin": "http://evil.example"}, {"Origin": "null"}]:
+    for h in [{"Host": "evil.example"}, {"Host": "127.0.0.1.evil.example"}, {"Origin": "http://evil.example"}, {"Origin": "http://127.0.0.1:1"}, {"Origin": "null"}]:
         r = srv.rpc("agents.list", {}, headers=h, validate=False)
         expect(r.status == 403, f"a call with {h}: {r!r}")
         r = srv.hook("claude", {"hook_event_name": "SessionStart", "session_id": srv.uniq("s"), "cwd": "/x"}, headers=h)
