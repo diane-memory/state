@@ -982,6 +982,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     // news that still waits is replaced, so it is told whole; what was delivered is not repeated
     let waiting = s.undelivered(recipient, &key);
     let (mut removed, mut added) = news_to(s, idx, res, cc, recipient, told.filter(|_| waiting.is_none()));
+    removed.retain(|l| !cc.worktree.as_deref().is_some_and(|wt| idx.hands_on(res, wt, l)));
     // what a route answers goes without saying when the route itself came or went, and is no
     // news to who never heard of another answer
     let heard = told.is_some() && waiting.is_none();

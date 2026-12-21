@@ -78,6 +78,22 @@ fn the_callers_of_a_route_hear_that_it_answers_something_else() {
     assert_eq!(f.engine.read(|s| s.conflicts.values().filter(|c| c.kind == "dependency").count()), 0);
 }
 
+/// A file whose code moved and that hands on all of it is as good as before.
+#[test]
+fn what_a_file_still_hands_on_was_not_removed() {
+    let f = shop("shim");
+    read(&f, "ua", &f.u, "src/use.ts");
+    edit(&f, "ab", &f.a, "src/account.ts", BASE);
+    edit(&f, "ab", &f.a, "src/api.ts", "export * from './account';\n");
+    let news = told(&f, "ua");
+    assert!(news.iter().all(|(s, t)| s == "info" && !t.contains("removed")), "{news:?}");
+    // what did not move is gone
+    edit(&f, "ab", &f.a, "src/account.ts", "export function list() {}\n");
+    edit(&f, "ab", &f.a, "src/api.ts", "export * from './account';\n// login went\n");
+    let lines = |l: &str| f.engine.index.read().unwrap().hands_on(&f.engine.read(|s| s.contract_changes.keys().find(|r| r.ends_with("src/api.ts")).unwrap().clone()), &f.a, l);
+    assert!(lines("export function list()") && !lines("export function login(a)"));
+}
+
 /// What of that waits for it, and what else is new about a file it read.
 fn news(f: &Fixture, sid: &str) -> Vec<(String, String)> {
     f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id(sid) && !n.acked && ["contract_changed", "contract_undone", "changed"].contains(&n.kind.as_str())).map(|n| (n.severity.clone(), n.text.clone())).collect())

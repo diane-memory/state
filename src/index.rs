@@ -1430,6 +1430,14 @@ impl Index {
         }
     }
 
+    /// Whether `res`, as the worktree `wt` has it, still offers what this line of its surface said:
+    /// the declaration moved to a file whose names it hands on (`export * from './account'`).
+    pub fn hands_on(&self, res: &str, wt: &str, line: &str) -> bool {
+        let (Some(f), Some(name)) = (self.get(res, wt), exported_name(line)) else { return false };
+        let there = |p: &str| self.get(&file_res(repo_of(res), p), wt).is_some_and(|t| t.exports.contains(line));
+        f.passes.iter().any(|(p, passes)| taken_from(passes, &[name.to_string()].into()).contains(name) && there(p))
+    }
+
     /// Whether a text that `has` names uses the name `n` of `res`, maybe under the one a file that
     /// hands it on gives it (`export { load as get } from './user'`). `n` as `contracts::names`
     /// writes it: `load`, `load(`, `User{`, `impl User`. A name that `file`, the text's own,
