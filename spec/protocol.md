@@ -528,7 +528,7 @@ The native format is Claude Code's and Codex's. Fields State reads:
 
 | Field | Meaning |
 |---|---|
-| `hook_event_name` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, `SessionEnd`, `Notify` |
+| `hook_event_name` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SubagentStop`, `SessionEnd`, `Notify` |
 | `session_id` | The session. A payload with an empty session, or one starting with `/`, is ignored (empty answer) |
 | `cwd` | The agent's working directory |
 | `agent_id`, `agent_type` | Set inside a subagent: its id and role. Its session becomes `<session_id>/<agent_id>` |
@@ -574,6 +574,14 @@ agent news, or, for `PreToolUse`,
   operator's words, which the answer sets apart from the rest); then by severity; within one
   severity the server's own news, newest first, before messages (`directive`), oldest first. An
   answer carries as many as fit in 10,000 characters; the rest stay pending.
+
+- **[HOOK-12]** `PostToolUseFailure` is how Claude Code reports a call that failed (`error` says
+  why). It MUST NOT be recorded as an edit or a read, and its answer names it as `hookEventName`.
+- **[HOOK-13]** Sessions in one folder share its uncommitted changes. A server that sees the folder
+  SHOULD name the files changed there by other session families and not committed since, and who
+  changed them, when a session is about to take or throw away what is in the folder (`git add`,
+  `commit`, `stash`, `checkout`, …), and when its tests or build fail; each file once in a while,
+  not on every command.
 
 ### 9.4 Observing edits
 

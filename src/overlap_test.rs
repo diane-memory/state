@@ -57,6 +57,14 @@ impl Shop {
         std::fs::write(&p, format!("{}{line}\n", std::fs::read_to_string(&p).unwrap_or_default())).unwrap();
         before + &self.hook(sid, folder, "PostToolUse", json!({"tool_name": "Edit", "tool_input": input, "tool_response": {}}))
     }
+    /// A shell command, run for real; everything State said before and after it.
+    fn sh(&self, sid: &str, folder: &str, cmd: &str) -> String {
+        let input = json!({"command": cmd});
+        let before = self.hook(sid, folder, "PreToolUse", json!({"tool_name": "Bash", "tool_input": input}));
+        let out = std::process::Command::new("sh").args(["-c", cmd]).current_dir(self.dir(folder)).envs([("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]).output().unwrap();
+        assert!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+        before + &self.hook(sid, folder, "PostToolUse", json!({"tool_name": "Bash", "tool_input": input, "tool_response": {"stdout": ""}}))
+    }
     fn open(&self) -> usize {
         self.engine.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count())
     }
@@ -161,4 +169,59 @@ fn a_committed_file_is_no_longer_shared_work_in_its_folder() {
     scan.scan(&s.engine, &s.dir("shop"));
     s.engine.tick();
     assert_eq!(s.open(), 0);
+}
+
+#[test]
+fn others_unfinished_edits_are_named_before_a_commit_takes_them() {
+    let s = shop("commit");
+    let mut scan = crate::git::TestScanner::new();
+    for (sid, dir) in [("ana", "shop"), ("ben", "shop"), ("cleo", "w1")] {
+        s.start(sid, dir);
+    }
+    s.edit("ana", "shop", "src/app.js", "// ana");
+    s.edit("ben", "shop", "src/list.js", "// ben");
+    s.edit("cleo", "w1", "src/new.js", "// cleo");
+    scan.scan(&s.engine, &s.dir("shop"));
+    scan.scan(&s.engine, &s.dir("w1"));
+    let ben = s.engine.read(|st| st.agent_label(&crate::hooks::agent_id("codex", "ben")));
+    assert!(!s.sh("ana", "shop", "ls src").contains("Uncommitted"));
+    let said = s.sh("ana", "shop", "git status --short");
+    assert!(said.contains(&format!("Uncommitted in this folder and not yours: src/list.js ({ben}, ")), "{said}");
+    assert!(!said.contains("app.js") && !said.contains("new.js"), "only others' edits, only in this folder: {said}");
+    assert_eq!(said.matches("Uncommitted").count(), 1, "once: {said}");
+    assert!(!s.sh("ana", "shop", "git add src/app.js").contains("Uncommitted"), "nothing new to say");
+    // another file of ben's is news
+    s.edit("ben", "shop", "src/more.js", "// ben");
+    scan.scan(&s.engine, &s.dir("shop"));
+    let said = s.sh("ana", "shop", "git commit -qm 'mine'");
+    assert!(said.contains("src/more.js") && !said.contains("src/list.js"), "{said}");
+    // the folder is the one the command works in
+    assert!(!s.sh("cleo", "w1", "git status").contains("src/list.js"));
+    let said = s.sh("cleo", "w1", "cd ../shop && git status");
+    assert!(said.contains("src/list.js") && said.contains("src/more.js"), "{said}");
+    // what is committed is nobody's unfinished work, whoever changes the file next
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    git(&s.dir("shop"), &["add", "-A"]);
+    git(&s.dir("shop"), &["commit", "-qm", "ben"]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    s.edit("ana", "shop", "src/list.js", "// ana");
+    scan.scan(&s.engine, &s.dir("shop"));
+    s.start("dora", "shop");
+    let said = s.sh("dora", "shop", "git status");
+    assert!(said.contains("src/list.js") && !said.contains(&ben), "{said}");
+}
+
+#[test]
+fn a_test_that_fails_in_a_shared_folder_names_the_others_edits() {
+    let s = shop("fail");
+    let mut scan = crate::git::TestScanner::new();
+    s.start("ana", "shop");
+    s.start("ben", "shop");
+    s.edit("ben", "shop", "src/list.js", "// ben");
+    scan.scan(&s.engine, &s.dir("shop"));
+    let failed = |sid: &str, cmd: &str| s.hook(sid, "shop", "PostToolUseFailure", json!({"tool_name": "Bash", "tool_input": {"command": cmd}, "error": "Exit code 1"}));
+    assert!(!failed("ana", "grep -q x src/app.js").contains("Uncommitted"), "a search that finds nothing is no failed test");
+    let said = failed("ana", "npm test 2>&1 | tail -5");
+    assert!(said.contains("not yours: src/list.js") && said.contains("may be why this failed"), "{said}");
+    assert!(!failed("ben", "npm test").contains("src/list.js"), "his own edit is not news to him");
 }

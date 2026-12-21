@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 
-from .core import Operator, Skip, check, expect, hook_agent_id
+from .core import Operator, Skip, check, expect, hook_agent_id, wait_for
 
 
 def answer(r):
@@ -247,6 +247,31 @@ def an_added_export_asks_nothing(srv):
         told, opened = change("export interface LoginRequest {\n  login: string;\n}\nexport const VERSION = 1;\n", "a2")
         expect(len(told) == 1, f"a break after an addition was told {len(told)} times")
         expect(opened, "a break of an API the agent builds on opened no dependency problem")
+    finally:
+        repo.close()
+
+
+@check("HOOK-12", "HOOK-13", profiles=("local",), needs=("shared_fs",))
+def sessions_in_one_folder_hear_whose_unfinished_edits_are_there(srv):
+    repo = Repo(srv, ["a", "u"])
+    try:
+        A, B, C = repo.agent("claude", "a"), repo.agent("claude", "a"), repo.agent("claude", "u")
+        repo.write("a", "web/src/main.tsx", "export const App = 2;\n")
+        before = srv.version()
+        inp = {"file_path": repo.path("a", "web/src/main.tsx")}
+        B.hook("PostToolUseFailure", tool_name="Edit", tool_use_id="f1", tool_input=inp, error="String to replace not found")
+        expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "touched" and e["body"]["agent"] == B.id], "a failed edit was recorded as an edit")
+        A.hook("PostToolUse", tool_name="Edit", tool_use_id="e1", tool_input=inp)
+        expect(wait_for(lambda: any(d["path"] == "web/src/main.tsx" for w in srv.snapshot()["state"]["worktrees"].values() for d in w["dirty"]), 20), "the changed file never showed in the worktree")
+        r = B.hook("PostToolUseFailure", tool_name="Bash", tool_use_id="t1", tool_input={"command": "npm test"}, error="Exit code 1")
+        expect(answer(r).get("hookEventName") == "PostToolUseFailure" and "web/src/main.tsx" in answer(r)["additionalContext"], f"a failed test in a shared folder: {r!r}")
+        r = B.hook("PreToolUse", tool_name="Bash", tool_use_id="g1", tool_input={"command": "git add -A && git commit -m x"})
+        expect("web/src/main.tsx" in answer(r).get("additionalContext", ""), f"another's edit is about to be committed: {r!r}")
+        r = B.hook("PreToolUse", tool_name="Bash", tool_use_id="g2", tool_input={"command": "git commit -m x"})
+        expect("web/src/main.tsx" not in answer(r).get("additionalContext", ""), f"said again at once: {r!r}")
+        for who, what in [(A, "its own edit"), (C, "an edit in another folder")]:
+            r = who.hook("PreToolUse", tool_name="Bash", tool_use_id="g3", tool_input={"command": "git commit -am x"})
+            expect("Uncommitted" not in answer(r).get("additionalContext", ""), f"{what} was named: {r!r}")
     finally:
         repo.close()
 

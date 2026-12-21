@@ -48,6 +48,7 @@ mod keepjson;
 mod mcp;
 mod memory;
 mod model;
+mod overlap;
 mod persist;
 mod process;
 mod push;

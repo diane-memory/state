@@ -726,7 +726,7 @@ impl Engine {
             }
             // "same file changed" clears by itself once it no longer holds
             for c in s.conflicts.values().filter(|c| c.status == "open" && c.kind == "overlap" && c.agents.iter().any(|a| s.agents.get(a).is_some_and(|a| a.worktree.is_some()))) {
-                if !crate::reactor::overlap_stands(s, c, now) {
+                if !crate::overlap::overlap_stands(s, c, now) {
                     b.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: "At most one copy of this file, and one session in it, still has a change.".into() });
                 }
             }

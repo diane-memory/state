@@ -9,7 +9,7 @@ Claude Code connects in two ways, both set up by `state install /path/to/repo`:
 - **Hooks.** On session start, each prompt, each tool call and session end, Claude Code calls `state-hook`. State records what happened and hands back news and warnings. A hook never blocks the agent: if the daemon is down or slow, it does nothing.
 - **MCP.** The `state` server (`state mcp claude`) gives the agent the `state_*` tools: sync, claim, task, decide, remember and so on. See the [MCP reference](mcp.md).
 
-Several sessions in one folder are separate agents: State ties each session's tool calls to its hooks by the Claude Code process both come from.
+Several sessions in one folder are separate agents: State ties each session's tool calls to its hooks by the Claude Code process both come from. They share one copy of every file, so before a `git add`, `commit`, `stash` or `checkout`, and when a test or build fails, State names the uncommitted edits in the folder that are not the session's own, and whose they are.
 
 ## Codex
 

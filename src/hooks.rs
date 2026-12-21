@@ -827,7 +827,10 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     let t0 = std::time::Instant::now();
     engine.metrics.hooks.fetch_add(1, Relaxed);
     engine.metrics.raw_bytes.fetch_add(raw_len as u64, Relaxed);
-    let hook = s(&v, "hook_event_name").to_string();
+    let event = s(&v, "hook_event_name").to_string();
+    // Claude Code reports a tool call that failed as an event of its own
+    let failed_call = event == "PostToolUseFailure";
+    let hook = if failed_call { "PostToolUse".to_string() } else { event.clone() };
     // a subagent's calls carry its own id: it is an agent of its own, not its parent
     let sub = Some(s(&v, "agent_id")).filter(|x| !x.is_empty());
     let role = Some(s(&v, "agent_type")).filter(|x| !x.is_empty()).or(sub.map(|_| "subagent"));
@@ -839,7 +842,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     let hold = v["hold_news"] == json!(true);
     let tool = s(&v, "tool_name").to_string();
     let input = v.get("tool_input").cloned().unwrap_or(Value::Null);
-    let resp = v.get("tool_response").cloned().unwrap_or(Value::Null);
+    let resp = if failed_call { json!({"error": s(&v, "error")}) } else { v.get("tool_response").cloned().unwrap_or(Value::Null) };
     if session.is_empty() || session.starts_with('/') {
         return String::new();
     }
@@ -883,7 +886,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         tool: tool.clone(),
         target: target.clone(),
         status: if failure.is_some() { "error".into() } else { "ok".into() },
-        detail: failure.unwrap_or_default(),
+        detail: failure.clone().unwrap_or_default(),
         raw_bytes: raw_len,
     });
 
@@ -978,6 +981,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                         fresh
                     });
                 }
+                if let Some(note) = shell_command(&input).filter(|_| !hold).and_then(|c| git_work(engine, &c, &cwd)).and_then(|(_, place)| commit_note(engine, &agent, &place)) {
+                    warn.push(note);
+                }
                 if !warn.is_empty() {
                     context = format!("[state] {}", warn.join(" "));
                 }
@@ -988,7 +994,8 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         }
         "PostToolUse" => {
             if let Some(i) = &info {
-                for (p, w) in &paths {
+                // (a call that failed read and wrote no file)
+                for (p, w) in paths.iter().filter(|_| !failed_call) {
                     let Some(rel) = git::rel_path(i, p, &cwd) else { continue };
                     if *w {
                         bodies.extend(git::observe_write(engine, Some(&agent), i, &rel, "hook"));
@@ -1023,6 +1030,17 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             }
             if !hold {
                 context = deliver_for(engine, &agent, 4, Some(&focus));
+                let command = shell_command(&input).unwrap_or_default();
+                let note = if let Some(i) = info.as_ref().filter(|_| failure.is_some() && runs_code(&command)) {
+                    // tests that fail in a shared folder may fail for what the others have half done
+                    unfinished_note(engine, &agent, &i.toplevel, "failure").map(|n| format!("{n} They may be why this failed."))
+                } else {
+                    // (an agent whose CLI shows nothing before a call hears it here)
+                    git_work(engine, &command, &cwd).filter(|(verb, _)| verb == "status" || verb == "add").and_then(|(_, place)| commit_note(engine, &agent, &place))
+                };
+                if let Some(note) = note {
+                    context = format!("{context}{}[state] {note}", if context.is_empty() { "" } else { "\n" });
+                }
             }
         }
         "Stop" | "SubagentStop" => {
@@ -1064,7 +1082,72 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         crate::feed::register(engine, &agent, &cwd);
     }
     engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
-    reply(&hook, &context)
+    reply(&event, &context)
+}
+
+/// The git command in a shell line that shows, takes or throws away what is changed in a folder:
+/// its verb and that folder (`cd ../shop && git commit`, `git -C ../shop commit`).
+fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
+    let mut dir = std::path::PathBuf::from(cwd);
+    for seg in shell_segments(cmd) {
+        if seg[0] == "cd" {
+            dir = dir.join(seg.get(1)?);
+        }
+        let mut words = seg.iter().skip_while(|w| w.contains('=')).map(|w| w.as_str());
+        if words.next() != Some("git") {
+            continue;
+        }
+        let mut at = dir.clone();
+        while let Some(w) = words.next() {
+            match w {
+                "-C" => at = at.join(words.next()?),
+                "-c" => drop(words.next()),
+                "add" | "commit" | "status" | "stash" | "checkout" | "switch" | "restore" | "reset" | "clean" => return Some((w.into(), engine.git_info(&at.to_string_lossy())?.toplevel)),
+                w if w.starts_with('-') => {}
+                _ => break,
+            }
+        }
+    }
+    None
+}
+
+/// Whether a command runs the project's code or checks it, so that it can fail for what is in it.
+fn runs_code(cmd: &str) -> bool {
+    const RUN: &[&str] = &["npm", "npx", "pnpm", "yarn", "bun", "deno", "node", "tsc", "jest", "vitest", "cargo", "go", "make", "just", "pytest", "python", "python3", "tox", "uv", "ruff", "mypy", "mvn", "gradle", "gradlew", "dotnet", "rspec", "rake", "bundle", "mix", "phpunit", "swift", "zig", "ctest", "bazel"];
+    shell_segments(cmd).iter().any(|seg| seg.iter().find(|w| !w.contains('=')).is_some_and(|w| RUN.contains(&w.rsplit('/').next().unwrap_or(w))))
+}
+
+fn commit_note(engine: &Engine, agent: &str, place: &str) -> Option<String> {
+    unfinished_note(engine, agent, place, "commit").map(|n| format!("{n} Commands that take everything (git add -A, commit -a, stash, reset --hard) take these too."))
+}
+
+/// Whose unfinished edits are in the folder besides the agent's own, as one line. Each is said once
+/// per quiet period for each reason to say it.
+fn unfinished_note(engine: &Engine, agent: &str, place: &str, reason: &str) -> Option<String> {
+    let now = now_ms();
+    let mut all = engine.read(|st| crate::overlap::unfinished_by_others(st, agent, place, now));
+    let mut live = engine.live.lock().unwrap();
+    all.retain(|(file, who, ..)| {
+        let key = format!("{agent}\u{1}{reason}\u{1}{file}\u{1}{who}");
+        let fresh = live.warned.get(&key).map(|t| now - t > quiet_ms()).unwrap_or(true);
+        if fresh {
+            live.warned.insert(key, now);
+        }
+        fresh
+    });
+    if all.is_empty() {
+        return None;
+    }
+    let ago = |at: Ms| match (now - at) / 1000 {
+        s if s < 120 => format!("{s} s ago"),
+        s if s < 7200 => format!("{} min ago", s / 60),
+        s => format!("{} h ago", s / 3600),
+    };
+    let mut list: Vec<String> = all.iter().take(5).map(|(file, who, at, mine)| format!("{} ({who}, {}{})", crate::words::line(file, 200), ago(*at), if *mine { "; you edited it too" } else { "" })).collect();
+    if all.len() > 5 {
+        list.push(format!("and {} more", all.len() - 5));
+    }
+    Some(format!("Uncommitted in this folder and not yours: {}.", list.join(", ")))
 }
 
 /// Leases of this agent's family that are past half their time: renewed from now. Asked at most

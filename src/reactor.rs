@@ -5,6 +5,7 @@
 use crate::engine::{short, OVERLAP_WINDOW};
 use crate::index::Index;
 use crate::model::*;
+use crate::overlap::{carries, folder, one_folder, overlap_news, same_branch, unsettled};
 use crate::words::{line, quote, quote_to};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,7 +39,7 @@ fn conflict(key: String, kind: &str, severity: &str, title: String, detail: Stri
 }
 
 /// "A, B, C and 4 more": a list of agents that stays one short line however many there are.
-fn few(names: &[String]) -> String {
+pub(crate) fn few(names: &[String]) -> String {
     if names.len() <= 3 {
         return names.join(", ");
     }
@@ -984,54 +985,6 @@ fn field_diff(before: &str, after: &str) -> Option<String> {
     Some(minus.into_iter().chain(plus).collect::<Vec<_>>().join(", "))
 }
 
-/// The folder (worktree) where `agent` works on `resource`.
-fn folder<'a>(s: &'a State, agent: &str, resource: &str) -> Option<&'a String> {
-    let touched = s.touches.get(resource).and_then(|t| t.get(agent)).and_then(|t| t.worktree.as_ref());
-    touched.or_else(|| s.agents.get(agent).and_then(|a| a.worktree.as_ref()))
-}
-
-/// Two sessions in one folder edit one copy of the file: nothing to merge, nothing to pull.
-fn one_folder(s: &State, a: &str, b: &str, resource: &str) -> bool {
-    folder(s, a, resource).is_some() && folder(s, a, resource) == folder(s, b, resource)
-}
-
-/// How long after an edit the scan of its folder may still not have seen it.
-const SCAN_LAG: Ms = 30_000;
-
-/// Whether the file is changed in the agent's folder and not committed there. An edit newer than
-/// what the last scan found counts: the scan comes after the hook that reported the edit.
-pub fn unsettled(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
-    let Some(w) = folder(s, agent, resource).and_then(|w| s.worktrees.get(w)) else { return true };
-    let rel = resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p).unwrap_or(resource);
-    let edited = s.touches.get(resource).and_then(|t| t.get(agent)).map(|t| t.last_write).unwrap_or(0);
-    w.dirty.iter().any(|d| d.path == rel) || edited >= w.updated && now - edited < SCAN_LAG
-}
-
-/// Whether an agent's copy still holds a change to this file that the others do not have yet:
-/// the file is changed in its folder, or committed and not merged or pushed. A change already
-/// pushed or merged is everyone's on their next pull, not a second copy to reconcile.
-fn carries(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
-    unsettled(s, agent, resource, now) || folder(s, agent, resource).and_then(|w| s.worktrees.get(w)).map(|w| w.ahead > 0 || w.unpushed > 0).unwrap_or(false)
-}
-
-/// Whether an open overlap still stands: two folders carry a change to the file, or two sessions
-/// at work in one folder have it changed and not committed.
-pub fn overlap_stands(s: &State, c: &Conflict, now: Ms) -> bool {
-    let Some(res) = c.resources.first() else { return true };
-    let mut carrying = BTreeSet::new();
-    let mut editing: BTreeMap<&String, usize> = BTreeMap::new();
-    for a in c.agents.iter().filter_map(|a| s.agents.get(a)) {
-        let Some(w) = folder(s, &a.id, res) else { continue };
-        if carries(s, &a.id, res, now) {
-            carrying.insert(w);
-        }
-        if a.status == "active" && a.last_seen > now - 15 * 60_000 && unsettled(s, &a.id, res, now) {
-            *editing.entry(w).or_default() += 1;
-        }
-    }
-    carrying.len() > 1 || editing.values().any(|n| *n > 1)
-}
-
 /// A numbered migration (`.../migrations/0002_cents.js`): its folder, number and file name.
 fn migration(resource: &str) -> Option<(String, String, String)> {
     let (dir, name) = resource.rsplit_once('/')?;
@@ -1043,36 +996,4 @@ fn migration(resource: &str) -> Option<(String, String, String)> {
         return None;
     }
     Some((dir.to_string(), num, name.to_string()))
-}
-
-fn agent_branch(s: &State, a: &str) -> Option<String> {
-    s.agents.get(a).and_then(|a| a.worktree.as_ref()).and_then(|w| s.worktrees.get(w)).map(|w| w.branch.clone()).filter(|b| !b.is_empty())
-}
-
-/// Whether `to` and every one of `others` work on copies of the same branch.
-pub fn same_branch<S: AsRef<str>>(s: &State, to: &str, others: &[S]) -> bool {
-    let mine = agent_branch(s, to);
-    mine.is_some() && others.iter().all(|o| agent_branch(s, o.as_ref()) == mine)
-}
-
-/// What to tell `to` about `others` who also changed a file, and how much it matters. In one folder
-/// there is one copy, which holds everyone's edits. Copies of one branch (everyone pushes to main)
-/// rebase onto each other: pull often, nothing to negotiate. Only branches may have to be merged.
-fn overlap_news<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: &str) -> (&'static str, String) {
-    let (here, away): (Vec<&str>, Vec<&str>) = others.iter().map(|o| o.as_ref()).partition(|o| one_folder(s, to, o, resource));
-    let names = |who: &[&str]| few(&who.iter().map(|o| s.agent_label(o)).collect::<Vec<_>>());
-    let file = short(resource);
-    let mut said = Vec::new();
-    let mut severity = "info";
-    if !here.is_empty() {
-        severity = "warn";
-        said.push(format!("{} also changed {file} in this same folder, not committed yet: the file holds their edits and yours. Keep theirs when you write it, and mind them when you commit it.", names(&here)));
-    }
-    if !away.is_empty() && same_branch(s, to, &away) {
-        said.push(format!("{} also changed {file} in their copy of {}, not pushed yet. Pull (git pull --rebase) before you push: git combines changes to different lines, and only the same lines conflict.", names(&away), agent_branch(s, to).unwrap_or_default()));
-    } else if !away.is_empty() {
-        severity = "warn";
-        said.push(format!("{} also changed {file} on another branch. Git combines changes to different lines; the same lines will conflict in the merge, so agree who changes those.", names(&away)));
-    }
-    (severity, said.join(" "))
 }
