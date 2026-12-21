@@ -533,7 +533,8 @@ impl Follower {
 
     /// Downlink: keep the replica current (snapshot once, then every event after it).
     pub fn downlink(self: Arc<Self>, engine: Arc<Engine>, rt: tokio::runtime::Handle) {
-        'resync: loop {
+        loop {
+            let mut said = false;
             loop {
                 match self.rpc("log.snapshot", json!({}), Duration::from_secs(60)) {
                     Ok(v) => {
@@ -553,7 +554,12 @@ impl Follower {
                             break;
                         }
                     }
-                    Err(e) => eprintln!("state edge: waiting for the cloud ({e})"),
+                    // once, not every 2 s for a night without the server
+                    Err(e) if !said => {
+                        eprintln!("state edge: waiting for the cloud ({e})");
+                        said = true;
+                    }
+                    Err(_) => {}
                 }
                 std::thread::sleep(Duration::from_secs(2));
             }

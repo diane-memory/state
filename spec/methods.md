@@ -365,7 +365,7 @@ appends `wake_requested`). Out of scope beyond its access rule and:
   with `by` the one who asks.
 
 The edge of the agent's machine answers each request once with a `wake`, also one made while it was
-away: it starts the tool when the request is at most 10 minutes old, else (or when it can't start it)
+away (if it is still among the last 2000 events when the edge connects again): it starts the tool when the request is at most 10 minutes old, else (or when it can't start it)
 it pushes phase `failed` with the reason.
 
 ### `attention.snooze` — operator. Durable.
