@@ -930,7 +930,14 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     let session = session_here(engine, kind, &session);
     let (agent, info, mut bodies) = ensure_agent_as(engine, kind, &session, &cwd, role, hook == "SessionStart" || hook == "UserPromptSubmit");
     let idem = v.get("tool_use_id").and_then(|x| x.as_str()).map(|t| format!("{kind}:{session}:{hook}:{t}"));
-    engine.live.lock().unwrap().ran.seen(&agent, now_ms());
+    {
+        let mut live = engine.live.lock().unwrap();
+        live.ran.seen(&agent, now_ms());
+        // a command its human stopped or refused is over: no word comes of that
+        if matches!(hook.as_str(), "UserPromptSubmit" | "SessionEnd") {
+            live.ran.close(&agent, now_ms());
+        }
+    }
     // every hook is a sign of life: it keeps this session's locks (and its family's) leased
     if hook != "SessionEnd" {
         bodies.extend(renewals(engine, &agent, kind, &session));

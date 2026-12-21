@@ -75,9 +75,10 @@ impl Steps {
     /// Who changed this file, last changed at `at`.
     pub fn wrote(&self, place: &str, res: &str, at: Ms) -> Who {
         self.best(place, at, at, |s| match &s.command {
-            _ if s.writes.iter().any(|w| w == res) => 2,
-            Some(c) if !only_looks(c) => 1,
-            _ => 0,
+            // an edit tool writes at once: one that is not over waits for its human's yes
+            None => if !s.writes.iter().any(|w| w == res) { 0 } else if s.to.is_some() { 3 } else { 1 },
+            Some(_) if s.writes.iter().any(|w| w == res) => 3,
+            Some(c) => 2 * !only_looks(c) as u8,
         })
     }
 
@@ -85,9 +86,10 @@ impl Steps {
     /// "cherry-pick", "pull").
     pub fn committed(&self, place: &str, subject: &str, verb: &str, second: Ms) -> Who {
         self.best(place, second, second + 999, |s| match &s.command {
+            Some(c) if only_looks(c) => 0,
             Some(c) if c.contains("git") && c.contains(verb) => 2 + (!subject.is_empty() && c.contains(subject)) as u8,
-            Some(c) if !only_looks(c) => 1,
-            _ => 0,
+            Some(_) => 1,
+            None => 0,
         })
     }
 
@@ -110,20 +112,24 @@ impl Steps {
 /// Commands that read, wait or test: agents run them all the time beside each other's work, and a
 /// file that changes meanwhile is not their doing.
 fn only_looks(command: &str) -> bool {
-    const LOOK: &[&str] = &["cat", "head", "tail", "less", "ls", "tree", "grep", "rg", "wc", "sort", "uniq", "cut", "diff", "cmp", "stat", "file", "jq", "echo", "printf", "pwd", "cd", "sleep", "true", "test", "[", "date", "which", "ps", "env", "pytest"];
+    const LOOK: &[&str] = &["cat", "head", "tail", "less", "ls", "tree", "grep", "rg", "wc", "sort", "uniq", "cut", "diff", "cmp", "stat", "file", "jq", "echo", "printf", "pwd", "cd", "sleep", "true", "test", "[", "date", "which", "ps", "pytest", "vitest", "jest"];
     let segments = crate::hooks::shell_segments(command);
     !segments.is_empty()
         && crate::hooks::shell_writes(command).is_empty()
         && segments.iter().all(|s| {
-            let words: Vec<&str> = s.iter().map(|w| w.as_str()).filter(|w| !w.contains('=')).collect();
+            // what is run, without the words before it: `env CI=1 timeout 60 npx vitest`, `npm run test`
+            let before = |w: &&str| matches!(*w, "env" | "time" | "timeout" | "npx" | "uv" | "poetry" | "run") || w.starts_with(|c: char| c.is_ascii_digit());
+            let words: Vec<&str> = s.iter().map(|w| w.as_str()).filter(|w| !w.contains('=')).skip_while(before).filter(|w| *w != "run").collect();
             let arg = words.get(1).copied().unwrap_or("");
             match words.first().map(|w| w.rsplit('/').next().unwrap_or(w)) {
                 None => true,
-                Some("git") => matches!(arg, "status" | "log" | "diff" | "show" | "fetch" | "push" | "rev-parse" | "ls-files" | "blame"),
+                Some("git") => matches!(arg, "status" | "log" | "diff" | "show" | "fetch" | "push" | "rev-parse" | "ls-files" | "blame" | "add"),
                 Some("find") => !s.iter().any(|w| w == "-delete" || w.starts_with("-exec")),
                 Some("sed") => !s.iter().any(|w| w.starts_with("-i") || w.starts_with("--in-place")),
                 Some("node") => arg == "--test",
-                Some("npm" | "pnpm" | "yarn" | "bun" | "go" | "cargo" | "make" | "deno") => arg == "test",
+                Some("tsc") => words.contains(&"--noEmit"),
+                Some("python" | "python3") => arg == "-m" && matches!(words.get(2), Some(&"pytest" | &"unittest")),
+                Some("npm" | "pnpm" | "yarn" | "bun" | "go" | "cargo" | "make" | "deno") => arg.starts_with("test"),
                 Some(c) => LOOK.contains(&c),
             }
         })
@@ -160,6 +166,25 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_that_waits_for_a_yes_has_written_nothing() {
+        let mut s = Steps::default();
+        s.begin("ben", "1", vec!["/w".into()], None, vec!["f".into()], 1000);
+        assert_eq!(s.wrote("/w", "f", 1500), one("ben"), "nobody else ran");
+        s.begin("ana", "2", vec!["/w".into()], Some("python3 fix.py".into()), vec![], 1200);
+        assert_eq!(s.wrote("/w", "f", 1500), one("ana"));
+    }
+
+    #[test]
+    fn reading_and_testing_is_no_suspect() {
+        for c in ["env CI=1 npm test", "npm run test:unit | tail", "timeout 60 npx vitest run", "python3 -m pytest -q", "npx tsc --noEmit", "git add -A && git status", "uv run pytest", "echo a; ls"] {
+            assert!(only_looks(c), "{c}");
+        }
+        for c in ["env X=1 python3 fix.py", "npm run build", "npx tsc", "npx prettier --write .", "python3 -m black .", "git stash", "cat a > b", "timeout 5 sh gen.sh"] {
+            assert!(!only_looks(c), "{c}");
+        }
+    }
+
+    #[test]
     fn a_step_without_an_end_is_over_when_the_next_begins() {
         let mut s = Steps::default();
         s.begin("ana", "1", vec!["/w".into()], Some("make".into()), vec![], 1000);
@@ -181,6 +206,7 @@ mod tests {
         assert_eq!(s.committed("/w", "Rename user", "commit", 10_000), one("ben"));
         assert_eq!(s.committed("/w", "Money in cents", "commit", 10_000), one("ana"));
         assert_eq!(s.committed("/w", "from a file", "commit", 10_000), Who::Several(vec!["ana".into(), "ben".into()]));
-        assert_eq!(s.committed("/w", "Release", "commit", 12_000), one("cleo"), "a script commits");
+        s.begin("dan", "4", vec!["/w".into()], Some("git log --grep commit".into()), vec![], 12_000);
+        assert_eq!(s.committed("/w", "Release", "commit", 12_000), one("cleo"), "a script commits, whoever reads about commits");
     }
 }

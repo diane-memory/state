@@ -339,3 +339,34 @@ fn a_migration_made_and_pushed_in_one_step_takes_its_number() {
     l.sh("bob", "bob", "echo more >> migrations/0004_a.sql");
     assert_eq!(told(&l), 2);
 }
+
+const NET: &str = "python3 -c \"p='src/api.js'; t=open(p).read().replace('tax(cents)','tax(net)'); open(p,'w').write(t)\"";
+
+#[test]
+fn a_command_that_was_stopped_is_no_suspect() {
+    for (i, over) in [json!({"hook_event_name": "UserPromptSubmit", "prompt": "no, wait"}), json!({"hook_event_name": "SessionEnd"})].into_iter().enumerate() {
+        let mut l = lab(&format!("stopped{i}"), &["w"]);
+        l.start("ana", "w");
+        l.start("ben", "w");
+        // ben's human stops the build: no hook says that it ended
+        l.pre("ben", "w", "npm run build");
+        l.hook("ben", "w", over);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        l.sh("ana", "w", NET);
+        assert_eq!(l.api("api.js"), vec![Some(id("ana"))]);
+    }
+}
+
+#[test]
+fn what_subagents_do_at_once_is_their_sessions() {
+    let mut l = lab("family", &["w"]);
+    l.start("ana", "w");
+    l.start("ben", "w");
+    let step = |sub: &str, event: &str, cmd: &str| json!({"hook_event_name": event, "agent_id": sub, "agent_type": "general-purpose", "tool_name": "Bash", "tool_use_id": sub, "tool_input": {"command": cmd}});
+    l.hook("ana", "w", step("s1", "PreToolUse", "node gen.js"));
+    l.hook("ana", "w", step("s2", "PreToolUse", NET));
+    run(Path::new(&l.dir("w")), NET);
+    l.hook("ana", "w", step("s2", "PostToolUse", NET));
+    l.look("w");
+    assert_eq!(l.api("api.js"), vec![Some(id("ana"))]);
+}

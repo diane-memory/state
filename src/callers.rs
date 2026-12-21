@@ -71,6 +71,7 @@ pub fn bury(engine: &Engine) {
             // unless it came back in another process meanwhile
             if live.processes.get(id).map(|n| n.process == b.process && n.birth == b.birth).unwrap_or(false) {
                 live.processes.remove(id);
+                live.ran.close(id, crate::model::now_ms());
             }
         }
         save(engine, &live.processes);
