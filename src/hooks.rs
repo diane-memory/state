@@ -864,7 +864,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     let session = session_here(engine, kind, &session);
     let (agent, info, mut bodies) = ensure_agent_as(engine, kind, &session, &cwd, role, hook == "SessionStart" || hook == "UserPromptSubmit");
     let idem = v.get("tool_use_id").and_then(|x| x.as_str()).map(|t| format!("{kind}:{session}:{hook}:{t}"));
-    engine.live.lock().unwrap().steps.seen(&agent, now_ms());
+    engine.live.lock().unwrap().ran.seen(&agent, now_ms());
     // every hook is a sign of life: it keeps this session's locks (and its family's) leased
     if hook != "SessionEnd" {
         bodies.extend(renewals(engine, &agent, kind, &session));
@@ -1016,7 +1016,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                 if command.is_some() || !targets.is_empty() {
                     let writes = targets.iter().filter_map(|p| git::rel_path(i, p, &cwd)).map(|r| crate::index::file_res(&i.repo, &r)).collect();
                     let places = command.as_deref().map(|c| worktrees_entered(engine, c, &cwd)).unwrap_or_default().into_iter().chain([i.toplevel.clone()]).collect();
-                    engine.live.lock().unwrap().steps.begin(&agent, s(&v, "tool_use_id"), places, command, writes, now_ms());
+                    engine.live.lock().unwrap().ran.begin(&agent, s(&v, "tool_use_id"), places, command, writes, now_ms());
                 }
             }
             if context.is_empty() && !hold {
@@ -1024,7 +1024,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             }
         }
         "PostToolUse" => {
-            engine.live.lock().unwrap().steps.end(&agent, s(&v, "tool_use_id"), now_ms());
+            engine.live.lock().unwrap().ran.end(&agent, s(&v, "tool_use_id"), now_ms());
             if let Some(i) = &info {
                 // (a call that failed read and wrote no file)
                 for (p, w) in paths.iter().filter(|_| !failed_call) {
@@ -1076,7 +1076,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             }
         }
         "Stop" | "SubagentStop" => {
-            engine.live.lock().unwrap().steps.close(&agent, now_ms());
+            engine.live.lock().unwrap().ran.close(&agent, now_ms());
             if hook == "Stop" {
                 bodies.extend(decision_nudge(engine, &agent));
                 bodies.push(Body::AgentState { agent: agent.clone(), status: "idle".into() });

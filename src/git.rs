@@ -628,13 +628,13 @@ fn changed_at(root: &str, rel: &str) -> Ms {
 /// older than that session.
 fn writer(engine: &Engine, place: &str, root: &str, rel: &str, res: &str, otherwise: Option<&str>) -> Option<String> {
     let at = changed_at(root, rel);
-    let who = engine.live.lock().unwrap().steps.wrote(place, res, at);
+    let who = engine.live.lock().unwrap().ran.wrote(place, res, at);
     match who {
         Who::One(a) => Some(a),
         Who::Several(all) => common_lead(engine, &all),
         Who::Unknown => {
             let a = shared_writer(engine, place, &[res.to_string()]).unwrap_or_else(|| otherwise.map(|a| a.to_string()))?;
-            let seen = engine.live.lock().unwrap().steps.first_seen(&a).unwrap_or(Ms::MAX);
+            let seen = engine.live.lock().unwrap().ran.first_seen(&a).unwrap_or(Ms::MAX);
             let since = engine.read(|s| s.agents.get(&a).map(|a| a.first_seen)).unwrap_or(0).min(seen);
             (at + 10 >= since).then_some(a)
         }
@@ -655,7 +655,7 @@ fn common_lead(engine: &Engine, all: &[String]) -> Option<String> {
 /// Who made a commit in this worktree: the session whose command did it; without such a command,
 /// whoever wrote its files, or works here.
 fn committer(engine: &Engine, place: &str, subject: &str, made: Option<&Move>, res: &[String], otherwise: Option<&str>) -> Option<String> {
-    let who = made.map(|m| engine.live.lock().unwrap().steps.committed(place, subject, &m.verb, m.at)).unwrap_or(Who::Unknown);
+    let who = made.map(|m| engine.live.lock().unwrap().ran.committed(place, subject, &m.verb, m.at)).unwrap_or(Who::Unknown);
     match who {
         Who::One(a) => Some(a),
         Who::Several(all) => common_lead(engine, &all),
