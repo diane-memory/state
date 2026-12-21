@@ -460,7 +460,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             out.push(Body::Touched {
                 agent: agent.to_string(),
                 resource: res.clone(),
-                action: if new.is_none() { "delete".into() } else { "write".into() },
+                action: if new.is_none() { "delete" } else if crate::model::migration(&res).is_some() && on_base(root, rel) { "edit" } else { "write" }.into(),
                 worktree: Some(info.toplevel.clone()),
                 file: new.as_ref().map(filever),
                 via: via.into(),
@@ -615,6 +615,12 @@ fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
         files.push((path, if code.is_empty() { "M".into() } else { code }));
     }
     (branch, files)
+}
+
+/// Whether the branch work is merged into has this file already: a change to it creates nothing.
+fn on_base(root: &Path, rel: &str) -> bool {
+    let root = root.to_string_lossy();
+    git(&root, &["cat-file", "-e", &format!("{}:{rel}", base_branch(&root))]).is_some()
 }
 
 /// The branch work is merged into: origin's default if known, else main, else master.

@@ -989,6 +989,10 @@ impl State {
                     let keep = if f.exports.is_empty() && f.contract == slot.contract { std::mem::take(&mut slot.exports) } else { f.exports.clone() };
                     *slot = FileVer { hash: f.hash.clone(), contract: f.contract.clone(), exports: keep };
                 }
+                // a copy that is gone, or that got another name, is no version of the file
+                if let (true, Some(wt), Some(m)) = (action == "delete", worktree, self.files.get_mut(resource)) {
+                    m.remove(wt);
+                }
                 if let Some(a) = self.agents.get_mut(agent) {
                     a.last_seen = ts;
                 }

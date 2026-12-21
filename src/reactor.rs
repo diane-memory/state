@@ -198,14 +198,16 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             if write {
                 caught_up(s, idx, resource, worktree.as_deref(), &mut out);
                 // 0. two migrations with one number: git keeps both files, so nothing conflicts
-                //    and the numbers collide on main
-                if let Some((dir, num, name)) = migration(resource) {
+                //    and the numbers collide on main. (An "edit" is of one that is there already, and
+                //    a file the other has renamed since holds its number no more.)
+                if let Some((dir, num, name)) = migration(resource).filter(|_| action == "write") {
+                    let there = |o: &str, r: &str| s.files.get(r).zip(folder(s, o, r)).map(|(m, w)| m.contains_key(w)).unwrap_or(false);
                     let taken: Vec<(String, String)> = s
                         .touches
                         .range(lock_key(resource).to_string()..)
                         .take_while(|(r, _)| r.starts_with(lock_key(resource)))
                         .filter(|(r, _)| migration(r).map(|(d, n, other)| d == dir && n == num && other != name).unwrap_or(false))
-                        .flat_map(|(r, ts)| ts.iter().filter(|(o, t)| !one_party(s, agent, folder(s, agent, resource), o, folder(s, o, r)) && live(s, o) && t.last_write >= now - OVERLAP_WINDOW).map(move |(o, _)| (o.clone(), r.clone())))
+                        .flat_map(|(r, ts)| ts.iter().filter(|(o, t)| !one_party(s, agent, folder(s, agent, resource), o, folder(s, o, r)) && live(s, o) && t.last_write >= now - OVERLAP_WINDOW && there(o, r)).map(move |(o, _)| (o.clone(), r.clone())))
                         .collect();
                     for (o, r) in taken {
                         let theirs = migration(&r).map(|x| x.2).unwrap_or_default();

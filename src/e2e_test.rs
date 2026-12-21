@@ -1265,6 +1265,38 @@ fn two_migrations_with_one_number_are_caught() {
     assert!(claude.iter().any(|n| n.contains("Keep yours")), "{claude:?}");
 }
 
+/// Only a new file takes a number, and only while it is there: whoever edits a migration that is on
+/// main, or meets one that has been renamed since, has nothing to renumber.
+#[test]
+fn editing_a_migration_is_not_creating_one() {
+    let f = fixture("migedit");
+    let e = &f.engine;
+    let told = |a: &str| e.read(|s| s.notifications.values().filter(|n| n.agent == a && n.kind == "migration_number").count());
+    let at = |dir: &str, name: &str| Path::new(dir).join("server/migrations").join(name);
+    let seen = |kind: &str, sid: &str, dir: &str, tool: &str, input: serde_json::Value, id: &str| hook(e, kind, sid, dir, json!({"hook_event_name": "PostToolUse", "tool_name": tool, "tool_use_id": id, "tool_input": input}));
+    let write = |kind: &str, sid: &str, dir: &str, name: &str, text: &str| {
+        std::fs::create_dir_all(at(dir, "")).unwrap();
+        std::fs::write(at(dir, name), text).unwrap();
+        seen(kind, sid, dir, "Write", json!({"file_path": at(dir, name)}), &format!("{name}{text}"));
+    };
+    let (claude, codex) = (crate::hooks::agent_id("claude", "s-claude"), codex_id());
+    // claude's 0002 is on main, and codex has pulled it
+    write("claude", "s-claude", &f.a, "0002_tenant.sql", "-- x\n");
+    sh(Path::new(&f.a), &["add", "."]);
+    sh(Path::new(&f.a), &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "tenant"]);
+    sh(&f._tmp.join("shop"), &["merge", "-q", "a"]);
+    sh(Path::new(&f.u), &["merge", "-q", "main"]);
+    // a second 0002, renamed as told: then an edit of the first is an edit
+    write("claude", "s-claude", &f.a, "0002_other.sql", "-- y\n");
+    std::fs::rename(at(&f.a, "0002_other.sql"), at(&f.a, "0003_other.sql")).unwrap();
+    crate::git::TestScanner::new().scan(e, &f.a);
+    write("codex", "s-codex", &f.u, "0002_tenant.sql", "-- x, y\n");
+    assert_eq!((told(&codex), told(&claude)), (0, 0));
+    // the number that is still free of files is no collision, one that is taken is
+    write("codex", "s-codex", &f.u, "0002_mine.sql", "-- z\n");
+    assert_eq!(told(&codex), 1);
+}
+
 /// Agents claim the number before they name the file: that keeps every file with the number.
 #[test]
 fn a_claimed_migration_number_is_one_agents() {
