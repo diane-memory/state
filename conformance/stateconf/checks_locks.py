@@ -95,6 +95,10 @@ def a_session_family_shares_its_claims(srv):
     expect(sub.claim(res)["granted"], "a subagent was kept out by its parent's claim")
     other = srv.agent()
     expect(other.claim(res)["granted"] is False, "another family got in beside a family's claims")
+    theirs = srv.agent(parent=other, sub=srv.uniq("sub"))
+    theirs.claim(res)
+    waits = [w for c in claims_on(srv, [res]) for w in c.get("waiters", {})]
+    expect(theirs.id in waits, f"a subagent's wait is not its own: {waits}")
     mine = [c["id"] for c in claims_on(srv, [res]) if c["agent"] == a.id]
     before = srv.version()
     r = a.claim(res)

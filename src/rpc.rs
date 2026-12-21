@@ -835,7 +835,13 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
         // remember who waits: they hear when it frees, and a cycle of waits is reported (once,
         // not on every retry of a waiting claim)
         if p.get("retry").is_none() {
-            let _ = engine.commit(&agent, None, waits);
+            // (the subagent that asked waits, not its session: it is the one that was promised news)
+            for w in &mut waits {
+                if let Body::ClaimBlocked { agent, .. } = w {
+                    *agent = asker.clone();
+                }
+            }
+            let _ = engine.commit(&asker, None, waits);
         }
         return Ok(json!({"granted": false, "denied": denied, "next": "Work on something else meanwhile: you will be told when it frees. If there is nothing else to do, call state_claim again with wait_s (up to 600) to wait for it. If you cannot proceed without it, ask its holder with state_tell, or tell your human."}));
     }

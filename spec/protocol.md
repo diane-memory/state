@@ -141,7 +141,8 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   both are known and have the same kind and the same top-level session (the session up to its
   first `/`). An agent id the server does not know is a family of its own. A family shares its
   claims (section 4.3): a session, its subagents and its parent never lock each other out. A claim
-  a subagent asks for is recorded as its top-level session's, if the server knows that one.
+  a subagent asks for is recorded as its top-level session's, if the server knows that one; a wait
+  (`claim_blocked`) is recorded as the subagent's own, which is told when the lock frees.
 
 ### 3.3 Operators and reserved identities
 

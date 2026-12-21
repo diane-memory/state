@@ -362,6 +362,21 @@ fn a_subagents_calls_are_its_own() {
 
 /// An agent without hooks says what it will change by claiming a task or stating a plan: it hears
 /// of a change of the API below its files like one that has edited them, whichever came first.
+/// "You will be told when it frees": the subagent that asked for the lock is told, not its lead.
+#[test]
+fn a_subagent_that_waits_for_a_lock_hears_that_it_is_free() {
+    let f = fixture("subagent-waits");
+    let e = &f.engine;
+    let (lead, _) = begin(e, "lead", &f.a, "p1", "Lead the login work");
+    let codex = |m: &str| crate::rpc::call(e, m, &json!({"kind": "codex", "cwd": f.u, "resources": ["package-lock.json"]})).unwrap();
+    codex("claim.acquire");
+    step(e, "lead", &f.a, "p1", json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__state__state_claim", "tool_use_id": "u1", "agent_id": "s1", "agent_type": "Explore"}));
+    assert_eq!(call(&f, "p1", "claim.acquire", json!({"resources": ["package-lock.json"], "tool_use": "u1"}))["granted"], json!(false));
+    codex("claim.release");
+    let told = |a: &str| e.read(|s| s.pending_for(a).iter().any(|n| n.kind == "lock_free"));
+    assert_eq!((told(&crate::hooks::agent_id("claude", "lead/s1")), told(&lead)), (true, false));
+}
+
 #[test]
 fn a_claimed_task_is_a_plan() {
     for claims_first in [true, false] {
