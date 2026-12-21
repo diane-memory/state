@@ -854,12 +854,13 @@ fn news_to(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &s
     let hidden = |l: &String| l.starts_with("api#");
     let withheld = cc.removed.iter().chain(&cc.added).any(hidden);
     let mine = if same_copy(s, cc, recipient) { None } else { view_of(s, idx, res, recipient) };
-    let mine = match mine {
+    let mine: Option<BTreeSet<String>> = match mine {
         Some(m) if withheld => Some(m.iter().map(|l| if hidden(l) { l.clone() } else { crate::index::api_line(l) }).collect()),
         Some(m) if m.iter().any(hidden) => None,
         m => m,
     };
-    cc.news(mine.as_ref(), now.as_ref(), after)
+    let past = mine.as_ref().map(|m| crate::changes::past(m, s.changes_of(res))).unwrap_or_default();
+    cc.news(mine.as_ref(), &past, now.as_ref(), after)
 }
 
 /// Where a file that is gone went: the one file of that copy that exports what it did.

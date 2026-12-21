@@ -163,12 +163,13 @@ impl ContractChange {
 
     /// What of the change is news, as (removed, added), export by export:
     /// - to an agent whose own copy of the file has the exports `mine` (None: it works in the
-    ///   changed copy, or its copy is not known): not what that copy has already, and nothing that
-    ///   it never had counts as removed;
+    ///   changed copy, or its copy is not known) and has moved on from the lines `past` (see
+    ///   `past`): not what that copy has or had already, and nothing that it never had counts as
+    ///   removed;
     /// - `now`, the exports of the changed copy today, if known: not what was taken back there or
     ///   changed again by someone else since;
     /// - after the event `after`: only exports that changed since then.
-    pub fn news(&self, mine: Option<&BTreeSet<String>>, now: Option<&BTreeSet<String>>, after: Option<u64>) -> (Vec<String>, Vec<String>) {
+    pub fn news(&self, mine: Option<&BTreeSet<String>>, past: &BTreeSet<String>, now: Option<&BTreeSet<String>>, after: Option<u64>) -> (Vec<String>, Vec<String>) {
         let mut by: BTreeMap<&str, (Vec<&String>, Vec<&String>)> = BTreeMap::new();
         for l in &self.removed {
             by.entry(subject(l)).or_default().0.push(l);
@@ -189,6 +190,9 @@ impl ContractChange {
                 }
             }
             if let Some(mine) = mine {
+                if new.iter().any(|l| past.contains(*l)) && new.iter().all(|l| past.contains(*l) || mine.contains(*l)) {
+                    continue; // the copy had the new version, and has a later one
+                }
                 let had = gone.iter().any(|l| mine.contains(*l));
                 if !mine.iter().any(|l| subject(l) == what) {
                     gone.clear();
@@ -204,6 +208,26 @@ impl ContractChange {
             added.extend(new.into_iter().cloned());
         }
         (removed, added)
+    }
+}
+
+/// The lines that a copy with the exports `mine` has moved on from: it has what one of the changes
+/// `all` put in their place, or a later version of that.
+pub fn past<'a>(mine: &BTreeSet<String>, all: impl Iterator<Item = &'a ContractChange> + Clone) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let before = out.len();
+        for c in all.clone() {
+            for l in c.removed.iter().filter(|l| !mine.contains(*l)) {
+                let mut next = c.added.iter().filter(|a| subject(a) == subject(l)).peekable();
+                if next.peek().is_some() && next.all(|a| mine.contains(a) || out.contains(a)) {
+                    out.insert(l.clone());
+                }
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
     }
 }
 
@@ -305,30 +329,46 @@ mod tests {
     fn news_is_what_the_copy_lacks() {
         let c = edits("a", &[&["f(a)", "g()"], &["f(a, b)", "h()"]]);
         let all = (v(&["f(a)", "g()"]), v(&["f(a, b)", "h()"]));
-        assert_eq!(c.news(Some(&set(&["f(a)", "g()"])), None, None), all);
+        assert_eq!(c.news(Some(&set(&["f(a)", "g()"])), &set(&[]), None, None), all);
         // the reader added something of its own: nobody removed it
-        assert_eq!(c.news(Some(&set(&["f(a)", "g()", "mine()"])), None, None), all);
+        assert_eq!(c.news(Some(&set(&["f(a)", "g()", "mine()"])), &set(&[]), None, None), all);
         // it never had g: that was not removed for it
-        assert_eq!(c.news(Some(&set(&["f(a)"])), None, None).0, v(&["f(a)"]));
+        assert_eq!(c.news(Some(&set(&["f(a)"])), &set(&[]), None, None).0, v(&["f(a)"]));
         // it has the change
-        assert_eq!(c.news(Some(&set(&["f(a, b)", "h()", "k()"])), None, None), (vec![], vec![]));
+        assert_eq!(c.news(Some(&set(&["f(a, b)", "h()", "k()"])), &set(&[]), None, None), (vec![], vec![]));
         // it has another version of f: the author's own change is what happened
-        assert_eq!(c.news(Some(&set(&["f(x)", "h()"])), None, None), (v(&["f(a)"]), v(&["f(a, b)"])));
+        assert_eq!(c.news(Some(&set(&["f(x)", "h()"])), &set(&[]), None, None), (v(&["f(a)"]), v(&["f(a, b)"])));
         // it has no such file
-        assert_eq!(c.news(Some(&set(&[])), None, None), (vec![], v(&["f(a, b)", "h()"])));
+        assert_eq!(c.news(Some(&set(&[])), &set(&[]), None, None), (vec![], v(&["f(a, b)", "h()"])));
         // taken back in the changed copy, or changed again by someone else there
-        assert_eq!(c.news(None, Some(&set(&["f(a)", "g()", "h()"])), None), (vec![], v(&["h()"])));
-        assert_eq!(c.news(None, Some(&set(&["f(z)", "h()"])), None), (v(&["g()"]), v(&["h()"])));
+        assert_eq!(c.news(None, &set(&[]), Some(&set(&["f(a)", "g()", "h()"])), None), (vec![], v(&["h()"])));
+        assert_eq!(c.news(None, &set(&[]), Some(&set(&["f(z)", "h()"])), None), (v(&["g()"]), v(&["h()"])));
         // only what came after the event the reader knows
         let c = edits("a", &[&["f(a)"], &["f(a, b)"], &["f(a, b)", "h()"], &["f(a, b, c)", "h()"]]);
-        assert_eq!(c.news(None, None, Some(2)), (v(&["f(a)"]), v(&["f(a, b, c)"])));
-        assert_eq!(c.news(None, None, Some(3)), (vec![], vec![]));
+        assert_eq!(c.news(None, &set(&[]), None, Some(2)), (v(&["f(a)"]), v(&["f(a, b, c)"])));
+        assert_eq!(c.news(None, &set(&[]), None, Some(3)), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_copy_with_a_later_version_has_the_earlier_one() {
+        let (a, b, c) = (edits("a", &[&["f(a)"], &["f(a, b)"]]), edits("b", &[&["f(a, b)"], &["f(a, b, c)"]]), edits("c", &[&["f(a, b, c)"], &["f()"]]));
+        let all = [a.clone(), b.clone(), c.clone()];
+        let news = |change: &ContractChange, mine: &[&str]| {
+            let mine = set(mine);
+            change.news(Some(&mine), &past(&mine, all.iter()), None, None)
+        };
+        for change in &all {
+            assert_eq!(news(change, &["f()"]), (vec![], vec![]));
+        }
+        assert_eq!(news(&a, &["f(a, b, c)"]), (vec![], vec![]));
+        assert_eq!(news(&c, &["f(a, b, c)"]), (v(&["f(a, b, c)"]), v(&["f()"])));
+        assert_eq!(news(&a, &["f(a)"]), (v(&["f(a)"]), v(&["f(a, b)"])));
     }
 
     #[test]
     fn a_dropped_overload_the_reader_dropped_too_is_no_news() {
         let c = edits("a", &[&["f(a: string)", "f(a: number)"], &["f(a: number)"]]);
-        assert_eq!(c.news(Some(&set(&["f(a: number)"])), Some(&set(&["f(a: number)"])), None), (vec![], vec![]));
-        assert_eq!(c.news(Some(&set(&["f(a: string)", "f(a: number)"])), None, None), (v(&["f(a: string)"]), vec![]));
+        assert_eq!(c.news(Some(&set(&["f(a: number)"])), &set(&[]), Some(&set(&["f(a: number)"])), None), (vec![], vec![]));
+        assert_eq!(c.news(Some(&set(&["f(a: string)", "f(a: number)"])), &set(&[]), None, None), (v(&["f(a: string)"]), vec![]));
     }
 }

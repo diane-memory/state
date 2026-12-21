@@ -752,8 +752,10 @@ after the last. An edit made after another branch was checked out there begins a
 others changed in that copy (in the same folder, by a pull, by a merge being settled) is not part of
 it. A server keeps every change of the last two hours, not only the latest per file.
 
+A test file (`test_x.py`, `x_test.go`, `x.test.ts`, `x.spec.ts`) has no API to change.
+
 **News** of a change, for one agent, is the part of it that the agent's own copy of `res` does not
-have and that still stands in the changed copy.
+have, in that version or a later one, and that still stands in the changed copy.
 
 - **[G-ROUTE-1]** When `contract_changed` is appended, the server MUST notify an agent exactly when
   all of these hold: it is not the author, nor a member of its session family unless the two work

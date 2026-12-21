@@ -1380,7 +1380,7 @@ impl State {
     }
 
     /// The changes to the public API of `resource` that still count, the latest first.
-    pub fn changes_of(&self, resource: &str) -> impl Iterator<Item = &ContractChange> {
+    pub fn changes_of(&self, resource: &str) -> impl Iterator<Item = &ContractChange> + Clone {
         self.contract_changes.get(resource).into_iter().chain(self.other_changes.get(resource).into_iter().flatten())
     }
 

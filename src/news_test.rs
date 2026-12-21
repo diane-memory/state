@@ -321,3 +321,21 @@ fn a_function_is_shown_whole_and_a_type_by_its_fields() {
     assert_eq!(diff("export function list({ store })", "export function list({ config, store })"), "`export function list({ store })` is now `export function list({ config, store })`");
     assert_eq!(diff("export interface User { name: string }", "export interface User { name: string; age: number }"), "User gained `age: number`");
 }
+
+/// A machine that withholds its API sends fingerprints of the lines (`api#…`): they are compared
+/// with the fingerprints of the reader's own.
+#[test]
+fn a_withheld_api_is_compared_by_its_fingerprints() {
+    use crate::model::Body;
+    let f = shop("withheld");
+    let res = f.engine.read(|s| crate::index::file_res(s.agents[&id("ab")].repo.as_deref().unwrap(), "src/api.ts"));
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    let hide = |l: &[&str]| l.iter().map(|l| crate::index::api_line(l)).collect::<Vec<_>>();
+    let change = |removed: &[&str], added: &[&str]| Body::ContractChanged { agent: Some(id("ab")), resource: res.clone(), worktree: Some("elsewhere".into()), removed: hide(removed), added: hide(added), contract: Some("t1:x".into()), exports: hide(added) };
+    let (old, new) = ("export function login(a)", "export function login(a, b)");
+    f.engine.commit(&id("ab"), None, vec![change(&["export function never(x)"], &["export function list()"])]).unwrap();
+    assert_eq!(told(&f, "ua"), vec![], "it never had the one, and has the other");
+    f.engine.commit(&id("ab"), None, vec![change(&[old], &[new])]).unwrap();
+    let n = told(&f, "ua");
+    assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains(&hide(&[old])[0]), "{n:?}");
+}
