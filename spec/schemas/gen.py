@@ -85,7 +85,7 @@ DEFS = {
     "PlanItem": obj({"text": S, "status": S}, {"id": S}),
 }
 
-# ------------------------------------------------------------------ the 32 event bodies
+# ------------------------------------------------------------------ the 33 event bodies
 
 # who may ask for a wake-up: the human, a person ("human <name>") or a supervisor
 OPERATOR = {"type": "string", "pattern": "^(human$|human |supervisor)"}

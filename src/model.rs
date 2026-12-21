@@ -819,6 +819,13 @@ fn conflict_over(c: &Conflict, over: &std::collections::BTreeSet<String>, before
     c.created < before && !c.agents.is_empty() && c.agents.iter().all(|a| over.contains(a))
 }
 
+/// The edits an open problem that stays is about, by (session, resource): what tells whether it
+/// still stands, also when one of its sessions is over.
+fn still_open(conflicts: &BTreeMap<String, Conflict>, over: &std::collections::BTreeSet<String>, before: Ms) -> std::collections::BTreeSet<(String, String)> {
+    let open = conflicts.values().filter(|c| c.status == "open" && !conflict_over(c, over, before));
+    open.flat_map(|c| c.agents.iter().filter(|a| over.contains(*a)).flat_map(|a| c.resources.iter().map(|r| (a.clone(), r.clone())))).collect()
+}
+
 const MAX_COMMITS: usize = 300;
 const MAX_NOTES: usize = 100;
 const MAX_ACKED_NOTIFICATIONS: usize = 400;
@@ -1304,8 +1311,9 @@ impl State {
                 let over = over_since(&self.agents, *before);
                 self.conflicts.retain(|_, c| !conflict_over(c, &over, *before));
                 self.notifications.retain(|_, n| !(n.created < *before && over.contains(&n.agent)));
-                self.touches.retain(|_, by| {
-                    by.retain(|a, _| !over.contains(a));
+                let kept = still_open(&self.conflicts, &over, *before);
+                self.touches.retain(|r, by| {
+                    by.retain(|a, _| !over.contains(a) || kept.contains(&(a.clone(), r.clone())));
                     !by.is_empty()
                 });
                 self.unacked = unacked_by_key(&self.notifications);
@@ -1322,8 +1330,10 @@ impl State {
     /// Whether `Body::Forgotten { before }` would find anything.
     pub fn has_past(&self, before: Ms) -> bool {
         let over = over_since(&self.agents, before);
+        let kept = still_open(&self.conflicts, &over, before);
         self.conflicts.values().any(|c| conflict_over(c, &over, before))
-            || !over.is_empty() && (self.notifications.values().any(|n| n.created < before && over.contains(&n.agent)) || self.touches.values().any(|by| by.keys().any(|a| over.contains(a))))
+            || self.notifications.values().any(|n| n.created < before && over.contains(&n.agent))
+            || self.touches.iter().any(|(r, by)| by.keys().any(|a| over.contains(a) && !kept.contains(&(a.clone(), r.clone()))))
     }
 
     pub fn active_agents(&self) -> impl Iterator<Item = &Agent> {

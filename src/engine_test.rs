@@ -388,3 +388,31 @@ fn one_problem_reported_twice_at_once_is_one() {
         assert_eq!(e.read(|s| s.conflicts.len()), n + 1);
     }
 }
+
+/// A problem that is still open keeps what tells whether it stands: whoever is still here goes on
+/// hearing of the other's change, though its author ended long ago.
+#[test]
+fn an_open_problem_keeps_the_edits_it_is_about() {
+    let d = Dir::new("forget-open");
+    let day = 86_400_000;
+    let now = now_ms();
+    let at = |days: i64| TEST_NOW.with(|t| t.set(Some(now - days * day)));
+    let e = d.engine();
+    let wt = |i: usize| Body::WorktreeState { wt: Worktree { path: format!("/w{i}"), repo: "shop~1".into(), branch: format!("b{i}"), dirty: vec![DirtyFile { path: "a.ts".into(), status: "M".into(), add: 1, del: 0 }], updated: now_ms(), ..Default::default() } };
+    // 1 commits a file, changes it again and ends without a commit; 2 changes it on its own branch
+    at(10);
+    let commit = serde_json::from_value(serde_json::json!({"sha": "c1", "repo": "shop~1", "worktree": "/w1", "branch": "b1", "agent": "claude-1", "author": "t", "subject": "a", "files": ["a.ts"], "ts": now_ms()})).unwrap();
+    e.commit("x", None, vec![seen(1), seen(2), Body::Commit { commit }]).unwrap();
+    at(9);
+    e.commit("x", None, vec![touch(1, "a.ts", "write"), wt(1), touch(2, "a.ts", "write"), wt(2)]).unwrap();
+    e.commit("x", None, vec![Body::AgentState { agent: "claude-1".into(), status: "ended".into() }]).unwrap();
+    TEST_NOW.with(|t| t.set(None));
+    e.commit("claude-2", None, vec![touch(2, "a.ts", "read")]).unwrap();
+    let open = || e.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "overlap").count());
+    assert_eq!(open(), 1);
+    e.tick();
+    e.tick();
+    assert_eq!(open(), 1, "both copies still have a change");
+    // and nothing is left to forget: the next start does not say so again
+    assert!(!e.read(|s| s.has_past(now_ms() - 7 * day)));
+}

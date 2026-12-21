@@ -57,7 +57,7 @@ Everything authoritative in a workspace is an **event** in its log. An event is 
 
 - **[LOG-1]** `seq` MUST start at 1 and increase by exactly 1 per event: the log has no gaps.
 - **[LOG-2]** Every event MUST validate against [`schemas/event.schema.json`](schemas/event.schema.json):
-  its `body.type` is one of the 32 kinds of [events.md](events.md) with the fields given there.
+  its `body.type` is one of the 33 kinds of [events.md](events.md) with the fields given there.
 - **[LOG-3]** `v` MUST be 1 for every event written under this version. A reader MUST skip (and
   SHOULD count and report) an event it cannot decode rather than stop reading the log.
 

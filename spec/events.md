@@ -50,7 +50,7 @@ export surface, and the surface itself.
 **PlanItem** `{text, status, id (opt "")}`: `id` is the tool's own id of the step, where the tool
 changes its list one step at a time (Claude Code's `TaskCreate` and `TaskUpdate`).
 
-## The 32 kinds
+## The 33 kinds
 
 ### Agents
 
@@ -108,7 +108,7 @@ changes its list one step at a time (Claude Code's `TaskCreate` and `TaskUpdate`
 | `acked` | `agent, ids` | With no `ids`: sign of life of an agent whose steps record nothing. Mark each notification `acked` (of a `contract_changed` one: set the change's `heard` for the agent to its `told`); then keep at most the 400 newest acknowledged notifications (by `created`, then id), removing older acknowledged ones | `notify.ack`, hooks (delivery), `state.sync`, edges |
 | `note` | `from, to (opt null), text` | Put `(ts, from, to, text)` first in the notes; keep the latest 100 | `note.send` |
 | `snoozed` | `id, until, by` | Drop snoozes whose time is not after `ts`; set `snoozed[id] = until` | `attention.snooze` |
-| `forgotten` | `before` | What ended sessions left behind leaves the state; the log keeps it. A session is *over* if its `status` is `ended` and its `last_seen` is less than `before`; sessions themselves stay. Remove: conflicts not `open` whose `resolved_at` (or `created`, without one) is less than `before`; `open` conflicts created before `before` with at least one agent, all of them over; notifications to sessions that are over, created before `before`; touches by sessions that are over, and resources left without a touch | Tick, about once a day, with `before` 7 days back by default |
+| `forgotten` | `before` | What ended sessions left behind leaves the state; the log keeps it. A session is *over* if its `status` is `ended` and its `last_seen` is less than `before`; sessions themselves stay. Remove: conflicts not `open` whose `resolved_at` (or `created`, without one) is less than `before`; `open` conflicts created before `before` with at least one agent, all of them over; notifications to sessions that are over, created before `before`; touches by sessions that are over, except on the `resources` of a conflict among whose `agents` they are and that is still `open` after this, and resources left without a touch | Tick, about once a day, with `before` 7 days back by default |
 
 ## Reactions the protocol requires
 
