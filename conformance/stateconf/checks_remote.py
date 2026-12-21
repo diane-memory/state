@@ -58,6 +58,29 @@ def agents_are_told_decisions_are_the_humans(srv):
     expect(srv.snapshot()["state"]["decisions"][d]["status"] == "active", "the decision changed")
 
 
+@check("MCP-7", "MCP-8", profiles=("cloud",))
+def remote_mcp_takes_only_its_tools_and_their_parameters(srv):
+    t, _ = srv.token("mcp", "agent")
+    other = srv.agent()
+
+    def tool(name, args):
+        r = mcp(srv, t, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        res = (r.json or {}).get("result") or {}
+        return " ".join(c.get("text", "") for c in res.get("content", [])), res.get("isError"), r
+
+    before = srv.version()
+    text, error, r = tool("conflict.open", {"title": srv.uniq("fake")})
+    expect(error is True and "state_sync" in text, f"an RPC method name as a tool: {r!r}")
+    expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "conflict_opened"], "a method name ran as a tool")
+    text, error, r = tool("state_claim", {"colour": "red"})
+    expect(error is True and "resources" in text and "colour" in text, f"a claim of nothing: {r!r}")
+    res = srv.uniq("db:whose")
+    text, error, r = tool("state_claim", {"resources": [res], "agent": other.id, "by": "human"})
+    expect(not error and "agent" in text, f"an argument that is no parameter is not named: {r!r}")
+    held = [c["agent"] for c in srv.snapshot()["state"]["claims"].values() if c["resource"] == res]
+    expect(held and other.id not in held and "human" not in held, f"the claim went to {held}")
+
+
 def push(srv, token, batches):
     return http("POST", srv.url + "/v1/edge/push", {"batches": batches}, {"Authorization": f"Bearer {token}"})
 

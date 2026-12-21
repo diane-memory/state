@@ -470,6 +470,12 @@ endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per r
 - **[MCP-6]** A tool MUST NOT route an agent to an operator-only method. `state_resolve` with a
   decision id from an agent answers, without calling any method, a tool error saying that the
   human changes decisions and that `state_tell` reaches them.
+- **[MCP-7]** `tools/call` with a name that `tools/list` does not list for the session runs
+  nothing and answers a tool error that names the tools there are; an RPC method name is no tool.
+- **[MCP-8]** The caller is the connection's agent, whatever the arguments say: an argument that is
+  not a parameter of the tool (`agent`, `by`, `kind`, …) MUST NOT reach the RPC method, and the
+  answer names it. A call without a required parameter runs nothing and answers a tool error that
+  names the parameter and shows a call that works.
 
 | Tool | RPC method | | Tool | RPC method |
 |---|---|---|---|---|
@@ -486,8 +492,11 @@ Operator tools: `state_attention` (`attention`), `state_search` (`events.search`
 (`branch.report`), `state_agent` (`view.agent`), `state_file` (`view.file`), `state_watch`
 (`state.wait`), `state_pause` / `state_resume` (`agent.control`), `state_wake` (`agent.wake`),
 `state_freeze` (`lock.freeze`). The tools' descriptions and input schemas are in `src/mcp.rs` and
-[`../docs/mcp.md`](../docs/mcp.md); MCP clients may send common aliases for parameter names
-(`message` for `text`, `files` for `resources`), which the server maps.
+[`../docs/mcp.md`](../docs/mcp.md). Agents that have not seen the schemas guess, so the server maps
+common aliases of parameter names and actions (`message` for `text`, `files` for `resources`, a
+release of task `t4` to `task.update` with status `open`). `format: "json"` in any call answers the
+RPC method's result as JSON instead of text. The `agent` of `state_digest`, `state_search` and
+`state_branch` is whom the question is about; it reaches the method as `about`.
 
 ## 9. Hooks
 

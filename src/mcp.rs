@@ -19,7 +19,7 @@ fn tools() -> Value {
         {"name": "state_report", "description": "The state of the whole project for the human you work with: active agents and what they do, where their work meets, open conflicts, claims, tasks, decisions, notes to verify, uncommitted work, recent changes. Use it when the user asks what is going on. To say what you did or are doing, use state_intend.",
          "inputSchema": {"type": "object", "properties": {}}},
         {"name": "state_tell", "description": "Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that). to=\"human\" reaches the person running the agents, through their own assistant: only for a question only they can answer, or something they must know now.",
-         "inputSchema": {"type": "object", "properties": {"text": s("the message"), "to": s("agent id or part of its name, e.g. codex or shop-ui; \"human\" for the person; omit for everyone")}, "required": ["text"]}},
+         "inputSchema": {"type": "object", "properties": {"text": s("the message"), "to": s("agent id or part of its name, e.g. codex or shop-ui; \"human\" for the person; omit for everyone"), "all_matching": {"type": "boolean", "description": "send it to every agent the name matches"}}, "required": ["text"]}},
         {"name": "state_intend", "description": "Announce what you are about to do and which files/resources it will change, so other agents can avoid or adapt.",
          "inputSchema": {"type": "object", "properties": {"text": s("the plan in one sentence"), "resources": a("repo-relative file paths, globs ending in *, or ids like api:/api/login")}, "required": ["text"]}},
         {"name": "state_claim", "description": "Reserve what git cannot merge before changing it: a migration number (migrations/), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test or env:staging. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.",
@@ -39,7 +39,7 @@ fn tools() -> Value {
         {"name": "state_link", "description": "Declare a dependency the code does not show (e.g. a doc, a schema, a service).",
          "inputSchema": {"type": "object", "properties": {"from": s("dependent"), "to": s("dependency"), "rel": s("default depends_on")}, "required": ["from", "to"]}},
         {"name": "state_resolve", "description": "Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked (the human's assistant only: an agent asks the human with state_tell).",
-         "inputSchema": {"type": "object", "properties": {"id": s("conflict, note or decision id"), "note": s("how it was resolved / why"), "status": {"type": "string", "enum": ["active", "stale", "invalid", "revoked", "superseded"], "description": "for notes and decisions"}}, "required": ["id"]}}
+         "inputSchema": {"type": "object", "properties": {"id": s("conflict, note or decision id"), "note": s("how it was resolved / why"), "status": {"type": "string", "enum": ["active", "stale", "invalid", "archived", "revoked", "superseded"], "description": "a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded"}}, "required": ["id"]}}
     ])
 }
 
@@ -152,59 +152,18 @@ fn push_loop(out: std::sync::Arc<std::sync::Mutex<std::io::Stdout>>, me: Value, 
     }
 }
 
-/// The names agents guess for a parameter, mapped to the one the tool takes: a model that writes
-/// `message` for `text` or `file` for `resources` should get its call through, not an error.
-fn aliases(name: &str, p: &mut Value) {
-    let Some(o) = p.as_object_mut() else { return };
-    fn take(o: &mut serde_json::Map<String, Value>, to: &str, from: &[&str]) {
-        if o.contains_key(to) {
-            return;
-        }
-        if let Some(v) = from.iter().find_map(|k| o.remove(*k)) {
-            o.insert(to.to_string(), v);
-        }
+/// The tools of a working agent, and with them those of an operator.
+pub(crate) fn offered(operator: bool) -> Value {
+    let mut list = tools();
+    if let (true, Some(a), Value::Array(b)) = (operator, list.as_array_mut(), operator_tools()) {
+        a.extend(b);
     }
-    match name {
-        "state_tell" => {
-            take(o, "text", &["message", "msg", "body", "content"]);
-            o.remove("from");
-            o.remove("by");
-        }
-        "state_intend" => take(o, "text", &["intent", "task", "goal", "intention", "message", "description", "summary"]),
-        "state_remember" => {
-            take(o, "body", &["text", "content", "note", "fact"]);
-            // a note without a title takes its first sentence
-            if !o.contains_key("title") {
-                if let Some(t) = o.get("body").and_then(|t| t.as_str()) {
-                    let first = t.split(['\n', '.']).next().unwrap_or(t).trim();
-                    let title: String = first.chars().take(80).collect();
-                    o.insert("title".into(), json!(title));
-                }
-            }
-        }
-        "state_decide" => take(o, "rationale", &["reason", "why"]),
-        _ => {}
-    }
-    if ["state_claim", "state_release", "state_intend", "state_decide", "state_remember"].contains(&name) {
-        take(o, "resources", &["files", "paths", "resource", "file", "path"]);
-        take(o, "ids", &["claims", "claim_ids", "claim"]);
-    }
-    // one resource given as a string, or a list given as a JSON string
-    for k in ["resources", "ids"] {
-        if let Some(Value::String(v)) = o.get(k).cloned() {
-            let list = serde_json::from_str::<Vec<String>>(&v).unwrap_or_else(|_| vec![v]);
-            o.insert(k.to_string(), json!(list));
-        }
-    }
+    list
 }
 
-fn route(name: &str, args: &Value) -> (String, Value) {
-    let mut p = args.clone();
-    aliases(name, &mut p);
+/// The RPC method of a tool, and its parameters.
+fn route(name: &str, mut p: Value) -> (String, Value) {
     match name {
-        // a worker that "reports" what it did is saying what it is doing: record it as such,
-        // instead of answering with the whole project's state
-        "state_report" if p.get("text").and_then(|t| t.as_str()).is_some() => ("intent.set".into(), p),
         "state_sync" => ("state.sync".into(), p),
         "state_overview" => ("state.overview".into(), p),
         "state_report" => ("state.report".into(), p),
@@ -236,12 +195,11 @@ fn route(name: &str, args: &Value) -> (String, Value) {
         "state_claim" => ("claim.acquire".into(), p),
         "state_release" => ("claim.release".into(), p),
         "state_task" => {
-            let action = args["action"].as_str().unwrap_or("list");
-            (format!("task.{action}"), p)
+            (format!("task.{}", p["action"].as_str().unwrap_or("list")), p)
         }
         "state_decide" => ("decision.record".into(), p),
         "state_remember" => {
-            // the caller's `kind` (filled in for every call) is not the note's
+            // the caller's `kind` (filled in for every call) is not the note's (spec M-MEM-3)
             if p.get("note_kind").is_none() {
                 p["note_kind"] = json!("fact");
             }
@@ -251,7 +209,7 @@ fn route(name: &str, args: &Value) -> (String, Value) {
         "state_deps" => ("deps.of".into(), p),
         "state_link" => ("edge.add".into(), p),
         "state_resolve" => {
-            let id = args["id"].as_str().unwrap_or("");
+            let id = p["id"].as_str().unwrap_or("");
             if id.starts_with('d') {
                 if p.get("status").is_none() {
                     p["status"] = json!("revoked");
@@ -318,93 +276,12 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
             "instructions": if ctx.operator { "You oversee a workspace where several AI agents work in parallel, for the person you talk to. When the person you talk to asks about the other agents, call state_attention once: from then on, news about the others comes to you on your own steps, marked \"[state] For your human\". Pass it on as a short aside (one to three lines, in the user's language) in your next message to them, and keep doing what they asked; pass on a message an agent wrote to them as it is. The agents settle things among themselves: only report, do not act on the news unless the user asks. state_report for the big picture, state_attention for what needs action (each item lists the exact actions), state_agent / state_file for detail, state_watch to wait for changes while the user waits on the agents. Intervene only when asked or when an item clearly needs it, always with a reason: state_tell, state_pause/state_resume, state_freeze, state_release (others=true), state_resolve." } else { "Shared state of a multi-agent workspace. Other agents work in parallel on the same repository. Call state_sync at the start of a task and after finishing; state_intend before changing shared code (code needs no lock: pull before you push); state_claim only for what git cannot merge (migrations, lockfiles, generated files, a shared database); state_decide for decisions; state_remember for durable facts (anchored to files)." }
         }))),
         "ping" => Some(Ok(json!({}))),
-        "tools/list" => {
-            let mut list = tools();
-            if ctx.operator {
-                if let (Some(a), Some(b)) = (list.as_array_mut(), operator_tools().as_array()) {
-                    a.extend(b.iter().cloned());
-                }
-            }
-            Some(Ok(json!({"tools": list})))
-        }
+        "tools/list" => Some(Ok(json!({"tools": offered(ctx.operator)}))),
         "tools/call" => {
-            let name = msg["params"]["name"].as_str().unwrap_or("");
-            let mut args = msg["params"]["arguments"].clone();
-            if !args.is_object() {
-                args = json!({});
-            }
-            let (m, p) = route(name, &ident(args));
-            let mut res = if m == "decision.status" && name == "state_resolve" && !ctx.operator {
-                // decisions are the human's to revoke: say so instead of calling a method the
-                // agent may not use (spec MCP-6)
-                Err(crate::rpc::only_the_human(p["id"].as_str().unwrap_or("this")))
-            } else {
-                call(&m, p.clone(), if m == "state.wait" { 60_000 } else { 5_000 })
-            };
-            // state_claim with wait_s: an agent with nothing else to do waits for the lock here,
-            // instead of giving up on its task
-            // state_task list with wait_s: when every task left waits on tasks others are doing,
-            // an agent can wait for one to become claimable instead of stopping
-            if m == "task.list" {
-                let wait = p.get("wait_s").and_then(|v| v.as_u64()).unwrap_or(0).min(600);
-                let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
-                let ready = |v: &Value| {
-                    let ts = v.as_array().cloned().unwrap_or_default();
-                    let done = |id: &str| ts.iter().any(|t| t["id"] == id && t["status"] == "done");
-                    let left = ts.iter().any(|t| ["open", "blocked", "claimed"].contains(&t["status"].as_str().unwrap_or("")));
-                    let can = ts.iter().any(|t| (t["status"] == "open" || t["status"] == "blocked") && t["deps"].as_array().map(|d| d.iter().all(|x| done(x.as_str().unwrap_or("")))).unwrap_or(true));
-                    can || !left
-                };
-                while matches!(&res, Ok(v) if !ready(v)) && std::time::Instant::now() < until {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
-                    res = call(&m, p.clone(), 5_000);
-                }
-            }
-            if m == "claim.acquire" {
-                let wait = p.get("wait_s").and_then(|v| v.as_u64()).unwrap_or(0).min(600);
-                let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
-                let mut again = p.clone();
-                again["retry"] = json!(true);
-                while matches!(&res, Ok(v) if v["granted"] == json!(false)) && std::time::Instant::now() < until {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                    res = call(&m, again.clone(), 5_000);
-                }
-                if let Ok(v) = res.as_mut() {
-                    if wait > 0 && v["granted"] == json!(false) {
-                        v["next"] = json!(format!("Still locked after waiting {wait}s. Tell your human what you could not do and why, or ask the holder with state_tell."));
-                    }
-                }
-            }
-            let (mut text, is_error) = match res {
-                Ok(v) if name == "state_agent" => (agent_text(&v), false),
-                Ok(_) if m == "task.list" && args_status_free(&p) => (call("task.text", p.clone(), 5_000).ok().and_then(|v| v["text"].as_str().map(|s| s.to_string())).unwrap_or_default(), false),
-                Ok(v) if name == "state_watch" => {
-                    let lines: Vec<String> = v["changes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-                    (format!("version {} — {} change(s), {} item(s) need attention{}", v["version"], v["total"], v["attention"], if lines.is_empty() { String::new() } else { format!("\n{}", lines.join("\n")) }), false)
-                }
-                Ok(v) => (text_of(&v), false),
+            let (text, is_error) = match call_tool(msg["params"]["name"].as_str().unwrap_or(""), &msg["params"]["arguments"], ctx, &ident, call) {
+                Ok(text) => (text, false),
                 Err(e) => (format!("error: {e}"), true),
             };
-            // the human's assistant hears what happened among the agents, to pass on, once it has
-            // looked over them (a worker with the operator server that only reads gets nothing)
-            if ctx.operator && !is_error {
-                if let Ok(f) = call("feed.take", ident(json!({"mode": "due", "open": crate::feed::opens_seat(name)})), 5_000) {
-                    if let Some(t) = f["text"].as_str().filter(|t| !t.is_empty()) {
-                        text.push_str("\n\n");
-                        text.push_str(t);
-                    }
-                }
-            }
-            // workers get fresh news on every reply
-            if !ctx.operator && !["state_sync", "state_overview", "state_report"].contains(&name) && !is_error {
-                if let Ok(s) = call("state.sync", ident(json!({})), 5_000) {
-                    let t = s["text"].as_str().unwrap_or("");
-                    if !t.is_empty() && !t.starts_with("No new changes") {
-                        text.push_str("\n\n");
-                        text.push_str(t);
-                    }
-                }
-            }
             Some(Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error})))
         }
         m if m.starts_with("notifications/") => None,
@@ -415,6 +292,91 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
         Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
         Err((code, m)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": m}}),
     })
+}
+
+/// One tool call: what the agent meant (args.rs), the daemon's answer to it, and the news.
+fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value, call: &dyn Fn(&str, Value, u64) -> Result<Value, String>) -> Result<String, String> {
+    let crate::args::Call { tool, mut args, unused, json } = crate::args::read(&offered(ctx.operator), &offered(true), name, args)?;
+    // here `agent` is whom the question is about, never who asks it: that is the connection's
+    if ["state_digest", "state_search", "state_branch"].contains(&tool.as_str()) {
+        args["about"] = args.as_object_mut().and_then(|o| o.remove("agent")).unwrap_or(json!(""));
+    }
+    let (m, p) = route(&tool, ident(args));
+    if m == "decision.status" && !ctx.operator {
+        // say so instead of calling a method the agent may not use (spec MCP-6)
+        return Err(crate::rpc::only_the_human(p["id"].as_str().unwrap_or("this")));
+    }
+    let mut res = call(&m, p.clone(), if m == "state.wait" { 60_000 } else { 5_000 });
+    // state_task list with wait_s: when every task left waits on tasks others are doing,
+    // an agent can wait for one to become claimable instead of stopping
+    if m == "task.list" {
+        let wait = p.get("wait_s").and_then(|v| v.as_u64()).unwrap_or(0).min(600);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+        let ready = |v: &Value| {
+            let ts = v.as_array().cloned().unwrap_or_default();
+            let done = |id: &str| ts.iter().any(|t| t["id"] == id && t["status"] == "done");
+            let left = ts.iter().any(|t| ["open", "blocked", "claimed"].contains(&t["status"].as_str().unwrap_or("")));
+            let can = ts.iter().any(|t| (t["status"] == "open" || t["status"] == "blocked") && t["deps"].as_array().map(|d| d.iter().all(|x| done(x.as_str().unwrap_or("")))).unwrap_or(true));
+            can || !left
+        };
+        while matches!(&res, Ok(v) if !ready(v)) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            res = call(&m, p.clone(), 5_000);
+        }
+    }
+    // state_claim with wait_s: an agent with nothing else to do waits for the lock here,
+    // instead of giving up on its task
+    if m == "claim.acquire" {
+        let wait = p.get("wait_s").and_then(|v| v.as_u64()).unwrap_or(0).min(600);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+        let mut again = p.clone();
+        again["retry"] = json!(true);
+        while matches!(&res, Ok(v) if v["granted"] == json!(false)) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            res = call(&m, again.clone(), 5_000);
+        }
+        if let Ok(v) = res.as_mut() {
+            if wait > 0 && v["granted"] == json!(false) {
+                v["next"] = json!(format!("Still locked after waiting {wait}s. Tell your human what you could not do and why, or ask the holder with state_tell."));
+            }
+        }
+    }
+    let v = res?;
+    if json {
+        return Ok(v.to_string());
+    }
+    let mut text = match tool.as_str() {
+        "state_agent" => agent_text(&v),
+        _ if m == "task.list" && args_status_free(&p) => call("task.text", p.clone(), 5_000).ok().and_then(|v| v["text"].as_str().map(|s| s.to_string())).unwrap_or_default(),
+        "state_watch" => {
+            let lines: Vec<String> = v["changes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+            format!("version {} — {} change(s), {} item(s) need attention{}", v["version"], v["total"], v["attention"], if lines.is_empty() { String::new() } else { format!("\n{}", lines.join("\n")) })
+        }
+        _ => text_of(&v),
+    };
+    if !unused.is_empty() {
+        text.push_str(&format!("\n(Not used, because {tool} does not take it: {}.)", crate::words::line(&unused.join(", "), 200)));
+    }
+    if ctx.operator {
+        // the human's assistant hears what happened among the agents, to pass on, once it has
+        // looked over them (a worker with the operator server that only reads gets nothing)
+        if let Ok(f) = call("feed.take", ident(json!({"mode": "due", "open": crate::feed::opens_seat(&tool)})), 5_000) {
+            if let Some(t) = f["text"].as_str().filter(|t| !t.is_empty()) {
+                text.push_str("\n\n");
+                text.push_str(t);
+            }
+        }
+    } else if !["state_sync", "state_overview", "state_report"].contains(&tool.as_str()) {
+        // workers get fresh news on every reply
+        if let Ok(s) = call("state.sync", ident(json!({})), 5_000) {
+            let t = s["text"].as_str().unwrap_or("");
+            if !t.is_empty() && !t.starts_with("No new changes") {
+                text.push_str("\n\n");
+                text.push_str(t);
+            }
+        }
+    }
+    Ok(text)
 }
 
 pub fn serve(kind: &str) {
@@ -452,32 +414,5 @@ pub fn serve(kind: &str) {
     // the agent closed us: its session is over (agents known only through MCP have no other end)
     if !operator {
         let _ = client::rpc_timeout("mcp.closed", json!({"kind": kind, "cwd": cwd, "process": process}), 1500);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn guessed_parameter_names_get_through() {
-        let (m, p) = route("state_tell", &json!({"to": "r4", "message": "release m20 please"}));
-        assert_eq!((m.as_str(), p["text"].as_str()), ("note.send", Some("release m20 please")));
-        let (_, p) = route("state_claim", &json!({"file": "src/m21.ts"}));
-        assert_eq!(p["resources"], json!(["src/m21.ts"]));
-        let (_, p) = route("state_release", &json!({"claims": "[\"c1xf\"]"}));
-        assert_eq!(p["ids"], json!(["c1xf"]));
-        let (m, p) = route("state_intend", &json!({"task": "add JSDoc to m21"}));
-        assert_eq!((m.as_str(), p["text"].as_str()), ("intent.set", Some("add JSDoc to m21")));
-        // a worker reporting what it did records it; without text it is the project overview
-        assert_eq!(route("state_report", &json!({"text": "done"})).0, "intent.set");
-        assert_eq!(route("state_report", &json!({})).0, "state.report");
-        let (_, p) = route("state_intend", &json!({"intent": "rename f10", "files": ["src/m10.ts"]}));
-        assert_eq!((&p["text"], &p["resources"]), (&json!("rename f10"), &json!(["src/m10.ts"])));
-        let (_, p) = route("state_remember", &json!({"text": "f10 is now computeTen. Importers updated."}));
-        assert_eq!((&p["title"], &p["body"]), (&json!("f10 is now computeTen"), &json!("f10 is now computeTen. Importers updated.")));
-        // the caller's kind, filled in for every call, does not become the note's (spec M-MEM-3)
-        let (_, p) = route("state_remember", &json!({"title": "t", "body": "b", "kind": "claude"}));
-        assert_eq!(p["note_kind"], json!("fact"));
     }
 }

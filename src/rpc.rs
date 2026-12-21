@@ -30,6 +30,12 @@ fn list(p: &Value, k: &str) -> Vec<String> {
     }
 }
 
+/// The agent a view is asked about: `about` when it is given (MCP: there `agent` is the caller),
+/// `""` for all of them, else `agent`.
+fn about(p: &Value) -> Option<&str> {
+    ps(p, if p.get("about").is_some() { "about" } else { "agent" })
+}
+
 /// Turn a user-facing resource reference into a resource id. Paths are resolved against the
 /// caller's worktree; ids (`file:`, `api:`, `doc:` …) pass through; `*` suffix keeps globs.
 pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
@@ -272,7 +278,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 None => None,
                 Some("") => Some(String::new()),
                 Some("me" | "self") => Some(agent.clone()),
-                Some(a) => Some(engine.read(|s| if s.agents.contains_key(a) || crate::reactor::is_operator(a) { Some(a.to_string()) } else { s.agents.keys().find(|k| s.agent_label(k) == a).cloned() }).ok_or_else(|| format!("no agent {a}: give an agent id from state_status, or \"me\""))?),
+                Some(a) => Some(engine.read(|s| if s.agents.contains_key(a) || crate::reactor::is_operator(a) { Some(a.to_string()) } else { s.agents.keys().find(|k| s.agent_label(k) == a).cloned() }).ok_or_else(|| format!("no agent {a}: give its id or name from state_overview, or \"me\""))?),
             };
             // decided and recorded in one step, so two agents can't both finish or take the task
             let (mut why, mut freed) = (String::new(), 0);
@@ -511,7 +517,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 "files" => Some(vec!["touched"]),
                 _ => None,
             };
-            let agent = ps(p, "agent").and_then(|a| resolve_agents(engine, a).into_iter().next().or_else(|| engine.read(|s| s.agents.contains_key(a).then(|| a.to_string()))));
+            let agent = about(p).and_then(|a| resolve_agents(engine, a).into_iter().next().or_else(|| engine.read(|s| s.agents.contains_key(a).then(|| a.to_string()))));
             let q = ps(p, "query").unwrap_or("").to_lowercase();
             let evs = engine.history_before(u64::MAX / 2, 20_000);
             let lines = engine.read(|s| {
@@ -545,7 +551,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         }
         "branch.report" => {
             // one branch, for an operator: verdict, commits ahead/behind, what is not committed
-            let wt = match (ps(p, "branch"), ps(p, "agent")) {
+            let wt = match (ps(p, "branch"), about(p)) {
                 (Some(b), _) => engine.read(|s| s.worktrees.values().find(|w| w.branch == b || w.name == b || w.path == b).map(|w| w.path.clone())),
                 (None, Some(a)) => resolve_agents(engine, a).into_iter().next().and_then(|id| engine.read(|s| s.agents.get(&id).and_then(|x| x.worktree.clone()))),
                 _ => None,
@@ -590,7 +596,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         }
         "digest" => {
             let mut q = p.clone();
-            if let Some(a) = ps(p, "agent") {
+            q["agent"] = json!(about(p));
+            if let Some(a) = about(p) {
                 if let Some(id) = resolve_agents(engine, a).into_iter().next().or_else(|| engine.read(|s| s.agents.contains_key(a).then(|| a.to_string()))) {
                     q["agent"] = json!(id);
                 }

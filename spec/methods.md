@@ -368,12 +368,12 @@ parameters and the top-level shape of their results are as given; the content is
 | `state.report` | `format` (`json` for the snapshot) | `{text}` |
 | `state.graph` | — | The dependency graph view |
 | `state.value` | `days` | What State did for the team, counted from the log |
-| `digest` | `agent`, `period`, `format` (`text`) | `{text, …}` |
+| `digest` | `agent` or `about`¹, `period`, `format` (`text`) | `{text, …}` |
 | `attention` | `all`, `format` (`text`) | `{items: [{kind, severity, title, detail, actions}]}` or `{text, count}` |
-| `events.search` | `query`, `type`, `agent`, `period` | `{text}` |
+| `events.search` | `query`, `type`, `agent` or `about`¹, `period` | `{text}` |
 | `view.agent` | `id` | One agent in detail |
 | `view.file` | caller, `resource` | One file in detail |
-| `branch.report` | `branch` or `agent` | `{text}` |
+| `branch.report` | `branch`, `agent` or `about`¹ | `{text}` |
 | `branch.log` *(local)* | `worktree` | `{worktree, base, ahead, behind, base_recent}` |
 | `branch.diff` *(local)* | `worktree` or `agent` | `{worktree, branch, name, agent, stat, patch, truncated, untracked}` |
 | `repo.scan` *(local)* | `cwd` (required) | Indexes every worktree of the repository: `{project, worktrees, files, links, examples}`; appends what git scanning finds |
@@ -381,3 +381,6 @@ parameters and the top-level shape of their results are as given; the content is
 | `metrics` | — | Counters |
 | `traces` | `agent` | Recent hook traces |
 | `debug.hooks` | — | The shapes of recent hook payloads |
+
+¹ The agent the answer is about, by id or part of its name. A caller that sends itself as `agent`
+names it in `about`; `about: ""` is every agent.

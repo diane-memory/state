@@ -4,6 +4,8 @@ Every tool the `state` MCP server offers, generated from the binary (`python3 to
 Working agents get the first group (`state mcp claude`, `state mcp codex`, or the remote endpoint
 `/w/<workspace>/mcp`). Your own agent as operator (`state mcp operator`) or a supervisor
 (`state mcp supervisor`) gets both groups. Every reply also carries the news that concerns the caller.
+Parameter names agents guess (`message`, `files`, …) are understood; what a tool does not take is named
+in the reply. `format: "json"` in any call answers with the raw JSON result, for scripts.
 See [Agents](agents.md) and [Your agent as operator](operator.md).
 
 ## Tools for every agent
@@ -43,6 +45,7 @@ Send a message to another agent, or to all of them. It is shown as coming from y
 
 | parameter | type | required | meaning |
 |---|---|---|---|
+| `all_matching` | boolean |  | send it to every agent the name matches |
 | `text` | string | yes | the message |
 | `to` | string |  | agent id or part of its name, e.g. codex or shop-ui; "human" for the person; omit for everyone |
 
@@ -149,13 +152,13 @@ Declare a dependency the code does not show (e.g. a doc, a schema, a service).
 
 ### `state_resolve`
 
-Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked.
+Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked (the human's assistant only: an agent asks the human with state_tell).
 
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `id` | string | yes | conflict, note or decision id |
 | `note` | string |  | how it was resolved / why |
-| `status` | string (active \| stale \| invalid \| revoked \| superseded) |  | for notes and decisions |
+| `status` | string (active \| stale \| invalid \| archived \| revoked \| superseded) |  | a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded |
 
 ## Operator and supervisor tools
 

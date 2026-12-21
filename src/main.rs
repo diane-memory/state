@@ -21,6 +21,7 @@
 
 mod access;
 mod api;
+mod args;
 mod auth;
 mod bench;
 mod brand;
@@ -68,6 +69,8 @@ mod wake;
 mod words;
 #[cfg(test)]
 mod e2e_test;
+#[cfg(test)]
+mod mcp_test;
 #[cfg(test)]
 mod engine_test;
 #[cfg(test)]

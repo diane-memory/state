@@ -12,14 +12,14 @@ fn sh(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
-struct Fixture {
-    engine: Arc<Engine>,
-    a: String,
-    u: String,
+pub(crate) struct Fixture {
+    pub engine: Arc<Engine>,
+    pub a: String,
+    pub u: String,
     _tmp: std::path::PathBuf,
 }
 
-fn fixture(name: &str) -> Fixture {
+pub(crate) fn fixture(name: &str) -> Fixture {
     let tmp = std::env::temp_dir().join(format!("state-e2e-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let repo = tmp.join("shop");
@@ -41,7 +41,7 @@ fn fixture(name: &str) -> Fixture {
     Fixture { engine, a, u, _tmp: tmp }
 }
 
-fn hook(e: &Arc<Engine>, kind: &str, sid: &str, cwd: &str, mut body: serde_json::Value) -> String {
+pub(crate) fn hook(e: &Arc<Engine>, kind: &str, sid: &str, cwd: &str, mut body: serde_json::Value) -> String {
     body["session_id"] = json!(sid);
     body["cwd"] = json!(cwd);
     crate::hooks::handle(e, kind, body.to_string().as_bytes())
