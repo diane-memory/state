@@ -676,3 +676,21 @@ fn a_staged_file_is_not_taken_for_the_one_before() {
     let index = e.index.read().unwrap();
     assert!(index.get(&crate::index::file_res(&info.repo, "src/api.ts"), &f.u).unwrap().exports.contains("export function login(a, b)"));
 }
+
+/// A break three files away is as much one as next door, also while they work around it.
+#[test]
+fn a_break_behind_several_barrels_is_told_and_stays_open() {
+    let f = shop("barrels");
+    for (sid, wt) in [("ab", &f.a), ("ua", &f.u)] {
+        for (rel, text) in [("one", "export * from './api';\n"), ("two", "export * from './one';\n"), ("three", "export * from './two';\n"), ("use", "import { login } from './three';\nlogin(1);\n")] {
+            edit(&f, sid, wt, &format!("src/{rel}.ts"), text);
+        }
+    }
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    let n = told(&f, "ua");
+    assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("Your src/use.ts imports that file through src/three.ts"), "{n:?}");
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './three';\nlogin(1);\n// more\n");
+    assert_eq!(problems(&f), 1);
+    edit(&f, "ua", &f.u, "src/use.ts", "// nothing of it\n");
+    assert_eq!(problems(&f), 0);
+}

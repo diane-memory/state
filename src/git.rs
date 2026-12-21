@@ -639,9 +639,9 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
             let idx = engine.index.read().unwrap();
             let get = |r: &str| idx.get(r, &info.toplevel);
             let (mine, file) = (get(changed).cloned(), get(dep).cloned());
-            // it imports the file, directly or through one that does, or calls a route it has or had
+            // it imports the file, directly or through others, or calls a route it has or had
             let imports = |f: &FileInfo| f.imports.contains(&source);
-            let imported = file.as_ref().is_some_and(|f| imports(f) || f.imports.iter().any(|i| get(&file_res(&info.repo, i)).is_some_and(imports)));
+            let imported = file.as_ref().is_some_and(|f| imports(f) || f.imports.iter().any(|i| get(&file_res(&info.repo, i)).is_some_and(imports)) || idx.takes_through(f, changed, &info.toplevel));
             let routed = |p: &String| mine.as_ref().is_some_and(|m| m.api_provided.contains(p)) || asks.iter().any(|a| a.users.contains(p));
             let linked = imported || file.as_ref().is_none_or(|f| f.api_used.iter().any(routed));
             (mine, file, imported, linked)

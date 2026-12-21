@@ -1290,6 +1290,12 @@ fn taken_from(passes: &BTreeMap<String, String>, names: &BTreeSet<String>) -> BT
     names.iter().filter_map(|n| passes.get(n).cloned().or((star && n != "default").then(|| n.clone()))).collect()
 }
 
+/// Of `names`, those not yet noted for `file`, which are noted now.
+fn unseen(seen: &mut HashMap<String, BTreeSet<String>>, file: &str, names: impl IntoIterator<Item = String>) -> BTreeSet<String> {
+    let known = seen.entry(file.to_string()).or_default();
+    names.into_iter().filter(|n| known.insert(n.clone())).collect()
+}
+
 pub fn same_repo(a: &str, b: &str) -> bool {
     repo_of(a) == repo_of(b)
 }
@@ -1414,7 +1420,8 @@ impl Index {
     /// Files that take one of `names` of `res` from a file that hands them on (a barrel, an
     /// `__init__.py`, `pub use`), however many such files are in between.
     fn through(&self, res: &str, names: BTreeSet<String>, out: &mut BTreeSet<Dependent>) {
-        let mut seen: BTreeSet<String> = [res.to_string()].into();
+        // file -> the names it is known to offer: one that two files hand on comes in two parts
+        let mut offered: HashMap<String, BTreeSet<String>> = HashMap::new();
         let mut todo = vec![(res.to_string(), names)];
         while let Some((file, names)) = todo.pop() {
             let path = path_of(&file);
@@ -1422,12 +1429,36 @@ impl Index {
                 if file != res && self.any_version(r).filter_map(|f| f.uses.get(path)).flatten().any(|n| n == "*" || names.contains(n)) {
                     out.insert(Dependent { resource: r.clone(), via: format!("imports through {path}") });
                 }
-                let on: BTreeSet<String> = self.any_version(r).filter_map(|f| f.passes.get(path)).flat_map(|p| handed_on(p, &names)).collect();
-                if !on.is_empty() && seen.insert(r.clone()) {
+                let on = self.any_version(r).filter_map(|f| f.passes.get(path)).flat_map(|p| handed_on(p, &names));
+                let on = unseen(&mut offered, r, on);
+                if !on.is_empty() {
                     todo.push((r.clone(), on));
                 }
             }
         }
+    }
+
+    /// Where `names` of the file `path` come from: that file and every one it takes them from to
+    /// hand them on, with the names they have there. As the worktree `wt` has them, or any does.
+    fn sources(&self, repo: &str, path: &str, names: BTreeSet<String>, wt: Option<&str>) -> HashMap<String, BTreeSet<String>> {
+        let mut out = HashMap::new();
+        let mut todo = vec![(path.to_string(), names)];
+        while let Some((path, names)) = todo.pop() {
+            let names = unseen(&mut out, &path, names);
+            if names.is_empty() {
+                continue;
+            }
+            let copies = self.files.get(&file_res(repo, &path)).into_iter().flatten().filter(|(w, _)| wt.is_none_or(|wt| *w == wt));
+            for (from, passes) in copies.flat_map(|(_, f)| &f.passes) {
+                todo.push((from.clone(), taken_from(passes, &names)));
+            }
+        }
+        out
+    }
+
+    /// Whether `file`, in the worktree `wt`, takes something of `res` from a file that hands it on.
+    pub fn takes_through(&self, file: &FileInfo, res: &str, wt: &str) -> bool {
+        file.uses.iter().any(|(p, names)| self.sources(repo_of(res), p, names.clone(), Some(wt)).contains_key(path_of(res)))
     }
 
     /// Whether `res`, as the worktree `wt` has it, still offers what this line of its surface said:
@@ -1443,16 +1474,28 @@ impl Index {
     /// writes it: `load`, `load(`, `User{`, `impl User`. A name that `file`, the text's own,
     /// imports from elsewhere is not that of `res`, unless the text reaches into something for it.
     pub fn uses_name(&self, res: &str, file: Option<&FileInfo>, n: &str, has: &dyn Fn(&str) -> bool) -> bool {
-        let path = path_of(res);
+        let (repo, path) = (repo_of(res), path_of(res));
         let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
         let name = n.trim_start_matches("impl ").trim_end_matches(|c| !word(c));
-        let renamed = |(here, there): (&String, &String)| there == name && here != there && has(&n.replacen(name, here, 1));
-        let from_here = |p: &String| p == path || self.any_version(&file_res(repo_of(res), p)).any(|f| f.passes.contains_key(path));
-        let mut takes = file.into_iter().flat_map(|f| &f.uses).filter(|(_, names)| names.contains(name)).map(|(p, _)| from_here(p)).peekable();
-        if takes.peek().is_some() && !takes.any(|here| here) {
-            return has(&format!(".{name}"));
+        let (mut from_here, mut elsewhere) = (false, false);
+        for (p, names) in file.into_iter().flat_map(|f| &f.uses) {
+            // (`from x import *` takes whatever x hands on)
+            let all = names.contains("*").then(|| self.any_version(&file_res(repo, p)).flat_map(|f| f.passes.values().flat_map(|m| m.keys())));
+            for here in names.iter().chain(all.into_iter().flatten()).filter(|h| *h != "*") {
+                let used = has(&n.replacen(name, here, 1));
+                if here != name && !used {
+                    continue;
+                }
+                if !self.sources(repo, p, [here.clone()].into(), None).get(path).is_some_and(|there| there.contains(name)) {
+                    elsewhere |= here == name;
+                } else if used {
+                    return true;
+                } else {
+                    from_here = true;
+                }
+            }
         }
-        has(n) || self.importers.get(res).into_iter().flat_map(|m| m.keys()).flat_map(|r| self.any_version(r)).filter_map(|f| f.passes.get(path)).flatten().any(renamed)
+        if elsewhere && !from_here { has(&format!(".{name}")) } else { has(n) }
     }
 
     /// What `res` depends on (union over worktrees).
@@ -1462,28 +1505,16 @@ impl Index {
             return out;
         }
         let repo = repo_of(res);
-        let mut defines: HashMap<String, BTreeSet<&str>> = HashMap::new();
         for f in self.any_version(res) {
             for i in &f.imports {
                 out.insert(Dependent { resource: file_res(repo, i), via: "imports".into() });
             }
             // the files that define the names taken from a file that hands them on
             for (i, names) in &f.uses {
-                let mut seen: BTreeSet<String> = [res.to_string()].into();
-                let mut todo = vec![(file_res(repo, i), names.clone())];
-                while let Some((file, names)) = todo.pop() {
-                    if !seen.insert(file.clone()) {
-                        continue;
-                    }
-                    for (path, passes) in self.any_version(&file).flat_map(|f| f.passes.iter()) {
-                        let there = file_res(repo, path);
-                        let taken = taken_from(passes, &names);
-                        if taken.contains("*") || defines.entry(there.clone()).or_insert_with(|| self.defines(&there)).iter().any(|n| taken.contains(*n)) {
-                            out.insert(Dependent { resource: there.clone(), via: format!("imports through {i}") });
-                        }
-                        if !taken.is_empty() {
-                            todo.push((there, taken));
-                        }
+                for (path, taken) in self.sources(repo, i, names.clone(), None) {
+                    let there = file_res(repo, &path);
+                    if path != *i && there != res && (taken.contains("*") || self.defines(&there).iter().any(|n| taken.contains(*n))) {
+                        out.insert(Dependent { resource: there, via: format!("imports through {i}") });
                     }
                 }
             }
@@ -1845,6 +1876,34 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         assert_eq!(idx.calls_removed("file:shop/login.ts", &lines(&["route POST /api/login"])).as_deref(), Some("calls /api/login"));
         assert_eq!(hit(&["export const PORT"], &[]), ["imports main.ts"]);
         assert_eq!(links(idx.dependents("file:shop/app.ts")), ["imports main.ts", "calls /api/orders order.ts", "calls /api/users/* user.ts"]);
+    }
+
+    /// Two barrels that each hand on a part of one file, behind a third.
+    #[test]
+    fn each_name_is_followed_through_every_file_that_hands_it_on() {
+        let files = [
+            ("res.ts", "export function load(a) {}\nexport function save(a) {}\n"),
+            ("a.ts", "export { load } from './res';\n"),
+            ("b.ts", "export { save as store } from './res';\n"),
+            ("index.ts", "export * from './a';\nexport * from './b';\n"),
+            ("top.ts", "export * from './index';\n"),
+            ("x.ts", "import { load } from './top';\nload(1);\n"),
+            ("y.ts", "import { store } from './top';\nstore(1);\n"),
+            ("z.ts", "import { save } from './other';\nimport { load } from './top';\nsave(1);\n"),
+            ("other.ts", "export function save() {}\n"),
+        ];
+        let idx = index_of("parts", &files);
+        assert_eq!(links(idx.dependents("file:shop/res.ts")), ["imports a.ts", "imports b.ts", "imports through top.ts x.ts", "imports through top.ts y.ts", "imports through top.ts z.ts"]);
+        for f in ["x.ts", "y.ts"] {
+            assert!(links(idx.dependencies(&format!("file:shop/{f}"))).contains(&"imports through top.ts res.ts".into()), "{f}");
+        }
+        let uses = |rel: &str, n: &str| {
+            let f = idx.get(&format!("file:shop/{rel}"), "/w").unwrap();
+            idx.uses_name("file:shop/res.ts", Some(f), n, &|n| f.has(n))
+        };
+        assert!(uses("x.ts", "load(") && !uses("x.ts", "save("));
+        assert!(uses("y.ts", "save(") && !uses("y.ts", "load("));
+        assert!(!uses("z.ts", "save("), "it is the one of other.ts");
     }
 
     #[test]
