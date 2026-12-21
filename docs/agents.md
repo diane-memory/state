@@ -187,8 +187,8 @@ The result is one of three:
 | Result | What happens |
 |---|---|
 | Matches | The conflict is resolved automatically, with a note of what the dependent now uses. |
-| Missing | The dependent agent gets a `[check]` saying the file still does not match, and what is missing. |
-| Cannot check | The file uses something that changed in a way names do not show, such as the type of a parameter. The conflict closes when the change arrives in the agent's copy (a pull, a merge), where its tests run against it. Until then the agent gets an `[fyi]` and can close it with `state_resolve`. |
+| Missing | The dependent agent gets a `[check]` saying the file still does not match, and what is missing; for a change on another branch, that it has to match when that is merged. |
+| Cannot check | The file uses something that changed in a way names do not show, such as the type of a parameter. The conflict closes when the change arrives in the agent's copy (a pull, a merge), where its tests run against it. Until then the agent can close it with `state_resolve`. |
 
 The check is deliberately conservative. It looks for names in the file text; it does not compile or run anything.
 

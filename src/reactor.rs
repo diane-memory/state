@@ -375,7 +375,12 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             let by = writers.max_by_key(|(_, t)| t.last_write).map(|(a, _)| a).unwrap_or(agent);
             match verdict.as_str() {
                 "ok" => out.push(Body::ConflictResolved { id: id.clone(), by: by.clone(), note: format!("{} adapted {}: {evidence}", s.agent_label(by), short(&dep)) }),
-                "missing" => out.push(notify(agent, "check", "warn", format!("{} still does not match the new API of {}: {evidence}.", short(&dep), short(&res)), vec![res.clone(), dep.clone(), id.clone()], format!("check:{id}"))),
+                "missing" => {
+                    // a change that is not in its copy: what is missing is for the merge
+                    let elsewhere = s.changes_of(&res).find(|cc| cc.agent.as_ref() == c.agents.first()).filter(|cc| !same_copy(s, cc, agent) && news_to(s, idx, &res, cc, agent, None) != (vec![], vec![]));
+                    let when = elsewhere.map(|cc| format!(" It has to match when {}, not before.", where_it_is(s, cc, &res, agent).0)).unwrap_or_default();
+                    out.push(notify(agent, "check", "warn", format!("{} still does not match the new API of {}: {evidence}.{when}", short(&dep), short(&res)), vec![res.clone(), dep.clone(), id.clone()], format!("check:{id}")));
+                }
                 // the verdict is on the problem; the agent has heard of the change itself, and a line
                 // about what State cannot tell asked for nothing (48 of them in one run, no reaction)
                 _ => {}

@@ -193,6 +193,16 @@ fn the_other_worktree_hears_a_break_after_two_harmless_edits() {
     assert_eq!(problems(&f), 1);
     let out = read(&f, "ua", &f.u, "src/use.ts");
     assert!(out.contains("[check]") && out.contains("login(a, tenant)"), "{out}");
+    // its next edit does not match yet, and need not before the merge
+    using(4);
+    let checks: Vec<String> = f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id("ua") && n.kind == "check").map(|n| n.text.clone()).collect());
+    assert!(checks.len() == 1 && checks[0].contains("calls `login` with 1 argument") && checks[0].ends_with("It has to match when the two are merged, not before."), "{checks:?}");
+    // once the change is in its copy, it does
+    std::fs::write(Path::new(&f.u).join("src/api.ts"), std::fs::read_to_string(Path::new(&f.a).join("src/api.ts")).unwrap()).unwrap();
+    crate::git::TestScanner::new().scan(&f.engine, &f.u);
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(1, 2, 3);\n");
+    let checks: Vec<String> = f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id("ua") && n.kind == "check").map(|n| n.text.clone()).collect());
+    assert!(checks.last().is_some_and(|c| c.contains("with 3 arguments") && !c.contains("not before")), "{checks:?}");
 }
 
 #[test]
