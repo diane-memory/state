@@ -550,3 +550,19 @@ fn a_shared_folder_on_a_connected_machine_hears_what_a_merge_replaced() {
     assert!(out.contains("ran git merge in the folder you share") && out.contains("rate: number"), "{out}");
     assert!(!hook_of(&e, "ben", &here, "UserPromptSubmit", json!({"prompt": "and on"})).contains("ran git merge"), "once");
 }
+
+/// A gateway in front of the cloud answers 502 for a call the cloud did: it was still done.
+#[test]
+fn a_call_a_gateway_failed_on_is_done_once() {
+    let e = Engine::open(&tmp("gateway")).unwrap();
+    let (e2, calls) = (e.clone(), std::sync::atomic::AtomicUsize::new(0));
+    let url = stub(move |_, body| {
+        let r = crate::rpc::call(&e2, body["method"].as_str().unwrap(), &body["params"]).unwrap();
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { (502, "bad gateway".into()) } else { (200, json!({"ok": true, "result": r}).to_string()) }
+    });
+    let f = Follower::new(&url, "t", "laptop");
+    let ask = || f.decide("task.create", json!({"title": "write the migration", "by": "human"}));
+    assert!(ask().is_err());
+    ask().unwrap();
+    assert_eq!(e.read(|s| s.tasks.len()), 1);
+}

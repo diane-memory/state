@@ -73,6 +73,10 @@ const ADDS: &[&str] = &["task.create", "task.update", "decision.record", "memory
 /// How a call that got no answer in time is reported.
 const NO_ANSWER: &str = "No answer from the team's State server";
 
+/// How one is reported that did not reach the cloud, or that something on the way (a gateway) or
+/// the server itself failed on.
+const UNREACHABLE: &str = "The team's State server cannot be reached right now";
+
 const OUTBOX_MAX: usize = 20_000;
 
 /// Most batches in one push.
@@ -265,7 +269,7 @@ impl Follower {
         };
         params["call_id"] = json!(id);
         let r = self.rpc(method, params, CALL_WAIT);
-        let open = matches!(&r, Err(e) if e.starts_with(NO_ANSWER) || crate::errors::code(axum::http::StatusCode::BAD_REQUEST, e) == "unavailable");
+        let open = matches!(&r, Err(e) if e.starts_with(NO_ANSWER) || e.starts_with(UNREACHABLE) || crate::errors::code(axum::http::StatusCode::BAD_REQUEST, e) == "unavailable");
         if !open {
             self.unanswered.lock().unwrap().remove(&what);
         }
@@ -938,5 +942,5 @@ pub fn files(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String>
 /// What an agent is told when something only the cloud decides (a lock, a task, a decision)
 /// cannot be decided now.
 pub fn unreachable_text(why: &str) -> String {
-    format!("The team's State server cannot be reached right now ({why}), so locks, tasks and decisions are unavailable for the moment. What you do is still recorded on this machine and reaches the team when the connection is back. Go on with work that needs no lock, and try again in a minute.")
+    format!("{UNREACHABLE} ({why}), so locks, tasks and decisions are unavailable for the moment. What you do is still recorded on this machine and reaches the team when the connection is back. Go on with work that needs no lock, and try again in a minute.")
 }
