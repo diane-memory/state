@@ -208,8 +208,13 @@ Express/Hono/Next routes, `fetch`/`axios`), Python (def/class, FastAPI/Flask, `r
 Rust, and Go (public signatures). The next step is tree-sitter. LSP is overkill for this.
 
 **Scanner on filesystem events.** `notify` (FSEvents on macOS, inotify on Linux) watches every
-worktree and its git directory. An event marks the worktree "dirty", and it is rescanned after
-80 ms. A safety pass runs every 10 s, so a missed event costs latency, not correctness.
+worktree and its git directory: on Linux folder by folder, leaving out what git ignores, since a
+user's programs share one budget of watches (State takes at most half of it). An event marks the
+worktree "dirty", and it is rescanned after 80 ms. A safety pass looks at worktrees with a session
+every 10 s and at the others every 30 s, so a missed event costs latency, not correctness. Where
+the system gives no watches, worktrees with a session are looked at every 2 s, and `state status`
+and the dashboard say so, with the limit to raise. Looking without a reason takes a tenth of a core
+at most, however many worktrees there are.
 
 **git CLI instead of libgit2.** Git is present everywhere agents run, the semantics match what
 agents see, and no C build is needed. The cost is about 5–10 ms per process; the scanner runs in

@@ -111,6 +111,8 @@ pub struct Metrics {
     pub task_races: AtomicU64,
     /// a second "done" on one task: two agents did the same work, and the second was told
     pub dup_done: AtomicU64,
+    /// what the file watcher cannot watch, and what to do about it; empty when all is well
+    pub watch_problem: Mutex<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]

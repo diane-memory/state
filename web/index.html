@@ -1331,6 +1331,7 @@ function system() {
   return `
   <h1>System</h1>
   <div class="sub">How the daemon itself is doing. Running for ${dur(m.uptime_s * 1000)}.</div>
+  ${m.watch_problem ? `<div class="sub" style="color:var(--orange)">${esc(m.watch_problem)}</div>` : ""}
   <h2>Speed</h2>
   <div class="kv">${item("Tool call handled, median", num(m.hook_p50_us), "µs")}${item("Slowest 1%", num(m.hook_p99_us), "µs")}${item("Log write, median", num(m.commit_p50_us), "µs")}${item("Branch scan, average", m.git_scan_avg_ms, "ms")}</div>
   <h2>Volume</h2>

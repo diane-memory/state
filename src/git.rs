@@ -1,7 +1,7 @@
 //! Artifacts: git repositories, worktrees, branches, commits and uncommitted changes. We shell out
 //! to the `git` binary (always present where agents run, no libgit2 build, identical semantics to
-//! what agents see). A scanner polls known worktrees and reacts to hook nudges; every file change
-//! it finds goes through the same `observe_write` path as hook-reported edits.
+//! what agents see). `watch` decides when a worktree is scanned; every file change a scan
+//! finds goes through the same `observe_write` path as hook-reported edits.
 
 use crate::engine::{Engine, READ_DEDUP, WRITE_DEDUP};
 use crate::index::{self, file_res, FileInfo};
@@ -99,7 +99,7 @@ pub fn command(dir: &str) -> Command {
     c
 }
 
-fn git(dir: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn git(dir: &str, args: &[&str]) -> Option<String> {
     let out = command(dir).args(args).output().ok()?;
     if !out.status.success() {
         return None;
@@ -530,8 +530,8 @@ const UNTRACKED_LISTED: u32 = 100;
 /// How often a worktree's state is logged again when only the line counts in it moved.
 const LINES_EVERY: Ms = 30_000;
 
-struct WtScan {
-    info: GitInfo,
+pub(crate) struct WtScan {
+    pub info: GitInfo,
     head: String,
     dirty: BTreeSet<String>,
 }
@@ -856,7 +856,7 @@ fn new_commits(engine: &Engine, w: &WtScan, head: &str, branch: &str, agent: Opt
     (commits, brought, under)
 }
 
-fn scan_one(engine: &Engine, w: &mut WtScan) {
+pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
     let t0 = std::time::Instant::now();
     // what this scan finds is true of this moment: an edit made while it runs is for the next one
     let started = now_ms();
@@ -1027,53 +1027,18 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
     engine.metrics.git_scan_us.fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
 }
 
-fn discover(engine: &Engine, known: &mut HashMap<String, WtScan>) {
-    // every worktree an agent sits in, plus every worktree of their repositories
-    let (paths, commons): (Vec<String>, HashSet<String>) = engine.read(|s| {
-        let mut p: Vec<String> = s.agents.values().filter_map(|a| a.worktree.clone()).collect();
-        p.extend(s.worktrees.keys().cloned());
-        (p, HashSet::new())
-    });
-    let mut commons = commons;
-    for p in paths {
-        if known.contains_key(&p) {
-            commons.insert(known[&p].info.common.clone());
-            continue;
-        }
-        if let Some(info) = engine.git_info(&engine.real(&p)) {
-            commons.insert(info.common.clone());
-            add_worktree(engine, known, info);
-        }
-    }
-    for c in commons {
-        let Some(list) = git(&c, &["worktree", "list", "--porcelain"]) else { continue };
-        for line in list.lines() {
-            if let Some(p) = line.strip_prefix("worktree ") {
-                let p = std::fs::canonicalize(p).map(|x| x.to_string_lossy().to_string()).unwrap_or(p.to_string());
-                if !known.contains_key(&engine.ns(&p)) && Path::new(&p).exists() {
-                    if let Some(info) = engine.git_info(&p) {
-                        add_worktree(engine, known, info);
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn add_worktree(engine: &Engine, known: &mut HashMap<String, WtScan>, info: GitInfo) {
+/// A worktree seen for the first time by this process: index it, and take up the scan where the
+/// log left it.
+pub(crate) fn open_worktree(engine: &Engine, info: GitInfo) -> WtScan {
     let missed = index_worktree(engine, &info);
     if !missed.is_empty() {
         let _ = engine.commit("git", None, missed);
     }
     let head = engine.read(|s| s.worktrees.get(&info.toplevel).map(|w| w.head.clone())).unwrap_or_else(|| git(&info.root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default());
     let dirty = engine.read(|s| s.worktrees.get(&info.toplevel).map(|w| w.dirty.iter().map(|d| d.path.clone()).collect()).unwrap_or_default());
-    known.insert(info.toplevel.clone(), WtScan { info, head, dirty });
+    WtScan { info, head, dirty }
 }
 
-/// The scanner is event-driven: file-system notifications (FSEvents / inotify) on every known
-/// worktree and its git directory mark that worktree dirty; a short debounce later only those
-/// worktrees are diffed. Hook nudges do the same. A slow tick (10 s) rediscovers worktrees and
-/// re-scans everything as a safety net, so a missed notification costs latency, not correctness.
 /// Opt-in (`STATE_GIT_FETCH=<seconds>`): fetch each project's remote now and then, so "behind
 /// origin/main" and "not pulled yet" reflect what teammates pushed. Only remote-tracking refs
 /// change (never the user's branches or files); the file watcher then rescans the worktrees.
@@ -1097,119 +1062,6 @@ pub async fn run_fetcher(engine: Arc<Engine>) {
         })
         .await;
     }
-}
-
-pub async fn run_scanner(engine: Arc<Engine>, mut rx: tokio::sync::mpsc::Receiver<String>) {
-    use notify::{RecursiveMode, Watcher};
-    let (fs_tx, mut fs_rx) = tokio::sync::mpsc::channel::<std::path::PathBuf>(4096);
-    let e_ev = engine.clone();
-    let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(ev) = res {
-            if !writes(&ev.kind) {
-                return;
-            }
-            for p in ev.paths {
-                let s = p.to_string_lossy();
-                if s.contains("/node_modules/") || s.contains("/target/") || s.contains("/.git/objects/") || s.ends_with(".lock") {
-                    continue;
-                }
-                e_ev.metrics.fs_events.fetch_add(1, Relaxed);
-                let _ = fs_tx.try_send(p);
-            }
-        }
-    });
-    let mut watcher = match watcher {
-        Ok(w) => Some(w),
-        Err(e) => {
-            eprintln!("state: file watching unavailable ({e}); falling back to polling");
-            None
-        }
-    };
-    let mut watched: HashSet<String> = HashSet::new();
-    // watch path -> worktree it belongs to (worktree roots and their git dirs)
-    let mut roots: Vec<(String, String)> = Vec::new();
-    let mut known: HashMap<String, WtScan> = HashMap::new();
-    let poll_ms = if watcher.is_some() { 10_000 } else { 2_000 };
-    let mut tick = tokio::time::interval(std::time::Duration::from_millis(poll_ms));
-    loop {
-        let mut pending: HashSet<String> = HashSet::new();
-        let mut full = false;
-        tokio::select! {
-            _ = tick.tick() => full = true,
-            Some(w) = rx.recv() => { pending.insert(w); }
-            Some(p) = fs_rx.recv() => { if let Some(w) = owner(&roots, &p) { pending.insert(w); } }
-        }
-        // debounce: let a burst of writes (an editor save, a git commit) settle
-        if !full {
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-            while let Ok(w) = rx.try_recv() {
-                pending.insert(w);
-            }
-            while let Ok(p) = fs_rx.try_recv() {
-                if let Some(w) = owner(&roots, &p) {
-                    pending.insert(w);
-                }
-            }
-            if pending.is_empty() {
-                continue;
-            }
-        }
-        let e = engine.clone();
-        let mut k = std::mem::take(&mut known);
-        let res = tokio::task::spawn_blocking(move || {
-            if full || k.is_empty() {
-                discover(&e, &mut k);
-            }
-            for t in &pending {
-                if !k.contains_key(t) {
-                    if let Some(info) = e.git_info(&e.real(t)) {
-                        add_worktree(&e, &mut k, info);
-                    }
-                }
-            }
-            for (path, w) in k.iter_mut() {
-                if full || pending.contains(path) {
-                    scan_one(&e, w);
-                }
-            }
-            k
-        })
-        .await;
-        known = res.unwrap_or_default();
-        // start watching anything new
-        for (path, w) in &known {
-            if watched.insert(path.clone()) {
-                let real = w.info.root.clone();
-                let gitdir = git(&real, &["rev-parse", "--absolute-git-dir"]).map(|s| s.trim().to_string()).unwrap_or_default();
-                let gitdir = std::fs::canonicalize(&gitdir).map(|p| p.to_string_lossy().to_string()).unwrap_or(gitdir);
-                if let Some(wt) = watcher.as_mut() {
-                    let _ = wt.watch(Path::new(&real), RecursiveMode::Recursive);
-                    if !gitdir.is_empty() && !gitdir.starts_with(&format!("{real}/")) {
-                        let _ = wt.watch(Path::new(&gitdir), RecursiveMode::Recursive);
-                    }
-                }
-                roots.push((format!("{real}/"), path.clone()));
-                if !gitdir.is_empty() {
-                    roots.push((format!("{gitdir}/"), path.clone()));
-                }
-
-            }
-        }
-        // longest prefix wins (a linked worktree's git dir lives inside the main worktree's .git)
-        roots.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
-    }
-}
-
-/// Whether a file-system event can mean a change. Linux also reports files opened and closed for
-/// reading, and a scan reads: those would start the next scan, for ever.
-fn writes(kind: &notify::EventKind) -> bool {
-    use notify::event::{AccessKind, AccessMode, EventKind};
-    !matches!(kind, EventKind::Access(a) if *a != AccessKind::Close(AccessMode::Write))
-}
-
-fn owner(roots: &[(String, String)], p: &Path) -> Option<String> {
-    let s = p.to_string_lossy();
-    roots.iter().find(|(prefix, _)| s.starts_with(prefix.as_str()) || s == prefix.trim_end_matches('/')).map(|(_, w)| w.clone())
 }
 
 #[cfg(test)]
@@ -1238,7 +1090,7 @@ impl TestScanner {
     pub fn scan(&mut self, engine: &Engine, dir: &str) {
         if !self.0.contains_key(dir) {
             let info = engine.git_info(dir).expect("a worktree");
-            add_worktree(engine, &mut self.0, info);
+            self.0.insert(dir.to_string(), open_worktree(engine, info));
         }
         for w in self.0.values_mut() {
             scan_one(engine, w);

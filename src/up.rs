@@ -611,6 +611,9 @@ pub fn status() {
             let link = w["cut_off"].as_str().map(|c| format!("CUT OFF, {} steps wait. {c}", w["queued"])).unwrap_or("connected".into());
             line("team", &format!("{} as \"{}\": {link}", w["url"].as_str().unwrap_or(""), w["machine"].as_str().unwrap_or("")));
         }
+        if let Some(p) = v["metrics"]["watch_problem"].as_str().filter(|p| !p.is_empty()) {
+            line("WATCHING", p);
+        }
     }
     if !up {
         std::process::exit(1)

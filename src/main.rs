@@ -75,6 +75,7 @@ mod syntax;
 mod up;
 mod usage;
 mod view;
+mod watch;
 mod wake;
 mod words;
 #[cfg(test)]
@@ -682,7 +683,7 @@ fn serve(cfg: hub::Config) {
         for e in std::iter::once(engine.clone()).chain(hub.spaces.iter().map(|s| s.engine.clone())) {
             let (scan_tx, scan_rx) = tokio::sync::mpsc::channel::<String>(256);
             *e.scan_tx.lock().unwrap() = Some(scan_tx);
-            tokio::spawn(git::run_scanner(e.clone(), scan_rx));
+            tokio::spawn(watch::run(e.clone(), scan_rx));
             tokio::spawn(git::run_fetcher(e.clone()));
             tokio::spawn(git::run_trials(e.clone()));
         }

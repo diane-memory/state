@@ -84,7 +84,7 @@ class Ctx:
         self.daemon = labkit.Daemon(self.root / "daemon")
         self.agents = []
         self.done = threading.Event()
-        self.watch = "inotify" if "file watching unavailable" not in (self.root / "daemon/daemon.log").read_text() else "polling" if case.get("poll") else "played"
+        self.watch = "inotify" if "File watching unavailable" not in (self.root / "daemon/daemon.log").read_text() else "polling" if case.get("poll") else "played"
         if self.watch == "played":
             threading.Thread(target=self.play_watcher, daemon=True).start()
 

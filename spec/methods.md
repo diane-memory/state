@@ -421,7 +421,7 @@ parameters and the top-level shape of their results are as given; the content is
 | `branch.diff` *(local)* | `worktree` or `agent` | `{worktree, branch, name, agent, stat, patch, truncated, untracked}` |
 | `repo.scan` *(local)* | `cwd` (required) | Indexes every worktree of the repository: `{project, worktrees, files, links, examples}`; appends what git scanning finds |
 | `feed.take` | `seat` or `cwd`, `mode`, `every_min`, `open` | `{text, messages, fyi, version}` |
-| `metrics` | — | Counters |
+| `metrics` | — | Counters; `watch_problem` says what the server cannot watch on disk and what to do about it (empty when all is well) |
 | `traces` | `agent` | Recent hook traces |
 | `debug.hooks` | — | The shapes of recent hook payloads |
 

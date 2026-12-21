@@ -44,6 +44,7 @@ pub fn metrics(engine: &Engine) -> Value {
         "conflicts": g(&m.conflicts),
         "git_scans": g(&m.git_scans),
         "fs_events": g(&m.fs_events),
+        "watch_problem": *m.watch_problem.lock().unwrap(),
         "git_scan_avg_ms": if g(&m.git_scans) > 0 { (g(&m.git_scan_us) as f64 / g(&m.git_scans) as f64 / 1000.0 * 10.0).round() / 10.0 } else { 0.0 },
         "index_files": g(&m.index_files),
         "semantic_jobs": g(&m.semantic_jobs),
