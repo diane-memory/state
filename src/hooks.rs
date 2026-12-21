@@ -946,13 +946,16 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                 return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": format!("[state] {why}")}}).to_string();
             }
             // a pause from a human or supervisor is enforced, not just announced
-            let paused = engine.read(|st| st.agents.get(&agent).and_then(|a| a.paused.clone()));
+            // (a subagent with the session it works for: a lead that delegates edits nothing itself)
+            let lead = sub.map(|_| agent_id(kind, session.split('/').next().unwrap_or(&session)));
+            let paused = engine.read(|st| [Some(&agent), lead.as_ref()].into_iter().flatten().find_map(|a| st.agents.get(a).and_then(|a| a.paused.clone()).map(|p| (p, a == &agent))));
             // a paused agent's edit tool is refused by its name, even when State cannot tell
             // which file it would change (spec HOOK-6)
             let writes = is_edit_tool(&tool) || paths.iter().any(|(_, w)| *w) || shell_command(&input).is_some();
-            if let Some(p) = paused {
+            if let Some((p, own)) = paused {
                 if writes {
-                    let text = format!("[state] You are paused by {}{}. Do not change anything until you are resumed; report where you are and wait.", if crate::reactor::is_operator(&p.by) { "your human".to_string() } else { line(&p.by, 100) }, because(&p.reason));
+                    let who = if own { "You are" } else { "The session you work for is" };
+                    let text = format!("[state] {who} paused by {}{}. Do not change anything until you are resumed; report where you are and wait.", if crate::reactor::is_operator(&p.by) { "your human".to_string() } else { line(&p.by, 100) }, because(&p.reason));
                     engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
                     return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
                 }

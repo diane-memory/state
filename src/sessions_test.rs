@@ -127,6 +127,32 @@ fn a_call_from_behind_a_launcher_is_its_sessions() {
     assert_eq!((who(json!(["p1", "9"])), who(json!(["p2", "9"])), who(json!(["p1"]))), (one.clone(), two, one));
 }
 
+/// A pause of a session holds its subagents too: a lead that delegates edits nothing itself.
+#[test]
+fn a_paused_leads_subagents_write_nothing() {
+    let f = fixture("pause-family");
+    let e = &f.engine;
+    let (lead, _) = begin(e, "lead", &f.a, "p1", "Lead the login work");
+    let write = |sub: Option<&str>, path: &str| {
+        let mut b = json!({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": format!("{}/{path}", f.a)}});
+        if let Some(s) = sub {
+            b["agent_id"] = json!(s);
+        }
+        step(e, "lead", &f.a, "p1", b)
+    };
+    write(Some("s1"), "x.ts");
+    let pause = |id: &str, on: bool| crate::rpc::call(e, "agent.control", &json!({"kind": "human", "id": id, "paused": on, "reason": "wait"})).unwrap();
+    pause(&lead, true);
+    let out = write(Some("s1"), "x.ts");
+    assert!(out.contains("deny") && out.contains("The session you work for is paused by your human"), "{out}");
+    assert!(write(Some("new"), "y.ts").contains("deny") && write(None, "x.ts").contains("You are paused"));
+    pause(&lead, false);
+    assert!(!write(Some("s1"), "x.ts").contains("deny"));
+    // one subagent on its own can still be paused
+    pause(&crate::hooks::agent_id("claude", "lead/s1"), true);
+    assert!(write(Some("s1"), "x.ts").contains("You are paused") && !write(None, "x.ts").contains("deny") && !write(Some("new"), "y.ts").contains("deny"));
+}
+
 /// Subagents share their lead's process and MCP server. The hook before a state_* call says which
 /// of them makes it: its plan, its task and its messages are its own, a lock is the session's.
 #[test]
