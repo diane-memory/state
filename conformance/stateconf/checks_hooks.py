@@ -30,7 +30,7 @@ def a_session_start_registers_the_agent(srv):
     expect(any(b["agent"] == a.id == hook_agent_id("claude", a.session) for b in seen), f"agent_seen for {a.id}: {seen}")
     ag = srv.snapshot()["state"]["agents"][a.id]
     expect(ag["kind"] == "claude" and ag["session"] == a.session and ag["status"] == "active", f"{ag}")
-    b = srv.agent("grok build!" if srv.profile == "local" else "grok_build")
+    b = srv.agent("grok_build")
     expect(b.id.split("-")[0] in ("grokbuild", "grok_build"), f"kind filtered to letters, digits and _: {b.id}")
     expect(len(b.id.split("-")[-1]) == 10, f"the session hash is 10 hex digits: {b.id}")
 

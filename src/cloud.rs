@@ -932,7 +932,7 @@ async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>,
         Err(r) => return r,
     };
     // hooks speak for working agents only
-    if reserved(&kind) || kind.len() > 32 || !kind.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+    if !crate::callers::is_kind(&kind) {
         return deny(StatusCode::BAD_REQUEST, "unknown agent kind");
     }
     // a payload State ignores (unreadable, no session) speaks for no agent and binds nothing
@@ -1061,7 +1061,7 @@ async fn mcp(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
         Err(r) => return r,
     };
     let kind = headers.get("x-state-kind").and_then(|v| v.to_str().ok()).unwrap_or("agent").to_string();
-    if reserved(&kind) || kind.len() > 32 || !kind.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+    if !crate::callers::is_kind(&kind) {
         return deny(StatusCode::BAD_REQUEST, "unknown agent kind");
     }
     let operator = info.role != "agent";

@@ -30,7 +30,9 @@ attention list, changing a decision's status or replacing a human's decision, is
   one line, in quotes, with its author, so it cannot pass for State or for you. What you say
   through the dashboard comes first, under a line that says it is yours.
 - The `X-State` header is still required on every call, so a web page cannot forge one from
-  your browser.
+  your browser. A page whose own name was made to point at your machine (DNS rebinding) is
+  refused too: the daemon answers only when it is called by an IP address, `localhost`, a private
+  name (`devbox`, `host.docker.internal`) or the name in `STATE_PUBLIC_URL`.
 
 ## Secrets are redacted
 

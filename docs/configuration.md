@@ -14,7 +14,7 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `STATE_ADDR` | local, cloud, edge, hook | `127.0.0.1:7777`; cloud: `0.0.0.0:$PORT` | Address to listen on, and where hooks, MCP servers and the CLI look for the daemon unless `STATE_URL` is set. `state up` remembers it in `~/.state/addr` for those that do not see the variable. |
 | `PORT` | cloud | `8080` | Port of the server (also used to print links and by the image health check). |
 | `DATABASE_URL` | cloud | unset (SQLite) | Postgres URL (must start with `postgres`). Holds accounts and all workspace logs. |
-| `STATE_PUBLIC_URL` | cloud | `http://localhost:$PORT` | Public address used in printed links, join commands and device-login links. Without it the server uses the request's `Host`. |
+| `STATE_PUBLIC_URL` | local, cloud | `http://localhost:$PORT` | Public address used in printed links, join commands and device-login links. Without it a cloud server uses the request's `Host`. A local daemon reached through a proxy under a public name answers only if this names it. |
 | `STATE_COOKIE_SECURE` | cloud | unset | If set (any value), cookies get `Secure`. They also get it automatically behind `X-Forwarded-Proto: https`. |
 | `STATE_SIGNUP` | cloud | unset | `open` lets anyone create a workspace with `POST /v1/workspaces`. |
 | `STATE_ADMIN_KEY` | cloud | unset | Key (at least 16 characters) that permits `POST /v1/workspaces` as `Authorization: Bearer <key>`. |

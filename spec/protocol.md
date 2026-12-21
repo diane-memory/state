@@ -373,7 +373,7 @@ the dashboard and an operator's MCP server present it; agents do not have it.
   `params.agent`, `params.by` or `params.from` is a reserved or operator identity (ID-5, ID-6).
 - **[AUTH-L4]** Without the key, the server MUST remove `force` and `by` from `params`, and `from`
   from a `note.send`, before the method sees them.
-- **[AUTH-L5]** A request from a browser (it carries `Sec-Fetch-Site`) without the key MUST get
+- **[AUTH-L5]** A request from a browser (it carries `Sec-Fetch-Site` or `Origin`) without the key MUST get
   401 for every method but `whoami`, and 401 on `/v1/stream`.
 - **[AUTH-L6]** `POST /v1/session` with `X-State` and `Authorization: Bearer <operator key>` sets
   the cookie `state_op` (HttpOnly, SameSite=Strict, Path=/); with a wrong key it answers 403.
@@ -381,6 +381,14 @@ the dashboard and an operator's MCP server present it; agents do not have it.
 - **[AUTH-L7]** `whoami` answers the common core of section 6.3 (`role` `operator` with the key,
   else `agent`; `operator` says whether the request presented the key) and `{"machine",
   "local": true}`. `local` is *deprecated*: the profile says it.
+- **[AUTH-L8]** The server MUST refuse with 403, before any effect, a request whose `Host` is
+  neither an IP address, nor a name the public DNS cannot hold (one label such as `localhost`, or
+  one under `.localhost` or `.internal`), nor a name it was configured with,
+  and a request whose `Origin` is not the address it was sent to or a configured one: a web page
+  whose name was made to resolve to this machine sends its own.
+- **[AUTH-L9]** Without the key, a `kind` as in [AUTH-C9] MUST be refused: 400 for a hook
+  (`/v1/hook/<kind>`), 403 for a call's `params.kind` (except where `kind` is the note's or the
+  problem's own).
 
 In the local profile an agent names itself (`agent`, or `kind` and `cwd`): every process of the
 machine's user is trusted to say which session it is. Only the operator's powers are guarded.

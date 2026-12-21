@@ -78,6 +78,12 @@ pub fn bury(engine: &Engine) {
     }
 }
 
+/// Whether `kind` can name a kind of working agent (claude, codex, grok_build): not the human's or
+/// the supervisor's name, and nothing that could read as a sentence where agents are listed.
+pub fn is_kind(kind: &str) -> bool {
+    !crate::identities::reserved(kind) && kind.len() <= 32 && kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 fn text<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
 }
