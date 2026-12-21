@@ -1,0 +1,191 @@
+//! Guarantee 10: another's words cannot pass for State's or the human's. State's `src/words.rs`,
+//! character for character (`src/words_test.rs` checks it), with what each function promises.
+
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? };
+
+/// How much of a title, a reason or a goal is shown.
+pub const SHORT: usize = 300;
+/// The longest message one agent may send another: longer ones are refused, not cut (rpc.rs).
+pub const MESSAGE: usize = 3_000;
+
+/// Another's words as a quotation: `"use euros"`.
+#[total]
+pub fn quote(text: &str) -> String
+    ensures { (cs : List ℕ) × (result ≡ 34 ∷ (specs.Spelled cs ++ [ 34 ])) × specs.Harmless specs.SHORT true cs × specs.Words specs.SHORT true text.now cs }
+{
+    quote_to(text, SHORT)
+}
+
+/// Another's words as a quotation of at most `max` characters: a `"`, what `rendered` makes of
+/// them, and a `"`.
+#[total]
+pub fn quote_to(text: &str, max: usize) -> String
+    ensures { (cs : List ℕ) × (result ≡ 34 ∷ (specs.Spelled cs ++ [ 34 ])) × specs.Harmless max true cs × specs.Words max true text.now cs }
+{
+    rendered(text, max, true)
+}
+
+/// Another's words on one line, without quotes: for names, paths and ids.
+#[total]
+pub fn line(text: &str, max: usize) -> String
+    ensures { (cs : List ℕ) × (result ≡ specs.Spelled cs) × specs.Harmless max false cs × specs.Words max false text.now cs }
+{
+    rendered(text, max, false)
+}
+
+/// The words as they are shown: on one line, cut to `max` characters, without State's marks, and
+/// if `quoted` between double quotes, with none inside.
+#[total]
+pub fn rendered(text: &str, max: usize, quoted: bool) -> String
+    ensures { (cs : List ℕ) × (result ≡ specs.Quoted quoted (specs.Spelled cs)) × specs.Harmless max quoted cs × specs.Words max quoted text.now cs }
+{
+    let text = text.trim();
+    let mut out = String::with_capacity(if text.len() < max { text.len() + 2 } else { max });
+    if quoted {
+        out.push('"');
+    }
+    if plain(text.as_bytes(), quoted) {
+        if text.len() <= max {
+            out.push_str(text);
+        } else {
+            out.push_str(text.split_at(max).0);
+            out.push('…');
+        }
+    } else {
+        let mut chars = cut(text, max, quoted);
+        unmark(&mut chars);
+        for c in &chars {
+            out.push(*c);
+        }
+    }
+    if quoted {
+        out.push('"');
+    }
+    out
+}
+
+/// Whether nothing in the text needs changing but its length: visible ASCII and spaces, no `[`, and if `quoted`
+/// no double quote.
+#[total]
+pub fn plain(b: &[u8], quoted: bool) -> bool
+    ensures { result ≡ specs.Plain quoted b.now }
+{
+    let quote = if quoted { b'"' } else { b'[' };
+    let mut ok = true;
+    for c in b {
+        ok = ok & (*c >= 0x20) & (*c < 0x7f) & (*c != b'[') & (*c != quote);
+    }
+    ok
+}
+
+/// The first `max` characters that are shown, each as `shown` gives it, and `…` if there are more.
+#[total]
+pub fn cut(text: &str, max: usize, quoted: bool) -> Vec<char>
+    ensures { specs.Cut max quoted text.now result }
+{
+    let mut out = Vec::with_capacity(if text.len() < max { text.len() } else { max });
+    for c in text.chars() {
+        if !hides(c) {
+            if out.len() == max {
+                out.push('…');
+                break;
+            }
+            out.push(shown(c, quoted));
+        }
+    }
+    out
+}
+
+/// Characters that hide or reorder text are left out (but not the joiners that emoji and some
+/// scripts are written with).
+#[total]
+pub fn hides(c: char) -> bool
+    ensures { result ≡ specs.Hides c }
+{
+    c >= '\u{200b}' && (c == '\u{200b}' || c == '\u{200e}' || c == '\u{200f}' || (c >= '\u{202a}' && c <= '\u{202e}') || (c >= '\u{2060}' && c <= '\u{2069}') || c == '\u{feff}' || (c >= '\u{e0000}' && c <= '\u{e007f}'))
+}
+
+/// Line breaks of every kind and other control characters become spaces, and if `quoted` every
+/// double quote a single one.
+#[total]
+pub fn shown(c: char, quoted: bool) -> char
+    ensures { result ≡ specs.Shown quoted c }
+{
+    if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+        ' '
+    } else if quoted && (c == '"' || c == '“' || c == '”' || c == '„' || c == '«' || c == '»' || c == '＂') {
+        '\''
+    } else {
+        c
+    }
+}
+
+/// `[act]`, `[check]`, `[fyi]` and `[state]` are State's: in another's words they become `(act)`.
+/// Inside a path they are a folder's name and stay (`app/[state]/page.tsx`): a `/` comes before
+/// them in the same word, and the path goes on after them or the text ends there.
+#[total]
+pub fn unmark(chars: &mut Vec<char>)
+    ensures { specs.Unmarked chars.old chars.new }
+    ensures folders { (i j : ℕ) → specs.Mark chars.new i j → specs.Folder chars.new i j }
+{
+    let mut path = false;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(close) = mark(chars, i) {
+                if !(path && goes_on(chars, close + 1)) {
+                    chars[i] = '(';
+                    chars[close] = ')';
+                }
+            }
+        }
+        path = chars[i] == '/' || (path && chars[i].is_ascii_graphic());
+        i += 1;
+    }
+}
+
+/// Where the mark that the `[` at `at` starts is closed, if it starts one. Between the brackets
+/// spaces and every character beyond ASCII are skipped, so none hides a mark, and capitals read
+/// as small letters.
+#[total]
+pub fn mark(chars: &[char], at: usize) -> Option<usize>
+    requires { get_elem? chars.now at ≡ Some 91 }
+    ensures { specs.Found chars.now at result }
+{
+    let mut word = String::new();
+    let mut i = at + 1;
+    while i < chars.len() && chars[i] != ']' && word.len() < 6 {
+        if chars[i] != ' ' && chars[i].is_ascii() {
+            word.push(chars[i].to_ascii_lowercase());
+        }
+        i += 1;
+    }
+    if i < chars.len() && chars[i] == ']' && is_word(&word) {
+        Some(i)
+    } else {
+        None
+    }
+}
+
+/// Whether State has a mark with this word in it.
+#[total]
+pub fn is_word(word: &str) -> bool
+    ensures { (result ≡ true) ↔ specs.IsWord word.now }
+{
+    word == "act" || word == "check" || word == "fyi" || word == "state"
+}
+
+/// Whether a path goes on at `i`, after a folder's name: the text ends, or there is one of
+/// `/ . - _` and then no space.
+#[total]
+pub fn goes_on(chars: &[char], i: usize) -> bool
+    ensures { result ≡ specs.GoesOn (drop i chars.now) }
+{
+    if i >= chars.len() {
+        return true;
+    }
+    let next = chars[i];
+    (next == '/' || next == '.' || next == '-' || next == '_') && (i + 1 >= chars.len() || chars[i + 1].is_ascii_graphic())
+}

@@ -1,0 +1,41 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, List, Some, cond, false, true, length, take, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ℕ
+from native.List use get_elem?
+from Rattle.words.crate.given use cut-given, mark-given, plain-given, rendered-given, unmark-given
+from Rattle.words.specs use Between, Folder, InPath, Mark, Plain, Says, Seen, Spelled, Unmarked
+
+-- What was read so far was plain.
+abbrev pub plain {𝓁} : plain-given {𝓁, _}
+plain = record {
+  loop-c = λ st. (st.quote ≡ cond st.args.quoted 34 91) × ((st.ok && Plain st.args.quoted st.c-iterator) ≡ Plain st.args.quoted st.b.now);
+}
+
+-- `out` is what was read so far, as it is shown.
+abbrev pub cut {𝓁} : cut-given {𝓁, _}
+cut = record {
+  loop-c = λ st. (cs : List ℕ) × (st.text.now ≡ Spelled cs ++ st.c-iterator) × (st.out ≡ Seen st.quoted cs) × (length st.out ≤ st.max);
+}
+
+-- `word` is what the characters since the `[` say, and none of them is a `]`.
+abbrev pub mark {𝓁} : mark-given {𝓁, _}
+mark = record {
+  loop-i = λ st. (st.at < st.i) × (st.i ≤ length st.chars.now) × (st.word ≡ Says (Between st.chars.now st.at st.i))
+      × ((k : ℕ) → st.at < k → k < st.i → get_elem? st.chars.now k ≢ Some 93);
+  loop-i-measure = λ st. length st.chars - st.i;
+}
+
+-- Each mark that starts before `i` is a folder's name.
+abbrev pub unmark {𝓁} : unmark-given {𝓁, _}
+unmark = record {
+  loop-i = λ st. (st.i ≤ length st.chars.old) × (st.path ≡ InPath false (take st.i st.chars.old)) × Unmarked st.args.chars.old st.chars.old
+      × ((a b : ℕ) → a < st.i → Mark st.chars.old a b → Folder st.chars.old a b);
+  loop-i-measure = λ st. length st.chars - st.i;
+}
+
+-- What was written so far and what is left are the characters.
+abbrev pub rendered {𝓁} : rendered-given {𝓁, _}
+rendered = record {
+  loop-c = λ st. st.out ++ Spelled st.c-iterator ≡ st.out-initial ++ Spelled st.chars;
+}

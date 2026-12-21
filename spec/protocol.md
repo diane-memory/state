@@ -623,8 +623,13 @@ agent news, or, for `PreToolUse`,
 - **[HOOK-10]** Text an agent wrote (a message, a title, a reason, a goal) MUST NOT be able to
   pass for the server's or an operator's words where another agent is shown it, in a hook answer
   or a text result: it stays on one line, in double quotes it cannot close, with any `[act]`,
-  `[check]`, `[fyi]` or `[state]` in it changed (but not in a path, where it is a folder's name:
-  `app/[state]/page.tsx`), and attributed to its author. The log keeps what was written.
+  `[check]`, `[fyi]` or `[state]` in it changed (in any case, and with spaces or characters beyond
+  ASCII between the brackets), and attributed to its author. Such a word stays as it is only where
+  it is a folder's name inside a path (`app/[state]/page.tsx`): a `/` comes before it, with only
+  visible ASCII characters in between, and after it comes the end of the text, or one of `/ . - _`
+  and then the end or a visible ASCII character. The log keeps what was written. (That the text shown is
+  such is proved in Rattle, guarantee 10: `verified/guarantees/words`, theorems `quote_to` and
+  `line`.)
 - **[HOOK-11]** Pending notifications are delivered in this order: those with `from` set (an
   operator's words: a message, a decision, and what an operator does to the agent, its task, lock
   or problem; the answer sets them apart from the rest); then by severity; within one

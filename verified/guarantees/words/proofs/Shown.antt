@@ -1,0 +1,297 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Shown ⦃this_target : ThisTarget⦄ where
+
+-- `cut` and `rendered`: what is shown is what was written, and nothing in it is a line break, a
+-- control character, one that hides text, or between quotes a double quote.
+
+from RattleGenerated.Prelude use Bool, Lift, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, not, refl, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from native.List use drop, get_elem?, length-take_of_le, take, take-append-drop
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_front, drop_next, has_some
+from Rattle.core.specs.Traits.Iterator use YieldsFirstRef
+from Rattle.core.specs.Text.Utf8 use IsFirst, Takes, encode
+from std.Bool use false≢true
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.words.crate.needs use rendered-returns-goal, cut-loop-c-preserved-goal, rendered-loop-c-preserved-goal, rendered-split_at-allowed-goal
+from Rattle.words.crate.proofs.Marks use folder_joined, length_app, unmarked_near
+from Rattle.words.specs use Bad, Breaks, Cut, DoubleQuote, Folder, Harmless, Hides, Mark, Plain, Quoted, Seen, Shown, Spelled, Unmarked, Words
+
+-- ---- A character at a time
+
+pub spelled_app : (xs ys : List ℕ) → Spelled (xs ++ ys) ≡ Spelled xs ++ Spelled ys
+spelled_app [] ys = refl
+spelled_app (x ∷ xs) ys = ap (λ z. encode x ++ z) (spelled_app xs ys) ∙ sym (append_assoc (encode x) (Spelled xs) (Spelled ys))
+
+pub spelled_next : (cs : List ℕ) (c : ℕ) → Spelled (cs ++ (c ∷ [])) ≡ Spelled cs ++ encode c
+spelled_next cs c = spelled_app cs (c ∷ []) ∙ ap (λ z. Spelled cs ++ z) (append-nil (encode c))
+
+pub seen_app : (q : Bool) (xs ys : List ℕ) → Seen q (xs ++ ys) ≡ Seen q xs ++ Seen q ys
+seen_app q [] ys = refl
+seen_app q (x ∷ xs) ys = grind only (seen_app q xs ys)
+
+pub cut-loop-c-preserved {𝓁} : cut-loop-c-preserved-goal {𝓁}
+cut-loop-c-preserved known =
+    let c = known.in-Some.field-0 in
+    let q = known.args.quoted in
+    let rest = known.borrow-next.new in
+    let first : IsFirst known.loop-c.c-iterator c rest =
+        (subst (λ r. Lift (Takes IsFirst known.loop-c.c-iterator r rest)) known.in-Some.is known.next.ensures.value).lower in
+    let inv = known.loop-c.invariant in
+    let cs = inv.0 in
+    let hides : Hides c ≡ known.hides.result = sym known.hides.ensures.value in
+    let out : (known.if-not-hides.out ≡ Seen q (cs ++ (c ∷ []))) × (length known.if-not-hides.out ≤ known.args.max) = elim known.if-not-hides.branch [
+      | inl way ↦
+          let one : Seen q (c ∷ []) ≡ Shown q c ∷ [] = ap (λ h. cond h [] (Shown q c ∷ [])) (hides ∙ way.if-not-hides.is) in
+          let new : known.if-not-hides.out ≡ known.loop-c.out ++ (Shown q c ∷ []) =
+              way.out-is ∙ way.push-then-not-hides.ensures.value ∙ ap (λ x. known.loop-c.out ++ (x ∷ [])) way.shown.ensures.value in
+          ( new ∙ ap (λ z. z ++ (Shown q c ∷ [])) inv.2 ∙ ap (λ z. Seen q cs ++ z) (sym one) ∙ sym (seen_app q cs (c ∷ []))
+          , omega (ap length new, length_app known.loop-c.out (Shown q c ∷ []), inv.3, way.if-len-max-then-not-hides.is, way.len-then-not-hides.ensures.value) )
+      | inr way ↦
+          let none : Seen q (c ∷ []) ≡ [] = ap (λ h. cond h [] (Shown q c ∷ [])) (hides ∙ way.if-not-hides.is) in
+          ( way.out-is ∙ inv.2 ∙ sym (append-nil (Seen q cs)) ∙ ap (λ z. Seen q cs ++ z) (sym none) ∙ sym (seen_app q cs (c ∷ []))
+          , omega (ap length way.out-is, inv.3) )
+    ] in
+    ( cs ++ (c ∷ [])
+    , inv.1 ∙ ap (λ z. Spelled cs ++ z) first.1 ∙ sym (append_assoc (Spelled cs) (encode c) rest) ∙ ap (λ z. z ++ rest) (sym (spelled_next cs c))
+    , out.0
+    , out.1 )
+
+-- ---- Text that needs no change
+
+-- Its bytes are its characters, each shown as it is.
+pub plain_spelled : (q : Bool) (cs : List ℕ) → Plain q cs ≡ true → Spelled cs ≡ cs
+plain_spelled q [] p = refl
+plain_spelled q (c ∷ cs) p =
+    let small : c < 128 = grind (p) in
+    let rest : Plain q cs ≡ true = grind only (p) in
+    ap (λ z. z ++ Spelled cs) (encode_ascii small) ∙ ap (λ z. c ∷ z) (plain_spelled q cs rest)
+
+pub plain_seen : (q : Bool) (cs : List ℕ) → Plain q cs ≡ true → Seen q cs ≡ cs
+plain_seen q [] p = refl
+plain_seen q (c ∷ cs) p =
+    let rest : Plain q cs ≡ true = grind only (p) in
+    let hides : Hides c ≡ false = grind (p) in
+    let shown : Shown q c ≡ c = grind (p) in
+    ap (λ h. cond h (Seen q cs) (Shown q c ∷ Seen q cs)) hides ∙ ap (λ z. z ∷ Seen q cs) shown ∙ ap (λ z. c ∷ z) (plain_seen q cs rest)
+
+pub plain_open : (q : Bool) (cs : List ℕ) (k : ℕ) → Plain q cs ≡ true → get_elem? cs k ≢ Some 91
+plain_open q [] k p at = grind_qf only (at)
+plain_open q (c ∷ cs) zero p at = grind (p, at)
+plain_open q (c ∷ cs) (suc k) p at = plain_open q cs k (grind only (p)) at
+
+pub plain_small : (q : Bool) (cs : List ℕ) (k c : ℕ) → Plain q cs ≡ true → get_elem? cs k ≡ Some c → c < 127
+plain_small q [] k c p at = absurd (grind_qf only (at))
+plain_small q (x ∷ xs) zero c p at = grind (p, at)
+plain_small q (x ∷ xs) (suc k) c p at = plain_small q xs k c (grind only (p)) at
+
+-- ---- What is shown is harmless
+
+pub either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+pub bad_space : (q : Bool) → Bad q 32 ≡ false
+bad_space true = refl
+bad_space false = refl
+
+pub bad_single : (q : Bool) → Bad q 39 ≡ false
+bad_single true = refl
+bad_single false = refl
+
+pub bad_round : (q : Bool) → (Bad q 40 ≡ false) × (Bad q 41 ≡ false) × (Bad q 0x2026 ≡ false)
+bad_round true = (refl, refl, refl)
+bad_round false = (refl, refl, refl)
+
+pub shown_good : (q : Bool) (x : ℕ) → Hides x ≡ false → Bad q (Shown q x) ≡ false
+shown_good q x h = elim (either (Breaks x)) [
+  | inl b ↦ ap (λ s. Bad q (cond s 32 (cond (q && DoubleQuote x) 39 x))) b ∙ bad_space q
+  | inr b ↦ elim (either (q && DoubleQuote x)) [
+      | inl d ↦ ap (λ s. Bad q (cond s 32 (cond (q && DoubleQuote x) 39 x))) b ∙ ap (λ s. Bad q (cond s 39 x)) d ∙ bad_single q
+      | inr d ↦
+          ap (λ s. Bad q (cond s 32 (cond (q && DoubleQuote x) 39 x))) b ∙ ap (λ s. Bad q (cond s 39 x)) d
+            ∙ ap (λ s. s || Hides x || (q && DoubleQuote x)) b ∙ ap (λ s. false || s || (q && DoubleQuote x)) h ∙ ap (λ s. false || false || s) d
+    ]
+]
+
+pub seen_good : (q : Bool) (cs : List ℕ) (k c : ℕ) → get_elem? (Seen q cs) k ≡ Some c → Bad q c ≡ false
+seen_good q [] k c at = absurd (grind_qf only (at))
+seen_good q (x ∷ xs) zero c at = elim (either (Hides x)) [
+  | inl h ↦ seen_good q xs zero c (sym (ap (λ s. get_elem? (cond s (Seen q xs) (Shown q x ∷ Seen q xs)) zero) h) ∙ at)
+  | inr h ↦
+      let is : Some (Shown q x) ≡ Some c = sym (ap (λ s. get_elem? (cond s (Seen q xs) (Shown q x ∷ Seen q xs)) zero) h) ∙ at in
+      let same : Shown q x ≡ c = grind_qf only (is) in
+      subst (λ z. Bad q z ≡ false) same (shown_good q x h)
+]
+seen_good q (x ∷ xs) (suc k) c at = elim (either (Hides x)) [
+  | inl h ↦ seen_good q xs (suc k) c (sym (ap (λ s. get_elem? (cond s (Seen q xs) (Shown q x ∷ Seen q xs)) (suc k)) h) ∙ at)
+  | inr h ↦ seen_good q xs k c (sym (ap (λ s. get_elem? (cond s (Seen q xs) (Shown q x ∷ Seen q xs)) (suc k)) h) ∙ at)
+]
+
+-- Text that needs no change but the cut: its first `max` characters and a `…`.
+pub plain_take : (q : Bool) (cs : List ℕ) (n : ℕ) → Plain q cs ≡ true → Plain q (take n cs) ≡ true
+plain_take q cs zero p = refl
+plain_take q [] (suc n) p = refl
+plain_take q (c ∷ cs) (suc n) p =
+    let one : (leb 32 c && leb c 126 && not (eqb c 91) && not (q && eqb c 34)) ≡ true = grind only (p) in
+    ap (λ b. b && Plain q (take n cs)) one ∙ plain_take q cs n (grind only (p))
+
+pub plain_shows : (q : Bool) (cs : List ℕ) (k c : ℕ) → Plain q cs ≡ true → get_elem? cs k ≡ Some c → Hides c ≡ false
+plain_shows q cs k c p at = grind (plain_small q cs k c p at)
+
+pub plain_cut : (max : ℕ) (q : Bool) (t : List ℕ) → Plain q t ≡ true → max < length t → Cut max q t (take max t ++ (0x2026 ∷ []))
+plain_cut max q t p lt =
+    let front = plain_take q t max p in
+    let long : length (take max t) ≡ max = length-take_of_le max t (omega (lt)) in
+    let seen = plain_seen q (take max t) front in
+    let next = has_some t max lt in
+    ( take max t, drop max t
+    , sym (take-append-drop max t) ∙ ap (λ l. l ++ drop max t) (sym (plain_spelled q (take max t) front))
+    , omega (ap length seen, long)
+    , inr ( next.0, drop (max + 1) t
+          , drop_next t max next.1 ∙ sym (ap (λ l. l ++ drop (max + 1) t) (encode_ascii (let e : next.0 < 128 = omega (plain_small q t max next.0 p next.1) in e)))
+          , plain_shows q t max next.0 p next.1
+          , ap length seen ∙ long
+          , ap (λ l. l ++ (0x2026 ∷ [])) (sym seen) ) )
+
+pub ended_open : (cs : List ℕ) (k : ℕ) → ((n : ℕ) → get_elem? cs n ≢ Some 91) → get_elem? (cs ++ (0x2026 ∷ [])) k ≢ Some 91
+ended_open [] zero none at = grind_qf only (at)
+ended_open [] (suc k) none at = grind_qf only (at)
+ended_open (c ∷ cs) zero none at = none 0 at
+ended_open (c ∷ cs) (suc k) none at = ended_open cs k (λ n. none (suc n)) at
+
+-- What `cut` gives is good.
+pub cut_good : (max : ℕ) (q : Bool) (t out : List ℕ) → Cut max q t out → (k c : ℕ) → get_elem? out k ≡ Some c → Bad q c ≡ false
+cut_good max q t out (cs, more, _, _, ends) k c at = elim ends [
+  | inl whole ↦ seen_good q cs k c (sym (ap (λ l. get_elem? l k) whole.1) ∙ at)
+  | inr (_, _, _, _, _, is) ↦
+      let here : get_elem? (Seen q cs ++ (0x2026 ∷ [])) k ≡ Some c = sym (ap (λ l. get_elem? l k) is) ∙ at in
+      let cases : (k < length (Seen q cs)) ⊎ ((k ≡ length (Seen q cs)) ⊎ (length (Seen q cs) < k)) = omega in
+      elim cases [
+        | inl lt ↦ seen_good q cs k c (sym (at_front (Seen q cs) (0x2026 ∷ []) k lt) ∙ here)
+        | inr (inl e) ↦
+            let last : Some 0x2026 ≡ Some c = sym (at_back (Seen q cs) (0x2026 ∷ []) k 0 (omega (e))) ∙ here in
+            let same : 0x2026 ≡ c = grind_qf only (last) in
+            subst (λ z. Bad q z ≡ false) same (bad_round q).2
+        | inr (inr gt) ↦ absurd (omega (at_bound (Seen q cs ++ (0x2026 ∷ [])) k here, length_app (Seen q cs) (0x2026 ∷ []), gt))
+      ]
+]
+
+pub cut_length : (max : ℕ) (q : Bool) (t out : List ℕ) → Cut max q t out → length out ≤ max + 1
+cut_length max q t out (cs, more, _, le, ends) = elim ends [
+  | inl whole ↦ omega (ap length whole.1, le)
+  | inr (_, _, _, _, _, is) ↦ omega (ap length is, length_app (Seen q cs) (0x2026 ∷ []), le)
+]
+
+pub unmarked_good : (q : Bool) (old new : List ℕ) → Unmarked old new → ((k c : ℕ) → get_elem? old k ≡ Some c → Bad q c ≡ false)
+    → (k c : ℕ) → get_elem? new k ≡ Some c → Bad q c ≡ false
+unmarked_good q old new u good k c at = elim (unmarked_near old new u k) [
+  | inl e ↦ good k c (sym e ∙ at)
+  | inr (inl e) ↦
+      let same : 40 ≡ c = grind_qf only (e.1, at) in
+      subst (λ z. Bad q z ≡ false) same (bad_round q).0
+  | inr (inr e) ↦
+      let same : 41 ≡ c = grind_qf only (e.1, at) in
+      subst (λ z. Bad q z ≡ false) same (bad_round q).1
+]
+
+-- ---- `rendered`
+
+pub rendered-loop-c-preserved {𝓁} : rendered-loop-c-preserved-goal {𝓁}
+rendered-loop-c-preserved known =
+    let c = known.in-Some.field-0.now in
+    let rest = known.borrow-next.new in
+    let first : known.loop-c.c-iterator ≡ c ∷ rest =
+        (subst (λ r. Lift (YieldsFirstRef known.loop-c.c-iterator r rest)) known.in-Some.is known.next.ensures.value).lower in
+    ap (λ z. z ++ Spelled rest) known.push-else-plain.ensures.value ∙ append_assoc known.loop-c.out (encode c) (Spelled rest)
+      ∙ ap (λ l. known.loop-c.out ++ Spelled l) (sym first) ∙ known.loop-c.invariant
+
+-- What stands before the words, and what is written in the end.
+abbrev pub Opened : Bool → List ℕ
+Opened q = cond q (34 ∷ []) []
+
+pub quoted_is : (q : Bool) (s : List ℕ) → cond q ((Opened q ++ s) ++ (34 ∷ [])) (Opened q ++ s) ≡ Quoted q s
+quoted_is true s = refl
+quoted_is false s = refl
+
+abbrev pub Promised : ℕ → Bool → List ℕ → List ℕ → Type 0
+Promised max q text out = (cs : List ℕ) × (out ≡ Opened q ++ Spelled cs) × Harmless max q cs × Words max q text cs
+
+pub rendered-split_at-allowed {𝓁} : rendered-split_at-allowed-goal {𝓁}
+rendered-split_at-allowed known =
+    let t = known.trim-text.result.now in
+    let plain : Plain known.args.quoted t ≡ true =
+        ap (Plain known.args.quoted) (sym known.as_bytes.ensures.same) ∙ sym known.plain.ensures.value ∙ known.if-plain.is in
+    λ not_boundary. absurd (not_boundary
+      ( omega (known.if-len-max-then-plain.is, known.len-then-plain.ensures.value)
+      , λ c _ at e. omega (plain_small known.args.quoted t known.args.max c plain at, e) ))
+
+pub rendered-returns {𝓁} : rendered-returns-goal {𝓁}
+rendered-returns known =
+    let q = known.args.quoted in
+    let max = known.args.max in
+    let text = known.args.text.now in
+    let t = known.trim-text.result.now in
+    let opened : known.if-quoted.out ≡ Opened q = elim known.if-quoted.branch [
+      | inl way ↦ way.out-is ∙ way.push.ensures.value ∙ ap (λ l. l ++ (34 ∷ [])) known.with_capacity-out.ensures.value ∙ sym (ap (λ b. cond b (34 ∷ []) []) way.if-quoted.is)
+      | inr way ↦ way.out-is ∙ known.with_capacity-out.ensures.value ∙ sym (ap (λ b. cond b (34 ∷ []) []) way.if-quoted.is)
+    ] in
+    let words : Promised max q text known.if-plain.out = elim known.if-plain.branch [
+      | inl way ↦
+          let plain : Plain q t ≡ true = ap (Plain q) (sym known.as_bytes.ensures.same) ∙ sym known.plain.ensures.value ∙ way.if-plain.is in
+          let spelled = plain_spelled q t plain in
+          let seen = plain_seen q t plain in
+          elim way.if-len-max-then-plain.branch [
+            | inl whole ↦
+                let fits : length t ≤ max = omega (whole.if-len-max-then-plain.is, way.len-then-plain.ensures.value) in
+                ( t
+                , way.out-is ∙ whole.out-is ∙ whole.push_str.ensures.value ∙ ap (λ l. l ++ t) opened ∙ ap (λ l. Opened q ++ l) (sym spelled)
+                , ( λ k c at. seen_good q t k c (ap (λ l. get_elem? l k) seen ∙ at)
+                  , λ i j m. absurd (plain_open q t i plain m.1)
+                  , omega (fits) )
+                , ( t, t, known.trim-text.ensures.value
+                  , (t, [], sym (append-nil (Spelled t) ∙ spelled), omega (ap length seen, fits), inl (refl, sym seen))
+                  , (refl, λ k. inl refl) ) )
+            | inr more ↦
+                let lt : max < length t = omega (more.if-len-max-then-plain.is, way.len-then-plain.ensures.value) in
+                let front = take max t in
+                let cs = front ++ (0x2026 ∷ []) in
+                let cut = plain_cut max q t plain lt in
+                let front_plain = plain_take q t max plain in
+                ( cs
+                , way.out-is ∙ more.out-is ∙ more.push-else-len-max.ensures.value
+                    ∙ ap (λ l. l ++ encode 0x2026) (more.push_str-else-len-max.ensures.value
+                        ∙ ap (λ l. l ++ more.split_at.result.0.now) opened ∙ ap (λ l. Opened q ++ l) (more.split_at.ensures.front ∙ sym (plain_spelled q front front_plain)))
+                    ∙ append_assoc (Opened q) (Spelled front) (encode 0x2026) ∙ ap (λ l. Opened q ++ l) (sym (spelled_next front 0x2026))
+                , ( cut_good max q t cs cut
+                  , λ i j m. absurd (ended_open front i (λ n. plain_open q front n front_plain) m.1)
+                  , cut_length max q t cs cut )
+                , (t, cs, known.trim-text.ensures.value, cut, (refl, λ k. inl refl)) )
+          ]
+      | inr way ↦
+          let all = way.cut-chars.result in
+          let cs = way.borrow-unmark.new in
+          let cut = way.cut-chars.ensures.value in
+          let u = way.unmark.ensures.value in
+          let empty : way.loop-c.c-iterator ≡ [] =
+              (subst (λ r. Lift (YieldsFirstRef way.loop-c.c-iterator r way.borrow-next.new)) way.in-None.is way.next.ensures.value).lower.0 in
+          ( cs
+          , way.out-is ∙ sym (append-nil way.loop-c.out) ∙ ap (λ l. way.loop-c.out ++ Spelled l) (sym empty) ∙ way.loop-c.invariant ∙ ap (λ l. l ++ Spelled cs) opened
+          , ( unmarked_good q all cs u (cut_good max q t all cut)
+            , λ i j m. (let f = way.unmark.ensures.folders i j m in (f, folder_joined cs i j f))
+            , omega (u.0, cut_length max q t all cut) )
+          , (t, all, known.trim-text.ensures.value, cut, u) )
+    ] in
+    ( words.0
+    , elim known.if-quoted-2.branch [
+        | inl way ↦
+            way.out-is ∙ way.push-then-quoted.ensures.value ∙ ap (λ l. l ++ (34 ∷ [])) words.1
+              ∙ sym (ap (λ b. cond b ((Opened q ++ Spelled words.0) ++ (34 ∷ [])) (Opened q ++ Spelled words.0)) way.if-quoted-2.is) ∙ quoted_is q (Spelled words.0)
+        | inr way ↦
+            way.out-is ∙ words.1
+              ∙ sym (ap (λ b. cond b ((Opened q ++ Spelled words.0) ++ (34 ∷ [])) (Opened q ++ Spelled words.0)) way.if-quoted-2.is) ∙ quoted_is q (Spelled words.0)
+      ]
+    , words.2
+    , words.3 )
