@@ -53,9 +53,9 @@ impl Git {
 
     fn cmd(&self, dir: &Path, args: &[&str]) -> Command {
         let mut c = Command::new("git");
-        c.arg("-C").arg(dir).args(["-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "commit.gpgsign=false"]);
+        c.arg("-C").arg(dir).args(["-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "commit.gpgsign=false", "-c", "core.splitIndex=false"]);
         // LFS would keep a copy of every staged file inside the repository
-        c.args(["-c", "filter.lfs.clean=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]).args(args);
+        c.args(["-c", "filter.lfs.clean=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]).args(args);
         c.env("GIT_OBJECT_DIRECTORY", self.tmp.join("objects")).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.objects);
         c.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_LITERAL_PATHSPECS", "1").env("LC_ALL", "C");
         for who in ["AUTHOR", "COMMITTER"] {
@@ -83,13 +83,45 @@ impl Git {
     /// The merge of two commits: its tree, and the files that conflict.
     fn merge(&self, ours: &str, theirs: &str) -> Result<(String, Vec<String>), String> {
         let o = self.cmd(&self.root, &["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", ours, theirs]).output().map_err(|e| e.to_string())?;
+        // 129: git before 2.38 does not know --write-tree
+        if o.status.code() == Some(129) {
+            return self.merge_aside(ours, theirs);
+        }
         if !matches!(o.status.code(), Some(0) | Some(1)) {
-            return Err(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("git merge-tree failed (git 2.38 or newer is needed)").to_string());
+            return Err(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("git merge-tree failed").to_string());
         }
         let text = String::from_utf8_lossy(&o.stdout).to_string();
         let mut parts = text.split('\0').map(|s| s.trim_matches('\n')).filter(|s| !s.is_empty());
         let tree = parts.next().unwrap_or("").to_string();
         let files: BTreeSet<String> = parts.map(str::to_string).collect();
+        Ok((tree, files.into_iter().collect()))
+    }
+
+    /// The same with an older git (Ubuntu 22.04 has 2.34): the merge `git merge` makes, with an
+    /// index and a working folder of its own. Only the files it touches are written there.
+    fn merge_aside(&self, ours: &str, theirs: &str) -> Result<(String, Vec<String>), String> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = self.tmp.join(format!("merge-{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir_all(dir.join("files")).map_err(|e| e.to_string())?;
+        let git = |args: &[&str]| -> Result<(i32, String), String> {
+            let o = self.cmd(&self.root, args).env("GIT_INDEX_FILE", dir.join("index")).env("GIT_WORK_TREE", dir.join("files")).output().map_err(|e| e.to_string())?;
+            match o.status.code() {
+                Some(c @ (0 | 1)) => Ok((c, String::from_utf8_lossy(&o.stdout).trim_end().to_string())),
+                _ => Err(format!("git {}: {}", args[0], String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("failed"))),
+            }
+        };
+        let bases = self.at_root(&["merge-base", "--all", ours, theirs]).map_err(|_| "the two have no history in common")?;
+        git(&["read-tree", ours])?;
+        let mut args = vec!["merge-recursive"];
+        args.extend(bases.lines().chain(["--", ours, theirs]));
+        let conflicts = git(&args)?.0 == 1;
+        // "mode object stage<TAB>path" for every side of a conflict
+        let files: BTreeSet<String> = git(&["ls-files", "--unmerged", "-z"])?.1.split('\0').filter_map(|l| Some(l.split_once('\t')?.1.to_string())).collect();
+        if conflicts && files.is_empty() {
+            return Err("git merge-recursive failed".into());
+        }
+        let tree = if conflicts { String::new() } else { git(&["write-tree"])?.1 };
+        let _ = std::fs::remove_dir_all(&dir);
         Ok((tree, files.into_iter().collect()))
     }
 
@@ -446,6 +478,49 @@ mod tests {
             let p = e.path();
             if p.is_dir() { all_files(&p, out) } else { out.push((p.clone(), std::fs::metadata(&p).unwrap().len())) }
         }
+    }
+
+    /// Both ways to merge say the same (with git before 2.38 there is only the second one).
+    #[test]
+    fn an_older_git_merges_the_same() {
+        let repo = std::env::temp_dir().join(format!("state-trial-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(repo.join("lib")).unwrap();
+        let write = |f: &str, t: &str| std::fs::write(repo.join(f), t).unwrap();
+        let ten: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        write("lib/a.txt", &ten);
+        write("b.txt", "b\n");
+        write("c d.txt", "c\n");
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "init"]);
+        // renamed here and changed there; changed on both sides; removed here and changed there
+        sh(&repo, &["checkout", "-qb", "moved"]);
+        sh(&repo, &["mv", "lib/a.txt", "lib/z.txt"]);
+        sh(&repo, &["commit", "-qm", "mv"]);
+        sh(&repo, &["checkout", "-qb", "rival", "main"]);
+        write("b.txt", "rival\n");
+        sh(&repo, &["rm", "-q", "c d.txt"]);
+        sh(&repo, &["commit", "-qam", "rival"]);
+        sh(&repo, &["checkout", "-q", "main"]);
+        write("lib/a.txt", &ten.replace("line 5\n", "line five\n"));
+        write("b.txt", "main\n");
+        write("c d.txt", "main\n");
+        sh(&repo, &["commit", "-qam", "main"]);
+        sh(&repo, &["checkout", "-q", "--orphan", "stranger"]);
+        sh(&repo, &["commit", "-qm", "stranger"]);
+        let g = Git::open(&repo).unwrap();
+        type Way = fn(&Git, &str, &str) -> Result<(String, Vec<String>), String>;
+        for way in [Git::merge as Way, Git::merge_aside] {
+            let (tree, files) = way(&g, "main", "moved").unwrap();
+            assert!(files.is_empty(), "{files:?}");
+            assert_eq!(g.at_root(&["ls-tree", "-r", "--name-only", &tree]).unwrap(), "b.txt\nc d.txt\nlib/z.txt");
+            assert!(g.at_root(&["show", &format!("{tree}:lib/z.txt")]).unwrap().contains("line five"));
+            assert_eq!(way(&g, "main", "rival").unwrap().1, ["b.txt", "c d.txt"]);
+            assert!(way(&g, "main", "stranger").is_err());
+        }
+        drop(g);
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]

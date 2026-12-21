@@ -146,7 +146,8 @@ included, and you get:
 The repository is only read: the trial's objects go to a temporary folder that is removed at the
 end. It does not fetch, so it says how old the last fetch is. Branches without a worktree count for
 30 days after their last commit; `--all` takes every one. A clean merge means git can combine the
-text, not that the tests pass. It needs git 2.38 or newer, and no running daemon.
+text, not that the tests pass. It works with git 2.31 or newer (before 2.38 each trial
+merge takes a little longer), and needs no running daemon.
 
 The daemon makes the same check by itself for every worktree against its base, whenever either of
 them moves. The agent on a branch that starts to collide is told the files, and the

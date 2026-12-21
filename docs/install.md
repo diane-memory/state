@@ -45,6 +45,8 @@ The Linux builds are static (musl), so they do not depend on the machine's glibc
 Ubuntu 20.04, Amazon Linux 2 and CentOS 7 as well as current distributions. On any other
 platform the script stops and points you to the source build below.
 
+State calls the `git` on your `PATH`: 2.31 or newer (Ubuntu 22.04's 2.34 is fine).
+
 To install somewhere else, set `STATE_BIN`:
 
 ```bash
