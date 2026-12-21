@@ -254,6 +254,24 @@ def exactly_the_linked_sessions_hear_of_a_change(srv):
         repo.close()
 
 
+@check("G-ROUTE-1", profiles=("local",), needs=("shared_fs",))
+def a_subagent_with_its_own_worktree_hears_of_a_change(srv):
+    repo = Repo(srv, ["a", "u"])
+    try:
+        A = repo.agent("claude", "a")
+        beside = repo.agent("claude", "a", parent=A, sub=srv.uniq("beside"))
+        apart = repo.agent("claude", "u", parent=A, sub=srv.uniq("apart"))
+        for x, wt in [(beside, "a"), (apart, "u")]:
+            x.hook("PostToolUse", tool_name="Read", tool_use_id=f"r-{wt}", tool_input={"file_path": repo.path(wt, "server/auth.ts")})
+        before = srv.version()
+        repo.write("a", "server/auth.ts", "export interface LoginRequest {\n  email: string;\n  password: string;\n  tenantId: string;\n}\n")
+        A.hook("PostToolUse", tool_name="Edit", tool_use_id="a1", tool_input={"file_path": repo.path("a", "server/auth.ts")})
+        told = [n["agent"] for n in contract_notes(srv, before, "server/auth.ts") if n["agent"] in (A.id, beside.id, apart.id)]
+        expect(told == [apart.id], f"told {told}, expected only the subagent in another worktree, {apart.id}")
+    finally:
+        repo.close()
+
+
 @check("G-ROUTE-4", "G-ROUTE-8", profiles=("local",), needs=("shared_fs",))
 def an_added_export_asks_nothing(srv):
     repo = Repo(srv, ["a", "u"])
@@ -400,7 +418,7 @@ def news_is_what_the_author_changed_while_it_is_true(srv):
         expect(len(told) == 1 and "THEIRS" in told[0]["text"] and "MINE" not in told[0]["text"], f"news of an addition beside the reader's own: {told}")
 
         # conflict markers remove nothing
-        before = write(A, "a", "<<<<<<< ours\n" + old[: len(old) // 2] + "\n=======\n" + old[len(old) // 2 :] + "\n>>>>>>> theirs\n", "a2")
+        before = write(A, "a", "<" * 7 + " ours\n" + old[: len(old) // 2] + "\n" + "=" * 7 + "\n" + old[len(old) // 2 :] + "\n" + ">" * 7 + " theirs\n", "a2")
         expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "contract_changed"], "a half-merged file changed the API")
 
         write(A, "a", "export interface LoginRequest {\n  login: string;\n}\n", "a3")

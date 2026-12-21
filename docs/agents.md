@@ -13,7 +13,7 @@ Several sessions in one folder are separate agents: State ties each session's to
 
 When the Claude Code process of a session is gone (killed, a closed terminal), State ends the session within 5 seconds and puts its task back.
 
-Subagents are agents of their own, with their own plan, tasks and messages. They end when they finish or with their session. A lock belongs to the whole session; a task a subagent leaves unfinished goes to the session that started it.
+Subagents are agents of their own, with their own plan, tasks and messages. They end when they finish or with their session. A lock belongs to the whole session; a task a subagent leaves unfinished goes to the session that started it. Subagents working in one folder with their session are one party: State does not report their edits to each other. A subagent with a worktree of its own hears of the others' API changes, overlapping edits and migration numbers as any other session does.
 
 ## Codex
 

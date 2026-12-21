@@ -5,7 +5,7 @@
 use crate::engine::{short, OVERLAP_WINDOW};
 use crate::index::Index;
 use crate::model::*;
-use crate::overlap::{agent_branch, carries, folder, one_folder, overlap_news, same_branch, unsettled};
+use crate::overlap::{agent_branch, carries, folder, one_folder, one_party, overlap_news, same_branch, unsettled};
 use crate::words::{line, quote, quote_to};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -198,7 +198,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         .range(lock_key(resource).to_string()..)
                         .take_while(|(r, _)| r.starts_with(lock_key(resource)))
                         .filter(|(r, _)| migration(r).map(|(d, n, other)| d == dir && n == num && other != name).unwrap_or(false))
-                        .flat_map(|(r, ts)| ts.iter().filter(|(o, t)| *o != agent && !same_family(s, agent, o) && live(s, o) && t.last_write >= now - OVERLAP_WINDOW).map(move |(o, _)| (o.clone(), r.clone())))
+                        .flat_map(|(r, ts)| ts.iter().filter(|(o, t)| !one_party(s, agent, folder(s, agent, resource), o, folder(s, o, r)) && live(s, o) && t.last_write >= now - OVERLAP_WINDOW).map(move |(o, _)| (o.clone(), r.clone())))
                         .collect();
                     for (o, r) in taken {
                         let theirs = migration(&r).map(|x| x.2).unwrap_or_default();
@@ -223,7 +223,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 } else {
                     s.touches
                         .get(resource)
-                        .map(|ts| ts.iter().filter(|(o, t)| *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o) && !same_family(s, agent, o) && !same_text(o) && if one_folder(s, agent, o, resource) { unsettled(s, o, resource, now) } else { carries(s, o, resource, now) }).map(|(o, _)| o).collect())
+                        .map(|ts| ts.iter().filter(|(o, t)| *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o) && !one_party(s, agent, folder(s, agent, resource), o, folder(s, o, resource)) && !same_text(o) && if one_folder(s, agent, o, resource) { unsettled(s, o, resource, now) } else { carries(s, o, resource, now) }).map(|(o, _)| o).collect())
                         .unwrap_or_default()
                 };
                 if !others.is_empty() {
@@ -362,8 +362,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 h * 2 + if d.starts_with("file:") { 0 } else { 1 }
             };
             let offer = |a: String, d: &String, via: &String, how: &'static str, affected: &mut BTreeMap<String, (String, String, &'static str)>| {
-                // the author's session and its subagents made the change
-                if agent.as_deref().map(|b| s.same_family(b, &a)).unwrap_or(false) {
+                // the author's session and its subagents made the change (those in the same copy)
+                if agent.as_deref().map(|b| one_party(s, b, cc.worktree.as_ref(), &a, s.agents.get(&a).and_then(|x| x.worktree.as_ref()))).unwrap_or(false) {
                     return;
                 }
                 let better = affected.get(&a).map(|(od, _, oh)| rank(d, how) < rank(od, oh)).unwrap_or(true);
@@ -858,9 +858,12 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     let same_copy = same_copy(s, cc, recipient);
     // not the author's session family, not twice, only live sessions; and one folder holds one
     // copy of the file: whoever edits it there edits the changed version
-    let author = cc.agent.as_deref().map(|a| s.family_key(a));
+    // (a member of the family with a worktree of its own counts by itself: `one_party`)
+    let place = s.agents.get(recipient).and_then(|a| a.worktree.as_ref());
+    let apart = cc.agent.as_deref().is_some_and(|a| s.same_family(a, recipient) && !one_party(s, a, cc.worktree.as_ref(), recipient, place));
+    let party = |a: &str| if apart { a.to_string() } else { s.family_key(a) };
     let told = cc.told_up_to(recipient);
-    if !cc.stands() || !crate::routing::tells(author.as_deref(), &s.family_key(recipient), told.map(|t| t >= cc.seq).unwrap_or(false), live(s, recipient), same_copy, dep == res, how) {
+    if !cc.stands() || !crate::routing::tells(cc.agent.as_deref().map(party).as_deref(), &party(recipient), told.map(|t| t >= cc.seq).unwrap_or(false), live(s, recipient), same_copy, dep == res, how) {
         return;
     }
     let key = cc.key(res);

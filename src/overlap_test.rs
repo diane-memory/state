@@ -274,3 +274,40 @@ fn a_plan_in_one_folder_is_not_told_to_pull_and_an_overlap_says_what_for() {
     let said = s.edit("cleo", "w1", "src/list.js", "// cleo") + &s.pending("ana").join(" ");
     assert!(said.contains("(doing \"drop the list\") also changed src/list.js on another branch"), "{said}");
 }
+
+#[test]
+fn subagents_with_worktrees_of_their_own_hear_of_each_other() {
+    // a member of the lead's family per folder: `a` and `b` have their own, `c` shares a's
+    let s = shop("family");
+    std::fs::write(s.tmp.join("w2/src/app.js"), "import { list } from './list.js';\nlist.push(2);\n").unwrap();
+    let hook = |sub: &str, folder: &str, event: &str, tool: &str, file: &str| {
+        let p = s.tmp.join(folder).join(file);
+        s.hook("lead", folder, event, json!({"agent_id": sub, "agent_type": "coder", "tool_name": tool, "tool_input": {"file_path": p.to_string_lossy()}, "tool_response": {}}))
+    };
+    let told = |sub: &str, kind: &str| {
+        let me = crate::hooks::agent_id("codex", &format!("lead/{sub}"));
+        s.engine.read(|st| st.notifications.values().filter(|n| n.agent == me && n.kind == kind).map(|n| n.text.clone()).collect::<Vec<_>>())
+    };
+    s.start("lead", "shop");
+    hook("b", "w2", "PostToolUse", "Edit", "src/app.js");
+    hook("c", "w1", "PostToolUse", "Read", "src/app.js");
+    // a's change of the API breaks what b builds on it, in another worktree
+    std::fs::write(s.tmp.join("w1/src/list.js"), "export const items = [];\n").unwrap();
+    hook("a", "w1", "PostToolUse", "Edit", "src/list.js");
+    assert_eq!(told("b", "contract_changed").len(), 1, "{:?}", told("b", "contract_changed"));
+    assert!(told("c", "contract_changed").is_empty(), "one folder, one task: they work together");
+    // both create migration 0001
+    for (sub, folder, name) in [("a", "w1", "0001_a.sql"), ("b", "w2", "0001_b.sql")] {
+        std::fs::create_dir_all(s.tmp.join(folder).join("migrations")).unwrap();
+        std::fs::write(s.tmp.join(folder).join("migrations").join(name), "select 1;\n").unwrap();
+        hook(sub, folder, "PostToolUse", "Write", &format!("migrations/{name}"));
+    }
+    assert_eq!(told("b", "migration_number").len(), 1);
+    // both change one file; c changes it beside a, in a's folder
+    for (sub, folder) in [("c", "w1"), ("b", "w2")] {
+        std::fs::write(s.tmp.join(folder).join("src/list.js"), format!("export const items = [];\n// {sub}\n")).unwrap();
+        hook(sub, folder, "PostToolUse", "Edit", "src/list.js");
+    }
+    assert!(told("b", "overlap").iter().any(|t| t.contains("on another branch")), "{:?}", told("b", "overlap"));
+    assert!(!told("a", "overlap").iter().chain(told("c", "overlap").iter()).any(|t| t.contains("in this same folder")));
+}

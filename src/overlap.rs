@@ -19,6 +19,14 @@ pub fn one_folder(s: &State, a: &str, b: &str, resource: &str) -> bool {
     folder(s, a, resource).is_some() && folder(s, a, resource) == folder(s, b, resource)
 }
 
+/// Whether two agents are one party to a change `a` made in the folder `at`: a session and its
+/// subagents share a task and, unless a subagent was given a worktree of its own, the copy they
+/// work in. Members in different folders (`b` works in `bt`) can break each other's work as any
+/// two sessions can.
+pub fn one_party(s: &State, a: &str, at: Option<&String>, b: &str, bt: Option<&String>) -> bool {
+    a == b || s.same_family(a, b) && (at.is_none() || bt.is_none() || at == bt)
+}
+
 /// How long after an edit the scan of its folder may still not have seen it.
 const SCAN_LAG: Ms = 30_000;
 

@@ -748,8 +748,9 @@ it. A server keeps every change of the last two hours, not only the latest per f
 have and that still stands in the changed copy.
 
 - **[G-ROUTE-1]** When `contract_changed` is appended, the server MUST notify an agent exactly when
-  all of these hold: it is not in the author's session family; it is a live session (not `ended`)
-  or an operator identity; there is news of the change for it, and it was not told of the change
+  all of these hold: it is not the author, nor a member of its session family unless the two work
+  in different worktrees (a subagent with a worktree of its own); it is a live session (not
+  `ended`) or an operator identity; there is news of the change for it, and it was not told of the change
   yet or the exports changed since it was told ask something of it (G-ROUTE-4); and it is linked to
   the change: it reads or edits (within two hours), holds a live claim on, or plans to change (an
   intention, while its session is `active`) `res` or a resource that depends directly on `res`
