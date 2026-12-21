@@ -54,6 +54,8 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `git.rs` | worktrees, branches, commits, dirty files; `observe_write` with a base from persistent state, or from `HEAD` on first encounter |
 | `memory.rs` | notes in the style of the Diane core: fingerprints, dedup, BM25, priorities (importance, confirmations, freshness, status) |
 | `hooks.rs` | Claude Code / Codex hook adapter (one JSON protocol), lock enforcement before writes (edit tools and the files a shell command visibly writes), lease renewal, briefing at session start, notification delivery |
+| `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process |
+| `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
 | `rpc.rs` | internal API shared by HTTP, MCP, and CLI |
 | `mcp.rs` | MCP stdio server: a thin proxy to RPC that attaches fresh notifications to every response |
 | `semantic.rs` | slow path: `Decision:` / `Learned:` markers always; optionally `STATE_LLM=claude`, one Haiku call via `claude -p` per turn, with secret redaction |
@@ -70,7 +72,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each |
 | a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |
 | write to a file that another agent in the **same worktree** read | notification "changed since you read it" (another branch's edit does not change the reader's copy) |
-| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that read, claim, plan or edit the file itself (an edit only from another copy), never the author's own session or subagents; the diff is computed against the recipient's version; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for; `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
+| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that read, claim, plan or edit the file itself (an edit only from another copy), never the author's own session or subagents; the diff is computed against the recipient's version; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for, and an `[fyi]` without a conflict when it only adds to the API (`contracts.rs`); `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
 | decision with the same `topic` but a different `choice` | `contradiction` conflict |
@@ -208,8 +210,9 @@ storage: it uses the already authorized CLI. Off by default (privacy by default)
 is truncated and passes through secret redaction, and the text itself is stored nowhere.
 
 **Agent identity** is a hash of the full `session_id` (Codex ids start with a timestamp, so the
-first characters coincide). The MCP server does not know the session and is identified by
-(kind, worktree).
+first characters coincide). The MCP server does not know the session; its calls are tied to it by
+the process that started both the server and the hooks (`callers.rs`, `process.rs`), and without
+one by (kind, worktree).
 
 ## Difference from Alike
 

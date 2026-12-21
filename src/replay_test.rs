@@ -13,6 +13,9 @@ use crate::store::{Log, StoreCfg};
 use serde_json::{json, Value};
 
 const MODEL: &str = include_str!("model.rs");
+const CONTRACTS: &str = include_str!("contracts.rs");
+/// What a pure function has no use for.
+const IMPURE: &[&str] = &["now_ms(", "SystemTime", "Instant", "env::", "rand::", "thread_rng", "static ", "std::fs", "std::process", "std::net", "HashMap", "HashSet", "Mutex", "RefCell", "Cell<", "unsafe", "as_ptr"];
 
 /// The source of `State::apply`.
 fn apply_source() -> &'static str {
@@ -25,14 +28,17 @@ fn apply_source() -> &'static str {
 fn apply_reads_nothing_but_the_state_and_the_event() {
     let apply = apply_source();
     assert!(apply.len() > 5_000, "State::apply not found whole");
-    for word in ["now_ms(", "SystemTime", "Instant", "env::", "rand::", "thread_rng", "static ", "std::fs", "std::process", "std::net", "HashMap", "HashSet", "Mutex", "RefCell", "Cell<", "unsafe", "as_ptr"] {
+    for word in IMPURE {
         assert!(!apply.contains(word), "State::apply uses `{word}`");
+        assert!(!CONTRACTS.contains(word), "contracts.rs uses `{word}`");
     }
     // apply calls no free function of another module (its own in model.rs, such as
     // `unacked_by_key`, are under the checks below), only methods of containers and constructors,
     // and the lock table's rules in `locktable.rs`, which Rattle proves total and pure (the table's
-    // own steps, `acquire`, `release`, `renew` and `wait`, are its methods)
-    let calls: Vec<&str> = apply.match_indices("crate::").map(|(i, _)| &apply[i..(i + 40).min(apply.len())]).filter(|c| !c.starts_with("crate::locktable::")).collect();
+    // own steps, `acquire`, `release`, `renew` and `wait`, are its methods), and `contracts.rs`,
+    // functions of two lists of strings that call nothing outside themselves
+    assert!(!CONTRACTS.contains("crate::") && !CONTRACTS.replace("use super::", "").contains("super::"), "contracts.rs calls out");
+    let calls: Vec<&str> = apply.match_indices("crate::").map(|(i, _)| &apply[i..(i + 40).min(apply.len())]).filter(|c| !c.starts_with("crate::locktable::") && !c.starts_with("crate::contracts::")).collect();
     assert!(calls.is_empty(), "State::apply calls out: {calls:?}");
     // the methods it calls are the standard library's, on containers, strings and options: a new
     // one is reviewed and added here

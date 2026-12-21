@@ -1035,7 +1035,7 @@ async fn mcp(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
             c.own(&e, &info, &id);
             id
         };
-        let ctx = crate::mcp::Ctx { kind: if operator { "human".into() } else { kind }, cwd: String::new(), agent: Some(agent), operator, channel: false };
+        let ctx = crate::mcp::Ctx { kind: if operator { "human".into() } else { kind }, cwd: String::new(), process: None, agent: Some(agent), operator, channel: false };
         let call = |m: &str, mut p: Value, _ms: u64| {
             c.authorize(&e, &ws, &info, m, &mut p)?;
             // a remote long-poll must not hold a server thread for long

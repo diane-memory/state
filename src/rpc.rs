@@ -2,6 +2,7 @@
 //! Writes go through `Engine::commit`, so atomicity (claims, task claiming) comes from the single
 //! writer: checks and the append happen under one lock via `commit_if`.
 
+pub use crate::callers::caller;
 use crate::engine::{short, Engine};
 use crate::hooks;
 use crate::index::{file_res, Dependent};
@@ -27,64 +28,6 @@ fn list(p: &Value, k: &str) -> Vec<String> {
         Some(Value::String(s)) if !s.is_empty() => s.split(',').map(|x| x.trim().to_string()).filter(|s| !s.is_empty()).collect(),
         _ => vec![],
     }
-}
-
-/// Resolve who is calling: explicit `agent`, or `{kind, cwd}` (MCP servers know only that).
-pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
-    if let Some(a) = ps(p, "agent") {
-        return Ok(a.to_string());
-    }
-    let kind = ps(p, "kind").unwrap_or("agent");
-    // a supervisor (or a human through an assistant) is never mistaken for the worker whose
-    // worktree it happens to sit in
-    if kind == "supervisor" || kind == "human" {
-        return Ok(kind.to_string());
-    }
-    let cwd_raw = ps(p, "cwd").unwrap_or("");
-    let wt = engine.git_info(cwd_raw).map(|i| i.toplevel);
-    let cwd_ns = engine.ns(cwd_raw);
-    let cwd = cwd_ns.as_str();
-    let found = engine.read(|s| {
-        s.agents
-            .values()
-            .filter(|a| a.kind == kind && a.status != "ended" && (a.cwd == cwd || (wt.is_some() && a.worktree == wt)))
-            // an MCP server belongs to the session that started it, never to one of its subagents
-            .max_by_key(|a| (!a.is_subagent(), a.last_seen))
-            .map(|a| a.id.clone())
-    });
-    if let Some(a) = found {
-        return Ok(a);
-    }
-    // an MCP server started outside any repository (Antigravity starts it in "/"): it belongs
-    // to the agent of this kind that is working right now, not to a second identity
-    if wt.is_none() {
-        // only this machine's agents: an edge's replica also holds every other machine's
-        let here = engine.ns("/");
-        let live = engine.read(|s| {
-            s.agents
-                .values()
-                .filter(|a| a.kind == kind && a.status != "ended" && a.worktree.is_some() && a.cwd.starts_with(&here) && !a.session.starts_with("mcp") && !a.is_subagent())
-                .max_by_key(|a| a.last_seen)
-                .map(|a| a.id.clone())
-        });
-        if let Some(a) = live {
-            return Ok(a);
-        }
-    }
-    let local = engine.follower.lock().unwrap().as_ref().and_then(|f| f.local_agents.lock().unwrap().get(&(kind.to_string(), cwd.to_string())).cloned());
-    if let Some(a) = local {
-        return Ok(a);
-    }
-    if cwd.is_empty() {
-        return Ok(ps(p, "kind").map(|k| format!("{k}-anon")).unwrap_or_else(|| "human".into()));
-    }
-    // first contact over MCP before any hook: register a session keyed by the worktree
-    let session = format!("mcp{}", &crate::index::hash_hex(cwd.as_bytes())[..6]);
-    let (id, _, bodies) = hooks::ensure_agent(engine, kind, &session, cwd);
-    if !engine.stage_caller(&id, bodies.clone()) {
-        engine.commit(&id, None, bodies)?;
-    }
-    Ok(id)
 }
 
 /// Turn a user-facing resource reference into a resource id. Paths are resolved against the
@@ -142,6 +85,10 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     let kind = ps(p, "kind").unwrap_or("agent");
     if kind != "human" && kind != "supervisor" && ps(p, "agent").is_none() && ps(p, "by").is_none() {
         q["agent"] = json!(caller(engine, p)?);
+    }
+    // a process number means something on this machine only
+    if let Some(o) = q.as_object_mut() {
+        o.remove("process");
     }
     f.rpc(method, q)
 }
@@ -233,7 +180,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             while engine.durable_seq() <= since && std::time::Instant::now() < until {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            let c = changes(engine, &json!({"agent": p.get("agent"), "kind": p.get("kind"), "cwd": p.get("cwd"), "since": since}))?;
+            let c = changes(engine, &json!({"agent": p.get("agent"), "kind": p.get("kind"), "cwd": p.get("cwd"), "process": p.get("process"), "since": since}))?;
             Ok(json!({"version": engine.durable_seq(), "changes": c["changes"], "total": c["total"], "attention": crate::view::attention(engine).len()}))
         }
         "state.graph" => {
@@ -413,16 +360,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         })),
         "memory.remember" => remember(engine, p),
         // an MCP server's stdin closed: end the agent that exists only through that server
-        "mcp.closed" => {
-            let kind = ps(p, "kind").unwrap_or("agent");
-            let cwd = engine.ns(ps(p, "cwd").unwrap_or(""));
-            let id = hooks::agent_id(kind, &format!("mcp{}", &crate::index::hash_hex(cwd.as_bytes())[..6]));
-            let live = engine.read(|s| s.agents.get(&id).map(|a| a.status != "ended").unwrap_or(false));
-            if live {
-                engine.commit(&id, None, vec![Body::AgentState { agent: id.clone(), status: "ended".into() }])?;
-            }
-            Ok(json!({"ended": live}))
-        }
+        "mcp.closed" => Ok(json!({"ended": crate::callers::closed(engine, p)?})),
         "memory.recall" => recall(engine, p),
         "memory.status" => {
             let agent = caller(engine, p)?;

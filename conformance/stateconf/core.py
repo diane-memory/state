@@ -218,8 +218,8 @@ class Server:
         expect(r.ok, f"{method} {json.dumps(params)[:200]} failed: {r!r}")
         return r.result
 
-    def hook(self, kind, payload, token=None, raw=None):
-        h = {}
+    def hook(self, kind, payload, token=None, raw=None, process=None):
+        h = {"X-State-Process": process} if process else {}
         if token:
             h["Authorization"] = f"Bearer {token}"
         body = raw if raw is not None else payload

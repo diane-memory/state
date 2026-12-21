@@ -322,3 +322,29 @@ def the_caller_is_found_by_kind_and_folder(srv):
     expect(r["agent"] == a.id, f"kind and cwd resolved to {r}, not the top-level session {a.id}")
     r = srv.ok("agent.whoami", {"agent": a.id, "kind": "claude", "cwd": "/elsewhere"})
     expect(r["agent"] == a.id, f"an explicit agent did not win: {r}")
+
+
+@check("RPC-6", profiles=("local",))
+def a_call_belongs_to_the_session_in_its_process(srv):
+    cwd = f"/conformance/{srv.uniq('shared-folder')}"
+    a, b = srv.agent("codex", cwd=cwd), srv.agent("codex", cwd=cwd)
+    pa, pb = srv.uniq("pa"), srv.uniq("pb")
+
+    def step(agent, process):
+        r = srv.hook("codex", {"hook_event_name": "PostToolUse", "session_id": agent.session, "cwd": cwd, "tool_name": "Read", "tool_input": {}}, process=process)
+        expect(r.status == 200, f"{r!r}")
+
+    def who(process):
+        return srv.ok("agent.whoami", {"kind": "codex", "cwd": cwd, "process": process})["agent"]
+
+    step(a, pa)
+    step(b, pb)
+    expect((who(pa), who(pb)) == (a.id, b.id), f"{(who(pa), who(pb))}, expected {(a.id, b.id)}")
+    step(a, pa)
+    expect(who(pb) == b.id, "a call went to the other session of the folder because it acted last")
+    t = srv.ok("task.create", {"kind": "codex", "cwd": cwd, "process": pa, "title": srv.uniq("whose")})["id"]
+    srv.ok("task.claim", {"kind": "codex", "cwd": cwd, "process": pb, "id": t})
+    task = srv.snapshot()["state"]["tasks"][t]
+    expect((task["created_by"], task["assignee"]) == (a.id, b.id), f"created by {task['created_by']}, taken by {task['assignee']}")
+    third = who(srv.uniq("pc"))
+    expect(third not in (a.id, b.id), "a client in a third process was taken for a session known to call from its own")

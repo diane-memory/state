@@ -538,12 +538,17 @@ pub fn deliver_for(engine: &Engine, agent: &str, max: usize, focus: Option<&[Str
     let fresh = |n: &Notification| n.key.is_empty() || !recent.contains(&n.key);
     let urgent = |n: &Notification| n.severity == "high" && fresh(n);
     let (lines, ids, digest, told) = engine.read(|st| {
-        let about_focus = |n: &Notification| focus.map(|f| n.refs.iter().any(|r| f.contains(r))).unwrap_or(true) && fresh(n) && !n.refs.iter().any(|r| recent.contains(&format!("@{r}")));
+        // (an [fyi] about a file does not use up its heads-up for a [check])
+        let heard = |n: &Notification, r: &String| recent.contains(&format!("@{r}")) || n.severity == "info" && recent.contains(&format!("~{r}"));
+        let about_focus = |n: &Notification| focus.map(|f| n.refs.iter().any(|r| f.contains(r))).unwrap_or(true) && fresh(n) && !n.refs.iter().any(|r| heard(n, r));
         let pending: Vec<&Notification> = st.pending_for(agent).into_iter().filter(|n| !delivered.contains(&n.id)).filter(|n| due || urgent(n) || about_focus(n)).collect();
         let mut told: Vec<String> = pending.iter().take(max).filter(|n| !n.key.is_empty()).map(|n| n.key.clone()).collect();
         if !due {
             // news that went out with a step on its file: the file has had its heads-up
-            told.extend(pending.iter().take(max).filter(|n| n.severity != "high").flat_map(|n| n.refs.iter().filter(|r| focus.map(|f| f.contains(r)).unwrap_or(false)).map(|r| format!("@{r}"))));
+            told.extend(pending.iter().take(max).filter(|n| n.severity != "high").flat_map(|n| {
+                let mark = if n.severity == "info" { '~' } else { '@' };
+                n.refs.iter().filter(|r| focus.map(|f| f.contains(r)).unwrap_or(false)).map(move |r| format!("{mark}{r}"))
+            }));
         }
         let digest = due && pending.iter().any(|n| n.severity != "high");
         let mut lines = Vec::new();

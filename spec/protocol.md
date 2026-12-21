@@ -126,7 +126,9 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
 - **[ID-3]** A subagent's session is `<parent session>/<subagent id>`. In the hook protocol the
   subagent id comes from the payload's `agent_id` field (section 9.2).
 - An agent that first appears over MCP or RPC with a kind and a working directory but no session
-  gets the session `mcp<6 hex digits of FNV-1a of its namespaced cwd>`. A remote MCP agent's
+  gets the session `mcp<6 hex digits of FNV-1a of its namespaced cwd>`; a second such client of
+  the same kind in the same folder at the same time gets that name followed by `-` and 6 hex
+  digits of its process's name (RPC-2). A remote MCP agent's
   session is `remote:<token name>`. A call with a kind but neither an agent nor a working
   directory acts as `<kind>-anon` (or `human` when it gives no kind either).
 
@@ -423,15 +425,26 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
 
 - **[RPC-1]** An unknown method MUST be refused with 400 and an error naming it.
 - **[RPC-2]** The caller of a method that acts for an agent is resolved in this order: an explicit
-  `params.agent`; `params.kind` `human` or `supervisor` (the operator itself); the live agent of
-  `params.kind` whose `cwd` or worktree is `params.cwd` (preferring top-level sessions, then the
-  most recently seen); else a new agent registered for that kind and folder (section 3.1).
+  `params.agent`; `params.kind` `human` or `supervisor` (the operator itself); the live session of
+  `params.kind` that runs in `params.process` (RPC-6); the live agent of `params.kind` whose `cwd`
+  or worktree is `params.cwd` (preferring top-level sessions, then the most recently seen), but
+  none known to call from another process; else a new agent registered for that kind and folder
+  (section 3.1).
 - **[RPC-3]** Parameters that take a list of strings accept a JSON array or a comma-separated
   string; empty items are dropped.
 - **[RPC-4]** A server MUST redact secrets (API keys, tokens, passwords in recognizable form) in
   parameters before they reach the log.
 - **[RPC-5]** A successful call's `result` MUST validate against `$defs.result` of the method's
   schema in [`schemas/methods/`](schemas/methods/). The suite validates every result it receives.
+- **[RPC-6]** Several sessions of one agent may work in one folder, so a client that calls for a
+  session SHOULD name the process that session runs in, as `params.process`: up to 64 ASCII
+  letters, digits, `-`, `_` and `.`, the same name its hooks send in the header
+  `X-State-Process` (section 9). `state mcp` and `state-hook` send the process id of the agent
+  that started them, or `$STATE_PROCESS`. When a session's hooks named a process, a local server
+  MUST take a call that names the same process and kind for that session's, whichever session of
+  the folder was active last; when a process runs several sessions, for the one in `params.cwd`,
+  then the one whose hook came last. Process names mean something on one machine only: a cloud
+  server ignores them, and an edge resolves the caller before it forwards a call.
 
 ## 8. MCP
 
@@ -480,7 +493,8 @@ Operator tools: `state_attention` (`attention`), `state_search` (`events.search`
 
 An agent's tool runs a hook command on each step; the command POSTs the tool's JSON payload, as
 it is, to `/v1/hook/<kind>` (cloud: `/w/<ws>/v1/hook/<kind>` with a token) and prints the answer
-for the tool. State's `state-hook` binary does this in one loopback request.
+for the tool. State's `state-hook` binary does this in one loopback request, and names the agent's
+process in the header `X-State-Process` (RPC-6).
 
 - **[HOOK-1]** The server MUST answer every hook with 200 and a body the tool accepts: for the
   native format, an empty body or a JSON object (below); for `grok` (`cursor`), whose permission
@@ -622,7 +636,7 @@ When `contract_changed` for resource `res` by `author` is appended, the server n
 - **[G-ROUTE-1]** At that moment the server MUST notify an agent exactly when all of these hold:
   it is not in the author's session family; it is a live session (not `ended`) or an operator
   identity; it was not told of this change yet (a follow-up change by the same author from the
-  same worktree is the same change); its own copy of `res` does not already have the new export
+  same worktree is the same change, but see G-ROUTE-4); its own copy of `res` does not already have the new export
   surface; and it is linked to the change: it reads or edits (within two hours), holds a live
   claim on, or plans to change (an intention, while its session is `active`) `res` or a resource
   that depends directly on `res` (through the code index, a declared `depends_on`/`uses` edge, or
@@ -633,6 +647,13 @@ When `contract_changed` for resource `res` by `author` is appended, the server n
 - **[G-ROUTE-2]** Each agent is told of one change at most once.
 - **[G-ROUTE-3]** An agent that links itself to `res` or a direct dependent later (reads, edits),
   within two hours of the change, MUST then be told, once.
+- **[G-ROUTE-4]** A change **asks nothing** when code that worked with the old API works with the
+  new one as it is: exports, routes and members were only added, or a type gained only optional
+  fields (a changed signature, or a field that must be given, asks something). News of such a
+  change, compared with the recipient's own version, MUST NOT be sent as `high` and MUST NOT open
+  a `dependency` conflict. When a follow-up change by the same author from the same worktree asks
+  something and the change before it asked nothing, it counts as a new change (G-ROUTE-1): agents
+  told of the first MUST be told of it.
 - Only direct dependents count: an agent on a file that imports a file that imports `res` is not
   told, unless that middle file's own export surface changes.
 

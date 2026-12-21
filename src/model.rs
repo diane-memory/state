@@ -841,10 +841,12 @@ impl State {
                     f.exports = exports.clone();
                 }
                 let prev = self.contract_changes.remove(resource);
-                // a follow-up edit by the same agent extends the change; others must hear about it again
+                // a follow-up edit by the same agent extends the change: who heard of it is not told
+                // again, unless they heard it asked nothing of them and now it does
                 let mut notified = std::collections::BTreeSet::new();
                 if let Some(p) = prev {
-                    if p.agent == *agent && p.worktree == *worktree {
+                    let now_asks = crate::contracts::asks_nothing(&p.removed, &p.added) && !crate::contracts::asks_nothing(removed, added);
+                    if p.agent == *agent && p.worktree == *worktree && !now_asks {
                         notified = p.notified;
                     }
                 }

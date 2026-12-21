@@ -137,6 +137,8 @@ pub struct Live {
     pub seats: HashMap<String, crate::feed::Seat>,
     /// session agent id -> its operator seat, for sessions that act as the human's assistant
     pub operators: HashMap<String, String>,
+    /// agent -> the process its session runs in (see callers.rs)
+    pub processes: HashMap<String, crate::callers::Bound>,
 }
 
 impl Live {

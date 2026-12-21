@@ -57,7 +57,9 @@ pub fn post(path: &str, body: &[u8], timeout_ms: u64) -> Option<String> {
     let (hostport, prefix) = split(&url);
     let hostport = hostport.as_str();
     let path = format!("{prefix}{path}");
-    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default() + &cwd.map(|c| format!("X-State-Cwd: {c}\r\n")).unwrap_or_default() + &op.map(|k| format!("X-State-Operator: {k}\r\n")).unwrap_or_default();
+    // the agent's process, on this machine's daemon (`callers.rs`)
+    let process = path.strip_prefix("/v1/hook/").and_then(crate::process::agent_process);
+    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default() + &cwd.map(|c| format!("X-State-Cwd: {c}\r\n")).unwrap_or_default() + &op.map(|k| format!("X-State-Operator: {k}\r\n")).unwrap_or_default() + &process.map(|p| format!("X-State-Process: {p}\r\n")).unwrap_or_default();
     let addr = hostport.to_socket_addrs().ok()?.next()?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms.min(300))).ok()?;
     s.set_read_timeout(Some(Duration::from_millis(timeout_ms))).ok()?;

@@ -9,6 +9,8 @@ Claude Code connects in two ways, both set up by `state install /path/to/repo`:
 - **Hooks.** On session start, each prompt, each tool call and session end, Claude Code calls `state-hook`. State records what happened and hands back news and warnings. A hook never blocks the agent: if the daemon is down or slow, it does nothing.
 - **MCP.** The `state` server (`state mcp claude`) gives the agent the `state_*` tools: sync, claim, task, decide, remember and so on. See the [MCP reference](mcp.md).
 
+Several sessions in one folder are separate agents: State ties each session's tool calls to its hooks by the Claude Code process both come from.
+
 ## Codex
 
 - **Hooks.** `state install` writes `.codex/hooks.json`. Approve the hooks once in the Codex TUI with `/hooks`.
@@ -64,7 +66,7 @@ Any client that can run a stdio MCP server can join without hooks:
 state mcp agent
 ```
 
-Register that command in the client's MCP settings (use the client's name as the kind, for example `state mcp windsurf`). The agent is identified by the kind and the folder it runs in; an MCP server started outside any repository joins the live session of the same kind. When the client closes the server, an agent known only through MCP ends. Without hooks, State sees only what the agent reports through the tools, and news comes back in tool replies (see below). Pause and freeze are not enforced for agents without hooks: they are told, but not blocked.
+Register that command in the client's MCP settings (use the client's name as the kind, for example `state mcp windsurf`). The agent is identified by the kind, the folder and the process it runs in; an MCP server started outside any repository joins the live session of the same kind. When the client closes the server, an agent known only through MCP ends. Without hooks, State sees only what the agent reports through the tools, and news comes back in tool replies (see below). Pause and freeze are not enforced for agents without hooks: they are told, but not blocked.
 
 ## Agents in the cloud
 
@@ -165,7 +167,7 @@ In the Claude Code settings written by `state up`, the `PreToolUse` hook covers 
 
 ## How a dependency conflict closes
 
-When an agent changes a file's public API (an export, an HTTP route, a type), State finds the files that depend on it directly, on other branches and in other worktrees, and tells the agents working on them, and those that read, claim, plan to change or (in another copy) edit the file itself. A file that depends on it only through another file is not followed: if that file's own API changes as a result, that is a change of its own, and its dependents hear of it. A read or an edit links an agent for two hours, a lock while it lives, and a stated plan until the agent states another or its session goes quiet. It opens a dependency conflict between the two.
+When an agent changes a file's public API (an export, an HTTP route, a type), State finds the files that depend on it directly, on other branches and in other worktrees, and tells the agents working on them, and those that read, claim, plan to change or (in another copy) edit the file itself. A file that depends on it only through another file is not followed: if that file's own API changes as a result, that is a change of its own, and its dependents hear of it. A change that only adds to the API (a new export or route, an optional field) asks nothing of the code that uses it: those agents get an `[fyi]` and no conflict is opened. A read or an edit links an agent for two hours, a lock while it lives, and a stated plan until the agent states another or its session goes quiet. It opens a dependency conflict between the two.
 
 The conflict closes only when the dependent file matches the new contract. After each edit of the dependent file in its own worktree, State reads the file and compares it with the change:
 

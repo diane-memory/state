@@ -7,8 +7,8 @@ Each method's params and result have a JSON Schema in [`schemas/methods/`](schem
 
 Conventions in this file:
 
-- **Caller**: the parameters that say who calls, resolved as in [RPC-2]: `agent`, or `kind` and
-  `cwd`. Methods marked *caller* take them; they are not repeated in each table.
+- **Caller**: the parameters that say who calls, resolved as in [RPC-2]: `agent`, or `kind`,
+  `cwd` and, where it is known, `process` ([RPC-6]). Methods marked *caller* take them; they are not repeated in each table.
 - **Access**: *anyone*; *operator* (local: the operator key, [AUTH-L2]; cloud: an operator or
   admin token, [AUTH-C2]); *admin* (cloud only).
 - **Durable**: the method answers only once its step is durable ([LOG-7]).
@@ -48,9 +48,10 @@ Result `{ok: true, notes: [string]}` (up to 5 pending notifications, rendered).
 Appends `intention` (source `declared`). Errors: `text` missing.
 - **[M-INTENT-1]** The agent's intention afterwards has this text and these resources (resolved).
 
-### `mcp.closed` — caller (`kind`, `cwd`)
+### `mcp.closed` — caller (`kind`, `cwd`, `process`)
 An MCP server's input closed. Ends the agent that exists only through that server (session
-`mcp<hash of cwd>`). Result `{ended: bool}`. Appends `agent_state` (`ended`). Access: cloud
+`mcp<hash of cwd>`, or that name with its process's; another client's agent in the same folder
+goes on). Result `{ended: bool}`. Appends `agent_state` (`ended`). Access: cloud
 operator.
 
 ## 2. Claims

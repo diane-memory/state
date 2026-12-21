@@ -341,7 +341,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             for (a, (d, via, how)) in &affected {
                 let before = out.len();
                 contract_notice(s, idx, resource, cc, a, d, via, how, &mut out);
-                if out.len() > before {
+                // (news that asks nothing of them is no impact to report to the author)
+                if out[before..].iter().any(|b| matches!(b, Body::Notified { n } if n.severity != "info")) {
                     told.push(s.agent_label(a));
                 }
             }
@@ -703,30 +704,42 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
         return; // the recipient already has this version
     }
     let diff = summarize_diff(&removed, &added);
+    // more to use and nothing to change: good to know, but no work for whoever uses the file
+    let harmless = crate::contracts::asks_nothing(&removed, &added);
     let by = cc.agent.as_deref().map(|a| s.agent_label(a)).unwrap_or("someone".into());
     let place = branch_of(s, cc.worktree.as_deref());
     let link = if dep == res {
         match how {
             "plans to change" => "You plan to change this file — start from the new version".to_string(),
             "claims" => "You claimed this file — start from the new version".to_string(),
+            "edits" if harmless => "You edit this file too".to_string(),
             "edits" => "You edit this file too — bring the new version into yours before you go on".to_string(),
+            _ if harmless => "You read the version before it".to_string(),
             _ => "You read the old version — re-read it".to_string(),
         }
     } else if let Some(api) = via.strip_prefix("calls ") {
-        format!("Your {} calls {api}, which that file serves — update the call", short(dep))
+        format!("Your {} calls {api}, which that file serves{}", short(dep), if harmless { "; nothing in it has to change" } else { " — update the call" })
     } else if let Some(api) = via.strip_prefix("serves ") {
         format!("You plan to work on {api}, which that file serves")
     } else if via == "imports" {
-        format!("Your {} imports that file — update it to match", short(dep))
+        format!("Your {} imports that file{}", short(dep), if harmless { "; nothing in it has to change" } else { " — update it to match" })
     } else {
         format!("Your {} depends on that file", short(dep))
     };
     // urgent only once it is in the recipient's own copy; from another branch it is a merge to
     // prepare for (their code cannot match an API their branch does not have yet), and it arrives
     // when they next touch the file or the code that depends on it
-    let severity = if same_copy { "high" } else { "warn" };
-    out.push(notify(recipient, "contract_changed", severity, format!("{by} changed the public API of {} {place}{}: {diff}. {link}.", short(res), if same_copy { "" } else { " (not merged into yours)" }), vec![res.to_string(), dep.to_string()], format!("file:{res}")));
-    if how == "edits" || how == "claims" || how == "plans to change" {
+    let severity = match (harmless, same_copy) {
+        // whoever is about to change this very copy starts from the new version; the rest can wait
+        (true, true) if dep == res && how != "read" => "warn",
+        (true, _) => "info",
+        (false, true) => "high",
+        (false, false) => "warn",
+    };
+    // under a key of its own, so that it never replaces an undelivered change that asks something
+    let key = format!("{}:{res}", if harmless { "added" } else { "file" });
+    out.push(notify(recipient, "contract_changed", severity, format!("{by} changed the public API of {} {place}{}: {diff}. {link}.", short(res), if same_copy { "" } else { " (not merged into yours)" }), vec![res.to_string(), dep.to_string()], key));
+    if !harmless && (how == "edits" || how == "claims" || how == "plans to change") {
         let key = format!("dep:{res}:{recipient}");
         if s.open_conflict_by_key(&key).is_none() {
             let author = cc.agent.clone().unwrap_or_default();

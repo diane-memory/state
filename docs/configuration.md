@@ -42,6 +42,7 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `STATE_VERSION` | install script | latest | Release tag for `install.sh` to install, e.g. `v0.2.0`. |
 | `STATE_GIT_FETCH` | local, edge | unset (off) | Seconds between background `git fetch --prune origin`; values below 30 are ignored. |
 | `STATE_LLM` | local | unset | `claude` adds a model call per finished turn to extract decisions and notes. Otherwise only explicit markers ("Decision:", "Learned:") are used. |
+| `STATE_PROCESS` | hook | the agent's process id | Names the agent's process, for a wrapper that starts an agent's hooks and its `state mcp` server from different processes: give both the same name (up to 64 letters, digits, `-`, `_`, `.`). It ties tool calls to the right session when several sessions of one agent work in one folder. |
 | `STATE_CHANNEL` | hook | unset | `1` makes the MCP bridge push news into Claude Code sessions as channel messages. |
 | `STATE_WAKE_CLAUDE_MODEL` | local, edge | unset | Model to use when waking a Claude agent. |
 | `STATE_WAKE_CLAUDE_TOOLS` | local, edge | `Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),mcp__state__*` | Tools allowed to a woken Claude agent. |

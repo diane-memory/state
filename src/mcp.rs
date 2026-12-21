@@ -109,7 +109,13 @@ fn agent_text(v: &Value) -> String {
 
 /// Wait for changes (long-poll) and push what concerns this session as channel events:
 /// a worker gets its notifications, an operator what its human has not heard yet (feed.rs).
-fn push_loop(out: std::sync::Arc<std::sync::Mutex<std::io::Stdout>>, kind: &str, cwd: &str, operator: bool) {
+fn push_loop(out: std::sync::Arc<std::sync::Mutex<std::io::Stdout>>, me: Value, operator: bool) {
+    let with = |mut p: Value| {
+        for (k, v) in me.as_object().into_iter().flatten() {
+            p[k] = v.clone();
+        }
+        p
+    };
     let mut since = client::rpc("state.snapshot", json!({})).ok().and_then(|v| v["version"].as_u64()).unwrap_or(0);
     let emit = |content: String, meta: Value| {
         let msg = json!({"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": {"content": content, "meta": meta}});
@@ -118,7 +124,7 @@ fn push_loop(out: std::sync::Arc<std::sync::Mutex<std::io::Stdout>>, kind: &str,
         let _ = o.flush();
     };
     loop {
-        let r = client::rpc_timeout("state.wait", json!({"since": since, "timeout_s": 50, "kind": kind, "cwd": cwd}), 60_000);
+        let r = client::rpc_timeout("state.wait", with(json!({"since": since, "timeout_s": 50})), 60_000);
         let Ok(v) = r else {
             std::thread::sleep(std::time::Duration::from_secs(5));
             continue;
@@ -126,12 +132,12 @@ fn push_loop(out: std::sync::Arc<std::sync::Mutex<std::io::Stdout>>, kind: &str,
         since = v["version"].as_u64().unwrap_or(since);
         if operator {
             // what an agent wrote to the human at once, the rest folded into one aside every few minutes
-            let Ok(f) = client::rpc("feed.take", json!({"cwd": cwd, "mode": "due", "open": false})) else { continue };
+            let Ok(f) = client::rpc("feed.take", json!({"cwd": me["cwd"], "mode": "due", "open": false})) else { continue };
             if let Some(t) = f["text"].as_str().filter(|t| !t.is_empty()) {
                 emit(t.to_string(), json!({"kind": "feed", "messages": f["messages"], "fyi": f["fyi"]}));
             }
         } else {
-            let Ok(list) = client::rpc("notify.list", json!({"kind": kind, "cwd": cwd})) else { continue };
+            let Ok(list) = client::rpc("notify.list", with(json!({}))) else { continue };
             let items: Vec<Value> = list.as_array().cloned().unwrap_or_default();
             if items.is_empty() {
                 continue;
@@ -141,7 +147,7 @@ fn push_loop(out: std::sync::Arc<std::sync::Mutex<std::io::Stdout>>, kind: &str,
                 let mark = match n["severity"].as_str() { Some("high") => "[act]", Some("warn") => "[check]", _ => "[fyi]" };
                 emit(format!("{mark} {}", n["text"].as_str().unwrap_or("")), json!({"severity": n["severity"], "kind": n["kind"]}));
             }
-            let _ = client::rpc("notify.ack", json!({"kind": kind, "cwd": cwd, "ids": ids}));
+            let _ = client::rpc("notify.ack", with(json!({"ids": ids})));
         }
     }
 }
@@ -280,6 +286,8 @@ fn text_of(v: &Value) -> String {
 pub struct Ctx {
     pub kind: String,
     pub cwd: String,
+    /// the agent's process, which its hooks name too (`callers.rs`); None over remote MCP
+    pub process: Option<String>,
     /// set when the caller is known exactly (remote MCP: from its token)
     pub agent: Option<String>,
     pub operator: bool,
@@ -297,6 +305,9 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
         }
         p["kind"] = json!(ctx.kind);
         p["cwd"] = json!(ctx.cwd);
+        if let Some(pr) = &ctx.process {
+            p["process"] = json!(pr);
+        }
         p
     };
     let result: Option<Result<Value, (i64, String)>> = match method {
@@ -418,7 +429,8 @@ pub fn serve(kind: &str) {
     // Claude Code "channels": push news into the session instead of waiting for a tool call.
     // Opt-in (STATE_CHANNEL=1) because an unregistered channel drops messages silently.
     let channel = std::env::var("STATE_CHANNEL").map(|v| v == "1").unwrap_or(false);
-    let ctx = Ctx { kind: kind.to_string(), cwd: cwd.clone(), agent: None, operator, channel };
+    let process = crate::process::server_process();
+    let ctx = Ctx { kind: kind.to_string(), cwd: cwd.clone(), process: process.clone(), agent: None, operator, channel };
     let call = |m: &str, p: Value, ms: u64| client::rpc_timeout(m, p, ms);
     let stdin = std::io::stdin();
     let out = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
@@ -433,13 +445,13 @@ pub fn serve(kind: &str) {
         }
         if channel && !pusher_started && msg["method"] == "initialize" {
             pusher_started = true;
-            let (out, kind, cwd) = (out.clone(), kind.to_string(), cwd.clone());
-            std::thread::spawn(move || push_loop(out, &kind, &cwd, operator));
+            let (out, me) = (out.clone(), json!({"kind": kind, "cwd": cwd, "process": process}));
+            std::thread::spawn(move || push_loop(out, me, operator));
         }
     }
     // the agent closed us: its session is over (agents known only through MCP have no other end)
     if !operator {
-        let _ = client::rpc_timeout("mcp.closed", json!({"kind": kind, "cwd": cwd}), 1500);
+        let _ = client::rpc_timeout("mcp.closed", json!({"kind": kind, "cwd": cwd, "process": process}), 1500);
     }
 }
 

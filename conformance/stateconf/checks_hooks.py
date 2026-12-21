@@ -223,6 +223,34 @@ def exactly_the_linked_sessions_hear_of_a_change(srv):
         repo.close()
 
 
+@check("G-ROUTE-4", profiles=("local",), needs=("shared_fs",))
+def an_added_export_asks_nothing(srv):
+    repo = Repo(srv, ["a", "u"])
+    try:
+        A = repo.agent("claude", "a")
+        B = repo.agent("codex", "u")
+        repo.write("u", "web/src/LoginForm.tsx", "import type { LoginRequest } from '../../server/auth';\nexport const form = 2;\n")
+        B.hook("PostToolUse", tool_name="Write", tool_use_id="b1", tool_input={"file_path": repo.path("u", "web/src/LoginForm.tsx")})
+        with open(repo.path("a", "server/auth.ts")) as f:
+            old = f.read()
+
+        def change(text, use):
+            before = srv.version()
+            repo.write("a", "server/auth.ts", text)
+            A.hook("PostToolUse", tool_name="Edit", tool_use_id=use, tool_input={"file_path": repo.path("a", "server/auth.ts")})
+            opened = [e["body"]["conflict"] for e in srv.events_since(before) if e["body"]["type"] == "conflict_opened" and e["body"]["conflict"]["kind"] == "dependency"]
+            return [n for n in contract_notes(srv, before, "server/auth.ts") if n["agent"] == B.id], opened
+
+        told, opened = change(old + "export const VERSION = 1;\n", "a1")
+        expect(len(told) == 1 and told[0]["severity"] != "high", f"news of an added export: {told}")
+        expect(not opened, f"an added export opened a dependency problem: {opened}")
+        told, opened = change("export interface LoginRequest {\n  login: string;\n}\nexport const VERSION = 1;\n", "a2")
+        expect(len(told) == 1, f"a break after an addition was told {len(told)} times")
+        expect(opened, "a break of an API the agent builds on opened no dependency problem")
+    finally:
+        repo.close()
+
+
 @check("LOCK-6", "HOOK-7", "M-FREEZE-1", profiles=("local",), needs=("shared_fs",))
 def a_binding_claim_refuses_edits(srv):
     repo = Repo(srv, ["a", "u"])

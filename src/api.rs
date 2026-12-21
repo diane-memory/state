@@ -213,8 +213,12 @@ async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, headers: axum
     if !hook_allowed(&headers) {
         return crate::errors::answer(StatusCode::FORBIDDEN, "hooks are JSON from a hook client");
     }
+    let process = hv(&headers, "x-state-process").map(|s| s.to_string());
     let out = tokio::task::spawn_blocking(move || {
         let e = hub.for_hook(&body);
+        if let (Some(p), Some(s)) = (process, crate::hooks::session_of(&kind, &body)) {
+            crate::callers::seen(&e, &kind, &s, &p);
+        }
         let out = crate::hooks::handle(&e, &kind, &body);
         e.metrics.context_bytes.fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
         out

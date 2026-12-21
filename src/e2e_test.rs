@@ -1262,7 +1262,7 @@ fn an_mcp_only_operator_hears_it_in_tool_replies() {
     let f = fixture("feedmcp");
     let e = f.engine.clone();
     let root = std::fs::canonicalize(Path::new(&f.a).parent().unwrap().join("shop")).unwrap().to_string_lossy().to_string();
-    let ctx = crate::mcp::Ctx { kind: "human".into(), cwd: root.clone(), agent: None, operator: true, channel: false };
+    let ctx = crate::mcp::Ctx { kind: "human".into(), cwd: root.clone(), process: None, agent: None, operator: true, channel: false };
     let call = |m: &str, p: serde_json::Value, _ms: u64| crate::rpc::call(&e, m, &p);
     let tool = |name: &str| {
         let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}}});
@@ -1397,4 +1397,114 @@ fn check_and_token_is_dead_agree() {
     }
     assert!(!acc.token_is_dead(&ws, "never-made"), "a name no token has is not dead");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Several sessions of one agent in one folder: a tool call belongs to the session whose hooks run
+/// in the same process, however recently another one was active.
+#[test]
+fn sessions_in_one_folder_keep_their_calls_apart() {
+    let f = fixture("one-folder");
+    let e = &f.engine;
+    let start = |kind: &str, sid: &str, cwd: &str, process: &str| {
+        crate::callers::seen(e, kind, sid, process);
+        hook(e, kind, sid, cwd, json!({"hook_event_name": "SessionStart"}));
+        crate::hooks::agent_id(kind, sid)
+    };
+    let who = |kind: &str, cwd: &str, process: &str| crate::rpc::caller(e, &json!({"kind": kind, "cwd": cwd, "process": process})).unwrap();
+    let a = start("claude", "one", &f.a, "p1");
+    let b = start("claude", "two", &f.a, "p2");
+    // the second session acted last; the first one's call is still its own
+    assert_eq!((who("claude", &f.a, "p1"), who("claude", &f.a, "p2")), (a.clone(), b.clone()));
+    let task = crate::rpc::call(e, "task.create", &json!({"kind": "claude", "cwd": f.a, "process": "p1", "title": "mine"})).unwrap();
+    let r = crate::rpc::call(e, "task.claim", &json!({"kind": "claude", "cwd": f.a, "process": "p1", "id": task["id"]})).unwrap();
+    assert_eq!(r["claimed"], json!(true), "{r}");
+    assert_eq!(e.read(|s| s.tasks[task["id"].as_str().unwrap()].assignee.clone()), Some(a.clone()));
+    // a subagent works in its parent's process, and its parent's MCP server makes its calls
+    crate::callers::seen(e, "claude", "one/sub", "p1");
+    hook(e, "claude", "one", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}, "agent_id": "sub", "agent_type": "Explore"}));
+    assert_eq!(who("claude", &f.a, "p1"), a);
+    // the agent moved to another folder; its MCP server still names the one it was started in
+    hook(e, "claude", "two", &f.u, json!({"hook_event_name": "UserPromptSubmit", "prompt": "go on there"}));
+    assert_eq!(who("claude", &f.a, "p2"), b);
+    // a client without hooks, next to sessions known to call from elsewhere, is itself
+    crate::callers::seen(e, "claude", "s-claude", "p0");
+    assert_eq!(who("claude", &f.a, "p0"), crate::hooks::agent_id("claude", "s-claude"));
+    let c = who("claude", &f.a, "p3");
+    assert!(c != a && c != b, "{c}");
+    assert_eq!(who("claude", &f.a, "p3"), c);
+    crate::rpc::call(e, "mcp.closed", &json!({"kind": "claude", "cwd": f.a, "process": "p3"})).unwrap();
+    assert_eq!(e.read(|s| (s.agents[&c].status.clone(), s.agents[&a].status == "ended")), ("ended".to_string(), false));
+    // /clear: the process goes on under a new session id
+    hook(e, "claude", "one", &f.a, json!({"hook_event_name": "SessionEnd"}));
+    let next = start("claude", "one-again", &f.a, "p1");
+    assert_eq!(who("claude", &f.a, "p1"), next);
+    // without a process (an older client) the latest session of the folder, as before
+    assert_eq!(crate::rpc::caller(e, &json!({"kind": "claude", "cwd": f.a})).unwrap(), next);
+}
+
+#[test]
+fn clients_without_hooks_in_one_folder_are_separate_agents() {
+    let f = fixture("one-folder-mcp");
+    let e = &f.engine;
+    let p = |process: &str| json!({"kind": "gemini", "cwd": f.a, "process": process});
+    let who = |process: &str| crate::rpc::caller(e, &p(process)).unwrap();
+    let (a, b) = (who("g1"), who("g2"));
+    assert_ne!(a, b);
+    assert_eq!((who("g1"), who("g2"), who("g1")), (a.clone(), b.clone(), a.clone()));
+    // one closes: the other goes on; a client started later takes over the folder's name
+    crate::rpc::call(e, "mcp.closed", &p("g1")).unwrap();
+    assert_eq!(e.read(|s| (s.agents[&a].status.clone(), s.agents[&b].status.clone())), ("ended".to_string(), "active".to_string()));
+    assert_eq!((who("g2"), who("g3")), (b, a.clone()));
+    // a client that crashed never closed: whoever starts next in the folder is not a second agent
+    // (process numbers above the kernel's limit never run)
+    let g = |process: &str| crate::rpc::caller(e, &json!({"kind": "kilo", "cwd": f.a, "process": process})).unwrap();
+    assert_eq!(g("999999991"), g("999999992"));
+    // an agent whose MCP server is not started by the process that runs its hooks
+    crate::callers::seen(e, "codex", "s-codex", "hooks-1");
+    assert_eq!(crate::rpc::caller(e, &json!({"kind": "codex", "cwd": f.u, "process": "server-1"})).unwrap(), codex_id());
+    // an app that runs many sessions in one process: the one in the caller's folder
+    for (sid, cwd) in [("app-a", &f.a), ("app-u", &f.u)] {
+        crate::callers::seen(e, "app", sid, "app-1");
+        hook(e, "app", sid, cwd, json!({"hook_event_name": "SessionStart"}));
+    }
+    for (sid, cwd) in [("app-a", &f.a), ("app-u", &f.u)] {
+        assert_eq!(crate::rpc::caller(e, &json!({"kind": "app", "cwd": cwd, "process": "app-1"})).unwrap(), crate::hooks::agent_id("app", sid));
+    }
+}
+
+/// An export added to a file asks nothing of the code that imports it: its author's neighbour gets
+/// an [fyi], no problem is opened. When the same author then breaks the API, everybody hears of it.
+#[test]
+fn an_added_export_is_no_work_and_a_break_after_it_is_heard() {
+    let f = fixture("additive");
+    let auth = Path::new(&f.a).join("server/auth.ts");
+    let edit = |id: &str, text: &str| {
+        std::fs::write(&auth, text).unwrap();
+        hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": id, "tool_input": {"file_path": auth.to_string_lossy()}}))
+    };
+    // a second session in the author's folder, one in another worktree: both build on the file
+    std::fs::write(Path::new(&f.a).join("web/src/LoginForm.tsx"), "import type { LoginRequest } from '../../server/auth';\nexport const form = 1;\n").unwrap();
+    hook(&f.engine, "codex", "s-near", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_use_id": "n1", "tool_input": {"file_path": format!("{}/web/src/LoginForm.tsx", f.a)}}));
+    write_form(&f);
+    let near = crate::hooks::agent_id("codex", "s-near");
+    let old = std::fs::read_to_string(&auth).unwrap();
+    let reply = edit("e1", &format!("{old}export function logout(token: string) {{}}\n"));
+    let news = |who: &str| f.engine.read(|s| s.notifications.values().filter(|n| n.agent == who && n.kind == "contract_changed").map(|n| (n.severity.clone(), n.text.clone())).collect::<Vec<_>>());
+    for who in [near.as_str(), codex_id().as_str()] {
+        let n = news(who);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert!(n[0].0 == "info" && n[0].1.contains("logout") && n[0].1.contains("nothing in it has to change"), "{n:?}");
+    }
+    assert!(!reply.contains("affects"), "nobody has to act on it: {reply}");
+    let open = |k: &str| f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == k).count());
+    assert_eq!(open("dependency"), 0);
+    // now the type they use gains a required field
+    edit("e2", &format!("{}export function logout(token: string) {{}}\n", old.replace("password: string;\n}", "password: string;\n  tenantId: string;\n}")));
+    let (n, c) = (news(&near), news(&codex_id()));
+    assert!(n.iter().any(|(s, t)| s == "high" && t.contains("tenantId") && t.contains("update the call")), "{n:?}");
+    assert!(c.iter().any(|(s, t)| s == "warn" && t.contains("tenantId")), "{c:?}");
+    assert_eq!(open("dependency"), 2);
+    // the heads-up on the file was not used up by the [fyi]
+    let out = hook(&f.engine, "codex", "s-near", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "b1", "tool_input": {"command": "ls"}}));
+    assert!(out.contains("[act]") && out.contains("tenantId"), "{out}");
 }

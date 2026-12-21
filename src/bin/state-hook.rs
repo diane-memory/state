@@ -2,6 +2,10 @@
 //! cost is process start-up: no async runtime, no SQLite, no file-system watcher frameworks —
 //! just stdin → one loopback HTTP request → stdout. Never blocks or fails the agent.
 
+#[allow(dead_code)] // the MCP server's half
+#[path = "../process.rs"]
+mod process;
+
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
@@ -65,6 +69,8 @@ fn run(kind: &str, body: Vec<u8>) -> Option<String> {
         None => (rest.to_string(), String::new()),
     };
     let auth = std::env::var("STATE_TOKEN").map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+    // whose session this is: the agent's MCP server names the same process
+    let auth = auth + &process::agent_process(kind).map(|p| format!("X-State-Process: {p}\r\n")).unwrap_or_default();
     let Some(addr) = hostport.to_socket_addrs().ok().and_then(|mut a| a.next()) else { return None };
     let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else { return None };
     let _ = s.set_read_timeout(Some(Duration::from_millis(1500)));
