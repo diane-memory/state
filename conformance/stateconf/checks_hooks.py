@@ -400,7 +400,8 @@ def news_is_what_the_author_changed_while_it_is_true(srv):
         expect(len(told) == 1 and "THEIRS" in told[0]["text"] and "MINE" not in told[0]["text"], f"news of an addition beside the reader's own: {told}")
 
         # conflict markers remove nothing
-        before = write(A, "a", "<<<<<<< ours\n" + old[: len(old) // 2] + "\n=======\n        expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "contract_changed"], "a half-merged file changed the API")
+        before = write(A, "a", "<<<<<<< ours\n" + old[: len(old) // 2] + "\n=======\n" + old[len(old) // 2 :] + "\n>>>>>>> theirs\n", "a2")
+        expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "contract_changed"], "a half-merged file changed the API")
 
         write(A, "a", "export interface LoginRequest {\n  login: string;\n}\n", "a3")
         expect("login: string" in answer(B.hook("UserPromptSubmit", prompt="go on")).get("additionalContext", ""), "the break was not delivered")
@@ -410,7 +411,6 @@ def news_is_what_the_author_changed_while_it_is_true(srv):
         expect("contract_undone" in kinds[B.id], f"who heard of the change was not told that it is gone: {kinds[B.id]}")
         expect("LoginRequest" not in answer(N.hook("UserPromptSubmit", prompt="go on")).get("additionalContext", ""), "news of a change that is gone was delivered")
         expect([e for e in evs if e["type"] == "conflict_resolved"], "the problem the change made is still open")
->>>>>>> 5546dbd (News of an API change is what its author changed, all of it, while it is true)
     finally:
         repo.close()
 
