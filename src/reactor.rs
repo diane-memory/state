@@ -174,7 +174,7 @@ fn disagree(s: &State, mine: &Decision, other: &Decision, topic: &str) -> String
     } else if is_operator(&other.by) && !is_operator(&mine.by) {
         format!("Your human decided {o}; your decision {m} says otherwise on {topic}. Theirs stands until they change it: close yours (state_decide with the title of theirs and supersedes={}), or ask them with state_tell (to: \"human\").", mine.id)
     } else {
-        format!("Your decision {m} and {o} by {} disagree on {topic}. Agree with them (state_tell) on which one stands; then close the other: state_decide with the title that stands and supersedes=<id of the other>.", s.agent_label(&other.by))
+        format!("Your decision {m} and {o} by {} disagree on {topic}. Agree with them (state_tell) which one stands, then close the other. Yours: state_decide with its title and supersedes={}. Theirs: with their title and supersedes={}.", s.agent_label(&other.by), other.id, mine.id)
     }
 }
 
@@ -555,6 +555,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     out.push(Body::DecisionStatus { id: x.clone(), status: "superseded".into(), by: Some(d.id.clone()) });
                 }
             }
+            let mut told: BTreeSet<&String> = BTreeSet::from([&d.by]);
             if let Some(topic) = &d.topic {
                 for o in s.decisions.values() {
                     if o.id == d.id || o.status != "active" || o.topic.as_ref() != Some(topic) || Some(&o.id) == d.supersedes.as_ref() {
@@ -569,6 +570,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     for (mine, other) in [(o, d), (d, o)] {
                         if live(s, &mine.by) && !(mine.id == o.id && o.by == d.by) {
                             out.push(notify(&mine.by, "contradiction", "high", disagree(s, mine, other, topic), vec![o.id.clone(), d.id.clone()], format!("c:{key}")));
+                            // it names the new decision: that is not news a second time
+                            told.insert(&mine.by);
                         }
                     }
                 }
@@ -577,9 +580,9 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             // an agent's waits for the others' next digest
             let sev = if is_operator(&d.by) { "high" } else { "info" };
             // the author of the decision this one replaces hears that instead
-            let replaced = d.supersedes.as_ref().and_then(|x| s.decisions.get(x)).filter(|o| o.status == "active").map(|o| o.by.clone());
+            told.extend(d.supersedes.as_ref().and_then(|x| s.decisions.get(x)).filter(|o| o.status == "active").map(|o| &o.by));
             for a in audience(s, idx, d, now) {
-                if a != d.by && Some(&a) != replaced.as_ref() {
+                if !told.contains(&a) {
                     let why = if d.rationale.is_empty() { String::new() } else { format!(" (why: {})", quote(&d.rationale)) };
                     let text = if is_operator(&d.by) { format!("Your human decided: {} ({}){why}. It applies to work already done and under way, yours included.", quote(&d.title), d.id) } else { format!("New decision by {}: {} ({})", s.agent_label(&d.by), quote(&d.title), d.id) };
                     let n = notify(&a, "decision", sev, text, vec![d.id.clone()], format!("decision:{}", d.id));

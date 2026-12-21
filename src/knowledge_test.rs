@@ -94,6 +94,9 @@ fn decisions_that_differ_in_one_letter_are_two() {
     for (who, mine, other) in [(&a, &x, &y), (&b, &y, &x)] {
         let news = t.news(who);
         assert!(news.contains(&format!("Your decision {mine} ")) && news.contains(&format!("and {other} ")) && news.contains("[act]"), "{news}");
+        assert!(news.contains(&format!("its title and supersedes={other}. Theirs: with their title and supersedes={mine}")), "{news}");
+        // (b heard of a's before its own)
+        assert!(who == &b || !news.contains("New decision"), "one decision is one line: {news}");
     }
     assert_eq!(t.e.read(|s| s.conflicts.values().filter(|c| c.kind == "contradiction" && c.status == "open").count()), 1);
     // b's stands: recording it again with the other's id closes a's, and a hears it
@@ -103,6 +106,11 @@ fn decisions_that_differ_in_one_letter_are_two() {
     assert_eq!(t.e.read(|s| s.conflicts.values().filter(|c| c.status == "open").count()), 0);
     let news = t.news(&a);
     assert!(news.contains(&format!("Your decision {x} \"Use catalyst X\" was replaced by")), "{news}");
+    // what replaces a decision keeps its topic: a disagreement does not end by closing the wrong one
+    let z = t.decide(&a, "Use catalyst Z", "catalyst", "Z");
+    let y2 = t.call(&b, "decision.record", json!({"title": "Use catalyst Y", "rationale": "again", "supersedes": y}))["id"].as_str().unwrap().to_string();
+    assert!(t.e.read(|s| s.conflicts.values().any(|c| c.status == "open" && c.refs.contains(&z) && c.refs.contains(&y2))));
+    let y = y2;
     // the same title for another topic is another decision; said again as it was, it is one
     assert_ne!(t.decide(&a, "Use catalyst Y", "second reactor", "Y"), y);
     let again = t.call(&a, "decision.record", json!({"title": "Use catalyst Y"}));
@@ -147,6 +155,8 @@ fn who_works_on_an_id_hears_of_a_note_about_it() {
     assert!(news.contains("New notes by others: \"Run four was dry\"") && news.contains("and 1 more") && news.lines().count() == 1, "{news}");
     assert!(!t.news(&z).contains("Run"), "said once");
     assert!(!t.news(&x).contains("Run") && !t.news(&far).contains("Run"));
+    let digest = rpc::call(&t.e, "digest", &json!({"format": "text"})).unwrap();
+    assert!(digest["text"].as_str().unwrap().contains("noted \"Run four was dry"), "{digest}");
     // no hook carries it: it would be a line about someone else's work on every step
     let out = crate::hooks::handle(&t.e, "claude", json!({"hook_event_name": "PostToolUse", "session_id": "y", "cwd": t.dir.join("lab"), "tool_name": "Bash", "tool_use_id": "1", "tool_input": {"command": "true"}}).to_string().as_bytes());
     assert!(!out.contains("New notes"), "{out}");

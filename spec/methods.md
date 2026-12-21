@@ -200,7 +200,7 @@ severity `high`, on which it should stop waiting. A sign of life.
 | `rationale`, `topic`, `choice` | string | `topic` is stored lowercased |
 | `scope` | list of resources | |
 | `evidence` | list of strings | |
-| `supersedes` | decision id | |
+| `supersedes` | decision id | The new decision takes its topic when it gives none |
 
 Result `{id, conflicts: [string]}`, or `{id, duplicate: true}` when an active decision already says
 this (M-DEC-1). Appends `decision_recorded`; the reactor marks a superseded decision `superseded`

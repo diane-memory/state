@@ -18,15 +18,12 @@ pub fn only_the_human(id: &str) -> String {
 
 pub fn decide(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
-    let supersedes = ps(p, "supersedes").map(|s| s.to_string());
-    let old = match &supersedes {
-        Some(x) => Some(engine.read(|s| s.decisions.get(x).map(|d| (d.status.clone(), d.by.clone()))).ok_or_else(|| format!("no decision {x}"))?),
+    let old = match ps(p, "supersedes") {
+        Some(x) => Some(engine.read(|s| s.decisions.get(x).cloned()).ok_or_else(|| format!("no decision {x}"))?),
         None => None,
     };
-    if let (Some(x), Some((_, by))) = (&supersedes, &old) {
-        if is_operator(by) && !is_operator(&agent) {
-            return Err(only_the_human(x).replace("is a decision", "is your human's decision"));
-        }
+    if let Some(o) = old.as_ref().filter(|o| is_operator(&o.by) && !is_operator(&agent)) {
+        return Err(only_the_human(&o.id).replace("is a decision", "is your human's decision"));
     }
     let title = req(p, "title")?.to_string();
     let topic = ps(p, "topic").map(|s| s.trim().to_lowercase());
@@ -41,18 +38,21 @@ pub fn decide(engine: &Arc<Engine>, p: &Value) -> R {
                 && choice.as_ref().map(|c| d.choice.as_ref().is_some_and(|o| memory::same(o, c))).unwrap_or(true)
                 && scope.iter().all(|r| d.scope.contains(r))
         };
-        s.decisions.values().find(|d| d.status == "active" && Some(&d.id) != supersedes.as_ref() && says(d)).map(|d| d.id.clone())
+        s.decisions.values().find(|d| d.status == "active" && old.as_ref().map(|o| o.id != d.id).unwrap_or(true) && says(d)).map(|d| d.id.clone())
     });
     if let Some(id) = standing {
         // the winner of a disagreement, recorded before: it stands, and the other one goes
-        if let (Some(x), Some((status, _))) = (&supersedes, &old) {
-            if status == "active" {
-                engine.commit(&agent, None, vec![Body::DecisionStatus { id: x.clone(), status: "superseded".into(), by: Some(id.clone()) }])?;
+        if let Some(o) = &old {
+            if o.status == "active" {
+                engine.commit(&agent, None, vec![Body::DecisionStatus { id: o.id.clone(), status: "superseded".into(), by: Some(id.clone()) }])?;
             }
-            return Ok(json!({"id": id, "duplicate": true, "superseded": x}));
+            return Ok(json!({"id": id, "duplicate": true, "superseded": o.id}));
         }
         return Ok(json!({"id": id, "duplicate": true}));
     }
+    // what replaces a decision is about the same topic, or its disagreements would go unnoticed
+    let topic = topic.or_else(|| old.as_ref().and_then(|o| o.topic.clone()));
+    let choice = choice.or_else(|| old.as_ref().filter(|o| memory::same(&o.title, &title)).and_then(|o| o.choice.clone()));
     let d = Decision {
         id: String::new(),
         title,
@@ -62,7 +62,7 @@ pub fn decide(engine: &Arc<Engine>, p: &Value) -> R {
         scope,
         evidence: list(p, "evidence"),
         status: "active".into(),
-        supersedes,
+        supersedes: old.map(|o| o.id),
         by: agent.clone(),
         created: now_ms(),
         history: vec![],
