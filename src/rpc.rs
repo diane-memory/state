@@ -912,10 +912,10 @@ pub fn describe(s: &State, ev: &Event) -> String {
         }
         Body::Touched { agent, resource, action, .. } => format!("{} {} {}", who(agent), match action.as_str() { "read" => "read", "delete" => "deleted", _ => "edited" }, short(resource)),
         Body::ContractChanged { agent, resource, removed, added, .. } => format!("{} changed the public API of {}: {}", agent.as_deref().map(who).unwrap_or("someone".into()), short(resource), crate::reactor::summarize_diff(removed, added)),
-        Body::ClaimAcquired { claim } => format!("{} locked {}{}", who(&claim.agent), short(&claim.resource), because(&claim.reason)),
+        Body::ClaimAcquired { claim } => format!("{} {} {}{}", who(&claim.agent), if crate::model::locks(claim) { "locked" } else { "works on" }, short(&claim.resource), because(&claim.reason)),
         Body::ClaimRenewed { agent, .. } => format!("{} is still working: its lock stays", who(agent)),
         Body::ClaimBlocked { agent, resource, .. } => format!("{} waits for {}", who(agent), short(resource)),
-        Body::ClaimReleased { by, reason, resource, .. } => format!("{} unlocked {}{}", if by == "system" { "Timer".to_string() } else { who(by) }, if resource.is_empty() { "a file".to_string() } else { short(resource) }, because(reason)),
+        Body::ClaimReleased { by, reason, resource, .. } => format!("{} {} {}{}", if by == "system" { "Timer".to_string() } else { who(by) }, if resource.is_empty() || by == "system" || serial(resource) || crate::reactor::is_operator(by) { "unlocked" } else { "is done with" }, if resource.is_empty() { "a file".to_string() } else { short(resource) }, because(reason)),
         Body::TaskCreated { task: t } => format!("{} added task {}{}", who(&t.created_by), quote(&t.title), t.assignee.as_ref().map(|a| format!(" for {}", who(a))).unwrap_or_default()),
         Body::TaskChanged { id, status, assignee, by, .. } => match status.as_deref() {
             Some("claimed") => format!("{} took task {}", who(assignee.as_deref().unwrap_or(by)), task(id)),

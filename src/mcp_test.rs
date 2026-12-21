@@ -159,3 +159,29 @@ fn a_message_says_who_got_it() {
     assert!(t.starts_with("Sent to 3 agents: codex"), "{t}");
     assert!(claude(&f, "state_tell", json!({"text": "x"})).starts_with("Sent to every active agent."));
 }
+
+/// A claim on a code file stops nobody (spec LOCK-2), so the news of it must not read as an order.
+#[test]
+fn a_claim_on_code_is_told_as_news_not_as_a_lock() {
+    let f = fixture("mcp-advisory");
+    let edit = |kind: &str, sid: &str, wt: &str, path: &str| {
+        std::fs::create_dir_all(std::path::Path::new(wt).join(path).parent().unwrap()).unwrap();
+        std::fs::write(std::path::Path::new(wt).join(path), "export const App = 2;\n").unwrap();
+        crate::e2e_test::hook(&f.engine, kind, sid, wt, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_use_id": path, "tool_input": {"file_path": format!("{wt}/{path}")}}));
+    };
+    edit("codex", "s-codex", &f.u, "web/src/main.tsx");
+    codex(&f, "state_sync", json!({}));
+    claude(&f, "state_claim", json!({"resources": ["web/src/main.tsx"], "reason": "new header"}));
+    let t = codex(&f, "state_sync", json!({}));
+    assert!(t.contains("[fyi]") && t.contains("works on web/src/main.tsx (\"new header\")") && !t.contains("locked") && !t.contains("coordinate"), "{t}");
+    // two agents that say they work on one code file are no problem to settle
+    codex(&f, "state_claim", json!({"resources": ["web/src/main.tsx"]}));
+    assert!(f.engine.read(|s| s.conflicts.values().all(|c| c.kind != "claim_overlap")));
+    let t = claude(&f, "state_sync", json!({}));
+    assert!(t.contains("works on web/src/main.tsx too"), "{t}");
+    // what git cannot merge is still a lock
+    edit("codex", "s-codex", &f.u, "package-lock.json");
+    claude(&f, "state_claim", json!({"resources": ["package-lock.json"]}));
+    let t = codex(&f, "state_sync", json!({}));
+    assert!(t.contains("[check]") && t.contains("locked package-lock.json"), "{t}");
+}

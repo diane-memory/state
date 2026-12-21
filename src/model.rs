@@ -750,6 +750,11 @@ const MAX_COMMITS: usize = 300;
 const MAX_NOTES: usize = 100;
 const MAX_ACKED_NOTIFICATIONS: usize = 400;
 
+/// Whether a claim keeps others out: one on what git cannot merge, or an operator's.
+pub fn locks(c: &Claim) -> bool {
+    serial(&c.resource) || crate::reactor::is_operator(&c.agent)
+}
+
 /// Whether one writer at a time matters for this resource. Git merges source files line by line,
 /// so a lock on ordinary code only tells the others who works there; it never stops them. What
 /// git cannot merge is serial: anything that is not a file (a test database, a staging slot),

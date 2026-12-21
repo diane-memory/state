@@ -457,8 +457,17 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         }
         Body::ClaimAcquired { claim } => {
             let me = s.agent_label(&claim.agent);
+            // a claim on code says who works there and keeps nobody out: news, not a lock
+            let locks = crate::model::locks(claim);
+            let mut told = BTreeSet::new();
             for o in s.claims.values() {
                 if o.id == claim.id || o.agent == claim.agent || !patterns_overlap(&o.resource, &claim.resource) || (o.mode != "exclusive" && claim.mode != "exclusive") {
+                    continue;
+                }
+                if !locks && !crate::model::locks(o) {
+                    if !same_family(s, &o.agent, &claim.agent) && told.insert(o.agent.clone()) {
+                        out.push(notify(&o.agent, "claimed", "info", format!("{me} works on {} too{}. Git merges your changes: pull before you push.", short(&claim.resource), because(&claim.reason)), vec![claim.id.clone()], format!("claimed:{}", claim.id)));
+                    }
                     continue;
                 }
                 let (a, b) = pair(&o.id, &claim.id);
@@ -469,14 +478,17 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             }
             if claim.mode == "exclusive" {
-                let mut told = BTreeSet::new();
                 for (res, ts) in &s.touches {
                     if !claim_covers(&claim.resource, res) {
                         continue;
                     }
                     for (a, t) in ts {
                         if *a != claim.agent && t.last_write >= ev.ts - OVERLAP_WINDOW && live(s, a) && told.insert(a.clone()) {
-                            out.push(notify(a, "claimed", "warn", format!("{me} locked {}{}. You edited {} recently — coordinate before you continue.", short(&claim.resource), because(&claim.reason), short(res)), vec![claim.id.clone()], format!("claimed:{}", claim.id)));
+                            let (severity, text) = match locks {
+                                true => ("warn", format!("{me} locked {}{}. You edited {} recently — coordinate before you continue.", short(&claim.resource), because(&claim.reason), short(res))),
+                                false => ("info", format!("{me} works on {}{}, which you edited recently. Git merges your changes: pull before you push.", short(res), because(&claim.reason))),
+                            };
+                            out.push(notify(a, "claimed", severity, text, vec![claim.id.clone()], format!("claimed:{}", claim.id)));
                         }
                     }
                 }
