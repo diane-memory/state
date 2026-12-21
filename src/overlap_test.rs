@@ -172,6 +172,25 @@ fn a_committed_file_is_no_longer_shared_work_in_its_folder() {
 }
 
 #[test]
+fn an_edit_that_was_committed_is_not_open_because_another_changes_the_file_now() {
+    let s = shop("mine");
+    let mut scan = crate::git::TestScanner::new();
+    s.start("ana", "shop");
+    s.start("ben", "shop");
+    scan.scan(&s.engine, &s.dir("shop"));
+    s.edit("ana", "shop", "src/list.js", "// ana");
+    s.sh("ana", "shop", "git commit -qam ana");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    scan.scan(&s.engine, &s.dir("shop"));
+    // the file is changed in ana's folder again, but the change is ben's
+    let ben = s.edit("ben", "shop", "src/list.js", "// ben");
+    scan.scan(&s.engine, &s.dir("shop"));
+    let ben = ben + &s.edit("ben", "shop", "src/list.js", "// ben again");
+    assert!(!ben.contains("also changed"), "{ben}");
+    assert!(s.pending("ana").is_empty() && s.open() == 0, "{:?}", s.pending("ana"));
+}
+
+#[test]
 fn others_unfinished_edits_are_named_before_a_commit_takes_them() {
     let s = shop("commit");
     let mut scan = crate::git::TestScanner::new();

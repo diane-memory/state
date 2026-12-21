@@ -37,13 +37,19 @@ pub fn folder_gone(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
     folder(s, agent, resource).is_some_and(|w| !s.worktrees.contains_key(w)) && now - edited >= SCAN_LAG
 }
 
-/// Whether the file is changed in the agent's folder and not committed there. An edit newer than
-/// what the last scan found counts: the scan comes after the hook that reported the edit.
+/// When the file was last committed in the folder `place`: an edit made there before is in that
+/// commit (git dates it to the second), whoever changes the file next. 0: not that State knows.
+fn committed(s: &State, place: &str, path: &str) -> Ms {
+    s.commits.iter().filter(|c| c.worktree == place && c.files.iter().any(|f| f == path)).map(|c| c.ts + 1000).max().unwrap_or(0)
+}
+
+/// Whether the agent's change to the file is in its folder and not committed there. An edit newer
+/// than what the last scan found counts: the scan comes after the hook that reported the edit.
 pub fn unsettled(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
     let Some(w) = folder(s, agent, resource).and_then(|w| s.worktrees.get(w)) else { return !folder_gone(s, agent, resource, now) };
     let rel = resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p).unwrap_or(resource);
     let edited = s.touches.get(resource).and_then(|t| t.get(agent)).map(|t| t.last_write).unwrap_or(0);
-    w.dirty.iter().any(|d| d.path == rel) || edited >= w.updated && now - edited < SCAN_LAG
+    (w.dirty.iter().any(|d| d.path == rel) || edited >= w.updated && now - edited < SCAN_LAG) && edited >= committed(s, &w.path, rel)
 }
 
 /// Whether an agent's copy still holds a change to this file that the others do not have yet:
@@ -149,7 +155,7 @@ pub fn taken_out(s: &State, by: &str, resource: &str, place: &str, removed: &[St
     use crate::changes::subject;
     let still: BTreeSet<&str> = exports.iter().map(|l| subject(l)).collect();
     let path = resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p.to_string()).unwrap_or_default();
-    let committed = s.commits.iter().filter(|c| c.worktree == place && c.files.contains(&path)).map(|c| c.ts + 1000).max().unwrap_or(0);
+    let committed = committed(s, place, &path);
     let mut out = Vec::new();
     for cc in s.changes_of(resource).filter(|c| c.worktree.as_deref() == Some(place) && c.ts >= committed) {
         let Some(who) = cc.agent.as_ref().filter(|a| *a != by) else { continue };
@@ -165,14 +171,6 @@ pub fn taken_out(s: &State, by: &str, resource: &str, place: &str, removed: &[St
 /// edited there, the latest edit first: (file, who made it, when, whether `agent` edited it too).
 pub fn unfinished_by_others(s: &State, agent: &str, place: &str, now: Ms) -> Vec<(String, String, Ms, bool)> {
     let Some(w) = s.worktrees.get(place) else { return vec![] };
-    // an edit made before the file's last commit here is in that commit (git dates it to the second)
-    let mut committed: BTreeMap<&str, Ms> = BTreeMap::new();
-    for c in s.commits.iter().filter(|c| c.worktree == place) {
-        for f in &c.files {
-            let at = committed.entry(f).or_default();
-            *at = c.ts.max(*at);
-        }
-    }
     // what git says is changed, and the edits of the last seconds, which the scan has not seen yet
     let files = crate::index::file_res(&w.repo, "");
     let mut paths: BTreeSet<&str> = w.dirty.iter().map(|d| d.path.as_str()).collect();
@@ -181,7 +179,7 @@ pub fn unfinished_by_others(s: &State, agent: &str, place: &str, now: Ms) -> Vec
     let mut out = Vec::new();
     for path in paths {
         let Some(touched) = s.touches.get(&format!("{files}{path}")) else { continue };
-        let since = committed.get(path).map(|c| c + 1000).unwrap_or(0).max(now - 24 * 3_600_000);
+        let since = committed(s, place, path).max(now - 24 * 3_600_000);
         let open: Vec<(&String, Ms)> = touched.iter().filter(|(_, t)| t.worktree.as_deref() == Some(place) && t.last_write >= since).map(|(a, t)| (a, t.last_write)).collect();
         let mine = open.iter().any(|(a, _)| s.same_family(a, agent));
         if let Some((who, at)) = open.into_iter().filter(|(a, _)| !s.same_family(a, agent)).max_by_key(|(_, at)| *at) {
