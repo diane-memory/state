@@ -51,8 +51,8 @@ fn allowed(s: &State, t: &Task, by: &str, q: &Value) -> bool {
     let holder = t.assignee.clone().filter(|a| !a.is_empty());
     // an empty assignee is no assignee, as for every parameter
     let named = match q["assignee"].as_str().filter(|a| !a.is_empty()) {
-        _ if to == Some("open") => Some(String::new()),
-        None if to == Some("claimed") && holder.is_none() => Some(by.to_string()),
+        Some("me") | None if to == Some("open") => Some(String::new()),
+        None if to == Some("claimed") && (holder.is_none() || t.status == "open") => Some(by.to_string()),
         None => None,
         Some("me") => Some(by.to_string()),
         Some(a) => Some(a.to_string()),
@@ -89,7 +89,8 @@ fn random_task_calls_keep_one_holder_and_one_done() {
     for step in 0..6_000 {
         let by = callers[r(callers.len())];
         if ids.len() < 4 || r(12) == 0 {
-            let deps: Vec<&String> = if ids.is_empty() || r(2) == 0 { vec![] } else { vec![&ids[r(ids.len())]] };
+            let mut deps: Vec<&String> = if ids.is_empty() || r(2) == 0 { vec![] } else { vec![&ids[r(ids.len())]] };
+            deps.retain(|d| e.read(|s| s.tasks[*d].status != "cancelled"));
             let mut q = json!({"agent": by, "title": format!("t{step}"), "deps": deps});
             if let Some(a) = assignees[r(assignees.len())] {
                 q["assignee"] = json!(a);

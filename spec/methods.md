@@ -119,7 +119,7 @@ resolves paths). A claim by the operator identity (`by`, or the caller as operat
 | `title` | string, required | |
 | `detail` | string | |
 | `assignee` | agent id, label or `me` | The task starts `claimed` by it |
-| `deps` | list of task ids | Each must exist |
+| `deps` | list of task ids | Each must exist and not be `cancelled` |
 | `resources` | list of resources | |
 | `note` | string | Its first note |
 | `idem` | string | Idempotency key ([LOG-6]) |
@@ -134,7 +134,7 @@ assignee; [M-TASK-6].
 Params: `id` (required), `note` (left on the task with the claim). Atomically: if the task is `open`, or `blocked` and held by nobody or by
 the caller, and every dependency is `done`, it becomes `claimed` by the caller. Result `{claimed: true, id, title, detail, resources?, notes?,
 after?, about?}` or `{claimed: false, reason: string, open?: [{id, title}]}`, `open` being tasks that can be
-claimed now. `notes` are those left on the task, the oldest
+claimed now (with `meant_for`, a label, when one is assigned to another agent). `notes` are those left on the task, the oldest
 first, each `{by, ago_min, text}` (`by`: a label; `State` for the server's own); `after` are the
 tasks it depends on, `{id, title, status, notes?}`. Appends `task_changed`.
 - **[M-TASK-2]** Of concurrent `task.claim` calls on one open task, exactly one answers
@@ -153,12 +153,13 @@ tasks it depends on, `{id, title, status, notes?}`. Appends `task_changed`.
 |---|---|---|
 | `id` | task id, required | |
 | `status` | `open`, `claimed`, `done`, `cancelled` or `blocked` | |
-| `assignee` | agent id, label, `me`/`self`, or `""` to clear | `open` always clears it |
+| `assignee` | agent id, label or `me`/`self` | `open` clears it, unless it names another agent: the task is then open and meant for that one |
 | `note` | string | For whoever holds the task now or takes it next |
 | `title`, `detail`, `deps`, `resources` | as in `task.create` | Replace what the task says |
 
 Result `{ok: true, locks_released?: n, can_start?: [{id, title}]}`: `can_start` are the tasks that
-waited for one now `done` and can be claimed. Appends `task_changed`, and `claim_released` for the
+waited for one now `done` and can be claimed, named as in `task.claim`. `claimed` without
+`assignee` claims for the caller, also an `open` task meant for another agent. Appends `task_changed`, and `claim_released` for the
 holder family's leases when the task ends (`done`, `open`, `cancelled`) and the family holds no
 other claimed task. Anyone may add a note. The status, the holder and the text of a task an agent
 holds are changed only by that agent's family, the task's creator or an operator, and those of a
@@ -175,7 +176,8 @@ unknown assignee; a change the rule refuses, `done` on a `done` task among them;
 
 - **[M-TASK-6]** `task.create` and `task.update` keep every field they answer `ok` or an id for. A
   call with a field they do not take, a text field that is not text, or `deps` that name an unknown
-  task or lead back to the task itself is refused with the field or task named, and appends nothing.
+  or a `cancelled` task or lead back to the task itself is refused with the field or task named, and
+  appends nothing. An empty string counts as a field that is not given.
 
 ### `task.get` — caller
 Params: `id` (required). Result: as a granted `task.claim`, with `status`, `holder` (label or null)

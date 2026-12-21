@@ -164,6 +164,45 @@ fn a_note_reaches_whoever_is_given_the_task() {
 }
 
 #[test]
+fn a_task_is_put_back_for_the_agent_that_is_named() {
+    let f = fixture("back");
+    let (claude, codex) = ids();
+    let t = new(&f, "x", &[]);
+    let update = |mut p: Value| {
+        (p["agent"], p["id"]) = (json!(claude), json!(t));
+        crate::rpc::call(&f.engine, "task.update", &p)
+    };
+    for (to, holds) in [(codex.as_str(), Some(codex.clone())), ("me", None)] {
+        update(json!({"status": "claimed"})).unwrap();
+        update(json!({"status": "open", "assignee": to})).unwrap();
+        assert_eq!((task(&f, &t).status.as_str(), task(&f, &t).assignee), ("open", holds));
+    }
+    // and nothing is put after a cancelled task: it would never start
+    let gone = new(&f, "gone", &[]);
+    rpc(&f, "task.update", json!({"kind": "human", "id": gone, "status": "cancelled"}));
+    assert!(update(json!({"deps": [gone]})).unwrap_err().contains("is cancelled"));
+    assert!(crate::rpc::call(&f.engine, "task.create", &json!({"agent": claude, "title": "y", "deps": [gone]})).is_err());
+}
+
+/// Work meant for another agent is said to be, waits for nobody by itself, and is the caller's
+/// once it says that it claims it.
+#[test]
+fn a_task_meant_for_another_agent_is_not_yet_theirs() {
+    let f = fixture("meant");
+    let (claude, codex) = ids();
+    let first = new(&f, "first", &[]);
+    let t = rpc(&f, "task.create", json!({"agent": "human", "title": "second", "deps": [first], "assignee": codex}))["id"].as_str().unwrap().to_string();
+    rpc(&f, "task.claim", json!({"agent": claude, "id": first}));
+    let at = Instant::now();
+    let own = tool(&f, "claude", "state_task", json!({"action": "list", "wait_s": 20}));
+    assert!(at.elapsed() < Duration::from_secs(5) && own.contains("waiting would not change that"), "it would wait for itself: {own}");
+    let done = tool(&f, "claude", "state_task", json!({"action": "update", "id": first, "status": "done"}));
+    assert!(done.contains("\"second\" (meant for codex"), "{done}");
+    rpc(&f, "task.update", json!({"agent": claude, "id": t, "status": "claimed"}));
+    assert_eq!(task(&f, &t).assignee, Some(claude));
+}
+
+#[test]
 fn a_task_after_many_others_is_claimed_in_a_short_answer() {
     let f = fixture("many");
     let deps: Vec<String> = (0..40).map(|i| new(&f, &format!("part {i}"), &[])).collect();

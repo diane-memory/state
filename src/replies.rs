@@ -203,6 +203,12 @@ fn release(args: &Value, v: &Value) -> String {
     }
 }
 
+/// Tasks that can be claimed, one a line.
+fn offers(v: &Value, k: &str) -> Vec<String> {
+    let whose = |t: &Value| Some(str(t, "meant_for")).filter(|w| !w.is_empty()).map(|w| format!(" (meant for {w})")).unwrap_or_default();
+    arr(v, k).iter().map(|t| format!("- {} {}{}", str(t, "id"), quote(str(t, "title")), whose(t))).collect()
+}
+
 fn task(args: &Value, v: &Value) -> Result<String, String> {
     let id = str(args, "id");
     Ok(match str(args, "action") {
@@ -213,7 +219,7 @@ fn task(args: &Value, v: &Value) -> Result<String, String> {
             if why.starts_with("no task") {
                 return Err(format!("{why}. state_task action=list shows the tasks there are."));
             }
-            let open: Vec<String> = arr(v, "open").iter().map(|t| format!("- {} {}", str(t, "id"), quote(str(t, "title")))).collect();
+            let open: Vec<String> = offers(v, "open");
             let free = if open.is_empty() { String::new() } else { format!("\nYou can claim:\n{}", rows(open, ROWS).join("\n")) };
             format!("Not claimed: {id} {}.{free}", why.trim_start_matches("task ").trim_end_matches('.'))
         }
@@ -244,7 +250,7 @@ fn task(args: &Value, v: &Value) -> Result<String, String> {
         "update" => {
             let status = if str(args, "status").is_empty() { "updated".into() } else { str(args, "status").replace("open", "open again") };
             let freed = v["locks_released"].as_u64().unwrap_or(0) as usize;
-            let next: Vec<String> = arr(v, "can_start").iter().map(|t| format!("- {} {}", str(t, "id"), quote(str(t, "title")))).collect();
+            let next: Vec<String> = offers(v, "can_start");
             let next = if next.is_empty() { String::new() } else { format!("\nWhat waited for it can start now:\n{}", rows(next, ROWS).join("\n")) };
             format!("{id} is {status}.{}{next}", if freed > 0 { format!(" {} released with it.", plural(freed, "claim")) } else { String::new() })
         }

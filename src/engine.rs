@@ -944,7 +944,7 @@ impl Engine {
                 all.get(&s.family_key(a)).copied().unwrap_or(0)
             };
             for t in s.tasks.values() {
-                let ready = || t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true));
+                let ready = || crate::backlog::undone(s, &t.deps).is_empty();
                 let Some(a) = t.holder().filter(|_| t.status == "claimed" || t.status == "blocked" && ready()) else { continue };
                 if crate::reactor::is_operator(a) || !s.agents.contains_key(a) {
                     continue;

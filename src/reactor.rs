@@ -718,9 +718,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             let st = status.as_deref().unwrap_or_default();
             if st == "done" {
                 for t in s.tasks.values() {
-                    if t.deps.contains(id) && t.status == "blocked" || (t.deps.contains(id) && t.status == "open") {
-                        let ready = t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true));
-                        if ready {
+                    if t.deps.contains(id) && (t.status == "blocked" || t.status == "open") {
+                        if crate::backlog::undone(s, &t.deps).is_empty() {
                             if t.status == "blocked" {
                                 out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: None, note: None, edit: None, by: "reactor".into() });
                             }

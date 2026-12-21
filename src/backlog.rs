@@ -38,14 +38,17 @@ fn named_agent(engine: &Engine, me: &str, name: &str) -> Result<String, String> 
         .ok_or_else(|| format!("no agent {name}: give its id or name from state_overview, or \"me\""))
 }
 
-/// The tasks a task waits for: each must exist, or it would wait for nothing, and none may wait
-/// for the task itself (`id`), or neither would ever start.
+/// The tasks a task waits for: each must exist, or it would wait for nothing, and none may be
+/// cancelled or wait for the task itself (`id`), or it would never start.
 fn check_deps(s: &State, id: &str, deps: &[String]) -> Result<(), String> {
     if let Some(d) = deps.iter().find(|d| !s.tasks.contains_key(*d)) {
         let mut open: Vec<&Task> = s.tasks.values().filter(|t| !matches!(t.status.as_str(), "done" | "cancelled")).collect();
         open.sort_by_key(|t| std::cmp::Reverse(t.created));
         let some: Vec<String> = open.iter().take(8).map(|t| format!("{} {}", t.id, quote_to(&t.title, 60))).collect();
         return Err(format!("no task {}: deps takes the ids that action=create answered{}", crate::words::line(d, 60), if some.is_empty() { ". Create that task first".into() } else { format!(", such as {}", some.join(", ")) }));
+    }
+    if let Some(d) = deps.iter().find(|d| s.tasks[*d].status == "cancelled") {
+        return Err(format!("{d} is cancelled: a task that waits for it would never start. Leave it out of deps"));
     }
     let mut todo: Vec<&str> = deps.iter().map(|d| d.as_str()).collect();
     let mut seen = std::collections::BTreeSet::new();
@@ -61,7 +64,7 @@ fn check_deps(s: &State, id: &str, deps: &[String]) -> Result<(), String> {
 }
 
 /// Which of `deps` are not done yet.
-fn undone<'a>(s: &State, deps: &'a [String]) -> Vec<&'a str> {
+pub(crate) fn undone<'a>(s: &State, deps: &'a [String]) -> Vec<&'a str> {
     deps.iter().filter(|d| s.tasks.get(*d).map(|x| x.status != "done").unwrap_or(false)).map(|d| d.as_str()).collect()
 }
 
@@ -107,9 +110,19 @@ fn can_start(s: &State, t: &Task) -> bool {
     t.status == "open" && undone(s, &t.deps).is_empty()
 }
 
-/// Whether another session works on something the caller might wait for.
+/// A task that can be claimed, as an answer names it: whom it is meant for is told, too.
+fn offer(s: &State, me: &str, t: &Task) -> Value {
+    let mut out = json!({"id": t.id, "title": t.title});
+    if let Some(h) = t.holder().filter(|h| *h != me) {
+        out["meant_for"] = json!(s.agent_label(h));
+    }
+    out
+}
+
+/// Whether another session works on something the caller might wait for. (A task meant for it that
+/// waits for others is not under way: it may wait for the caller's own.)
 fn others_work(s: &State, me: &str) -> bool {
-    s.tasks.values().any(|t| (t.status == "claimed" || t.status == "blocked") && t.holder().map(|h| !s.same_family(h, me)).unwrap_or(false))
+    s.tasks.values().any(|t| (t.status == "claimed" || t.status == "blocked" && undone(s, &t.deps).is_empty()) && t.holder().map(|h| !s.same_family(h, me)).unwrap_or(false))
 }
 
 pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
@@ -142,7 +155,7 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
     })?;
     if ev.is_empty() {
         // what is free now, so the next claim need not be a guess from an old list
-        let open: Vec<Value> = engine.read(|s| sorted(s).into_iter().filter(|t| can_start(s, t)).take(12).map(|t| json!({"id": t.id, "title": t.title})).collect());
+        let open: Vec<Value> = engine.read(|s| sorted(s).into_iter().filter(|t| can_start(s, t)).take(12).map(|t| offer(s, &agent, t)).collect());
         let mut out = json!({"claimed": false, "reason": why});
         if !open.is_empty() {
             out["open"] = json!(open);
@@ -296,10 +309,10 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
         }
     }
     only_known(p, &["id", "title", "detail", "assignee", "status", "deps", "resources", "note"])?;
+    // a task put back is held by nobody, or meant for another agent
     let named = match ps(p, "assignee") {
-        _ if status.as_deref() == Some("open") => Some(String::new()),
-        None => None,
-        Some(a) => Some(named_agent(engine, &agent, a)?),
+        None => (status.as_deref() == Some("open")).then(String::new),
+        Some(a) => Some(named_agent(engine, &agent, a)?).map(|a| if a == agent && status.as_deref() == Some("open") { String::new() } else { a }),
     };
     let edit = TaskEdit {
         title: ps(p, "title").map(|t| t.to_string()),
@@ -316,9 +329,10 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
             return vec![];
         };
         let holder = t.assignee.clone().filter(|a| !a.is_empty());
-        // claiming without naming anyone claims for the caller, unless someone holds it
+        // claiming without naming anyone claims for the caller, unless someone holds it (an open
+        // task is only meant for someone)
         let assignee = match &named {
-            None if status.as_deref() == Some("claimed") && holder.is_none() => Some(agent.clone()),
+            None if status.as_deref() == Some("claimed") && (holder.is_none() || t.status == "open") => Some(agent.clone()),
             n => n.clone(),
         };
         let deps = edit.deps.as_ref().unwrap_or(&t.deps);
@@ -388,7 +402,7 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
     }
     // what waited for it: whoever finished it is the first who is free to go on
     if status.as_deref() == Some("done") {
-        let next: Vec<Value> = engine.read(|s| sorted(s).into_iter().filter(|t| t.deps.contains(&id) && can_start(s, t)).take(12).map(|t| json!({"id": t.id, "title": t.title})).collect());
+        let next: Vec<Value> = engine.read(|s| sorted(s).into_iter().filter(|t| t.deps.contains(&id) && can_start(s, t)).take(12).map(|t| offer(s, &agent, t)).collect());
         if !next.is_empty() {
             out["can_start"] = json!(next);
         }

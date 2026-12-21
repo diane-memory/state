@@ -207,10 +207,10 @@ METHODS = {
     "task.create": m({"title": S}, {"detail": S, "assignee": S, "deps": LIST, "resources": LIST, "note": S, "idem": S}, obj({"id": opt(S), "duplicate": B}), caller=True),
     "task.claim": m({"id": S}, {"note": S}, {"oneOf": [
         obj({"claimed": {"const": True}, **TASK_FULL[0]}, {**TASK_FULL[1], "about": arr()}),
-        obj({"claimed": {"const": False}, "reason": S}, {"open": arr(obj({"id": S, "title": S}))}),
+        obj({"claimed": {"const": False}, "reason": S}, {"open": arr(obj({"id": S, "title": S}, {"meant_for": S}))}),
     ]}, caller=True),
     "task.update": m({"id": S}, {"status": {"enum": ["open", "claimed", "done", "cancelled", "blocked"]}, "assignee": S, "note": S, "title": S, "detail": S, "deps": LIST, "resources": LIST},
-                     obj({"ok": {"const": True}}, {"locks_released": I, "can_start": arr(obj({"id": S, "title": S}))}), caller=True),
+                     obj({"ok": {"const": True}}, {"locks_released": I, "can_start": arr(obj({"id": S, "title": S}, {"meant_for": S}))}), caller=True),
     "task.get": m({"id": S}, None, obj({**TASK_FULL[0], "status": S, "created_by": S}, {**TASK_FULL[1], "holder": opt(S)}), caller=True),
     "task.list": m(None, {"status": S}, arr(ref("Task"))),
     "task.text": m(result=TEXT, caller=True),

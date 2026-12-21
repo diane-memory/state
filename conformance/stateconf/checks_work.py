@@ -114,10 +114,14 @@ def an_update_keeps_what_it_accepts(srv):
     srv.ok("task.update", {"id": t, "detail": "new", "deps": [dep]}, a)
     got = srv.snapshot()["state"]["tasks"][t]
     expect((got["detail"], got["deps"], got["status"]) == ("new", [dep], "blocked"), f"an accepted update was not kept: {got}")
+    srv.ok("task.update", {"id": t, "status": "open", "assignee": b.id}, a)
+    expect(srv.snapshot()["state"]["tasks"][t]["assignee"] == b.id, "a task put back for an agent does not say so")
+    gone = srv.ok("task.create", {"title": srv.uniq("gone")}, a)["id"]
+    srv.ok("task.update", {"id": gone, "status": "cancelled"}, a)
     before = srv.version()
-    for p in [{"id": t, "notes": "lost"}, {"id": t, "note": {"a": 1}}, {"id": t, "deps": ["t" + "z" * 9]}, {"id": dep, "deps": [t]}, {"id": t, "assignee": srv.uniq("nobody")}]:
+    for p in [{"id": t, "deps": [gone]}, {"id": t, "notes": "lost"}, {"id": t, "note": {"a": 1}}, {"id": t, "deps": ["t" + "z" * 9]}, {"id": dep, "deps": [t]}, {"id": t, "assignee": srv.uniq("nobody")}]:
         expect(srv.rpc("task.update", p, a, validate=False).status == 400, f"accepted {p}")
-    for p in [{"title": "x", "deps": ["build"]}, {"title": "x", "notes": "lost"}, {"title": "x", "assignee": srv.uniq("nobody")}]:
+    for p in [{"title": "x", "deps": ["build"]}, {"title": "x", "deps": [gone]}, {"title": "x", "notes": "lost"}, {"title": "x", "assignee": srv.uniq("nobody")}]:
         expect(srv.rpc("task.create", p, a, validate=False).status == 400, f"accepted {p}")
     expect(srv.version() == before, "a refused call appended")
     mine = srv.ok("task.create", {"title": srv.uniq("three"), "assignee": "me"}, b)["id"]

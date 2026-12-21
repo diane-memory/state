@@ -147,6 +147,9 @@
          },
          "title": {
           "type": "string"
+         },
+         "meant_for": {
+          "type": "string"
          }
         },
         "required": [
