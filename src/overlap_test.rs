@@ -225,3 +225,52 @@ fn a_test_that_fails_in_a_shared_folder_names_the_others_edits() {
     assert!(said.contains("not yours: src/list.js") && said.contains("may be why this failed"), "{said}");
     assert!(!failed("ben", "npm test").contains("src/list.js"), "his own edit is not news to him");
 }
+
+#[test]
+fn a_reader_hears_once_that_its_file_changed_until_it_reads_it_again() {
+    let s = shop("reader");
+    s.start("ana", "shop");
+    s.start("ben", "shop");
+    let read = |sid: &str| s.hook(sid, "shop", "PostToolUse", json!({"tool_name": "Read", "tool_input": {"file_path": s.tmp.join("shop/src/app.js").to_string_lossy()}, "tool_response": {}}));
+    let made = || {
+        let me = crate::hooks::agent_id("codex", "ben");
+        s.engine.read(|st| st.notifications.values().filter(|n| n.agent == me && n.kind == "changed").count())
+    };
+    read("ben");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    s.edit("ana", "shop", "src/app.js", "// one");
+    assert_eq!(made(), 1);
+    assert!(s.hook("ben", "shop", "UserPromptSubmit", json!({"prompt": "go on"})).contains("app.js changed since you read it"));
+    // (written to the log directly: hooks fold edits and reads that follow each other within seconds)
+    let app = s.engine.read(|st| st.touches.keys().find(|r| r.ends_with("app.js")).cloned()).unwrap();
+    let touch = |sid: &str, action: &str| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let agent = crate::hooks::agent_id("codex", sid);
+        s.engine.commit(&agent, None, vec![crate::model::Body::Touched { agent: agent.clone(), resource: app.clone(), action: action.into(), worktree: Some(s.dir("shop")), file: None, via: "hook".into() }]).unwrap();
+    };
+    touch("ana", "write");
+    assert_eq!(made(), 1, "he knows, and has not looked since");
+    touch("ben", "read");
+    touch("ana", "write");
+    assert_eq!(made(), 2, "he read it again, and it changed again");
+}
+
+#[test]
+fn a_plan_in_one_folder_is_not_told_to_pull_and_an_overlap_says_what_for() {
+    let s = shop("plan");
+    s.start("ana", "shop");
+    s.start("ben", "shop");
+    s.start("cleo", "w1");
+    let id = |sid: &str| crate::hooks::agent_id("codex", sid);
+    let intend = |sid: &str, text: &str| crate::rpc::call(&s.engine, "intent.set", &json!({"agent": id(sid), "text": text, "resources": ["src/list.js"]})).unwrap();
+    s.edit("ana", "shop", "src/list.js", "// ana");
+    intend("ben", "sort the list");
+    let said = s.pending("ben").join(" ");
+    assert!(said.contains("Others on src/list.js") && said.contains("in this same folder") && !said.contains("Pull"), "{said}");
+    intend("cleo", "drop the list");
+    let said = s.pending("cleo").join(" ");
+    assert!(said.contains("Others on src/list.js") && said.contains("Pull before you push"), "{said}");
+    // the overlap says what the other's change is for
+    let said = s.edit("cleo", "w1", "src/list.js", "// cleo") + &s.pending("ana").join(" ");
+    assert!(said.contains("(doing \"drop the list\") also changed src/list.js on another branch"), "{said}");
+}

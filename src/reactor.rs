@@ -273,10 +273,11 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     out.push(notify(agent, "claim_violation", "high", format!("{} is locked by {owner}{}. Undo your edit or ask them first.", short(resource), because(&c.reason)), vec![resource.clone(), c.id.clone()], format!("c:{key}")));
                 }
                 // 3. agents who read this file before it changed hold an outdated view (a contract
-                //    notice in the same batch replaces this one: same coalescing key)
+                //    notice in the same batch replaces this one: same coalescing key). Said once
+                //    until they read it again, and not to Claude Code, which says so by itself
                 if let Some(ts) = s.touches.get(resource) {
                     for (other, t) in ts {
-                        if other == agent || !live(s, other) || t.last_read == 0 || t.last_read < now - OVERLAP_WINDOW || t.last_write >= t.last_read {
+                        if other == agent || !live(s, other) || t.last_read == 0 || t.last_read < now - OVERLAP_WINDOW || t.last_write >= t.last_read || s.agents.get(other).is_some_and(|a| a.kind == "claude") {
                             continue;
                         }
                         // an edit in another worktree does not change the reader's copy: that is a
@@ -287,8 +288,12 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                                 continue;
                             }
                         }
+                        let key = format!("file:{resource}");
+                        if s.notifications.values().any(|n| n.agent == *other && n.key == key && n.created > t.last_read) {
+                            continue;
+                        }
                         let place = branch_of(s, s.agents.get(agent).and_then(|a| a.worktree.as_deref()));
-                        out.push(notify(other, "changed", "info", format!("{} changed since you read it: {me} edited it {place}.", short(resource)), vec![resource.clone()], format!("file:{resource}")));
+                        out.push(notify(other, "changed", "info", format!("{} changed since you read it: {me} edited it {place}.", short(resource)), vec![resource.clone()], key));
                     }
                 }
                 // 4. a dependency conflict is not closed by an edit alone: the machine that has the
@@ -478,6 +483,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             let mut told = BTreeSet::new();
             for r in resources {
                 // who else is on this file, grouped: one line for the announcer, however many
+                let mut elsewhere = false;
                 let mut on: [(&str, Vec<String>); 3] = [("editing it", vec![]), ("locked it", vec![]), ("plan to change it", vec![])];
                 for (other, how) in agents_on(s, r, now - OVERLAP_WINDOW, now) {
                     if other == *agent || same_family(s, agent, &other) || private_file(s, r) {
@@ -494,13 +500,14 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     }
                     // someone who only read the file is no reason to hold back
                     let slot = match how { "edits" => 0, "claims" => 1, "read" => continue, _ => 2 };
+                    elsewhere |= !one_folder(s, agent, &other, r);
                     if !on[slot].1.contains(&s.agent_label(&other)) {
                         on[slot].1.push(s.agent_label(&other));
                     }
                 }
                 let parts: Vec<String> = on.iter().filter(|(_, who)| !who.is_empty()).map(|(what, who)| format!("{} {what}", few(who))).collect();
                 if !parts.is_empty() {
-                    out.push(notify(agent, "intention", "info", format!("Others on {}: {}. Pull before you push; tell them (state_tell) if you change something they rely on.", short(r), parts.join("; ")), vec![r.clone()], format!("intent-on:{agent}:{r}")));
+                    out.push(notify(agent, "intention", "info", format!("Others on {}: {}. {} tell them (state_tell) if you change something they rely on.", short(r), parts.join("; "), if elsewhere { "Pull before you push;" } else { "They work in this same folder:" }), vec![r.clone()], format!("intent-on:{agent}:{r}")));
                 }
             }
         }

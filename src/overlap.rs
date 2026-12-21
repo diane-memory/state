@@ -5,6 +5,7 @@
 use crate::engine::short;
 use crate::model::*;
 use crate::reactor::few;
+use crate::words::quote_to;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The folder (worktree) where `agent` works on `resource`.
@@ -65,12 +66,25 @@ pub fn same_branch<S: AsRef<str>>(s: &State, to: &str, others: &[S]) -> bool {
     mine.is_some() && others.iter().all(|o| agent_branch(s, o.as_ref()) == mine)
 }
 
+/// What the agent says it is doing: its task, or the work it announced (state_intend).
+fn purpose(s: &State, agent: &str) -> String {
+    if let Some(t) = s.tasks.values().find(|t| t.status == "claimed" && t.assignee.as_deref() == Some(agent)) {
+        return format!(" (on {} {})", t.id, quote_to(&t.title, 80));
+    }
+    let said = s.agents.get(agent).and_then(|a| a.intention.as_ref()).filter(|i| i.source == "declared" && !i.text.is_empty());
+    said.map(|i| format!(" (doing {})", quote_to(&i.text, 80))).unwrap_or_default()
+}
+
 /// What to tell `to` about `others` who also changed a file, and how much it matters. In one folder
 /// there is one copy, which holds everyone's edits. Copies of one branch (everyone pushes to main)
 /// rebase onto each other: pull often, nothing to negotiate. Only branches may have to be merged.
 pub fn overlap_news<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: &str) -> (&'static str, String) {
     let (here, away): (Vec<&str>, Vec<&str>) = others.iter().map(|o| o.as_ref()).partition(|o| one_folder(s, to, o, resource));
-    let names = |who: &[&str]| few(&who.iter().map(|o| s.agent_label(o)).collect::<Vec<_>>());
+    // (what one of them is doing says more than its name; of several, the names are enough)
+    let names = |who: &[&str]| match who {
+        [one] => format!("{}{}", s.agent_label(one), purpose(s, one)),
+        _ => few(&who.iter().map(|o| s.agent_label(o)).collect::<Vec<_>>()),
+    };
     let file = short(resource);
     let mut said = Vec::new();
     let mut severity = "info";
@@ -79,7 +93,7 @@ pub fn overlap_news<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: 
         said.push(format!("{} also changed {file} in this same folder, not committed yet: the file holds their edits and yours. Keep theirs when you write it, and mind them when you commit it.", names(&here)));
     }
     if !away.is_empty() && same_branch(s, to, &away) {
-        said.push(format!("{} also changed {file} in their copy of {}, not pushed yet. Pull (git pull --rebase) before you push: git combines changes to different lines, and only the same lines conflict.", names(&away), agent_branch(s, to).unwrap_or_default()));
+        said.push(format!("{} also changed {file} in their copy of {}, not pushed yet. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", names(&away), agent_branch(s, to).unwrap_or_default()));
     } else if !away.is_empty() {
         severity = "warn";
         said.push(format!("{} also changed {file} on another branch. Git combines changes to different lines; the same lines will conflict in the merge, so agree who changes those.", names(&away)));
