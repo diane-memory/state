@@ -56,8 +56,10 @@ fn said(text: &str) -> Vec<String> {
     let mut in_word = false;
     for (i, ch) in chars.iter().enumerate() {
         let was_word = in_word;
-        in_word = ch.is_alphanumeric() || joins(&chars, i);
-        let word_follows = chars.get(i + 1).is_some_and(|c| c.is_alphanumeric());
+        let next = chars.get(i + 1);
+        let word_follows = next.is_some_and(|c| c.is_alphanumeric());
+        // (".5" is a number too)
+        in_word = ch.is_alphanumeric() || joins(&chars, i) || (*ch == '.' && !was_word && next.is_some_and(|c| c.is_ascii_digit()));
         if in_word {
             if !was_word {
                 // a lone capital A is a name, not an article
@@ -67,11 +69,12 @@ fn said(text: &str) -> Vec<String> {
                 out.last_mut().unwrap().extend(ch.to_lowercase());
             }
         } else if matches!(ch, '-' | '−' | '!') {
-            // a minus or a "not"; not a hyphen, a dash or the end of a sentence
-            if !was_word && word_follows {
+            // a minus or a "not" ("-$5", "!(a)", "!="); not a hyphen, a dash or the end of a sentence
+            let before_something = next.is_some_and(|c| !c.is_whitespace() && c != ch);
+            if !was_word && before_something || *ch == '!' && next == Some(&'=') {
                 out.push(ch.to_string());
             }
-        } else if !ch.is_whitespace() && !".,;:'\"`’‘“”«»()[]{}–—…*_/\\|".contains(*ch) {
+        } else if !ch.is_whitespace() && !".,;:'\"`’‘“”«»()[]{}–—…*_\\|".contains(*ch) {
             out.push(ch.to_string());
         }
     }
@@ -132,8 +135,8 @@ pub struct Hit<'a> {
 }
 
 /// How well each text answers the query (BM25), for those that do. A text that shares only the
-/// query's common words with it, next to one that says it all, is not an answer.
-fn rank(docs: &[&Vec<String>], query: &str) -> Vec<(usize, f64)> {
+/// query's common words with it, next to one that says it all, is only counted.
+fn rank(docs: &[&Vec<String>], query: &str) -> (Vec<(usize, f64)>, usize) {
     let q: std::collections::BTreeSet<String> = tokens(query).into_iter().collect();
     let n = docs.len().max(1) as f64;
     let avg = docs.iter().map(|d| d.len()).sum::<usize>() as f64 / n;
@@ -149,7 +152,8 @@ fn rank(docs: &[&Vec<String>], query: &str) -> Vec<(usize, f64)> {
         }
     }
     let best = scores.iter().cloned().fold(0.0, f64::max);
-    scores.into_iter().enumerate().filter(|(_, s)| *s > 0.0 && *s >= best * 0.2).collect()
+    let (good, weak): (Vec<_>, Vec<_>) = scores.into_iter().enumerate().filter(|(_, s)| *s > 0.0).partition(|(_, s)| *s >= best * 0.2);
+    (good, weak.len())
 }
 
 /// Everything, when that is what was asked for. (A query of words too common to look for finds
@@ -160,17 +164,18 @@ fn everything(query: &str) -> bool {
 
 /// The best notes for a query, or the latest without one, and how many more there are.
 pub fn search<'a>(memories: &[&'a Memory], query: &str, limit: usize, now: Ms) -> (Vec<Hit<'a>>, usize) {
-    let mut hits: Vec<Hit> = if everything(query) {
+    let (mut hits, weak): (Vec<Hit>, usize) = if everything(query) {
         let mut all: Vec<Hit> = memories.iter().map(|m| Hit { memory: m, score: 1.0 }).collect();
         all.sort_by_key(|h| std::cmp::Reverse(h.memory.created));
-        all
+        (all, 0)
     } else {
         let docs: Vec<_> = memories.iter().map(|m| doc_tokens(m)).collect();
-        let mut hits: Vec<Hit> = rank(&docs.iter().map(|d| &**d).collect::<Vec<_>>(), query).into_iter().map(|(i, s)| Hit { memory: memories[i], score: s * prior(memories[i], now) }).collect();
+        let (good, weak) = rank(&docs.iter().map(|d| &**d).collect::<Vec<_>>(), query);
+        let mut hits: Vec<Hit> = good.into_iter().map(|(i, s)| Hit { memory: memories[i], score: s * prior(memories[i], now) }).collect();
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
-        hits
+        (hits, weak)
     };
-    let more = hits.len().saturating_sub(limit);
+    let more = hits.len().saturating_sub(limit) + weak;
     hits.truncate(limit);
     (hits, more)
 }
@@ -179,14 +184,16 @@ pub fn search<'a>(memories: &[&'a Memory], query: &str, limit: usize, now: Ms) -
 pub fn search_decisions<'a>(decisions: &[&'a Decision], query: &str, limit: usize) -> (Vec<&'a Decision>, usize) {
     let mut ds = decisions.to_vec();
     ds.sort_by_key(|d| std::cmp::Reverse(d.created));
+    let mut weak = 0;
     if !everything(query) {
         let doc = |d: &Decision| tokens(&format!("{0} {0} {1} {2} {3} {4}", d.title, d.topic.as_deref().unwrap_or(""), d.choice.as_deref().unwrap_or(""), d.rationale, d.scope.join(" ")));
         let docs: Vec<Vec<String>> = ds.iter().map(|d| doc(d)).collect();
-        let mut hits = rank(&docs.iter().collect::<Vec<_>>(), query);
+        let (mut hits, others) = rank(&docs.iter().collect::<Vec<_>>(), query);
+        weak = others;
         hits.sort_by(|a, b| b.1.total_cmp(&a.1));
         ds = hits.into_iter().map(|(i, _)| ds[i]).collect();
     }
-    let more = ds.len().saturating_sub(limit);
+    let more = ds.len().saturating_sub(limit) + weak;
     ds.truncate(limit);
     (ds, more)
 }
@@ -258,6 +265,11 @@ mod tests {
             ("Use C++", "Use C#"),
             ("Migrate from A to B", "Migrate to A from B"),
             ("Pool size > 10 is safe", "Pool size < 10 is safe"),
+            ("Retry when status != done", "Retry when status = done"),
+            ("Skip it when !(ready)", "Skip it when (ready)"),
+            ("The threshold is .5", "The threshold is 5"),
+            ("A refund is -$5", "A refund is $5"),
+            ("Price is net * 100", "Price is net / 100"),
             ("Do restart the worker after a deploy of the billing service in production", "Do not restart the worker after a deploy of the billing service in production"),
             ("Restart the worker before every deploy of the billing service in production", "Restart the worker after every deploy of the billing service in production"),
             ("Кэш можно сбрасывать", "Кэш не можно сбрасывать"),
@@ -268,6 +280,7 @@ mod tests {
         }
         assert!(same("Don't use the cache", "don’t use cache."));
         assert!(same("Follow-up: ship it!", "follow up — ship it"));
+        assert!(same("**Wait** -- it works!!!", "Wait: (it works!)"));
     }
 
     #[test]
@@ -280,5 +293,9 @@ mod tests {
         assert_eq!(ids("payments retry 5 times"), ["m2", "m1"]);
         assert!(ids("what is this").is_empty() && ids("kB").is_empty());
         assert_eq!((ids("").len(), ids("*").len()), (3, 3));
+        // one that shares only a common word with the query is not shown, but it is counted
+        let many: Vec<Memory> = (0..9).map(|i| mem("p", &format!("Payments topic {i}"), "")).chain([mem("z", "Zebra", "")]).collect();
+        let (hits, more) = search(&many.iter().collect::<Vec<_>>(), "payments zebra", 5, 0);
+        assert_eq!((hits.len(), hits[0].memory.id.as_str(), more), (1, "z", 9));
     }
 }

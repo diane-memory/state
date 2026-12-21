@@ -249,8 +249,8 @@ confirmed instead). Appends `memory_stored` or `memory_confirmed`.
 - **[M-MEM-1]** A new note's id is `m<base36 seq>`; remembering the same title and body again
   answers the same id with `merged: true`.
 - **[M-MEM-4]** Notes whose words differ, or stand in another order, are different notes: a server
-  MUST NOT merge two notes that differ in a number, a single letter, a sign or a negation. (It MAY
-  overlook case, punctuation and articles.)
+  MUST NOT merge two notes that differ in a number, a single letter, a sign, an operator (`!=` and
+  `=`, `*` and `/`) or a negation. (It MAY overlook case, punctuation and articles.)
 
 ### `memory.recall`
 Params: `query`, `limit` (default 8; at most 5 decisions), `all` (include notes and decisions no
@@ -265,7 +265,8 @@ out and is absent when there are none.
 - **[M-MEM-6]** With `brief: true`, an item the caller was recently answered in full MAY come with
   `seen: true` and without `body` (a note) or `rationale`, `topic`, `choice` and `scope` (a
   decision). A query by its id MUST still answer it in full, and so MUST a call without `brief`.
-- **[M-MEM-2]** A live note whose title shares words with the query is found.
+- **[M-MEM-2]** A live note whose title shares words with the query is found, or counted in `more`
+  when others answer the query far better.
 - **[M-MEM-3]** The note's kind is `note_kind` when given, else the deprecated `kind`, else `fact`.
   A server MUST accept both names in 0.1. A client SHOULD send `note_kind`.
 

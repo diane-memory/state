@@ -237,7 +237,7 @@ def memory(srv):
 def opposite_notes_stay_apart(srv):
     a, b = srv.agent(), srv.agent()
     w = srv.uniq("Reactor")
-    for one, other in [("needs pH 6", "needs pH 7"), ("A beats B", "B beats A"), ("effect is +6", "effect is -6"), ("must be stopped before every single refill of the main tank", "must not be stopped before every single refill of the main tank")]:
+    for one, other in [("needs pH 6", "needs pH 7"), ("A beats B", "B beats A"), ("effect is +6", "effect is -6"), ("runs while x != 0", "runs while x = 0"), ("costs -$5", "costs $5"), ("must be stopped before every single refill of the main tank", "must not be stopped before every single refill of the main tank")]:
         r = srv.ok("memory.remember", {"title": f"{w} {one}", "body": f"Seen twice: {one}."}, a)
         r2 = srv.ok("memory.remember", {"title": f"{w} {other}", "body": f"Seen twice: {other}."}, b)
         expect(r2["merged"] is False and r2["id"] != r["id"], f"{one!r} and {other!r} became one note: {r2}")
