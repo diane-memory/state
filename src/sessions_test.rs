@@ -282,8 +282,6 @@ fn the_next_session_hears_what_the_last_one_left() {
     });
 }
 
-/// A subagent hears the decisions and who else is here, not what its own lead does.
-#[test]
 /// A lead that had its subagents write did the work all the same: whoever only looked around after
 /// it does not hide it.
 #[test]
@@ -303,6 +301,8 @@ fn a_lead_that_delegates_is_handed_over() {
     assert!(brief.contains("it was on: \\\"Build the invoice service"), "{brief}");
 }
 
+/// A subagent hears the decisions and who else is here, not what its own lead does.
+#[test]
 fn a_subagent_starts_with_what_is_decided() {
     let f = fixture("subagent-start");
     let e = &f.engine;

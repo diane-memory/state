@@ -67,8 +67,8 @@ pub fn bury(engine: &Engine) {
     }
     {
         let mut live = engine.live.lock().unwrap();
-        // (not one that came back in another process meanwhile, nor one that another hook ends now)
-        gone.retain(|(id, b)| live.processes.get(id).is_some_and(|n| n.process == b.process && n.birth == b.birth));
+        // (not one that came back in another process meanwhile)
+        gone.retain(|(id, b)| live.processes.get(id).is_none_or(|n| n.process == b.process && n.birth == b.birth));
         for (id, _) in &gone {
             live.processes.remove(id);
             live.ran.close(id, crate::model::now_ms());
