@@ -83,6 +83,8 @@ def health(srv):
     expect(r.json["version"] >= srv.version() - 50, f"health version {r.json['version']} far behind the log")
     if srv.profile == "local":
         expect(isinstance(r.json.get("workspaces"), int), f"{r!r}")
+        for k, t in (("build", str), ("pid", int), ("data", str), ("started_by", str)):
+            expect(isinstance(r.json.get(k, t()), t), f"{k} is optional, and a {t.__name__}: {r!r}")
     else:
         anon = http("GET", srv.url + "/v1/health", timeout=5)
         expect(anon.status == 401, f"a workspace's health without a token: {anon!r}")

@@ -2,6 +2,7 @@
 //!
 //!   state up [URL]              start in the background, wire every agent, show what State sees
 //!   state down [--unwire]       stop it (and remove the wiring)
+//!   state status                is it running, who is wired, who was heard from
 //!   state serve                 run the local daemon (HTTP on 127.0.0.1:7777, dashboard at /)
 //!   state serve --cloud         run a server for many workspaces (0.0.0.0:$PORT, /w/<ws>/)
 //!   state serve --upstream URL --token T
@@ -20,6 +21,7 @@
 //!   state version               print the version
 
 mod access;
+mod address;
 mod api;
 mod args;
 mod auth;
@@ -30,6 +32,7 @@ mod chaos;
 mod client;
 mod cloud;
 mod contracts;
+mod daemon;
 mod docs;
 mod deadlock;
 mod edge;
@@ -65,6 +68,7 @@ mod sync;
 mod trial;
 mod syntax;
 mod up;
+mod usage;
 mod view;
 mod wake;
 mod words;
@@ -117,13 +121,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(crate) fn data_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("STATE_DIR") {
-        return PathBuf::from(d);
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".state")
-}
+pub(crate) use address::data_dir;
 
 /// The dashboard, signed in as the human: the key travels in the link's fragment (never sent to
 /// a server or kept in history), and the page trades it for a cookie.
@@ -133,9 +131,21 @@ fn open_dashboard() {
         std::process::exit(1)
     }
     let base = client::base();
+    // the link carries the human's key: only to this machine's own daemon
     if base.starts_with("https://") {
         println!("{base}");
         return;
+    }
+    match daemon::look_at(&base) {
+        daemon::Found::State(h) if h.mine() => {}
+        daemon::Found::Nothing => {
+            eprintln!("State is not running on {base}. Start it: state up");
+            std::process::exit(1)
+        }
+        _ => {
+            eprintln!("What answers on {base} is not the State daemon of this data folder. See `state status`.");
+            std::process::exit(1)
+        }
     }
     let url = format!("{}/#token={}", base.trim_end_matches('/'), localauth::load_or_create(&data_dir()));
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
@@ -230,13 +240,9 @@ fn value(days: f64) {
     println!("  {:>5}%  of what agents read came from State's hooks (since the daemon started)", k["context_share_pct"]);
 }
 
-fn usage() -> ! {
-    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  open    value [DAYS]    watch [--until] [--json] [--every MIN]\n  check [FOLDER] [--base BRANCH] [--all] [--json]\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/one-state/state/tree/main/docs");
-    std::process::exit(2)
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    usage::check(&args);
     match args.first().map(|s| s.as_str()) {
         Some("serve") => {
             let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
@@ -261,18 +267,19 @@ fn main() {
         Some("cloud") => cloud_cli(&args[1..]),
         Some("up") => up::up(&args[1..]),
         Some("down") => up::down(&args[1..]),
+        Some("status") => up::status(),
         Some("version") | Some("--version") | Some("-V") => println!("state {}", env!("CARGO_PKG_VERSION")),
         Some("login") => login(args.get(1).cloned().filter(|a| !a.starts_with("--")), args.iter().any(|a| a == "--all")),
-        Some("join") => join(args.get(1).cloned().unwrap_or_else(|| usage()), args.iter().any(|a| a == "--all")),
+        Some("join") => join(args.get(1).cloned().unwrap_or_else(|| usage::stop("join", "which workspace? it needs a link")), args.iter().any(|a| a == "--all")),
         Some("logout") => logout(args.get(1).cloned()),
         Some("hook") => hook(args.get(1).map(|s| s.as_str()).unwrap_or("claude")),
         Some("mcp") => mcp::serve(args.get(1).map(|s| s.as_str()).unwrap_or("agent")),
         Some("open") => open_dashboard(),
         Some("watch") => watch(&args[1..]),
         Some("check") => trial::run(&args[1..]),
-        Some("value") => value(args.get(1).and_then(|d| d.parse().ok()).unwrap_or(7.0)),
+        Some("value") => value(args.get(1).map(|d| d.parse().unwrap_or_else(|_| usage::stop("value", &format!("not a number of days: {d}")))).unwrap_or(7.0)),
         Some("rpc") => {
-            let method = args.get(1).cloned().unwrap_or_else(|| usage());
+            let method = args.get(1).cloned().unwrap_or_else(|| usage::stop("rpc", "which method?"));
             // the human's own terminal acts as the human; an agent's shell does not
             match localauth::inside_agent() {
                 None => client::act_as_human(localauth::load_or_create(&data_dir())),
@@ -282,7 +289,7 @@ fn main() {
                 }
                 Some(_) => {}
             }
-            let params: serde_json::Value = args.get(2).and_then(|p| serde_json::from_str(p).ok()).unwrap_or(serde_json::json!({}));
+            let params: serde_json::Value = args.get(2).map(|p| serde_json::from_str(p).unwrap_or_else(|e| usage::stop("rpc", &format!("the parameters are not JSON ({e})")))).unwrap_or(serde_json::json!({}));
             match client::rpc(&method, params) {
                 Ok(v) => {
                     if let Some(t) = v.get("text").and_then(|t| t.as_str()) {
@@ -305,7 +312,7 @@ fn main() {
             bench::scale(n(2, 3000), n(3, 10), n(4, 30), n(5, 3000))
         }
         Some("bench") => bench::run(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(20_000)),
-        _ => usage(),
+        _ => usage::stop("", "unknown command"),
     }
 }
 
@@ -481,6 +488,10 @@ fn public_url() -> String {
 }
 
 fn cloud_cli(args: &[String]) {
+    // opening the storage creates it: only for a command that needs it
+    if !matches!(args.first().map(|s| s.as_str()), Some("init" | "token" | "list" | "tokens" | "revoke")) {
+        usage::stop("cloud", "what should it do?")
+    }
     let mut acc = match cloud::Accounts::open(&data_dir(), std::env::var("DATABASE_URL").ok().filter(|u| u.starts_with("postgres")).as_deref()) {
         Ok(a) => a,
         Err(e) => {
@@ -504,7 +515,7 @@ fn cloud_cli(args: &[String]) {
             println!("remote MCP {base}/w/{ws}/mcp   (Authorization: Bearer <agent token>)");
         }
         Some("token") => {
-            let (Some(ws), Some(name)) = (args.get(1), args.get(2)) else { usage() };
+            let (Some(ws), Some(name)) = (args.get(1), args.get(2)) else { usage::stop("cloud", "a workspace or a name is missing") };
             let role = args.get(3).map(|s| s.as_str()).unwrap_or("agent");
             println!("{}", acc.create_token(ws, name, role).unwrap_or_else(|e| fail(e)));
         }
@@ -514,7 +525,7 @@ fn cloud_cli(args: &[String]) {
             }
         }
         Some("tokens") => {
-            let Some(ws) = args.get(1) else { usage() };
+            let Some(ws) = args.get(1) else { usage::stop("cloud", "a workspace or a name is missing") };
             let when = |ms: i64| if ms == 0 { "-".to_string() } else { format!("{}d ago", (crate::model::now_ms() - ms) / 86_400_000) };
             println!("id\tname\trole\tcreated\tlast used\tstatus");
             for t in acc.list_tokens(ws).unwrap_or_else(|e| fail(e)) {
@@ -524,14 +535,14 @@ fn cloud_cli(args: &[String]) {
             }
         }
         Some("revoke") => {
-            let (Some(ws), Some(id)) = (args.get(1), args.get(2)) else { usage() };
+            let (Some(ws), Some(id)) = (args.get(1), args.get(2)) else { usage::stop("cloud", "a workspace or a name is missing") };
             match acc.revoke_token(ws, id) {
                 Ok(0) => fail("no active token with that id or name".to_string()),
                 Ok(n) => println!("revoked {n} token(s); a running server stops honouring them within a minute"),
                 Err(e) => fail(e),
             }
         }
-        _ => usage(),
+        _ => usage::stop("cloud", "what should it do?"),
     }
 }
 
@@ -630,7 +641,8 @@ fn serve(cfg: hub::Config) {
             std::process::exit(1)
         }
     };
-    let addr = std::env::var("STATE_ADDR").unwrap_or_else(|_| "127.0.0.1:7777".into());
+    let addr = address::listen();
+    daemon::identity();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
     let handle = rt.handle().clone();
     let spaces: Vec<hub::Space> = cfg.workspaces.iter().filter_map(|(u, c)| open_space(u, c, &handle)).collect();

@@ -24,7 +24,8 @@ It does everything in one go and prints what it did:
 
 It only adds its own entries to agent configs (other hooks and MCP servers stay) and keeps a
 `.before-state` copy of each file the first time it changes it. Codex asks you once to approve the
-new hooks (`/hooks` in its TUI). `state up --dry-run` shows what it would do; `state down` stops
+new hooks (`/hooks` in its TUI). `state status` says later whether it works: is the daemon up, who is
+wired, who was heard from. `state up --dry-run` shows what it would do; `state down` stops
 the daemon and `state down --unwire` also removes the wiring.
 
 ### Without `state up`

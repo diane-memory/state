@@ -443,11 +443,7 @@ pub fn run(args: &[String]) {
             "--base" => base = it.next().cloned(),
             "--all" => all = true,
             "--json" => as_json = true,
-            x if !x.starts_with('-') => dir = x.to_string(),
-            x => {
-                eprintln!("unknown option {x}\nusage: state check [FOLDER] [--base BRANCH] [--all] [--json]");
-                std::process::exit(2)
-            }
+            x => dir = x.to_string(),
         }
     }
     match check(Path::new(&dir), base.as_deref(), all) {

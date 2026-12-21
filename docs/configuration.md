@@ -11,7 +11,7 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `STATE_DIR` | local, cloud, edge | `~/.state` (`/data` in the Docker image) | Data directory. |
 | `STATE_BIN` | install script | `~/.local/bin` | Where `install.sh` puts `state` and `state-hook`. |
 | `HOME` | local, edge | `.` if unset | Used to find `~/.state`. |
-| `STATE_ADDR` | local, cloud, edge | `127.0.0.1:7777`; cloud: `0.0.0.0:$PORT` | Address to listen on. |
+| `STATE_ADDR` | local, cloud, edge, hook | `127.0.0.1:7777`; cloud: `0.0.0.0:$PORT` | Address to listen on, and where hooks, MCP servers and the CLI look for the daemon unless `STATE_URL` is set. `state up` remembers it in `~/.state/addr` for those that do not see the variable. |
 | `PORT` | cloud | `8080` | Port of the server (also used to print links and by the image health check). |
 | `DATABASE_URL` | cloud | unset (SQLite) | Postgres URL (must start with `postgres`). Holds accounts and all workspace logs. |
 | `STATE_PUBLIC_URL` | cloud | `http://localhost:$PORT` | Public address used in printed links, join commands and device-login links. Without it the server uses the request's `Host`. |
@@ -26,7 +26,7 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `STATE_UPSTREAM` | edge | saved connections | Workspace URL to send every repository to, saving nothing (same as `--upstream`). |
 | `STATE_TOKEN` | edge, hook | saved connections | Workspace token: for `state serve` as an edge, and for hook and `state rpc` clients talking straight to a server. |
 | `STATE_CLOUD_URL` | `state login` | none | Server URL for `state login` when no argument is given. |
-| `STATE_URL` | hook | `http://127.0.0.1:7777` | Server the hook client, `state rpc` and the MCP bridge talk to. Set to `https://…/w/<ws>` to send straight to a cloud workspace. |
+| `STATE_URL` | hook | this machine's daemon (`STATE_ADDR`) | Server the hook client, `state rpc` and the MCP bridge talk to. Set to `https://…/w/<ws>` to send straight to a cloud workspace. |
 | `STATE_DISABLE` | hook | unset | `1` makes the hook do nothing. |
 | `STATE_DEBUG` | hook | unset | If set, hook handling prints debug output. |
 | `STATE_LOCKS` | local, edge | `block` | `block`: an edit (or a shell command that visibly writes) to a file another session locked is refused. `warn`: it goes through with a warning, and a problem is opened for both. The older `STATE_STRICT=0` means `warn`. Locks bind only on what git cannot merge (migrations, lockfiles, generated and binary files, non-file resources); on code they are advisory. `all`: locks on code bind too. |
@@ -75,6 +75,7 @@ On a machine (local daemon or edge):
   state.db        coordination log and snapshots of the local daemon
   traces.db       raw activity telemetry, kept separate from the log
   config.json     saved connections (mode 0600): see below
+  addr            the daemon's address, when it is not 127.0.0.1:7777
   operator.token  the human's key to this daemon (mode 0600): see Security
   edge/<hash>/    one folder per connected workspace (hash of its URL)
                   holds the edge's replica data and outbox.db, the unsent-batches queue

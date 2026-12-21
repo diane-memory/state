@@ -320,6 +320,8 @@ starting with `-`.
   durable version (LOG-10) and `skipped_events` counts events the server could not decode at
   start (LOG-3). It MAY add `failed_steps`: steps it could not record since it started (LOG-4).
   *(local)* It needs no credential and adds `workspaces` (how many it serves).
+  *(local)* It MAY also say which daemon this is, for tools on the same machine: `build` (a string
+  that differs between builds), `pid`, `data` (an opaque name of its data folder), `started_by`.
   *(cloud)* It needs a token of the workspace (401 without one, as for RPC). The cloud's
   server-wide `GET /healthz` (`{"ok": true, "protocol", "workspaces_open", "skipped_events",
   "storage"}`) stays for the server's operators and is *deprecated* as the protocol's health: a

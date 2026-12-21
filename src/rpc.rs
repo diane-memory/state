@@ -158,6 +158,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                     if !bodies.is_empty() {
                         let _ = engine.commit("git", None, bodies);
                     }
+                    // on the dashboard's Branches page before any agent comes
+                    engine.request_scan(&i.toplevel);
                     wts.push(json!({"branch": i.branch, "path": i.toplevel}));
                 }
             }

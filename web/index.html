@@ -789,7 +789,7 @@ function home() {
   ${later.length ? `<details class="later"${store.get("later-open", false) ? " open" : ""}><summary>Can wait <span class="n">${later.length}</span><span class="faint small"> · uncommitted work, notes to re-check, and problems on branches nobody has touched for hours</span></summary>${later.map(inboxItem).join("")}</details>` : ""}
 
   <h2>Agents <span class="n">${agents.length}</span></h2>
-  ${agents.length ? couplingMap(agents) + `<div class="agents" style="margin-top:10px">${agents.map(agentCard).join("")}</div>` : `<div class="empty">No agents yet. Start Claude Code or Codex in a repository wired with <span class="mono">state install</span>.</div>`}
+  ${agents.length ? couplingMap(agents) + `<div class="agents" style="margin-top:10px">${agents.map(agentCard).join("")}</div>` : `<div class="empty">No agents yet. Start Claude Code or Codex in a project: <span class="mono">state up</span> has wired them, and <span class="mono">state status</span> says whether that worked.</div>`}
 
   <h2>Tell the agents</h2>
   <div class="compose">

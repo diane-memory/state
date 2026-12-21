@@ -5,9 +5,7 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-pub fn base() -> String {
-    std::env::var("STATE_URL").unwrap_or_else(|_| "http://127.0.0.1:7777".into())
-}
+pub use crate::address::base;
 
 /// `http://host:port/w/ws` → ("host:port", "/w/ws")
 pub fn split(url: &str) -> (String, String) {
@@ -103,7 +101,7 @@ pub fn rpc(method: &str, params: serde_json::Value) -> Result<serde_json::Value,
 
 pub fn rpc_timeout(method: &str, params: serde_json::Value, ms: u64) -> Result<serde_json::Value, String> {
     let body = serde_json::json!({"method": method, "params": params}).to_string();
-    let out = post("/v1/rpc", body.as_bytes(), ms).ok_or("state daemon is not reachable (run `state serve`)")?;
+    let out = post("/v1/rpc", body.as_bytes(), ms).ok_or_else(|| format!("State does not answer on {} (`state up` starts it, `state status` says more)", base()))?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
     if v["ok"].as_bool() == Some(true) {
         Ok(v["result"].clone())

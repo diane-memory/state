@@ -2,7 +2,9 @@
 
 `state` is one binary for every role: the local daemon, a server for many workspaces, an edge of a
 cloud workspace, the MCP server and the hook command. `state-hook` is a tiny separate binary that
-agents run on every tool call. Run `state` with no arguments for a short summary.
+agents run on every tool call. Run `state` with no arguments for a short summary, and
+`state help COMMAND` (or `state COMMAND --help`) for one command. A word or an option a command
+does not know stops it before it does anything.
 
 ## Starting
 
@@ -11,7 +13,7 @@ agents run on every tool call. Run `state` with no arguments for a short summary
 The one command to start: runs the daemon in the background (a login service on macOS and Linux;
 `--no-service` for a plain background process), wires every agent it finds on this machine
 globally (Claude Code and Codex: hooks + MCP `state`, plus `state-operator` for your own
-Claude Code or Codex; Antigravity and Grok Build: hooks + MCP), scans the repository in the current folder and prints what it
+Claude Code or Codex, unless `--no-operator`; Antigravity and Grok Build: hooks + MCP), scans the repository in the current folder and prints what it
 sees. With `URL` it first connects this machine to a workspace on that server (`state login`, or
 `state join` for a link with `#token=`) and shares the current repository with it; `--all` shares
 every repository. It prints where this repository goes and every workspace with its repositories.
@@ -20,10 +22,20 @@ nothing. Agent configs are only extended: everything else in them keeps its orde
 and each file gets a `.before-state` copy the first time. A file that is not plain JSON is left
 alone, and `state up` says that this agent has no hooks.
 
+If another program holds the port, it says so and changes nothing. `STATE_ADDR=127.0.0.1:7788 state
+up` picks another address and remembers it (`~/.state/addr`), so hooks, MCP servers and later
+commands find it. After an upgrade, `state up` restarts the daemon with the new build.
+
+### `state status`
+
+Is it working: whether the daemon runs and is this build, which agents are wired and what is
+missing, and which agents it has heard from, the last one and when. Exits with 1 when it does not run.
+
 ### `state down [--unwire]`
 
-Stops the daemon and removes the login service. `--unwire` also removes State's hooks and MCP
-entries from the agents' configs (and only those).
+Stops the daemon and removes the login service. A daemon you started yourself with `state serve` is
+yours to stop: it says so and exits with 1. `--unwire` also removes State's hooks and MCP
+entries from the agents' configs (and only those), and says what it could not remove.
 
 ## Running
 

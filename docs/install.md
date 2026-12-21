@@ -79,29 +79,30 @@ cp target/release/state target/release/state-hook ~/.local/bin/
 ```bash
 state version
 command -v state state-hook
-state serve
+state up
+state status
 ```
 
-`state serve` prints the address and the data folder, for example `state daemon on http://127.0.0.1:7777`. In a second terminal:
-
-```bash
-state rpc state.snapshot
-```
-
-It prints the current state as JSON. `state open` opens the dashboard, signed in as you.
+`state status` says whether the daemon runs, which agents are wired and which it has heard from.
+`state open` opens the dashboard, signed in as you.
 
 ## Uninstall
 
-Remove the two binaries and the data folder:
+First stop the daemon and take State out of the agents' configs, then remove the two binaries and the data folder:
 
 ```bash
+state down --unwire
 rm ~/.local/bin/state ~/.local/bin/state-hook
 rm -rf ~/.state
 ```
 
 `~/.state` holds the event log, snapshots and wake logs. If you set `STATE_DIR`, remove that folder instead.
 
-Repositories you wired with `state install` keep their files: the hooks in `.claude/settings.json`, the `state` entry in `.mcp.json` and `.codex/hooks.json`. Remove those by hand. Hooks never block an agent: when the daemon or the binary is missing, they do nothing.
+`state down --unwire` removes the login service and State's entries in `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.cursor/hooks.json`, `~/.cursor/mcp.json`, `~/.gemini/config/hooks.json` and `~/.gemini/config/mcp_config.json`, and the MCP servers `state` and `state-operator` of Claude Code and Codex. It prints what it removed and what is left to you. The `.before-state` copies beside those files, from before State first changed them, stay: delete them when you like.
+
+Repositories you wired with `state install` keep their files: the hooks in `.claude/settings.json`, the `state` entry in `.mcp.json` and `.codex/hooks.json`. Remove those by hand.
+
+Do this before you delete the binaries. While the daemon is stopped, hooks do nothing; with the binary gone, the shell that runs them reports "not found" on every step.
 
 ## Next
 

@@ -4,7 +4,7 @@ Agents do not message each other. Each one changes the shared state, and State t
 
 ## Claude Code
 
-Claude Code connects in two ways, both set up by `state install /path/to/repo`:
+Claude Code connects in two ways, both set up by `state up` (or, for one repository, `state install /path/to/repo`):
 
 - **Hooks.** On session start, each prompt, each tool call and session end, Claude Code calls `state-hook`. State records what happened and hands back news and warnings. A hook never blocks the agent: if the daemon is down or slow, it does nothing.
 - **MCP.** The `state` server (`state mcp claude`) gives the agent the `state_*` tools: sync, claim, task, decide, remember and so on. See the [MCP reference](mcp.md).
@@ -13,8 +13,8 @@ Several sessions in one folder are separate agents: State ties each session's to
 
 ## Codex
 
-- **Hooks.** `state install` writes `.codex/hooks.json`. Approve the hooks once in the Codex TUI with `/hooks`.
-- **MCP.** Add the server once per machine:
+- **Hooks.** `state up` writes `~/.codex/hooks.json` (`state install`: the repository's `.codex/hooks.json`). Approve the hooks once in the Codex TUI with `/hooks`.
+- **MCP.** `state up` adds the server too. By hand, once per machine:
 
 ```bash
 codex mcp add state -- state mcp codex
