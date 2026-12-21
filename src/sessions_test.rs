@@ -244,6 +244,8 @@ fn the_next_session_hears_what_the_last_one_left() {
     let p = Proc::new();
     let (one, brief) = begin(e, "one", &f.a, &p.id(), "Do the job in JOB.md with these changes:\n- the discount is capped at 12%, not 20\n- invoices start at INV-1000");
     assert!(!brief.contains("worked in this folder"), "{brief}");
+    // (one that was refused is no step of its plan)
+    step(e, "one", &f.a, &p.id(), json!({"hook_event_name": "PostToolUseFailure", "tool_name": "TaskCreate", "tool_input": {"subject": "Refused"}, "error": "InputValidationError"}));
     let step = |sid: &str, tool: &str, input: Value, resp: Value| step(e, sid, &f.a, &p.id(), json!({"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": input, "tool_response": resp}));
     for (id, what) in [("1", "Read the job"), ("2", "Totals"), ("3", "Discounts")] {
         step("one", "TaskCreate", json!({"subject": what, "description": "…"}), json!({"task": {"id": id, "subject": what}}));

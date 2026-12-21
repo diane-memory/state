@@ -1125,7 +1125,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                     engine.request_scan(&i.toplevel);
                 }
             }
-            if tool == "TaskCreate" || tool == "TaskUpdate" {
+            if failure.is_some() {
+                // (a plan that was refused is no plan)
+            } else if tool == "TaskCreate" || tool == "TaskUpdate" {
                 plan_step(engine, &crate::callers::session_agent(engine, &agent), &tool, &input, &resp);
             } else if let Some(plan) = plan_items(&input) {
                 bodies.push(Body::Intention { agent: agent.clone(), text: String::new(), resources: vec![], source: "plan".into(), plan });

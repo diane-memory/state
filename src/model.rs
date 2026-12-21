@@ -246,12 +246,12 @@ pub enum Body {
         #[serde(default)]
         detail: String,
     },
-    /// Hide an attention item until a time.
     /// More of what the human asked an agent than its goal says (never sent to a cloud workspace).
     Asked {
         agent: String,
         text: String,
     },
+    /// Hide an attention item until a time.
     Snoozed {
         id: String,
         until: Ms,
