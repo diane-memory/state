@@ -616,8 +616,13 @@ fn a_key_in_a_signature_is_redacted_and_its_types_are_not() {
         ("def f(a, password='hunter2-hunter2', b=1)".into(), "def f(a, password='[redacted]', b=1)"),
         ("function f(q = 'it\\'s', password = 'hunter2-hunter2')".into(), "function f(q = 'it\\'s', password = '[redacted]')"),
         ("def f(secret: str = \"abcdefgh1\")".into(), "def f(secret: str = \"[redacted]\")"),
+        ("answer GET /me: { id: 'u1', password: 'hunter2-hunter2' }".into(), "answer GET /me: { id: 'u1', password: '[redacted]' }"),
+        ("answer GET /me: {\"api_key\": \"hunter2-hunter2\", \"kind\": \"hunter2-hunter2\"}".into(), "answer GET /me: {\"api_key\": \"[redacted]\", \"kind\": \"hunter2-hunter2\"}"),
     ];
     for (s, want) in gone {
         assert_eq!(crate::secrets::redact_signature(&s), want);
     }
+    // a long answer is cut, maybe inside a key
+    let cut = crate::secrets::redact_signature(&format!("answer GET /me: {{ id: '1', key: '{}… #12ab", &key[..30]));
+    assert_eq!(cut, "answer GET /me: { id: '1', key: '[redacted]… #12ab");
 }
