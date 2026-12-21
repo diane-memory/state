@@ -395,6 +395,21 @@ fn a_dependency_problem_closes_when_the_file_is_fine() {
     edit(&f, "codex", "web/src/page.ts", "import { countUsers } from './count';\ncountUsers();\n");
     let (status, note) = heard(&f).1.unwrap();
     assert!(status == "resolved" && note.contains("no longer uses that file"), "{status} {note}");
+    // the module moves: the page keeps the names and takes them from the new place
+    let all = "export function loadUser(id: string): User {}\nexport function countUsers(): number {}\n";
+    let f = users_and_page("moved", "import { countUsers } from '../../server/users';\ncountUsers();\n");
+    edit(&f, "claude", "server/people.ts", all);
+    std::fs::remove_file(Path::new(&f.a).join("server/users.ts")).unwrap();
+    let mut scan = crate::git::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    assert_eq!(heard(&f).1.expect("a problem").0, "open");
+    std::fs::rename(Path::new(&f.u).join("server/users.ts"), Path::new(&f.u).join("server/people.ts")).unwrap();
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "codex", "web/src/page.ts", "import { countUsers } from '../../server/users';\ncountUsers( );\n");
+    assert_eq!(heard(&f).1.unwrap().0, "open", "the import leads nowhere now");
+    edit(&f, "codex", "web/src/page.ts", "import { countUsers } from '../../server/people';\ncountUsers();\n");
+    let (status, note) = heard(&f).1.unwrap();
+    assert!(status == "resolved", "{status} {note}");
     // its copy gets the change, and what State cannot tell from names is left to the tests there
     let f = users_and_page("pulled", "import * as u from '../../server/users';\nu.countUsers(...all); u.loadUser('1');\n");
     let new = "export function loadUser(id: string): User {}\nexport function countUsers(org: string, since: Date): number {}\n";

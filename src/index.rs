@@ -1423,12 +1423,18 @@ impl Index {
 
     /// Whether a text that `has` names uses the name `n` of `res`, maybe under the one a file that
     /// hands it on gives it (`export { load as get } from './user'`). `n` as `contracts::names`
-    /// writes it: `load`, `load(`, `User{`, `impl User`.
-    pub fn uses_name(&self, res: &str, n: &str, has: &dyn Fn(&str) -> bool) -> bool {
+    /// writes it: `load`, `load(`, `User{`, `impl User`. A name that `file`, the text's own,
+    /// imports from elsewhere is not that of `res`, unless the text reaches into something for it.
+    pub fn uses_name(&self, res: &str, file: Option<&FileInfo>, n: &str, has: &dyn Fn(&str) -> bool) -> bool {
         let path = path_of(res);
         let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
         let name = n.trim_start_matches("impl ").trim_end_matches(|c| !word(c));
         let renamed = |(here, there): (&String, &String)| there == name && here != there && has(&n.replacen(name, here, 1));
+        let from_here = |p: &String| p == path || self.any_version(&file_res(repo_of(res), p)).any(|f| f.passes.contains_key(path));
+        let mut takes = file.into_iter().flat_map(|f| &f.uses).filter(|(_, names)| names.contains(name)).map(|(p, _)| from_here(p)).peekable();
+        if takes.peek().is_some() && !takes.any(|here| here) {
+            return has(&format!(".{name}"));
+        }
         has(n) || self.importers.get(res).into_iter().flat_map(|m| m.keys()).flat_map(|r| self.any_version(r)).filter_map(|f| f.passes.get(path)).flatten().any(renamed)
     }
 

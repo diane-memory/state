@@ -1028,7 +1028,7 @@ fn concerned(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient:
     let wt = s.agents.get(recipient).and_then(|a| a.worktree.clone()).unwrap_or_default();
     let Some(f) = idx.get(dep, &wt) else { return true };
     let imports = via.starts_with("imports") || f.imports.iter().any(|i| res.split_once('/').is_some_and(|(_, p)| p == i));
-    crate::contracts::concerns(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, n, &|n| f.has(n)), imports })
+    crate::contracts::concerns(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), imports })
 }
 
 /// For a change made in another copy: what brings it into the recipient's, and where to see it.

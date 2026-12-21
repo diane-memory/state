@@ -492,7 +492,7 @@ fn calls(text: &str, f: &str) -> Option<Vec<usize>> {
 
 /// Check a dependent file's text against what a change asks: (verdict, evidence).
 pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
-    let (mut wrong, mut unknown, mut right) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let (mut wrong, mut unknown, mut right, mut apart) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let has = |n: &str| (uses.has)(n);
     for a in asks {
         let (verb, user) = match a.users.first().map(|u| u.as_str()).unwrap_or("") {
@@ -503,7 +503,7 @@ pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
         match &a.what {
             What::Drop(n) if uses.uses(n) => wrong.insert(format!("still uses `{n}`")),
             What::Drop(n) => right.insert(format!("no longer uses `{n}`")),
-            _ if !uses.concerned(a) => right.insert(format!("does not {verb} `{user}`")),
+            _ if !uses.concerned(a) => apart.insert(format!("does not {verb} `{user}`")),
             What::Give(n) if has(n) => right.insert(format!("now uses `{n}`")),
             What::Give(n) => wrong.insert(format!("does not use `{n}` yet")),
             What::Call(min, max) if !user.is_empty() => match calls(text, user) {
@@ -521,7 +521,7 @@ pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
     } else if !unknown.is_empty() {
         ("unknown", unknown)
     } else {
-        ("ok", right)
+        ("ok", if right.is_empty() { apart } else { right })
     };
     (verdict.into(), if asks.is_empty() { "the change asks nothing of it".into() } else { why.into_iter().collect::<Vec<_>>().join("; ") })
 }

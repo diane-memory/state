@@ -538,7 +538,10 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
         };
         let linked = linked || engine.read(|s| s.edges.iter().any(|e| e.from == *dep && e.to == *changed));
         // the copy came to have the change (a pull, a merge)
-        let pulled = cc.worktree.as_deref() != Some(info.toplevel.as_str()) && mine.is_some_and(|f| cc.added.iter().all(|l| f.exports.contains(l)) && !cc.removed.iter().any(|l| f.exports.contains(l)));
+        let pulled = cc.worktree.as_deref() != Some(info.toplevel.as_str()) && match &mine {
+            Some(f) => cc.added.iter().all(|l| f.exports.contains(l)) && !cc.removed.iter().any(|l| f.exports.contains(l)),
+            None => cc.exports.is_empty(),
+        };
         let (verdict, evidence) = if changed == dep {
             if !pulled {
                 continue;
@@ -552,10 +555,10 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
             });
             let calls = |p: &str| file.as_ref().map(|f| f.api_used.contains(p)).unwrap_or_else(|| text.contains(p));
             let idx = engine.index.read().unwrap();
-            let uses = Uses { has: &|n| if n.starts_with('/') { calls(n) } else { idx.uses_name(changed, n, &|n| has.contains(n)) }, imports };
+            let uses = Uses { has: &|n| if n.starts_with('/') { calls(n) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, imports };
             match check(&asks, &text, &uses) {
                 (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
-                (v, _) if v != "ok" && !linked => ("ok".into(), "it no longer uses that file".into()),
+                (v, _) if v != "ok" && !linked && mine.is_some() => ("ok".into(), "it no longer uses that file".into()),
                 found => found,
             }
         };
