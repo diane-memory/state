@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>State</title>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#111111">
 <style>
 :root {
   --bg: #ffffff; --side: #f7f7f5; --hover: #efefed; --soft: #f7f7f5; --soft2: #f1f1ef;
@@ -41,6 +46,7 @@ a { color: inherit; }
 nav { width: 240px; flex: none; background: var(--side); padding: 12px 8px 16px; position: sticky; top: 0; height: 100vh; overflow-y: auto; display: flex; flex-direction: column; }
 .ws { display: flex; align-items: center; gap: 8px; padding: 4px 10px 10px; font-weight: 600; min-width: 0; }
 .mark { width: 20px; height: 20px; border-radius: 4px; background: var(--text); color: var(--bg); display: grid; place-items: center; font-size: 12px; font-weight: 600; flex: none; }
+.mark svg { width: 100%; height: 100%; display: block; }
 .mark.p { background: var(--soft2); color: var(--text); border: 1px solid var(--line); }
 .ws .ws-name { margin-left: 2px; font-weight: 400; font-size: 12px; color: var(--faint); cursor: pointer; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws .ws-name:hover { color: var(--text); }
@@ -472,7 +478,7 @@ function renderNav() {
   const attOf = id => S.attention.filter(x => needs(x) && (x.agents || []).includes(id)).length;
   const notifyOn = store.get("notify", false);
   document.getElementById("nav").innerHTML = `
-    <div class="ws"><span class="mark">S</span>State${SPACES.length > 1 && space ? ` <a class="ws-name" id="switch" title="Switch workspace or project (P)">${esc(space.name)}</a>` : ""}<button class="collapse" id="fold" title="Hide sidebar (⌘\\)" aria-label="Hide sidebar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10 4 6 8l4 4"/></svg></button></div>
+    <div class="ws"><span class="mark"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="currentColor" d="M324.5 193C309.2 170.5 288.1 158.1 260.6 158C244.9 158.1 222.7 159.7 209.2 168.6C203.8 172.4 202 175.5 202 182C202.1 191.4 203.7 197.3 210.6 203.9C223.8 216.3 248.1 224.9 265 230.4C314 246.5 370.6 269.7 371 330C370.7 356.9 357.2 377 333.7 389.5C310.2 401.6 282 403.9 256 404C211.7 403.9 166 391.6 141 352.1L183.4 325.6C198.2 348.9 230.7 353.9 256 354C271.8 353.9 294.1 352.3 307.7 343.4C313.2 339.6 315 336.5 315 330C314.9 322.1 312.6 318.3 306.6 313.1C291.6 300.5 265.4 291.6 247 285.6C194.9 268.5 146.3 244 146 182C146.3 155.1 159.7 135.1 183.1 122.5C206.6 110.4 234.6 108.1 260.6 108C304.9 108.2 341.2 128.6 366 165.1Z"/></svg></span>State${SPACES.length > 1 && space ? ` <a class="ws-name" id="switch" title="Switch workspace or project (P)">${esc(space.name)}</a>` : ""}<button class="collapse" id="fold" title="Hide sidebar (⌘\\)" aria-label="Hide sidebar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10 4 6 8l4 4"/></svg></button></div>
     <div class="search" id="open-pal">Search & commands<kbd>⌘K</kbd></div>
     ${PAGES.map(([id, label]) => `<a class="${route.page === id ? "on" : ""}" data-p="${id}">${label}<span class="count ${id === "home" && att ? "hot" : ""}">${counts[id] ?? ""}</span></a>`).join("")}
     ${projs.length > 1 ? `<div class="group">Projects</div>${projRows(projs)}` : ""}
@@ -536,7 +542,7 @@ function drawSwitcher() {
   items.forEach((x, i) => {
     if (x.kind !== last && (x.kind === "ws" || x.id)) { html += `<div class="lbl">${x.kind === "ws" ? "Workspaces" : "Projects"}</div>`; }
     last = x.kind;
-    const mark = x.kind === "ws" ? `<span class="mark p">${esc(x.name.slice(0, 1).toUpperCase())}</span>` : x.id ? `<span class="mark p">${esc(x.name.slice(0, 1).toUpperCase())}</span>` : `<span class="mark">S</span>`;
+    const mark = x.kind === "ws" ? `<span class="mark p">${esc(x.name.slice(0, 1).toUpperCase())}</span>` : x.id ? `<span class="mark p">${esc(x.name.slice(0, 1).toUpperCase())}</span>` : `<span class="mark"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="currentColor" d="M324.5 193C309.2 170.5 288.1 158.1 260.6 158C244.9 158.1 222.7 159.7 209.2 168.6C203.8 172.4 202 175.5 202 182C202.1 191.4 203.7 197.3 210.6 203.9C223.8 216.3 248.1 224.9 265 230.4C314 246.5 370.6 269.7 371 330C370.7 356.9 357.2 377 333.7 389.5C310.2 401.6 282 403.9 256 404C211.7 403.9 166 391.6 141 352.1L183.4 325.6C198.2 348.9 230.7 353.9 256 354C271.8 353.9 294.1 352.3 307.7 343.4C313.2 339.6 315 336.5 315 330C314.9 322.1 312.6 318.3 306.6 313.1C291.6 300.5 265.4 291.6 247 285.6C194.9 268.5 146.3 244 146 182C146.3 155.1 159.7 135.1 183.1 122.5C206.6 110.4 234.6 108.1 260.6 108C304.9 108.2 341.2 128.6 366 165.1Z"/></svg></span>`;
     const meta = x.kind === "ws" ? esc(x.url ? x.url.replace(/^https?:\/\//, "") : "this machine") : x.urgent ? `<span class="hot">${x.urgent} need${x.urgent === 1 ? "s" : ""} you</span>` : x.active ? `${x.active} active` : "";
     html += `<div class="opt ${i === SW.sel ? "sel" : ""}" data-i="${i}" role="option" aria-selected="${x.on}">${mark}<span class="nm">${esc(x.name)}</span><span class="meta">${meta}</span>${x.on ? TICK : `<span class="tick"></span>`}</div>`;
   });
