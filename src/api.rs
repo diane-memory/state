@@ -258,7 +258,7 @@ async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
 }
 
 pub fn router(hub: Hb) -> Router {
-    Router::new()
+    crate::brand::routes(Router::new())
         .route("/", get(|| async { Html(INDEX) }))
         .route("/v1/rpc", post(rpc))
         .route("/v1/session", post(session).delete(end_session))

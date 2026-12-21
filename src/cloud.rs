@@ -1316,13 +1316,13 @@ async fn health(AxState(c): AxState<St>) -> Json<Value> {
     Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "workspaces_open": open, "skipped_events": skipped, "storage": if c.db_url.is_some() { "postgres" } else { "sqlite" }}))
 }
 
-const LANDING: &str = include_str!("../web/landing.html");
-const APP: &str = include_str!("../web/app.html");
-const PRIVACY: &str = include_str!("../web/privacy.html");
-const TERMS: &str = include_str!("../web/terms.html");
+pub(crate) const LANDING: &str = include_str!("../web/landing.html");
+pub(crate) const APP: &str = include_str!("../web/app.html");
+pub(crate) const PRIVACY: &str = include_str!("../web/privacy.html");
+pub(crate) const TERMS: &str = include_str!("../web/terms.html");
 
 pub fn router(c: St) -> Router {
-    Router::new()
+    crate::brand::routes(Router::new())
         .route("/", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, LANDING) }))
         .route("/app", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, APP) }))
         .route("/device", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, APP) }))

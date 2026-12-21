@@ -23,6 +23,7 @@ mod access;
 mod api;
 mod auth;
 mod bench;
+mod brand;
 mod chaos;
 mod client;
 mod cloud;
