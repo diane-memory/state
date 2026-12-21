@@ -41,7 +41,7 @@ fn some(list: &[String], n: usize) -> String {
 }
 
 /// The last session in `me`'s folder that is over, and what it left: its human's words, its plan,
-/// its task, its files not committed. None when there was none lately, or nothing is left of it.
+/// its task, its files not committed. At most about 3 KB, usually a few hundred bytes. None when there was none lately, or nothing is left of it.
 pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
     let same_place = |a: &Agent| if me.worktree.is_some() { a.worktree == me.worktree } else { a.cwd == me.cwd };
     // (a session that goes on after a pause or a compaction knows what it was doing)
@@ -63,8 +63,8 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
             plan = format!("- its plan: {} of {} steps done, left: {}", i.plan.len() - todo.len(), i.plan.len(), some(&todo, 5));
         }
     }
-    for t in st.tasks.values().filter(|t| (t.status == "open" || t.status == "blocked") && t.left_by.as_deref().map(theirs).unwrap_or(false)).take(3) {
-        let detail = if t.detail.is_empty() { String::new() } else { format!(": {}", quote_to(&t.detail, 300)) };
+    for t in st.tasks.values().filter(|t| (t.status == "open" || t.status == "blocked") && t.left_by.as_deref().map(theirs).unwrap_or(false)).take(2) {
+        let detail = if t.detail.is_empty() { String::new() } else { format!(": {}", quote_to(&t.detail, 200)) };
         let note = t.notes.iter().rev().find(|n| !n.is_states()).map(|n| format!(" Last note: {}", quote_to(&n.text, 300))).unwrap_or_default();
         left.push(format!("- task {} {} is {} again{detail}.{note}", t.id, quote_to(&t.title, 160), t.status));
     }
@@ -87,7 +87,7 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
     }
     // (the first is the job, the later ones are changes to it)
     if !last.asked.is_empty() {
-        out.push(format!("- its human asked: {}", last.asked.iter().map(|t| quote_to(t, WORDS)).collect::<Vec<_>>().join(", then: ")));
+        out.push(format!("- its human asked: {}", last.asked.iter().enumerate().map(|(i, t)| quote_to(t, if i == 0 { WORDS } else { 200 })).collect::<Vec<_>>().join(", then: ")));
     }
     if !plan.is_empty() {
         out.push(plan);
