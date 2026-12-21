@@ -719,27 +719,11 @@ impl Engine {
                 };
                 b.push(Body::MemoryStatus { id: m.id.clone(), status: "archived".into(), reason: reason.into(), anchors: None });
             }
-            // "same file on several branches" clears by itself once it no longer holds: every
-            // session involved works in one checkout (nothing to merge), or at most one branch
-            // still carries a change to the file
-            for c in s.conflicts.values().filter(|c| c.status == "open" && c.kind == "overlap") {
-                let Some(rel) = c.resources.first().and_then(|r| r.strip_prefix("file:")).and_then(|r| r.split_once('/')).map(|(_, p)| p.to_string()) else { continue };
-                let wts: BTreeSet<&str> = c.agents.iter().filter_map(|a| s.agents.get(a)).filter_map(|a| a.worktree.as_deref()).collect();
-                if wts.is_empty() {
-                    continue;
+            // "same file changed" clears by itself once it no longer holds
+            for c in s.conflicts.values().filter(|c| c.status == "open" && c.kind == "overlap" && c.agents.iter().any(|a| s.agents.get(a).is_some_and(|a| a.worktree.is_some()))) {
+                if !crate::reactor::overlap_stands(s, c, now) {
+                    b.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: "At most one copy of this file, and one session in it, still has a change.".into() });
                 }
-                let carrying = wts.iter().filter(|w| s.worktrees.get(**w).map(|w| w.ahead > 0 || w.unpushed > 0 || w.dirty.iter().any(|d| d.path == rel)).unwrap_or(true)).count();
-                let editing = c.agents.iter().filter_map(|a| s.agents.get(a)).filter(|a| a.status == "active" && a.last_seen > now - 15 * 60_000).count();
-                let note = if wts.len() == 1 && editing < 2 {
-                    "Only one session in this folder is still editing the file."
-                } else if wts.len() == 1 {
-                    continue;
-                } else if carrying < 2 {
-                    "Only one branch still changes this file."
-                } else {
-                    continue;
-                };
-                b.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: note.into() });
             }
             // a task is a lease too: its agent (or its subagents) must keep working on it
             let lease = lease_ms();

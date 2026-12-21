@@ -67,7 +67,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 
 | Trigger | Reaction |
 |---|---|
-| write to a file that another agent edited recently | `overlap` conflict, notify both |
+| write to a file that another agent changed recently and has not committed (in the same folder) or merged and pushed (elsewhere) | `overlap` conflict, notify both, each told how the other's copy relates to its own: the same file in this folder, a copy of the same branch to pull, another branch to merge. It closes by itself, without news, when at most one copy still has a change |
 | write to a resource under another agent's exclusive claim | PreToolUse refuses it (`STATE_LOCKS=warn`: warns); a write that got through anyway (a script, a lagging replica) opens a `claim_violation` conflict and notifies both |
 | an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each |
 | a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |

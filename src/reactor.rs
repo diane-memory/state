@@ -120,7 +120,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         // git brought the file in line with a commit (a pull, a rebase, a checkout): the worktree
         // caught up with others' work, nobody edited anything
         Body::Touched { via, .. } if via == "sync" => {}
-        Body::Touched { agent, resource, action, file, worktree, .. } => {
+        Body::Touched { agent, resource, action, file, .. } => {
             let me = s.agent_label(agent);
             let write = action != "read";
             if write {
@@ -144,15 +144,12 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 let mine = file.as_ref().map(|f| f.hash.as_str());
                 let same_text = |o: &str| -> bool {
                     let Some(h) = mine else { return false };
-                    let wt = s.agents.get(o).and_then(|a| a.worktree.clone());
                     // in the same checkout the copy is the writer's own: that is not a second copy
-                    if wt.is_some() && wt == *worktree {
+                    if one_folder(s, agent, o, resource) {
                         return false;
                     }
-                    wt.and_then(|w| s.files.get(resource).and_then(|m| m.get(&w)).map(|f| f.hash == h)).unwrap_or(false)
+                    folder(s, o, resource).and_then(|w| s.files.get(resource).and_then(|m| m.get(w)).map(|f| f.hash == h)).unwrap_or(false)
                 };
-                // two sessions in one checkout edit one copy of the file: no branches to merge
-                let same_checkout = |o: &str| worktree.is_some() && s.agents.get(o).and_then(|a| a.worktree.as_ref()) == worktree.as_ref();
                 // 1. two agents editing the same resource (typically in different worktrees)
                 // one problem per file however many agents pile in (pairs would grow quadratically)
                 let others: Vec<&String> = if private_file(s, resource) {
@@ -160,48 +157,37 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 } else {
                     s.touches
                         .get(resource)
-                        .map(|ts| ts.iter().filter(|(o, t)| *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o) && !same_family(s, agent, o) && !same_text(o) && carries(s, o, resource)).map(|(o, _)| o).collect())
+                        .map(|ts| ts.iter().filter(|(o, t)| *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o) && !same_family(s, agent, o) && !same_text(o) && if one_folder(s, agent, o, resource) { unsettled(s, o, resource, now) } else { carries(s, o, resource, now) }).map(|(o, _)| o).collect())
                         .unwrap_or_default()
                 };
                 if !others.is_empty() {
                     let key = format!("overlap:{resource}");
-                    let them: Vec<String> = others.iter().map(|o| s.agent_label(o)).collect();
+                    let tell = |to: &String, others: &[&String]| {
+                        let (sev, text) = overlap_news(s, to, others, resource);
+                        notify(to, "overlap", sev, text, vec![resource.clone()], format!("c:{key}"))
+                    };
                     match s.open_conflict_by_key(&key) {
                         Some(c) if c.agents.contains(agent) => {}
                         Some(c) => {
                             out.push(Body::ConflictJoined { id: c.id.clone(), agent: agent.clone() });
-                            let sev = if same_branch(s, agent, &others) { "info" } else { "warn" };
-                            out.push(notify(agent, "overlap", sev, overlap_text(s, agent, &others, resource), vec![resource.clone()], format!("c:{key}")));
-                            for o in &c.agents {
-                                if live(s, o) {
-                                    out.push(notify(o, "overlap", sev, overlap_text(s, o, &[agent], resource), vec![resource.clone()], format!("c:{key}")));
-                                }
-                            }
-                        }
-                        None if others.iter().all(|o| same_checkout(o)) => {
-                            // one folder, one copy of the file: the risk is overwriting, not merging
-                            let mut agents: Vec<String> = others.iter().map(|o| o.to_string()).collect();
-                            agents.insert(0, agent.clone());
-                            out.push(conflict(key.clone(), "overlap", "warn", format!("Two sessions edit {} in the same folder", short(resource)), format!("{} and {me} share one copy of this file, so each can overwrite the other's edit. Let one finish first; this clears when only one is still editing.", few(&them)), agents, vec![resource.clone()], vec![]));
-                            out.push(notify(agent, "overlap", "warn", format!("{} is editing {} in this same folder. Re-read the file before each edit, or agree who goes first.", few(&them), short(resource)), vec![resource.clone()], format!("c:{key}")));
-                            for o in &others {
-                                out.push(notify(o, "overlap", "warn", format!("{me} is editing {} in this same folder. Re-read the file before each edit, or agree who goes first.", short(resource)), vec![resource.clone()], format!("c:{key}")));
-                            }
+                            out.push(tell(agent, &others));
+                            out.extend(c.agents.iter().filter(|o| live(s, o)).map(|o| tell(o, &[agent])));
                         }
                         None => {
-                            let mut agents: Vec<String> = others.iter().map(|o| o.to_string()).collect();
-                            agents.insert(0, agent.clone());
-                            // copies of one branch rebase onto each other: news, not a problem
-                            let (sev, title, detail) = if same_branch(s, agent, &others) {
+                            let agents: Vec<String> = std::iter::once(agent).chain(others.iter().copied()).cloned().collect();
+                            let (sev, title, detail) = if others.iter().all(|o| one_folder(s, agent, o, resource)) {
+                                // one folder, one copy of the file: the risk is overwriting, not merging
+                                let them: Vec<String> = others.iter().map(|o| s.agent_label(o)).collect();
+                                ("warn", format!("Two sessions edit {} in the same folder", short(resource)), format!("{} and {me} share one copy of this file, so each can overwrite the other's edit or commit it as their own. This clears when only one is still editing.", few(&them)))
+                            } else if same_branch(s, agent, &others) {
+                                // copies of one branch rebase onto each other: news, not a problem
                                 ("info", format!("Same file changed in several copies of one branch: {}", short(resource)), "Each pulls (git pull --rebase) before pushing; git combines changes to different lines.".to_string())
                             } else {
-                                ("warn", format!("Same file changed on several branches: {}", short(resource)), "Both changed this file on different branches. Expect a merge conflict.".to_string())
+                                ("warn", format!("Same file changed on several branches: {}", short(resource)), "Git combines changes to different lines; changes to the same lines will conflict in the merge.".to_string())
                             };
                             out.push(conflict(key.clone(), "overlap", sev, title, detail, agents, vec![resource.clone()], vec![]));
-                            out.push(notify(agent, "overlap", sev, overlap_text(s, agent, &others, resource), vec![resource.clone()], format!("c:{key}")));
-                            for o in &others {
-                                out.push(notify(o, "overlap", sev, overlap_text(s, o, &[agent], resource), vec![resource.clone()], format!("c:{key}")));
-                            }
+                            out.push(tell(agent, &others));
+                            out.extend(others.iter().map(|o| tell(o, &[agent])));
                         }
                     }
                 }
@@ -650,7 +636,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         let unheard = by == "system" && s.notifications.values().any(|n| n.agent == *a && n.key == key && !n.acked);
                         if unheard {
                             out.push(notify(a, "withdrawn", "info", String::new(), vec![], key.clone()));
-                        } else {
+                        } else if by != "system" || c.kind != "overlap" {
+                            // (an overlap that is over by itself asks nothing of anyone)
                             out.push(notify(a, "resolved", "info", format!("{} closed \"{}\": {}", s.agent_label(by), c.title, clip(note, 120)), vec![id.clone()], key.clone()));
                         }
                     }
@@ -927,18 +914,54 @@ fn field_diff(before: &str, after: &str) -> Option<String> {
     Some(minus.into_iter().chain(plus).collect::<Vec<_>>().join(", "))
 }
 
+/// The folder (worktree) where `agent` works on `resource`.
+fn folder<'a>(s: &'a State, agent: &str, resource: &str) -> Option<&'a String> {
+    let touched = s.touches.get(resource).and_then(|t| t.get(agent)).and_then(|t| t.worktree.as_ref());
+    touched.or_else(|| s.agents.get(agent).and_then(|a| a.worktree.as_ref()))
+}
+
+/// Two sessions in one folder edit one copy of the file: nothing to merge, nothing to pull.
+fn one_folder(s: &State, a: &str, b: &str, resource: &str) -> bool {
+    folder(s, a, resource).is_some() && folder(s, a, resource) == folder(s, b, resource)
+}
+
+/// How long after an edit the scan of its folder may still not have seen it.
+const SCAN_LAG: Ms = 30_000;
+
+/// Whether the file is changed in the agent's folder and not committed there. An edit newer than
+/// what the last scan found counts: the scan comes after the hook that reported the edit.
+pub fn unsettled(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
+    let Some(w) = folder(s, agent, resource).and_then(|w| s.worktrees.get(w)) else { return true };
+    let rel = resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p).unwrap_or(resource);
+    let edited = s.touches.get(resource).and_then(|t| t.get(agent)).map(|t| t.last_write).unwrap_or(0);
+    w.dirty.iter().any(|d| d.path == rel) || edited >= w.updated && now - edited < SCAN_LAG
+}
+
 /// Whether an agent's copy still holds a change to this file that the others do not have yet:
 /// the file is changed in its folder, or committed and not merged or pushed. A change already
 /// pushed or merged is everyone's on their next pull, not a second copy to reconcile.
-fn carries(s: &State, agent: &str, resource: &str) -> bool {
-    let Some(w) = s.agents.get(agent).and_then(|a| a.worktree.as_ref()).and_then(|w| s.worktrees.get(w)) else { return true };
-    let rel = resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p).unwrap_or(resource);
-    w.ahead > 0 || w.unpushed > 0 || w.dirty.iter().any(|d| d.path == rel)
+fn carries(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
+    unsettled(s, agent, resource, now) || folder(s, agent, resource).and_then(|w| s.worktrees.get(w)).map(|w| w.ahead > 0 || w.unpushed > 0).unwrap_or(false)
 }
 
-/// What to tell `to` about `others` changing the same file in their own copies. Clones of one
-/// branch (everyone pushes to main) rebase onto each other: git combines changes to different
-/// lines, so the advice is to pull often, not to negotiate a merge.
+/// Whether an open overlap still stands: two folders carry a change to the file, or two sessions
+/// at work in one folder have it changed and not committed.
+pub fn overlap_stands(s: &State, c: &Conflict, now: Ms) -> bool {
+    let Some(res) = c.resources.first() else { return true };
+    let mut carrying = BTreeSet::new();
+    let mut editing: BTreeMap<&String, usize> = BTreeMap::new();
+    for a in c.agents.iter().filter_map(|a| s.agents.get(a)) {
+        let Some(w) = folder(s, &a.id, res) else { continue };
+        if carries(s, &a.id, res, now) {
+            carrying.insert(w);
+        }
+        if a.status == "active" && a.last_seen > now - 15 * 60_000 && unsettled(s, &a.id, res, now) {
+            *editing.entry(w).or_default() += 1;
+        }
+    }
+    carrying.len() > 1 || editing.values().any(|n| *n > 1)
+}
+
 /// A numbered migration (`.../migrations/0002_cents.js`): its folder, number and file name.
 fn migration(resource: &str) -> Option<(String, String, String)> {
     let (dir, name) = resource.rsplit_once('/')?;
@@ -962,12 +985,24 @@ pub fn same_branch<S: AsRef<str>>(s: &State, to: &str, others: &[S]) -> bool {
     mine.is_some() && others.iter().all(|o| agent_branch(s, o.as_ref()) == mine)
 }
 
-fn overlap_text<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: &str) -> String {
-    let them: Vec<String> = others.iter().map(|o| s.agent_label(o.as_ref())).collect();
+/// What to tell `to` about `others` who also changed a file, and how much it matters. In one folder
+/// there is one copy, which holds everyone's edits. Copies of one branch (everyone pushes to main)
+/// rebase onto each other: pull often, nothing to negotiate. Only branches may have to be merged.
+fn overlap_news<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: &str) -> (&'static str, String) {
+    let (here, away): (Vec<&str>, Vec<&str>) = others.iter().map(|o| o.as_ref()).partition(|o| one_folder(s, to, o, resource));
+    let names = |who: &[&str]| few(&who.iter().map(|o| s.agent_label(o)).collect::<Vec<_>>());
     let file = short(resource);
-    if same_branch(s, to, others) {
-        format!("{} also changed {file} in their copy of {}, not pushed yet. Pull (git pull --rebase) before you push: git combines changes to different lines, and only the same lines conflict.", few(&them), agent_branch(s, to).unwrap_or_default())
-    } else {
-        format!("{} also changed {file} on another branch. Expect a merge conflict; agree who keeps which part before merging.", few(&them))
+    let mut said = Vec::new();
+    let mut severity = "info";
+    if !here.is_empty() {
+        severity = "warn";
+        said.push(format!("{} also changed {file} in this same folder, not committed yet: the file holds their edits and yours. Keep theirs when you write it, and mind them when you commit it.", names(&here)));
     }
+    if !away.is_empty() && same_branch(s, to, &away) {
+        said.push(format!("{} also changed {file} in their copy of {}, not pushed yet. Pull (git pull --rebase) before you push: git combines changes to different lines, and only the same lines conflict.", names(&away), agent_branch(s, to).unwrap_or_default()));
+    } else if !away.is_empty() {
+        severity = "warn";
+        said.push(format!("{} also changed {file} on another branch. Git combines changes to different lines; the same lines will conflict in the merge, so agree who changes those.", names(&away)));
+    }
+    (severity, said.join(" "))
 }

@@ -618,6 +618,8 @@ fn worktree_owner(engine: &Engine, path: &str) -> Option<String> {
 
 fn scan_one(engine: &Engine, w: &mut WtScan) {
     let t0 = std::time::Instant::now();
+    // what this scan finds is true of this moment: an edit made while it runs is for the next one
+    let started = now_ms();
     let dir = w.info.toplevel.clone();
     let root = w.info.root.clone();
     let Some(status) = git(&root, &["status", "--porcelain=v1", "-b", "--untracked-files=all"]) else { return };
@@ -745,7 +747,7 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
         None => true,
     });
     if changed {
-        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: now, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial } });
+        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: started, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial } });
     }
     // what could not be recorded is news again for the next scan
     if !bodies.is_empty() && engine.commit("git", None, bodies).is_err() {
