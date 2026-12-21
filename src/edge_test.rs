@@ -381,3 +381,61 @@ fn an_edge_knows_a_new_session_at_once_and_a_killed_one() {
     let team = c.engine("team").unwrap();
     until("the team to hear that it is over", || team.read(|s| s.agents[&agent].status == "ended"));
 }
+
+/// Asking again is safe for what adds something (a task, a message). A lock, a release or a pause is
+/// about how things stand: asked again, it is decided again, not answered with what was true before.
+#[test]
+fn an_unanswered_lock_or_pause_is_decided_again_when_asked_again() {
+    let (_, c) = cloud("again");
+    let e = c.engine("team").unwrap();
+    let agent = |name: &str| {
+        let id = crate::hooks::agent_id("claude", name);
+        let seen = json!({"type": "agent_seen", "agent": id, "kind": "claude", "name": "claude", "session": name, "cwd": format!("{name}:/shop"), "repo": "shop~1", "worktree": format!("{name}:/shop"), "branch": "main"});
+        e.commit(&id, None, vec![serde_json::from_value(seen).unwrap()]).unwrap();
+        id
+    };
+    let (mine, other) = (agent("laptop"), agent("devbox"));
+    let (e2, mute) = (e.clone(), Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let m2 = mute.clone();
+    let url = stub(move |_, body| {
+        let r = crate::rpc::call(&e2, body["method"].as_str().unwrap(), &body["params"]);
+        if m2.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        (200, json!({"ok": r.is_ok(), "result": r.as_ref().ok(), "error": r.as_ref().err()}).to_string())
+    });
+    let f = Follower::new(&url, "t", "laptop");
+    let table = json!({"resources": ["file:shop~1/migrations/1.sql"]});
+    let with = |id: &str| { let mut p = table.clone(); p["agent"] = json!(id); p };
+
+    // the lock is another's when it is asked for, and free when it is asked for again
+    crate::rpc::call(&e, "claim.acquire", &with(&other)).unwrap();
+    assert!(f.decide("claim.acquire", with(&mine)).is_err());
+    crate::rpc::call(&e, "claim.release", &with(&other)).unwrap();
+    let r = f.decide("claim.acquire", with(&mine)).unwrap();
+    assert_eq!(r["granted"], json!(true), "a free lock: {r}");
+
+    // a pause nobody confirmed, taken back, and asked for once more
+    let pause = |paused: bool| f.decide("agent.control", json!({"id": mine, "paused": paused, "by": "human"}));
+    mute.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(pause(true).is_err());
+    pause(false).unwrap();
+    pause(true).unwrap();
+    assert!(e.read(|s| s.agents[&mine].paused.is_some()), "paused again");
+}
+
+/// The first call is still at work (storage is slow) when it is asked again: the second waits for it.
+#[test]
+fn a_call_asked_again_while_it_runs_is_done_once() {
+    let e = Engine::open(&tmp("twice")).unwrap();
+    let busy = e.index.write().unwrap();
+    let ask = || {
+        let e = e.clone();
+        std::thread::spawn(move || crate::rpc::call(&e, "task.create", &json!({"title": "write the migration", "by": "human", "call_id": "c1"})).unwrap()["id"].clone())
+    };
+    let (a, b) = (ask(), ask());
+    std::thread::sleep(Duration::from_millis(300));
+    drop(busy);
+    assert_eq!(a.join().unwrap(), b.join().unwrap());
+    assert_eq!(e.read(|s| s.tasks.len()), 1);
+}

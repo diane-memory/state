@@ -66,6 +66,10 @@ const CUT_OFF: Ms = 40_000;
 /// (`mcp::CALL_MS`), so that the agent hears what happened from here.
 const CALL_WAIT: Duration = Duration::from_secs(4);
 
+/// Calls that add something: asked twice, they would do it twice. The others set how something stands
+/// (a lock, a pause): asked again they are decided again, since the first answer may no longer be true.
+const ADDS: &[&str] = &["task.create", "task.update", "decision.record", "memory.remember", "note.send", "agent.wake"];
+
 /// How a call that got no answer in time is reported.
 const NO_ANSWER: &str = "No answer from the team's State server";
 
@@ -246,9 +250,12 @@ impl Follower {
     }
 
     /// A call the cloud decides, for an agent that waits. One that gets no answer in `CALL_WAIT` may
-    /// have gone through all the same: asked again, it goes with the same `call_id`, and the cloud
-    /// gives the first answer instead of doing it twice (spec RPC-7).
+    /// have gone through all the same: asked again, one of `ADDS` goes with the same `call_id`, and
+    /// the cloud gives the first answer instead of doing it twice (spec RPC-8).
     pub fn decide(&self, method: &str, mut params: Value) -> Result<Value, String> {
+        if !ADDS.contains(&method) {
+            return self.rpc(method, params, CALL_WAIT);
+        }
         let what = format!("{method} {params}");
         let now = now_ms();
         let id = {

@@ -187,8 +187,9 @@ pub struct Live {
     pub ran: crate::steps::Steps,
     /// machine -> when its edge last asked for news (cloud)
     pub edges: HashMap<String, Ms>,
-    /// method and `call_id` -> its answer and when, for a caller that never got it (spec RPC-7)
-    pub answered: HashMap<String, (Ms, serde_json::Value)>,
+    /// method and `call_id` -> when it came and its answer, for a caller that never got it (spec
+    /// RPC-8); whoever works on the call holds the answer's lock
+    pub answered: HashMap<String, (Ms, Arc<Mutex<Option<serde_json::Value>>>)>,
 }
 
 impl Live {

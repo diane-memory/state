@@ -150,20 +150,22 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             return forward(engine, &f, method, p);
         }
     }
-    // the same call again (its first answer never arrived): the first answer, done once
-    let id = ps(p, "call_id").filter(|_| FORWARD.contains(&method)).map(|k| format!("{method} {k}"));
-    let before = id.as_ref().and_then(|k| engine.live.lock().unwrap().answered.get(k).map(|(_, r)| r.clone()));
-    let again = before.is_some();
-    let r = match before {
+    // the same call again (its first answer never arrived, or is still being worked on): the first
+    // answer, done once
+    let slot = ps(p, "call_id").filter(|_| FORWARD.contains(&method)).map(|k| {
+        let (now, answered) = (now_ms(), &mut engine.live.lock().unwrap().answered);
+        answered.retain(|_, (at, _)| now - *at < 10 * 60_000);
+        answered.entry(format!("{method} {k}")).or_insert_with(|| (now, Default::default())).1.clone()
+    });
+    let mut first = slot.as_ref().map(|s| s.lock().unwrap());
+    let r = match first.as_deref().cloned().flatten() {
         Some(r) => r,
         None => engine.with_staged_callers(|| call_inner(engine, method, p))?,
     };
-    if let (Some(k), false) = (id, again) {
-        let now = now_ms();
-        let mut live = engine.live.lock().unwrap();
-        live.answered.retain(|_, (at, _)| now - *at < 10 * 60_000);
-        live.answered.insert(k, (now, r.clone()));
+    if let Some(f) = first.as_deref_mut() {
+        *f = Some(r.clone());
     }
+    drop(first);
     if DURABLE.contains(&method) && !engine.wait_durable(engine.version(), 3_000) {
         return Err("decided, but storage did not confirm it in time — treat it as not done and retry".into());
     }
