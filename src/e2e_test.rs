@@ -1229,6 +1229,23 @@ fn an_unchanged_task_list_is_not_repeated() {
     assert!(v["caught"].is_object() && v["cost"]["notes_per_agent_hour"].is_number(), "{v}");
 }
 
+/// A first session is not told of agents that are not there, and its few seconds are not an hour.
+#[test]
+fn an_agent_alone_hears_so_and_seconds_are_not_hours() {
+    let f = fixture("alone");
+    let e = Engine::open(&f._tmp.join("alone")).unwrap();
+    let start = json!({"hook_event_name": "SessionStart"});
+    let brief = hook(&e, "claude", "s-one", &f.a, start.clone());
+    assert!(brief.contains("No other agent works now") && !brief.contains("work in parallel"), "{brief}");
+    let brief = hook(&e, "codex", "s-two", &f.u, start);
+    assert!(brief.contains("Other agents work in parallel"), "{brief}");
+    for n in 0..2 {
+        hook(&e, "claude", "s-one", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": format!("r{n}"), "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}));
+    }
+    let v = crate::view::value(&e, 1.0);
+    assert!(v["agents"] == 1 && v["agent_hours"] == 0.0, "{v}");
+}
+
 /// The human's own assistant is kept posted: it becomes the operator by looking over the agents
 /// (state_attention or state_watch),
 /// hears at once only what an agent itself wrote to its human, the rest when the human next writes

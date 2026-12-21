@@ -1258,7 +1258,9 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
                 elsewhere.push(format!("{n} {one}{}", if n == 1 { "" } else { "s" }));
             }
         };
-        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", st.version, st.agent_label(agent))];
+        let alone = !st.active_agents().any(|a| a.id != agent && !st.same_family(&a.id, agent));
+        let company = if alone { "No other agent works now; those that come later find what you leave through the state_* tools" } else { "Other agents work in parallel; coordinate through the state_* tools" };
+        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). {company} (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", st.version, st.agent_label(agent))];
         // (each line gives its share of the room: one long title or name must not push out the rest)
         const SHARE: usize = 160;
         // a decision or a note that names files is about those files, whoever wrote it

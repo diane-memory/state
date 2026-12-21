@@ -172,7 +172,7 @@ What State did for the team over the last `DAYS` (default 7) and what it cost th
 the event log. From the 12-agent run in [State against no State](scale.md#state-against-no-state):
 
 ```
-Last 7 days, 12 agent-hours of work.
+Last 7 days: 12 agents, 12 agent-hours of work.
 
 What State caught
      579  API changes told to the agents that use them (312 acted on within 30 min)
@@ -185,7 +185,8 @@ What it cost the agents
     99.3  notes per agent-hour, 2.3 of them urgent
 ```
 
-A last line gives the share of what agents read that came from State's hooks, counted since the
+Only what happened is listed. An agent-hour is an hour of an agent's steps; breaks longer than 20
+minutes do not count. A last line gives the share of what agents read that came from State's hooks, counted since the
 daemon started.
 
 "Acted on" means the agent changed a file the news named within 30 minutes; it is a hint, not

@@ -217,7 +217,12 @@ fn value(days: f64) {
     };
     let c = &v["caught"];
     let n = |k: &str| c[k].as_u64().unwrap_or(0);
-    println!("Last {days} days, {} agent-hours of work.\n", v["agent_hours"]);
+    let agents = v["agents"].as_u64().unwrap_or(0);
+    if agents == 0 {
+        println!("No agent has worked here in the last {days} days. Is it set up: state status");
+        return;
+    }
+    println!("Last {days} days: {agents} agent{}, {} agent-hours of work.\n", if agents == 1 { "" } else { "s" }, v["agent_hours"]);
     println!("What State caught");
     let rows = [
         ("API changes told to the agents that use them", n("api_changes_delivered"), format!("{} acted on within 30 min", n("api_changes_acted_on"))),
@@ -234,15 +239,26 @@ fn value(days: f64) {
         ("Problems that closed", n("problems_resolved"), String::new()),
         ("Tasks done", n("tasks_done"), String::new()),
     ];
-    for (what, count, more) in rows {
+    if rows.iter().all(|r| r.1 == 0) {
+        println!("  nothing yet: no agent's work met another's");
+    }
+    for (what, count, more) in rows.into_iter().filter(|r| r.1 > 0) {
         println!("  {count:>6}  {what}{}", if more.is_empty() { String::new() } else { format!(" ({more})") });
     }
     let s = &v["since_start"];
-    println!("  {:>6}  Task grabs refused because another agent had it (since the daemon started)", s["task_races"]);
-    println!("  {:>6}  Second \"done\" on one task refused (since the daemon started)\n", s["second_done_refused"]);
+    for (k, what) in [("task_races", "Task grabs refused because another agent had it"), ("second_done_refused", "Second \"done\" on one task refused")] {
+        if s[k].as_u64().unwrap_or(0) > 0 {
+            println!("  {:>6}  {what} (since the daemon started)", s[k]);
+        }
+    }
+    println!();
     let k = &v["cost"];
     println!("What it cost the agents");
-    println!("  {:>6}  notes per agent-hour, {} of them urgent", k["notes_per_agent_hour"], k["urgent_per_agent_hour"]);
+    if v["agent_hours"].as_f64().unwrap_or(0.0) < 1.0 {
+        println!("  {:>6}  notes, {} of them urgent", k["notes"], k["urgent"]);
+    } else {
+        println!("  {:>6}  notes per agent-hour, {} of them urgent", k["notes_per_agent_hour"], k["urgent_per_agent_hour"]);
+    }
     println!("  {:>5}%  of what agents read came from State's hooks (since the daemon started)", k["context_share_pct"]);
 }
 

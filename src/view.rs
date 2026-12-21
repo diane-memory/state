@@ -895,10 +895,11 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
 /// restart; the refusals the log does not keep (a task already taken, a second "done") count
 /// since the daemon started.
 pub fn value(engine: &Engine, days: f64) -> Value {
-    use std::collections::{BTreeSet, HashMap as Map};
+    use std::collections::HashMap as Map;
     let since = now_ms() - (days.max(0.01) * 86_400_000.0) as Ms;
     let mut seq = 0;
-    let mut hours: BTreeSet<(String, i64)> = BTreeSet::new();
+    // working time: from one step of an agent to its next, where that is no longer than a break
+    let (mut worked, mut last_step): (Ms, Map<String, Ms>) = (0, Map::new());
     let mut c: Map<&'static str, u64> = Map::new();
     let mut bump = |k: &'static str| *c.entry(k).or_default() += 1;
     let mut warned: Vec<(String, Ms, Vec<String>)> = vec![];
@@ -911,7 +912,8 @@ pub fn value(engine: &Engine, days: f64) -> Value {
         for e in page.iter().filter(|e| e.ts >= since) {
             match &e.body {
                 Body::Touched { agent, resource, action, via, .. } => {
-                    hours.insert((agent.clone(), e.ts / 3_600_000));
+                    let gap = e.ts - last_step.insert(agent.clone(), e.ts).unwrap_or(e.ts);
+                    worked += if gap < 20 * 60_000 { gap.max(0) } else { 0 };
                     if action != "read" && via != "sync" {
                         writes.entry(agent.clone()).or_default().push((e.ts, resource.clone()));
                     }
@@ -959,14 +961,17 @@ pub fn value(engine: &Engine, days: f64) -> Value {
         .iter()
         .filter(|(a, t, refs)| writes.get(a).map(|w| w.iter().any(|(wt, r)| wt > t && *wt < t + 30 * 60_000 && refs.iter().any(|x| x == r))).unwrap_or(false))
         .count() as u64;
-    let agent_hours = hours.len().max(1) as f64;
+    let agent_hours = worked as f64 / 3_600_000.0;
+    // a rate from the first minutes says nothing: up to an hour of work it is the plain count
+    let per_hour = |n: u64| (n as f64 / agent_hours.max(1.0) * 10.0).round() / 10.0;
     let m = &engine.metrics;
     let g = |a: &std::sync::atomic::AtomicU64| a.load(Relaxed);
     let raw = g(&m.raw_bytes).max(1) as f64;
     let n = |k: &str| c.get(k).copied().unwrap_or(0);
     json!({
         "days": days,
-        "agent_hours": hours.len(),
+        "agent_hours": (agent_hours * 10.0).round() / 10.0,
+        "agents": last_step.len(),
         "caught": {
             "api_changes_delivered": n("api_changes_delivered"),
             "api_changes_acted_on": acted,
@@ -987,8 +992,10 @@ pub fn value(engine: &Engine, days: f64) -> Value {
         },
         "since_start": {"task_races": g(&m.task_races), "second_done_refused": g(&m.dup_done)},
         "cost": {
-            "notes_per_agent_hour": (notes as f64 / agent_hours * 10.0).round() / 10.0,
-            "urgent_per_agent_hour": (urgent as f64 / agent_hours * 10.0).round() / 10.0,
+            "notes": notes,
+            "urgent": urgent,
+            "notes_per_agent_hour": per_hour(notes),
+            "urgent_per_agent_hour": per_hour(urgent),
             "context_share_pct": (g(&m.context_bytes) as f64 / raw * 1000.0).round() / 10.0,
         },
     })
