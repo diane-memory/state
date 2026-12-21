@@ -197,6 +197,9 @@ fn a_file_that_was_adapted_is_told_from_one_that_was_not() {
     let rs = asked("rs", "pub struct Order { pub total: f64 }", "pub struct Order { pub total_cents: u64 }");
     assert_eq!(verdict(&rs, "o.total", true).0, "missing");
     assert_eq!(verdict(&rs, "o.total_cents", true).0, "ok");
+    // a variant that changed is not one that went
+    let variant = asked("rs", "pub enum Body { A { id: String }, B(u8), C }", "pub enum Body { A { id: String, #[serde(default)] at: u64 }, #[serde(rename = \"b\")] B(u8) }");
+    assert_eq!(variant, [Ask { users: vec!["Body".into()], what: What::Fit }, Ask { users: vec!["C".into()], what: What::Drop("C".into()) }]);
     // a parameter more: calls are counted
     let more = asked("ts", "export function send(to: string): void {}", "export function send(to: string, body: string): void {}");
     assert!(can_check(&more));

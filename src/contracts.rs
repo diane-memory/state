@@ -182,12 +182,16 @@ struct Part<'a> {
     optional: bool,
 }
 
-fn part(p: &str) -> Part<'_> {
+fn part(mut p: &str) -> Part<'_> {
+    // `#[serde(default)] Gone { at: u64 }`: an attribute is not part of it
+    while let Some((_, rest)) = p.strip_prefix("#[").and_then(|p| p.split_once("] ")) {
+        p = rest;
+    }
     let sees = outside(p);
     let default = sees.iter().find(|(i, c, d)| *d == 0 && *c == '=' && !p[i + 1..].starts_with('>')).map(|(i, ..)| *i);
     let p = p[..default.unwrap_or(p.len())].trim();
-    // a type starts at `:`, a method's at its parameters
-    let cut = sees.iter().find(|(i, c, d)| *d == 0 && *i > 0 && matches!(c, ':' | '(')).map(|(i, ..)| *i).unwrap_or(p.len()).min(p.len());
+    // a type starts at `:`, a method's at its parameters, an enum variant's at its fields
+    let cut = sees.iter().find(|(i, c, d)| *d == 0 && *i > 0 && matches!(c, ':' | '(' | '{')).map(|(i, ..)| *i).unwrap_or(p.len()).min(p.len());
     let (name, ty) = p.split_at(cut);
     let name = ["private ", "protected ", "public ", "readonly ", "mut "].iter().fold(name.trim(), |n, w| n.strip_prefix(w).unwrap_or(n));
     let optional = default.is_some() || name.ends_with('?') || name.starts_with("...") || name.starts_with('*') || name == "/" || name.contains(" ...");
