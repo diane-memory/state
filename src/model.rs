@@ -648,8 +648,8 @@ pub struct State {
     /// agents waiting for them. Not part of the persisted state.
     #[serde(skip)]
     pub released: BTreeMap<String, Claim>,
-    /// The unacknowledged notifications with a key, by (agent, key): a new notification replaces
-    /// them without a scan of every notification. Derived from `notifications`, so not persisted;
+    /// The unacknowledged notifications by (agent, key): what waits for an agent, and what a new
+    /// notification replaces, without a scan of every notification. Derived from `notifications`, so not persisted;
     /// built on first use after the state is made or loaded (`unacked_built`).
     #[serde(skip)]
     pub unacked: BTreeMap<(String, String), std::collections::BTreeSet<String>>,
@@ -677,7 +677,7 @@ fn open_by_key(conflicts: &BTreeMap<String, Conflict>) -> BTreeMap<String, std::
 /// `State::unacked`, from the notifications.
 fn unacked_by_key(notifications: &BTreeMap<String, Notification>) -> BTreeMap<(String, String), std::collections::BTreeSet<String>> {
     let mut out: BTreeMap<(String, String), std::collections::BTreeSet<String>> = BTreeMap::new();
-    for n in notifications.values().filter(|n| !n.key.is_empty() && !n.acked) {
+    for n in notifications.values().filter(|n| !n.acked) {
         out.entry((n.agent.clone(), n.key.clone())).or_default().insert(n.id.clone());
     }
     out
@@ -1030,7 +1030,7 @@ impl State {
                             ids.remove(&old.id);
                         }
                     }
-                    if !n.key.is_empty() && !n.acked {
+                    if !n.acked {
                         self.unacked.entry((n.agent.clone(), n.key.clone())).or_default().insert(n.id.clone());
                     }
                 }
@@ -1179,13 +1179,17 @@ impl State {
     }
 
     pub fn pending_for(&self, agent: &str) -> Vec<&Notification> {
-        let mut v: Vec<&Notification> = self.notifications.values().filter(|n| n.agent == agent && !n.acked).collect();
+        let mut v: Vec<&Notification> = if self.unacked_built {
+            self.unacked.range((agent.to_string(), String::new())..).take_while(|((a, _), _)| a == agent).flat_map(|(_, ids)| ids).filter_map(|id| self.notifications.get(id)).collect()
+        } else {
+            self.notifications.values().filter(|n| n.agent == agent && !n.acked).collect()
+        };
         let rank = |s: &str| match s {
             "high" => 0,
             "warn" => 1,
             _ => 2,
         };
-        v.sort_by_key(|n| (rank(&n.severity), std::cmp::Reverse(n.created)));
+        v.sort_by(|a, b| (rank(&a.severity), std::cmp::Reverse(a.created), &a.id).cmp(&(rank(&b.severity), std::cmp::Reverse(b.created), &b.id)));
         v
     }
 }

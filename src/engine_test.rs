@@ -87,3 +87,46 @@ fn a_bug_in_the_reactor_does_not_lose_the_event() {
     assert!(e.read(|s| s.touches["file:shop~1/a.ts"].contains_key("claude-2")));
     assert_eq!(e.metrics.failed_reactions.load(Relaxed), 1);
 }
+
+fn note(to: usize, n: usize, key: &str) -> Body {
+    Body::Notified { n: Notification { id: String::new(), agent: format!("claude-{to}"), kind: "note".into(), severity: "high".into(), text: format!("message <{n}>"), refs: vec![], created: now_ms(), acked: false, key: key.into() } }
+}
+
+/// What waits for an agent comes from the index, in the order a look at everything gives.
+#[test]
+fn what_waits_for_an_agent_is_found_without_a_look_at_the_rest() {
+    let d = Dir::new("pending");
+    let e = d.engine();
+    let mut step = vec![seen(1), seen(2)];
+    step.extend((0..30).map(|n| note(1 + n % 2, n, &if n % 3 == 0 { String::new() } else { format!("k{}", n % 9) })));
+    e.commit("x", None, step).unwrap();
+    let first = e.read(|s| s.pending_for("claude-1")[0].id.clone());
+    e.commit("claude-1", None, vec![Body::Acked { agent: "claude-1".into(), ids: vec![first] }]).unwrap();
+    let ids = |s: &State| -> Vec<Vec<String>> { ["claude-1", "claude-2", "claude"].iter().map(|a| s.pending_for(a).iter().map(|n| n.id.clone()).collect()).collect() };
+    let mut scanned = e.read(|s| s.clone());
+    scanned.unacked_built = false;
+    assert_eq!(e.read(&ids), ids(&scanned));
+    assert!(e.read(&ids).iter().take(2).all(|v| v.len() > 3));
+}
+
+/// One agent runs several tools at once; each message reaches it in one of them.
+#[test]
+fn parallel_hooks_of_one_agent_say_a_message_once() {
+    let d = Dir::new("deliver");
+    let e = d.engine();
+    e.commit("claude-1", None, vec![seen(1)]).unwrap();
+    for n in 0..60 {
+        e.commit("x", None, vec![note(1, n, "")]).unwrap();
+        let start = std::sync::Barrier::new(4);
+        let said: usize = std::thread::scope(|s| {
+            let run = || {
+                start.wait();
+                crate::hooks::deliver_for(&e, "claude-1", 8, Some(&[])).contains(&format!("message <{n}>")) as usize
+            };
+            let hooks: Vec<_> = (0..4).map(|_| s.spawn(run)).collect();
+            hooks.into_iter().map(|h| h.join().unwrap()).sum()
+        });
+        assert_eq!(said, 1, "message {n}");
+    }
+    assert!(e.read(|s| s.pending_for("claude-1").is_empty()));
+}

@@ -140,9 +140,9 @@ pub struct Live {
     pub listed: HashMap<String, (u64, Ms)>,
     /// agent -> when it last got the news that was neither urgent nor about what it was doing
     pub digest: HashMap<String, Ms>,
-    /// agent + coalescing key -> when it was last delivered as urgent: the same subject is urgent
+    /// agent -> coalescing key -> when it was last delivered as urgent: the same subject is urgent
     /// once per quiet period, later changes to it wait for the digest
-    pub urgent: HashMap<String, Ms>,
+    pub urgent: HashMap<String, HashMap<String, Ms>>,
     /// the shape of the last hook payloads (field names and small identifiers, never contents),
     /// to see what each agent actually sends
     pub shapes: VecDeque<serde_json::Value>,

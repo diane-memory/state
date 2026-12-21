@@ -526,10 +526,9 @@ pub fn deliver_for(engine: &Engine, agent: &str, max: usize, focus: Option<&[Str
         None => true,
         Some(_) => engine.live.lock().unwrap().digest.get(agent).map(|t| now - t >= quiet_ms()).unwrap_or(true),
     };
-    let delivered: std::collections::HashSet<String> = engine.follower.lock().unwrap().as_ref().map(|f| f.delivered.lock().unwrap().clone()).unwrap_or_default();
     let recent: std::collections::HashSet<String> = {
         let live = engine.live.lock().unwrap();
-        live.urgent.iter().filter(|(k, t)| k.starts_with(&format!("{agent}\u{1}")) && now - **t < quiet_ms()).map(|(k, _)| k.split('\u{1}').nth(1).unwrap_or("").to_string()).collect()
+        live.urgent.get(agent).map(|m| m.iter().filter(|(_, t)| now - **t < quiet_ms()).map(|(k, _)| k.clone()).collect()).unwrap_or_default()
     };
     // a subject the agent heard about within the quiet period waits for the digest, whether it
     // went out as urgent or with a step on its file: the agent already knows that file is busy
@@ -537,7 +536,7 @@ pub fn deliver_for(engine: &Engine, agent: &str, max: usize, focus: Option<&[Str
     // quiet period, however many branches change it; the rest comes with the digest)
     let fresh = |n: &Notification| n.key.is_empty() || !recent.contains(&n.key);
     let urgent = |n: &Notification| n.severity == "high" && fresh(n);
-    let (lines, ids, digest, told) = engine.read(|st| {
+    let choose = |st: &State, delivered: &std::collections::HashSet<String>| {
         // (an [fyi] about a file does not use up its heads-up for a [check])
         let heard = |n: &Notification, r: &String| recent.contains(&format!("@{r}")) || n.severity == "info" && recent.contains(&format!("~{r}"));
         let about_focus = |n: &Notification| focus.map(|f| n.refs.iter().any(|r| f.contains(r))).unwrap_or(true) && fresh(n) && !n.refs.iter().any(|r| heard(n, r));
@@ -566,25 +565,55 @@ pub fn deliver_for(engine: &Engine, agent: &str, max: usize, focus: Option<&[Str
             lines.push(format!("… {} more: call state_sync", pending.len() - max));
         }
         (lines, ids, digest, told)
-    });
+    };
+    // chosen and marked delivered in one go: an agent may run several tools at once, and what one
+    // of its hooks took, the others must not say again
+    let ack = |ids: &[String]| Body::Acked { agent: agent.into(), ids: ids.to_vec() };
+    let follower = engine.follower.lock().unwrap().clone();
+    let (lines, ids, digest, told) = match follower {
+        Some(f) => {
+            let mut delivered = f.delivered.lock().unwrap();
+            let news = engine.read(|st| choose(st, &delivered));
+            delivered.extend(news.1.iter().cloned());
+            drop(delivered);
+            if !news.1.is_empty() {
+                f.enqueue(agent, None, vec![ack(&news.1)]);
+            }
+            news
+        }
+        None => {
+            let none = Default::default();
+            let mut news = engine.read(|st| choose(st, &none));
+            if !news.1.is_empty() {
+                // (not recorded, it is said anyway: twice is better than never)
+                let _ = engine.commit_if(agent, |st| {
+                    news = choose(st, &none);
+                    if news.1.is_empty() { vec![] } else { vec![ack(&news.1)] }
+                });
+            }
+            news
+        }
+    };
     {
         let mut live = engine.live.lock().unwrap();
         if digest || focus.is_none() {
             live.digest.insert(agent.to_string(), now);
         }
-        for k in told {
-            live.urgent.insert(format!("{agent}\u{1}{k}"), now);
-        }
-        if live.urgent.len() > 50_000 {
-            let q = quiet_ms();
-            live.urgent.retain(|_, t| now - *t < q);
+        if !told.is_empty() {
+            // what an agent heard longer ago than the quiet period no longer matters
+            let quiet = quiet_ms();
+            let heard = live.urgent.entry(agent.to_string()).or_default();
+            heard.retain(|_, t| now - *t < quiet);
+            heard.extend(told.into_iter().map(|k| (k, now)));
+            if live.urgent.len() > 200 {
+                live.urgent.retain(|_, heard| heard.values().any(|t| now - *t < quiet));
+            }
         }
     }
     if ids.is_empty() {
         return String::new();
     }
     engine.metrics.delivered.fetch_add(ids.len() as u64, Relaxed);
-    let _ = engine.commit(agent, None, vec![Body::Acked { agent: agent.into(), ids }]);
     format!("[state] News from the shared workspace that affects you ([act] = do something, [check] = verify, [fyi] = for your information):\n{}", lines.join("\n"))
 }
 
