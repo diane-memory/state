@@ -53,7 +53,7 @@ DEFS = {
     ),
     "Task": obj(
         {"id": S, "title": S, "status": {"enum": ["open", "claimed", "blocked", "done", "cancelled"]}, "created_by": S, "created": I, "updated": I},
-        {"detail": S, "assignee": opt(S), "deps": arr(), "resources": arr(), "note": opt(S), "notes": arr(obj({"by": S, "ts": I, "text": S}))},
+        {"detail": S, "assignee": opt(S), "deps": arr(), "resources": arr(), "note": opt(S), "notes": arr(obj({"by": S, "ts": I, "text": S})), "left_by": opt(S)},
     ),
     "Decision": obj(
         {"id": S, "title": S, "status": S, "by": S, "created": I},
@@ -82,10 +82,10 @@ DEFS = {
         {"refs": arr(), "acked": B, "key": S, "from": opt(S)},
     ),
     "FileVer": obj({"hash": S}, {"contract": opt(S), "exports": arr()}),
-    "PlanItem": obj({"text": S, "status": S}),
+    "PlanItem": obj({"text": S, "status": S}, {"id": S}),
 }
 
-# ------------------------------------------------------------------ the 31 event bodies
+# ------------------------------------------------------------------ the 32 event bodies
 
 # who may ask for a wake-up: the human, a person ("human <name>") or a supervisor
 OPERATOR = {"type": "string", "pattern": "^(human$|human |supervisor)"}
@@ -94,6 +94,7 @@ BODIES = {
     "agent_seen": ({"agent": S, "kind": S, "name": S, "session": S, "cwd": S}, {"repo": opt(S), "worktree": opt(S), "branch": opt(S)}),
     "agent_state": ({"agent": S, "status": S}, {}),
     "intention": ({"agent": S, "text": S, "source": S}, {"resources": arr(), "plan": arr(ref("PlanItem"))}),
+    "asked": ({"agent": S, "text": S}, {}),
     "touched": ({"agent": S, "resource": S, "action": S}, {"worktree": opt(S), "file": opt(ref("FileVer")), "via": S}),
     "contract_changed": ({"resource": S, "removed": arr(), "added": arr()}, {"agent": opt(S), "worktree": opt(S), "contract": opt(S), "exports": arr()}),
     "claim_acquired": ({"claim": ref("Claim")}, {}),

@@ -40,7 +40,7 @@ Versioning rules:
 
 In scope, and normative:
 
-- The event envelope, the 31 event kinds, ids, and the fold of events into the state.
+- The event envelope, the 32 event kinds, ids, and the fold of events into the state.
 - Identity: agent kinds, agent ids, sessions, session families, working directories, worktrees
   and edge prefixes (`<edge>:/path`).
 - Resources, patterns, serial resources, claims (locks), leases and freezes.

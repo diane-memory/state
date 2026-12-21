@@ -89,6 +89,7 @@ pub fn create(engine: &Arc<Engine>, p: &Value) -> R {
         updated: now_ms(),
         note: ps(p, "note").map(|s| s.to_string()),
         notes: vec![],
+        left_by: None,
     };
     let c = engine.commit(&agent, ps(p, "idem").map(|s| s.to_string()), vec![Body::TaskCreated { task }])?;
     Ok(json!({"id": c.first_id("task"), "duplicate": c.duplicate}))

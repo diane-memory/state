@@ -57,6 +57,8 @@ Start Claude Code in `../repo-auth` and Codex in `../repo-ui`. Both agents appea
 
 At session start the agent gets a short briefing in its context: who else is working, what is locked, open conflicts, open tasks, active decisions and key notes. In a workspace with several repositories it covers the one the agent works in and what belongs to none; the rest is a one-line count. News already waiting for the agent is added to it.
 
+When an earlier session in the same folder is over, the briefing also says what it was on and what it left: its goal and your words, the steps left of its plan, its task with the last note, the files not committed. "Continue" is then enough for the next session. A subagent gets a few lines when it starts: the decisions in force and who else is at work.
+
 After that, news arrives with its next prompt, or with the first tool call it matters to. For example, if the Claude agent changes the public API of `server/auth.ts` and the Codex agent's `web/src/LoginForm.tsx` calls it, the Codex agent sees something like this when it next reads or edits one of the two files (or within ten minutes, in a digest):
 
 ```text

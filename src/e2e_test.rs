@@ -222,9 +222,9 @@ fn a_briefing_is_about_the_agents_own_repository() {
         assert!(!shop.contains(gone), "{gone} belongs to the blog: {shop}");
     }
     assert!(shop.contains("Ship on Friday") && shop.contains("db:staging"), "what belongs to no repository is everyone's: {shop}");
-    assert!(shop.contains("Other repositories in this workspace: 1 decision, 1 task"), "{shop}");
+    assert!(shop.contains("Other repositories in this workspace: 1 decision, 1 agent, 1 task"), "{shop}");
     let own = crate::hooks::briefing_text(&f.engine, &agent("s-blog"));
-    assert!(own.contains("Posts are markdown") && own.contains("about page") && own.contains("Ship on Friday") && !own.contains("Other repositories"), "{own}");
+    assert!(own.contains("Posts are markdown") && own.contains("about page") && own.contains("Ship on Friday") && own.contains("Other repositories in this workspace: 2 agents ("), "{own}");
 }
 
 #[test]
@@ -824,7 +824,7 @@ fn tokens_can_be_revoked_and_expire() {
 fn a_machine_can_keep_goals_plans_commits_and_api_to_itself() {
     use crate::model::*;
     let w = crate::edge::Withhold::parse("goals, api");
-    let mut b = Body::Intention { agent: "a".into(), text: "refactor the billing secret sauce".into(), resources: vec![], source: "prompt".into(), plan: vec![PlanItem { text: "step text".into(), status: "pending".into() }] };
+    let mut b = Body::Intention { agent: "a".into(), text: "refactor the billing secret sauce".into(), resources: vec![], source: "prompt".into(), plan: vec![PlanItem { text: "step text".into(), status: "pending".into(), ..Default::default() }] };
     w.body(&mut b);
     let Body::Intention { text, plan, .. } = &b else { unreachable!() };
     assert!(!text.contains("billing") && plan[0].text == "step text", "{text} {plan:?}");

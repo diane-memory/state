@@ -57,7 +57,7 @@ Everything authoritative in a workspace is an **event** in its log. An event is 
 
 - **[LOG-1]** `seq` MUST start at 1 and increase by exactly 1 per event: the log has no gaps.
 - **[LOG-2]** Every event MUST validate against [`schemas/event.schema.json`](schemas/event.schema.json):
-  its `body.type` is one of the 31 kinds of [events.md](events.md) with the fields given there.
+  its `body.type` is one of the 32 kinds of [events.md](events.md) with the fields given there.
 - **[LOG-3]** `v` MUST be 1 for every event written under this version. A reader MUST skip (and
   SHOULD count and report) an event it cannot decode rather than stop reading the log.
 
@@ -183,7 +183,7 @@ agent's claims and reopen the tasks it held (`claim_released`, `task_changed` by
   session's hooks named (RPC-6) SHOULD mark the session `ended` once that process is gone, and
   SHOULD do so before it writes the briefing of a session that starts. It MUST NOT do so for a
   process it never saw running, or that only one hook named (a wrapper of that hook).
-- Steps that record nothing are signs of life too: a server SHOULD append `agent_state` `active`
+- Steps that record nothing are signs of life too: a server SHOULD append `acked` with no `ids`
   for a session whose last event is a few minutes old (State: 2), so that `last_seen` is true.
 
 ## 4. Resources and locks
@@ -587,7 +587,8 @@ The native format is Claude Code's and Codex's. Fields State reads:
   Only `SessionStart` and `UserPromptSubmit` may move a known agent to another worktree.
 - **[HOOK-4]** `SessionEnd` MUST mark the agent `ended` (`agent_state`); `Stop` marks it `idle`;
   `SubagentStop`, and a subagent's `PostToolUse` of the tool `SubagentHandback`, mark the
-  subagent `ended`.
+  subagent `ended`. `SubagentStart` SHOULD be answered with the decisions in force and who else is
+  at work, briefly: a subagent knows only what its lead told it.
 - **[HOOK-5]** Every hook but `SessionEnd` is a sign of life that MAY renew the family's leases
   (LOCK-8).
 
@@ -629,6 +630,9 @@ agent news, or, for `PreToolUse`,
   changed them, when a session is about to take or throw away what is in the folder (`git add`,
   `commit`, `stash`, `checkout`, …), and when its tests or build fail; each file once in a while,
   not on every command.
+
+- **[HOOK-17]** Of a prompt a cloud server or an edge MUST NOT append more than its goal, one
+  line: the rest of a human's words stays on their machine (a local server MAY keep it, `asked`).
 
 ### 9.4 Observing edits
 

@@ -43,6 +43,7 @@ mod errors;
 mod families;
 mod feed;
 mod git;
+mod handover;
 mod hooks;
 mod hub;
 mod localauth;

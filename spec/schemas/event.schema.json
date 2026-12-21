@@ -166,6 +166,16 @@
        "text"
       ]
      }
+    },
+    "left_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "required": [
@@ -771,6 +781,9 @@
     },
     "status": {
      "type": "string"
+    },
+    "id": {
+     "type": "string"
     }
    },
    "required": [
@@ -891,6 +904,25 @@
     "agent",
     "text",
     "source"
+   ]
+  },
+  "body_asked": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "asked"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "text"
    ]
   },
   "body_touched": {
@@ -1634,6 +1666,9 @@
     },
     {
      "$ref": "#/$defs/body_intention"
+    },
+    {
+     "$ref": "#/$defs/body_asked"
     },
     {
      "$ref": "#/$defs/body_touched"

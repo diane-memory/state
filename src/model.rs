@@ -247,6 +247,11 @@ pub enum Body {
         detail: String,
     },
     /// Hide an attention item until a time.
+    /// More of what the human asked an agent than its goal says (never sent to a cloud workspace).
+    Asked {
+        agent: String,
+        text: String,
+    },
     Snoozed {
         id: String,
         until: Ms,
@@ -304,6 +309,7 @@ impl Body {
             Body::AgentControl { .. } => "agent_control",
             Body::Wake { .. } => "wake",
             Body::WakeRequested(_) => "wake_requested",
+            Body::Asked { .. } => "asked",
             Body::Snoozed { .. } => "snoozed",
             Body::Notified { .. } => "notified",
             Body::Acked { .. } => "acked",
@@ -316,6 +322,9 @@ impl Body {
 pub struct PlanItem {
     pub text: String,
     pub status: String,
+    /// the tool's own id of the step, where it changes one step at a time
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -343,6 +352,9 @@ pub struct Agent {
     pub last_seen: Ms,
     pub intention: Option<Intention>,
     pub writes: u32,
+    /// its human's words where the goal does not hold them all: the first prompt and the last two
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<String>,
     #[serde(default)]
     pub paused: Option<Pause>,
     /// the person whose machine (token) this agent runs on, in a cloud workspace
@@ -419,6 +431,9 @@ pub struct Task {
     /// every note with who left it and when, the oldest first
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<TaskNote>,
+    /// who held it last, while nobody does
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_by: Option<String>,
 }
 
 /// What an update changes of a task's text; the rest stays.
@@ -940,6 +955,17 @@ impl State {
                     a.last_seen = ts;
                 }
             }
+            Body::Asked { agent, text } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    if a.asked.last() != Some(text) {
+                        a.asked.push(text.clone());
+                    }
+                    if a.asked.len() > 3 {
+                        a.asked.remove(1);
+                    }
+                    a.last_seen = ts;
+                }
+            }
             Body::Touched { agent, resource, action, worktree, file, via } => {
                 let t = self.touches.entry(resource.clone()).or_default().entry(agent.clone()).or_default();
                 if via == "sync" {
@@ -1014,6 +1040,7 @@ impl State {
                         t.status = s.clone();
                     }
                     if let Some(a) = assignee {
+                        t.left_by = if a.is_empty() { t.assignee.take().or(t.left_by.take()) } else { None };
                         t.assignee = if a.is_empty() { None } else { Some(a.clone()) };
                     }
                     if let Some(n) = note {
@@ -1184,7 +1211,11 @@ impl State {
                     }
                 }
             }
-            Body::Acked { ids, .. } => {
+            Body::Acked { agent, ids } => {
+                // nothing heard, only a step taken: a sign of life
+                if let Some(a) = self.agents.get_mut(agent).filter(|_| ids.is_empty()) {
+                    a.last_seen = a.last_seen.max(ts);
+                }
                 if !self.unacked_built {
                     self.unacked = unacked_by_key(&self.notifications);
                     self.unacked_built = true;
@@ -1254,7 +1285,9 @@ impl State {
     /// general decision, a shared test database) it concerns everyone.
     pub fn concerns<'a>(&self, repo: &str, resources: impl IntoIterator<Item = &'a String>, agents: impl IntoIterator<Item = &'a String>) -> bool {
         let mut known = false;
-        let files = resources.into_iter().filter_map(|r| r.strip_prefix("file:").and_then(|x| x.split('/').next()).map(str::to_string));
+        // (a name no repository has: a path written down before State knew the repository)
+        let has = |r: &str| r == repo || self.agents.values().any(|a| a.repo.as_deref() == Some(r)) || self.worktrees.values().any(|w| w.repo == r);
+        let files = resources.into_iter().filter_map(|r| r.strip_prefix("file:").and_then(|x| x.split('/').next()).filter(|r| has(r)).map(str::to_string));
         let people = agents.into_iter().filter_map(|a| self.agents.get(a).and_then(|a| a.repo.clone()));
         for r in files.chain(people) {
             if r == repo {

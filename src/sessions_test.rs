@@ -2,6 +2,7 @@
 
 use crate::e2e_test::{fixture, hook, Fixture};
 use crate::engine::Engine;
+use crate::model::Agent;
 use serde_json::{json, Value};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -169,8 +170,93 @@ fn a_subagent_goes_by_its_sessions_name() {
     }
     let labels: Vec<String> = e.read(|s| ids.iter().map(|a| s.agent_label(a)).collect());
     assert_eq!(e.read(|s| crate::view::display_labels(s)).into_iter().filter(|(id, _)| ids.contains(id)).map(|(_, l)| l).collect::<std::collections::BTreeSet<_>>(), labels.iter().cloned().collect());
-    assert_eq!(labels[4..], ["claude · a #3 ↳ general-purpose 1", "claude · a #3 ↳ general-purpose 2"].map(String::from), "{labels:?}");
+    // (started in the same millisecond, either may be the first)
+    let mut last = labels[4..].to_vec();
+    last.sort();
+    assert_eq!(last, ["claude · a #3 ↳ general-purpose 1", "claude · a #3 ↳ general-purpose 2"], "{labels:?}");
     assert!(labels[1].starts_with("claude · a #2 ↳ general-purpose "), "{labels:?}");
+}
+
+/// "Continue" is enough when the briefing says what the last session here was on and left.
+#[test]
+fn the_next_session_hears_what_the_last_one_left() {
+    let f = fixture("handover");
+    let e = &f.engine;
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "SessionEnd"}));
+    let dir = std::path::Path::new(&f.a);
+    std::fs::write(dir.join("JOB.md"), "# The invoice service, in 8 steps\n").unwrap();
+    let p = Proc::new();
+    let (one, brief) = begin(e, "one", &f.a, &p.id(), "Do the job in JOB.md with these changes:\n- the discount is capped at 12%, not 20\n- invoices start at INV-1000");
+    assert!(!brief.contains("worked in this folder"), "{brief}");
+    let step = |sid: &str, tool: &str, input: Value, resp: Value| step(e, sid, &f.a, &p.id(), json!({"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": input, "tool_response": resp}));
+    for (id, what) in [("1", "Read the job"), ("2", "Totals"), ("3", "Discounts")] {
+        step("one", "TaskCreate", json!({"subject": what, "description": "…"}), json!({"task": {"id": id, "subject": what}}));
+    }
+    step("one", "TaskUpdate", json!({"taskId": "1", "status": "completed"}), json!({"success": true, "taskId": "1"}));
+    let t = call(&f, &p.id(), "task.create", json!({"title": "Build the invoice service", "detail": "All 8 steps of JOB.md"}))["id"].as_str().unwrap().to_string();
+    call(&f, &p.id(), "task.claim", json!({"id": t}));
+    call(&f, &p.id(), "task.update", json!({"id": t, "note": "totals are half done"}));
+    std::fs::write(dir.join("server/tax.ts"), "export const tax = 2;\n").unwrap();
+    crate::git::TestScanner::new().scan(e, &f.a);
+    // while it works it is one of the agents, not a predecessor
+    let (_, brief) = begin(e, "aside", &f.a, "p9", "look around");
+    assert!(brief.contains("[active]") && !brief.contains("worked in this folder"), "{brief}");
+    hook(e, "claude", "aside", &f.a, json!({"hook_event_name": "SessionEnd"}));
+    hook(e, "claude", "one", &f.a, json!({"hook_event_name": "UserPromptSubmit", "prompt": "yes"}));
+    hook(e, "claude", "one", &f.a, json!({"hook_event_name": "SessionEnd"}));
+    let (_, brief) = begin(e, "two", &f.a, "p2", "Continue");
+    for part in ["it ended just now", "The invoice service, in 8 steps", "capped at 12%, not 20", "INV-1000", "1 of 3 steps done, left: 'Totals', 'Discounts'", &format!("task {t} 'Build the invoice service' is open again: 'All 8 steps of JOB.md'"), "totals are half done", "server/tax.ts"] {
+        let quoted = part.replace('\'', "\\\"");
+        assert!(brief.contains(&quoted), "{quoted}\n{brief}");
+    }
+    // the job is done and committed: nothing is left of it a day later
+    e.read(|s| {
+        let me = &Agent { intention: None, ..s.agents[&crate::hooks::agent_id("claude", "two")].clone() };
+        let mut s = s.clone();
+        s.tasks.clear();
+        s.worktrees.clear();
+        s.agents.get_mut(&one).unwrap().intention.as_mut().unwrap().plan.clear();
+        let now = crate::model::now_ms();
+        assert!(crate::handover::from_the_last(&s, me, now).is_some());
+        assert_eq!(crate::handover::from_the_last(&s, me, now + 25 * 3_600_000), None);
+    });
+}
+
+/// A subagent hears the decisions and who else is here, not what its own lead does.
+#[test]
+fn a_subagent_starts_with_what_is_decided() {
+    let f = fixture("subagent-start");
+    let e = &f.engine;
+    let (lead, _) = begin(e, "lead", &f.a, "p1", "Lead the login work");
+    call(&f, "p1", "decision.record", json!({"title": "Prices are integers in cents", "rationale": "no rounding"}));
+    let start = |ev: &str, id: &str| hook(e, "claude", "lead", &f.a, json!({"hook_event_name": ev, "agent_id": id, "agent_type": "Explore", "tool_name": "Read", "tool_input": {}}));
+    let brief = start("SubagentStart", "s1");
+    assert!(brief.contains("Prices are integers in cents") && brief.contains("codex · u") && !brief.contains("Lead the login work"), "{brief}");
+    assert!(brief.len() < 1200, "{} bytes", brief.len());
+    // where nothing announces it, on its first step, once
+    assert!(start("PreToolUse", "s2").contains("Prices are integers"));
+    assert!(!start("PostToolUse", "s2").contains("Prices are integers") && !start("PostToolUse", "s1").contains("Prices are integers"));
+    assert_eq!(status(e, &lead), "active");
+}
+
+/// A backlog the human writes before the first agent starts is this repository's.
+#[test]
+fn the_first_agent_is_shown_the_backlog() {
+    let f = fixture("backlog-first");
+    let fresh = Engine::open(&f._tmp.join("data2")).unwrap();
+    let new = |title: &str, cwd: Value| crate::rpc::call(&fresh, "task.create", &json!({"kind": "human", "title": title, "resources": ["server/auth.ts"], "cwd": cwd})).unwrap();
+    new("From the project's folder", json!(f.a));
+    new("From nowhere", Value::Null);
+    let brief = hook(&fresh, "claude", "one", &f.a, json!({"hook_event_name": "SessionStart"}));
+    assert!(brief.contains("From the project's folder") && brief.contains("From nowhere") && !brief.contains("Other repositories"), "{brief}");
+    let files: Vec<String> = fresh.read(|s| s.tasks.values().map(|t| t.resources[0].clone()).collect());
+    let repo = fresh.read(|s| s.agents.values().next().unwrap().repo.clone().unwrap());
+    assert_eq!(files[0], format!("file:{repo}/server/auth.ts"));
+    // an agent outside any repository gets a count of what is in them, not all of it
+    let out = f._tmp.join("notes");
+    std::fs::create_dir_all(&out).unwrap();
+    let brief = hook(&fresh, "claude", "elsewhere", &out.to_string_lossy(), json!({"hook_event_name": "SessionStart"}));
+    assert!(brief.contains("1 agent, 1 task") && !brief.contains("From the project's folder"), "{brief}");
 }
 
 /// Subagents share their lead's process and MCP server. The hook before a state_* call says which

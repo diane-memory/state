@@ -44,6 +44,17 @@ def a_subagent_is_an_agent_of_its_own_family(srv):
     expect(sub.id == hook_agent_id("claude", f"{a.session}/{sub.sub}"), "the subagent's id")
 
 
+@check("HOOK-17")
+def the_rest_of_a_prompt_stays_on_its_machine(srv):
+    a = srv.agent()
+    before, word = srv.version(), srv.uniq("secretplan")
+    a.hook("UserPromptSubmit", prompt=f"Build the invoice service, in cents\n- and mind the {word}, which nobody else knows about")
+    evs = [e["body"] for e in srv.events_since(before)]
+    expect(any(b["type"] == "intention" and "invoice service" in b["text"] and word not in b["text"] for b in evs), f"the goal is not the first line: {evs}")
+    rest = [b["type"] for b in evs if word in json.dumps(b)]
+    expect(rest in ([], ["asked"]) if srv.profile == "local" else not rest, f"the second line of a prompt is in {rest}")
+
+
 @check("ID-8")
 def a_family_ends_together(srv):
     a = srv.agent()

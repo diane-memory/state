@@ -35,9 +35,18 @@ pub fn session_here(engine: &Engine, kind: &str, session: &str) -> String {
     }
 }
 
-/// A session whose steps record nothing (it runs tests, it thinks) says this often that it is at
-/// work: "last step 12 min ago" must be true, and a task's lease lives on it.
-const SIGN_OF_LIFE: Ms = 2 * 60_000;
+/// A known session takes a step: it is active. One whose steps record nothing (it runs tests, it
+/// thinks) says so every 2 minutes: "last step 12 min ago" must be true, and its task's lease
+/// lives on it.
+fn sign_of_life(id: &str, status: &str, seen: Ms) -> Vec<Body> {
+    if status != "active" {
+        vec![Body::AgentState { agent: id.into(), status: "active".into() }]
+    } else if seen < now_ms() - 2 * 60_000 {
+        vec![Body::Acked { agent: id.into(), ids: vec![] }]
+    } else {
+        vec![]
+    }
+}
 
 /// Ensure the agent exists and is current; returns its id and git context.
 pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (String, Option<GitInfo>, Vec<Body>) {
@@ -53,11 +62,11 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
     let id = agent_id(kind, session);
     let info = if cwd.is_empty() { None } else { engine.git_info(cwd) };
     if !may_move {
-        let home = engine.read(|st| st.agents.get(&id).and_then(|a| a.worktree.clone().map(|w| (w, a.cwd.clone(), a.status.clone()))));
+        let home = engine.read(|st| st.agents.get(&id).and_then(|a| a.worktree.clone().map(|w| (w, a.cwd.clone(), a.status.clone(), a.last_seen))));
         // a home on another machine says nothing about the file here: the call's own folder counts
-        if let Some((w, home_cwd, status)) = home.filter(|(w, ..)| engine.here(w)) {
+        if let Some((w, home_cwd, status, seen)) = home.filter(|(w, ..)| engine.here(w)) {
             if info.as_ref().map(|i| i.toplevel != w).unwrap_or(true) {
-                let bodies = if status != "active" { vec![Body::AgentState { agent: id.clone(), status: "active".into() }] } else { vec![] };
+                let bodies = sign_of_life(&id, &status, seen);
                 return (id, engine.git_info(&engine.real(&home_cwd)), bodies);
             }
         }
@@ -88,8 +97,8 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
     });
     if !known {
         bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()), worktree: wt, branch });
-    } else if status != "active" || seen < now_ms() - SIGN_OF_LIFE {
-        bodies.push(Body::AgentState { agent: id.clone(), status: "active".into() });
+    } else {
+        bodies.extend(sign_of_life(&id, &status, seen));
     }
     (id, info, bodies)
 }
@@ -120,15 +129,21 @@ pub fn goal_from_file(goal: &str, cwd: &str) -> String {
     }
 }
 
-/// What a prompt asks for, as one line: the first line a person wrote, skipping what the harness
-/// wraps around or injects (agent reports, task notifications, reminders, slash commands). None
-/// when the whole message is the harness talking, so the agent's goal stays as it was.
+/// What a prompt asks for, as one line: the first line a person wrote. None when the whole message
+/// is the harness talking, so the agent's goal stays as it was.
 pub fn prompt_goal(prompt: &str) -> Option<String> {
+    prompt_lines(prompt).first().map(|l| l.to_string())
+}
+
+/// The lines of a prompt that a person wrote, skipping what the harness wraps around or injects
+/// (agent reports, task notifications, reminders, slash commands).
+fn prompt_lines(prompt: &str) -> Vec<&str> {
     const HARNESS: &[&str] = &["agent-message", "task-notification", "system-reminder", "command-name", "command-message", "command-args", "local-command-stdout", "local-command-stderr", "user-prompt-submit-hook", "bash-input", "bash-stdout", "bash-stderr", "ide_opened_file", "ide_selection"];
     let t = prompt.trim();
     if t.is_empty() || t.starts_with('/') {
-        return None;
+        return vec![];
     }
+    let mut out = Vec::new();
     let mut inside: Vec<&str> = Vec::new();
     for line in t.lines() {
         let l = line.trim();
@@ -151,10 +166,10 @@ pub fn prompt_goal(prompt: &str) -> Option<String> {
             }
         }
         if inside.is_empty() && !l.is_empty() {
-            return Some(l.to_string());
+            out.push(l);
         }
     }
-    None
+    out
 }
 
 /// The tools that change files, whatever their arguments say.
@@ -476,10 +491,51 @@ fn plan_items(input: &Value) -> Option<Vec<PlanItem>> {
     let arr = input.get("todos").or_else(|| input.get("plan")).and_then(|v| v.as_array())?;
     Some(
         arr.iter()
-            .map(|t| PlanItem { text: clip(&crate::secrets::redact(t.get("content").or_else(|| t.get("step")).and_then(|v| v.as_str()).unwrap_or("")), 140), status: s(t, "status").to_string() })
+            .map(|t| PlanItem { text: clip(&crate::secrets::redact(t.get("content").or_else(|| t.get("step")).and_then(|v| v.as_str()).unwrap_or("")), 140), status: s(t, "status").to_string(), ..Default::default() })
             .filter(|p| !p.text.is_empty())
             .collect(),
     )
+}
+
+/// Claude Code's own task list, one step a call: TaskCreate `{subject}` answers `{task: {id}}`,
+/// TaskUpdate gives `{taskId, status}`. The steps make up the session's plan (its subagents share
+/// the list).
+fn plan_step(engine: &Engine, agent: &str, tool: &str, input: &Value, resp: &Value) {
+    // several come at once: each builds on the one before, also on an edge, whose replica lags
+    static ONE: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    let known = engine.live.lock().unwrap().plans.get(agent).cloned();
+    let mut plan = known.unwrap_or_else(|| engine.read(|s| s.agents.get(agent).and_then(|a| a.intention.as_ref()).map(|i| i.plan.clone()).unwrap_or_default()));
+    let keep = |plan: Vec<PlanItem>| {
+        engine.live.lock().unwrap().plans.insert(agent.to_string(), plan.clone());
+        let _ = engine.commit(agent, None, vec![Body::Intention { agent: agent.to_string(), text: String::new(), resources: vec![], source: "plan".into(), plan }]);
+    };
+    let text = clip(&crate::secrets::redact(s(input, "subject")), 140);
+    if tool == "TaskCreate" {
+        let id = s(&resp["task"], "id").to_string();
+        if text.is_empty() || (!id.is_empty() && plan.iter().any(|p| p.id == id)) {
+            return;
+        }
+        // a new list begins when the last one is done
+        if plan.iter().all(|p| p.status == "completed") {
+            plan.clear();
+        }
+        plan.push(PlanItem { text, status: "pending".into(), id });
+    } else {
+        let Some(i) = plan.iter().position(|p| !p.id.is_empty() && p.id == s(input, "taskId")) else { return };
+        match s(input, "status") {
+            "" => {}
+            "deleted" => {
+                plan.remove(i);
+                return keep(plan);
+            }
+            to => plan[i].status = to.to_string(),
+        }
+        if let Some(p) = plan.get_mut(i).filter(|_| !text.is_empty()) {
+            p.text = text;
+        }
+    }
+    keep(plan);
 }
 
 fn tool_failed(resp: &Value) -> Option<String> {
@@ -907,9 +963,12 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         raw_bytes: raw_len,
     });
 
+    // a subagent of a tool that says nothing when one starts hears what it needs on its first step
+    let first_step = sub.is_some() && !hold && matches!(hook.as_str(), "PreToolUse" | "PostToolUse") && bodies.iter().any(|b| matches!(b, Body::AgentSeen { .. })) && !engine.read(|s| s.agents.contains_key(&agent)) && engine.live.lock().unwrap().warned.insert(format!("{agent}\u{1}first"), now_ms()).is_none();
     let mut context = String::new();
     match hook.as_str() {
         "SessionStart" => {
+            let met = first_met(engine, &bodies);
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
             if let Some(i) = &info {
                 engine.request_scan(&i.toplevel);
@@ -917,13 +976,16 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             // whoever worked here before may have been killed a moment ago
             crate::callers::bury(engine);
             crate::knowledge::forget(engine, &agent);
-            context = briefing(engine, &agent);
+            context = briefing(engine, &agent, met.as_ref());
         }
         "UserPromptSubmit" => {
             let prompt = s(&v, "prompt");
             if let Some(goal) = prompt_goal(prompt).map(|g| goal_from_file(&g, &engine.real(&cwd))) {
                 let resources = info.as_ref().map(|i| mentioned_resources(engine, i, prompt)).unwrap_or_default();
-                bodies.push(Body::Intention { agent: agent.clone(), text: clip(&crate::secrets::redact(&goal), 240), resources, source: "prompt".into(), plan: vec![] });
+                let goal = clip(&crate::secrets::redact(&goal), 240);
+                let words = crate::handover::asked(engine, &agent, &prompt_lines(prompt), &goal);
+                bodies.push(Body::Intention { agent: agent.clone(), text: goal, resources, source: "prompt".into(), plan: vec![] });
+                bodies.extend(words);
             }
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
             if !hold {
@@ -1052,7 +1114,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                     engine.request_scan(&i.toplevel);
                 }
             }
-            if let Some(plan) = plan_items(&input) {
+            if tool == "TaskCreate" || tool == "TaskUpdate" {
+                plan_step(engine, &crate::callers::session_agent(engine, &agent), &tool, &input, &resp);
+            } else if let Some(plan) = plan_items(&input) {
                 bodies.push(Body::Intention { agent: agent.clone(), text: String::new(), resources: vec![], source: "plan".into(), plan });
             }
             if std::env::var("STATE_DEBUG").is_ok() {
@@ -1096,8 +1160,14 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             }
         }
         "SessionEnd" => {
+            engine.live.lock().unwrap().plans.remove(&agent);
             bodies.push(Body::AgentState { agent: agent.clone(), status: "ended".into() });
             let _ = engine.commit(&agent, None, bodies);
+        }
+        "SubagentStart" => {
+            let met = first_met(engine, &bodies);
+            let _ = engine.commit(&agent, None, bodies);
+            context = crate::handover::for_a_subagent(engine, &agent, met.as_ref());
         }
         // a step with nothing to record (an Antigravity model call): only pick up news
         "Notify" => {
@@ -1120,6 +1190,10 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                 context = format!("[state] {cut}\n{context}").trim_end().to_string();
             }
         }
+    }
+    if first_step {
+        let brief = crate::handover::for_a_subagent(engine, &agent, None);
+        context = [brief, context].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
     }
     // the human's own assistant also hears what happened among the others, to pass on
     if !hold {
@@ -1243,9 +1317,19 @@ fn decision_nudge(engine: &Engine, agent: &str) -> Vec<Body> {
     })
 }
 
+/// An agent this step introduces, on an edge: its replica learns of it only when the cloud has
+/// answered, and the briefing goes out now.
+fn first_met(engine: &Engine, bodies: &[Body]) -> Option<Agent> {
+    engine.follower.lock().unwrap().as_ref()?;
+    bodies.iter().find_map(|b| match b {
+        Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch } => Some(Agent { id: agent.clone(), kind: kind.clone(), name: name.clone(), session: session.clone(), cwd: cwd.clone(), repo: repo.clone(), worktree: worktree.clone(), branch: branch.clone(), ..Default::default() }),
+        _ => None,
+    })
+}
+
 /// Session-start briefing: the smallest picture of the shared environment an agent needs.
-pub fn briefing(engine: &Engine, agent: &str) -> String {
-    let body = briefing_text(engine, agent);
+fn briefing(engine: &Engine, agent: &str, met: Option<&Agent>) -> String {
+    let body = briefing_for(engine, agent, met, 8, BRIEFING_MAX);
     let pending = deliver_within(engine, agent, 5, 3_500, None);
     if pending.is_empty() {
         body
@@ -1262,13 +1346,19 @@ pub fn briefing_text(engine: &Engine, agent: &str) -> String {
 /// The briefing with room for `rows` agents and locks, cut to `max` bytes (state_overview asks
 /// for more than the session-start briefing gets).
 pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> String {
+    briefing_for(engine, agent, None, rows, max)
+}
+
+fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, max: usize) -> String {
+    let now = now_ms();
     let cut_off = engine.cut_off();
     engine.read(|st| {
-        let me = st.agents.get(agent);
+        let me = st.agents.get(agent).or(met);
         let repo = me.and_then(|a| a.repo.clone());
         // a workspace can hold several repositories: the agent gets its own and what is shared,
-        // and only a count of the rest. Outside any repository it gets everything.
-        let here = |resources: &[String], agents: &[&String]| repo.as_ref().map(|r| st.concerns(r, resources, agents.iter().copied())).unwrap_or(true);
+        // and only a count of the rest (all of it is the rest to an agent outside any repository).
+        // The human gets everything.
+        let here = |resources: &[String], agents: &[&String]| me.is_none() || st.concerns(repo.as_deref().unwrap_or(""), resources, agents.iter().copied());
         let mut elsewhere: Vec<String> = Vec::new();
         let mut left_out = |n: usize, one: &str| {
             if n > 0 {
@@ -1277,7 +1367,7 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
         };
         let alone = !st.active_agents().any(|a| a.id != agent && !st.same_family(&a.id, agent));
         let company = if alone { "No other agent works now; those that come later find what you leave through the state_* tools" } else { "Other agents work in parallel; coordinate through the state_* tools" };
-        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). {company} (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", st.version, st.agent_label(agent))];
+        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). {company} (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", st.version, met.filter(|_| !st.agents.contains_key(agent)).map(|m| m.name.clone()).unwrap_or_else(|| st.agent_label(agent)))];
         out.extend(cut_off);
         // (each line gives its share of the room: one long title or name must not push out the rest)
         const SHARE: usize = 160;
@@ -1288,21 +1378,26 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
         // what the human decided comes before anything another agent wrote
         let (theirs, decisions): (Vec<&Decision>, Vec<&Decision>) = decisions.into_iter().partition(|d| crate::reactor::is_operator(&d.by));
         if !theirs.is_empty() {
-            let lines: Vec<String> = theirs.iter().take(8).map(|d| format!("- {} {}", d.id, quote_to(&d.title, SHARE))).collect();
+            let lines = crate::replies::rows(theirs.iter().map(|d| format!("- {} {}", d.id, quote_to(&d.title, SHARE))).collect(), 8);
             out.push(format!("Your human decided:\n{}", lines.join("\n")));
+        }
+        if let Some(last) = me.filter(|a| !a.is_subagent()).and_then(|me| crate::handover::from_the_last(st, me, now)) {
+            out.push(last);
         }
         // with many agents the briefing names the few that matter to this one (same folder or
         // branch, the files it said it will work on) and counts the rest: it must stay short
         let mine: Vec<String> = me.and_then(|a| a.intention.as_ref()).map(|i| i.resources.clone()).unwrap_or_default();
         let (wt, branch) = (me.and_then(|a| a.worktree.clone()), me.and_then(|a| a.branch.clone()));
-        let mut others: Vec<(u8, Ms, String)> = st
-            .active_agents()
-            .filter(|a| a.id != agent && !st.same_family(&a.id, agent) && (repo.is_none() || a.repo == repo))
+        let (others, other): (Vec<&Agent>, Vec<&Agent>) = st.active_agents().filter(|a| a.id != agent && !st.same_family(&a.id, agent)).partition(|a| me.is_none() || a.repo == repo);
+        left_out(other.len(), "agent");
+        let mut others: Vec<(u8, Ms, String)> = others
+            .into_iter()
             .map(|a| {
                 let near = a.intention.as_ref().map(|i| i.resources.iter().any(|r| mine.contains(r))).unwrap_or(false);
                 let rank = if wt.is_some() && a.worktree == wt { 0 } else if near { 1 } else if branch.is_some() && a.branch == branch { 2 } else { 3 };
                 let what = a.intention.as_ref().map(|i| format!(": {}", quote_to(&i.text, 100))).unwrap_or_default();
-                (rank, a.last_seen, format!("- {} [{}] on {}{}", st.agent_label(&a.id), a.status, a.branch.clone().unwrap_or_default(), what))
+                let quiet = if a.last_seen < now - 5 * 60_000 { format!(", last step {}", crate::handover::ago(now - a.last_seen)) } else { String::new() };
+                (rank, a.last_seen, format!("- {} [{}{}]{}{}", st.agent_label(&a.id), a.status, quiet, a.branch.as_ref().map(|b| format!(" on {b}")).unwrap_or_default(), what))
             })
             .collect();
         others.sort_by_key(|(rank, seen, _)| (*rank, std::cmp::Reverse(*seen)));
@@ -1341,11 +1436,11 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
         }
         let (tasks, other): (Vec<&Task>, Vec<&Task>) = st.tasks.values().filter(|t| t.status == "open" || t.status == "claimed" || t.status == "blocked").partition(|t| t.assignee.as_deref() == Some(agent) || here(&t.resources, &t.assignee.iter().chain([&t.created_by]).collect::<Vec<_>>()));
         left_out(other.len(), "task");
-        let tasks: Vec<String> = tasks.iter().take(8).map(|t| format!("- {} [{}] {}{}", t.id, t.status, quote_to(&t.title, SHARE), t.assignee.as_ref().map(|a| format!(" → {}", st.agent_label(a))).unwrap_or_default())).collect();
+        let tasks = crate::replies::rows(tasks.iter().map(|t| format!("- {} [{}] {}{}", t.id, t.status, quote_to(&t.title, SHARE), t.assignee.as_ref().map(|a| format!(" → {}", st.agent_label(a))).unwrap_or_default())).collect(), 8);
         if !tasks.is_empty() {
             out.push(format!("Tasks:\n{}", tasks.join("\n")));
         }
-        let ds: Vec<String> = decisions.iter().take(6).map(|d| format!("- {} {} by {}", d.id, quote_to(&d.title, SHARE), st.agent_label(&d.by))).collect();
+        let ds = crate::replies::rows(decisions.iter().map(|d| format!("- {} {} by {}", d.id, quote_to(&d.title, SHARE), st.agent_label(&d.by))).collect(), 6);
         if !ds.is_empty() {
             out.push(format!("Decisions of agents:\n{}", ds.join("\n")));
         }
@@ -1354,9 +1449,8 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
             if files.is_empty() { here(&[], &m.provenance.iter().collect::<Vec<_>>()) } else { here(&files, &[]) }
         });
         left_out(other.len(), "note");
-        let now = now_ms();
         mems.sort_by(|a, b| crate::memory::prior(b, now).partial_cmp(&crate::memory::prior(a, now)).unwrap_or(std::cmp::Ordering::Equal));
-        let ms: Vec<String> = mems.iter().take(6).map(|m| format!("- {} {}{}", m.id, quote_to(&m.title, SHARE), if m.status == "stale" { " (STALE: verify)" } else { "" })).collect();
+        let ms = crate::replies::rows(mems.iter().map(|m| format!("- {} {}{}", m.id, quote_to(&m.title, SHARE), if m.status == "stale" { " (STALE: verify)" } else { "" })).collect(), 6);
         if !ms.is_empty() {
             out.push(format!("Knowledge:\n{}", ms.join("\n")));
         }

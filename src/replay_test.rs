@@ -47,7 +47,7 @@ fn apply_reads_nothing_but_the_state_and_the_event() {
     assert!(calls.is_empty(), "State::apply calls out: {calls:?}");
     // the methods it calls are the standard library's, on containers, strings and options: a new
     // one is reviewed and added here
-    const STD: &[&str] = &["acquire", "release", "renew", "wait", "add_note", "and_then", "any", "as_ref", "chars", "clear", "clone", "collect", "contains", "count", "entry", "extend", "filter", "find", "first", "get", "get_mut", "insert", "into", "is_empty", "is_none", "is_some", "iter", "iter_mut", "key", "len", "map", "max", "or", "or_default", "or_insert_with", "push", "push_front", "remove", "retain", "sort", "take", "truncate", "unwrap_or_default", "values"];
+    const STD: &[&str] = &["acquire", "release", "renew", "wait", "add_note", "and_then", "any", "as_ref", "chars", "clear", "clone", "collect", "contains", "count", "entry", "extend", "filter", "find", "first", "get", "get_mut", "insert", "into", "is_empty", "is_none", "is_some", "iter", "iter_mut", "key", "last", "len", "map", "max", "or", "or_default", "or_insert_with", "push", "push_front", "remove", "retain", "sort", "take", "truncate", "unwrap_or_default", "values"];
     for (i, _) in apply.match_indices('.') {
         let name: String = apply[i + 1..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
         if !name.is_empty() && apply[i + 1 + name.len()..].starts_with('(') {
