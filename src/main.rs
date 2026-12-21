@@ -99,6 +99,8 @@ mod tasks_test;
 #[cfg(test)]
 mod deadlock_test;
 #[cfg(test)]
+mod watch_test;
+#[cfg(test)]
 mod wakes_test;
 
 use std::io::Read;

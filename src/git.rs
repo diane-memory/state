@@ -838,6 +838,9 @@ pub async fn run_scanner(engine: Arc<Engine>, mut rx: tokio::sync::mpsc::Receive
     let e_ev = engine.clone();
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res {
+            if !writes(&ev.kind) {
+                return;
+            }
             for p in ev.paths {
                 let s = p.to_string_lossy();
                 if s.contains("/node_modules/") || s.contains("/target/") || s.contains("/.git/objects/") || s.ends_with(".lock") {
@@ -928,6 +931,13 @@ pub async fn run_scanner(engine: Arc<Engine>, mut rx: tokio::sync::mpsc::Receive
         // longest prefix wins (a linked worktree's git dir lives inside the main worktree's .git)
         roots.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
     }
+}
+
+/// Whether a file-system event can mean a change. Linux also reports files opened and closed for
+/// reading, and a scan reads: those would start the next scan, for ever.
+fn writes(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode, EventKind};
+    !matches!(kind, EventKind::Access(a) if *a != AccessKind::Close(AccessMode::Write))
 }
 
 fn owner(roots: &[(String, String)], p: &Path) -> Option<String> {
