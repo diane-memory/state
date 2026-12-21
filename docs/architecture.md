@@ -91,19 +91,22 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 ## When a dependency problem counts as resolved
 
 Editing the dependent file proves nothing by itself. So the machine that holds the file (the local
-daemon or an edge) checks the text against the contract change after every edit:
+daemon or an edge) checks the text against the contract change after every edit of it, and when
+the changed file arrives in that copy. The rules are in `contracts.rs`:
 
 - new required fields that the type gained (`LoginRequest` + `tenantId: string`) must
-  appear in the file; optional ones (`sso?: string`) are not required;
+  appear in a file that uses the type (for a struct or a record: that builds one; for a trait or
+  an abstract class: that implements it); optional ones (`sso?: string`) are not required;
+- a function with other parameters must be called with as many arguments as it takes;
 - removed fields, removed exports, and vanished routes must no longer appear;
-- names are compared as whole words, route paths as written.
+- names are compared as whole words; a file that no longer depends on the changed one is fine.
 
 The verdict is written to the log as a `conflict_checked` event (`ok` / `missing` / `unknown` with
 an explanation), so the reactor stays a pure function and replay is deterministic. The reactor
 closes the problem only on `ok` and records what exactly was checked ("now uses `tenantId`"). On
-`missing`, the agent is told what is absent; on `unknown` (a change with no fields or exports that
-can be searched for), the agent is asked to close the problem itself via `state_resolve` once the
-file works with the new version. An edge can send a verdict only for a problem whose dependent
+`missing`, the agent is told what is absent; on `unknown` (a change that names do not show, such as
+another type of a parameter), the problem closes when the change arrives in the agent's copy, or
+the agent closes it via `state_resolve` once the file works with the new version. An edge can send a verdict only for a problem whose dependent
 agent works on that machine.
 
 ## Human and supervisor

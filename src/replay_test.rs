@@ -31,7 +31,8 @@ fn apply_reads_nothing_but_the_state_and_the_event() {
     assert!(apply.len() > 5_000, "State::apply not found whole");
     for word in IMPURE {
         assert!(!apply.contains(word), "State::apply uses `{word}`");
-        assert!(!CONTRACTS.contains(word), "contracts.rs uses `{word}`");
+        // (the word itself is one it reads in the lines of an API)
+        assert!(!CONTRACTS.replace("\"unsafe\"", "").contains(word), "contracts.rs uses `{word}`");
         assert!(!CHANGES.contains(word), "changes.rs uses `{word}`");
     }
     // apply calls no free function of another module (its own in model.rs, such as

@@ -754,8 +754,12 @@ have and that still stands in the changed copy.
 - **[G-ROUTE-3]** An agent that links itself to `res` or a direct dependent later (reads, edits),
   within two hours of a change, MUST then be told of every change there is news of, once.
 - **[G-ROUTE-4]** A change **asks nothing** when code that worked with the old API works with the
-  new one as it is: exports, routes and members were only added, or a type gained only optional
-  fields (a changed signature, or a field that must be given, asks something). News that asks
+  new one as it is: exports, routes and members were only added, a type gained only optional
+  fields, or a function takes all it took (its new parameters are optional or have a default). A
+  member that whoever builds or implements a type must now give (a field of a struct whose fields
+  are all public, a field of a record without a default, a function of a trait or an abstract
+  method without a body, an argument of a constructor) asks something, and so does everything
+  the server cannot tell apart. News that asks
   nothing of the recipient MUST NOT be sent as `high` and MUST NOT open a `dependency` conflict.
 - **[G-ROUTE-5]** News names as removed or changed only what the author removed or changed, never
   what the recipient's copy has and the author's does not. News of a change in another worktree
@@ -766,6 +770,12 @@ have and that still stands in the changed copy.
   is resolved. News an agent has not seen is also withdrawn when its own copy gets the change.
 - **[G-ROUTE-7]** A file that does not parse as a whole (half-written, or with conflict markers in
   it) has removed none of its exports.
+- **[G-ROUTE-8]** The machine that holds the dependent file of an open `dependency` conflict MUST
+  check it after every edit of that file, and of the changed file, in that copy
+  (`conflict_checked`), and an `ok` MUST resolve the conflict. It is `ok` when the file gives what
+  the change asks (names the new field, calls the function with the arguments it takes) and no
+  longer uses what is gone, when it uses nothing of what changed, when it no longer depends on
+  the changed file, and, where the text cannot show it, when its copy came to have the change.
 - Only direct dependents count: an agent on a file that imports a file that imports `res` is not
   told, unless that middle file's own export surface changes.
 

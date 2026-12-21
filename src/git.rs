@@ -389,7 +389,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             });
             out.extend(gone);
         }
-        out.extend(check_dependents(engine, info, rel, &res));
+        out.extend(check_dependents(engine, info, &res));
         return out;
     }
     if let Some(agent) = agent {
@@ -406,7 +406,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             });
         }
     }
-    out.extend(check_dependents(engine, info, rel, &res));
+    out.extend(check_dependents(engine, info, &res));
     if contract_changed {
         let n = new.unwrap_or_default();
         let now_exports = aligned(&old_exports, &n.exports);
@@ -438,32 +438,67 @@ fn is_test(rel: &str) -> bool {
     stem.starts_with("test_") || stem.ends_with("_test") || name.contains(".test.") || name.contains(".spec.")
 }
 
-/// This file is the dependent side of open dependency conflicts in this worktree: check its text
-/// against each contract change and log the verdict (only when it changed since the last check).
-fn check_dependents(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> Vec<Body> {
-    let open: Vec<(String, String, Vec<String>, Vec<String>, Option<String>)> = engine.read(|s| {
+/// This file is one side of open dependency conflicts in this worktree: check the text of the
+/// dependent file against each contract change and log the verdict (only when it changed since the
+/// last check).
+fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
+    use crate::contracts::{asks, check, names, Uses};
+    let open: Vec<(String, String, Vec<String>, ContractChange, Option<String>)> = engine.read(|s| {
         s.conflicts
             .values()
-            .filter(|c| c.status == "open" && c.kind == "dependency" && c.resources.get(1).map(|r| r == res).unwrap_or(false))
+            .filter(|c| c.status == "open" && c.kind == "dependency" && c.resources.len() == 2 && c.resources.iter().any(|r| r == res))
             .filter_map(|c| {
                 let agent = c.agents.get(1)?.clone();
                 // the dependent agent's copy is the one that matters
                 if s.agents.get(&agent).and_then(|a| a.worktree.as_deref()) != Some(info.toplevel.as_str()) {
                     return None;
                 }
-                let cc = s.changes_of(c.resources.first()?).find(|cc| cc.agent == c.agents.first().cloned())?;
-                Some((c.id.clone(), agent, cc.removed.clone(), cc.added.clone(), c.check.clone()))
+                let cc = s.changes_of(&c.resources[0]).find(|cc| cc.agent == c.agents.first().cloned())?;
+                Some((c.id.clone(), agent, c.resources.clone(), cc.clone(), c.check.clone()))
             })
             .collect()
     });
-    if open.is_empty() {
-        return vec![];
-    }
-    let text = std::fs::read_to_string(Path::new(&info.root).join(rel)).unwrap_or_default();
     let mut out = Vec::new();
-    for (id, agent, removed, added, last) in open {
-        let (must, must_not) = crate::reactor::contract_requirements(&removed, &added);
-        let (verdict, evidence) = crate::reactor::check_dependent(&text, &must, &must_not);
+    for (id, agent, sides, cc, last) in open {
+        let (changed, dep) = (&sides[0], &sides[1]);
+        let rel = |r: &str| r.strip_prefix(&file_res(&info.repo, "")).unwrap_or(r).to_string();
+        let source = rel(changed);
+        let asks = asks(&cc.removed, &cc.added, &cc.exports);
+        let (mine, file, linked) = {
+            let idx = engine.index.read().unwrap();
+            let get = |r: &str| idx.get(r, &info.toplevel);
+            let (mine, file) = (get(changed).cloned(), get(dep).cloned());
+            // it imports the file, directly or through one that does, or calls a route it has or had
+            let imports = |f: &FileInfo| f.imports.contains(&source);
+            let linked = file.as_ref().is_none_or(|f| {
+                let routed = |p: &String| mine.as_ref().is_some_and(|m| m.api_provided.contains(p)) || asks.iter().any(|a| a.users.contains(p));
+                imports(f) || f.imports.iter().any(|i| get(&file_res(&info.repo, i)).is_some_and(|f| imports(f))) || f.api_used.iter().any(routed)
+            });
+            (mine, file, linked)
+        };
+        let linked = linked || engine.read(|s| s.edges.iter().any(|e| e.from == *dep && e.to == *changed));
+        // the copy came to have the change (a pull, a merge)
+        let pulled = cc.worktree.as_deref() != Some(info.toplevel.as_str()) && mine.is_some_and(|f| cc.added.iter().all(|l| f.exports.contains(l)) && !cc.removed.iter().any(|l| f.exports.contains(l)));
+        let (verdict, evidence) = if changed == dep {
+            if !pulled {
+                continue;
+            }
+            ("ok".to_string(), "it has the new version now".to_string())
+        } else {
+            let text = std::fs::read_to_string(Path::new(&info.root).join(rel(dep))).unwrap_or_default();
+            let mut has: BTreeSet<String> = BTreeSet::new();
+            names(&text, &mut |n| {
+                has.insert(n.to_string());
+            });
+            let imports = file.as_ref().is_some_and(|f| f.imports.contains(&source));
+            let calls = |p: &str| file.as_ref().map(|f| f.api_used.contains(p)).unwrap_or_else(|| text.contains(p));
+            let uses = Uses { has: &|n| if n.starts_with('/') { calls(n) } else { has.contains(n) }, imports };
+            match check(&asks, &text, &uses) {
+                (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
+                (v, _) if v != "ok" && !linked => ("ok".into(), "it no longer uses that file".into()),
+                found => found,
+            }
+        };
         if last.as_deref() == Some(format!("{verdict}: {evidence}").as_str()) && verdict != "ok" {
             continue;
         }

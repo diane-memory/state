@@ -80,6 +80,8 @@ mod words;
 #[cfg(test)]
 mod credit_test;
 #[cfg(test)]
+mod contracts_test;
+#[cfg(test)]
 mod e2e_test;
 #[cfg(test)]
 mod mcp_test;

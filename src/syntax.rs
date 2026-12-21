@@ -122,29 +122,38 @@ fn is_comment(k: &str) -> bool {
 }
 
 /// The source of `n` from its start up to `end` (a byte offset inside it), comments dropped and
-/// whitespace collapsed to single spaces.
+/// whitespace collapsed to single spaces, and without what else only formats it: the kind of
+/// quotes, and what separates the members of a type (`;`, `,` or a new line).
 fn sig_until(n: Node, b: &[u8], end: usize) -> String {
     let (start, end) = (n.start_byte(), end.min(n.end_byte()).max(n.start_byte()));
-    let mut cuts: Vec<(usize, usize)> = Vec::new();
+    let mut cuts: Vec<(usize, usize, &str)> = Vec::new();
     let mut stack = vec![n];
     while let Some(x) = stack.pop() {
         if x.start_byte() >= end || x.end_byte() <= start {
             continue;
         }
         if is_comment(x.kind()) {
-            cuts.push((x.start_byte().max(start), x.end_byte().min(end)));
+            cuts.push((x.start_byte().max(start), x.end_byte().min(end), " "));
             continue;
+        }
+        let t = text(x, b);
+        if x.kind() == "string" && x.end_byte() <= end && t.len() > 1 && t.starts_with('\'') && !t.starts_with("'''") && !t.contains(['"', '\\']) {
+            cuts.extend([(x.start_byte(), x.start_byte() + 1, "\""), (x.end_byte() - 1, x.end_byte(), "\"")]);
+        }
+        if matches!(x.kind(), "interface_body" | "object_type" | "interface_type") && x.end_byte() <= end {
+            cuts.extend(kids(x).iter().filter(|k| matches!(k.kind(), ";" | ",")).map(|k| (k.start_byte(), k.end_byte(), "")));
+            cuts.extend(named(x).iter().filter(|k| !is_comment(k.kind())).map(|k| (k.end_byte(), k.end_byte(), "; ")));
         }
         stack.extend(kids(x));
     }
     cuts.sort();
     let mut out = String::new();
     let mut at = start;
-    for (s, e) in cuts {
+    for (s, e, instead) in cuts {
         if s > at {
             out.push_str(&String::from_utf8_lossy(&b[at..s]));
         }
-        out.push(' ');
+        out.push_str(instead);
         at = at.max(e);
     }
     if at < end {
@@ -520,6 +529,11 @@ fn strip_decorators(h: &str) -> String {
 }
 
 fn arrow_head(fv: Node, b: &[u8]) -> String {
+    // `x => …` is `(x) => …`
+    if let Some(x) = field(fv, "parameter") {
+        let asynchronous = kids(fv).iter().any(|k| k.kind() == "async");
+        return format!("{}({})", if asynchronous { "async " } else { "" }, text(x, b));
+    }
     match field(fv, "body") {
         Some(body) => sig_until(fv, b, body.start_byte()).trim_end_matches("=>").trim().to_string(),
         None => whole(fv, b),
@@ -537,9 +551,9 @@ fn js_member(m: Node, b: &[u8]) -> Option<String> {
         "method_definition" | "method_signature" | "abstract_method_signature" => Some(strip_decorators(&head(m, b))),
         "public_field_definition" | "property_signature" | "field_definition" => {
             let ty = field(m, "type").map(|t| whole(t, b)).unwrap_or_default();
-            let ro = if kids(m).iter().any(|k| k.kind() == "readonly") { "readonly " } else { "" };
-            let st = if kids(m).iter().any(|k| k.kind() == "static") { "static " } else { "" };
-            Some(format!("{st}{ro}{name}{ty}"))
+            let has = |k: &str| kids(m).iter().any(|x| x.kind() == k);
+            let marks: String = ["static", "abstract", "readonly"].iter().filter(|k| has(k)).map(|k| format!("{k} ")).collect();
+            Some(format!("{marks}{name}{}{ty}", if has("?") { "?" } else { "" }))
         }
         "index_signature" => Some(whole(m, b)),
         _ => None,
@@ -643,18 +657,13 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
                 f.exports.insert(head(def, b));
                 if let Some(body) = field(def, "body") {
                     for m in named(body) {
-                        let (m, _) = match m.kind() {
-                            "decorated_definition" => match field(m, "definition") {
-                                Some(x) => (x, true),
-                                None => continue,
-                            },
-                            _ => (m, false),
-                        };
+                        let mark = if m.kind() == "decorated_definition" && named(m).iter().any(|d| d.kind() == "decorator" && text(*d, b).ends_with("abstractmethod")) { "@abstractmethod " } else { "" };
+                        let Some(m) = (if m.kind() == "decorated_definition" { field(m, "definition") } else { Some(m) }) else { continue };
                         match m.kind() {
                             "function_definition" => {
                                 let mn = field(m, "name").map(|x| text(x, b)).unwrap_or("");
                                 if !mn.starts_with('_') || matches!(mn, "__init__" | "__call__") {
-                                    f.exports.insert(format!("class {name}.{}", head(m, b)));
+                                    f.exports.insert(format!("class {name}.{mark}{}", head(m, b)));
                                 }
                             }
                             // dataclass / pydantic / TypedDict fields: the shape of a request or record
@@ -663,7 +672,8 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
                                     if let (Some(l), Some(t)) = (field(a, "left"), field(a, "type")) {
                                         let fname = text(l, b);
                                         if !fname.starts_with('_') {
-                                            f.exports.insert(format!("class {name}.{fname}: {}", whole(t, b)));
+                                            let default = if field(a, "right").is_some_and(|v| py_default(v, b)) { " = ..." } else { "" };
+                                            f.exports.insert(format!("class {name}.{fname}: {}{default}", whole(t, b)));
                                         }
                                     }
                                 }
@@ -722,6 +732,20 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
     });
 }
 
+/// Whether what a field of a record is set to lets it be left out: not `Field(...)`, nor
+/// `field(repr=False)`.
+fn py_default(v: Node, b: &[u8]) -> bool {
+    let called = field(v, "function").map(|f| text(f, b)).unwrap_or("");
+    if !matches!(called.rsplit('.').next(), Some("field" | "Field")) {
+        return text(v, b) != "...";
+    }
+    let args = field(v, "arguments").map(named).unwrap_or_default();
+    args.iter().any(|a| match a.kind() {
+        "keyword_argument" => field(*a, "name").is_some_and(|n| matches!(text(n, b), "default" | "default_factory")),
+        _ => text(*a, b) != "...",
+    })
+}
+
 fn py_route(d: Node, b: &[u8], prefixes: &BTreeMap<String, String>, f: &mut Facts) {
     let Some(call) = named(d).into_iter().find(|x| x.kind() == "call") else { return };
     let Some(func) = field(call, "function").filter(|x| x.kind() == "attribute") else { return };
@@ -768,7 +792,9 @@ fn rs_items(container: Node, b: &[u8], path: &str, f: &mut Facts) {
                 let name = field(n, "name").map(|x| text(x, b)).unwrap_or("");
                 match field(n, "body") {
                     Some(body) if body.kind() == "field_declaration_list" => {
-                        f.exports.insert(format!("{path}{}", sig_until(n, b, body.start_byte())));
+                        // who cannot see all of its fields cannot build one
+                        let private = named(body).into_iter().any(|x| x.kind() == "field_declaration" && rs_vis(x, b).is_none());
+                        f.exports.insert(format!("{path}{}{}", sig_until(n, b, body.start_byte()), if private { " { .. }" } else { "" }));
                         for fd in named(body).into_iter().filter(|x| x.kind() == "field_declaration") {
                             if rs_vis(fd, b).is_some() {
                                 let fname = field(fd, "name").map(|x| text(x, b)).unwrap_or("");
@@ -796,7 +822,8 @@ fn rs_items(container: Node, b: &[u8], path: &str, f: &mut Facts) {
                 if let Some(body) = field(n, "body") {
                     for m in named(body) {
                         if matches!(m.kind(), "function_item" | "function_signature_item" | "associated_type" | "const_item") {
-                            f.exports.insert(format!("{path}trait {tname}: {}", head(m, b)));
+                            // a function with a body need not be implemented
+                            f.exports.insert(format!("{path}trait {tname}: {}{}", head(m, b), if field(m, "body").is_some() { " { .. }" } else { "" }));
                         }
                     }
                 }
@@ -1066,7 +1093,7 @@ def legacy(): pass
         let f = facts("py", src).unwrap();
         let e: Vec<&str> = f.exports.iter().map(|s| s.as_str()).collect();
         assert!(e.contains(&"async def login(req: LoginRequest, db = Depends(get_db)) -> Token"), "{e:#?}");
-        assert!(e.contains(&"class LoginRequest(BaseModel)") && e.contains(&"class LoginRequest.tenant_id: str | None"), "{e:#?}");
+        assert!(e.contains(&"class LoginRequest(BaseModel)") && e.contains(&"class LoginRequest.tenant_id: str | None = ..."), "{e:#?}");
         assert!(!e.iter().any(|x| x.contains("helper") || x.contains("_secret") || x.contains("legacy")), "{e:#?}");
         let routes: Vec<String> = f.routes.iter().map(|(m, p)| format!("{m} {p}")).collect();
         assert!(routes.contains(&"POST /auth/login".into()), "{routes:?}");
@@ -1096,7 +1123,7 @@ pub const LIMIT: usize = 5;
         let e = ex("rs", src);
         let e: Vec<&str> = e.iter().map(|s| s.as_str()).collect();
         assert!(e.contains(&"pub fn open(path: &Path, cfg: &Cfg) -> Result<Engine>"), "{e:#?}");
-        assert!(e.contains(&"pub struct Claim") && e.contains(&"struct Claim.id: String"), "{e:#?}");
+        assert!(e.contains(&"pub struct Claim { .. }") && e.contains(&"struct Claim.id: String"), "{e:#?}");
         assert!(e.contains(&"pub(crate) enum Mode { A, B }"), "{e:#?}");
         assert!(e.contains(&"impl Engine: pub fn commit(&self, x: u32) -> u32"), "{e:#?}");
         assert!(e.contains(&"impl Drop for Engine"), "{e:#?}");

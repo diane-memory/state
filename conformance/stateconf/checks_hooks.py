@@ -148,7 +148,8 @@ class Repo:
             raise Skip("needs git on the runner's machine")
         self.srv = srv
         self.tmp = tempfile.mkdtemp(prefix="stateconf-")
-        self.main = os.path.join(self.tmp, "shop")
+        # a name of its own: a repository is known by its folder, and what one check changes would be news in the next
+        self.main = os.path.join(self.tmp, srv.uniq("shop"))
         os.makedirs(self.main + "/server")
         os.makedirs(self.main + "/web/src")
         os.makedirs(self.main + "/db/migrations")
@@ -253,7 +254,7 @@ def exactly_the_linked_sessions_hear_of_a_change(srv):
         repo.close()
 
 
-@check("G-ROUTE-4", profiles=("local",), needs=("shared_fs",))
+@check("G-ROUTE-4", "G-ROUTE-8", profiles=("local",), needs=("shared_fs",))
 def an_added_export_asks_nothing(srv):
     repo = Repo(srv, ["a", "u"])
     try:
@@ -268,15 +269,27 @@ def an_added_export_asks_nothing(srv):
             before = srv.version()
             repo.write("a", "server/auth.ts", text)
             A.hook("PostToolUse", tool_name="Edit", tool_use_id=use, tool_input={"file_path": repo.path("a", "server/auth.ts")})
-            opened = [e["body"]["conflict"] for e in srv.events_since(before) if e["body"]["type"] == "conflict_opened" and e["body"]["conflict"]["kind"] == "dependency"]
+            opened = [e["body"]["conflict"] for e in srv.events_since(before) if e["body"]["type"] == "conflict_opened" and e["body"]["conflict"]["kind"] == "dependency" and B.id in e["body"]["conflict"]["agents"]]
             return [n for n in contract_notes(srv, before, "server/auth.ts") if n["agent"] == B.id], opened
 
         told, opened = change(old + "export const VERSION = 1;\n", "a1")
         expect(len(told) == 1 and told[0]["severity"] != "high", f"news of an added export: {told}")
         expect(not opened, f"an added export opened a dependency problem: {opened}")
-        told, opened = change("export interface LoginRequest {\n  login: string;\n}\nexport const VERSION = 1;\n", "a2")
+        told, opened = change(old + "export const VERSION = 1;\nexport function signIn(r: LoginRequest, retry = 2): void {}\n", "a2")
+        told, opened = change(old + "export const VERSION = 1;\nexport function signIn(r: LoginRequest, retry = 3, trace?: string): void {}\n", "a3")
+        expect(not opened and not [n for n in told if n["severity"] == "high"], f"optional parameters asked something: {told} {opened}")
+        told, opened = change("export interface LoginRequest {\n  login: string;\n}\nexport const VERSION = 1;\n", "a4")
         expect(len(told) == 1, f"a break after an addition was told {len(told)} times")
         expect(opened, "a break of an API the agent builds on opened no dependency problem")
+        # it closes when the file is fine, and not before
+        def edited(text, use):
+            repo.write("u", "web/src/LoginForm.tsx", text)
+            B.hook("PostToolUse", tool_name="Write", tool_use_id=use, tool_input={"file_path": repo.path("u", "web/src/LoginForm.tsx")})
+            return next(c for c in srv.snapshot()["state"]["conflicts"].values() if c["id"] == opened[0]["id"])["status"]
+
+        page = "import type { LoginRequest } from '../../server/auth';\nexport const form: LoginRequest = "
+        expect(edited(page + "{ email: '', password: '' };\n", "b2") == "open", "an edit that does not adapt the file closed the problem")
+        expect(edited(page + "{ login: '' };\n", "b3") == "resolved", "the problem stays open though the file matches the new API")
     finally:
         repo.close()
 

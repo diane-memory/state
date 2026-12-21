@@ -171,12 +171,14 @@ In the Claude Code settings written by `state up`, the `PreToolUse` hook covers 
 
 ## How a dependency conflict closes
 
-When an agent changes a file's public API (an export, an HTTP route, a type), State finds the files that depend on it directly, on other branches and in other worktrees, and tells the agents working on them, and those that read, claim, plan to change or (in another copy) edit the file itself. A file that depends on it only through another file is not followed: if that file's own API changes as a result, that is a change of its own, and its dependents hear of it. A change that only adds to the API (a new export or route, an optional field) asks nothing of the code that uses it: those agents get an `[fyi]` and no conflict is opened. An agent hears what the author changed, as far as its own copy does not have it: on another branch the news says where the new version is, and that the code has to match when that branch is merged, not before. Several edits by one author add up to one change, and a later break is told again. When a change is taken back, or the agent has pulled it already, news of it that still waits is withdrawn, and who had heard of a change that was taken back is told. A read or an edit links an agent for two hours, a lock while it lives, and a stated plan until the agent states another or its session goes quiet. It opens a dependency conflict between the two.
+When an agent changes a file's public API (an export, an HTTP route, a type), State finds the files that depend on it directly, on other branches and in other worktrees, and tells the agents working on them, and those that read, claim, plan to change or (in another copy) edit the file itself. A file that depends on it only through another file is not followed: if that file's own API changes as a result, that is a change of its own, and its dependents hear of it. A change that only adds to the API (a new export or route, an optional field, a parameter with a default) asks nothing of the code that uses it: those agents get an `[fyi]` and no conflict is opened. An agent hears what the author changed, as far as its own copy does not have it: on another branch the news says where the new version is, and that the code has to match when that branch is merged, not before. Several edits by one author add up to one change, and a later break is told again. When a change is taken back, or the agent has pulled it already, news of it that still waits is withdrawn, and who had heard of a change that was taken back is told. A read or an edit links an agent for two hours, a lock while it lives, and a stated plan until the agent states another or its session goes quiet. It opens a dependency conflict between the two.
 
-The conflict closes only when the dependent file matches the new contract. After each edit of the dependent file in its own worktree, State reads the file and compares it with the change:
+The conflict closes only when the dependent file matches the new contract. After each edit of the dependent file in its own worktree, and after the changed file arrives there, State reads the file and compares it with the change:
 
-- Required fields the type gained must now appear in the file. Optional fields and brand-new exports require nothing.
-- Names that were removed (fields, exports, routes) must no longer appear. Names match as whole words; route paths match as written.
+- Required fields a type gained must now appear in the file, if it uses that type: for a struct or a record, if it builds one; for a trait or an abstract class, if it implements it. Optional fields and brand-new exports require nothing.
+- A function that takes other arguments now must be called with as many as it takes.
+- Names that were removed (fields, exports, routes) must no longer appear. Names match as whole words.
+- A file that no longer depends on the changed one is done.
 
 The result is one of three:
 
@@ -184,7 +186,7 @@ The result is one of three:
 |---|---|
 | Matches | The conflict is resolved automatically, with a note of what the dependent now uses. |
 | Missing | The dependent agent gets a `[check]` saying the file still does not match, and what is missing. |
-| Cannot check | The change has no field or export to look for. The agent gets an `[fyi]` and closes the conflict itself with `state_resolve`. |
+| Cannot check | The file uses something that changed in a way names do not show, such as the type of a parameter. The conflict closes when the change arrives in the agent's copy (a pull, a merge), where its tests run against it. Until then the agent gets an `[fyi]` and can close it with `state_resolve`. |
 
 The check is deliberately conservative. It looks for names in the file text; it does not compile or run anything.
 

@@ -869,7 +869,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
         return; // the recipient has all of it, or nothing of it is left
     }
     // more to use and nothing to change: good to know, but no work for whoever uses the file
-    let harmless = crate::contracts::asks_nothing(&removed, &added);
+    let harmless = crate::contracts::asks_nothing(&removed, &added, &cc.exports);
     if harmless && told.is_some() && waiting.is_none() {
         return;
     }
@@ -1025,7 +1025,7 @@ fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, out: &mut 
                 out.push(notify(a, "contract_undone", severity, format!("{by}'s change to the public API of {} {} was taken back: {what}. If you adapted code to it, adapt it back.", short(res), branch_of(s, cc.worktree.as_deref())), vec![res.to_string()], format!("undone:{}", cc.key(res))));
             }
         }
-        if left.0.is_empty() && left.1.is_empty() || crate::contracts::asks_nothing(&left.0, &left.1) {
+        if left.0.is_empty() && left.1.is_empty() || crate::contracts::asks_nothing(&left.0, &left.1, &cc.exports) {
             if let Some(c) = s.open_conflict_by_key(&format!("dep:{res}:{a}")).filter(|c| c.agents.first() == cc.agent.as_ref()) {
                 out.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: TAKEN_BACK.into() });
             }
@@ -1041,138 +1041,32 @@ fn wt_name(p: &str) -> String {
     std::path::Path::new(p).file_name().and_then(|s| s.to_str()).map(|s| format!("in {s}")).unwrap_or_default()
 }
 
-/// What a dependent must look like after a contract change: names it must now use (required
-/// fields a type gained) and names it must no longer use (fields a type lost, exports removed).
-/// Conservative on purpose: optional fields and brand-new exports require nothing.
-pub fn contract_requirements(removed: &[String], added: &[String]) -> (Vec<String>, Vec<String>) {
-    fn sym(l: &str) -> String {
-        let l = l.trim_start_matches("export ").trim_start_matches("async ").trim_start_matches("default ");
-        // visibility first: pub(crate) fn x → fn x
-        let l = match l.strip_prefix("pub(") {
-            Some(rest) => rest.split_once(") ").map(|x| x.1).unwrap_or(rest),
-            None => l,
-        };
-        let l = ["interface ", "type ", "function ", "const ", "class ", "enum ", "let ", "var ", "pub fn ", "pub async fn ", "pub struct ", "pub enum ", "pub trait ", "pub type ", "pub const ", "struct ", "trait ", "fn ", "async def ", "def ", "func "].iter().fold(l.to_string(), |acc, k| acc.trim_start_matches(k).to_string());
-        l.split(|c: char| c == '(' || c == '{' || c == '<' || c == '=' || c == ':' || c.is_whitespace()).next().unwrap_or("").trim().to_string()
-    }
-    fn fields(s: &str) -> Vec<String> {
-        let inner = s.split_once('{').map(|x| x.1).unwrap_or("");
-        inner.trim_end_matches('}').split([';', ',']).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
-    }
-    fn name(field: &str) -> (String, bool) {
-        let f = field.trim_start_matches("readonly ").trim_start_matches("pub ");
-        let head = f.split(|c: char| c == ':' || c == '(' || c == '=').next().unwrap_or("").trim();
-        let optional = head.ends_with('?') || f.contains("| undefined") || f.contains("Option<");
-        (head.trim_end_matches('?').to_string(), optional)
-    }
-    let ident = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$');
-    let (mut must, mut must_not) = (Vec::new(), Vec::new());
-    let mut used = BTreeSet::new();
-    for r in removed {
-        if let Some((i, a)) = added.iter().enumerate().find(|(i, a)| !used.contains(i) && sym(a) == sym(r)) {
-            used.insert(i);
-            let (before, after) = (fields(r), fields(a));
-            for f in after.iter().filter(|f| !before.contains(f)) {
-                let (n, optional) = name(f);
-                if !optional && ident(&n) && !before.iter().any(|b| name(b).0 == n) {
-                    must.push(n);
-                }
-            }
-            for f in before.iter().filter(|f| !after.contains(f)) {
-                let (n, _) = name(f);
-                if ident(&n) && !after.iter().any(|x| name(x).0 == n) {
-                    must_not.push(n);
-                }
-            }
-        } else if let Some(route) = r.strip_prefix("route ") {
-            // a route that is gone: callers must stop calling its path
-            if let Some(path) = route.split_whitespace().nth(1) {
-                must_not.push(path.to_string());
-            }
-        } else {
-            let n = sym(r);
-            if ident(&n) {
-                must_not.push(n);
-            }
-        }
-    }
-    must.sort();
-    must.dedup();
-    must_not.sort();
-    must_not.dedup();
-    (must, must_not)
-}
-
-/// Check a dependent file's text against those requirements: (verdict, evidence).
-pub fn check_dependent(text: &str, must: &[String], must_not: &[String]) -> (String, String) {
-    if must.is_empty() && must_not.is_empty() {
-        return ("unknown".into(), "the change has no field or export to look for".into());
-    }
-    let uses = |n: &str| -> bool {
-        let word = |c: Option<char>| c.map(|c| c.is_alphanumeric() || c == '_' || c == '$').unwrap_or(false);
-        let mut from = 0;
-        while let Some(i) = text[from..].find(n) {
-            let at = from + i;
-            let before = text[..at].chars().next_back();
-            let after = text[at + n.len()..].chars().next();
-            // paths ("/api/x") are matched as written; names only as whole words
-            if n.starts_with('/') || (!word(before) && !word(after)) {
-                return true;
-            }
-            from = at + n.len();
-        }
-        false
-    };
-    let lacking: Vec<&String> = must.iter().filter(|n| !uses(n)).collect();
-    let stale: Vec<&String> = must_not.iter().filter(|n| uses(n)).collect();
-    if lacking.is_empty() && stale.is_empty() {
-        let mut parts = Vec::new();
-        if !must.is_empty() {
-            parts.push(format!("now uses {}", must.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")));
-        }
-        if !must_not.is_empty() {
-            parts.push(format!("no longer uses {}", must_not.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")));
-        }
-        return ("ok".into(), parts.join("; "));
-    }
-    let mut parts = Vec::new();
-    if !lacking.is_empty() {
-        parts.push(format!("does not use {} yet", lacking.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")));
-    }
-    if !stale.is_empty() {
-        parts.push(format!("still uses {}", stale.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")));
-    }
-    ("missing".into(), parts.join("; "))
-}
-
-/// Compact human/agent-readable diff of two export surfaces. Lines that share a symbol are paired.
+/// Compact human/agent-readable diff of two export surfaces: lines about the same thing are paired,
+/// and of a type only the fields that changed are shown.
 pub fn summarize_diff(removed: &[String], added: &[String]) -> String {
-    fn sym(l: &str) -> String {
-        let l = l.trim_start_matches("export ").trim_start_matches("async ").trim_start_matches("default ");
-        l.split(|c: char| c == '(' || c == '{' || c == '<' || c == '=' || c == ':')
-            .next()
-            .unwrap_or(l)
-            .trim()
-            .to_string()
-    }
+    use crate::contracts::{same_thing, shape};
     let mut parts = Vec::new();
     let mut used = BTreeSet::new();
     for r in removed {
-        if let Some((i, a)) = added.iter().enumerate().find(|(i, a)| !used.contains(i) && sym(a) == sym(r)) {
-            used.insert(i);
-            match field_diff(r, a) {
-                Some(fd) => parts.push(format!("{} {}", sym(a).trim_start_matches("interface ").trim_start_matches("type ").trim_start_matches("function ").trim_start_matches("const ").trim_start_matches("class "), clip(&fd, 100))),
-                None => parts.push(format!("`{}` is now `{}`", clip(r, 90), clip(a, 90))),
-            }
-        } else {
+        let Some((i, a)) = added.iter().enumerate().find(|(i, a)| !used.contains(i) && same_thing(a, r)) else {
             parts.push(format!("removed `{}`", clip(r, 90)));
-        }
+            continue;
+        };
+        used.insert(i);
+        let fields = match (shape(r), shape(a)) {
+            (Some((name, before, b)), Some((_, after, a))) if before == after => {
+                let lost = b.iter().filter(|x| !a.contains(x)).map(|x| format!("lost `{x}`"));
+                let gained = a.iter().filter(|x| !b.contains(x)).map(|x| format!("gained `{x}`"));
+                Some((name, lost.chain(gained).collect::<Vec<_>>().join(", "))).filter(|(_, f)| !f.is_empty())
+            }
+            _ => None,
+        };
+        parts.push(match fields {
+            Some((name, f)) => format!("{name} {}", clip(&f, 100)),
+            None => format!("`{}` is now `{}`", clip(r, 90), clip(a, 90)),
+        });
     }
-    for (i, a) in added.iter().enumerate() {
-        if !used.contains(&i) {
-            parts.push(format!("added `{}`", clip(a, 90)));
-        }
-    }
+    parts.extend(added.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, a)| format!("added `{}`", clip(a, 90))));
     if parts.is_empty() {
         "export surface changed".into()
     } else {
@@ -1180,23 +1074,6 @@ pub fn summarize_diff(removed: &[String], added: &[String]) -> String {
     }
 }
 
-/// For a block like `interface X { a; b }` -> `interface X { a; b; c }` show only what changed.
-fn field_diff(before: &str, after: &str) -> Option<String> {
-    let split = |s: &str| -> Vec<String> {
-        let inner = s.split_once('{').map(|x| x.1).unwrap_or("");
-        inner.trim_end_matches('}').split([';', ',']).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
-    };
-    let (b, a) = (split(before), split(after));
-    if b.is_empty() && a.is_empty() {
-        return None;
-    }
-    let plus: Vec<String> = a.iter().filter(|x| !b.contains(x)).map(|x| format!("gained `{x}`")).collect();
-    let minus: Vec<String> = b.iter().filter(|x| !a.contains(x)).map(|x| format!("lost `{x}`")).collect();
-    if plus.is_empty() && minus.is_empty() {
-        return None;
-    }
-    Some(minus.into_iter().chain(plus).collect::<Vec<_>>().join(", "))
-}
 
 /// A numbered migration (`.../migrations/0002_cents.js`): its folder, number and file name.
 fn migration(resource: &str) -> Option<(String, String, String)> {

@@ -62,7 +62,7 @@ fn change_contract(f: &Fixture) -> String {
 /// A file whose name git would escape (`core.quotePath`) is indexed, watched and named like any other.
 #[test]
 fn a_name_outside_ascii_is_a_file_like_any_other() {
-    let f = fixture("names");
+    let f = fixture("utf8");
     let (a, u) = (Path::new(&f.a), Path::new(&f.u));
     for d in [a, u] {
         std::fs::write(d.join("web/src/форма.ts"), "export function send(id: string): void {}\n").unwrap();
@@ -336,22 +336,54 @@ fn an_edit_that_does_not_adapt_keeps_the_conflict_open() {
     assert!(note.unwrap_or_default().contains("now uses `tenantId`"));
 }
 
+/// Two copies of one TypeScript module, each with a page that codex works on in its copy; claude
+/// changes the module in the other.
+fn users_and_page(name: &str, page: &str) -> Fixture {
+    let f = fixture(name);
+    let old = "export function loadUser(id: string): User {}\nexport function countUsers(): number {}\n";
+    let mut scan = crate::git::TestScanner::new();
+    for d in [&f.a, &f.u] {
+        std::fs::write(Path::new(d).join("server/users.ts"), old).unwrap();
+        sh(Path::new(d), &["add", "."]);
+        sh(Path::new(d), &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "users"]);
+        scan.scan(&f.engine, d);
+    }
+    edit(&f, "codex", "web/src/page.ts", page);
+    f
+}
+
+fn edit(f: &Fixture, kind: &str, rel: &str, text: &str) {
+    let (cwd, id) = if kind == "codex" { (&f.u, "s-codex") } else { (&f.a, "s-claude") };
+    std::fs::write(Path::new(cwd).join(rel), text).unwrap();
+    hook(&f.engine, kind, id, cwd, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_use_id": format!("{}", f.engine.version()), "tool_input": {"file_path": format!("{cwd}/{rel}")}}));
+}
+
+/// What codex was told of a change: (severity, text), and the state of its dependency problem.
+fn heard(f: &Fixture) -> (Vec<(String, String)>, Option<(String, String)>) {
+    f.engine.read(|s| {
+        let told = s.notifications.values().filter(|n| n.agent == codex_id() && n.kind == "contract_changed").map(|n| (n.severity.clone(), n.text.clone())).collect();
+        (told, s.conflicts.values().find(|c| c.kind == "dependency").map(|c| (c.status.clone(), c.resolution.clone().unwrap_or_default())))
+    })
+}
+
 #[test]
-fn contract_requirements_are_conservative() {
-    use crate::reactor::{check_dependent, contract_requirements};
-    let before = vec!["export interface LoginRequest { email: string; password: string; remember?: boolean }".to_string(), "export function legacyLogin(u: string)".to_string(), "route POST /api/v1/login".to_string()];
-    let after = vec!["export interface LoginRequest { email: string; password: string; tenantId: string; sso?: string }".to_string()];
-    let (must, must_not) = contract_requirements(&before, &after);
-    assert_eq!(must, vec!["tenantId"], "optional fields are not required");
-    assert_eq!(must_not, vec!["/api/v1/login", "legacyLogin", "remember"]);
-    assert_eq!(check_dependent("send({ email, password, tenantId })", &must, &[]).0, "ok");
-    assert_eq!(check_dependent("send({ email, password, tenantIdx })", &must, &[]).0, "missing", "whole words only");
-    let (v, why) = check_dependent("legacyLogin(u); fetch('/api/v1/login')", &[], &must_not);
-    assert_eq!(v, "missing");
-    assert!(why.contains("legacyLogin") && why.contains("/api/v1/login"), "{why}");
-    // a change with nothing to look for is not guessed at
-    let (v, _) = check_dependent("anything", &[], &[]);
-    assert_eq!(v, "unknown");
+fn a_dependency_problem_closes_when_the_file_is_fine() {
+    // the page stops importing the module
+    let f = users_and_page("gone", "import { countUsers } from '../../server/users';\ncountUsers();\n");
+    edit(&f, "claude", "server/users.ts", "export function loadUser(id: string): User {}\n");
+    assert_eq!(heard(&f).1.expect("a problem").0, "open");
+    edit(&f, "codex", "web/src/page.ts", "import { countUsers } from './count';\ncountUsers();\n");
+    let (status, note) = heard(&f).1.unwrap();
+    assert!(status == "resolved" && note.contains("no longer uses that file"), "{status} {note}");
+    // its copy gets the change, and what State cannot tell from names is left to the tests there
+    let f = users_and_page("pulled", "import * as u from '../../server/users';\nu.countUsers(...all); u.loadUser('1');\n");
+    let new = "export function loadUser(id: string): User {}\nexport function countUsers(org: string, since: Date): number {}\n";
+    edit(&f, "claude", "server/users.ts", new);
+    edit(&f, "codex", "web/src/page.ts", "import * as u from '../../server/users';\nu.countUsers(...all, 1); u.loadUser('1');\n");
+    assert_eq!(heard(&f).1.expect("a problem").0, "open", "that cannot be told from the text");
+    edit(&f, "codex", "server/users.ts", new);
+    let (status, note) = heard(&f).1.unwrap();
+    assert!(status == "resolved" && note.contains("has the change now"), "{status} {note}");
 }
 
 fn foreign(e: &Arc<Engine>, kind: &str, body: serde_json::Value) -> serde_json::Value {
