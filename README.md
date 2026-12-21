@@ -1,19 +1,28 @@
 # State
 
-**One shared state for every AI agent on your project.** Code, traces, steps, decisions, locks,
-dependencies and notes, now and in the past. Agents don't message each other: they change the
-state, and State tells each agent what concerns it on its next step. Built for agents; you come in
-through your own agent.
+A swarm of agents needs common ground to work efficiently. State is built for the multi-agent
+pipelines we’re bound to see more of soon. In fact, we’re already seeing them, even among regular
+folks outside the big tech labs. If you have a multi-agent setup, State is for you.
 
-```
-Claude Code ─hooks─┐                         ┌─ dashboard
-Codex ──────hooks──┤                         │
-Antigravity ─hooks─┤
-Grok Build ──hooks─┤
-any MCP client ────┼──► state (one binary) ──┼─ your agent as operator / supervisor (MCP)
-cloud agents ─MCP──┤    event log + reactor  │
-git worktrees ─────┘    (Rust, local-first)  └─ other machines (edges of a cloud workspace)
-```
+State is inspired by the way ants coordinate by leaving traces in a shared environment, a process
+called stigmergy. Agents coordinate by updating the state and reading what others have left there.
+Think of it as Git for your agents’ entire history - steps, decisions, locks, artifacts, reports,
+and more.
+
+State is built for agents. You connect through your own agent, which acts as a supervisor. It can
+see the current state and intervene in the other agents’ work if needed. There’s also a web UI for
+humans. The easiest way to interact with State, however, is through your agent session.
+
+State is fast, open source, and verified. It’s written in Rust, and you can install it on your
+machine or on a server. Its functions are verified using
+[Rattle](https://github.com/anthropics/rattle).
+
+All the details below.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/state-diagram-dark.png">
+  <img alt="Claude Code, Codex, Hermes, Antigravity, Grok Build and any other agent each keep a local state, and all local states sync with the State coordination engine: event sourcing, a dependency index, a deterministic reactor and targeted notifications" src="docs/img/state-diagram-light.png">
+</picture>
 
 ## What an agent sees
 
