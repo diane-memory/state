@@ -65,11 +65,16 @@ pub fn metrics(engine: &Engine) -> Value {
 }
 
 /// One agent = one session. Several sessions of the same tool in the same worktree share a name,
-/// so number them in order of appearance: "claude · shop-auth #1", "#2".
+/// so number them in order of appearance: "claude · shop-auth #1", "#2". A subagent goes by its
+/// session's name. (`State::agent_label` for all of them at once.)
 pub fn display_labels(s: &State) -> BTreeMap<String, String> {
     let mut groups: BTreeMap<&str, Vec<&Agent>> = BTreeMap::new();
+    let mut teams: BTreeMap<(&str, &str), Vec<&Agent>> = BTreeMap::new();
     for a in s.agents.values() {
-        groups.entry(a.name.as_str()).or_default().push(a);
+        match s.lead_of(a) {
+            Some(lead) => teams.entry((lead.id.as_str(), a.name.as_str())).or_default().push(a),
+            None => groups.entry(a.name.as_str()).or_default().push(a),
+        }
     }
     // a workspace shared by several people says whose agent it is
     let people = s.owners.len();
@@ -83,6 +88,12 @@ pub fn display_labels(s: &State) -> BTreeMap<String, String> {
                 (Some(o), true) => format!("{o} · {base}"),
                 _ => base,
             });
+        }
+    }
+    for ((lead, _), mut list) in teams {
+        list.sort_by_key(|a| (a.first_seen, &a.id));
+        for (i, a) in list.iter().enumerate() {
+            out.insert(a.id.clone(), a.team_label(&out[lead], i + 1, list.len()));
         }
     }
     out

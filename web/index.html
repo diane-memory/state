@@ -1073,7 +1073,7 @@ function agentsPage() {
     const what = a.paused ? `<span style="color:var(--orange)">Paused: ${esc(a.paused.reason || "by you")}</span>` : now ? esc(now.text) : i.text ? esc(i.text) : `<span class="faint">no stated goal</span>`;
     return `<div class="row" style="padding-left:${8 + depth * 22}px" data-agent-link="${a.id}">
       <span class="dot ${agentStatus(a)}"></span>
-      <div class="main"><span class="title">${depth ? "↳ " : ""}${esc(who(a.id))}</span> <span class="faint small mono">${esc(a.branch || "")}</span>
+      <div class="main"><span class="title">${esc(depth ? "↳ " + who(a.id).split(" ↳ ").pop() : who(a.id))}</span> <span class="faint small mono">${esc(a.branch || "")}</span>
         <div class="faint small clip">${what}${plan.length ? ` · ${plan.filter(p => p.status === "completed").length}/${plan.length}` : ""}${a.editing && a.editing.length ? ` · ${plural(a.editing.length, "file")} changed` : ""}</div></div>
       <span class="side">${attOf(a.id) ? tag(attOf(a.id) + " need you", "red") : ""}<span class="when">${a.status === "active" ? "now" : ago(a.last_seen)}</span></span>
     </div>` + (kids[a.id] || []).sort((x, y) => y.last_seen - x.last_seen).map(k => row(k, depth + 1)).join("");

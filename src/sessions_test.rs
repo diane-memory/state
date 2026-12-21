@@ -153,6 +153,26 @@ fn a_paused_leads_subagents_write_nothing() {
     assert!(write(Some("s1"), "x.ts").contains("You are paused") && !write(None, "x.ts").contains("deny") && !write(Some("new"), "y.ts").contains("deny"));
 }
 
+/// Two teams in one folder: a subagent's name says whose it is.
+#[test]
+fn a_subagent_goes_by_its_sessions_name() {
+    let f = fixture("team-names");
+    let e = &f.engine;
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "SessionEnd"}));
+    let mut ids = vec![];
+    for lead in ["one", "two"] {
+        ids.push(begin(e, lead, &f.a, lead, "Lead a part").0);
+        for sub in ["s1", "s2"] {
+            step(e, lead, &f.a, lead, json!({"hook_event_name": "SubagentStart", "agent_id": sub, "agent_type": "general-purpose"}));
+            ids.push(crate::hooks::agent_id("claude", &format!("{lead}/{sub}")));
+        }
+    }
+    let labels: Vec<String> = e.read(|s| ids.iter().map(|a| s.agent_label(a)).collect());
+    assert_eq!(e.read(|s| crate::view::display_labels(s)).into_iter().filter(|(id, _)| ids.contains(id)).map(|(_, l)| l).collect::<std::collections::BTreeSet<_>>(), labels.iter().cloned().collect());
+    assert_eq!(labels[4..], ["claude · a #3 ↳ general-purpose 1", "claude · a #3 ↳ general-purpose 2"].map(String::from), "{labels:?}");
+    assert!(labels[1].starts_with("claude · a #2 ↳ general-purpose "), "{labels:?}");
+}
+
 /// Subagents share their lead's process and MCP server. The hook before a state_* call says which
 /// of them makes it: its plan, its task and its messages are its own, a lock is the session's.
 #[test]

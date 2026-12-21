@@ -358,6 +358,12 @@ impl Agent {
         self.session.contains('/')
     }
 
+    /// A subagent's label: "claude · shop #1 ↳ Explore 2", the second of its session's by that role.
+    pub fn team_label(&self, lead: &str, n: usize, of: usize) -> String {
+        let role = self.name.rsplit(" · ").next().unwrap_or(&self.name);
+        format!("{lead} ↳ {role}{}", if of > 1 { format!(" {n}") } else { String::new() })
+    }
+
     /// The top-level session this agent belongs to (itself, or its parent's).
     pub fn family(&self) -> &str {
         self.session.split('/').next().unwrap_or(&self.session)
@@ -1286,6 +1292,11 @@ impl State {
             .min_by_key(|c| (!operator(&c.agent), c.created))
     }
 
+    /// The session a subagent works for, if State knows it.
+    pub fn lead_of(&self, a: &Agent) -> Option<&Agent> {
+        a.is_subagent().then(|| self.agents.get(&crate::hooks::agent_id(&a.kind, a.family()))).flatten()
+    }
+
     pub fn agent_label(&self, id: &str) -> String {
         let label = self.agent_label_bare(id);
         // in a workspace shared by several people, say whose agent it is
@@ -1304,6 +1315,13 @@ impl State {
                 x => x.to_string(),
             };
         };
+        // a subagent goes by its session's name: whose team it is on is what others need to know
+        if let Some(lead) = self.lead_of(a) {
+            let mut same: Vec<&Agent> = self.agents.values().filter(|o| o.name == a.name && o.is_subagent() && o.kind == a.kind && o.family() == a.family()).collect();
+            same.sort_by_key(|o| (o.first_seen, &o.id));
+            let n = same.iter().position(|o| o.id == a.id).unwrap_or(0) + 1;
+            return a.team_label(&self.agent_label_bare(&lead.id), n, same.len());
+        }
         // sessions of the same tool in the same worktree share a name: number them
         let mut same: Vec<&Agent> = self.agents.values().filter(|o| o.name == a.name).collect();
         if same.len() < 2 {
