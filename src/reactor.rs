@@ -178,6 +178,13 @@ fn disagree(s: &State, mine: &Decision, other: &Decision, topic: &str) -> String
     }
 }
 
+/// A task leaves an agent that is gone: anyone can claim it. One it marked blocked stays marked,
+/// with the note that says why.
+pub(crate) fn given_back(t: &Task, why: String) -> Body {
+    let (status, note) = if t.status == "blocked" { (None, format!("nobody holds it now: {why}")) } else { (Some("open".into()), format!("reopened: {why}")) };
+    Body::TaskChanged { id: t.id.clone(), status, assignee: Some(String::new()), note: Some(note), edit: None, by: "system".into() }
+}
+
 pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
     let now = ev.ts;
     let mut out = Vec::new();
@@ -755,13 +762,13 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             // a task taken by a session that ended unfinished goes back to the backlog, or it
             // would block everything that depends on it for good
             for t in s.tasks.values() {
-                if t.status == "claimed" && t.assignee.as_deref() == Some(agent.as_str()) {
+                if (t.status == "claimed" || t.status == "blocked") && t.holder() == Some(agent) {
                     if let Some(lead) = lead {
                         out.push(Body::TaskChanged { id: t.id.clone(), status: None, assignee: Some(lead.id.clone()), note: None, edit: None, by: "system".into() });
-                        out.push(notify(&lead.id, "task_yours", "warn", format!("Your subagent {} stopped with task {} ({}) still claimed: it is yours now. Mark it done if it is, or finish it.", s.agent_label(agent), t.id, quote(&t.title)), vec![], format!("task-yours:{}", t.id)));
+                        out.push(notify(&lead.id, "task_yours", "warn", format!("Your subagent {} stopped with task {} ({}) still {}: it is yours now. Mark it done if it is, or finish it.", s.agent_label(agent), t.id, quote(&t.title), t.status), vec![], format!("task-yours:{}", t.id)));
                         continue;
                     }
-                    out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: Some(String::new()), note: Some(format!("reopened: {} ended before finishing it", s.agent_label(agent))), edit: None, by: "system".into() });
+                    out.push(given_back(t, format!("{} ended before finishing it", s.agent_label(agent))));
                 }
             }
         }

@@ -128,15 +128,22 @@ assignee; [M-TASK-6].
   `idem` appends nothing and answers `duplicate: true`.
 
 ### `task.claim` — caller. Durable.
-Params: `id` (required). Atomically: if the task is `open` and every dependency is `done`, it
-becomes `claimed` by the caller. Result `{claimed: true, id, title, detail, resources?, notes?,
-after?}` or `{claimed: false, reason: string}`. `notes` are those left on the task, the oldest
+Params: `id` (required). Atomically: if the task is `open`, or `blocked` and held by nobody or by
+the caller, and every dependency is `done`, it becomes `claimed` by the caller. Result `{claimed: true, id, title, detail, resources?, notes?,
+after?}` or `{claimed: false, reason: string, open?: [{id, title}]}`, `open` being tasks that can be
+claimed now. `notes` are those left on the task, the oldest
 first, each `{by, ago_min, text}` (`by`: a label; `State` for the server's own); `after` are the
 tasks it depends on, `{id, title, status, notes?}`. Appends `task_changed`.
 - **[M-TASK-2]** Of concurrent `task.claim` calls on one open task, exactly one answers
   `claimed: true`.
-- **[M-TASK-3]** A task with a dependency that is not `done`, or that is not `open`, is not
-  claimed.
+- **[M-TASK-3]** A task with a dependency that is not `done`, or that another agent holds, is not
+  claimed; nor is one that is `done` or `cancelled`.
+- **[M-TASK-7]** A task is held on a lease. When its holder ends, or neither it nor its family gave
+  a sign of life since the task last changed hands for the length of a lease, the server MUST take
+  it back within a bounded time (`task_changed`, `by: "system"`): a `claimed` task becomes `open`,
+  a `blocked` one stays `blocked` and is held by nobody, so another agent can claim it. What other
+  agents do to the task is no sign of life; a hook or a tool call of the holder is. A `blocked`
+  task whose dependencies are not `done` MAY keep an assignee that went quiet.
 
 ### `task.update` — caller. Durable.
 | Param | | |
@@ -175,7 +182,14 @@ task.
 Params: `status` (filter). Result: array of Task.
 
 ### `task.text` — caller
-Result `{text}`: the task list as short lines for an agent (informative).
+Result `{text}`: the task list as short lines for an agent (informative). Asked again when nothing
+changed, State says so in one line, with what can be claimed.
+
+### `task.ready` — caller
+Result `{claimable: bool, others_work: bool, news: bool}`, for an agent that waits (State's MCP
+server asks it every 2 s for `state_task` list and `state_claim` with `wait_s`): whether a task can
+be claimed, whether another family holds one, and whether the caller has undelivered news of
+severity `high`, on which it should stop waiting. A sign of life.
 
 ## 4. Decisions
 

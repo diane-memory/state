@@ -290,38 +290,36 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
         return Ok(format!("Closed {}.", crate::replies::plural(ids.len(), "problem")));
     }
     let mut res = call(&m, p.clone(), if m == "state.wait" { 60_000 } else { CALL_MS });
-    // state_task list with wait_s: when every task left waits on tasks others are doing,
-    // an agent can wait for one to become claimable instead of stopping
-    if m == "task.list" {
-        let wait = p.get("wait_s").and_then(|v| v.as_u64()).unwrap_or(0).min(600);
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
-        let ready = |v: &Value| {
-            let ts = v.as_array().cloned().unwrap_or_default();
-            let done = |id: &str| ts.iter().any(|t| t["id"] == id && t["status"] == "done");
-            let left = ts.iter().any(|t| ["open", "blocked", "claimed"].contains(&t["status"].as_str().unwrap_or("")));
-            let can = ts.iter().any(|t| (t["status"] == "open" || t["status"] == "blocked") && t["deps"].as_array().map(|d| d.iter().all(|x| done(x.as_str().unwrap_or("")))).unwrap_or(true));
-            can || !left
-        };
-        while matches!(&res, Ok(v) if !ready(v)) && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            res = call(&m, p.clone(), CALL_MS);
+    // state_task list with wait_s: when every task left waits on tasks others are doing, an agent
+    // can wait for one to become claimable instead of stopping. state_claim with wait_s: the same
+    // for a lock. News to act on ends either wait, since it goes out with this answer; so does a
+    // server that does not know the question.
+    let wait = p.get("wait_s").and_then(|v| v.as_u64()).unwrap_or(0).min(600);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+    let waiting = |lock: bool| {
+        let r = call("task.ready", ident(json!({})), CALL_MS).unwrap_or(json!({"news": true}));
+        r["news"] == false && (lock || r["claimable"] == false && r["others_work"] == true)
+    };
+    if m == "task.list" && wait > 0 {
+        while std::time::Instant::now() < until && waiting(false) {
+            std::thread::sleep(std::time::Duration::from_secs(2));
         }
+        res = call(&m, p.clone(), CALL_MS);
     }
-    // state_claim with wait_s: an agent with nothing else to do waits for the lock here,
-    // instead of giving up on its task
-    if m == "claim.acquire" {
-        let wait = p.get("wait_s").and_then(|v| v.as_u64()).unwrap_or(0).min(600);
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+    if m == "claim.acquire" && wait > 0 {
         let mut again = p.clone();
         again["retry"] = json!(true);
-        while matches!(&res, Ok(v) if v["granted"] == json!(false)) && std::time::Instant::now() < until {
+        let refused = |r: &Result<Value, String>| matches!(r, Ok(v) if v["granted"] == json!(false));
+        while refused(&res) && std::time::Instant::now() < until && waiting(true) {
             std::thread::sleep(std::time::Duration::from_secs(2));
             res = call(&m, again.clone(), CALL_MS);
         }
-        if let Ok(v) = res.as_mut() {
-            if wait > 0 && v["granted"] == json!(false) {
-                v["next"] = json!(format!("Still locked after waiting {wait}s. Tell your human what you could not do and why, or ask the holder with state_tell."));
-            }
+        if let (true, Ok(v)) = (refused(&res), res.as_mut()) {
+            v["next"] = json!(if std::time::Instant::now() < until {
+                "Still locked, and there is news for you to act on first; then wait again if you need it.".to_string()
+            } else {
+                format!("Still locked after waiting {wait}s. Tell your human what you could not do and why, or ask the holder with state_tell.")
+            });
         }
     }
     let v = res?;

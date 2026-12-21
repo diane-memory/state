@@ -112,6 +112,23 @@ def an_update_keeps_what_it_accepts(srv):
     expect(srv.snapshot()["state"]["tasks"][mine]["assignee"] == b.id, "a task for \"me\" is not the caller's")
 
 
+@check("M-TASK-3", "M-TASK-7")
+def a_blocked_task_outlives_its_holder(srv):
+    a, b, c = srv.agent(), srv.agent(), srv.agent()
+    t = srv.ok("task.create", {"title": srv.uniq("stuck")}, a)["id"]
+    free = srv.ok("task.create", {"title": srv.uniq("free")}, a)["id"]
+    srv.ok("task.claim", {"id": t}, b)
+    srv.ok("task.update", {"id": t, "status": "blocked", "note": "needs a key"}, b)
+    r = srv.ok("task.claim", {"id": t}, c)
+    expect(r["claimed"] is False, f"a blocked task was taken from its holder: {r}")
+    expect(any(x["id"] == free for x in r["open"]) or len(r["open"]) >= 10, f"a refused claim does not say what is free: {r}")
+    b.hook("SessionEnd")
+    got = srv.snapshot()["state"]["tasks"][t]
+    expect((got["status"], got["assignee"]) == ("blocked", None), f"after its holder ended: {got}")
+    r = srv.ok("task.claim", {"id": t}, c)
+    expect(r["claimed"] and any(n["text"] == "needs a key" for n in r["notes"]), f"{r}")
+
+
 @check("M-DEC-1", "ID-1")
 def a_decision(srv):
     a = srv.agent()

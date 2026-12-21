@@ -127,6 +127,24 @@
       },
       "reason": {
        "type": "string"
+      },
+      "open": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "id",
+         "title"
+        ]
+       }
       }
      },
      "required": [

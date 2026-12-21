@@ -1,0 +1,124 @@
+//! The task list between agents: what it says is free, when a wait for it ends, and what becomes of
+//! a task whose agent is gone.
+
+use crate::e2e_test::{fixture, Fixture};
+use crate::mcp::{handle_message, Ctx};
+use crate::model::{now_ms, Body, Task};
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+/// A tool call by an agent that has only State's MCP server.
+fn tool(f: &Fixture, kind: &str, name: &str, args: Value) -> String {
+    let ctx = Ctx { kind: kind.into(), cwd: if kind == "claude" { f.a.clone() } else { f.u.clone() }, process: None, agent: None, operator: false, channel: false };
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    handle_message(&msg, &ctx, &|m, p, _| crate::rpc::call(&f.engine, m, &p)).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+}
+fn rpc(f: &Fixture, method: &str, p: Value) -> Value {
+    crate::rpc::call(&f.engine, method, &p).unwrap()
+}
+fn new(f: &Fixture, title: &str, deps: &[&str]) -> String {
+    rpc(f, "task.create", json!({"kind": "human", "title": title, "deps": deps}))["id"].as_str().unwrap().to_string()
+}
+fn task(f: &Fixture, id: &str) -> Task {
+    f.engine.read(|s| s.tasks[id].clone())
+}
+fn ids() -> (String, String) {
+    (crate::hooks::agent_id("claude", "s-claude"), crate::hooks::agent_id("codex", "s-codex"))
+}
+
+#[test]
+fn a_refused_claim_and_an_unchanged_list_say_what_is_free() {
+    let f = fixture("free");
+    let (claude, _) = ids();
+    let (a, b) = (new(&f, "One error shape", &[]), new(&f, "Money in cents", &[]));
+    assert!(tool(&f, "codex", "state_task", json!({"action": "list"})).contains(&a));
+    rpc(&f, "task.claim", json!({"agent": claude, "id": a}));
+    let no = tool(&f, "codex", "state_task", json!({"action": "claim", "id": a}));
+    assert!(no.contains("Not claimed") && no.contains(&format!("{b} \"Money in cents\"")), "the next claim need not be a guess: {no}");
+    // given back in between: the list reads as it did, and says what can be claimed all the same
+    rpc(&f, "task.update", json!({"agent": claude, "id": a, "status": "open"}));
+    let t = Instant::now();
+    let again = tool(&f, "codex", "state_task", json!({"action": "list", "wait_s": 30}));
+    assert!(again.contains("has not changed") && again.contains(&a) && !again.contains("wait_s"), "{again}");
+    assert!(t.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_wait_ends_when_there_is_something_to_do_or_nothing_to_wait_for() {
+    let f = fixture("waits");
+    let (claude, codex) = ids();
+    let t = new(&f, "build", &[]);
+    new(&f, "review", &[&t]);
+    rpc(&f, "task.claim", json!({"agent": codex, "id": t}));
+    // the only task under way is its own: no wait can free the next one
+    let at = Instant::now();
+    let own = tool(&f, "codex", "state_task", json!({"action": "list", "wait_s": 20}));
+    assert!(at.elapsed() < Duration::from_secs(5) && own.contains("waiting would not change that"), "{own}");
+    // the other agent waits for it, and hears a message meanwhile, not after
+    let wait = |name: &str, args: Value| {
+        std::thread::scope(|sc| {
+            let h = sc.spawn(|| (tool(&f, "claude", name, args), Instant::now()));
+            std::thread::sleep(Duration::from_millis(1500));
+            assert!(!h.is_finished(), "it did not wait");
+            let sent = Instant::now();
+            rpc(&f, "note.send", json!({"agent": codex, "to": claude, "text": "05978d9 is pushed"}));
+            let (text, back) = h.join().unwrap();
+            assert!(text.contains("05978d9") && back - sent < Duration::from_secs(8), "{:?}: {text}", back - sent);
+        })
+    };
+    wait("state_task", json!({"action": "list", "wait_s": 20}));
+    rpc(&f, "claim.acquire", json!({"agent": codex, "resources": ["db:test"]}));
+    wait("state_claim", json!({"resources": ["db:test"], "wait_s": 20}));
+}
+
+#[test]
+fn a_blocked_task_does_not_stay_with_an_agent_that_is_gone() {
+    let f = fixture("stuck");
+    let (claude, codex) = ids();
+    let blocked = |id: &str| {
+        rpc(&f, "task.claim", json!({"agent": claude, "id": id}));
+        rpc(&f, "task.update", json!({"agent": claude, "id": id, "status": "blocked", "note": "needs the API key"}));
+    };
+    let (a, b) = (new(&f, "deploy", &[]), new(&f, "bill", &[]));
+    blocked(&a);
+    let list = crate::backlog::list_text(&f.engine, &codex);
+    assert!(list.contains("Marked blocked") && list.contains("needs the API key") && !list.split("Marked blocked").next().unwrap().contains(&a), "a blocked task is not listed as claimable: {list}");
+    assert_eq!(rpc(&f, "task.claim", json!({"agent": codex, "id": a}))["claimed"], json!(false), "its agent is there");
+    f.engine.commit(&claude, None, vec![Body::AgentState { agent: claude.clone(), status: "ended".into() }]).unwrap();
+    let t = task(&f, &a);
+    assert_eq!((t.status.as_str(), t.assignee, t.note.as_deref()), ("blocked", None, Some("needs the API key")));
+    let got = rpc(&f, "task.claim", json!({"agent": codex, "id": a}));
+    assert!(got["claimed"] == json!(true) && got["notes"].to_string().contains("needs the API key"), "{got}");
+    // the same when it only goes quiet
+    f.engine.commit(&claude, None, vec![Body::AgentState { agent: claude.clone(), status: "active".into() }]).unwrap();
+    blocked(&b);
+    f.engine.tick_at(now_ms() + 5 * 60_000);
+    assert_eq!(task(&f, &b).assignee, Some(claude.clone()));
+    f.engine.tick_at(now_ms() + 16 * 60_000);
+    assert_eq!((task(&f, &b).status.as_str(), task(&f, &b).assignee), ("blocked", None));
+}
+
+/// The lease of a task runs from its holder's last sign of life. A note by someone else is none;
+/// a tool call is one, also for an agent without hooks and when the call leaves no other mark.
+#[test]
+fn a_task_is_held_by_signs_of_life_of_its_holder_alone() {
+    let f = fixture("lease");
+    let (claude, codex) = ids();
+    let t = new(&f, "build", &[]);
+    rpc(&f, "task.claim", json!({"agent": claude, "id": t}));
+    let quiet = |ms: i64| {
+        let mut g = f.engine.inner.lock().unwrap();
+        g.state.agents.get_mut(&claude).unwrap().last_seen = now_ms() - ms;
+        g.state.tasks.get_mut(&t).unwrap().taken = Some(now_ms() - ms);
+    };
+    // ten minutes without a mark in the log, then a call that finds no news
+    quiet(10 * 60_000);
+    tool(&f, "claude", "state_sync", json!({}));
+    f.engine.tick_at(now_ms() + 6 * 60_000);
+    assert_eq!(task(&f, &t).status, "claimed", "it called a tool six minutes ago");
+    // gone for longer than the lease, and another agent writes on its task
+    quiet(16 * 60_000);
+    rpc(&f, "task.update", json!({"agent": codex, "id": t, "note": "are you there?"}));
+    f.engine.tick_at(now_ms());
+    assert_eq!(task(&f, &t).status, "open");
+}

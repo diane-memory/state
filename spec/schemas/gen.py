@@ -53,7 +53,7 @@ DEFS = {
     ),
     "Task": obj(
         {"id": S, "title": S, "status": {"enum": ["open", "claimed", "blocked", "done", "cancelled"]}, "created_by": S, "created": I, "updated": I},
-        {"detail": S, "assignee": opt(S), "deps": arr(), "resources": arr(), "note": opt(S), "notes": arr(obj({"by": S, "ts": I, "text": S})), "left_by": opt(S)},
+        {"detail": S, "assignee": opt(S), "deps": arr(), "resources": arr(), "note": opt(S), "notes": arr(obj({"by": S, "ts": I, "text": S})), "left_by": opt(S), "taken": I},
     ),
     "Decision": obj(
         {"id": S, "title": S, "status": S, "by": S, "created": I},
@@ -206,13 +206,14 @@ METHODS = {
     "task.create": m({"title": S}, {"detail": S, "assignee": S, "deps": LIST, "resources": LIST, "note": S, "idem": S}, obj({"id": opt(S), "duplicate": B}), caller=True),
     "task.claim": m({"id": S}, None, {"oneOf": [
         obj({"claimed": {"const": True}, **TASK_FULL[0]}, TASK_FULL[1]),
-        obj({"claimed": {"const": False}, "reason": S}),
+        obj({"claimed": {"const": False}, "reason": S}, {"open": arr(obj({"id": S, "title": S}))}),
     ]}, caller=True),
     "task.update": m({"id": S}, {"status": {"enum": ["open", "claimed", "done", "cancelled", "blocked"]}, "assignee": S, "note": S, "title": S, "detail": S, "deps": LIST, "resources": LIST},
                      obj({"ok": {"const": True}}, {"locks_released": I}), caller=True),
     "task.get": m({"id": S}, None, obj({**TASK_FULL[0], "status": S, "created_by": S}, {**TASK_FULL[1], "holder": opt(S)}), caller=True),
     "task.list": m(None, {"status": S}, arr(ref("Task"))),
     "task.text": m(result=TEXT, caller=True),
+    "task.ready": m(result=obj({"claimable": B, "others_work": B, "news": B}), caller=True),
     # decisions
     "decision.record": m({"title": S}, {"rationale": S, "topic": S, "choice": S, "scope": LIST, "evidence": LIST, "supersedes": S},
                          {"anyOf": [obj({"id": opt(S), "conflicts": arr()}), obj({"id": S, "duplicate": {"const": True}}, {"superseded": S})]}, caller=True),

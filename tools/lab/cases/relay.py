@@ -295,7 +295,7 @@ def probe_tasks(W):
         a = Session(repo, d.url)
         a.start("plan")
         t, stuck, held = new(a, title="fix", detail="OLD"), new(a, title="stuck"), new(a, title="held")
-        out = {"a dependency that does not exist": task(new(a, title="x", deps=["T1-build"]))["status"]}
+        out = {"a dependency that does not exist": a.mcp("state_task", {"action": "create", "title": "x", "deps": ["T1-build"]})[:80]}
         out["update with detail, notes"] = a.mcp("state_task", {"action": "update", "id": t, "detail": "FINDINGS", "notes": "FINDINGS"})
         out["was it kept"] = "FINDINGS" in json.dumps(task(t))
         b = Session(repo, d.url)

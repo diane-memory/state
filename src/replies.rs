@@ -209,9 +209,11 @@ fn task(args: &Value, v: &Value) -> Result<String, String> {
                 _ => format!("{id} [{}]{}: {}", str(v, "status"), if str(v, "holder").is_empty() { String::new() } else { format!(" {}", str(v, "holder")) }, quote(str(v, "title"))),
             }];
             if !str(v, "detail").is_empty() {
-                out.push(quote_to(str(v, "detail"), 6_000));
+                // whole, like the notes: this is the hand-over, and the daemon cut what is too long,
+                // saying how to read the rest
+                out.push(quote_to(str(v, "detail"), usize::MAX));
             }
-            let notes = |t: &Value| -> Vec<String> { arr(t, "notes").iter().map(|n| format!("{} ({} ago) {}", str(n, "by"), minutes(n["ago_min"].as_i64().unwrap_or(0)), quote_to(str(n, "text"), 1_000))).collect() };
+            let notes = |t: &Value| -> Vec<String> { arr(t, "notes").iter().map(|n| format!("{} ({} ago) {}", str(n, "by"), minutes(n["ago_min"].as_i64().unwrap_or(0)), quote_to(str(n, "text"), usize::MAX))).collect() };
             let files = strs(v, "resources");
             if !files.is_empty() {
                 out.push(format!("Files: {}", some(&files, 12)));

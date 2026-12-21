@@ -273,7 +273,7 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   ttl is the server's lease length (State: `STATE_LEASE_S`, default 900 s); a call may ask for
   `ttl_s`, which the server clamps to [30 s, 24 h]. An operator's claim has `lease_ms` 0 and a
   fixed expiry (default 4 h).
-- **[LOCK-8]** A lease MAY be renewed by its family's activity (State renews on hooks), by
+- **[LOCK-8]** A lease MAY be renewed by its family's activity (State renews on hooks and tool calls), by
   appending `claim_renewed {id, agent, expires}`. A renewal MUST only happen while the lease
   still lives (`expires` after now), past half its time, and while nobody waits for it (a waiter
   within the last 10 minutes); a lease that ran out MUST NOT be renewed. (`locktable::renews`,

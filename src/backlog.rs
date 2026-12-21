@@ -90,9 +90,26 @@ pub fn create(engine: &Arc<Engine>, p: &Value) -> R {
         note: ps(p, "note").map(|s| s.to_string()),
         notes: vec![],
         left_by: None,
+        taken: None,
     };
     let c = engine.commit(&agent, ps(p, "idem").map(|s| s.to_string()), vec![Body::TaskCreated { task }])?;
     Ok(json!({"id": c.first_id("task"), "duplicate": c.duplicate}))
+}
+
+fn sorted(s: &State) -> Vec<&Task> {
+    let mut ts: Vec<&Task> = s.tasks.values().collect();
+    ts.sort_by_key(|t| (t.id.len(), t.id.clone()));
+    ts
+}
+
+/// Open, with nothing left to wait for: whoever claims it first has it.
+fn can_start(s: &State, t: &Task) -> bool {
+    t.status == "open" && undone(s, &t.deps).is_empty()
+}
+
+/// Whether another session works on something the caller might wait for.
+fn others_work(s: &State, me: &str) -> bool {
+    s.tasks.values().any(|t| (t.status == "claimed" || t.status == "blocked") && t.holder().map(|h| !s.same_family(h, me)).unwrap_or(false))
 }
 
 pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
@@ -104,11 +121,16 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
             why = format!("no task {id}");
             return vec![];
         };
-        if t.status != "open" {
+        // a task marked blocked is anyone's to take up again once nobody holds it
+        let free = t.status == "open" || t.status == "blocked" && t.holder().map(|h| h == agent).unwrap_or(true);
+        if !free {
             if t.status == "claimed" {
                 engine.metrics.task_races.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
-            why = format!("task is {}{}", t.status, t.assignee.as_ref().map(|a| format!(" by {}", s.agent_label(a))).unwrap_or_default());
+            why = match t.holder() {
+                Some(h) if h == agent => "is yours already (state_task action=get shows it)".into(),
+                h => format!("task is {}{}", t.status, h.map(|a| format!(" by {}", s.agent_label(a))).unwrap_or_default()),
+            };
             return vec![];
         }
         let undone = undone(s, &t.deps);
@@ -119,7 +141,13 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
         vec![Body::TaskChanged { id: id.clone(), status: Some("claimed".into()), assignee: Some(agent.clone()), note: None, edit: None, by: agent.clone() }]
     })?;
     if ev.is_empty() {
-        return Ok(json!({"claimed": false, "reason": why}));
+        // what is free now, so the next claim need not be a guess from an old list
+        let open: Vec<Value> = engine.read(|s| sorted(s).into_iter().filter(|t| can_start(s, t)).take(12).map(|t| json!({"id": t.id, "title": t.title})).collect());
+        let mut out = json!({"claimed": false, "reason": why});
+        if !open.is_empty() {
+            out["open"] = json!(open);
+        }
+        return Ok(out);
     }
     // the task's full text comes with the claim, so the list can stay short
     let mut out = engine.read(|s| s.tasks.get(&id).map(|t| in_full(s, t, 8_000))).unwrap_or_default();
@@ -204,16 +232,50 @@ fn last_note(s: &State, t: &Task) -> String {
 pub fn text(engine: &Engine, p: &Value) -> R {
     let me = caller(engine, p).unwrap_or_default();
     let text = list_text(engine, &me);
-    // the same list again: say so in one line instead of repeating it into the context
+    // the same list again: say so in one line instead of repeating it into the context, but always
+    // what can be claimed. (A task taken and given back leaves the list as it was.)
     let h = { use std::hash::{Hash, Hasher}; let mut x = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut x); x.finish() };
     let now = now_ms();
-    let mut live = engine.live.lock().unwrap();
-    let same = live.listed.get(&me).map(|(lh, at)| *lh == h && now - at < 10 * 60_000).unwrap_or(false);
-    if same {
-        return Ok(json!({"text": "The task list has not changed since you last listed it: same open tasks, same owners. To wait for a change, list again with wait_s."}));
+    let same = {
+        let mut live = engine.live.lock().unwrap();
+        let same = live.listed.get(&me).map(|(lh, at)| *lh == h && now - at < 10 * 60_000).unwrap_or(false);
+        if !same {
+            live.listed.insert(me.clone(), (h, now));
+        }
+        same
+    };
+    if !same {
+        return Ok(json!({"text": text}));
     }
-    live.listed.insert(me.clone(), (h, now));
-    Ok(json!({"text": text}))
+    let next = engine.read(|s| {
+        let can: Vec<String> = sorted(s).into_iter().filter(|t| can_start(s, t)).take(8).map(|t| format!("{} {}", t.id, quote(&t.title))).collect();
+        if can.is_empty() { nothing_to_claim(s, &me).into() } else { format!("You can claim: {}.", can.join(", ")) }
+    });
+    Ok(json!({"text": format!("The task list has not changed since you last listed it. {next}")}))
+}
+
+fn nothing_to_claim(s: &State, me: &str) -> &'static str {
+    if others_work(s, me) {
+        "Nothing can be claimed right now: what is left waits on tasks others are doing. To wait for one, call state_task action=list with wait_s (up to 600)."
+    } else {
+        "Nothing can be claimed, and no other agent holds a task: waiting would not change that."
+    }
+}
+
+/// For an agent that waits for a task or a lock (the MCP server asks every few seconds): whether a
+/// task can be claimed, whether any will without it, and whether it has news to act on, which a
+/// waiting agent would otherwise get only when the wait is over.
+pub fn ready(engine: &Engine, p: &Value) -> R {
+    let me = caller(engine, p)?;
+    crate::hooks::alive(engine, &me);
+    let heard = engine.follower.lock().unwrap().as_ref().map(|f| f.delivered.lock().unwrap().clone()).unwrap_or_default();
+    Ok(engine.read(|s| {
+        json!({
+            "claimable": s.tasks.values().any(|t| can_start(s, t)),
+            "others_work": others_work(s, &me),
+            "news": s.pending_for(&me).iter().any(|n| n.severity == "high" && !heard.contains(&n.id)),
+        })
+    }))
 }
 
 pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
@@ -319,30 +381,32 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
 /// one line each, done tasks counted. (The JSON list stays for the dashboard and scripts.)
 pub fn list_text(engine: &Engine, agent: &str) -> String {
     engine.read(|s| {
-        let mut ts: Vec<&Task> = s.tasks.values().collect();
-        ts.sort_by_key(|t| (t.id.len(), t.id.clone()));
-        let undone = |t: &Task| -> Vec<String> { t.deps.iter().filter(|d| s.tasks.get(*d).map(|x| x.status != "done").unwrap_or(false)).cloned().collect() };
         let mut can = vec![];
         let mut waits = vec![];
+        let mut stuck = vec![];
         let mut taken = vec![];
         let mut told = std::collections::HashSet::new();
         let mut mine = vec![];
         let mut done = 0;
-        for t in ts {
+        for t in sorted(s) {
+            let line = format!("- {} {}", t.id, quote(&t.title));
+            let after = undone(s, &t.deps);
+            let after = if after.is_empty() { String::new() } else { format!(" (after {})", after.join(", ")) };
+            let whose = t.holder().filter(|h| *h != agent).map(|a| s.agent_label(a));
             match t.status.as_str() {
                 "done" | "cancelled" => done += 1,
-                "claimed" if t.assignee.as_deref() == Some(agent) => mine.push(format!("- {} {}", t.id, quote(&t.title))),
+                "claimed" if t.holder() == Some(agent) => mine.push(line),
+                "blocked" if t.holder() == Some(agent) => mine.push(format!("{line} [blocked]{after}")),
                 // work under way elsewhere is what your own change may have to fit: say what it is
                 // (once: a text that many tasks share says nothing about each)
                 "claimed" => {
                     let what = t.detail.split(" Files:").next().unwrap_or("").trim();
                     let what = if what.is_empty() || what == t.title || !told.insert(what) { String::new() } else { format!(": {}", quote_to(what, 110)) };
-                    taken.push(format!("- {} {} → {}{what}", t.id, quote(&t.title), t.assignee.as_deref().map(|a| s.agent_label(a)).unwrap_or_default()))
+                    taken.push(format!("{line} → {}{what}{}", whose.unwrap_or_default(), last_note(s, t)))
                 }
-                _ => {
-                    let u = undone(t);
-                    if u.is_empty() { can.push(format!("- {} {}{}", t.id, quote(&t.title), last_note(s, t))) } else { waits.push(format!("- {} {} (after {})", t.id, quote(&t.title), u.join(", "))) }
-                }
+                _ if !after.is_empty() => waits.push(line + &after),
+                "blocked" => stuck.push(format!("{line}{}{}", whose.map(|w| format!(" → {w}")).unwrap_or_default(), last_note(s, t))),
+                _ => can.push(format!("{line}{}{}", whose.map(|w| format!(" (meant for {w})")).unwrap_or_default(), last_note(s, t))),
             }
         }
         let block = |title: &str, v: &Vec<String>, max: usize| -> Option<String> {
@@ -352,10 +416,10 @@ pub fn list_text(engine: &Engine, agent: &str) -> String {
             let more = if v.len() > max { format!("\n- … and {} more", v.len() - max) } else { String::new() };
             Some(format!("{title} ({}):\n{}{more}", v.len(), v[..v.len().min(max)].join("\n")))
         };
-        let mut out: Vec<String> = [block("Yours", &mine, 20), block("Open, can be claimed now", &can, 20), block("Waiting on other tasks", &waits, 10), block("Taken by others", &taken, 12)].into_iter().flatten().collect();
+        let mut out: Vec<String> = [block("Yours", &mine, 20), block("Open, can be claimed now", &can, 20), block("Waiting on other tasks", &waits, 10), block("Marked blocked; one nobody holds can be claimed by whoever gets past what blocks it", &stuck, 10), block("Taken by others", &taken, 12)].into_iter().flatten().collect();
         out.push(format!("Done: {done}. Claim one with state_task action=claim id=…; the claim answers its full description."));
-        if can.is_empty() && !(waits.is_empty() && taken.is_empty()) {
-            out.push("Nothing can be claimed right now: what is left waits on tasks others are doing. To wait for one, call state_task action=list with wait_s (up to 600).".into());
+        if can.is_empty() && !(waits.is_empty() && taken.is_empty() && stuck.is_empty() && mine.is_empty()) {
+            out.push(nothing_to_claim(s, agent).into());
         }
         out.join("\n")
     })

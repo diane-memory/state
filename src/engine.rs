@@ -42,6 +42,11 @@ fn with_staged(bodies: Vec<Body>) -> Vec<Body> {
 pub const OVERLAP_WINDOW: Ms = 2 * 3600 * 1000;
 pub const READ_DEDUP: Ms = 30 * 60 * 1000;
 pub const WRITE_DEDUP: Ms = 10 * 60 * 1000;
+/// A lease's length in words.
+fn span(ms: Ms) -> String {
+    if ms < 120_000 { format!("{} s", ms / 1000) } else { format!("{} min", ms / 60_000) }
+}
+
 /// How long a lock outlives its owner's last sign of life (`STATE_LEASE_S`, default 15 min).
 pub fn lease_ms() -> Ms {
     std::env::var("STATE_LEASE_S").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(15 * 60).clamp(30, 24 * 3600) * 1000
@@ -853,7 +858,7 @@ impl Engine {
             let mut b = Vec::new();
             for c in s.claims.values() {
                 if c.expires > 0 && c.expires < now {
-                    let reason = if c.lease_ms > 0 { format!("expired: no sign of life from its owner for {} min", c.lease_ms / 60_000) } else { "expired".into() };
+                    let reason = if c.lease_ms > 0 { format!("expired: no sign of life from its owner for {}", span(c.lease_ms)) } else { "expired".into() };
                     b.push(Body::ClaimReleased { id: c.id.clone(), by: "system".into(), reason, resource: c.resource.clone() });
                 }
             }
@@ -875,23 +880,27 @@ impl Engine {
                     b.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: "At most one copy of this file, and one session in it, still has a change.".into() });
                 }
             }
-            // a task is a lease too: its agent (or its subagents) must keep working on it
+            // a task is a lease too: its agent (or its subagents) must keep working on it. One that
+            // waits for other tasks may wait; one its agent marked blocked may not wait for an
+            // agent that is gone
             let lease = lease_ms();
             for t in s.tasks.values() {
-                let Some(a) = t.assignee.as_deref().filter(|_| t.status == "claimed") else { continue };
+                let ready = || t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true));
+                let Some(a) = t.holder().filter(|_| t.status == "claimed" || t.status == "blocked" && ready()) else { continue };
                 if crate::reactor::is_operator(a) || !s.agents.contains_key(a) {
                     continue;
                 }
                 let seen = s.agents.values().filter(|x| s.same_family(&x.id, a)).map(|x| x.last_seen).max().unwrap_or(0);
+                let taken = t.taken.unwrap_or(t.updated);
                 // alive but on it for long: a task bigger than it looked holds up whoever needs it
                 let long = task_nudge_ms();
                 let key = format!("task-long:{}:{a}", t.id);
-                if seen >= now - lease && t.updated < now - long && !s.notifications.values().any(|n| n.key == key && n.agent == a) {
+                if t.status == "claimed" && seen >= now - lease && taken < now - long && !s.notifications.values().any(|n| n.key == key && n.agent == a) {
                     b.push(crate::reactor::notify(a, "task_long", "high", format!("You have held task {} ({}) for over {} min. If it is bigger than it looked, push what is done, mark the task done with a note saying what is left, and create a task for the rest (state_task action=create) so another agent can take it.", t.id, t.title, long / 60_000), vec![], key));
                 }
-                if seen < now - lease && t.updated < now - lease {
-                    b.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: Some(String::new()), note: Some(format!("reopened: {} did nothing for {} min", s.agent_label(a), lease / 60_000)), edit: None, by: "system".into() });
-                    b.push(crate::reactor::notify(a, "task_lost", "high", format!("Your task {} ({}) went back to the backlog after {} min without activity. If you are still on it, claim it again (state_task action=claim) before going on.", t.id, t.title, lease / 60_000), vec![], format!("task-lost:{}", t.id)));
+                if seen < now - lease && taken < now - lease {
+                    b.push(crate::reactor::given_back(t, format!("{} did nothing for {}", s.agent_label(a), span(lease))));
+                    b.push(crate::reactor::notify(a, "task_lost", "high", format!("Your task {} ({}) is free for others to take, after {} without activity. If you are still on it, claim it again (state_task action=claim) before going on.", t.id, t.title, span(lease)), vec![], format!("task-lost:{}", t.id)));
                 }
             }
             for a in s.agents.values() {

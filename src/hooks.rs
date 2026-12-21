@@ -1276,7 +1276,18 @@ fn renewals(engine: &Engine, agent: &str, kind: &str, session: &str) -> Vec<Body
     // a lock someone is waiting for is not renewed: it runs out unless its holder releases it first;
     // nor is one that ran out (`locktable::renews`)
     let waited = |c: &crate::model::Claim| c.waiters.values().any(|t| now - *t < 10 * 60_000);
-    let due: Vec<(String, Ms)> = engine.read(|st| st.claims.values().filter(|c| st.in_family(&c.agent, kind, family) && crate::locktable::renews(c.lease_ms, c.expires, now, waited(c))).map(|c| (c.id.clone(), c.lease_ms)).collect());
+    let lease = crate::engine::lease_ms();
+    let due: Vec<(String, Ms)> = engine.read(|st| {
+        let mut due: Vec<(String, Ms)> = st.claims.values().filter(|c| st.in_family(&c.agent, kind, family) && crate::locktable::renews(c.lease_ms, c.expires, now, waited(c))).map(|c| (c.id.clone(), c.lease_ms)).collect();
+        // a task is held on a lease too, which runs from the last thing its session did that the
+        // log knows of: a step that leaves no other mark there (a test run, a file read again)
+        // renews it like a lock
+        if due.is_empty() {
+            let task = st.tasks.values().find(|t| (t.status == "claimed" || t.status == "blocked") && t.holder().map(|h| st.in_family(h, kind, family)).unwrap_or(false));
+            due.extend(task.filter(|_| st.agents.values().filter(|a| st.in_family(&a.id, kind, family)).all(|a| a.last_seen < now - lease / 2)).map(|t| (t.id.clone(), lease)));
+        }
+        due
+    });
     if due.is_empty() {
         return vec![];
     }
@@ -1292,6 +1303,14 @@ fn renewals(engine: &Engine, agent: &str, kind: &str, session: &str) -> Vec<Body
         })
         .map(|(id, lease)| Body::ClaimRenewed { id, agent: agent.to_string(), expires: now + lease })
         .collect()
+}
+
+/// A tool call is a sign of life as a hook is: agents without hooks have no other.
+pub fn alive(engine: &Engine, agent: &str) {
+    let me = engine.read(|st| st.agents.get(agent).filter(|a| a.status != "ended").map(|a| (a.kind.clone(), a.session.clone())));
+    if let Some((kind, session)) = me {
+        let _ = engine.commit(agent, None, renewals(engine, agent, &kind, &session));
+    }
 }
 
 /// Agents record decisions themselves; this only reminds them. If during the turn that just ended

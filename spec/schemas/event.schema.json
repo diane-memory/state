@@ -176,6 +176,9 @@
        "type": "null"
       }
      ]
+    },
+    "taken": {
+     "type": "integer"
     }
    },
    "required": [

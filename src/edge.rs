@@ -737,7 +737,7 @@ pub(crate) fn admitted(engine: &Engine, prefix: &str, fresh: &mut HashSet<String
     };
     let ok = engine.read(|s| {
         let own_claim = match b {
-            Body::ClaimRenewed { id, agent, .. } => s.claims.get(id).map(|c| s.same_family(&c.agent, agent)).unwrap_or(false),
+            Body::ClaimRenewed { id, agent, .. } => s.claims.get(id).map(|c| c.agent.as_str()).or_else(|| s.tasks.get(id).and_then(|t| t.holder())).map(|h| s.same_family(h, agent)).unwrap_or(false),
             _ => false,
         };
         let dependent = match b {

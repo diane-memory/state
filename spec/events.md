@@ -18,11 +18,12 @@ in the same step), the timer tick, git scanning, or an edge push.
 **Claim** `{id, agent, resource, mode, reason, created, expires, lease_ms (opt, 0), waiters (opt, {})}`:
 `mode` is `exclusive` or `shared`; `waiters` maps agent id → ms of its last refusal.
 
-**Task** `{id, title, detail (opt ""), status, assignee (opt null), created_by, deps (opt []), resources (opt []), created, updated, note (opt null), notes (opt []), left_by (opt null)}`:
+**Task** `{id, title, detail (opt ""), status, assignee (opt null), created_by, deps (opt []), resources (opt []), created, updated, note (opt null), notes (opt []), left_by (opt null), taken (opt)}`:
 `status` is `open`, `claimed`, `blocked`, `done` or `cancelled`; `notes` holds the notes left on it,
 the oldest first, each `{by, ts, text}`, and `note` the text of the last one an agent or an operator
 left. A server MAY keep only the newest notes (State: 50, dropping its own first).
-`left_by` is the agent that held the task last, while nobody holds it.
+`left_by` is the agent that held the task last, while nobody holds it; `taken` is when it last
+changed hands.
 
 **Decision** `{id, title, rationale (opt ""), topic (opt), choice (opt), scope (opt []), evidence (opt []), status, supersedes (opt), by, created, history (opt [])}`.
 
@@ -80,15 +81,15 @@ changes its list one step at a time (Claude Code's `TaskCreate` and `TaskUpdate`
 |---|---|---|---|
 | `claim_acquired` | `claim` (Claim) | Insert `claims[claim.id]` | `claim.acquire`, `lock.freeze` |
 | `claim_released` | `id, by, reason, resource (opt "")` | Remove `claims[id]` (and remember it for the reactor of this step only; not part of the state) | `claim.release`, `task.update`, tick (`by: "system"`), reactor (session ended), `claim.acquire` (`reason: "renewed"`) |
-| `claim_renewed` | `id, agent, expires` | `claims[id].expires = max(expires, its expires)`; the agent's `last_seen = max(last_seen, ts)` | Hooks, edges |
+| `claim_renewed` | `id, agent, expires` | `claims[id].expires = max(expires, its expires)`, if `id` is a claim's (it may be that of a task the agent holds); the agent's `last_seen = max(last_seen, ts)` | Hooks, tool calls, edges |
 | `claim_blocked` | `agent, claim, resource` | `claims[claim].waiters[agent] = ts` | `claim.acquire` (refused), hooks (`PreToolUse` refused), edges |
 
 ### Tasks, decisions, memory
 
 | Kind | Fields | Apply | Who appends it |
 |---|---|---|---|
-| `task_created` | `task` (Task) | Insert `tasks[task.id]`; its `note`, if given, is its first in `notes`, by `created_by` | `task.create` |
-| `task_changed` | `id, status (opt), assignee (opt), note (opt), edit (opt: {title (opt), detail (opt), deps (opt), resources (opt)}), by` | If given: set `status`; set `assignee` (empty string clears it, and `left_by` becomes who held it; anyone else clears `left_by`); add `note` to `notes`, and set `note` unless `by` is `system` or `reactor`; replace each field `edit` gives. `updated = ts` | `task.claim`, `task.update`, tick, reactor |
+| `task_created` | `task` (Task) | Insert `tasks[task.id]`, `taken = ts` if it has an assignee; its `note`, if given, is its first in `notes`, by `created_by` | `task.create` |
+| `task_changed` | `id, status (opt), assignee (opt), note (opt), edit (opt: {title (opt), detail (opt), deps (opt), resources (opt)}), by` | If given: set `status`; set `assignee` (empty string clears it, and `left_by` becomes who held it; anyone else clears `left_by`); add `note` to `notes`, and set `note` unless `by` is `system` or `reactor`; replace each field `edit` gives. `taken = ts` if it gives `assignee` or status `claimed`; `updated = ts` | `task.claim`, `task.update`, tick, reactor |
 | `decision_recorded` | `decision` (Decision) | Insert `decisions[decision.id]` | `decision.record` |
 | `decision_status` | `id, status, by (opt)` | Append `"<ts> <status>[ by <by>]"` to its history; set its status | `decision.status`, reactor (`superseded`) |
 | `memory_stored` | `memory` (Memory) | Insert `memories[memory.id]` | `memory.remember` |
@@ -128,6 +129,7 @@ The reactor ([LOG-5]) derives many events; most are informative (section "Scope"
   live author of the decision replaced.
 - `agent_control` → `paused` or `resumed` (severity `high`) to the agent.
 - `agent_state` `ended` → `claim_released` (reason `session ended`) for each of the agent's claims,
-  and `task_changed` back to `open` for each task it had claimed. For a top-level session, also
+  and `task_changed` for each task it held: back to `open` with no assignee, or, if it was
+  `blocked`, only without assignee ([M-TASK-7]); a subagent's go to the session that started it. For a top-level session, also
   `agent_state` `ended` for each of its live subagents. A subagent's claimed tasks go to its session
   instead, which gets a `task_yours` notification ([ID-8]).

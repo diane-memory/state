@@ -434,6 +434,9 @@ pub struct Task {
     /// who held it last, while nobody does
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_by: Option<String>,
+    /// when it last changed hands: its holder's lease runs from here, not from others' notes
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<Ms>,
 }
 
 /// What an update changes of a task's text; the rest stays.
@@ -1029,6 +1032,7 @@ impl State {
             }
             Body::TaskCreated { task } => {
                 let mut t = task.clone();
+                t.taken = t.holder().map(|_| ts);
                 if let Some(n) = &task.note {
                     t.add_note(&task.created_by, ts, n);
                 }
@@ -1036,6 +1040,9 @@ impl State {
             }
             Body::TaskChanged { id, status, assignee, note, edit, by } => {
                 if let Some(t) = self.tasks.get_mut(id) {
+                    if assignee.is_some() || status.as_deref() == Some("claimed") {
+                        t.taken = Some(ts);
+                    }
                     if let Some(s) = status {
                         t.status = s.clone();
                     }

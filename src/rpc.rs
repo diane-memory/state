@@ -289,6 +289,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "task.get" => crate::backlog::get(engine, p),
         "task.list" => crate::backlog::json_list(engine, p),
         "task.text" => crate::backlog::text(engine, p),
+        "task.ready" => crate::backlog::ready(engine, p),
         "decision.record" => knowledge::decide(engine, p),
         "decision.status" => {
             let agent = caller(engine, p)?;
@@ -902,6 +903,7 @@ fn pending_text(engine: &Engine, agent: &str) -> Vec<String> {
 /// Compact picture for an agent: who else is here and doing what, what is claimed, open work.
 fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
+    hooks::alive(engine, &agent);
     // reading must not consume anyone's messages
     let text = hooks::briefing_sized(engine, &agent, hooks::OVERVIEW_ROWS, 16_000);
     // the first line tells a new session how to work with State; whoever asks has read it
@@ -949,7 +951,7 @@ pub fn describe(s: &State, ev: &Event) -> String {
         Body::Touched { agent, resource, action, .. } => format!("{} {} {}", who(agent), match action.as_str() { "read" => "read", "delete" => "deleted", _ => "edited" }, short(resource)),
         Body::ContractChanged { agent, resource, removed, added, .. } => format!("{} changed the public API of {}: {}", agent.as_deref().map(who).unwrap_or("someone".into()), short(resource), crate::reactor::summarize_diff(removed, added)),
         Body::ClaimAcquired { claim } => format!("{} {} {}{}", who(&claim.agent), if crate::model::locks(claim) { "locked" } else { "works on" }, short(&claim.resource), because(&claim.reason)),
-        Body::ClaimRenewed { agent, .. } => format!("{} is still working: its lock stays", who(agent)),
+        Body::ClaimRenewed { agent, .. } => format!("{} is still working: it keeps what it holds", who(agent)),
         Body::ClaimBlocked { agent, resource, .. } => format!("{} waits for {}", who(agent), short(resource)),
         Body::ClaimReleased { by, reason, resource, .. } => format!("{} {} {}{}", if by == "system" { "Timer".to_string() } else { who(by) }, if resource.is_empty() || by == "system" || serial(resource) || crate::reactor::is_operator(by) { "unlocked" } else { "is done with" }, if resource.is_empty() { "a file".to_string() } else { short(resource) }, because(reason)),
         Body::TaskCreated { task: t } => format!("{} added task {}{}", who(&t.created_by), quote(&t.title), t.assignee.as_ref().map(|a| format!(" for {}", who(a))).unwrap_or_default()),
@@ -1035,6 +1037,7 @@ fn changes(engine: &Arc<Engine>, p: &Value) -> R {
 /// it last looked. Token-cheap: plain lines.
 fn sync(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
+    hooks::alive(engine, &agent);
     let since = p.get("since").and_then(|v| v.as_u64());
     let notes = hooks::deliver(engine, &agent, 10);
     let mut text: Vec<String> = engine.cut_off().map(|c| format!("[state] {c}")).into_iter().collect();
