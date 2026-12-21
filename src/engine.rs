@@ -65,6 +65,13 @@ pub fn task_nudge_ms() -> Ms {
 pub const IDLE_AFTER: Ms = 15 * 60 * 1000;
 pub const ENDED_AFTER: Ms = 3 * 3600 * 1000;
 const SNAPSHOT_EVERY: usize = 2000;
+/// A snapshot is due once the events since the last one outweigh it: writing one costs its size,
+/// not having it costs the replay of those events at the next start (about 10 µs each). At this
+/// many bytes an event, a start replays for well under a second and a large state is not
+/// rewritten all day.
+const SNAPSHOT_BYTES_PER_EVENT: usize = 2000;
+/// The second copy of the state (`survey`) is given up when nobody has looked at it for this long.
+const COPY_IDLE: Ms = 10 * 60 * 1000;
 
 #[derive(Default)]
 pub struct Metrics {
@@ -183,17 +190,32 @@ pub fn percentile(v: &VecDeque<u64>, p: f64) -> u64 {
 pub struct Inner {
     pub state: State,
     pub log: Log,
+    /// events since the last snapshot, and how large that one was
     since_snapshot: usize,
+    snapshot_bytes: usize,
     /// the most recent events, so history views never touch SQLite or re-parse JSON
     pub recent: VecDeque<Arc<Event>>,
     /// idempotency keys of recent steps: checked in memory, never with a database round trip
     pub idems: std::collections::HashSet<String>,
 }
 
+impl Inner {
+    fn snapshot_due(&self) -> bool {
+        self.since_snapshot >= SNAPSHOT_EVERY.max(self.snapshot_bytes / SNAPSHOT_BYTES_PER_EVENT)
+    }
+}
+
 const RECENT_MAX: usize = 20_000;
 
 pub struct Engine {
     pub inner: Mutex<Inner>,
+    /// the state as `survey` reads it, and when it last did
+    copy: Mutex<(Option<State>, Ms)>,
+    /// the log again, on a connection of its own: long reads of old events hold nobody up
+    past: Mutex<Option<Log>>,
+    cfg: crate::store::StoreCfg,
+    /// asks the snapshot writer for one
+    snapshot_tx: mpsc::SyncSender<()>,
     pub index: RwLock<Index>,
     pub live: Mutex<Live>,
     pub metrics: Metrics,
@@ -212,8 +234,9 @@ pub struct Engine {
     pub scan_lock: Mutex<()>,
     /// the last merge into the base tried for each worktree
     pub trials: Mutex<HashMap<String, crate::git::TrialRun>>,
-    /// the last dashboard snapshot, serialized: (log version, built at, body)
-    pub snap_cache: Mutex<Option<(Seq, Ms, axum::body::Bytes)>>,
+    /// the last dashboard snapshot, serialized: (log version, when its build began, body); held
+    /// while one is built, so there is one at a time
+    pub snap_cache: Mutex<Option<(Seq, std::time::Instant, axum::body::Bytes)>>,
     pub wakes: Mutex<crate::wake::Wakes>,
     /// the impact map is the costliest read model: computed once per log version
     pub impact_cache: Mutex<Option<(Seq, Arc<serde_json::Value>)>>,
@@ -299,13 +322,18 @@ impl Engine {
         };
         let (bus, _) = broadcast::channel(1024);
         let (traces_tx, traces_rx) = mpsc::sync_channel::<TraceRow>(20_000);
+        let (snapshot_tx, snapshot_rx) = mpsc::sync_channel::<()>(1);
         let engine = Arc::new(Engine {
             inner: Mutex::new({
                 let mut recent: VecDeque<Arc<Event>> = log.events_before(u64::MAX / 2, RECENT_MAX).unwrap_or_default().into_iter().map(Arc::new).collect();
                 recent.make_contiguous().reverse();
                 let idems = recent.iter().filter_map(|e| e.idem.clone()).collect();
-                Inner { state, log, since_snapshot: replayed, recent, idems }
+                Inner { state, log, since_snapshot: replayed, snapshot_bytes: 0, recent, idems }
             }),
+            copy: Mutex::new((None, 0)),
+            past: Mutex::new(None),
+            cfg: cfg.clone(),
+            snapshot_tx,
             index: RwLock::new(Index::default()),
             live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, ..Default::default() }),
             metrics: Metrics::default(),
@@ -333,6 +361,13 @@ impl Engine {
         let tdb = TraceDb::open(dir)?;
         let e2 = engine.clone();
         std::thread::Builder::new().name("trace-writer".into()).spawn(move || trace_writer(e2, tdb, traces_rx))?;
+        let e2 = engine.clone();
+        std::thread::Builder::new().name("snapshot-writer".into()).spawn(move || while snapshot_rx.recv().is_ok() {
+            // (asked for again while the last one was being written)
+            if e2.inner.lock().unwrap().snapshot_due() {
+                e2.save_snapshot();
+            }
+        })?;
         Ok(engine)
     }
 
@@ -340,9 +375,44 @@ impl Engine {
         self.inner.lock().unwrap().state.version
     }
 
+    /// Read the state under the writer lock: for a look at a few entries. Whatever goes through
+    /// the whole workspace uses `survey`.
     pub fn read<T>(&self, f: impl FnOnce(&State) -> T) -> T {
         let g = self.inner.lock().unwrap();
         f(&g.state)
+    }
+
+    /// Read the state without holding the writer up: for the dashboard, a report, the attention
+    /// queue, a snapshot. On a log of weeks these take long, and a hook that waits for them gives
+    /// up, so that a locked file becomes editable. They read a second copy of the state, brought
+    /// up to date with the steps recorded since it was last read.
+    ///
+    /// One at a time, so no survey inside a survey. The copy's lock comes before the index and
+    /// the writer lock: never call this while holding either.
+    pub fn survey<T>(&self, f: impl FnOnce(&State) -> T) -> T {
+        let mut guard = self.copy.lock().unwrap();
+        let (copy, used) = &mut *guard;
+        *used = now_ms();
+        let missed: Vec<Arc<Event>> = {
+            let g = self.inner.lock().unwrap();
+            let first = g.recent.front().map(|e| e.seq).unwrap_or(g.state.version + 1);
+            match copy.as_ref().map(|s| s.version) {
+                Some(v) if v <= g.state.version && first <= v + 1 => {
+                    let mut missed: Vec<_> = g.recent.iter().rev().take_while(|e| e.seq > v).cloned().collect();
+                    missed.reverse();
+                    missed
+                }
+                _ => {
+                    *copy = Some(g.state.clone());
+                    vec![]
+                }
+            }
+        };
+        let state = copy.get_or_insert_with(State::default);
+        for ev in missed {
+            state.apply(&ev);
+        }
+        f(state)
     }
 
     /// Run an RPC call with first contacts held back (spec HTTP-5): a caller met for the first
@@ -453,7 +523,7 @@ impl Engine {
     fn commit_locked(&self, g: &mut Inner, idx: &Index, actor: &str, idem: Option<String>, bodies: Vec<Body>) -> Result<Vec<Event>, String> {
         let bodies = with_staged(bodies);
         let t0 = std::time::Instant::now();
-        let Inner { state, log, since_snapshot, recent, idems } = g;
+        let Inner { state, log, since_snapshot, recent, idems, .. } = g;
         let mut fresh: Vec<Arc<Event>> = Vec::new();
         // (body, derived, cause)
         let mut queue: VecDeque<(Body, bool, Option<Seq>)> = bodies.into_iter().map(|b| (b, false, None)).collect();
@@ -541,17 +611,10 @@ impl Engine {
             recent.pop_front();
         }
         *since_snapshot += out.len();
-        if *since_snapshot >= SNAPSHOT_EVERY {
-            if let Some(p) = &self.persister {
-                p.snapshot(state.clone());
-                *since_snapshot = 0;
-                self.metrics.snapshots.fetch_add(1, Relaxed);
-            } else if log.save_snapshot(&state).is_ok() {
-                *since_snapshot = 0;
-                self.metrics.snapshots.fetch_add(1, Relaxed);
-            }
-        }
         let version = state.version;
+        if g.snapshot_due() {
+            let _ = self.snapshot_tx.try_send(());
+        }
         let kinds: BTreeSet<&str> = out.iter().map(|e| e.body.kind()).collect();
         let _ = self.bus.send(json!({"v": version, "kinds": kinds}).to_string());
         let us = t0.elapsed().as_micros() as u64;
@@ -566,24 +629,49 @@ impl Engine {
 
     /// Newest-first events with seq < `before`, from memory when it covers them.
     pub fn history_before(&self, before: Seq, limit: usize) -> Vec<Arc<Event>> {
-        let mut g = self.inner.lock().unwrap();
-        let got: Vec<Arc<Event>> = g.recent.iter().rev().filter(|e| e.seq < before).take(limit).cloned().collect();
+        let (mut got, first): (Vec<Arc<Event>>, Seq) = {
+            let g = self.inner.lock().unwrap();
+            (g.recent.iter().rev().filter(|e| e.seq < before).take(limit).cloned().collect(), g.recent.front().map(|e| e.seq).unwrap_or(0))
+        };
         // enough, or memory reaches back to the first event: no need for the database
-        if got.len() >= limit || g.recent.front().map(|e| e.seq <= 1).unwrap_or(true) {
-            return got;
+        if got.len() < limit && first > 1 {
+            let left = limit - got.len();
+            got.extend(self.past(|log| log.events_before(before.min(first), left)).into_iter().map(Arc::new));
         }
-        let g = &mut *g;
-        g.log.events_before(before, limit).unwrap_or_default().into_iter().map(Arc::new).collect()
+        got
+    }
+
+    /// Old events, read from the log without the writer lock.
+    fn past(&self, read: impl FnOnce(&mut Log) -> Result<Vec<Event>, String>) -> Vec<Event> {
+        let mut past = self.past.lock().unwrap();
+        if past.is_none() {
+            *past = Log::open_cfg(&self.dir, &self.cfg).ok();
+        }
+        let got = past.as_mut().map(read);
+        if let Some(Err(e)) = &got {
+            // the next read opens it again
+            eprintln!("state: reading old events failed: {e}");
+            *past = None;
+        }
+        got.and_then(|r| r.ok()).unwrap_or_default()
     }
 
     /// Oldest-first events with seq > `since`, from memory when it covers them.
     pub fn history_after(&self, since: Seq, limit: usize) -> Vec<Arc<Event>> {
-        let mut g = self.inner.lock().unwrap();
-        if g.recent.front().map(|e| e.seq <= since + 1).unwrap_or(true) {
-            return g.recent.iter().filter(|e| e.seq > since).take(limit).cloned().collect();
+        let recent = |since: Seq, limit: usize| -> Option<Vec<Arc<Event>>> {
+            let g = self.inner.lock().unwrap();
+            let covered = g.recent.front().map(|e| e.seq <= since + 1).unwrap_or(true);
+            covered.then(|| g.recent.iter().filter(|e| e.seq > since).take(limit).cloned().collect())
+        };
+        if let Some(got) = recent(since, limit) {
+            return got;
         }
-        let g = &mut *g;
-        g.log.events_after(since, limit).unwrap_or_default().into_iter().map(Arc::new).collect()
+        let mut got: Vec<Arc<Event>> = self.past(|log| log.events_after(since, limit)).into_iter().map(Arc::new).collect();
+        // where the log ends for now (a remote one is written behind), memory goes on
+        if let Some(last) = got.last().map(|e| e.seq).filter(|_| got.len() < limit) {
+            got.extend(recent(last, limit - got.len()).unwrap_or_default());
+        }
+        got
     }
 
     /// Edge: fold events from the cloud into the replica (no reactor: the cloud already reacted).
@@ -610,7 +698,9 @@ impl Engine {
 
     /// Edge: start the replica from the cloud's current state.
     pub fn replace_state(&self, state: State) {
+        let mut copy = self.copy.lock().unwrap();
         let mut g = self.inner.lock().unwrap();
+        copy.0 = None;
         g.recent.clear();
         g.state = state;
         g.state.reindex();
@@ -659,16 +749,26 @@ impl Engine {
     }
 
     pub fn snapshot_now(&self) {
-        if let Some(p) = &self.persister {
-            let (s, v) = self.read(|s| (s.clone(), s.version));
-            p.snapshot(s);
-            self.wait_durable(v, 5_000);
-            return;
-        }
+        self.save_snapshot();
+        self.wait_durable(self.version(), 5_000);
+    }
+
+    /// Put the state into the log as a snapshot; the writer waits only while SQLite takes it.
+    fn save_snapshot(&self) {
+        let (version, data) = self.survey(|s| (s.version, serde_json::to_vec(s)));
+        let Ok(data) = data else { return };
         let mut g = self.inner.lock().unwrap();
-        let Inner { log, state, .. } = &mut *g;
-        if log.save_snapshot(state).is_ok() {
-            g.since_snapshot = 0;
+        // (one that fails is tried again after as many events, not on every step)
+        g.since_snapshot = g.state.version.saturating_sub(version) as usize;
+        g.snapshot_bytes = data.len();
+        let saved = match &self.persister {
+            Some(p) => {
+                p.snapshot(version, data);
+                true
+            }
+            None => g.log.put_snapshot(version, &data).is_ok(),
+        };
+        if saved {
             self.metrics.snapshots.fetch_add(1, Relaxed);
         }
     }
@@ -718,6 +818,11 @@ impl Engine {
     }
 
     pub fn tick_at(&self, now: Ms) {
+        if let Some(mut copy) = self.copy.try_lock() {
+            if copy.1 < now - COPY_IDLE {
+                copy.0 = None;
+            }
+        }
         let bodies = self.read(|s| {
             let mut b = Vec::new();
             for c in s.claims.values() {

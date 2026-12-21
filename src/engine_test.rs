@@ -130,3 +130,55 @@ fn parallel_hooks_of_one_agent_say_a_message_once() {
     }
     assert!(e.read(|s| s.pending_for("claude-1").is_empty()));
 }
+
+/// Whoever looks at the whole workspace holds nobody up: a step is recorded meanwhile, and the
+/// next look has it.
+#[test]
+fn a_look_at_the_whole_workspace_does_not_stop_the_writer() {
+    let d = Dir::new("survey");
+    let e = d.engine();
+    e.commit("claude-1", None, vec![seen(1)]).unwrap();
+    e.survey(|s| {
+        std::thread::scope(|t| t.spawn(|| e.commit("claude-2", None, vec![seen(2), touch(2, "a.ts", "write")]).unwrap()).join().unwrap());
+        assert_eq!(s.agents.len(), 1);
+    });
+    let copy = |e: &Engine| e.survey(|s| serde_json::to_value(s).unwrap());
+    assert_eq!(copy(&e), json(&e));
+    // a state that came from elsewhere (an edge's replica) replaces the copy too
+    let mut other = State::default();
+    other.apply(&Event { seq: 7, ts: 1, v: 1, actor: "x".into(), idem: None, cause: None, body: seen(9) });
+    e.replace_state(other);
+    assert_eq!(copy(&e), json(&e));
+    // and one nobody has read for a while is given up, and made again when asked for
+    e.tick_at(now_ms() + 3_600_000);
+    assert_eq!(copy(&e), json(&e));
+}
+
+/// History is read from memory as far as it goes and from the log before that, without a gap; the
+/// snapshots are written in the background, and a start from one gives the same state.
+#[test]
+fn history_and_snapshots_span_memory_and_the_log() {
+    let d = Dir::new("history");
+    let e = d.engine();
+    e.commit("claude-1", None, vec![seen(1)]).unwrap();
+    for n in 0..45 {
+        e.commit("claude-1", None, (0..500).map(|i| touch(1, &format!("f{}.ts", (n * 500 + i) % 300), "read")).collect()).unwrap();
+    }
+    let all = e.version();
+    assert!(all > 22_000, "{all}");
+    let back: Vec<Seq> = e.history_before(Seq::MAX / 2, 1_000_000).iter().map(|e| e.seq).collect();
+    assert_eq!(back, (1..=all).rev().collect::<Vec<_>>());
+    let mut on = vec![];
+    while let Some(last) = e.history_after(on.last().copied().unwrap_or(0), 5000).last().map(|l| l.seq) {
+        on.extend(on.last().copied().unwrap_or(0) + 1..=last);
+    }
+    assert_eq!(on.len() as Seq, all);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while e.metrics.snapshots.load(Relaxed) == 0 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(e.metrics.snapshots.load(Relaxed) > 0);
+    e.snapshot_now();
+    let again = Engine::open(&d.0).unwrap();
+    assert_eq!((again.replayed, json(&again)), (0, json(&e)));
+}

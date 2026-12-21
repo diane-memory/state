@@ -160,7 +160,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         // the raw log, for edge replicas
         "log.snapshot" => {
             engine.wait_durable(engine.version(), 3_000);
-            Ok(engine.read(|s| json!({"state": s, "version": s.version, "boot": engine.started})))
+            Ok(engine.survey(|s| json!({"state": s, "version": s.version, "boot": engine.started})))
         }
         // `state up`: index every worktree of the repository here and show what State sees
         "debug.hooks" => Ok(json!(engine.live.lock().unwrap().shapes.iter().cloned().collect::<Vec<_>>())),
@@ -230,8 +230,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             Ok(json!({"version": engine.durable_seq(), "changes": c["changes"], "total": c["total"], "attention": crate::view::attention(engine).len()}))
         }
         "state.graph" => {
-            let idx = engine.index.read().unwrap();
-            Ok(engine.read(|s| crate::view::graph(&idx, s)))
+            Ok(engine.survey(|s| crate::view::graph(&engine.index, s)))
         }
         "state.overview" => overview(engine, p),
         "state.changes" => changes(engine, p),
@@ -255,7 +254,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         }
         "state.value" => Ok(crate::view::value(engine, p.get("days").and_then(|v| v.as_f64()).unwrap_or(7.0))),
         "agent.whoami" => Ok(json!({"agent": caller(engine, p)?})),
-        "agents.list" => Ok(engine.read(|s| json!(s.agents.values().collect::<Vec<_>>()))),
+        "agents.list" => Ok(engine.survey(|s| json!(s.agents.values().collect::<Vec<_>>()))),
         "intent.set" => {
             let agent = caller(engine, p)?;
             let text = req(p, "text")?.to_string();
@@ -455,7 +454,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let agent = about(p).map(|a| one_agent(engine, a)).transpose()?;
             let q = ps(p, "query").unwrap_or("").to_lowercase();
             let evs = engine.history_before(u64::MAX / 2, 20_000);
-            let lines = engine.read(|s| {
+            let lines = engine.survey(|s| {
                 // group into stories: an event and everything that followed from it
                 let mut stories: Vec<(Seq, Ms, String, Vec<String>, bool)> = Vec::new();
                 let mut at: std::collections::HashMap<Seq, usize> = Default::default();

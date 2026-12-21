@@ -2,7 +2,9 @@
 //! environment at a glance, plus ingestion/storage/compaction metrics.
 
 use crate::engine::{percentile, short, Engine};
+use crate::index::Index;
 use crate::model::*;
+use crate::sync::RwLock;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::Ordering::Relaxed;
@@ -14,7 +16,8 @@ pub fn metrics(engine: &Engine) -> Value {
         let live = engine.live.lock().unwrap();
         (percentile(&live.latencies_us, 0.5), percentile(&live.latencies_us, 0.99), percentile(&live.commit_us, 0.5), percentile(&live.commit_us, 0.99))
     };
-    let events_total = engine.inner.lock().unwrap().log.count();
+    // (every number from 1 on is one event: LOG-1)
+    let events_total = engine.version();
     let raw = g(&m.raw_bytes);
     let stored = g(&m.trace_bytes) + g(&m.event_bytes);
     let hooks = g(&m.hooks);
@@ -89,7 +92,7 @@ fn node(id: &str, kind: &str, label: String, extra: Value) -> Value {
 
 /// Graph of everything connected: agents, files they touch, the code dependencies among those
 /// files, claims, tasks, decisions and notes with their anchors.
-pub fn graph(idx: &crate::index::Index, s: &State) -> Value {
+pub fn graph(idx: &RwLock<Index>, s: &State) -> Value {
     let now = now_ms();
     let mut nodes: BTreeMap<String, Value> = BTreeMap::new();
     let mut edges: BTreeSet<(String, String, String)> = BTreeSet::new();
@@ -149,12 +152,11 @@ pub fn graph(idx: &crate::index::Index, s: &State) -> Value {
         focus.insert(e.to.clone());
         edges.insert((e.from.clone(), e.rel.clone(), e.to.clone()));
     }
-    {
-        for (from, via, to) in idx.edges_among(&focus) {
-            // keep the graph about the work in flight: one hop around touched resources
-            if focus.contains(&from) || focus.contains(&to) {
-                edges.insert((from, via, to));
-            }
+    let links = idx.read().unwrap().edges_among(&focus);
+    for (from, via, to) in links {
+        // keep the graph about the work in flight: one hop around touched resources
+        if focus.contains(&from) || focus.contains(&to) {
+            edges.insert((from, via, to));
         }
     }
     for (f, _, t) in edges.iter() {
@@ -183,9 +185,21 @@ pub fn snapshot(engine: &Engine) -> Value {
         (live.agents.clone(), live.traces.iter().take(150).cloned().collect::<Vec<_>>())
     };
     let metrics = metrics(engine);
-    // lock order everywhere: index, then the writer lock
-    let idx = engine.index.read().unwrap();
-    let mut out = engine.read(|s| {
+    let mut out = engine.survey(|s| {
+        // one pass over the touches and the locks, not one per agent
+        let mut editing: HashMap<&str, Vec<String>> = HashMap::new();
+        for (r, by) in &s.touches {
+            for a in by.iter().filter(|(_, t)| t.last_write > 0).map(|(a, _)| a) {
+                let files = editing.entry(a).or_default();
+                if files.len() < 20 {
+                    files.push(short(r));
+                }
+            }
+        }
+        let mut locks: HashMap<&str, Vec<String>> = HashMap::new();
+        for c in s.claims.values() {
+            locks.entry(&c.agent).or_default().push(short(&c.resource));
+        }
         let agents: Vec<Value> = s
             .agents
             .values()
@@ -193,9 +207,8 @@ pub fn snapshot(engine: &Engine) -> Value {
             .map(|a| {
                 let mut v = json!(a);
                 v["stats"] = json!(stats.get(&a.id).cloned().unwrap_or_default());
-                let touching: Vec<String> = s.touches.iter().filter(|(_, m)| m.get(&a.id).map(|t| t.last_write > 0).unwrap_or(false)).map(|(r, _)| short(r)).take(20).collect();
-                v["editing"] = json!(touching);
-                v["claims"] = json!(s.claims.values().filter(|c| c.agent == a.id).map(|c| short(&c.resource)).collect::<Vec<_>>());
+                v["editing"] = json!(editing.remove(a.id.as_str()).unwrap_or_default());
+                v["claims"] = json!(locks.remove(a.id.as_str()).unwrap_or_default());
                 v["pending"] = json!(s.pending_for(&a.id).len());
                 v
             })
@@ -208,6 +221,7 @@ pub fn snapshot(engine: &Engine) -> Value {
         let mut memories: Vec<&Memory> = s.memories.values().filter(|m| m.status != "archived").collect();
         memories.sort_by_key(|m| (match m.status.as_str() { "stale" => 0, "active" => 1, _ => 2 }, std::cmp::Reverse(m.updated)));
         let labels = display_labels(s);
+        let att = queue(engine, s, &labels);
         json!({
             "version": s.version,
             "agents": agents,
@@ -222,35 +236,36 @@ pub fn snapshot(engine: &Engine) -> Value {
             "conflicts": conflicts.into_iter().take(100).collect::<Vec<_>>(),
             "notifications": notes.into_iter().take(80).collect::<Vec<_>>(),
             "notes": s.notes.iter().take(30).map(|(ts, from, to, text)| json!({"ts": ts, "from": from, "to": to, "text": text})).collect::<Vec<_>>(),
-            "impact": (*impact_for(engine, &idx, s)).clone(),
+            "impact": (*impact_for(engine, s, &labels)).clone(),
+            "attention_total": att.len(),
+            "attention": att.into_iter().take(150).collect::<Vec<_>>(),
         })
     });
-    drop(idx);
     out["traces"] = json!(traces);
     out["metrics"] = metrics;
     out["wakes"] = json!(engine.wakes.lock().unwrap().runs.values().cloned().collect::<Vec<_>>());
-    let att = attention(engine);
-    out["attention_total"] = json!(att.len());
-    out["attention"] = json!(att.into_iter().take(150).collect::<Vec<_>>());
     out
 }
 
 /// The impact map for the current log version (cached; the index only changes alongside events
 /// that matter to it, and a stale map for a few ms is harmless).
-pub fn impact_for(engine: &Engine, idx: &crate::index::Index, s: &State) -> std::sync::Arc<Value> {
+pub fn impact_for(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -> std::sync::Arc<Value> {
     if let Some((v, m)) = engine.impact_cache.lock().unwrap().as_ref() {
         if *v == s.version {
             return m.clone();
         }
     }
-    let m = std::sync::Arc::new(impact(idx, s, &display_labels(s)));
+    let m = std::sync::Arc::new(impact(&engine.index, s, labels));
     *engine.impact_cache.lock().unwrap() = Some((s.version, m.clone()));
     m
 }
 
 /// The impact map: where one agent's work meets another's, and a sheet per file in flight.
 /// Readable answers to "who is affected if this changes?" instead of a hairball graph.
-pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, String>) -> Value {
+///
+/// The index is taken for one question at a time: held for the whole map, it would keep the
+/// next edit from being indexed, and with it every step.
+pub fn impact(idx: &RwLock<Index>, s: &State, labels: &BTreeMap<String, String>) -> Value {
     use crate::reactor::{agents_on, summarize_diff};
     let now = now_ms();
     let since = now - 6 * 3600_000;
@@ -284,7 +299,7 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
     }
     let conflicts_of = |r: &str| -> Vec<Value> { by_res.get(r).cloned().unwrap_or_default() };
     let dependents_of = |r: &str| -> Vec<(String, String)> {
-        let mut v: BTreeSet<(String, String)> = idx.dependents(r).into_iter().map(|d| (d.resource, d.via)).collect();
+        let mut v: BTreeSet<(String, String)> = idx.read().unwrap().dependents(r).into_iter().map(|d| (d.resource, d.via)).collect();
         for e in &s.edges {
             if e.to == r && (e.rel == "depends_on" || e.rel == "uses") {
                 v.insert((e.from.clone(), "depends on".into()));
@@ -378,7 +393,7 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
                 "claims": s.claims.values().filter(|c| lock_covers(&c.resource, r)).map(|c| json!({"agent": label(&c.agent), "mode": c.mode, "reason": c.reason})).collect::<Vec<_>>(),
                 "change": change_of(r),
                 "dependents": dependents_of(r).into_iter().map(|(d, via)| json!({"res": short(&d), "via": via, "agents": on(&d).into_iter().map(|(a, h)| format!("{} ({h})", label(&a))).collect::<Vec<_>>()})).collect::<Vec<_>>(),
-                "dependencies": idx.dependencies(r).into_iter().map(|d| json!({"res": short(&d.resource), "via": d.via})).collect::<Vec<_>>(),
+                "dependencies": idx.read().unwrap().dependencies(r).into_iter().map(|d| json!({"res": short(&d.resource), "via": d.via})).collect::<Vec<_>>(),
                 "decisions": s.decisions.values().filter(|d| d.status == "active" && d.scope.iter().any(|x| x == r)).map(|d| json!({"id": d.id, "title": d.title})).collect::<Vec<_>>(),
                 "notes": s.memories.values().filter(|m| m.live() && m.anchors.iter().any(|a| a.resource == *r)).map(|m| json!({"id": m.id, "title": m.title, "status": m.status})).collect::<Vec<_>>(),
                 "conflicts": conflicts_of(r),
@@ -411,9 +426,17 @@ const DORMANT_MS: Ms = 6 * 3600_000;
 /// The queue as people and supervisors see it: what work that stopped left behind is one line per
 /// repository, with the items themselves in `items`.
 pub fn attention(engine: &Engine) -> Vec<Value> {
+    engine.survey(|s| queue(engine, s, &display_labels(s)))
+}
+
+fn queue(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -> Vec<Value> {
     let now = now_ms();
-    let snoozed = engine.read(|s| s.snoozed.clone());
-    fold_leftovers(attention_items(engine)).into_iter().filter(|v| v["id"].as_str().and_then(|id| snoozed.get(id)).map(|u| *u <= now).unwrap_or(true)).collect()
+    fold_leftovers(items(engine, s, labels)).into_iter().filter(|v| awake(s, v, now)).collect()
+}
+
+/// Whether an item is to be shown now (it was not put off, or its time has come).
+fn awake(s: &State, v: &Value, now: Ms) -> bool {
+    v["id"].as_str().and_then(|id| s.snoozed.get(id)).map(|until| *until <= now).unwrap_or(true)
 }
 
 /// Items nobody has worked on for hours and that are not urgent, folded per repository.
@@ -447,6 +470,10 @@ fn fold_leftovers(items: Vec<Value>) -> Vec<Value> {
 
 /// Every item on its own, most urgent first.
 pub fn attention_items(engine: &Engine) -> Vec<Value> {
+    engine.survey(|s| items(engine, s, &display_labels(s)))
+}
+
+fn items(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -> Vec<Value> {
     let now = now_ms();
     let errors: BTreeMap<String, (usize, String)> = {
         let live = engine.live.lock().unwrap();
@@ -458,147 +485,161 @@ pub fn attention_items(engine: &Engine) -> Vec<Value> {
         m
     };
     let mut out: Vec<(u8, Ms, Value)> = Vec::new();
-    engine.read(|s| {
-        let label = |a: &str| s.agent_label(a);
-        let sev = |x: &str| match x {
-            "high" => 0u8,
-            "warn" => 1,
-            _ => 2,
+    let label = |a: &str| labels.get(a).cloned().unwrap_or_else(|| s.agent_label(a));
+    let sev = |x: &str| match x {
+        "high" => 0u8,
+        "warn" => 1,
+        _ => 2,
+    };
+    for c in s.conflicts.values().filter(|c| c.status == "open") {
+        let kind = match c.kind.as_str() {
+            "dependency" => "Breaking change",
+            "overlap" if c.title.starts_with("Two sessions") => "Same file, same folder",
+            "overlap" => "Same file on several branches",
+            "claim_violation" => "Edited a locked file",
+            "contradiction" => "Decisions disagree",
+            "claim_overlap" => "Two locks on one file",
+            "broken_dependency" => "Task waits for a cancelled task",
+            _ => "Problem",
         };
-        for c in s.conflicts.values().filter(|c| c.status == "open") {
-            let kind = match c.kind.as_str() {
-                "dependency" => "Breaking change",
-                "overlap" if c.title.starts_with("Two sessions") => "Same file, same folder",
-                "overlap" => "Same file on several branches",
-                "claim_violation" => "Edited a locked file",
-                "contradiction" => "Decisions disagree",
-                "claim_overlap" => "Two locks on one file",
-                "broken_dependency" => "Task waits for a cancelled task",
-                _ => "Problem",
-            };
-            let mut actions = vec![act("Mark as handled", "conflict.resolve", json!({"id": c.id, "note": ""}))];
+        let mut actions = vec![act("Mark as handled", "conflict.resolve", json!({"id": c.id, "note": ""}))];
+        for a in &c.agents {
+            match s.agents.get(a) {
+                Some(x) if x.status == "active" => actions.push(act(&format!("Message {}", label(a)), "note.send", json!({"to": a, "text": ""}))),
+                Some(x) if x.status != "ended" || matches!(x.kind.as_str(), "claude" | "codex") => actions.push(wake_act(&format!("Wake {} to fix it", label(a)), a, &format!("There is a problem that involves your work: {}. {} Look at it, fix your side if needed, and say what you did.", c.title, c.detail))),
+                _ => {}
+            }
+        }
+        // for the same file on several branches: say who has it where, and in what state
+        let mut detail = c.detail.clone();
+        let one_folder = c.agents.iter().filter_map(|a| s.agents.get(a)).filter_map(|a| a.worktree.as_ref()).collect::<BTreeSet<_>>().len() <= 1;
+        if c.kind == "overlap" && !one_folder {
+            let rel = c.resources.first().and_then(|r| r.strip_prefix("file:")).and_then(|r| r.split_once('/')).map(|(_, p)| p.to_string()).unwrap_or_default();
+            let mut sides = Vec::new();
+            let mut seen = BTreeSet::new();
             for a in &c.agents {
-                match s.agents.get(a) {
-                    Some(x) if x.status == "active" => actions.push(act(&format!("Message {}", label(a)), "note.send", json!({"to": a, "text": ""}))),
-                    Some(x) if x.status != "ended" || matches!(x.kind.as_str(), "claude" | "codex") => actions.push(wake_act(&format!("Wake {} to fix it", label(a)), a, &format!("There is a problem that involves your work: {}. {} Look at it, fix your side if needed, and say what you did.", c.title, c.detail))),
-                    _ => {}
+                let Some(w) = s.agents.get(a).and_then(|x| x.worktree.as_ref()).and_then(|w| s.worktrees.get(w)) else { continue };
+                if !seen.insert(w.path.clone()) {
+                    continue;
                 }
+                let state = if w.dirty.iter().any(|d| d.path == rel) { "not committed yet" } else if w.ahead > 0 { "committed, not merged" } else { "no change left" };
+                sides.push(format!("{} on {} ({state})", label(a), if w.branch.is_empty() { "a detached checkout" } else { &w.branch }));
+                actions.insert(actions.len().min(1), open_act(&format!("See changes on {}", if w.branch.is_empty() { "it" } else { &w.branch }), "diff", &w.path));
             }
-            // for the same file on several branches: say who has it where, and in what state
-            let mut detail = c.detail.clone();
-            let one_folder = c.agents.iter().filter_map(|a| s.agents.get(a)).filter_map(|a| a.worktree.as_ref()).collect::<BTreeSet<_>>().len() <= 1;
-            if c.kind == "overlap" && !one_folder {
-                let rel = c.resources.first().and_then(|r| r.strip_prefix("file:")).and_then(|r| r.split_once('/')).map(|(_, p)| p.to_string()).unwrap_or_default();
-                let mut sides = Vec::new();
-                let mut seen = BTreeSet::new();
-                for a in &c.agents {
-                    let Some(w) = s.agents.get(a).and_then(|x| x.worktree.as_ref()).and_then(|w| s.worktrees.get(w)) else { continue };
-                    if !seen.insert(w.path.clone()) {
-                        continue;
-                    }
-                    let state = if w.dirty.iter().any(|d| d.path == rel) { "not committed yet" } else if w.ahead > 0 { "committed, not merged" } else { "no change left" };
-                    sides.push(format!("{} on {} ({state})", label(a), if w.branch.is_empty() { "a detached checkout" } else { &w.branch }));
-                    actions.insert(actions.len().min(1), open_act(&format!("See changes on {}", if w.branch.is_empty() { "it" } else { &w.branch }), "diff", &w.path));
-                }
-                if !sides.is_empty() {
-                    detail = format!("{}. Whoever merges second will have to combine both versions; agree who goes first, or let one side take the other's change before merging.", sides.join("; "));
-                }
+            if !sides.is_empty() {
+                detail = format!("{}. Whoever merges second will have to combine both versions; agree who goes first, or let one side take the other's change before merging.", sides.join("; "));
             }
-            out.push((sev(&c.severity), c.created, json!({"id": format!("problem:{}", c.id), "kind": kind, "severity": c.severity, "title": c.title, "detail": detail, "agents": c.agents, "resources": c.resources.iter().map(|r| short(r)).collect::<Vec<_>>(), "since": c.created, "actions": actions})));
         }
-        for a in s.agents.values() {
-            if let Some(p) = &a.paused {
-                out.push((1, p.ts, json!({"id": format!("paused:{}", a.id), "kind": "Paused", "severity": "warn", "title": format!("{} is paused", label(&a.id)), "detail": p.reason, "agents": [a.id], "resources": [], "since": p.ts, "actions": [act("Resume", "agent.control", json!({"id": a.id, "paused": false, "reason": ""}))]})));
+        out.push((sev(&c.severity), c.created, json!({"id": format!("problem:{}", c.id), "kind": kind, "severity": c.severity, "title": c.title, "detail": detail, "agents": c.agents, "resources": c.resources.iter().map(|r| short(r)).collect::<Vec<_>>(), "since": c.created, "actions": actions})));
+    }
+    // what the loop below asks per agent, gathered in one pass: the tasks each one holds, the
+    // latest main session of each worktree, and who is busy there
+    let mut holds: HashMap<&str, Vec<&Task>> = HashMap::new();
+    for t in s.tasks.values().filter(|t| t.status == "claimed") {
+        if let Some(a) = &t.assignee {
+            holds.entry(a).or_default().push(t);
+        }
+    }
+    let mut latest_in: HashMap<&str, &Agent> = HashMap::new();
+    let mut busy_in: HashMap<&str, Vec<&str>> = HashMap::new();
+    for o in s.agents.values() {
+        let Some(w) = o.worktree.as_deref() else { continue };
+        if !o.is_subagent() && latest_in.get(w).map(|l| o.last_seen >= l.last_seen).unwrap_or(true) {
+            latest_in.insert(w, o);
+        }
+        if o.status != "ended" && now - o.last_seen < 10 * 60_000 {
+            busy_in.entry(w).or_default().push(&o.id);
+        }
+    }
+    for a in s.agents.values() {
+        if let Some(p) = &a.paused {
+            out.push((1, p.ts, json!({"id": format!("paused:{}", a.id), "kind": "Paused", "severity": "warn", "title": format!("{} is paused", label(&a.id)), "detail": p.reason, "agents": [a.id], "resources": [], "since": p.ts, "actions": [act("Resume", "agent.control", json!({"id": a.id, "paused": false, "reason": ""}))]})));
+        }
+        // a "you may continue" note is for the agent's information, not something to chase
+        let waiting: Vec<&Notification> = if a.status == "ended" { vec![] } else { s.pending_for(&a.id) }.into_iter().filter(|n| now - n.created > 3 * 60_000 && n.kind != "resumed").collect();
+        if !waiting.is_empty() {
+            let oldest = waiting.iter().map(|n| n.created).min().unwrap_or(now);
+            let quiet = a.status == "idle";
+            out.push((if waiting.iter().any(|n| n.severity == "high") { 1 } else { 2 }, oldest, json!({
+                // a quiet agent reads them when it next runs; only urgent ones are worth a wake-up now
+                "id": format!("waiting:{}", a.id), "kind": "Message not read", "severity": if quiet && !waiting.iter().any(|n| n.severity == "high") { "info" } else { "warn" },
+                "title": format!("{} has {} unread message{}", label(&a.id), waiting.len(), if waiting.len() == 1 { "" } else { "s" }),
+                "detail": if quiet { format!("It has been quiet for {} min, so it will only see {} the next time it runs — state cannot start an agent by itself. Latest: {}", (now - a.last_seen) / 60_000, if waiting.len() == 1 { "it" } else { "them" }, waiting[0].text) } else { format!("Latest: {}", waiting[0].text) },
+                "agents": [a.id], "resources": [], "since": oldest,
+                "actions": if quiet { vec![wake_act("Wake it to read them", &a.id, "You have unread messages in the shared workspace. Call state_sync, act on them, then report.")] } else { vec![] }})));
+        }
+        if a.status != "active" {
+            let locks: Vec<&Claim> = s.claims.values().filter(|c| c.agent == a.id).collect();
+            if !locks.is_empty() {
+                out.push((1, a.last_seen, json!({"id": format!("locks:{}", a.id), "kind": "Lock held by a quiet agent", "severity": "warn",
+                    "title": format!("{} {} but still locks {}", label(&a.id), if a.status == "ended" { "ended" } else { "went quiet" }, locks.iter().map(|c| short(&c.resource)).collect::<Vec<_>>().join(", ")),
+                    "detail": "Other agents cannot safely change these files.", "agents": [a.id], "resources": locks.iter().map(|c| short(&c.resource)).collect::<Vec<_>>(), "since": a.last_seen,
+                    "actions": [act("Unlock", "claim.release", json!({"ids": locks.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), "by": "human", "reason": "agent went quiet"})), wake_act("Wake it to finish", &a.id, "You still hold locks in the shared workspace. Finish what you locked them for, or release them with state_release, then report.")]})));
             }
-            // a "you may continue" note is for the agent's information, not something to chase
-            let waiting: Vec<&Notification> = s.pending_for(&a.id).into_iter().filter(|n| now - n.created > 3 * 60_000 && n.kind != "resumed").collect();
-            if !waiting.is_empty() && a.status != "ended" {
-                let oldest = waiting.iter().map(|n| n.created).min().unwrap_or(now);
-                let quiet = a.status == "idle";
-                out.push((if waiting.iter().any(|n| n.severity == "high") { 1 } else { 2 }, oldest, json!({
-                    // a quiet agent reads them when it next runs; only urgent ones are worth a wake-up now
-                    "id": format!("waiting:{}", a.id), "kind": "Message not read", "severity": if quiet && !waiting.iter().any(|n| n.severity == "high") { "info" } else { "warn" },
-                    "title": format!("{} has {} unread message{}", label(&a.id), waiting.len(), if waiting.len() == 1 { "" } else { "s" }),
-                    "detail": if quiet { format!("It has been quiet for {} min, so it will only see {} the next time it runs — state cannot start an agent by itself. Latest: {}", (now - a.last_seen) / 60_000, if waiting.len() == 1 { "it" } else { "them" }, waiting[0].text) } else { format!("Latest: {}", waiting[0].text) },
-                    "agents": [a.id], "resources": [], "since": oldest,
-                    "actions": if quiet { vec![wake_act("Wake it to read them", &a.id, "You have unread messages in the shared workspace. Call state_sync, act on them, then report.")] } else { vec![] }})));
+            for t in holds.remove(a.id.as_str()).unwrap_or_default() {
+                out.push((2, a.last_seen, json!({"id": format!("task:{}", t.id), "kind": "Task held by a quiet agent", "severity": "info",
+                    "title": format!("{} took \"{}\" and {}", label(&a.id), t.title, if a.status == "ended" { "ended" } else { "went quiet" }),
+                    "detail": "Put it back so another agent can pick it up.", "agents": [a.id], "resources": [], "since": a.last_seen,
+                    "actions": [act("Put task back", "task.update", json!({"id": t.id, "status": "open"})), wake_act("Wake it to finish", &a.id, &format!("You took the task \"{}\" and stopped. Finish it and mark it done (state_task update), or put it back if you cannot.", t.title))]})));
             }
-            if a.status != "active" {
-                let locks: Vec<&Claim> = s.claims.values().filter(|c| c.agent == a.id).collect();
-                if !locks.is_empty() {
-                    out.push((1, a.last_seen, json!({"id": format!("locks:{}", a.id), "kind": "Lock held by a quiet agent", "severity": "warn",
-                        "title": format!("{} {} but still locks {}", label(&a.id), if a.status == "ended" { "ended" } else { "went quiet" }, locks.iter().map(|c| short(&c.resource)).collect::<Vec<_>>().join(", ")),
-                        "detail": "Other agents cannot safely change these files.", "agents": [a.id], "resources": locks.iter().map(|c| short(&c.resource)).collect::<Vec<_>>(), "since": a.last_seen,
-                        "actions": [act("Unlock", "claim.release", json!({"ids": locks.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), "by": "human", "reason": "agent went quiet"})), wake_act("Wake it to finish", &a.id, "You still hold locks in the shared workspace. Finish what you locked them for, or release them with state_release, then report.")]})));
-                }
-                for t in s.tasks.values().filter(|t| t.assignee.as_deref() == Some(&a.id) && t.status == "claimed") {
-                    out.push((2, a.last_seen, json!({"id": format!("task:{}", t.id), "kind": "Task held by a quiet agent", "severity": "info",
-                        "title": format!("{} took \"{}\" and {}", label(&a.id), t.title, if a.status == "ended" { "ended" } else { "went quiet" }),
-                        "detail": "Put it back so another agent can pick it up.", "agents": [a.id], "resources": [], "since": a.last_seen,
-                        "actions": [act("Put task back", "task.update", json!({"id": t.id, "status": "open"})), wake_act("Wake it to finish", &a.id, &format!("You took the task \"{}\" and stopped. Finish it and mark it done (state_task update), or put it back if you cannot.", t.title))]})));
-                }
-                if let Some(w) = a.worktree.as_ref().and_then(|w| s.worktrees.get(w)) {
-                    let woke = engine.wakes.lock().unwrap().runs.get(&a.id).cloned();
-                    // one owner per worktree: its latest main agent, and only when nobody there is busy
-                    // (a subagent's leftovers belong to the session that started it)
-                    let latest = s.agents.values().filter(|o| o.worktree == a.worktree && !o.is_subagent()).max_by_key(|o| o.last_seen).map(|o| o.id == a.id).unwrap_or(false);
-                    let busy = s.agents.values().any(|o| o.id != a.id && o.worktree == a.worktree && o.status != "ended" && now - o.last_seen < 10 * 60_000);
-                    if latest && !busy && !w.dirty.is_empty() && now - a.last_seen > 10 * 60_000 && !woke.as_ref().map(|r| r.status == "running").unwrap_or(false) {
-                        let last = woke.filter(|r| !r.report.is_empty()).map(|r| format!(" Last time it was woken it said: {}", crate::reactor::clip(&r.report, 240))).unwrap_or_default();
-                        out.push((2, a.last_seen, json!({"id": format!("dirty:{}", a.id), "kind": "Uncommitted work", "severity": "info",
-                            "title": format!("{} stopped with {} uncommitted file{} on {}", label(&a.id), w.dirty.len() + w.more as usize, if w.dirty.len() == 1 { "" } else { "s" }, w.branch),
-                            "detail": format!("{}. Commit it, or look at it first.{last}", w.dirty.iter().take(5).map(|d| d.path.clone()).collect::<Vec<_>>().join(", ")), "agents": [a.id], "resources": [], "since": a.last_seen,
-                            "actions": [wake_act("Wake it to commit", &a.id, &format!("You stopped with uncommitted changes on {}. Review them, commit with a clear message (or explain why not), then report what is left.", w.branch)), open_act("See changes", "diff", &w.path)]})));
-                    }
-                }
-            }
-            if let Some((n, last)) = errors.get(&a.id) {
-                if *n >= 3 {
-                    out.push((2, now, json!({"id": format!("errors:{}", a.id), "kind": "Failing tool calls", "severity": "info",
-                        "title": format!("{} hit {n} failing tool calls in 15 min", label(&a.id)), "detail": last, "agents": [a.id], "resources": [], "since": now,
-                        "actions": [open_act("Open agent", "agent", &a.id), act(&format!("Message {}", label(&a.id)), "note.send", json!({"to": a.id, "text": ""}))]})));
+            if let Some(w) = a.worktree.as_ref().and_then(|w| s.worktrees.get(w)) {
+                let woke = engine.wakes.lock().unwrap().runs.get(&a.id).cloned();
+                // one owner per worktree: its latest main agent, and only when nobody there is busy
+                // (a subagent's leftovers belong to the session that started it)
+                let latest = latest_in.get(w.path.as_str()).map(|o| o.id == a.id).unwrap_or(false);
+                let busy = busy_in.get(w.path.as_str()).map(|b| b.iter().any(|o| *o != a.id)).unwrap_or(false);
+                if latest && !busy && !w.dirty.is_empty() && now - a.last_seen > 10 * 60_000 && !woke.as_ref().map(|r| r.status == "running").unwrap_or(false) {
+                    let last = woke.filter(|r| !r.report.is_empty()).map(|r| format!(" Last time it was woken it said: {}", crate::reactor::clip(&r.report, 240))).unwrap_or_default();
+                    out.push((2, a.last_seen, json!({"id": format!("dirty:{}", a.id), "kind": "Uncommitted work", "severity": "info",
+                        "title": format!("{} stopped with {} uncommitted file{} on {}", label(&a.id), w.dirty.len() + w.more as usize, if w.dirty.len() == 1 { "" } else { "s" }, w.branch),
+                        "detail": format!("{}. Commit it, or look at it first.{last}", w.dirty.iter().take(5).map(|d| d.path.clone()).collect::<Vec<_>>().join(", ")), "agents": [a.id], "resources": [], "since": a.last_seen,
+                        "actions": [wake_act("Wake it to commit", &a.id, &format!("You stopped with uncommitted changes on {}. Review them, commit with a clear message (or explain why not), then report what is left.", w.branch)), open_act("See changes", "diff", &w.path)]})));
                 }
             }
         }
-        for m in s.memories.values().filter(|m| m.status == "stale") {
-            out.push((2, m.updated, json!({"id": format!("note:{}", m.id), "kind": "Note needs a check", "severity": "info", "title": m.title, "detail": m.status_reason.clone().unwrap_or_default(),
-                "agents": m.provenance, "resources": m.anchors.iter().map(|a| short(&a.resource)).collect::<Vec<_>>(), "since": m.updated,
-                "actions": [act("Still true", "memory.status", json!({"id": m.id, "status": "active", "reason": "checked"})), act("Wrong", "memory.status", json!({"id": m.id, "status": "invalid", "reason": "no longer true"}))]})));
+        if let Some((n, last)) = errors.get(&a.id) {
+            if *n >= 3 {
+                out.push((2, now, json!({"id": format!("errors:{}", a.id), "kind": "Failing tool calls", "severity": "info",
+                    "title": format!("{} hit {n} failing tool calls in 15 min", label(&a.id)), "detail": last, "agents": [a.id], "resources": [], "since": now,
+                    "actions": [open_act("Open agent", "agent", &a.id), act(&format!("Message {}", label(&a.id)), "note.send", json!({"to": a.id, "text": ""}))]})));
+            }
         }
-        for t in s.tasks.values().filter(|t| t.status == "blocked") {
-            let waits: Vec<String> = t.deps.iter().map(|d| s.tasks.get(d).map(|x| format!("\"{}\"", x.title)).unwrap_or(d.clone())).collect();
-            out.push((2, t.updated, json!({"id": format!("blocked:{}", t.id), "kind": "Blocked task", "severity": "info", "title": t.title, "detail": format!("Waits for {}", waits.join(", ")), "agents": [], "resources": [], "since": t.updated,
-                "actions": [act("Unblock", "task.update", json!({"id": t.id, "status": "open"})), act("Cancel", "task.update", json!({"id": t.id, "status": "cancelled"}))]})));
-        }
-    });
+    }
+    for m in s.memories.values().filter(|m| m.status == "stale") {
+        out.push((2, m.updated, json!({"id": format!("note:{}", m.id), "kind": "Note needs a check", "severity": "info", "title": m.title, "detail": m.status_reason.clone().unwrap_or_default(),
+            "agents": m.provenance, "resources": m.anchors.iter().map(|a| short(&a.resource)).collect::<Vec<_>>(), "since": m.updated,
+            "actions": [act("Still true", "memory.status", json!({"id": m.id, "status": "active", "reason": "checked"})), act("Wrong", "memory.status", json!({"id": m.id, "status": "invalid", "reason": "no longer true"}))]})));
+    }
+    for t in s.tasks.values().filter(|t| t.status == "blocked") {
+        let waits: Vec<String> = t.deps.iter().map(|d| s.tasks.get(d).map(|x| format!("\"{}\"", x.title)).unwrap_or(d.clone())).collect();
+        out.push((2, t.updated, json!({"id": format!("blocked:{}", t.id), "kind": "Blocked task", "severity": "info", "title": t.title, "detail": format!("Waits for {}", waits.join(", ")), "agents": [], "resources": [], "since": t.updated,
+            "actions": [act("Unblock", "task.update", json!({"id": t.id, "status": "open"})), act("Cancel", "task.update", json!({"id": t.id, "status": "cancelled"}))]})));
+    }
     // Each item names its repository, so a dashboard filtered to one project counts only its own.
     // Problems whose agents have all been silent for hours are kept but no longer counted as
     // needing the human: nobody is going to make them worse, and they clear when branches merge.
-    engine.read(|s| {
-        for (sev, _, v) in out.iter_mut() {
-            let agents: Vec<&Agent> = v["agents"].as_array().map(|l| l.iter().filter_map(|a| a.as_str().and_then(|a| s.agents.get(a))).collect()).unwrap_or_default();
-            let repo = agents.iter().find_map(|a| a.repo.clone()).or_else(|| {
-                v["id"].as_str().and_then(|id| id.strip_prefix("problem:")).and_then(|c| s.conflicts.get(c)).and_then(|c| c.resources.iter().find_map(|r| r.strip_prefix("file:").and_then(|r| r.split('/').next()).map(str::to_string)))
-            });
-            v["repo"] = json!(repo);
-            let last = agents.iter().map(|a| a.last_seen).max().unwrap_or(now);
-            // every agent involved has ended, or none has been heard from for hours
-            let dormant = !agents.is_empty() && (agents.iter().all(|a| a.status == "ended") || (agents.iter().all(|a| a.status != "active") && now - last > DORMANT_MS));
-            if dormant {
-                v["dormant"] = json!(true);
-                if *sev < 2 && v["kind"] != "Paused" && v["kind"] != "Lock held by a quiet agent" {
-                    *sev = 2;
-                    v["severity"] = json!("info");
-                }
+    for (sev, _, v) in out.iter_mut() {
+        let agents: Vec<&Agent> = v["agents"].as_array().map(|l| l.iter().filter_map(|a| a.as_str().and_then(|a| s.agents.get(a))).collect()).unwrap_or_default();
+        let repo = agents.iter().find_map(|a| a.repo.clone()).or_else(|| {
+            v["id"].as_str().and_then(|id| id.strip_prefix("problem:")).and_then(|c| s.conflicts.get(c)).and_then(|c| c.resources.iter().find_map(|r| r.strip_prefix("file:").and_then(|r| r.split('/').next()).map(str::to_string)))
+        });
+        v["repo"] = json!(repo);
+        let last = agents.iter().map(|a| a.last_seen).max().unwrap_or(now);
+        // every agent involved has ended, or none has been heard from for hours
+        let dormant = !agents.is_empty() && (agents.iter().all(|a| a.status == "ended") || (agents.iter().all(|a| a.status != "active") && now - last > DORMANT_MS));
+        if dormant {
+            v["dormant"] = json!(true);
+            if *sev < 2 && v["kind"] != "Paused" && v["kind"] != "Lock held by a quiet agent" {
+                *sev = 2;
+                v["severity"] = json!("info");
             }
         }
-    });
+    }
     out.sort_by_key(|(sev, since, _)| (*sev, *since));
     // every item can be put off; snoozed ones stay hidden until their time
-    let snoozed = engine.read(|s| s.snoozed.clone());
     out.into_iter()
         .map(|x| x.2)
-        .filter(|v| v["id"].as_str().and_then(|id| snoozed.get(id)).map(|u| *u <= now).unwrap_or(true))
+        .filter(|v| awake(s, v, now))
         .map(|mut v| {
             let id = v["id"].clone();
             if let Some(a) = v["actions"].as_array_mut() {
@@ -629,16 +670,15 @@ pub fn agent_view(engine: &Engine, id: &str) -> Value {
     // active time: sum of gaps between this agent's tool calls shorter than 5 minutes
     let active_ms: Ms = traces.windows(2).map(|w| (w[0].ts - w[1].ts).max(0)).filter(|g| *g < 5 * 60_000).sum();
     let evs = engine.history_before(u64::MAX / 2, 3000);
-    let attention: Vec<Value> = attention_items(engine).into_iter().filter(|a| a["agents"].as_array().map(|x| x.iter().any(|v| v == id)).unwrap_or(false)).collect();
-    let idx = engine.index.read().unwrap();
-    engine.read(|s| {
+    engine.survey(|s| {
         let Some(a) = s.agents.get(id) else { return json!({"error": "no such agent"}) };
         let labels = display_labels(s);
+        let attention: Vec<Value> = items(engine, s, &labels).into_iter().filter(|a| a["agents"].as_array().map(|x| x.iter().any(|v| v == id)).unwrap_or(false)).collect();
         let me = labels.get(id).cloned().unwrap_or(id.to_string());
         let mine: Vec<&Event> = evs.iter().filter(|e| crate::rpc::event_agent(e).as_deref() == Some(id) && !matches!(e.body, Body::Notified { .. } | Body::Acked { .. })).map(|e| e.as_ref()).collect();
         let timeline: Vec<Value> = mine.iter().take(60).map(|e| json!({"seq": e.seq, "ts": e.ts, "kind": e.body.kind(), "text": crate::rpc::describe(s, e)})).collect();
         // coupling with other agents, both directions
-        let imp = impact_for(engine, &idx, s);
+        let imp = impact_for(engine, s, &labels);
         let mut coupled: Vec<Value> = Vec::new();
         for l in imp["links"].as_array().cloned().unwrap_or_default() {
             let (dir, other) = if l["a"] == me.as_str() { ("affects", l["b"].clone()) } else if l["b"] == me.as_str() { ("affected by", l["a"].clone()) } else { continue };
@@ -705,11 +745,9 @@ pub fn agent_view(engine: &Engine, id: &str) -> Value {
 
 pub fn file_view(engine: &Engine, res: &str) -> Value {
     let evs = engine.history_before(u64::MAX / 2, 5000);
-    let idx = engine.index.read().unwrap();
-    engine.read(|s| {
+    engine.survey(|s| {
         let labels = display_labels(s);
-        let _ = &labels;
-        let sheet = impact_for(engine, &idx, s)["files"].as_array().and_then(|f| f.iter().find(|x| x["res"] == short(res).as_str()).cloned());
+        let sheet = impact_for(engine, s, &labels)["files"].as_array().and_then(|f| f.iter().find(|x| x["res"] == short(res).as_str()).cloned());
         let about = |e: &Event| -> bool {
             match &e.body {
                 Body::Touched { resource, action, .. } => resource == res && action != "read",
@@ -724,6 +762,7 @@ pub fn file_view(engine: &Engine, res: &str) -> Value {
             }
         };
         let history: Vec<Value> = evs.iter().filter(|e| about(e)).take(60).map(|e| json!({"seq": e.seq, "ts": e.ts, "text": crate::rpc::describe(s, e)})).collect();
+        let idx = engine.index.read().unwrap();
         let versions: Vec<Value> = idx.files.get(res).map(|m| m.iter().map(|(wt, f)| json!({"worktree": s.worktrees.get(wt).map(|w| w.name.clone()).unwrap_or(wt.clone()), "branch": s.worktrees.get(wt).map(|w| w.branch.clone()), "hash": f.hash, "api": f.contract})).collect()).unwrap_or_default();
         json!({"res": short(res), "id": res, "sheet": sheet, "history": history, "versions": versions,
             "api": idx.files.get(res).and_then(|m| m.values().next()).map(|f| f.exports.iter().cloned().collect::<Vec<_>>()).unwrap_or_default()})
@@ -731,16 +770,20 @@ pub fn file_view(engine: &Engine, res: &str) -> Value {
 }
 
 /// The snapshot as a ready HTTP body, reused while the log has not moved (live stats may lag by
-/// at most a second). Many tabs and bursts of change signals cost one build.
+/// at most a second). Many tabs and bursts of change signals cost one build at a time: whoever
+/// asks while one is made waits for it, and is served by the next one together with all others.
 pub fn snapshot_body(engine: &Engine) -> axum::body::Bytes {
+    let asked = std::time::Instant::now();
+    let mut cache = engine.snap_cache.lock().unwrap();
     let v = engine.version();
-    if let Some((cv, at, body)) = engine.snap_cache.lock().unwrap().as_ref() {
-        if *cv == v && now_ms() - at < 1000 {
+    if let Some((cv, at, body)) = cache.as_ref() {
+        if *at >= asked || (*cv == v && at.elapsed().as_millis() < 1000) {
             return body.clone();
         }
     }
+    let at = std::time::Instant::now();
     let body = axum::body::Bytes::from(json!({"ok": true, "result": snapshot(engine)}).to_string());
-    *engine.snap_cache.lock().unwrap() = Some((v, now_ms(), body.clone()));
+    *cache = Some((v, at, body.clone()));
     body
 }
 
@@ -765,7 +808,7 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
     let evs: Vec<&Event> = all.iter().take_while(|e| e.ts >= since).map(|e| e.as_ref()).collect();
     const BUCKETS: usize = 24;
     let span = ((now - since).max(60_000)) as f64;
-    engine.read(|s| {
+    engine.survey(|s| {
         let labels = display_labels(s);
         #[derive(Default)]
         struct A {

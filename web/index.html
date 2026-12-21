@@ -448,8 +448,12 @@ async function load() {
   if (before) notifyNew(before);
   render();
 }
-let pending = null;
-function schedule() { if (pending) return; pending = setTimeout(() => { pending = null; load().catch(() => {}); }, 150); }
+// one load at a time: changes that arrive during it ask for one more after it
+let pending = null, again = false;
+function schedule() {
+  if (pending) { again = true; return; }
+  pending = setTimeout(() => { again = false; load().catch(() => {}).finally(() => { pending = null; if (again) schedule(); }); }, 150);
+}
 let ES = null;
 function connect() {
   if (signedOut.on) return;

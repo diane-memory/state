@@ -230,9 +230,8 @@ pub fn scale(files: usize, worktrees: usize, agents: usize, ops: usize) {
         let t = Instant::now();
         let a = crate::view::attention(&engine);
         println!("  attention: {} items in {:?}", a.len(), t.elapsed());
-        let idx = engine.index.read().unwrap();
         let t = Instant::now();
-        let im = engine.read(|s| crate::view::impact(&idx, s, &crate::view::display_labels(s)));
+        let im = engine.survey(|s| crate::view::impact(&engine.index, s, &crate::view::display_labels(s)));
         println!("  impact: {} links, {} files in {:?}", im["links"].as_array().map(|x| x.len()).unwrap_or(0), im["files"].as_array().map(|x| x.len()).unwrap_or(0), t.elapsed());
     }
     let rss = || std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().unwrap_or(0) / 1024).unwrap_or(0);
