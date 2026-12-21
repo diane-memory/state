@@ -676,8 +676,7 @@ struct Move {
 /// How HEAD came from `old` to `new` in this worktree. None when git keeps no record of it.
 fn head_moves(root: &str, old: &str, new: &str) -> Option<Vec<Move>> {
     use std::io::{Read, Seek, SeekFrom};
-    let dir = git(root, &["rev-parse", "--git-dir"])?;
-    let mut f = std::fs::File::open(Path::new(root).join(dir.trim()).join("logs/HEAD")).ok()?;
+    let mut f = std::fs::File::open(git_dir(root)?.join("logs/HEAD")).ok()?;
     // the last moves are at the end
     let start = f.metadata().ok()?.len().saturating_sub(256 * 1024);
     f.seek(SeekFrom::Start(start)).ok()?;
@@ -948,11 +947,18 @@ fn scan_one(engine: &Engine, w: &mut WtScan) {
             check.extend(out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
         }
     }
-    for rel in &check {
+    // files that are gone come first, and are told of before the others are read again: a file
+    // that imports one of them no longer leads to it then, and nobody would know whom to tell
+    let (gone, there): (Vec<&String>, Vec<&String>) = check.iter().partition(|rel| std::fs::symlink_metadata(Path::new(&root).join(rel)).is_err());
+    let first = gone.len();
+    for (i, rel) in gone.into_iter().chain(there).enumerate() {
+        if i == first && !bodies.is_empty() && engine.commit("git", None, std::mem::take(&mut bodies)).is_err() {
+            return;
+        }
         let res = file_res(&w.info.repo, rel);
         // a file back in line with the commit (pulled, checked out, stashed, reset) moved the
-        // baseline; one committed here was somebody's edit, also when the
-        // edit and the commit were one command and nobody saw the file in between
+        // baseline; one committed here was somebody's edit, also when the edit and the commit were
+        // one command and nobody saw the file in between
         let (who, via) = match own.get(rel) {
             None if !now_dirty.contains(rel) => (agent.clone(), "sync"),
             by => (writer(engine, &dir, &root, rel, &res, by.cloned().flatten().as_deref().or(agent.as_deref())), "git"),

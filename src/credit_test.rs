@@ -224,6 +224,16 @@ fn work_that_was_there_before_the_session_is_not_its_own() {
 }
 
 #[test]
+fn a_deleted_file_is_heard_of_by_who_edits_what_imports_it() {
+    let mut l = lab("gone", &["w"]);
+    l.start("ana", "w");
+    l.start("ben", "w");
+    l.sh("ben", "w", "echo '// ben' >> src/page.js");
+    l.sh("ana", "w", "rm src/api.js");
+    assert_eq!((l.told("ben").len(), l.told("ana").len()), (1, 0), "{:?}", l.told("ben"));
+}
+
+#[test]
 fn a_folder_full_of_build_output_does_not_fill_the_log() {
     let mut l = lab("output", &["w"]);
     run(Path::new(&l.dir("w")), "mkdir out && for i in $(seq 300); do echo $i > out/$i.txt; done");
