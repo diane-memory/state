@@ -858,15 +858,21 @@ fn changed_at(root: &str, rel: &str) -> Ms {
 fn writer(engine: &Engine, place: &str, root: &str, rel: &str, res: &str, otherwise: Option<&str>) -> Option<String> {
     let at = changed_at(root, rel);
     let who = engine.live.lock().unwrap().ran.wrote(place, res, at);
+    session(engine, who).unwrap_or_else(|| {
+        let a = shared_writer(engine, place, &[res.to_string()]).unwrap_or_else(|| otherwise.map(|a| a.to_string()))?;
+        let seen = engine.live.lock().unwrap().ran.first_seen(&a).unwrap_or(Ms::MAX);
+        let since = engine.read(|s| s.agents.get(&a).map(|a| a.first_seen)).unwrap_or(0).min(seen);
+        (at + 10 >= since).then_some(a)
+    })
+}
+
+/// Whose command it was: with several sessions, their common lead if there is one. None when no
+/// command ran.
+fn session(engine: &Engine, who: Who) -> Option<Option<String>> {
     match who {
-        Who::One(a) => Some(a),
-        Who::Several(all) => common_lead(engine, &all),
-        Who::Unknown => {
-            let a = shared_writer(engine, place, &[res.to_string()]).unwrap_or_else(|| otherwise.map(|a| a.to_string()))?;
-            let seen = engine.live.lock().unwrap().ran.first_seen(&a).unwrap_or(Ms::MAX);
-            let since = engine.read(|s| s.agents.get(&a).map(|a| a.first_seen)).unwrap_or(0).min(seen);
-            (at + 10 >= since).then_some(a)
-        }
+        Who::One(a) => Some(Some(a)),
+        Who::Several(all) => Some(common_lead(engine, &all)),
+        Who::Unknown => None,
     }
 }
 
@@ -885,14 +891,7 @@ fn common_lead(engine: &Engine, all: &[String]) -> Option<String> {
 /// whoever wrote its files, or works here.
 fn committer(engine: &Engine, place: &str, subject: &str, made: Option<&Move>, res: &[String], otherwise: Option<&str>) -> Option<String> {
     let who = made.map(|m| engine.live.lock().unwrap().ran.committed(place, subject, &m.verb, m.at)).unwrap_or(Who::Unknown);
-    match who {
-        Who::One(a) => Some(a),
-        Who::Several(all) => common_lead(engine, &all),
-        Who::Unknown => match shared_writer(engine, place, res) {
-            Some(who) => who,
-            None => otherwise.map(|a| a.to_string()).or_else(|| worktree_owner(engine, place)),
-        },
-    }
+    session(engine, who).or_else(|| shared_writer(engine, place, res)).unwrap_or_else(|| otherwise.map(|a| a.to_string()).or_else(|| worktree_owner(engine, place)))
 }
 
 /// Who a change found on disk belongs to when no command accounts for it: the main session working
@@ -1127,12 +1126,18 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
     }
     if let Some(m) = head_moves(&root, &w.head, &head).filter(|_| !replaced.is_empty()).and_then(|m| m.into_iter().find(|m| m.verb != "commit")) {
         let who = engine.live.lock().unwrap().ran.committed(&dir, "", &m.verb, m.at);
-        let by = match who {
-            Who::One(a) => Some(a),
-            Who::Several(all) => common_lead(engine, &all),
-            Who::Unknown => None,
-        };
-        bodies.extend(engine.read(|s| crate::under::news(s, &dir, by.as_deref(), &m.verb, &replaced)));
+        let by = session(engine, who).flatten();
+        let news = engine.read(|s| crate::under::news(s, &dir, by.as_deref(), &m.verb, &replaced));
+        if engine.follower.lock().unwrap().is_some() {
+            let mut live = engine.live.lock().unwrap();
+            for b in news {
+                if let Body::Notified { n } = b {
+                    live.aside.entry(n.agent.clone()).or_default().push(n);
+                }
+            }
+        } else {
+            bodies.extend(news);
+        }
     }
 
     let mut dirty: Vec<DirtyFile> = files

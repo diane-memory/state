@@ -152,8 +152,12 @@ fn repo(at: PathBuf) -> String {
     std::fs::canonicalize(at).unwrap().to_string_lossy().to_string()
 }
 
-fn hook(e: &Arc<Engine>, cwd: &str, event: &str, mut v: Value) -> String {
-    v["session_id"] = json!("s1");
+fn hook(e: &Arc<Engine>, cwd: &str, event: &str, v: Value) -> String {
+    hook_of(e, "s1", cwd, event, v)
+}
+
+fn hook_of(e: &Arc<Engine>, session: &str, cwd: &str, event: &str, mut v: Value) -> String {
+    v["session_id"] = json!(session);
     v["cwd"] = json!(cwd);
     v["hook_event_name"] = json!(event);
     crate::hooks::handle(e, "claude", v.to_string().as_bytes())
@@ -519,4 +523,30 @@ fn a_task_is_handed_over_between_machines() {
     let r = json!([format!("file:{}/migrations/0004_x.sql", b.git_info(&there).unwrap().repo)]);
     let no = tool(&a, "claude", &here, "state_claim", json!({"resources": r}));
     assert!(!no.contains("Yours:") && team.read(|s| s.claims.values().count()) == 1, "{no}");
+}
+
+/// What a merge replaced under a session of a connected machine is told on that machine: the cloud
+/// takes no notices from it, and the new signatures may be withheld from it.
+#[test]
+fn a_shared_folder_on_a_connected_machine_hears_what_a_merge_replaced() {
+    let (url, c) = cloud("under");
+    let (e, _) = edge(&url, &c, "laptop");
+    let here = repo(tmp("under-w"));
+    let run = |cmd: &str| assert!(std::process::Command::new("sh").args(["-c", cmd]).current_dir(&here).output().unwrap().status.success(), "{cmd}");
+    run("git config user.email t@t && git config user.name t && echo 'export function price(cents: number) {}' > price.ts && git commit -qam fn && git checkout -q -b other && echo 'export function price(cents: number, rate: number) {}' > price.ts && git commit -qam rate && git checkout -q main");
+    let mut scan = crate::git::TestScanner::new();
+    hook_of(&e, "ana", &here, "SessionStart", json!({}));
+    hook_of(&e, "ben", &here, "SessionStart", json!({}));
+    scan.scan(&e, &here);
+    hook_of(&e, "ben", &here, "PostToolUse", json!({"tool_name": "Read", "tool_use_id": "r", "tool_input": {"file_path": format!("{here}/price.ts")}}));
+    let ben = crate::hooks::agent_id("claude", "ben");
+    until("the team to know what ben read", || e.read(|s| s.touches.values().any(|m| m.contains_key(&ben)) && s.agents.len() == 2));
+    let step = json!({"tool_name": "Bash", "tool_use_id": "m", "tool_input": {"command": "git merge -q other"}});
+    hook_of(&e, "ana", &here, "PreToolUse", step.clone());
+    run("git merge -q other");
+    hook_of(&e, "ana", &here, "PostToolUse", step);
+    scan.scan(&e, &here);
+    let out = hook_of(&e, "ben", &here, "UserPromptSubmit", json!({"prompt": "go on"}));
+    assert!(out.contains("ran git merge in the folder you share") && out.contains("rate: number"), "{out}");
+    assert!(!hook_of(&e, "ben", &here, "UserPromptSubmit", json!({"prompt": "and on"})).contains("ran git merge"), "once");
 }

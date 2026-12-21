@@ -187,6 +187,8 @@ pub struct Live {
     pub steps: HashMap<String, (String, Ms)>,
     /// the tool calls that ran lately: whose work a change on disk is
     pub ran: crate::steps::Steps,
+    /// agent -> notices this machine gives it itself, connected to a cloud (which takes none from it)
+    pub aside: HashMap<String, Vec<Notification>>,
     /// machine -> when its edge last asked for news (cloud)
     pub edges: HashMap<String, Ms>,
     /// method and `call_id` -> when it came and its answer, for a caller that never got it (spec

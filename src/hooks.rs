@@ -613,6 +613,16 @@ pub fn deliver_for(engine: &Engine, agent: &str, max: usize, focus: Option<&[Str
     deliver_within(engine, agent, max, NEWS_MAX, focus)
 }
 
+fn marked(n: &Notification) -> String {
+    let mark = match n.severity.as_str() {
+        "high" => "[act]",
+        "warn" => "[check]",
+        _ => "[fyi]",
+    };
+    // (an older State may have stored text that breaks its line)
+    format!("{mark} {}", line(&n.text, 2 * crate::words::MESSAGE))
+}
+
 /// `room`: how many characters of news fit in this answer. What does not fit stays pending; the
 /// first item always goes.
 fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: Option<&[String]>) -> String {
@@ -660,14 +670,7 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
         let mut lines = Vec::new();
         let mut ids = Vec::new();
         for n in pending.iter().take(max) {
-            let mark = match n.severity.as_str() {
-                "high" => "[act]",
-                "warn" => "[check]",
-                _ => "[fyi]",
-            };
-            // (an older State may have stored text that breaks its line)
-            let text = format!("{mark} {}", line(&n.text, 2 * crate::words::MESSAGE));
-            lines.push((n.from.is_some(), text));
+            lines.push((n.from.is_some(), marked(n)));
             ids.push(n.id.clone());
         }
         if !copies.is_empty() {
@@ -683,7 +686,7 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
     // of its hooks took, the others must not say again
     let ack = |ids: &[String]| Body::Acked { agent: agent.into(), ids: ids.to_vec() };
     let follower = engine.follower.lock().unwrap().clone();
-    let (lines, ids, digest, told) = match follower {
+    let (mut lines, ids, digest, told) = match follower {
         Some(f) => {
             let mut delivered = f.delivered.lock().unwrap();
             let news = engine.read(|st| choose(st, &delivered));
@@ -709,6 +712,7 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
     };
     {
         let mut live = engine.live.lock().unwrap();
+        lines.extend(live.aside.remove(agent).unwrap_or_default().iter().map(|n| (false, marked(n))));
         if digest || focus.is_none() {
             live.digest.insert(agent.to_string(), now);
         }
@@ -723,7 +727,7 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
             }
         }
     }
-    if ids.is_empty() {
+    if lines.is_empty() {
         return String::new();
     }
     engine.metrics.delivered.fetch_add(ids.len() as u64, Relaxed);

@@ -54,7 +54,8 @@ pub fn news(s: &State, place: &str, by: Option<&str>, verb: &str, files: &[Repla
         .map(|(a, (act, lines, refs))| {
             let more = if lines.len() > 3 { format!("; and {} more files you are linked to", lines.len() - 3) } else { String::new() };
             let text = format!("{who} ran git {verb} in the folder you share, and files changed under you. {}{more}.", lines.iter().take(3).cloned().collect::<Vec<_>>().join("; "));
-            notify(&a, "replaced", if act { "high" } else { "warn" }, text, refs, format!("replaced:{place}"))
+            let key = format!("replaced:{place}:{}", refs.join(" "));
+            notify(&a, "replaced", if act { "high" } else { "warn" }, text, refs, key)
         })
         .collect()
 }

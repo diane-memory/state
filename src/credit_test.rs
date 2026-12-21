@@ -370,3 +370,20 @@ fn what_subagents_do_at_once_is_their_sessions() {
     l.look("w");
     assert_eq!(l.api("api.js"), vec![Some(id("ana"))]);
 }
+
+#[test]
+fn a_second_pull_does_not_take_back_the_news_of_the_first() {
+    let mut l = lab("pulls", &["w", "far"]);
+    run(Path::new(&l.dir("far")), "echo 'export function other(a) {}' > src/other.js && git add -A && git commit -qm Other && git push -q");
+    l.start("ana", "w");
+    l.sh("ana", "w", "git pull -q");
+    l.start("ben", "w");
+    l.read("ben", "w", "src/api.js");
+    l.read("ben", "w", "src/other.js");
+    for (file, change) in [("api", "s/price(cents)/price(cents, rate)/"), ("other", "s/other(a)/other(a, b)/")] {
+        run(Path::new(&l.dir("far")), &format!("sed -i.bak '{change}' src/{file}.js && git commit -qam x && git push -q"));
+        l.sh("ana", "w", "git pull -q");
+    }
+    let told: Vec<String> = l.engine.read(|s| s.notifications.values().filter(|n| n.agent == id("ben") && n.kind == "replaced").map(|n| n.text.clone()).collect());
+    assert_eq!(told.len(), 2, "{told:?}");
+}

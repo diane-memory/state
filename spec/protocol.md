@@ -665,7 +665,8 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
 - **[HOOK-17]** When such a move of HEAD changes the API of a file in a way that asks something of
   its users (G-ROUTE-4), the other sessions of that folder that are linked to the file (G-ROUTE-1)
   SHOULD get one notification of kind `replaced`, naming who moved it if known. Nobody else does:
-  the change itself was reported where it was made.
+  the change itself was reported where it was made. An edge, whose cloud takes no notifications
+  from it, gives this one to its agents itself, with the answer to a hook.
 
 ## 10. Edges
 
