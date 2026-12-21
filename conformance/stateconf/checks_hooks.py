@@ -350,7 +350,7 @@ def sessions_in_one_folder_hear_whose_unfinished_edits_are_there(srv):
         repo.close()
 
 
-@check("HOOK-14", "HOOK-15", "HOOK-16", profiles=("local",), needs=("shared_fs",))
+@check("HOOK-14", "HOOK-15", "HOOK-16", "HOOK-17", profiles=("local",), needs=("shared_fs",))
 def work_belongs_to_who_did_it(srv):
     repo = Repo(srv, ["a", "u"])
     try:
@@ -404,6 +404,15 @@ def work_belongs_to_who_did_it(srv):
         wrote = {b["resource"].rsplit("/", 1)[-1]: b["agent"] for b in evs if b["type"] == "touched" and b["action"] != "read" and b.get("via") != "sync"}
         expect(wrote == {"LoginForm.tsx": U.id}, f"written by {U.id}: {wrote}")
         expect(not api(evs), "a merge was reported as a change of the API")
+
+        # A merges a change of the API made by nobody State knows, under B, who read the file
+        B.hook("PostToolUse", tool_name="Read", tool_use_id="b2", tool_input={"file_path": repo.path("a", "server/auth.ts")})
+        subprocess.run(f"git checkout -q -b other a && sed -i.bak 's/password: string/pin: number/' server/auth.ts && {me} commit -qam pin", shell=True, cwd=repo.main, check=True, capture_output=True)
+        before = srv.version()
+        sh(A, "a", f"{me} merge -q other")
+        evs = seen(before, lambda b: b["type"] == "notified" and b["n"]["kind"] == "replaced")
+        told = [b["n"]["agent"] for b in evs if b["type"] == "notified" and b["n"]["kind"] == "replaced"]
+        expect(told == [B.id], f"a merge replaced a file that {B.id} had read; told: {told}")
     finally:
         repo.close()
 

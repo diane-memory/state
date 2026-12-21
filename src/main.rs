@@ -73,6 +73,7 @@ mod swarm;
 mod sync;
 mod trial;
 mod syntax;
+mod under;
 mod up;
 mod usage;
 mod view;

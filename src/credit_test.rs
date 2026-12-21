@@ -248,6 +248,25 @@ fn a_checkout_seen_halfway_is_nobodys_edit() {
 }
 
 #[test]
+fn who_shares_the_folder_hears_what_a_pull_replaced() {
+    let mut l = lab("under", &["w", "far"]);
+    for s in ["ana", "ben", "cleo", "dan"] {
+        l.start(s, "w");
+    }
+    l.sh("ben", "w", "echo '// ben' >> src/page.js");
+    l.read("cleo", "w", "src/api.js");
+    // somebody without State changes the API; ana pulls it
+    run(Path::new(&l.dir("far")), "sed -i.bak 's/price(cents)/price(cents, rate)/' src/api.js && git commit -qam 'Rate' && git push -q");
+    l.sh("ana", "w", "git pull -q");
+    let told = |sid: &str| l.engine.read(|s| s.notifications.values().filter(|n| n.agent == id(sid) && n.kind == "replaced").map(|n| (n.severity.clone(), n.text.clone())).collect::<Vec<_>>());
+    let (ben, cleo) = (told("ben"), told("cleo"));
+    assert!(ben.len() == 1 && ben[0].0 == "high" && ben[0].1.contains("ran git pull") && ben[0].1.contains("src/api.js: `export function price(cents)`") && ben[0].1.contains("your src/page.js uses it"), "{ben:?}");
+    assert!(cleo.len() == 1 && cleo[0].1.contains("re-read it"), "{cleo:?}");
+    assert_eq!((told("ana"), told("dan")), (vec![], vec![]), "who did it, and who is not concerned");
+    assert_eq!(l.api("api.js"), vec![], "it is no change of ana's");
+}
+
+#[test]
 fn a_folder_full_of_build_output_does_not_fill_the_log() {
     let mut l = lab("output", &["w"]);
     run(Path::new(&l.dir("w")), "mkdir out && for i in $(seq 300); do echo $i > out/$i.txt; done");

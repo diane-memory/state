@@ -1028,6 +1028,9 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
     let (gone, there): (Vec<&String>, Vec<&String>) = check.iter().partition(|rel| std::fs::symlink_metadata(Path::new(&root).join(rel)).is_err());
     let (known, new): (Vec<&String>, Vec<&String>) = there.into_iter().partition(|rel| gone.is_empty() || engine.index.read().unwrap().get(&file_res(&w.info.repo, rel), &dir).is_some());
     let told = new.len() + gone.len();
+    // in a shared folder: what git replaced under the other sessions, and who had it do so
+    let shared = moved && working_in(engine, &dir).iter().filter(|a| !a.is_subagent()).count() > 1;
+    let mut replaced: Vec<crate::under::Replaced> = Vec::new();
     for (i, rel) in new.into_iter().chain(gone).chain(known).enumerate() {
         if i == told && !bodies.is_empty() && engine.commit("git", None, std::mem::take(&mut bodies)).is_err() {
             return;
@@ -1040,7 +1043,25 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
             None if !now_dirty.contains(rel) => (agent.clone(), "sync"),
             by => (writer(engine, &dir, &root, rel, &res, by.cloned().flatten().as_deref().or(agent.as_deref())), "git"),
         };
+        let before = if shared && via == "sync" { engine.index.read().unwrap().get(&res, &dir).cloned() } else { None };
+        let users = if before.is_some() { engine.index.read().unwrap().dependents(&res).into_iter().map(|d| d.resource).collect() } else { vec![] };
         bodies.extend(observe_write(engine, who.as_deref(), &w.info, rel, via));
+        if let Some(before) = before.filter(|b| !b.exports.is_empty()) {
+            let after = engine.index.read().unwrap().get(&res, &dir).map(|f| f.exports.clone()).unwrap_or_default();
+            let (removed, added): (Vec<String>, Vec<String>) = (before.exports.difference(&after).cloned().collect(), after.difference(&before.exports).cloned().collect());
+            if !(removed.is_empty() && added.is_empty()) && !crate::contracts::asks_nothing(&removed, &added, &after.into_iter().collect::<Vec<_>>()) {
+                replaced.push(crate::under::Replaced { resource: res, removed, added, users });
+            }
+        }
+    }
+    if let Some(m) = head_moves(&root, &w.head, &head).filter(|_| !replaced.is_empty()).and_then(|m| m.into_iter().find(|m| m.verb != "commit")) {
+        let who = engine.live.lock().unwrap().ran.committed(&dir, "", &m.verb, m.at);
+        let by = match who {
+            Who::One(a) => Some(a),
+            Who::Several(all) => common_lead(engine, &all),
+            Who::Unknown => None,
+        };
+        bodies.extend(engine.read(|s| crate::under::news(s, &dir, by.as_deref(), &m.verb, &replaced)));
     }
 
     let mut dirty: Vec<DirtyFile> = files

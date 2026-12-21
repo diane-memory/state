@@ -657,6 +657,10 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
 - **[HOOK-16]** A file changed and committed before a scan saw it is an edit like any other
   (`touched`, `contract_changed`). A file that a pull, a merge, a rebase or a checkout replaced is
   not: its `touched` has `via` `sync`.
+- **[HOOK-17]** When such a move of HEAD changes the API of a file in a way that asks something of
+  its users (G-ROUTE-4), the other sessions of that folder that are linked to the file (G-ROUTE-1)
+  SHOULD get one notification of kind `replaced`, naming who moved it if known. Nobody else does:
+  the change itself was reported where it was made.
 
 ## 10. Edges
 
