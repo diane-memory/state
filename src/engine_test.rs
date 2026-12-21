@@ -205,3 +205,46 @@ fn the_page_leaves_out_what_is_long_over() {
     assert_eq!(folded[0]["title"], "150 things left in shop by work that stopped");
     assert_eq!((folded[0]["items"].as_array().unwrap().len(), folded[0]["items"][0]["since"].as_i64()), (100, Some(149)));
 }
+
+/// A codemod, a pull or a branch switch changes many APIs in one step: whoever read any of them
+/// hears of it, not only the readers of the first few.
+#[test]
+fn a_step_that_changes_many_apis_reaches_every_reader() {
+    let d = Dir::new("codemod");
+    let e = d.engine();
+    let (agents, files) = (20, 40);
+    e.commit("x", None, (0..=agents).map(seen).collect()).unwrap();
+    for i in 1..=agents {
+        e.commit("x", None, (0..files).map(|f| touch(i, &format!("m{f}.ts"), "read")).collect()).unwrap();
+    }
+    let change = |f: usize| Body::ContractChanged {
+        agent: Some("claude-0".into()),
+        resource: format!("file:shop~1/m{f}.ts"),
+        worktree: Some("/w0".into()),
+        removed: vec![format!("export function f{f}(a)")],
+        added: vec![format!("export function f{f}(a, b)")],
+        contract: Some(format!("c{f}")),
+        exports: vec![format!("export function f{f}(a, b)")],
+    };
+    e.commit("git", None, (0..files).map(change).collect()).unwrap();
+    let told = e.read(|s| s.notifications.values().filter(|n| n.kind == "contract_changed").count());
+    assert_eq!(told, agents * files);
+    assert_eq!(e.metrics.reactions_cut.load(Relaxed), 0);
+}
+
+/// `cargo test --release a_large_codemod -- --ignored --nocapture`: how long such a step holds the
+/// writer.
+#[test]
+#[ignore]
+fn a_large_codemod_takes() {
+    let d = Dir::new("codemod-large");
+    let e = d.engine();
+    e.commit("x", None, (0..=50).map(seen).collect()).unwrap();
+    for i in 1..=50 {
+        e.commit("x", None, (0..200).map(|f| touch(i, &format!("m{f}.ts"), "read")).collect()).unwrap();
+    }
+    let change = |f: usize| Body::ContractChanged { agent: Some("claude-0".into()), resource: format!("file:shop~1/m{f}.ts"), worktree: Some("/w0".into()), removed: vec!["export function f(a)".into()], added: vec!["export function f(a, b)".into()], contract: Some("c".into()), exports: vec!["export function f(a, b)".into()] };
+    let t = std::time::Instant::now();
+    let n = e.commit("git", None, (0..200).map(change).collect()).unwrap().events.len();
+    eprintln!("200 APIs, 50 readers: {n} events in {:?}", t.elapsed());
+}

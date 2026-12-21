@@ -70,6 +70,7 @@ pub fn task_nudge_ms() -> Ms {
 pub const IDLE_AFTER: Ms = 15 * 60 * 1000;
 pub const ENDED_AFTER: Ms = 3 * 3600 * 1000;
 const SNAPSHOT_EVERY: usize = 2000;
+const REACTIONS_MAX: usize = 500;
 /// A snapshot is due once the events since the last one outweigh it: writing one costs its size,
 /// not having it costs the replay of those events at the next start (about 10 µs each). At this
 /// many bytes an event, a start replays for well under a second and a large state is not
@@ -110,6 +111,9 @@ pub struct Metrics {
     pub failed_steps: AtomicU64,
     /// events whose reactions were lost to a bug: the event stands, its news went to nobody
     pub failed_reactions: AtomicU64,
+    /// events nobody was told about because the step's event they follow from had set off
+    /// `REACTIONS_MAX` others already
+    pub reactions_cut: AtomicU64,
     /// what State put into agents' context through hooks, in bytes
     pub context_bytes: AtomicU64,
     /// a task claimed by someone else already: the second agent took another
@@ -545,16 +549,18 @@ impl Engine {
         let t0 = std::time::Instant::now();
         let Inner { state, log, since_snapshot, recent, idems, .. } = g;
         let mut fresh: Vec<Arc<Event>> = Vec::new();
-        // (body, derived, cause)
-        let mut queue: VecDeque<(Body, bool, Option<Seq>)> = bodies.into_iter().map(|b| (b, false, None)).collect();
+        // how many reactions each event of the step may still set off, directly or through others:
+        // that stops a chain that feeds itself, and one event's many never use up the next one's
+        let mut budget = vec![REACTIONS_MAX; bodies.len()];
+        // (body, derived, cause, which event of the step it is or follows from)
+        let mut queue: VecDeque<(Body, bool, Option<Seq>, usize)> = bodies.into_iter().enumerate().map(|(i, b)| (b, false, None, i)).collect();
         let mut last_touch: Option<(String, Seq)> = None;
         let mut out = Vec::new();
         let mut first = true;
-        let mut budget = 500;
         // a late step keeps its own time, but the log's times never run backwards
         let now = now_ms();
         let ts = if late > 0 { recent.back().map(|e| (now - late).max(e.ts).min(now)).unwrap_or(now) } else { now };
-        while let Some((mut body, derived, mut cause)) = queue.pop_front() {
+        while let Some((mut body, derived, mut cause, origin)) = queue.pop_front() {
             let seq = state.version + 1;
             assign_ids(&mut body, seq);
             // a contract change follows from the edit just before it in the same step
@@ -593,7 +599,7 @@ impl Engine {
                 }
                 _ => {}
             }
-            if budget > 0 {
+            if budget[origin] > 0 {
                 let root = ev.cause.unwrap_or(ev.seq);
                 // a bug in what should follow from an event costs its news, not the event: the
                 // reactor only reads the state
@@ -606,9 +612,11 @@ impl Engine {
                     self.metrics.failed_reactions.fetch_add(1, Relaxed);
                 }
                 for b in news.unwrap_or_default() {
-                    budget -= 1;
-                    queue.push_back((b, true, Some(root)));
+                    budget[origin] = budget[origin].saturating_sub(1);
+                    queue.push_back((b, true, Some(root), origin));
                 }
+            } else {
+                self.metrics.reactions_cut.fetch_add(1, Relaxed);
             }
             fresh.push(Arc::new(ev.clone()));
             out.push(ev);

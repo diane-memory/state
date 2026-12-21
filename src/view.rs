@@ -29,6 +29,7 @@ pub fn metrics(engine: &Engine) -> Value {
         "skipped_on_start": engine.skipped,
         "failed_steps": g(&m.failed_steps),
         "failed_reactions": g(&m.failed_reactions),
+        "reactions_cut": g(&m.reactions_cut),
         "hooks": hooks,
         "raw_bytes": raw,
         "traces_written": g(&m.traces_written),
