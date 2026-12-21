@@ -1482,9 +1482,9 @@ impl State {
         // comes newest first (the latest about a file is the one that counts) and before other
         // agents' messages, which come in the order they were sent: however many one agent
         // sends, they hide neither the human's word nor a changed API
-        v.sort_by_key(|n| {
+        v.sort_by_key(|&n| {
             let message = n.kind == "directive";
-            (n.from.is_none(), rank(&n.severity), message, if message { n.created } else { -n.created }, n.id.len(), n.id.clone())
+            (n.from.is_none(), rank(&n.severity), message, if message { n.created } else { -n.created }, n.id.len(), n.id.as_str())
         });
         v
     }
