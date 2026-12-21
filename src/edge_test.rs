@@ -10,8 +10,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// A folder of its own for each call, also when tests run at the same moment.
 fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("state-edge-{name}-{}", std::process::id()));
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!("state-edge-{name}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -131,7 +133,7 @@ fn cloud(name: &str) -> (String, Arc<crate::cloud::Cloud>) {
 /// An edge of the workspace at `url` with its up and down links running.
 fn edge(url: &str, c: &crate::cloud::Cloud, name: &str) -> (Arc<Engine>, Arc<Follower>) {
     let token = c.accounts.lock().unwrap().create_token("team", name, "operator").unwrap();
-    let (e, f) = (Engine::open_edge(&tmp(&format!("{name}-{}", crate::model::now_ms())), name).unwrap(), Follower::new(url, &token, name));
+    let (e, f) = (Engine::open_edge(&tmp(name), name).unwrap(), Follower::new(url, &token, name));
     *e.follower.lock().unwrap() = Some(f.clone());
     let (f1, e1, f2, e2) = (f.clone(), e.clone(), f.clone(), e.clone());
     std::thread::spawn(move || f1.uplink(e1));
@@ -325,4 +327,30 @@ fn a_branch_on_a_connected_machine_has_its_commits() {
     assert!(crate::rpc::call(&a, "branch.diff", &json!({"worktree": wt})).unwrap()["patch"].as_str().unwrap().contains("+export const price = 2;"));
     assert!(crate::rpc::call(&b, "branch.log", &json!({"worktree": wt})).unwrap_err().contains("another machine"));
     assert!(crate::rpc::call(&b, "branch.report", &json!({"branch": "feature"})).unwrap()["text"].as_str().unwrap().contains("feature"));
+}
+
+/// What a machine did while it was cut off is logged at the time it happened, not when it arrived.
+#[test]
+fn work_that_arrives_late_keeps_its_time() {
+    let (url, c) = cloud("late");
+    let e = c.engine("team").unwrap();
+    let here = repo(tmp("late-a"));
+    let token = c.accounts.lock().unwrap().create_token("team", "laptop", "operator").unwrap();
+    let (a, f) = (Engine::open_edge(&tmp("late-e"), "laptop").unwrap(), Follower::new(&url, &token, "laptop"));
+    *a.follower.lock().unwrap() = Some(f.clone());
+    let now = crate::model::now_ms();
+    let at = |min: i64| crate::model::TEST_NOW.with(|t| t.set(Some(now - min * 60_000)));
+    // the team's last step, then an hour of work here without the server, then the line comes back
+    at(40);
+    e.commit("system", None, vec![Body::Snoozed { id: "x".into(), until: 0, by: "system".into() }]).unwrap();
+    for min in [60, 30, 10] {
+        at(min);
+        hook(&a, &here, "UserPromptSubmit", json!({"prompt": format!("{min} min ago")}));
+    }
+    crate::model::TEST_NOW.with(|t| t.set(None));
+    std::thread::spawn(move || f.uplink(a));
+    until("the work to arrive", || e.history_after(0, 1000).iter().filter(|ev| matches!(ev.body, Body::Intention { .. })).count() == 3);
+    let ages: Vec<i64> = e.history_after(0, 1000).iter().filter(|ev| matches!(ev.body, Body::Intention { .. })).map(|ev| (now - ev.ts + 30_000).div_euclid(60_000)).collect();
+    // the first is placed no earlier than what the log already held
+    assert_eq!(ages, vec![40, 30, 10]);
 }

@@ -480,17 +480,22 @@ impl Engine {
             f.enqueue(actor, idem, with_staged(bodies));
             return Ok(Committed { events: vec![], duplicate: false });
         }
-        self.step(actor, idem, |_| bodies)
+        self.step(actor, idem, 0, |_| bodies)
+    }
+
+    /// `commit` for a step that happened `late` ms ago, on a machine that could not send it then.
+    pub fn commit_late(&self, actor: &str, idem: Option<String>, bodies: Vec<Body>, late: Ms) -> Result<Committed, String> {
+        self.step(actor, idem, late, |_| bodies)
     }
 
     /// Check-and-append under the writer lock: `decide` sees the current state and returns the
     /// events to append (or none). This is what makes claims and task claiming atomic.
     pub fn commit_if(&self, actor: &str, decide: impl FnOnce(&State) -> Vec<Body>) -> Result<Vec<Event>, String> {
-        self.step(actor, None, decide).map(|c| c.events)
+        self.step(actor, None, 0, decide).map(|c| c.events)
     }
 
     /// One step under the writer lock, recorded whole or not at all.
-    fn step(&self, actor: &str, idem: Option<String>, decide: impl FnOnce(&State) -> Vec<Body>) -> Result<Committed, String> {
+    fn step(&self, actor: &str, idem: Option<String>, late: Ms, decide: impl FnOnce(&State) -> Vec<Body>) -> Result<Committed, String> {
         let idx = self.index.read().unwrap();
         let mut g = self.inner.lock().unwrap();
         if self.persister.as_ref().map(|p| p.fenced.load(Relaxed)).unwrap_or(false) {
@@ -507,7 +512,7 @@ impl Engine {
             return Ok(Committed { events: vec![], duplicate: false });
         }
         let before = g.state.version;
-        let done = catch_unwind(AssertUnwindSafe(|| self.commit_locked(&mut g, &idx, actor, idem, bodies)))
+        let done = catch_unwind(AssertUnwindSafe(|| self.commit_locked(&mut g, &idx, actor, idem, late, bodies)))
             .unwrap_or_else(|_| Err("State failed on this step (a bug in State; its log says where)".into()));
         if let Err(e) = &done {
             self.metrics.failed_steps.fetch_add(1, Relaxed);
@@ -534,7 +539,8 @@ impl Engine {
         }
     }
 
-    fn commit_locked(&self, g: &mut Inner, idx: &Index, actor: &str, idem: Option<String>, bodies: Vec<Body>) -> Result<Vec<Event>, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn commit_locked(&self, g: &mut Inner, idx: &Index, actor: &str, idem: Option<String>, late: Ms, bodies: Vec<Body>) -> Result<Vec<Event>, String> {
         let bodies = with_staged(bodies);
         let t0 = std::time::Instant::now();
         let Inner { state, log, since_snapshot, recent, idems, .. } = g;
@@ -545,7 +551,9 @@ impl Engine {
         let mut out = Vec::new();
         let mut first = true;
         let mut budget = 500;
-        let ts = now_ms();
+        // a late step keeps its own time, but the log's times never run backwards
+        let now = now_ms();
+        let ts = if late > 0 { recent.back().map(|e| (now - late).max(e.ts).min(now)).unwrap_or(now) } else { now };
         while let Some((mut body, derived, mut cause)) = queue.pop_front() {
             let seq = state.version + 1;
             assign_ids(&mut body, seq);

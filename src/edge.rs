@@ -42,6 +42,12 @@ pub struct Batch {
     pub index: Vec<IndexDelta>,
     #[serde(default)]
     pub git: Vec<GitInfoAt>,
+    /// when it was queued, by this machine's clock
+    #[serde(default)]
+    pub at: Ms,
+    /// how long it waited, told to the cloud when it is sent: clocks differ, an age does not
+    #[serde(default)]
+    pub late_ms: Ms,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -316,7 +322,7 @@ impl Follower {
                 }
             }
         }
-        let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: actor.to_string(), idem, bodies, index, git };
+        let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: actor.to_string(), idem, bodies, index, git, at: now, late_ms: 0 };
         let store = self.store.lock().unwrap().clone();
         if let Some(tx) = &store {
             let _ = tx.send(StoreOp::Put(batch.clone()));
@@ -463,7 +469,7 @@ impl Follower {
                         break;
                     }
                     bytes += n;
-                    out.push(b.clone());
+                    out.push(Batch { late_ms: if b.at > 0 { (now_ms() - b.at).max(0) } else { 0 }, ..b.clone() });
                 }
                 out
             };
@@ -840,7 +846,9 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
             }
         }
         if !bodies.is_empty() {
-            engine.commit(&actor, Some(format!("edge:{edge}:{}", b.seq)), bodies)?;
+            // the usual trip is not "late": those steps keep the server's time
+            let late = if b.late_ms > 5_000 { b.late_ms } else { 0 };
+            engine.commit_late(&actor, Some(format!("edge:{edge}:{}", b.seq)), bodies, late)?;
         }
         for wt in gone {
             engine.forget_worktree(&wt);

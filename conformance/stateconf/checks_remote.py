@@ -201,3 +201,17 @@ def a_removed_worktree_leaves_the_state(srv):
     expect(res not in state["files"], f"its files are still in the state: {state['files'].get(res)}")
     r = push(srv, t, [{"seq": 3, "actor": "git", "bodies": [{"type": "worktree_state", "wt": tree}]}])
     expect(r.ok and "gone" not in srv.snapshot()["state"]["worktrees"][path], f"a worktree in the same place: {r!r}")
+
+
+@check("EDGE-6", profiles=("cloud",))
+def a_late_step_keeps_its_time(srv):
+    t, edge = srv.token("laptop", "agent")
+    me, before = srv.uniq("codex-edge"), srv.version()
+    last = srv.events_since(max(0, before - 1))[-1]["ts"]
+    r = push(srv, t, [{"seq": 1, "actor": me, "bodies": [seen(edge, me, srv.uniq("s"))]},
+                      {"seq": 2, "actor": me, "late_ms": 3_600_000, "bodies": [{"type": "intention", "agent": me, "text": "an hour ago", "source": "declared"}]}])
+    expect(r.ok, f"push: {r!r}")
+    ts = [e["ts"] for e in srv.events_since(before)]
+    expect(ts == sorted(ts) and ts[0] >= last, f"times run backwards: {last} {ts}")
+    late = next(e for e in srv.events_since(before) if e["body"]["type"] == "intention")
+    expect(late["ts"] == ts[0], f"a step from an hour ago is placed at {late['ts']}, the event before it at {ts[0]}")

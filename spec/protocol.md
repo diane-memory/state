@@ -48,7 +48,7 @@ Everything authoritative in a workspace is an **event** in its log. An event is 
 | Field | Type | Meaning |
 |---|---|---|
 | `seq` | integer ≥ 1 | Position in the log |
-| `ts` | integer, ms | When the step that appended it was committed |
+| `ts` | integer, ms | When the step that appended it was committed; for a step an edge sent late, when it happened (EDGE-6) |
 | `v` | integer | Event schema version; 1 in this version |
 | `actor` | string | Who caused it: an agent id, an operator identity, `"reactor"`, `"system"`, `"git"`, or `"<edge> (edge)"` |
 | `idem` | string, optional | Idempotency key of the step (first event of a step only) |
@@ -667,7 +667,7 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
 An edge connects to a cloud workspace with a token whose name is the edge's name, and pushes
 what happens on its machine.
 
-- `POST /w/<ws>/v1/edge/push` with `{"batches": [{"seq", "actor", "idem"?, "bodies": [<body>…],
+- `POST /w/<ws>/v1/edge/push` with `{"batches": [{"seq", "actor", "idem"?, "late_ms"?, "bodies": [<body>…],
   "index": […], "git": […]}]}` appends each batch as one step with the idempotency key
   `edge:<edge>:<seq>` and answers `{"need_index": [<worktree>…], "refused": <n>, "seen": [<agent>…]}`.
 - `manifest` and `files` keep the cloud's index of the edge's worktrees in step (content hashes,
@@ -689,6 +689,8 @@ what happens on its machine.
   cannot read (a kind newer than the server) counts in `refused` and the rest of its batch is
   appended. When the server could not finish (storage, another server took over) it MUST answer 503
   (`unavailable`); the edge MUST then keep the batches and send them again with the same `seq`.
+- **[EDGE-6]** A batch may carry `late_ms`, how long it waited at the edge. If that is more than 5
+  seconds, the step's `ts` is that much before the server's time, but not before the last event's.
 - **[EDGE-5]** `POST /w/<ws>/v1/edge/continue` with `{"token": <the machine's token before>}`, sent
   with its new token, gives a machine that joined again its name back and answers `{"name"}`: the
   new token takes the old one's name, and the old one stops working. The server MUST refuse it (400)
