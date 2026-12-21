@@ -291,7 +291,8 @@ Params: `ids` (default: all pending). Result `{acked: n}`. Appends `acked`.
 | `by` | string | Operators only |
 
 Result `{ok: true, text}`. Appends one `note` per recipient (`to: null` for everyone,
-`"human"` for the human). Errors: `text` missing; `to` matches no active agent; `to` matches
+`"human"` for the human). Errors: `text` missing; `to` matches no agent (one at
+work is looked for first, then one that ended, which the result's `text` says); `to` matches
 several and `all_matching` is not set.
 - **[M-NOTE-1]** A note to one agent makes a `directive` notification for that agent only,
   severity `high`.

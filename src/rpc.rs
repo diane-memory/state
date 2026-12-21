@@ -432,9 +432,10 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 // and the dashboard (feed.rs), never as an agent's notification
                 Some(t) if ["human", "the human", "user", "the user", "operator"].contains(&t.to_lowercase().as_str()) => vec![Some("human".to_string())],
                 Some(t) => {
-                    let found = resolve_agents(engine, t);
+                    let mut found = resolve_agents(engine, t);
                     if found.is_empty() {
-                        return Err(format!("no active agent matches '{t}'. Working now: {}", working(engine)));
+                        // it left: the message waits for it, and the sender hears below what that means
+                        found.push(one_agent(engine, t)?);
                     }
                     if found.len() > 1 && !p.get("all_matching").and_then(|v| v.as_bool()).unwrap_or(false) {
                         let names: Vec<String> = engine.read(|s| found.iter().map(|a| format!("{a} ({})", s.agent_label(a))).collect());
@@ -443,8 +444,11 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                     found.into_iter().map(Some).collect()
                 }
             };
+            let gone = |id: &String| engine.read(|s| s.agents.get(id).filter(|a| a.status == "ended").map(|a| (now_ms() - a.last_seen).max(0) / 60_000));
             let to = match &targets[..] {
                 [None] => "every active agent".to_string(),
+                // who takes over does not read another's messages
+                [Some(one)] if gone(one).is_some() => format!("{}, whose session ended {} min ago: it reads this only if it is resumed. What whoever continues must know belongs in a note on the task (state_task action=update) or in state_remember", engine.read(|s| s.agent_label(one)), gone(one).unwrap_or(0)),
                 [Some(one)] => engine.read(|s| s.agent_label(one)),
                 several => format!("{} agents: {}", several.len(), engine.read(|s| several.iter().flatten().map(|a| s.agent_label(a)).collect::<Vec<_>>().join(", "))),
             };
