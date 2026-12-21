@@ -1,0 +1,23 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌
+
+-- A byte an agent's id keeps of its kind: an ASCII letter or digit, or `_`.
+abbrev pub IdByte : ℕ → Bool
+IdByte c = ((leb 48 c && leb c 57) || (leb 65 c && leb c 90)) || ((leb 97 c && leb c 122) || eqb c 95)
+
+-- The bytes of `cs` an id keeps, at most `room` of them.
+abbrev pub Kept : ℕ → List ℕ → List ℕ
+Kept zero cs = []
+Kept (suc n) [] = []
+Kept (suc n) (c ∷ cs) = cond (IdByte c) (c ∷ Kept n cs) (Kept (suc n) cs)
+
+-- Every byte is one an id keeps.
+abbrev pub Ids : List ℕ → Type 0
+Ids [] = ⊤
+Ids (c ∷ cs) = (IdByte c ≡ true) × Ids cs
+
+-- `n` bytes 2: a known agent's family key starts with one for each byte of its kind.
+abbrev pub Twos : ℕ → List ℕ
+Twos zero = []
+Twos (suc n) = 2 ∷ Twos n

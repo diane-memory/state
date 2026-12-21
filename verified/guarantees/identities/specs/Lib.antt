@@ -1,0 +1,56 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, false, length, true, ℕ, ⊤, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌<◌, ◌⊎◌
+from native.List use get_elem?, take
+from RattleGenerated.Prelude use Some
+from Rattle.core.specs.Text.Char use is_ascii_alphanumeric, to_ascii_lowercase
+
+-- An id's ASCII letters and digits, in lowercase, in order: what is compared.
+abbrev pub Word : List ℕ → List ℕ
+Word [] = []
+Word (c ∷ cs) = cond (is_ascii_alphanumeric c) (to_ascii_lowercase c ∷ Word cs) (Word cs)
+
+-- `text` begins with `w`.
+abbrev pub Begins : List ℕ → List ℕ → Type 0
+Begins w text = take (length w) text ≡ w
+
+abbrev pub HUMAN : List ℕ
+HUMAN = 104 ∷ 117 ∷ 109 ∷ 97 ∷ 110 ∷ []
+
+abbrev pub SUPERVISOR : List ℕ
+SUPERVISOR = 115 ∷ 117 ∷ 112 ∷ 101 ∷ 114 ∷ 118 ∷ 105 ∷ 115 ∷ 111 ∷ 114 ∷ []
+
+abbrev pub THE : List ℕ
+THE = 116 ∷ 104 ∷ 101 ∷ []
+
+-- An identity only operators may use: its word begins with `human`, `supervisor`, `thehuman` or
+-- `thesupervisor`.
+abbrev pub Reserved : List ℕ → Type 0
+Reserved id =
+    (Begins HUMAN (Word id) ⊎ Begins SUPERVISOR (Word id))
+    ⊎ (Begins (THE ++ HUMAN) (Word id) ⊎ Begins (THE ++ SUPERVISOR) (Word id))
+
+-- No byte is a '/'.
+abbrev pub NoSlash : List ℕ → Type 0
+NoSlash [] = ⊤
+NoSlash (c ∷ cs) = (c ≢ 47) × NoSlash cs
+
+-- A name of a machine: not empty, and no '/'.
+abbrev pub Machine : List ℕ → Type 0
+Machine name = (0 < length name) × NoSlash name
+
+abbrev pub COLON_SLASH : List ℕ
+COLON_SLASH = 58 ∷ 47 ∷ []
+
+-- `cwd` is a path on the machine `e`: "<e>:/…", with `e` the name of a machine.
+abbrev pub EdgeOf : List ℕ → List ℕ → Type 0
+EdgeOf cwd e = Machine e × (rest : List ℕ) × (cwd ≡ e ++ (58 ∷ 47 ∷ rest))
+
+-- No byte before `i` is a '/', and none starts a ":/".
+abbrev pub Clear : List ℕ → ℕ → Type 0
+Clear b i = (j : ℕ) → j < i →
+    (get_elem? b j ≢ Some 47) × ((get_elem? b j ≡ Some 58) → get_elem? b (suc j) ≢ Some 47)
+
+-- `path` starts with `prefix`, as guarantee 5's rule reads "on the machine" (`pushing`'s `On`).
+abbrev pub Under : List ℕ → List ℕ → Type 0
+Under prefix path = (rest : List ℕ) × (path ≡ prefix ++ rest)

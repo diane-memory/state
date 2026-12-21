@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantees 1 and 5: which identities only operators may use, and which machine a path is on.
+# Building it checks every proof.
+rattle_library(
+    name = "identities",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

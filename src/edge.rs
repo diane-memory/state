@@ -392,7 +392,12 @@ impl Follower {
                 match self.rpc("log.snapshot", json!({})) {
                     Ok(v) => {
                         if let Ok(s) = serde_json::from_value::<State>(v["state"].clone()) {
-                            engine.replace_state(s);
+                            // a lock table State's proved steps could not have built is not taken:
+                            // the replica then folds the cloud's log from its start
+                            engine.replace_state(s.loaded(now_ms()).unwrap_or_else(|| {
+                                eprintln!("state edge: the cloud's snapshot holds a lock table State's steps could not have built; following its log from the start");
+                                State::default()
+                            }));
                             break;
                         }
                     }
@@ -432,7 +437,7 @@ impl Follower {
             }
             // wake-ups asked of this machine's agents run here, only on a person's (or a
             // supervisor's) word
-            for (agent, text, by) in wakes_to_start(&engine, &format!("{}:", self.name), &events) {
+            for (agent, text, by) in wakes_to_start(&engine, &crate::identities::machine(&self.name), &events) {
                 let eng = engine.clone();
                 rt.spawn(async move {
                     let _ = tokio::task::spawn_blocking(move || crate::wake::wake(&eng, &agent, &text, &by)).await;
@@ -519,7 +524,7 @@ impl Withhold {
 /// An edge speaks only for its machine: agents whose working directory is on it, worktrees
 /// under its prefix. `fresh` holds agents this push itself introduces.
 fn speaks_for(engine: &Engine, prefix: &str, fresh: &HashSet<String>, agent: &str) -> bool {
-    fresh.contains(agent) || engine.read(|s| s.agents.get(agent).map(|a| a.cwd.starts_with(prefix)).unwrap_or(false))
+    fresh.contains(agent) || engine.read(|s| s.agents.get(agent).map(|a| crate::push::on(prefix, &a.cwd)).unwrap_or(false))
 }
 
 /// The wake-ups among `events` that the edge whose paths start with `prefix` carries out, as
@@ -570,7 +575,7 @@ pub(crate) fn admitted(engine: &Engine, prefix: &str, fresh: &mut HashSet<String
             fresh: agent.map(|a| fresh.contains(a)).unwrap_or(false),
             cwd,
             worktree,
-            reserved: matches!(b, Body::AgentSeen { .. }) && agent.map(crate::cloud::reserved).unwrap_or(false),
+            reserved: matches!(b, Body::AgentSeen { .. }) && agent.map(crate::identities::reserved).unwrap_or(false),
             own_claim,
             dependent,
         };
@@ -587,20 +592,20 @@ pub(crate) fn admitted(engine: &Engine, prefix: &str, fresh: &mut HashSet<String
 pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
     let batches: Vec<Batch> = serde_json::from_value(body["batches"].clone()).map_err(|e| format!("bad batches: {e}"))?;
     let mut need_index: HashSet<String> = HashSet::new();
-    let prefix = format!("{edge}:");
+    let prefix = crate::identities::machine(edge);
     let mut fresh: HashSet<String> = HashSet::new();
     let mut refused = 0usize;
     let mut seen: Vec<String> = Vec::new();
     for b in batches {
         for g in &b.git {
-            if g.info.toplevel.starts_with(&prefix) {
+            if crate::push::on(&prefix, &g.info.toplevel) {
                 engine.remote_git.lock().unwrap().insert(g.cwd.clone(), GitInfo { root: String::new(), ..g.info.clone() });
             }
         }
         if !b.index.is_empty() {
             let mut idx = engine.index.write().unwrap();
             for d in b.index {
-                if !d.wt.starts_with(&prefix) {
+                if !crate::push::on(&prefix, &d.wt) {
                     continue;
                 }
                 let res = crate::index::file_res(&d.repo, &d.rel);
@@ -652,7 +657,7 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
 pub fn manifest(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
     let wt = body["wt"].as_str().unwrap_or("");
     let repo = body["repo"].as_str().unwrap_or("");
-    if !wt.starts_with(&format!("{edge}:")) || repo.is_empty() {
+    if !crate::push::describes(&crate::identities::machine(edge), wt, repo) {
         return Err("an edge may only describe its own worktrees".into());
     }
     let mut missing = Vec::new();
@@ -675,7 +680,7 @@ pub fn manifest(engine: &Engine, edge: &str, body: &Value) -> Result<Value, Stri
 pub fn files(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
     let wt = body["wt"].as_str().unwrap_or("").to_string();
     let repo = body["repo"].as_str().unwrap_or("");
-    if !wt.starts_with(&format!("{edge}:")) || repo.is_empty() {
+    if !crate::push::describes(&crate::identities::machine(edge), &wt, repo) {
         return Err("an edge may only describe its own worktrees".into());
     }
     let mut idx = engine.index.write().unwrap();

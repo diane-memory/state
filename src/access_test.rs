@@ -170,7 +170,7 @@ fn what_is_not_reserved_is_no_operator() {
         for s in &next {
             for id in [s.clone(), format!("human{s}"), format!("supervisor{s}"), format!(" {s}")] {
                 if crate::reactor::is_operator(&id) {
-                    assert!(crate::cloud::reserved(&id), "{id:?}");
+                    assert!(crate::identities::reserved(&id), "{id:?}");
                 }
             }
         }
@@ -188,7 +188,7 @@ fn edge_of(cwd: &str) -> Option<&str> {
 const OLD_OPERATOR_ONLY: &[&str] = &["agent.control", "agent.wake", "lock.freeze", "attention.snooze", "decision.status", "token.create", "token.list", "token.revoke", "hook", "mcp.closed"];
 
 fn old_bind_agent(owners: &Mutex<HashMap<(String, String), String>>, e: &crate::engine::Engine, ws: &str, token_name: &str, agent: &str) -> Result<(), String> {
-    use crate::cloud::reserved;
+    use crate::identities::reserved;
     if reserved(agent) {
         return Err("an agent token cannot act as the human or the supervisor".into());
     }
@@ -206,7 +206,7 @@ fn old_bind_agent(owners: &Mutex<HashMap<(String, String), String>>, e: &crate::
 }
 
 fn old_authorize(owners: &Mutex<HashMap<(String, String), String>>, e: &crate::engine::Engine, ws: &str, info: &TokenInfo, method: &str, params: &mut Value) -> Result<(), String> {
-    use crate::cloud::reserved;
+    use crate::identities::reserved;
     if !params.is_object() {
         *params = json!({});
     }

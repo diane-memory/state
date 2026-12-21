@@ -1,9 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use Some, length, ℕ, ◌-◌, ◌<◌, ◌≡◌
+from RattleGenerated.Prelude use Some, false, length, ℕ, ◌-◌, ◌<◌, ◌≡◌
 from native.List use get_elem?
-from Rattle.locktable.crate.given use admits-given
+from Rattle.locktable.crate.given use admits-given, loads-given
 from Rattle.locktable.specs use KeepsOut, view
 
 -- None of the claims before `i` keeps the new one out.
@@ -12,4 +12,17 @@ admits = record {
   loop-i = λ now. (j : ℕ) → j < now.i → (h : _) → get_elem? now.table.now j ≡ Some h
       → KeepsOut (view h) (view now.claim.now) now.now → ⊥;
   loop-i-measure = λ now. length now.table - now.i;
+}
+
+-- Each claim before `i` that is no one's freeze is kept out by none before it; and, for the claim
+-- at `i`, none of the claims before `j`.
+abbrev pub loads {𝓁} : loads-given {𝓁, _}
+loads = record {
+  loop-i = λ st. (k j : ℕ) → j < k → k < st.i → (newer older : _) → get_elem? st.table.now k ≡ Some newer
+      → get_elem? st.table.now j ≡ Some older → newer.operator ≡ false
+      → KeepsOut (view older) (view newer) st.now → ⊥;
+  loop-i-measure = λ st. length st.table - st.i;
+  loop-j = λ st. (j : ℕ) → j < st.j → (newer older : _) → get_elem? st.table.now st.i ≡ Some newer
+      → get_elem? st.table.now j ≡ Some older → KeepsOut (view older) (view newer) st.now → ⊥;
+  loop-j-measure = λ st. st.i - st.j;
 }

@@ -91,3 +91,26 @@ pub fn takes(table: &[Held], claim: &Held, now: i64) -> bool
 {
     claim.operator || admits(table, claim, now)
 }
+
+/// Whether a table read from a snapshot, its claims in the order they joined, is one the fold's
+/// steps could have built by `now`: each claim is the human's or the supervisor's, or no claim
+/// before it keeps it out, as `takes` asks. State takes a snapshot's table only when this says so.
+#[total]
+pub fn loads(table: &[Held], now: i64) -> bool
+    ensures { (result ≡ true) ↔ specs.Loads (map specs.view table.now) now }
+{
+    let mut i = 0;
+    while i < table.len() {
+        if !table[i].operator {
+            let mut j = 0;
+            while j < i {
+                if keeps_out(&table[j], &table[i], now) {
+                    return false;
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    true
+}

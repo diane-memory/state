@@ -6,6 +6,7 @@
 //!   admin    — operator + managing tokens
 //! Tokens are stored only as SHA-256 hashes.
 
+use crate::identities::{edge_of, reserved};
 use crate::access::{self, Access, Refusal};
 use crate::engine::Engine;
 use crate::model::Body;
@@ -356,6 +357,10 @@ impl Accounts {
         if !["agent", "operator", "admin"].contains(&role) {
             return Err("role must be agent, operator or admin".into());
         }
+        // a token's name is a machine's ("<name>:/path"): `identities::edge_of` reads it back
+        if !crate::identities::is_machine(name) {
+            return Err("a token's name names a machine (\"<name>:/path\"): it can't be empty or hold a '/'".into());
+        }
         if !self.workspace_exists(ws) {
             return Err(format!("no workspace {ws}"));
         }
@@ -653,17 +658,6 @@ fn gate_sync(c: &Cloud, ws: &str, headers: &HeaderMap, _q: &HashMap<String, Stri
     }
     let e = c.engine(ws).map_err(|m| deny(StatusCode::NOT_FOUND, &m))?;
     Ok((e, info))
-}
-
-/// Identities only operators (people, or a supervisor they run) may use.
-pub fn reserved(id: &str) -> bool {
-    let id = id.trim().to_ascii_lowercase();
-    id.starts_with("human") || id.starts_with("supervisor") || id.starts_with("the human") || id.starts_with("the supervisor")
-}
-
-/// The machine an agent lives on, from its "<edge>:<path>" working directory.
-fn edge_of(cwd: &str) -> Option<&str> {
-    cwd.split_once(":/").map(|(e, _)| e).filter(|e| !e.is_empty() && !e.contains('/'))
 }
 
 /// Drops from an edge's push the sessions whose family another token holds (`Cloud::bind_family`).
@@ -1316,13 +1310,13 @@ async fn health(AxState(c): AxState<St>) -> Json<Value> {
     Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "workspaces_open": open, "skipped_events": skipped, "storage": if c.db_url.is_some() { "postgres" } else { "sqlite" }}))
 }
 
-const LANDING: &str = include_str!("../web/landing.html");
-const APP: &str = include_str!("../web/app.html");
-const PRIVACY: &str = include_str!("../web/privacy.html");
-const TERMS: &str = include_str!("../web/terms.html");
+pub(crate) const LANDING: &str = include_str!("../web/landing.html");
+pub(crate) const APP: &str = include_str!("../web/app.html");
+pub(crate) const PRIVACY: &str = include_str!("../web/privacy.html");
+pub(crate) const TERMS: &str = include_str!("../web/terms.html");
 
 pub fn router(c: St) -> Router {
-    Router::new()
+    crate::brand::routes(Router::new())
         .route("/", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, LANDING) }))
         .route("/app", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, APP) }))
         .route("/device", get(|AxState(c): AxState<St>, h: HeaderMap| async move { page(&c, &h, APP) }))

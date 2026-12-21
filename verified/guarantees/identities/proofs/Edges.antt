@@ -1,0 +1,261 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Edges ⦃this_target : ThisTarget⦄ where
+
+-- `edge_of` and `is_machine`: which machine a path is on, and which names can name one.
+
+from RattleGenerated.Prelude use Bool, List, Some, eqb, not, false, true, inl, inr, length, refl, ℕ, [], ◌+◌, ◌++◌, ◌∷◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌↔◌
+from Prim.Native.Nat use suc, zero
+from native.List use drop, get_elem?, take
+from std.Bool use false≢true
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.identities.crate.needs use is_machine-loop-i-preserved-goal, is_machine-returns-then-b-eq47-goal, is_machine-returns-goal, edge_of-returns-then-b-eq47-goal, edge_of-returns-then-i-eq0-goal, edge_of-returns-then-b-eq47-2-goal, edge_of-returns-goal
+from Rattle.identities.specs use COLON_SLASH, Clear, EdgeOf, Machine, NoSlash, Under
+
+-- ---- Lists
+
+pub get_right : (xs ys : List ℕ) (k : ℕ) → get_elem? (xs ++ ys) (length xs + k) ≡ get_elem? ys k
+get_right [] ys k = ap (λ z. get_elem? ys z) (let e : 0 + k ≡ k = omega in e)
+get_right (x ∷ xs) ys k =
+    ap (λ z. get_elem? (x ∷ (xs ++ ys)) z) (let e : suc (length xs) + k ≡ suc (length xs + k) = omega in e) ∙ get_right xs ys k
+
+pub get_left : (xs ys : List ℕ) (k : ℕ) → k < length xs → get_elem? (xs ++ ys) k ≡ get_elem? xs k
+get_left [] ys k lt = absurd (omega lt)
+get_left (x ∷ xs) ys zero lt = refl
+get_left (x ∷ xs) ys (suc j) lt = get_left xs ys j (omega lt)
+
+pub take_all : (xs : List ℕ) (n : ℕ) → length xs ≤ n → take n xs ≡ xs
+take_all [] zero le = refl
+take_all [] (suc n) le = refl
+take_all (x ∷ xs) zero le = absurd (omega le)
+take_all (x ∷ xs) (suc n) le = ap (λ z. x ∷ z) (take_all xs n (omega le))
+
+pub length_app : (xs ys : List ℕ) → length (xs ++ ys) ≡ length xs + length ys
+length_app [] ys = omega
+length_app (x ∷ xs) ys = omega (length_app xs ys)
+
+pub length_take : (xs : List ℕ) (n : ℕ) → n ≤ length xs → length (take n xs) ≡ n
+length_take xs zero le = refl
+length_take [] (suc n) le = absurd (omega le)
+length_take (x ∷ xs) (suc n) le = ap suc (length_take xs n (omega le))
+
+-- A list with ":/" at `i` is what comes before, ":/", and what comes after.
+pub split_two : (b : List ℕ) (i : ℕ) → get_elem? b i ≡ Some 58 → get_elem? b (suc i) ≡ Some 47
+    → b ≡ take i b ++ (58 ∷ 47 ∷ drop (suc (suc i)) b)
+split_two [] i p q = absurd (grind_qf only (p))
+split_two (x ∷ []) zero p q = absurd (grind_qf only (q))
+split_two (x ∷ (y ∷ ys)) zero p q =
+    let a : x ≡ 58 = grind_qf only (p) in
+    let c : y ≡ 47 = grind_qf only (q) in
+    ap (λ z. z ∷ (y ∷ ys)) a ∙ ap (λ z. 58 ∷ (z ∷ ys)) c
+split_two (x ∷ xs) (suc j) p q = ap (λ z. x ∷ z) (split_two xs j p q)
+
+pub app_assoc : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+app_assoc [] ys zs = refl
+app_assoc (x ∷ xs) ys zs = ap (λ z. x ∷ z) (app_assoc xs ys zs)
+
+-- ---- No '/'
+
+pub noslash_get : (e : List ℕ) (j : ℕ) → NoSlash e → get_elem? e j ≡ Some 47 → ⊥
+noslash_get [] j ns at = absurd (grind_qf only (at))
+noslash_get (c ∷ cs) zero ns at = ns.0 (grind_qf only (at))
+noslash_get (c ∷ cs) (suc j) ns at = noslash_get cs j ns.1 at
+
+pub clear_noslash : (b : List ℕ) (i : ℕ) → ((j : ℕ) → j < i → get_elem? b j ≡ Some 47 → ⊥) → NoSlash (take i b)
+clear_noslash b zero h = tt
+clear_noslash [] (suc i) h = tt
+clear_noslash (x ∷ xs) (suc i) h =
+    ( λ e. h 0 (omega) (ap Some e)
+    , clear_noslash xs i (λ j lt at. h (suc j) (omega lt) at) )
+
+pub noslash_all : (b : List ℕ) → NoSlash b → (j : ℕ) → get_elem? b j ≡ Some 47 → ⊥
+noslash_all b ns j at = noslash_get b j ns at
+
+pub noslash_snoc : (xs : List ℕ) (c : ℕ) → NoSlash xs → (c ≡ 47 → ⊥) → NoSlash (xs ++ (c ∷ []))
+noslash_snoc [] c ns ne = (ne, tt)
+noslash_snoc (x ∷ xs) c ns ne = (ns.0, noslash_snoc xs c ns.1 ne)
+
+pub take_snoc : (xs : List ℕ) (k v : ℕ) → get_elem? xs k ≡ Some v → take (suc k) xs ≡ take k xs ++ (v ∷ [])
+take_snoc [] k v at = absurd (grind_qf only (at))
+take_snoc (x ∷ xs) zero v at = ap (λ z. z ∷ []) (grind_qf only (at))
+take_snoc (x ∷ xs) (suc j) v at = ap (λ z. x ∷ z) (take_snoc xs j v at)
+
+-- ---- A path on a machine
+
+pub edge_colon : (b e : List ℕ) → EdgeOf b e → get_elem? b (length e) ≡ Some 58
+edge_colon b e ed =
+    let here : get_elem? (e ++ (58 ∷ 47 ∷ ed.1)) (length e) ≡ Some 58 =
+        ap (λ z. get_elem? (e ++ (58 ∷ 47 ∷ ed.1)) z) (let o : length e ≡ length e + 0 = omega in o) ∙ get_right e (58 ∷ 47 ∷ ed.1) 0 in
+    subst (λ z. get_elem? z (length e) ≡ Some 58) (sym ed.2) here
+
+pub edge_after : (b e : List ℕ) → EdgeOf b e → get_elem? b (suc (length e)) ≡ Some 47
+edge_after b e ed =
+    let here : get_elem? (e ++ (58 ∷ 47 ∷ ed.1)) (suc (length e)) ≡ Some 47 =
+        ap (λ z. get_elem? (e ++ (58 ∷ 47 ∷ ed.1)) z) (let o : suc (length e) ≡ length e + 1 = omega in o) ∙ get_right e (58 ∷ 47 ∷ ed.1) 1 in
+    subst (λ z. get_elem? z (suc (length e)) ≡ Some 47) (sym ed.2) here
+
+-- No byte of the machine's name is a '/'.
+pub edge_inside : (b e : List ℕ) → EdgeOf b e → (i : ℕ) → i < length e → get_elem? b i ≡ Some 47 → ⊥
+edge_inside b e ed i lt at =
+    noslash_get e i ed.0.1 (sym (get_left e (58 ∷ 47 ∷ ed.1) i lt) ∙ subst (λ z. get_elem? z i ≡ Some 47) ed.2 at)
+
+pub two : (b : List ℕ) (j : ℕ) → get_elem? b j ≡ Some 58 → get_elem? b j ≡ Some 47 → ⊥
+two b j p q = let h : Some 58 ≡ Some 47 = sym p ∙ q in absurd (grind_qf only (h))
+
+-- Past a clear stretch, the name of a machine is not shorter than it.
+pub clear_before : (b e : List ℕ) (i : ℕ) → Clear b i → EdgeOf b e → length e < i → ⊥
+clear_before b e i cl ed lt = (cl (length e) lt).1 (edge_colon b e ed) (edge_after b e ed)
+
+-- A '/' after a clear stretch: no machine.
+pub none_slash : (b e : List ℕ) (i : ℕ) → Clear b i → get_elem? b i ≡ Some 47 → EdgeOf b e → ⊥
+none_slash b e i cl at ed =
+    let cases : (length e < i) ⊎ ((length e ≡ i) ⊎ (i < length e)) = omega in
+    elim cases [
+      | inl lt ↦ clear_before b e i cl ed lt
+      | inr (inl eq) ↦ two b (length e) (edge_colon b e ed) (subst (λ z. get_elem? b z ≡ Some 47) (sym eq) at)
+      | inr (inr gt) ↦ edge_inside b e ed i gt at
+    ]
+
+-- A ":/" after a clear stretch: the only machine it can be on is the one named before it.
+pub only_first : (b e : List ℕ) (i : ℕ) → Clear b i → get_elem? b i ≡ Some 58 → get_elem? b (suc i) ≡ Some 47
+    → EdgeOf b e → length e ≡ i
+only_first b e i cl p q ed =
+    let cases : (length e < i) ⊎ ((length e ≡ i) ⊎ ((suc i ≡ length e) ⊎ (suc i < length e))) = omega in
+    elim cases [
+      | inl lt ↦ absurd (clear_before b e i cl ed lt)
+      | inr (inl eq) ↦ eq
+      | inr (inr (inl eq)) ↦ absurd (two b (length e) (edge_colon b e ed) (subst (λ z. get_elem? b z ≡ Some 47) eq q))
+      | inr (inr (inr gt)) ↦ absurd (edge_inside b e ed (suc i) gt q)
+    ]
+
+-- At the end of the loop, nothing was found: no machine.
+pub none_end : (b e : List ℕ) (i : ℕ) → Clear b i → length b ≤ i + 1 → EdgeOf b e → ⊥
+none_end b e i cl le ed =
+    let len : length b ≡ length e + suc (suc (length ed.1)) = ap length ed.2 ∙ length_app e (58 ∷ 47 ∷ ed.1) in
+    clear_before b e i cl ed (omega (len, le))
+
+-- The name before the first ":/" is a machine's, if it is not empty.
+pub some_first : (b : List ℕ) (i : ℕ) → Clear b i → get_elem? b i ≡ Some 58 → get_elem? b (suc i) ≡ Some 47
+    → 0 < i → i ≤ length b → EdgeOf b (take i b)
+some_first b i cl p q pos le =
+    ( ( subst (λ n. 0 < n) (sym (length_take b i le)) pos
+      , clear_noslash b i (λ j lt at. (cl j lt).0 at) )
+    , drop (suc (suc i)) b
+    , split_two b i p q )
+
+-- ---- `edge_of`
+
+-- A '/' before any ":/": no machine.
+pub edge_of-returns-then-b-eq47 {𝓁} : edge_of-returns-then-b-eq47-goal {𝓁}
+edge_of-returns-then-b-eq47 known =
+    let bb = known.as_bytes-b.result.now in
+    let same = known.as_bytes-b.ensures.same in
+    let at : get_elem? bb known.loop-i.i ≡ Some 47 = known.element-b.is ∙ ap Some known.if-b-eq47.is in
+    λ e ed. none_slash bb e known.loop-i.i known.loop-i.invariant.0 at (subst (λ z. EdgeOf z e) (sym same) ed)
+
+-- ":/" first, with nothing before it: no machine.
+pub edge_of-returns-then-i-eq0 {𝓁} : edge_of-returns-then-i-eq0-goal {𝓁}
+edge_of-returns-then-i-eq0 known =
+    let bb = known.as_bytes-b.result.now in
+    let same = known.as_bytes-b.ensures.same in
+    let i = known.loop-i.i in
+    let p : get_elem? bb i ≡ Some 58 = known.element-b.is ∙ ap Some known.if-b-eq58.is in
+    let q : get_elem? bb (suc i) ≡ Some 47 =
+        ap (λ z. get_elem? bb z) (let o : suc i ≡ i + 1 = omega in o) ∙ known.element-b-2.is ∙ ap Some known.if-b-eq47-then-b-eq58.is in
+    λ e ed.
+      let ed2 : EdgeOf bb e = subst (λ z. EdgeOf z e) (sym same) ed in
+      let l : length e ≡ i = only_first bb e i known.loop-i.invariant.0 p q ed2 in
+      absurd (omega (ed2.0.0, l, known.if-i-eq0.is))
+
+-- ":/" first, after a name: that machine.
+pub edge_of-returns-then-b-eq47-2 {𝓁} : edge_of-returns-then-b-eq47-2-goal {𝓁}
+edge_of-returns-then-b-eq47-2 known =
+    let bb = known.as_bytes-b.result.now in
+    let same = known.as_bytes-b.ensures.same in
+    let i = known.loop-i.i in
+    let p : get_elem? bb i ≡ Some 58 = known.element-b.is ∙ ap Some known.if-b-eq58.is in
+    let q : get_elem? bb (suc i) ≡ Some 47 =
+        ap (λ z. get_elem? bb z) (let o : suc i ≡ i + 1 = omega in o) ∙ known.element-b-2.is ∙ ap Some known.if-b-eq47-then-b-eq58.is in
+    let pos : 0 < i = omega (known.if-i-eq0.is) in
+    let le : i ≤ length bb = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let found : EdgeOf bb (take i bb) = some_first bb i known.loop-i.invariant.0 p q pos le in
+    subst (λ s. EdgeOf known.args.cwd.now s) (sym known.split_at.ensures.front)
+      (subst (λ z. EdgeOf z (take i z)) same found)
+
+-- No ":/" at all: no machine.
+pub edge_of-returns {𝓁} : edge_of-returns-goal {𝓁}
+edge_of-returns known =
+    let bb = known.as_bytes-b.result.now in
+    let same = known.as_bytes-b.ensures.same in
+    let le : length bb ≤ known.loop-i.i + 1 = omega (known.loop-i-test.is, known.len.ensures.value) in
+    λ e ed. none_end bb e known.loop-i.i known.loop-i.invariant.0 le (subst (λ z. EdgeOf z e) (sym same) ed)
+
+-- ---- `is_machine`
+
+-- A '/': not a machine's name.
+pub is_machine-returns-then-b-eq47 {𝓁} : is_machine-returns-then-b-eq47-goal {𝓁}
+is_machine-returns-then-b-eq47 known =
+    let bb = known.as_bytes-b.result.now in
+    let same = known.as_bytes-b.ensures.same in
+    let at : get_elem? bb known.loop-i.i ≡ Some 47 = known.element-b.is ∙ ap Some known.if-b-eq47.is in
+    ( λ t. absurd (false≢true t)
+    , λ m. absurd (noslash_get bb known.loop-i.i (subst (λ z. NoSlash z) (sym same) m.1) at) )
+
+-- No '/': a machine's name if it is not empty.
+pub is_machine-returns {𝓁} : is_machine-returns-goal {𝓁}
+is_machine-returns known =
+    let bb = known.as_bytes-b.result.now in
+    let same = known.as_bytes-b.ensures.same in
+    let le : length bb ≤ known.loop-i.i = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let ns : NoSlash bb = subst (λ z. NoSlash z) (take_all bb known.loop-i.i le) known.loop-i.invariant.0 in
+    let lens : length bb ≡ length known.args.name.now = ap length same in
+    let empty : known.is_empty.result ≡ eqb (length bb) 0 = known.is_empty.ensures.value in
+    ( λ t. ( (let p : 0 < length bb = grind_qf only (t, empty) in omega (p, lens))
+           , subst (λ z. NoSlash z) same ns )
+    , λ m. (let p : 0 < length bb = omega (m.0, lens) in grind_qf only (p, empty)) )
+
+-- One more byte that is not a '/'.
+pub is_machine-loop-i-preserved {𝓁} : is_machine-loop-i-preserved-goal {𝓁}
+is_machine-loop-i-preserved known =
+    let bb = known.as_bytes-b.result.now in
+    let i = known.loop-i.i in
+    let v = known.element-b.value in
+    let t : take known.i.result bb ≡ take i bb ++ (v ∷ []) =
+        ap (λ z. take z bb) (let o : known.i.result ≡ suc i = omega (known.i.is) in o) ∙ take_snoc bb i v known.element-b.is in
+    ( subst (λ z. NoSlash z) (sym t) (noslash_snoc (take i bb) v known.loop-i.invariant.0 known.if-b-eq47.is)
+    , omega (known.i.is, known.loop-i-test.is, known.len.ensures.value) )
+
+-- ---- Guarantees 1 and 5 read "on this machine" the same way: a path is under "<edge>:/" exactly
+-- when `edge_of` names that edge, and no path names two machines.
+
+pub take_app : (xs ys : List ℕ) → take (length xs) (xs ++ ys) ≡ xs
+take_app [] ys = refl
+take_app (x ∷ xs) ys = ap (λ z. x ∷ z) (take_app xs ys)
+
+-- The name of the machine is what comes before the ":/".
+pub edge_take : (p e : List ℕ) → EdgeOf p e → take (length e) p ≡ e
+edge_take p e ed = ap (λ z. take (length e) z) ed.2 ∙ take_app e (58 ∷ 47 ∷ ed.1)
+
+-- A shorter name can't be a path's machine too.
+pub not_shorter : (p e f : List ℕ) → EdgeOf p e → EdgeOf p f → length e < length f → ⊥
+not_shorter p e f de df lt =
+    let cases : (suc (length e) ≡ length f) ⊎ (suc (length e) < length f) = omega in
+    elim cases [
+      | inl eq ↦ two p (length f) (edge_colon p f df) (subst (λ z. get_elem? p z ≡ Some 47) eq (edge_after p e de))
+      | inr gt ↦ edge_inside p f df (suc (length e)) gt (edge_after p e de)
+    ]
+
+-- A path is on one machine at most.
+pub edge_unique : (p e f : List ℕ) → EdgeOf p e → EdgeOf p f → e ≡ f
+edge_unique p e f de df =
+    let cases : (length e < length f) ⊎ ((length e ≡ length f) ⊎ (length f < length e)) = omega in
+    elim cases [
+      | inl lt ↦ absurd (not_shorter p e f de df lt)
+      | inr (inl eq) ↦ sym (edge_take p e de) ∙ ap (λ n. take n p) eq ∙ edge_take p f df
+      | inr (inr gt) ↦ absurd (not_shorter p f e df de gt)
+    ]
+
+-- For a machine's name `e`, a path is under "<e>:/" exactly when it is on the machine `e`.
+pub under_machine : (e p : List ℕ) → Machine e → Under (e ++ COLON_SLASH) p ↔ EdgeOf p e
+under_machine e p m =
+    ( λ u. (m, u.0, u.1 ∙ app_assoc e (58 ∷ 47 ∷ []) u.0)
+    , λ ed. (ed.1, ed.2 ∙ sym (app_assoc e (58 ∷ 47 ∷ []) ed.1)) )

@@ -1,0 +1,357 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Reading ⦃this_target : ThisTarget⦄ where
+
+-- `reading`: the bytes the formats read are those of the text's characters, each read as
+-- `Mapped` says, and where each starts is that character's place in the text.
+
+from RattleGenerated.Prelude use Bool, false, true, Lift, List, None, Option, Some, ◌-◌, inl, inr, length, refl, ℕ, [], ◌%◌, ◌+◌, ◌++◌, ◌∷◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from native.List use get_elem?, length-set, replicate, set, take
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
+from std.Bool use false≢true
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_length
+from Rattle.core.specs.Text.Str use YieldsFirstIndexed, address_space
+from Rattle.redaction.crate.needs use reading-loop-k-init-goal, reading-loop-k-preserved-goal, reading-loop-i-preserved-goal, reading-returns-goal,
+    hidden-in_bounds-value-2-goal, hidden-in_bounds-value-3-goal, hidden-in_bounds-value-4-goal, hidden-loop-b-smaller-goal, hidden-loop-j-init-goal, hidden-loop-b-preserved-goal
+from Rattle.redaction.specs use From, FromOne, Mapped, Read, ReadOne, Spelled, Upto
+
+
+-- ---- Lists
+
+pub app_assoc : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+app_assoc [] ys zs = refl
+app_assoc (x ∷ xs) ys zs = ap (λ z. x ∷ z) (app_assoc xs ys zs)
+
+pub app_nil : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+app_nil [] = refl
+app_nil (x ∷ xs) = ap (λ z. x ∷ z) (app_nil xs)
+
+pub length_app : {A : Type 0} (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+length_app [] ys = omega
+length_app (x ∷ xs) ys = omega (length_app xs ys)
+
+pub get_right : (xs ys : List ℕ) (k : ℕ) → get_elem? (xs ++ ys) (length xs + k) ≡ get_elem? ys k
+get_right [] ys k = ap (λ z. get_elem? ys z) (let e : 0 + k ≡ k = omega in e)
+get_right (x ∷ xs) ys k =
+    ap (λ z. get_elem? (x ∷ (xs ++ ys)) z) (let e : suc (length xs) + k ≡ suc (length xs + k) = omega in e) ∙ get_right xs ys k
+
+pub get_left : (xs ys : List ℕ) (k : ℕ) → k < length xs → get_elem? (xs ++ ys) k ≡ get_elem? xs k
+get_left [] ys k lt = absurd (omega lt)
+get_left (x ∷ xs) ys zero lt = refl
+get_left (x ∷ xs) ys (suc j) lt = get_left xs ys j (omega lt)
+
+pub take_all : (xs : List ℕ) (n : ℕ) → length xs ≤ n → take n xs ≡ xs
+take_all [] zero le = refl
+take_all [] (suc n) le = refl
+take_all (x ∷ xs) zero le = absurd (omega le)
+take_all (x ∷ xs) (suc n) le = ap (λ z. x ∷ z) (take_all xs n (omega le))
+
+pub take_snoc : (xs : List ℕ) (k v : ℕ) → get_elem? xs k ≡ Some v → take (suc k) xs ≡ take k xs ++ (v ∷ [])
+take_snoc [] k v at = absurd (grind_qf only (at))
+take_snoc (x ∷ xs) zero v at = ap (λ z. z ∷ []) (grind_qf only (at))
+take_snoc (x ∷ xs) (suc j) v at = ap (λ z. x ∷ z) (take_snoc xs j v at)
+
+pub upto_snoc : (p k : ℕ) → Upto p (suc k) ≡ Upto p k ++ ((p + k) ∷ [])
+upto_snoc p zero = ap (λ z. z ∷ []) (omega)
+upto_snoc p (suc k) =
+    ap (λ z. p ∷ z) (upto_snoc (p + 1) k ∙ ap (λ z. Upto (p + 1) k ++ (z ∷ [])) (omega))
+
+-- ---- The spec, a character at a time
+
+pub spelled_snoc : (cs : List ℕ) (c : ℕ) → Spelled (cs ++ (c ∷ [])) ≡ Spelled cs ++ encode c
+spelled_snoc [] c = app_nil (encode c)
+spelled_snoc (x ∷ xs) c =
+    ap (λ z. encode x ++ z) (spelled_snoc xs c) ∙ sym (app_assoc (encode x) (Spelled xs) (encode c))
+
+pub read_snoc : (cs : List ℕ) (c : ℕ) → Read (cs ++ (c ∷ [])) ≡ Read cs ++ ReadOne (Mapped c) c
+read_snoc [] c = app_nil (ReadOne (Mapped c) c)
+read_snoc (x ∷ xs) c =
+    ap (λ z. ReadOne (Mapped x) x ++ z) (read_snoc xs c) ∙ sym (app_assoc (ReadOne (Mapped x) x) (Read xs) (ReadOne (Mapped c) c))
+
+pub from_snoc : (p : ℕ) (cs : List ℕ) (c : ℕ) → From p (cs ++ (c ∷ [])) ≡ From p cs ++ FromOne (Mapped c) (p + length (Spelled cs)) c
+from_snoc p [] c = app_nil (FromOne (Mapped c) p c) ∙ ap (λ z. FromOne (Mapped c) z c) (omega)
+from_snoc p (x ∷ xs) c =
+    let at : p + length (encode x) + length (Spelled xs) ≡ p + length (encode x ++ Spelled xs) = omega (length_app (encode x) (Spelled xs)) in
+    ap (λ z. FromOne (Mapped x) p x ++ z) (from_snoc (p + length (encode x)) xs c)
+      ∙ sym (app_assoc (FromOne (Mapped x) p x) (From (p + length (encode x)) xs) (FromOne (Mapped c) (p + length (encode x) + length (Spelled xs)) c))
+      ∙ ap (λ z. (FromOne (Mapped x) p x ++ From (p + length (encode x)) xs) ++ FromOne (Mapped c) z c) at
+
+-- The bytes of the character the iterator gave are the text's at its position.
+pub char_at : (s cs src rest : List ℕ) (c i k : ℕ)
+    → Spelled cs ++ src ≡ s → i ≡ length (Spelled cs) → src ≡ encode c ++ rest → k < length (encode c)
+    → (i + k < length s) × (get_elem? s (i + k) ≡ get_elem? (encode c) k)
+char_at s cs src rest c i k whole at first lt =
+    let split : s ≡ Spelled cs ++ (encode c ++ rest) = sym whole ∙ ap (λ z. Spelled cs ++ z) first in
+    let len : length s ≡ length (Spelled cs) + (length (encode c) + length rest) =
+        ap length split ∙ length_app (Spelled cs) (encode c ++ rest) ∙ ap (λ z. length (Spelled cs) + z) (length_app (encode c) rest) in
+    ( omega (len, at, lt)
+    , ap (λ z. get_elem? z (i + k)) split ∙ ap (λ z. get_elem? (Spelled cs ++ (encode c ++ rest)) (z + k)) at
+        ∙ get_right (Spelled cs) (encode c ++ rest) k ∙ get_left (encode c) rest k lt )
+
+pub reading-loop-k-init {𝓁} : reading-loop-k-init-goal {𝓁}
+reading-loop-k-init known = (sym (app_nil known.loop-i.read), sym (app_nil known.loop-i.from))
+
+pub reading-loop-k-preserved {𝓁} : reading-loop-k-preserved-goal {𝓁}
+reading-loop-k-preserved known =
+    let y : YieldsFirstIndexed known.loop-i.i-iterator (Some known.in-Some.field-0) known.borrow-next.new =
+        (subst (λ r. Lift (YieldsFirstIndexed known.loop-i.i-iterator r known.borrow-next.new)) known.in-Some.is known.next.ensures.value).lower in
+    let inv = known.loop-i.invariant in
+    let c = known.in-Some.field-0.1 in
+    let i = known.in-Some.field-0.0 in
+    let k = known.loop-k.k in
+    let lt : k < length (encode c) = omega (known.loop-k-test.is, known.len_utf8.ensures.value) in
+    let at_i : i ≡ length (Spelled inv.0) = y.1 ∙ inv.2 in
+    let ca = char_at known.args.s.now inv.0 known.loop-i.i-iterator.source known.borrow-next.new.source c i k inv.1 at_i y.0.1 lt in
+    let v = known.element-value.value in
+    let got : get_elem? (encode c) k ≡ Some v =
+        sym ca.1 ∙ ap (λ z. get_elem? z (i + k)) (sym known.as_bytes.ensures.same) ∙ known.element-value.is in
+    let kinv = known.loop-k.invariant in
+    let read : known.borrow-push-in-None.new ≡ known.loop-i.read ++ take (suc k) (encode c) =
+        known.push-in-None.ensures.value ∙ ap (λ z. z ++ (v ∷ [])) kinv.0
+          ∙ app_assoc known.loop-i.read (take k (encode c)) (v ∷ [])
+          ∙ ap (λ z. known.loop-i.read ++ z) (sym (take_snoc (encode c) k v got)) in
+    let from : known.borrow-push-in-None-2.new ≡ known.loop-i.from ++ Upto i (suc k) =
+        known.push-in-None-2.ensures.value ∙ ap (λ z. z ++ ((i + k) ∷ [])) kinv.1
+          ∙ app_assoc known.loop-i.from (Upto i k) ((i + k) ∷ [])
+          ∙ ap (λ z. known.loop-i.from ++ z) (sym (upto_snoc i k)) in
+    let step : suc k ≡ (k + 1) % (address_space known.target) = grind (known.loop-k-test.is, known.len_utf8.range) in
+    subst (λ z. (known.borrow-push-in-None.new ≡ known.loop-i.read ++ take z (encode c)) × (known.borrow-push-in-None-2.new ≡ known.loop-i.from ++ Upto i z))
+      step (read, from)
+
+pub reading-loop-i-preserved {𝓁} : reading-loop-i-preserved-goal {𝓁}
+reading-loop-i-preserved known =
+    let y : YieldsFirstIndexed known.loop-i.i-iterator (Some known.in-Some.field-0) known.borrow-next.new =
+        (subst (λ r. Lift (YieldsFirstIndexed known.loop-i.i-iterator r known.borrow-next.new)) known.in-Some.is known.next.ensures.value).lower in
+    let inv = known.loop-i.invariant in
+    let cs = inv.0 in
+    let c = known.in-Some.field-0.1 in
+    let i = known.in-Some.field-0.0 in
+    let src = known.borrow-next.new.source in
+    let at_i : i ≡ length (Spelled cs) = y.1 ∙ inv.2 in
+    let mapped : Mapped c ≡ known.after-if-is_ascii.one = elim known.after-if-is_ascii.branch [
+      | inl way ↦ grind (way.if-is_ascii.is, known.is_ascii.ensures.value, way.one-is)
+      | inr (inl way) ↦ grind (way.in_383.is, way.one-is)
+      | inr (inr (inl way)) ↦ grind (way.in_8490.is, way.one-is)
+      | inr (inr (inr (inl way))) ↦
+          grind (way.if-is_ascii.is, known.is_ascii.ensures.value, way.in_default.is, way.is_whitespace.ensures.value, way.if-is_whitespace.is, way.one-is)
+      | inr (inr (inr (inr way))) ↦
+          grind (way.if-is_ascii.is, known.is_ascii.ensures.value, way.in_default.is, way.is_whitespace.ensures.value, way.if-is_whitespace.is, way.one-is)
+    ] in
+    let parts : (known.match-one.read ≡ Read cs ++ ReadOne (Mapped c) c)
+        × (known.match-one.from ≡ From 0 cs ++ FromOne (Mapped c) (0 + length (Spelled cs)) c) = elim known.match-one.branch [
+      | inl way ↦
+          let x = way.in-Some-one.field-0 in
+          let m : Mapped c ≡ Some x = mapped ∙ way.in-Some-one.is in
+          ( way.read-is ∙ way.push.ensures.value ∙ ap (λ z. z ++ (x ∷ [])) inv.3 ∙ ap (λ z. Read cs ++ ReadOne z c) (sym m)
+          , way.from-is ∙ way.push-in-Some.ensures.value ∙ ap (λ z. z ++ (i ∷ [])) inv.4
+              ∙ ap (λ z. From 0 cs ++ (z ∷ [])) (at_i ∙ (let e : length (Spelled cs) ≡ 0 + length (Spelled cs) = omega in e))
+              ∙ ap (λ z. From 0 cs ++ FromOne z (0 + length (Spelled cs)) c) (sym m) )
+      | inr way ↦
+          let m : Mapped c ≡ None = mapped ∙ way.in-None.is in
+          let kinv = way.loop-k.invariant in
+          let all : way.loop-k.k ≡ length (encode c) = omega (way.loop-k.is-between, way.loop-k-test.is, way.len_utf8.ensures.value) in
+          let whole : take way.loop-k.k (encode c) ≡ encode c =
+              ap (λ n. take n (encode c)) all ∙ take_all (encode c) (length (encode c)) (omega) in
+          ( way.read-is ∙ kinv.0 ∙ ap (λ z. known.loop-i.read ++ z) whole ∙ ap (λ z. z ++ encode c) inv.3
+              ∙ ap (λ z. Read cs ++ ReadOne z c) (sym m)
+          , way.from-is ∙ kinv.1 ∙ ap (λ z. z ++ Upto i way.loop-k.k) inv.4
+              ∙ ap (λ n. From 0 cs ++ Upto n way.loop-k.k) (at_i ∙ (let e : length (Spelled cs) ≡ 0 + length (Spelled cs) = omega in e))
+              ∙ ap (λ n. From 0 cs ++ Upto (0 + length (Spelled cs)) n) all
+              ∙ ap (λ z. From 0 cs ++ FromOne z (0 + length (Spelled cs)) c) (sym m) )
+    ] in
+    let first : known.loop-i.i-iterator.source ≡ encode c ++ src = y.0.1 in
+    let spelled : Spelled (cs ++ (c ∷ [])) ++ src ≡ known.args.s.now =
+        ap (λ z. z ++ src) (spelled_snoc cs c) ∙ app_assoc (Spelled cs) (encode c) src
+          ∙ ap (λ z. Spelled cs ++ z) (sym first) ∙ inv.1 in
+    let lens : length known.args.s.now ≡ length (Spelled cs) + (length (encode c) + length src) =
+        ap length (sym inv.1 ∙ ap (λ z. Spelled cs ++ z) first) ∙ length_app (Spelled cs) (encode c ++ src)
+          ∙ ap (λ z. length (Spelled cs) + z) (length_app (encode c) src) in
+    let grown : length (Spelled cs) + length (encode c) ≡ length (Spelled (cs ++ (c ∷ []))) =
+        sym (length_app (Spelled cs) (encode c)) ∙ ap length (sym (spelled_snoc cs c)) in
+    let count : known.borrow-next.new.count ≡ length (Spelled (cs ++ (c ∷ []))) = elim y.2 [
+        | inl e ↦ e ∙ ap (λ z. z + length (encode c)) inv.2 ∙ grown
+        | inr big ↦ absurd (omega (big, lens, inv.2, known.len.range, known.len.ensures.value, known.target-width))
+      ] in
+    ( cs ++ (c ∷ []), spelled, count, parts.0 ∙ sym (read_snoc cs c), parts.1 ∙ sym (from_snoc 0 cs c) )
+
+pub reading-returns {𝓁} : reading-returns-goal {𝓁}
+reading-returns known =
+    let y : YieldsFirstIndexed known.loop-i.i-iterator None known.borrow-next.new =
+        (subst (λ r. Lift (YieldsFirstIndexed known.loop-i.i-iterator r known.borrow-next.new)) known.in-None-next.is known.next.ensures.value).lower in
+    let inv = known.loop-i.invariant in
+    let cs = inv.0 in
+    let empty : known.loop-i.i-iterator.source ≡ [] = y.0.2 in
+    ( cs
+    , sym (sym (app_nil (Spelled cs)) ∙ ap (λ z. Spelled cs ++ z) (sym empty) ∙ inv.1)
+    , inv.3
+    , known.push-2.ensures.value ∙ ap (λ z. z ++ (known.len-3.result ∷ [])) inv.4
+        ∙ ap (λ n. From 0 cs ++ (n ∷ [])) known.len-3.ensures.value )
+
+-- ---- Where the bytes read start
+
+pub get_after : (xs ys : List ℕ) (k : ℕ) → length xs ≤ k → get_elem? (xs ++ ys) k ≡ get_elem? ys (k - length xs)
+get_after [] ys k le = ap (λ z. get_elem? ys z) (let e : k ≡ k - 0 = omega in e)
+get_after (x ∷ xs) ys zero le = absurd (omega le)
+get_after (x ∷ xs) ys (suc j) le =
+    get_after xs ys j (omega le) ∙ ap (λ z. get_elem? ys z) (let e : j - length xs ≡ suc j - length (x ∷ xs) = omega in e)
+
+pub upto_len : (p n : ℕ) → length (Upto p n) ≡ n
+upto_len p zero = refl
+upto_len p (suc n) = ap suc (upto_len (p + 1) n)
+
+pub upto_at : (p n j q : ℕ) → get_elem? (Upto p n) j ≡ Some q → (p ≤ q) × (q < p + n)
+upto_at p zero j q at = absurd (grind_qf only (at))
+upto_at p (suc n) zero q at = let e : p ≡ q = grind_qf only (at) in (omega e, omega e)
+upto_at p (suc n) (suc j) q at = let h = upto_at (p + 1) n j q at in (omega h.0, omega h.1)
+
+pub one_len : (m : Option ℕ) (p c : ℕ) → length (FromOne m p c) ≡ length (ReadOne m c)
+one_len (Some x) p c = refl
+one_len None p c = upto_len p (length (encode c))
+
+pub one_at : (m : Option ℕ) (p c j q : ℕ) → get_elem? (FromOne m p c) j ≡ Some q → (p ≤ q) × (q < p + length (encode c))
+one_at (Some x) p c zero q at = let e : p ≡ q = grind_qf only (at) in (omega e, omega (e, encode_length c))
+one_at (Some x) p c (suc j) q at = absurd (grind_qf only (at))
+one_at None p c j q at = upto_at p (length (encode c)) j q at
+
+pub from_len : (p : ℕ) (cs : List ℕ) → length (From p cs) ≡ length (Read cs)
+from_len p [] = refl
+from_len p (c ∷ cs) =
+    length_app (FromOne (Mapped c) p c) (From (p + length (encode c)) cs)
+      ∙ ap (λ z. z + length (From (p + length (encode c)) cs)) (one_len (Mapped c) p c)
+      ∙ ap (λ z. length (ReadOne (Mapped c) c) + z) (from_len (p + length (encode c)) cs)
+      ∙ sym (length_app (ReadOne (Mapped c) c) (Read cs))
+
+-- Each character read starts in the text.
+pub from_at : (p : ℕ) (cs : List ℕ) (j q : ℕ) → get_elem? (From p cs) j ≡ Some q → (p ≤ q) × (q < p + length (Spelled cs))
+from_at p [] j q at = absurd (grind_qf only (at))
+from_at p (c ∷ cs) j q at =
+    let one = FromOne (Mapped c) p c in
+    let n = length (encode c) in
+    let lens : length (Spelled (c ∷ cs)) ≡ n + length (Spelled cs) = length_app (encode c) (Spelled cs) in
+    let cases : (j < length one) ⊎ (length one ≤ j) = omega in
+    elim cases [
+      | inl lt ↦ let h = one_at (Mapped c) p c j q (sym (get_left one (From (p + n) cs) j lt) ∙ at) in (h.0, omega (h.1, lens))
+      | inr ge ↦ let h = from_at (p + n) cs (j - length one) q (sym (get_after one (From (p + n) cs) j ge) ∙ at) in (omega h.0, omega (h.1, lens))
+    ]
+
+-- Every place `reading` gives is in the text or its end.
+pub places_at : (cs : List ℕ) (k q : ℕ) → get_elem? (From 0 cs ++ [ length (Spelled cs) ]) k ≡ Some q → q ≤ length (Spelled cs)
+places_at cs k q at =
+    let cases : (k < length (From 0 cs)) ⊎ (length (From 0 cs) ≤ k) = omega in
+    elim cases [
+      | inl lt ↦ let h = from_at 0 cs k q (sym (get_left (From 0 cs) [ length (Spelled cs) ] k lt) ∙ at) in omega h.1
+      | inr ge ↦
+          let e : get_elem? [ length (Spelled cs) ] (k - length (From 0 cs)) ≡ Some q = sym (get_after (From 0 cs) [ length (Spelled cs) ] k ge) ∙ at in
+          let cases2 : (k - length (From 0 cs) ≡ 0) ⊎ (1 ≤ k - length (From 0 cs)) = omega in
+          elim cases2 [
+            | inl z ↦ let e2 : get_elem? [ length (Spelled cs) ] 0 ≡ Some q = subst (λ i. get_elem? [ length (Spelled cs) ] i ≡ Some q) z e in
+                      let v : length (Spelled cs) ≡ q = grind_qf only (e2) in omega v
+            | inr o ↦ absurd (grind_qf only (e, o))
+          ]
+    ]
+
+-- What `hidden` reads of `reading`: one more place than bytes read, each in the text or its end.
+pub f_size : (cs R F : List ℕ) (M : List Bool) (n : ℕ) → R ≡ Read cs → F ≡ From 0 cs ++ [ n ] → length M ≡ length R
+    → length F ≡ suc (length M)
+f_size cs R F M n er ef em =
+    ap length ef ∙ length_app (From 0 cs) [ n ] ∙ ap (λ z. z + 1) (from_len 0 cs ∙ ap length (sym er) ∙ sym em)
+      ∙ (let e : length M + 1 ≡ suc (length M) = omega in e)
+
+pub place_le : (s F cs : List ℕ) (k q : ℕ) → s ≡ Spelled cs → F ≡ From 0 cs ++ [ length s ] → get_elem? F k ≡ Some q → q ≤ length s
+place_le s F cs k q es ef at =
+    let l : length s ≡ length (Spelled cs) = ap length es in
+    let at2 : get_elem? (From 0 cs ++ [ length (Spelled cs) ]) k ≡ Some q =
+        sym (ap (λ z. get_elem? (From 0 cs ++ [ z ]) k) l) ∙ sym (ap (λ z. get_elem? z k) ef) ∙ at in
+    omega (places_at cs k q at2, l)
+
+pub hidden-in_bounds-value-2 {𝓁} : hidden-in_bounds-value-2-goal {𝓁}
+hidden-in_bounds-value-2 known =
+    let r = known.reading-read.ensures.value in
+    let d : known.deref.result.now ≡ known.reading-read.result.0 = known.deref.ensures.value in
+    let cov = known.covered-marked.ensures.value in
+    let size = f_size r.0 known.reading-read.result.0 known.reading-read.result.1 known.covered-marked.result (length known.args.s.now) r.2 r.3 (cov.0 ∙ ap length d) in
+    let fb : known.deref-b.result.now ≡ known.reading-read.result.1 = known.deref-b.ensures.value in
+    omega (size, ap length fb, known.loop-j-test.is, known.len.ensures.value)
+
+pub hidden-in_bounds-value-3 {𝓁} : hidden-in_bounds-value-3-goal {𝓁}
+hidden-in_bounds-value-3 known =
+    let r = known.reading-read.ensures.value in
+    let d : known.deref.result.now ≡ known.reading-read.result.0 = known.deref.ensures.value in
+    let cov = known.covered-marked.ensures.value in
+    let size = f_size r.0 known.reading-read.result.0 known.reading-read.result.1 known.covered-marked.result (length known.args.s.now) r.2 r.3 (cov.0 ∙ ap length d) in
+    let fb : known.deref-then-deref.result.now ≡ known.reading-read.result.1 = known.deref-then-deref.ensures.value in
+    omega (size, ap length fb, known.loop-j-test.is, known.len.ensures.value)
+
+pub hidden-in_bounds-value-4 {𝓁} : hidden-in_bounds-value-4-goal {𝓁}
+hidden-in_bounds-value-4 known =
+    let r = known.reading-read.ensures.value in
+    let fb : known.deref-then-deref.result.now ≡ known.reading-read.result.1 = known.deref-then-deref.ensures.value in
+    let q = place_le known.args.s.now known.reading-read.result.1 r.0 (known.loop-j.j + 1) known.element-value-3.value r.1 r.3
+        (sym (ap (λ z. get_elem? z (known.loop-j.j + 1)) fb) ∙ known.element-value-3.is) in
+    let mm : known.deref_mut.result.old ≡ known.loop-b.m = known.deref_mut.ensures.before in
+    omega (q, known.loop-b-test.is, ap length mm, known.loop-b.invariant.0)
+
+pub hidden-loop-b-smaller {𝓁} : hidden-loop-b-smaller-goal {𝓁}
+hidden-loop-b-smaller known =
+    let r = known.reading-read.ensures.value in
+    let fb : known.deref-then-deref.result.now ≡ known.reading-read.result.1 = known.deref-then-deref.ensures.value in
+    let q = place_le known.args.s.now known.reading-read.result.1 r.0 (known.loop-j.j + 1) known.element-value-3.value r.1 r.3
+        (sym (ap (λ z. get_elem? z (known.loop-j.j + 1)) fb) ∙ known.element-value-3.is) in
+    omega (q, known.loop-b-test.is, known.b.is)
+
+-- Nothing is marked at first.
+pub none_true : (n b : ℕ) → get_elem? (replicate n false) b ≡ Some true → ⊥
+unfolding replicate
+none_true zero b at = grind_qf only (at)
+none_true (suc n) zero at = false≢true (grind_qf only (at))
+none_true (suc n) (suc b) at = none_true n b at
+
+pub hidden-loop-j-init {𝓁} : hidden-loop-j-init-goal {𝓁}
+hidden-loop-j-init known =
+    let mz = known.vec!from_zero-m.ensures in
+    ( omega
+    , mz.len ∙ known.vec!len.ensures.value
+    , λ b lt. ( λ at. absurd (none_true known.vec!len.result b (sym (ap (λ z. get_elem? z b) mz.elements) ∙ at))
+              , λ h. absurd (omega h.1) ) )
+
+pub hidden-loop-b-preserved {𝓁} : hidden-loop-b-preserved-goal {𝓁}
+hidden-loop-b-preserved known =
+    let inv = known.loop-b.invariant in
+    let b = known.loop-b.b in
+    let p = known.element-value-2.value in
+    let old : known.deref_mut.result.old ≡ known.loop-b.m = known.deref_mut.ensures.before in
+    let now : known.borrow-deref_mut.new ≡ set known.loop-b.m b true =
+        sym known.deref_mut.ensures.after ∙ known.end-value ∙ ap (λ z. set z b true) old in
+    let len : length known.borrow-deref_mut.new ≡ length known.args.s.now =
+        ap length now ∙ length-set known.loop-b.m b true ∙ inv.0 in
+    let fb : known.deref-then-deref.result.now ≡ known.reading-read.result.1 = known.deref-then-deref.ensures.value in
+    let qat : get_elem? known.reading-read.result.1 (suc known.loop-j.j) ≡ Some known.element-value-3.value =
+        ap (λ z. get_elem? known.reading-read.result.1 z) (let e : suc known.loop-j.j ≡ known.loop-j.j + 1 = omega in e)
+          ∙ sym (ap (λ z. get_elem? z (known.loop-j.j + 1)) fb) ∙ known.element-value-3.is in
+    ( len
+    , omega (inv.1, known.b.is)
+    , inr (known.element-value-3.value, qat, omega (known.loop-b-test.is, known.b.is))
+    , λ c lt.
+        let cases : (c ≡ b) ⊎ ((c < b) ⊎ (b < c)) = omega in
+        elim cases [
+          | inl same ↦
+              let at : get_elem? known.borrow-deref_mut.new c ≡ Some true =
+                  ap (λ z. get_elem? z c) now ∙ ap (λ z. get_elem? (set known.loop-b.m b true) z) same
+                    ∙ at_set_same known.loop-b.m b true (omega (same, lt, inv.0)) in
+              (λ _. inr (omega (same, inv.1), omega (same, known.b.is)), λ _. at)
+          | inr other ↦
+              let at : get_elem? known.borrow-deref_mut.new c ≡ get_elem? known.loop-b.m c =
+                  ap (λ z. get_elem? z c) now ∙ at_set_other known.loop-b.m b c true (λ e. omega (e, other)) in
+              let was = inv.3 c lt in
+              ( λ h. elim (was.0 (sym at ∙ h)) [
+                  | inl before ↦ inl before
+                  | inr inside ↦ inr (inside.0, omega (inside.1, known.b.is))
+                ]
+              , λ h. at ∙ was.1 (elim h [
+                  | inl before ↦ inl before
+                  | inr inside ↦ inr (inside.0, omega (inside.1, known.b.is, other))
+                ]) )
+        ]
+    )

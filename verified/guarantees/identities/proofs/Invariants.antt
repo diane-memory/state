@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use length, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+from native.List use drop, take
+from Rattle.identities.crate.given use edge_of-given, is_machine-given, reserved-given
+from Rattle.identities.specs use Clear, NoSlash, Word
+
+-- The word so far, followed by the word of the rest, is the id's word.
+abbrev pub reserved {𝓁} : reserved-given {𝓁, _}
+reserved = record {
+  loop-i = λ st. (Word st.b.now ≡ st.word ++ Word (drop st.i st.b.now)) × (st.i ≤ length st.b.now);
+  loop-i-measure = λ st. length st.b - st.i;
+}
+
+abbrev pub edge_of {𝓁} : edge_of-given {𝓁, _}
+edge_of = record {
+  loop-i = λ st. Clear st.b.now st.i × (st.i ≤ length st.b.now);
+  loop-i-measure = λ st. length st.b - st.i;
+}
+
+abbrev pub is_machine {𝓁} : is_machine-given {𝓁, _}
+is_machine = record {
+  loop-i = λ st. NoSlash (take st.i st.b.now) × (st.i ≤ length st.b.now);
+  loop-i-measure = λ st. length st.b - st.i;
+}

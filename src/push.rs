@@ -34,6 +34,13 @@ pub fn on(prefix: &str, path: &str) -> bool {
     path.starts_with(prefix)
 }
 
+/// Whether an edge whose paths start with `prefix` may describe the worktree `wt` of the
+/// repository `repo` (its index, through `manifest` and `files`): the worktree is on this machine
+/// and the repository is named.
+pub fn describes(prefix: &str, wt: &str, repo: &str) -> bool {
+    on(prefix, wt) && !repo.is_empty()
+}
+
 /// Whether the event's agent speaks from this machine: this push introduced it, or State knows it
 /// working there.
 pub fn speaks(p: &Pushed, prefix: &str) -> bool {

@@ -96,7 +96,7 @@ fn agent_only(body: &mut Value) -> Result<(), String> {
     let p = &body["params"];
     for k in ["kind", "agent", "by", "from"] {
         if let Some(v) = p.get(k).and_then(|v| v.as_str()) {
-            if crate::cloud::reserved(v) || crate::reactor::is_operator(v) {
+            if crate::identities::reserved(v) || crate::reactor::is_operator(v) {
                 return Err(format!("only the human can speak as \"{v}\": run it in your own terminal (`state rpc`) or from the dashboard (`state open`)"));
             }
         }
@@ -258,7 +258,7 @@ async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
 }
 
 pub fn router(hub: Hb) -> Router {
-    Router::new()
+    crate::brand::routes(Router::new())
         .route("/", get(|| async { Html(INDEX) }))
         .route("/v1/rpc", post(rpc))
         .route("/v1/session", post(session).delete(end_session))

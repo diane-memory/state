@@ -143,9 +143,11 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   `human via laptop`), and any identity starting with `supervisor` are **operator identities**.
   Their claims always bind (section 4.2) and they are never sessions: they are always live,
   and broadcasts (`note` to everyone) never reach them.
-- **[ID-6]** A **reserved** identity is one that, trimmed and lowercased, starts with `human`,
-  `supervisor`, `the human` or `the supervisor`. Only an operator may use a reserved identity as
-  the `kind`, `agent`, `by` or `from` of a call (section 6).
+- **[ID-6]** A **reserved** identity is one whose ASCII letters and digits, read in lowercase
+  with every other byte left out, begin with `human`, `supervisor`, `thehuman` or
+  `thesupervisor`: `the human`, `Human-1`, `h.u.m.a.n` and `human` after a zero-width space all
+  are. Only an operator may use a reserved identity as the `kind`, `agent`, `by` or `from` of a
+  call (section 6).
 
 ### 3.4 Working directories, worktrees and edges
 
@@ -153,8 +155,9 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   level of the git worktree that contains it (resolved by the server, which runs git).
 - **[ID-7]** On an edge, and in a cloud workspace, a path on a machine is written
   `<edge>:/path`, where `<edge>` is the edge's name (in the cloud: the name of the token it
-  connects with) and contains no `/`. An agent whose `cwd` has the form `<edge>:/…` lives on that
-  machine.
+  connects with), not empty and with no `/`; a server MUST NOT make a token with any other name.
+  A path is on the machine named by what comes before its first `:/`, if that is such a name: an
+  agent whose `cwd` has the form `<edge>:/…` lives on that machine.
 - A resource is about a repository, not a worktree: `file:<repo>/<path>` names the same file in
   every worktree of `<repo>` (section 4.1). `<repo>` is the project's identifier: the name of the
   repository's common git directory, or an id derived from its remote.
@@ -558,9 +561,12 @@ what happens on its machine.
   `claim_renewed`, `claim_blocked` and `wake` (not in phase `requested`). Every other kind MUST be
   refused (counted in `refused`, not appended).
 - **[EDGE-2]** An edge speaks only for its machine: an `agent_seen` MUST have a `cwd` (and
-  worktree) under `<edge>:` and an agent id not reserved and not already living elsewhere; every
+  worktree) under `<edge>:/` and an agent id not reserved and not already living elsewhere; every
   other body MUST be about an agent that lives on the edge (or that the same push introduces) and
-  about worktrees under `<edge>:`. A `claim_renewed` MUST be for a claim of the agent's own family.
+  about worktrees under `<edge>:/`; git facts, index entries, `manifest` and `files` MUST be about
+  worktrees under `<edge>:/`. A path under `<edge>:/` is on the edge's machine (ID-7), and one
+  under `<edge>:` but not `<edge>:/` is not. A `claim_renewed` MUST be for a claim of the agent's
+  own family.
 - **[EDGE-3]** A batch's `actor` is kept only if it is `git` or an agent the edge speaks for; else
   the step's actor is `<edge> (edge)`.
 

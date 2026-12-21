@@ -6,11 +6,11 @@ from native.List use get_elem?
 from Rattle.routing.crate.given use holds-given, plans-given, reaches-given
 from Rattle.routing.specs use Covers, Overlap
 
--- None of the claims before `i` lives and covers the file.
+-- None of the claims before `i` is the agent's, lives and covers the file.
 abbrev pub holds {𝓁} : holds-given {𝓁, _}
 holds = record {
   loop-i = λ st. (j : ℕ) → j < st.i → (c : _) → get_elem? st.claims.now j ≡ Some c
-      → (st.now <ℤ c.expires) → Covers c.resource.now st.res.now → ⊥;
+      → (c.holder.now ≡ st.agent.now) → (st.now <ℤ c.expires) → Covers c.resource.now st.res.now → ⊥;
   loop-i-measure = λ st. length st.claims - st.i;
 }
 

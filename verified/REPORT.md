@@ -298,6 +298,125 @@ writes the receipt `verified/PROVED`.
   `flag_word` and `scheme` to. Each rule's proof turns on one fact: the function's answer is the
   only secret the rule finds at that place (`Exact`).
 
+## Seventh round: what fed the proofs
+
+On 2026-12-20 the parts of guarantees 2, 3 and 6 that the sixth round left tested were taken up,
+one commit each, on branch `rattle/seventh`; 5 and 9 were looked at and stay tested.
+
+- **A lock table read from a snapshot** (guarantee 2, d79166d). State took a table from its
+  snapshot (on start, and an edge from the cloud) as it was. Reading one is now a fifth step of
+  the table, `load`: it orders the claims by the log position in their ids and takes the table only
+  if the proved `loads` says each claim, in that order, could have joined; otherwise State folds
+  its log from the start. Proved: `loads` is true exactly when no claim keeps out a later one that
+  isn't a freeze, and such a table is free of conflicts (`loaded_keeps`). A test checks that every
+  place that reads a snapshot goes through `loaded`. 6 broken versions of `loads` refused; the
+  tests catch 6 broken loaders.
+- **Session families and the claims an agent holds** (guarantee 3, 78fdb61). State compares
+  families as one key each; joining the kind and the session with a NUL let a kind or a session
+  holding one share another family's key, and with it a migration that family held (finding 22).
+  The key is now built by `families::known`: a 2 for each byte of the kind, a NUL, the kind and
+  the session. Proved in the new crate `guarantees/families`: two keys are equal exactly when the
+  kinds and the top-level sessions are (protocol ID-4), and a known agent's never equals an
+  unknown one's; `same_family` is the keys' equality, and agent ids keep their kind through the
+  proved `kept` (ID-2). `holds` now takes the whole lock table and the agent, so grouping claims by
+  agent is no longer glue. 8 broken key functions and 2 broken `holds` refused; the tests catch the
+  key as it was (the NUL regression replays the shared migration) and 2 broken ways of gathering
+  claims.
+- **Characters to bytes and back** (guarantee 6, c72d9ed). `reading` is proved as it was, through
+  Rattle's contract for `char_indices`: for any text there are characters that spell it, each read
+  as the spec's `Mapped` says, with where each byte read comes from. `hidden`, rewritten as two
+  plain loops, is proved to mark exactly the bytes of the text in a character with a byte read in a
+  secret. 9 broken versions refused.
+
+`tools/prove.sh` builds all nine crates of `guarantees/` and the locks crate, with no axioms, and
+writes the receipt `verified/PROVED`.
+
+**What each now proves, and what stays tested.**
+
+| | Proved | Tested |
+|---|---|---|
+| 2 | every step of the table, a table read from a snapshot included | that a claim's id carries the log position of the event that made it; the clocks a snapshot is checked at |
+| 3 | from the session family keys and the claims in the lock table to who is told | the import graph; which agents are asked and their touch times, plans and status |
+| 5 | (unchanged) | what `edge::admitted` gathers, but whose claim a renewal is, now the proved family keys |
+| 6 | from the text's characters to every byte of every secret hidden | Rattle's contracts for `char_indices`, `is_whitespace` and `len_utf8`; `from_utf8_lossy` in `redact` |
+| 9 | (unchanged) | what `edge::wakes_to_start` gathers; where `agent.wake` sits |
+
+**What stays tested, and why.** What `edge::admitted` and `edge::wakes_to_start` gather is a
+match over the 31 kinds of `Body`, a serde type, read through `Engine::read`, a closure over a
+mutex: a verbatim copy can't be made in Rattle, and a rewritten one leaves the same gathering
+trusted. Where `agent.wake` sits is a fact about which code calls what, not a statement about a
+function's inputs and outputs; the `Operator` type holds what matters. The same holds for which
+agents the reactor asks about a file, and for replay (out of scope this round).
+
+**Where the plan was off.**
+
+- The routing proof took `family_key` as given; listing what feeds it showed its separator could
+  occur in its parts (finding 22). The first fix built the key from the kind as agent ids keep it,
+  which holds no NUL; checking it against the protocol showed that made `claude-code` and
+  `claudecode` one family, which ID-4 doesn't, so the key spells the kind's length instead.
+- `reading` needed no change: Rattle's `char_indices` contract says which character comes next and
+  where, and the proof follows it. `hidden` used slices and closures, so it became two loops.
+- Mutation found a test too weak: the loader test missed ordering claims by id as text until a
+  freeze's id was made `c10`.
+
+## Eighth round: who is who, and which machine
+
+On 2026-12-21 three small pieces that stayed tested were proved, in the new crate
+`guarantees/identities` and in `guarantees/pushing`, on branch `rattle/eighth`.
+
+- **Who is reserved** (guarantee 1). `reserved` decided on the id trimmed of Unicode white space
+  and lowercased; Rattle has no `str::to_ascii_lowercase`, so it stayed tested. Looking at what
+  `trim` leaves showed a gap: a zero-width space, a word joiner or a soft hyphen before `human`, or
+  punctuation inside it, made an operator's name pass for an agent's (finding 23). `reserved` is
+  now a byte loop that reads only the id's ASCII letters and digits, lowercased, and is reserved
+  when that word begins with `human`, `supervisor`, `thehuman` or `thesupervisor`. Proved exactly
+  that; every id reserved before still is (200,000 ids), and no character that is not an ASCII
+  letter or digit, of all of Unicode, hides the word. Protocol ID-6 says so now.
+- **Which machine** (guarantees 1 and 5). `edge_of`, which reads an agent's machine from its
+  working directory, is now a byte loop giving what `split_once(":/")` and the filter gave (on all
+  335,923 strings of up to 7 of `:`, `/`, `a`, `b`, `é`, `日`), proved to give `e` exactly when the
+  path is `<e>:/…` with `e` not empty and with no `/`. Connecting it to guarantee 5 showed the two
+  read "this machine" differently: the edge's rule took paths starting with `<edge>:`, so the edge
+  `a` could push an agent or a worktree at `a:b:/…`, which `edge_of` puts on the machine `a:b`
+  (finding 24). The prefix is now `identities::machine(edge)`, `<edge>:/`, and Rattle proves that
+  for a machine's name a path starts with it exactly when `edge_of` names that machine, and that no
+  path names two machines. A token's name must be a machine's (`is_machine`), as ID-7 already said.
+- **The edge's other checks** (guarantee 5). The git facts and index entries of a push, and
+  `manifest` and `files`, had their own `starts_with` on `format!("{edge}:")`. They go through the
+  proved `push::on` and the new `push::describes` (the worktree is on the machine and the
+  repository is named), with the proved prefix. EDGE-2 says `<edge>:/`.
+
+Rattle refuses 13 broken versions (11 of the identities, 2 of `describes`); the tests catch 7
+broken versions of the glue (the old prefix in `push` and in `manifest`, git facts or index entries
+let through, token names unchecked, the old rule on the local daemon, the old `edge_of` in the
+cloud), the git facts and index entries only after a test of `edge::push` itself was added: the
+first run let both through. The conformance suite checks the new reserved ids on both profiles
+and an `agent_seen` at `<edge>:beside:/…`.
+
+`tools/prove.sh` builds all ten crates of `guarantees/` and the locks crate, with no axioms, and
+writes the receipt `verified/PROVED`.
+
+**What each now proves, and what stays tested.**
+
+| | Proved | Tested |
+|---|---|---|
+| 1 | who is reserved; which machine an agent is on; that a token's name is a machine's | the glue in `authorize`; letters of other scripts that look like Latin ones are not covered |
+| 5 | the machine's prefix, and that it is `edge_of`'s machine; git facts, index entries, `manifest` and `files` | what `edge::admitted` gathers from State |
+
+**Where the plan was off.**
+
+- `reserved` was thought to need `str::to_ascii_lowercase`. It needed `u8::to_ascii_lowercase`,
+  which Rattle has: reading bytes instead of the trimmed text closed finding 23 and the proof gap
+  at once. Rattle's default tactic proved the four `starts_with` from the contract of
+  `str::starts_with` with no help; a misspelled word is refused.
+- `edge_of`'s `split_once` and closures could have been proved through Rattle's pattern contracts,
+  but whether a byte starts a character would have had to be reasoned about at every position; a
+  loop over bytes needs only that `:` is never inside a character, which is the definition of a
+  boundary.
+- The change is visible to clients: ids such as `h-u-m-a-n` and `\u200bhuman` are now refused to
+  agents, and an edge's path `<edge>:x` (no `/`) is no longer its own. Both are in the protocol
+  (ID-6, ID-7, EDGE-2) and the conformance suite; the protocol version stays 0.1.
+
 ## Next
 
 See [`NEXT.md`](NEXT.md).

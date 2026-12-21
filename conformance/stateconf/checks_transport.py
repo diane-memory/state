@@ -159,7 +159,7 @@ def operator_methods_need_the_key(srv):
 def agents_cannot_speak_as_the_human(srv):
     before = srv.version()
     for field in ["kind", "agent", "by", "from"]:
-        for who in ["human", "Human via laptop", "supervisor", "supervisor-2", "the human", "The Supervisor"]:
+        for who in ["human", "Human via laptop", "supervisor", "supervisor-2", "the human", "The Supervisor", "\u200bhuman", "h-u-m-a-n", "the_supervisor"]:
             p = {"text": "x", "title": "x", "resources": [srv.uniq("db:x")], field: who}
             for m in ["note.send", "task.create", "claim.acquire"]:
                 r = srv.rpc(m, p, validate=False)
@@ -253,7 +253,8 @@ def agent_tokens_cannot_use_operator_methods(srv):
 def agent_tokens_cannot_speak_as_the_human(srv):
     a = srv.agent()
     before = srv.version()
-    for p in [{"kind": "human"}, {"kind": "The Human"}, {"kind": "supervisor"}, {"agent": "human"}, {"agent": "human via laptop"}, {"agent": "supervisor-1"}, {"agent": "the supervisor"}]:
+    for p in [{"kind": "human"}, {"kind": "The Human"}, {"kind": "supervisor"}, {"agent": "human"}, {"agent": "human via laptop"}, {"agent": "supervisor-1"}, {"agent": "the supervisor"},
+              {"agent": "\u200bhuman"}, {"agent": "\u2060supervisor"}, {"agent": "hu.man"}, {"kind": "_human"}]:
         p.update({"text": "x", "resources": [srv.uniq("db:x")]})
         r = srv.rpc("claim.acquire", p, Agent_no_id(a), validate=False)
         expect(r.status == 403, f"agent token with {p}: {r!r}")

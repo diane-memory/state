@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use length, ℕ, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+from native.List use drop
+from Rattle.families.crate.given use kept-given, known-given
+from Rattle.families.specs use Kept, Twos
+
+-- What is kept so far, followed by what the rest of the kind would add, is what the whole kind
+-- keeps.
+abbrev pub kept {𝓁} : kept-given {𝓁, _}
+kept = record {
+  loop-i = λ st. (Kept 20 st.b.now ≡ st.out ++ Kept (20 - length st.out) (drop st.i st.b.now))
+      × (length st.out ≤ 20) × (st.i ≤ length st.b.now);
+  loop-i-measure = λ st. length st.b - st.i;
+}
+
+-- A 2 for each byte of the kind passed so far.
+abbrev pub known {𝓁} : known-given {𝓁, _}
+known = record {
+  loop-i = λ st. (st.key ≡ Twos st.i) × (st.i ≤ length st.kind.now);
+  loop-i-measure = λ st. length st.kind.now - st.i;
+}

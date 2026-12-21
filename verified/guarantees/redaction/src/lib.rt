@@ -690,3 +690,67 @@ pub fn scheme(j: usize) -> &'static [u8]
         _ => b"bot",
     }
 }
+
+/// The text as the formats read it, as the regular expressions `redact` once used read it: each
+/// Unicode white space character as a space; the two letters Unicode's case folding takes for
+/// ASCII ones, `ſ` and the Kelvin sign `K`, as the bytes 254 and 253, which `fold` reads as `s` and
+/// `k` and `bound` as a word's; every other byte as it is (253 and 254 never occur in UTF-8). Other
+/// letters beyond ASCII were part of a word to the regular expressions, where Unicode's tables
+/// said so; here they are not, so a word starts after one where they saw none, and only there.
+/// With it, where each byte read starts in the text (and the text's length last).
+#[total]
+pub fn reading(s: &str) -> (Vec<u8>, Vec<usize>)
+    ensures { (cs : List ℕ) × (s.now ≡ specs.Spelled cs) × (result.0 ≡ specs.Read cs) × (result.1 ≡ specs.From 0 cs ++ [ length s.now ]) }
+{
+    let mut read = Vec::with_capacity(s.len());
+    let mut from = Vec::with_capacity(s.len() + 1);
+    for (i, c) in s.char_indices() {
+        let one = match c {
+            _ if c.is_ascii() => None,
+            'ſ' => Some(254),
+            '\u{212a}' => Some(253),
+            _ if c.is_whitespace() => Some(b' '),
+            _ => None,
+        };
+        match one {
+            Some(x) => {
+                read.push(x);
+                from.push(i);
+            }
+            None => {
+                for k in 0..c.len_utf8() {
+                    read.push(s.as_bytes()[i + k]);
+                    from.push(i + k);
+                }
+            }
+        }
+    }
+    from.push(s.len());
+    (read, from)
+}
+
+/// Which bytes of the text are a secret's: those of each character whose reading (`reading`)
+/// `covered` marks.
+#[total]
+pub fn hidden(s: &str) -> Vec<bool>
+    ensures {
+        (cs : List ℕ) × (s.now ≡ specs.Spelled cs)
+          × specs.Marks s.now result (specs.Source (length (specs.Read cs)) (specs.Read cs) (specs.From 0 cs ++ [ length s.now ]))
+    }
+{
+    let (read, from) = reading(s);
+    let marked = covered(&read);
+    let mut m = vec![false; s.len()];
+    let mut j = 0;
+    while j < marked.len() {
+        if marked[j] {
+            let mut b = from[j];
+            while b < from[j + 1] {
+                m[b] = true;
+                b += 1;
+            }
+        }
+        j += 1;
+    }
+    m
+}
