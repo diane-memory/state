@@ -250,10 +250,12 @@ def probe(W, end):
         t = d.human("task.create", {"title": "Build the invoice service", "detail": "DETAIL: all 8 steps"})["id"]
         later = d.human("task.create", {"title": "Fix what the review found", "deps": [t]})["id"]
         a = Session(repo, d.url)
+        body = subprocess.Popen(["sleep", "600"])  # the process a real agent would run in
+        a.process = str(body.pid)
         a.start("Do the job in docs/JOB.md. GOAL")
         a.mcp("state_task", {"action": "claim", "id": t})
         # its plan, as Claude Code writes it today, and as it did before
-        a.hook("PostToolUse", tool_name="TaskCreate", tool_input={"subject": "NEWPLAN step 4", "description": "tax"}, tool_use_id="p1", tool_response={})
+        a.hook("PostToolUse", tool_name="TaskCreate", tool_input={"subject": "NEWPLAN step 4", "description": "tax"}, tool_use_id="p1", tool_response={"task": {"id": "1", "subject": "NEWPLAN step 4"}})
         a.hook("PostToolUse", tool_name="TodoWrite", tool_input={"todos": [{"content": "OLDPLAN step 4", "status": "in_progress"}]}, tool_use_id="p2", tool_response={})
         a.mcp("state_decide", {"title": "DECISION: semicolons", "rationale": "the human said so"})
         a.mcp("state_claim", {"resources": ["package-lock.json"], "reason": "adding a dependency"})
@@ -265,6 +267,8 @@ def probe(W, end):
             a.end()
         else:
             a._mcp.kill()
+        body.kill()
+        body.wait()
         died = time.time()
         time.sleep(1.5)  # the watcher sees the uncommitted file
         b = Session(repo, d.url)
