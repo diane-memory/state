@@ -223,15 +223,16 @@ fn state_tells_exactly_whom_the_statement_says() {
             checked += everyone.len();
             heard = now_told;
             if pass == 0 {
-                // more work after the change: who reads or edits the changed file or a file that
-                // depends on it hears of it on that touch, the late path (`react`, `Touched`)
+                // more work after the change: who reads, edits or plans to change the changed file or
+                // a file that depends on it hears of it then, the late path (`late_arrival`)
                 let mut touched = BTreeSet::new();
                 for a in &everyone {
                     if rand(3) == 0 {
                         let mut w = work[a].clone();
                         act(a, &mut w, &mut rand);
                         let fresh = |old: &BTreeSet<String>, new: &BTreeSet<String>| new.difference(old).any(|r| *r == res || deps.contains(r));
-                        if fresh(&work[a].read, &w.read) || fresh(&work[a].wrote, &w.wrote) {
+                        let planned = w.plan.iter().any(|r| *r == res || deps.contains(r));
+                        if planned || fresh(&work[a].read, &w.read) || fresh(&work[a].wrote, &w.wrote) {
                             touched.insert(a.clone());
                         }
                         work.insert(a.clone(), w);

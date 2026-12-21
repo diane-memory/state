@@ -110,6 +110,12 @@
          "status"
         ]
        }
+      },
+      "about": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
       }
      },
      "required": [

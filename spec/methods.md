@@ -44,8 +44,11 @@ last_seen, intention, writes, paused, owner, owner_name}`. Reads: agents.
 | `text` | string, required | What the agent is about to do |
 | `resources` | list of resources | What it will change |
 
-Result `{ok: true, notes: [string]}` (up to 5 pending notifications, rendered).
+Result `{ok: true, notes: [string], about?: [string]}` (up to 5 pending notifications, rendered).
 Appends `intention` (source `declared`). Errors: `text` missing.
+- **[M-INTENT-2]** `about`, here and in the granted answers of `claim.acquire` and `task.claim`,
+  names the active decisions whose scope overlaps the resources and the live notes anchored to
+  them, that others made. A server MAY leave out what it showed the caller lately.
 - **[M-INTENT-1]** The agent's intention afterwards has this text and these resources (resolved).
 
 ### `mcp.closed` — caller (`kind`, `cwd`, `process`)
@@ -67,7 +70,7 @@ operator.
 | `retry` | any | Present: a refusal appends no `claim_blocked` |
 
 Result when granted: `{granted: true, claims: [id], expires_in_s, lease: bool, notes: [string],
-advisory?: [string], note?: string}`. `advisory` lists the resources that are not serial: the
+advisory?: [string], note?: string, about?: [string]}` ([M-INTENT-2]). `advisory` lists the resources that are not serial: the
 claim informs and stops nobody there. When refused: `{granted: false, denied: [{resource,
 held_by, claim, mode, reason, expires_in_min, renewed_while_active}], next: string}`.
 Reads: claims, agents (families). Appends: `claim_released` (`renewed`) and `claim_acquired` per
@@ -77,7 +80,7 @@ missing or empty; `mode` not `exclusive`/`shared`.
 - **[M-CLAIM-1]** Granted exactly when no held claim blocks any of the resources ([LOCK-1]); all
   or nothing ([LOCK-2]).
 - **[M-CLAIM-2]** A granted call returns one claim id per resource, each `c<base36 seq>` of its
-  `claim_acquired` event ([ID-1]); afterwards each claim is in the table with the caller as agent,
+  `claim_acquired` event ([ID-1]); afterwards each claim is in the table with the caller's session (ID-4) as agent,
   the given mode and reason, and `expires = created + ttl`.
 - **[M-CLAIM-3]** A refused call names every blocking claim in `denied`, and changes no claim.
 
@@ -130,7 +133,7 @@ assignee; [M-TASK-6].
 ### `task.claim` — caller. Durable.
 Params: `id` (required). Atomically: if the task is `open`, or `blocked` and held by nobody or by
 the caller, and every dependency is `done`, it becomes `claimed` by the caller. Result `{claimed: true, id, title, detail, resources?, notes?,
-after?}` or `{claimed: false, reason: string, open?: [{id, title}]}`, `open` being tasks that can be
+after?, about?}` or `{claimed: false, reason: string, open?: [{id, title}]}`, `open` being tasks that can be
 claimed now. `notes` are those left on the task, the oldest
 first, each `{by, ago_min, text}` (`by`: a label; `State` for the server's own); `after` are the
 tasks it depends on, `{id, title, status, notes?}`. Appends `task_changed`.

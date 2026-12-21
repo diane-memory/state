@@ -100,6 +100,12 @@ pub fn problems(list: &[(&str, &str, &str)], said: &mut Vec<String>) -> Vec<Stri
 
 /// The text of a tool's answer; `args` is the call.
 pub fn text(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
+    let about = strs(v, "about");
+    let said = answer(tool, args, v)?;
+    Ok(if about.is_empty() { said } else { format!("{said}\nOn record about these files:\n{}", rows(about.iter().map(|l| format!("- {l}")).collect(), 6).join("\n")) })
+}
+
+fn answer(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
     if let Some(t) = v["text"].as_str() {
         return Ok(t.to_string());
     }

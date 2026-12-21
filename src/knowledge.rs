@@ -148,6 +148,29 @@ fn knows<T>(engine: &Engine, agent: &str, f: impl FnOnce(&mut Knows) -> T) -> T 
     f(live.knows.entry(agent.to_string()).or_default())
 }
 
+/// The decisions that govern `files` and the notes about them, one line each: an agent that says
+/// where it will work follows them only if it hears of them, and they were news when they were
+/// made, perhaps before it was here. Only what others wrote and what it was not shown lately.
+pub fn about(engine: &Engine, agent: &str, files: &[String]) -> Vec<String> {
+    let now = now_ms();
+    let shown: HashMap<String, Ms> = knows(engine, agent, |k| k.full.clone());
+    let news = |id: &str| !shown.get(id).is_some_and(|t| now - t < REMEMBERS_MS);
+    let touches = |r: &str| files.iter().any(|f| patterns_overlap(r, f));
+    let found: Vec<(String, String)> = engine.read(|s| {
+        let others = |by: &str| !s.same_family(by, agent);
+        let mut ds: Vec<&Decision> = s.decisions.values().filter(|d| d.status == "active" && news(&d.id) && others(&d.by) && d.scope.iter().any(|r| touches(r))).collect();
+        ds.sort_by_key(|d| (!is_operator(&d.by), std::cmp::Reverse(d.created)));
+        let mut ms: Vec<&Memory> = s.memories.values().filter(|m| m.live() && news(&m.id) && m.provenance.iter().any(|a| others(a)) && m.anchors.iter().any(|a| touches(&a.resource))).collect();
+        ms.sort_by(|a, b| memory::prior(b, now).partial_cmp(&memory::prior(a, now)).unwrap_or(std::cmp::Ordering::Equal));
+        let why = |t: &str| if t.trim().is_empty() { String::new() } else { format!(": {}", quote(t)) };
+        let ds = ds.into_iter().map(|d| (d.id.clone(), format!("decision {} by {}: {}{}", d.id, if is_operator(&d.by) { "your human".into() } else { s.agent_label(&d.by) }, quote(&d.title), why(&d.rationale).replacen(": ", ", because ", 1))));
+        let ms = ms.into_iter().map(|m| (m.id.clone(), format!("note {}{}: {}{}", m.id, if m.status == "stale" { " (STALE: verify)" } else { "" }, quote(&m.title), why(&m.body))));
+        ds.chain(ms).take(7).collect()
+    });
+    knows(engine, agent, |k| k.full.extend(found.iter().map(|(id, _)| (id.clone(), now))));
+    found.into_iter().map(|(_, line)| line).collect()
+}
+
 /// Search notes and decisions. A query that is an id answers that one; an empty one or `*`, the
 /// latest. With `brief`, what the caller got in full a while ago comes as a title.
 pub fn recall(engine: &Arc<Engine>, p: &Value) -> R {

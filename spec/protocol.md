@@ -765,7 +765,8 @@ have, in that version or a later one, and that still stands in the changed copy.
   `ended`) or an operator identity; there is news of the change for it, and it was not told of the change
   yet or the exports changed since it was told ask something of it (G-ROUTE-4); and it is linked to
   the change: it reads or edits (within two hours), holds a live claim on, or plans to change (an
-  intention, while its session is `active`) `res` or a resource that depends directly on `res`
+  intention, or a task it has claimed whose resources name the file, while its session is `active`
+  or waits, idle, for a subagent that is) `res` or a resource that depends directly on `res`
   (through the code index as G-ROUTE-9 and G-ROUTE-10 say, a declared `depends_on`/`uses` edge, or
   an API `res` serves); an edit of
   `res` in the very worktree where it changed is not a link, nor is having read it there since.
@@ -776,7 +777,8 @@ have, in that version or a later one, and that still stands in the changed copy.
 - **[G-ROUTE-2]** An agent is told of each changed export at most once per version of it: a
   follow-up that asks nothing of it is not told again, and one that does names only the exports
   that changed since.
-- **[G-ROUTE-3]** An agent that links itself to `res` or a direct dependent later (reads, edits),
+- **[G-ROUTE-3]** An agent that links itself to `res` or a direct dependent later (reads, edits, an
+  intention or a claimed task that names the file),
   within two hours of a change, MUST then be told of every change there is news of, once.
 - **[G-ROUTE-4]** A change **asks nothing** when code that worked with the old API works with the
   new one as it is: exports, routes and members were only added, a type gained only optional

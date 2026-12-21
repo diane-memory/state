@@ -13,6 +13,18 @@ def appended(srv, before, kind):
     return [e for e in srv.events_since(before) if e["body"]["type"] == kind]
 
 
+@check("M-INTENT-2")
+def declared_work_meets_what_is_on_record(srv):
+    a, b = srv.agent(), srv.agent()
+    f = srv.uniq("file:conf/pay")
+    d = srv.ok("decision.record", {"title": srv.uniq("Amounts are cents"), "rationale": "no rounding", "scope": [f]}, a)["id"]
+    other = srv.ok("decision.record", {"title": srv.uniq("Dates are UTC"), "rationale": "one zone", "scope": [srv.uniq("file:conf/date")]}, a)["id"]
+    about = srv.ok("intent.set", {"text": "pay in euros", "resources": [f]}, b).get("about") or []
+    expect(any(d in x for x in about) and not any(other in x for x in about), f"about {f}: {about}")
+    mine = srv.ok("intent.set", {"text": "pay in euros", "resources": [f]}, a).get("about") or []
+    expect(not any(d in x for x in mine), f"its author was told of its own decision: {mine}")
+
+
 @check("M-INTENT-1")
 def an_intention(srv):
     a = srv.agent()

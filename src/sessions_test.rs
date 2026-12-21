@@ -303,3 +303,84 @@ fn a_subagents_calls_are_its_own() {
     assert_eq!(status(e, &ids[1]), "ended");
     assert_eq!(e.read(|s| (s.tasks[&t].status.clone(), s.claims.values().count())), ("open".to_string(), 0));
 }
+
+/// An agent without hooks says what it will change by claiming a task or stating a plan: it hears
+/// of a change of the API below its files like one that has edited them, whichever came first.
+#[test]
+fn a_claimed_task_is_a_plan() {
+    for claims_first in [true, false] {
+        let f = fixture(&format!("task-plan-{claims_first}"));
+        let e = &f.engine;
+        let form = std::path::Path::new(&f.u).join("web/src/LoginForm.tsx");
+        std::fs::write(&form, "import type { LoginRequest } from '../../server/auth';\nexport const form = 1;\n").unwrap();
+        hook(e, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": form}}));
+        let rpc = |m: &str, mut p: Value| {
+            p["kind"] = json!("gemini");
+            p["cwd"] = json!(f.u);
+            crate::rpc::call(e, m, &p).unwrap()
+        };
+        let t = rpc("task.create", json!({"title": "The login form", "resources": ["web/src/LoginForm.tsx"]}))["id"].clone();
+        let change = || {
+            let auth = std::path::Path::new(&f.a).join("server/auth.ts");
+            let old = std::fs::read_to_string(&auth).unwrap();
+            std::fs::write(&auth, old.replace("password: string;\n}", "password: string;\n  tenantId: string;\n}")).unwrap();
+            hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": {"file_path": auth}}));
+        };
+        if !claims_first {
+            change();
+        }
+        rpc("task.claim", json!({"id": t}));
+        if claims_first {
+            change();
+        }
+        let news = rpc("state.sync", json!({}))["text"].as_str().unwrap().to_string();
+        assert!(news.contains("tenantId") && news.contains("LoginForm.tsx"), "claims first: {claims_first}\n{news}");
+    }
+}
+
+/// A lead that waits for its subagents has stopped, its plan has not.
+#[test]
+fn a_waiting_leads_plan_stands_while_its_subagents_work() {
+    let f = fixture("waiting-lead");
+    let e = &f.engine;
+    let (lead, _) = begin(e, "lead", &f.a, "p1", "Lead the login work");
+    call(&f, "p1", "intent.set", json!({"text": "rework the login form", "resources": ["web/src/LoginForm.tsx"]}));
+    let sub = |ev: &str| step(e, "lead", &f.a, "p1", json!({"hook_event_name": ev, "agent_id": "s1", "agent_type": "Explore"}));
+    let on = |e: &Arc<Engine>| {
+        let now = crate::model::now_ms();
+        e.read(|s| crate::reactor::agents_on(s, &format!("file:{}/web/src/LoginForm.tsx", s.agents[&lead].repo.clone().unwrap()), now - 1000, now).contains_key(&lead))
+    };
+    sub("SubagentStart");
+    step(e, "lead", &f.a, "p1", json!({"hook_event_name": "Stop"}));
+    assert!(status(e, &lead) == "idle" && on(e));
+    sub("SubagentStop");
+    assert!(!on(e));
+}
+
+/// What was decided about a file, and what is known of it, was news before this session came: it
+/// hears of it when it says that it will work there. Once, and not what it wrote itself.
+#[test]
+fn who_declares_work_on_a_file_hears_what_is_decided_about_it() {
+    let f = fixture("about");
+    let e = &f.engine;
+    let claude = |m: &str, p: Value| call(&f, "p1", m, p);
+    begin(e, "one", &f.a, "p1", "look at the login");
+    claude("decision.record", json!({"title": "Logout returns 204", "rationale": "the app expects no body", "scope": ["server/auth.ts"]}));
+    claude("decision.record", json!({"title": "Tabs, not spaces", "scope": ["web/src/main.tsx"]}));
+    claude("memory.remember", json!({"title": "Login is synchronous", "body": "auth.ts waits for the mail", "anchors": ["server/auth.ts"]}));
+    let codex = |m: &str, mut p: Value| {
+        p["kind"] = json!("codex");
+        p["cwd"] = json!(f.u);
+        crate::rpc::call(e, m, &p).unwrap()
+    };
+    let r = codex("intent.set", json!({"text": "return the user from logout", "resources": ["server/*"]}));
+    let about: Vec<&str> = r["about"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+    assert!(about.len() == 2 && about[0].contains("Logout returns 204") && about[0].contains("no body") && about[1].contains("waits for the mail"), "{about:?}");
+    let said = crate::replies::text("state_intend", &json!({}), &r).unwrap();
+    assert!(said.contains("On record about these files:\n- decision d"), "{said}");
+    let t = codex("task.create", json!({"title": "The page", "resources": ["server/auth.ts", "web/src/main.tsx"]}))["id"].clone();
+    let r = codex("task.claim", json!({"id": t}));
+    assert!(r["about"].as_array().unwrap().len() == 1 && r["about"][0].as_str().unwrap().contains("Tabs"), "{r}");
+    let r = claude("intent.set", json!({"text": "logout", "resources": ["server/auth.ts"]}));
+    assert_eq!(r["about"], json!([]));
+}

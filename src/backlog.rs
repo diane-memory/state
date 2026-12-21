@@ -152,6 +152,8 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
     // the task's full text comes with the claim, so the list can stay short
     let mut out = engine.read(|s| s.tasks.get(&id).map(|t| in_full(s, t, 8_000))).unwrap_or_default();
     out["claimed"] = json!(true);
+    let files = engine.read(|s| s.tasks.get(&id).map(|t| t.resources.clone())).unwrap_or_default();
+    out["about"] = json!(crate::knowledge::about(engine, &agent, &files));
     Ok(out)
 }
 

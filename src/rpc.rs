@@ -278,8 +278,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let agent = caller(engine, p)?;
             let text = req(p, "text")?.to_string();
             let resources = res_list(engine, &agent, p, "resources");
-            engine.commit(&agent, None, vec![Body::Intention { agent: agent.clone(), text, resources, source: "declared".into(), plan: vec![] }])?;
-            Ok(json!({"ok": true, "notes": pending_text(engine, &agent)}))
+            engine.commit(&agent, None, vec![Body::Intention { agent: agent.clone(), text, resources: resources.clone(), source: "declared".into(), plan: vec![] }])?;
+            Ok(json!({"ok": true, "notes": pending_text(engine, &agent), "about": knowledge::about(engine, &agent, &resources)}))
         }
         "claim.acquire" => claim_acquire(engine, p),
         "claim.release" => claim_release(engine, p),
@@ -791,7 +791,8 @@ fn operator(engine: &Engine, p: &Value) -> Result<String, String> {
 
 fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
     // a lock is the session's, whichever of its subagents takes it: it outlives that one
-    let agent = crate::callers::session_agent(engine, &caller(engine, p)?);
+    let asker = caller(engine, p)?;
+    let agent = crate::callers::session_agent(engine, &asker);
     // a claim holds for an operator or a live session (spec LOCK-11): one for an id no session
     // registered would keep the others out of nothing, since the edit check ignores it. A caller
     // met in this call (`kind` and `cwd`) counts: its registration goes in with the claim
@@ -826,7 +827,7 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
     }
     let ids: Vec<String> = result.iter().filter_map(|e| if let Body::ClaimAcquired { claim } = &e.body { Some(claim.id.clone()) } else { None }).collect();
     let code: Vec<&String> = resources.iter().filter(|r| !crate::model::serial(r)).collect();
-    let mut out = json!({"granted": true, "claims": ids, "expires_in_s": ttl, "lease": !operator, "notes": pending_text(engine, &agent)});
+    let mut out = json!({"granted": true, "claims": ids, "expires_in_s": ttl, "lease": !operator, "notes": pending_text(engine, &agent), "about": crate::knowledge::about(engine, &asker, &resources)});
     if !code.is_empty() && !operator {
         out["advisory"] = json!(code.iter().map(|r| crate::engine::short(r)).collect::<Vec<_>>());
         out["note"] = json!("These are code files git merges line by line: your claim tells the others you work there, and it does not stop them or you. You do not need a lock to edit code: pull (git pull --rebase) before you push. Locks keep others out only of what git cannot merge, such as migrations, lockfiles and generated files.");

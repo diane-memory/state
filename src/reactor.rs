@@ -102,8 +102,8 @@ fn pair(a: &str, b: &str) -> (String, String) {
 
 /// Agents whose current work involves `res`, at `now`: they read or edited it since `since`,
 /// they hold a live claim on it (not one whose lease ran out, though the tick hasn't freed it
-/// yet), or they stated a plan to change it that still stands (not replaced, and their session
-/// hasn't gone quiet: idle or ended).
+/// yet), or they plan to change it: they said so and it still stands (not replaced), or hold a task
+/// that names it, and their session hasn't gone quiet (idle, with no subagent at work, or ended).
 pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &'static str> {
     use crate::routing::{holds, link, plans, Claimed};
     // who may be on it: who touched it, who holds a claim, a session with a stated plan
@@ -112,18 +112,24 @@ pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &
     let mut who: BTreeSet<&str> = touches.into_iter().flat_map(|t| t.keys()).map(String::as_str).collect();
     who.extend(claims.iter().map(|c| c.holder));
     who.extend(s.agents.values().filter(|a| a.status != "ended" && a.intention.is_some()).map(|a| a.id.as_str()));
+    let held: Vec<(&str, &str)> = s.tasks.values().filter(|t| t.status == "claimed").filter_map(|t| t.holder().map(|h| (h, t))).flat_map(|(h, t)| t.resources.iter().filter(|r| *r == res && by_name(r)).map(move |r| (h, r.as_str()))).collect();
+    who.extend(held.iter().map(|(h, _)| *h));
+    // a lead that waits for its subagents is still at work
+    let waits = |g: &Agent| g.status == "idle" && !g.is_subagent() && s.agents.values().any(|x| x.is_subagent() && x.status == "active" && x.kind == g.kind && x.family() == g.family());
     let mut out = BTreeMap::new();
     for a in who {
         let t = touches.and_then(|t| t.get(a));
         let agent = s.agents.get(a);
-        let plan: Vec<&str> = agent.and_then(|g| g.intention.as_ref()).map(|i| i.resources.iter().map(String::as_str).collect()).unwrap_or_default();
+        let mut plan: Vec<&str> = agent.and_then(|g| g.intention.as_ref()).map(|i| i.resources.iter().map(String::as_str).collect()).unwrap_or_default();
+        plan.extend(held.iter().filter(|(h, _)| *h == a).map(|(_, r)| *r));
+        let planned = plans(&plan, res);
         let how = link(
             holds(&claims, a, res, now),
             t.map(|t| t.last_write).unwrap_or(Ms::MIN),
             t.map(|t| t.last_read).unwrap_or(Ms::MIN),
             since,
-            agent.map(|g| g.status == "active").unwrap_or(false),
-            plans(&plan, res),
+            agent.map(|g| g.status == "active" || planned && waits(g)).unwrap_or(false),
+            planned,
         );
         if !how.is_empty() && live(s, a) {
             out.insert(a.to_string(), how);
@@ -183,6 +189,42 @@ fn disagree(s: &State, mine: &Decision, other: &Decision, topic: &str) -> String
 pub(crate) fn given_back(t: &Task, why: String) -> Body {
     let (status, note) = if t.status == "blocked" { (None, format!("nobody holds it now: {why}")) } else { (Some("open".into()), format!("reopened: {why}")) };
     Body::TaskChanged { id: t.id.clone(), status, assignee: Some(String::new()), note: Some(note), edit: None, by: "system".into() }
+}
+
+/// `agent` starts to work on `resource` (`how`: "read", "edits", "plans to change"): what changed
+/// lately in the API it builds on, as if it had been there when it changed.
+fn late_arrival(s: &State, idx: &Index, agent: &str, resource: &String, how: &str, now: Ms, out: &mut Vec<Body>) {
+    let mut deps: BTreeSet<(String, String)> = idx.dependencies(resource).into_iter().map(|d| (d.resource, d.via)).collect();
+    for e in &s.edges {
+        if e.from == *resource && (e.rel == "depends_on" || e.rel == "uses") {
+            deps.insert((e.to.clone(), "declared".into()));
+        }
+    }
+    deps.insert((resource.clone(), "self".into()));
+    // a route it calls that nobody serves any more: only the change that took it away knows
+    for r in s.contract_changes.keys().filter(|r| crate::index::same_repo(r, resource)) {
+        for cc in s.changes_of(r).filter(|cc| cc.ts >= now - OVERLAP_WINDOW) {
+            deps.extend(idx.calls_removed(resource, &cc.removed).map(|via| (r.clone(), via)));
+        }
+    }
+    for (r, via) in deps {
+        for cc in s.changes_of(&r).filter(|cc| cc.ts >= now - OVERLAP_WINDOW) {
+            let dep = if r == *resource { r.clone() } else { resource.clone() };
+            contract_notice(s, idx, &r, cc, agent, &dep, &[&via], how, out);
+        }
+    }
+}
+
+/// The files `agent` says it will change, by name: a pattern (`src/*`) says too little to look for
+/// news about each file it covers.
+fn plan_arrival(s: &State, idx: &Index, agent: &str, files: &[String], now: Ms, out: &mut Vec<Body>) {
+    for r in files.iter().filter(|r| by_name(r)).take(10) {
+        late_arrival(s, idx, agent, r, "plans to change", now, out);
+    }
+}
+
+fn by_name(resource: &str) -> bool {
+    resource.starts_with("file:") && !resource.ends_with('*')
 }
 
 pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
@@ -313,26 +355,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             }
             // 5. late arrival: the agent now works on something whose dependency already changed
             //    elsewhere. Order of events must not matter.
-            let mut deps: BTreeSet<(String, String)> = idx.dependencies(resource).into_iter().map(|d| (d.resource, d.via)).collect();
-            for e in &s.edges {
-                if e.from == *resource && (e.rel == "depends_on" || e.rel == "uses") {
-                    deps.insert((e.to.clone(), "declared".into()));
-                }
-            }
-            deps.insert((resource.clone(), "self".into()));
-            let how = if write { "edits" } else { "read" };
-            // a route it calls that nobody serves any more: only the change that took it away knows
-            for r in s.contract_changes.keys().filter(|r| crate::index::same_repo(r, resource)) {
-                for cc in s.changes_of(r).filter(|cc| cc.ts >= now - OVERLAP_WINDOW) {
-                    deps.extend(idx.calls_removed(resource, &cc.removed).map(|via| (r.clone(), via)));
-                }
-            }
-            for (r, via) in deps {
-                for cc in s.changes_of(&r).filter(|cc| cc.ts >= now - OVERLAP_WINDOW) {
-                    let dep = if r == *resource { r.clone() } else { resource.clone() };
-                    contract_notice(s, idx, &r, cc, agent, &dep, &[&via], how, &mut out);
-                }
-            }
+            late_arrival(s, idx, agent, resource, if write { "edits" } else { "read" }, now, &mut out);
         }
         Body::ConflictChecked { id, agent, verdict, evidence } => {
             let Some(c) = s.conflicts.get(id).filter(|c| c.status == "open" && c.kind == "dependency") else { return out };
@@ -528,6 +551,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             }
         }
         Body::Intention { agent, text, resources, .. } if !resources.is_empty() && !text.is_empty() => {
+            plan_arrival(s, idx, agent, resources, now, &mut out);
             let me = s.agent_label(agent);
             let mut told = BTreeSet::new();
             for r in resources {
@@ -636,6 +660,11 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             }
         }
         Body::TaskChanged { id, status, assignee, note, edit, by } => {
+            if let (Some("claimed"), Some(t)) = (status.as_deref(), s.tasks.get(id)) {
+                if let Some(h) = t.holder() {
+                    plan_arrival(s, idx, h, &t.resources, now, &mut out);
+                }
+            }
             // whoever holds the task hears what another did to it
             if let Some((t, holder)) = s.tasks.get(id).and_then(|t| t.holder().map(|h| (t, h))).filter(|(_, h)| by != "system" && by != "reactor" && !s.same_family(h, by) && live(s, h)) {
                 let ended = status.as_deref().filter(|st| ["done", "cancelled"].contains(st));

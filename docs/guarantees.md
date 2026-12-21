@@ -70,8 +70,9 @@ real table, some of them claims written past the usual check, are checked after 
 
 When a session changes a file's exports or routes, State tells each live session linked to that
 file (it reads, edits, claims or plans to change it) or to a file that depends on it directly,
-except the author and its own subagents. A claim links while it lives, a plan while its session is
-active, and reads and edits for two hours. What is proved runs in State: how a session's work
+except the author and its own subagents. A claim links while it lives, a plan (what
+it said it will change, or a task it claimed that names the file) while its session is active or
+waits for its subagents, and reads and edits for two hours. What is proved runs in State: how a session's work
 links it to a file (with the claims it holds read from the lock table itself), whether those links
 reach the change, whether it is told, and which sessions are one family: two are exactly when
 their kinds and top-level sessions are. What else feeds them, the import graph and State's record

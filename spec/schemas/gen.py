@@ -168,7 +168,7 @@ AGENT = obj(
 )
 DENIED = obj({"resource": S, "held_by": S, "claim": S, "mode": S, "reason": S, "expires_in_min": I, "renewed_while_active": B})
 CLAIM_RESULT = {"oneOf": [
-    obj({"granted": {"const": True}, "claims": arr(), "expires_in_s": I, "lease": B, "notes": arr()}, {"advisory": arr(), "note": S}),
+    obj({"granted": {"const": True}, "claims": arr(), "expires_in_s": I, "lease": B, "notes": arr()}, {"advisory": arr(), "note": S, "about": arr()}),
     obj({"granted": {"const": False}, "denied": arr(DENIED), "next": S}),
 ]}
 TEXT = obj({"text": S})
@@ -196,7 +196,7 @@ METHODS = {
     "workspaces": m(result=arr(obj({"key": S, "name": S, "version": I, "default": B}, {"url": opt(S)}))),
     "agent.whoami": m(result=obj({"agent": S}), caller=True),
     "agents.list": m(result=arr(AGENT)),
-    "intent.set": m({"text": S}, {"resources": LIST}, obj({"ok": {"const": True}, "notes": arr()}), caller=True),
+    "intent.set": m({"text": S}, {"resources": LIST}, obj({"ok": {"const": True}, "notes": arr()}, {"about": arr()}), caller=True),
     "mcp.closed": m(result=obj({"ended": B}), caller=True),
     # claims
     "claim.acquire": m({"resources": LIST}, {"mode": {"enum": ["exclusive", "shared"]}, "ttl_s": I, "reason": S, "force": B, "retry": ANY}, CLAIM_RESULT, caller=True),
@@ -205,7 +205,7 @@ METHODS = {
     # tasks
     "task.create": m({"title": S}, {"detail": S, "assignee": S, "deps": LIST, "resources": LIST, "note": S, "idem": S}, obj({"id": opt(S), "duplicate": B}), caller=True),
     "task.claim": m({"id": S}, None, {"oneOf": [
-        obj({"claimed": {"const": True}, **TASK_FULL[0]}, TASK_FULL[1]),
+        obj({"claimed": {"const": True}, **TASK_FULL[0]}, {**TASK_FULL[1], "about": arr()}),
         obj({"claimed": {"const": False}, "reason": S}, {"open": arr(obj({"id": S, "title": S}))}),
     ]}, caller=True),
     "task.update": m({"id": S}, {"status": {"enum": ["open", "claimed", "done", "cancelled", "blocked"]}, "assignee": S, "note": S, "title": S, "detail": S, "deps": LIST, "resources": LIST},
