@@ -816,7 +816,9 @@ copy or in one without that export: its code may use it. A change that was stash
   nothing of the recipient MUST NOT be sent as `high` and MUST NOT open a `dependency` conflict.
 - **[G-ROUTE-5]** News names as removed or changed only what the author removed or changed, never
   what the recipient's copy has and the author's does not. News of a change in another worktree
-  MUST NOT ask the recipient to match it now: it says that the change is not in its copy.
+  MUST NOT ask the recipient to match it now: it says that the change is not in its copy. News of
+  many changed exports MAY name some of them, those that ask something of the recipient's file first,
+  and MUST then say how many more there are.
 - **[G-ROUTE-6]** When a change, or an export in it, is taken back (edited back by anyone in that
   copy, or undone through git on the branch it was made on), an agent that has not seen the news of
   it MUST NOT get it any more, an agent that has is told (kind `contract_undone`, or

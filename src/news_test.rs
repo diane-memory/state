@@ -643,3 +643,20 @@ fn the_map_shows_the_change_that_stands() {
     let map = f.engine.read(|s| crate::view::impact(&f.engine.index, s, &Default::default())).to_string();
     assert!(map.contains("is now `export function login(a, b)`"), "{map}");
 }
+
+/// A rewrite of a large file is told short, with what the reader's file uses first: a line that is
+/// cut off for its length tells nothing.
+#[test]
+fn news_of_many_changes_starts_with_what_the_file_uses() {
+    let f = shop("many");
+    let api = |of: &str| (10..99).map(|i| format!("export function a_function_with_a_name_{i}({of}) {{}}\n")).collect::<String>();
+    std::fs::write(Path::new(&f.a).join("src/api.ts"), api("id: string")).unwrap();
+    commit(&f.a, "many");
+    edit(&f, "near", &f.a, "src/use.ts", "import { a_function_with_a_name_87 } from './api';\na_function_with_a_name_87('');\n");
+    edit(&f, "ab", &f.a, "src/api.ts", &api("id: string, tenant: string"));
+    let n = news(&f, "near");
+    assert!(n.len() == 1 && n[0].1.contains("a_function_with_a_name_87(id: string, tenant: string)") && n[0].1.contains("and 77 more") && n[0].1.ends_with("update it to match."), "{n:?}");
+    prompt(&f, "near", &f.a);
+    edit(&f, "ab", &f.a, "src/api.ts", &api("id: string"));
+    assert!(news(&f, "near").iter().all(|n| n.1.len() < 2500), "{:?}", news(&f, "near"));
+}

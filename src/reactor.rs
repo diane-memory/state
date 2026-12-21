@@ -1051,7 +1051,16 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     }
     let diff = match moved_to(idx, res, cc) {
         Some(to) => format!("the file is gone, and {} exports all it did", short(&to)),
-        None => summarize_diff(&removed, &added),
+        None => {
+            // (which of them the recipient's file uses says more than their order)
+            let mut parts = diff_lines(&removed, &added);
+            if parts.len() > MAX_LINES {
+                let names: Vec<&str> = asks.iter().flat_map(|a| &a.users).map(|u| u.trim_start_matches("impl ").trim_end_matches(['(', '{'])).collect();
+                let word = |c: char| c.is_alphanumeric() || c == '_';
+                parts.sort_by_key(|p| !names.iter().any(|n| if n.starts_with('/') { p.contains(n) } else { p.split(|c| !word(c)).any(|w| w == *n) }));
+            }
+            first_lines(parts)
+        }
     };
     let by = cc.agent.as_deref().map(|a| s.agent_label(a)).unwrap_or("someone".into());
     let branch = branch_now(s, res, cc);
@@ -1236,7 +1245,7 @@ fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, taken: Vec
             // in the same folder, code adapted to the change is broken now
             let severity = if !back.is_empty() && same_copy(s, cc, a) { "high" } else { "info" };
             back.extend(gone);
-            out.push(notify(a, "contract_undone", severity, format!("{by}'s change to the public API of {} {} was taken back: {}. If you adapted code to it, adapt it back.", short(res), branch_of(s, cc.worktree.as_deref()), back.join("; ")), vec![res.to_string()], format!("undone:{}", cc.key(res))));
+            out.push(notify(a, "contract_undone", severity, format!("{by}'s change to the public API of {} {} was taken back: {}. If you adapted code to it, adapt it back.", short(res), branch_of(s, cc.worktree.as_deref()), first_lines(back)), vec![res.to_string()], format!("undone:{}", cc.key(res))));
         }
         if let Some(c) = s.open_conflict_by_key(&format!("dep:{res}:{a}")).filter(|c| c.agents.first() == cc.agent.as_ref()) {
             let dep = c.resources.get(1).unwrap_or(&c.resources[0]);
@@ -1263,6 +1272,23 @@ fn wt_name(p: &str) -> String {
 /// Compact human/agent-readable diff of two export surfaces: lines about the same thing are paired,
 /// and of a type only the fields that changed are shown.
 pub fn summarize_diff(removed: &[String], added: &[String]) -> String {
+    let parts = diff_lines(removed, added);
+    if parts.is_empty() { "export surface changed".into() } else { parts.join("; ") }
+}
+
+/// How many lines of a change its news names.
+const MAX_LINES: usize = 12;
+
+fn first_lines(mut parts: Vec<String>) -> String {
+    let more = parts.len().saturating_sub(MAX_LINES);
+    if more > 0 {
+        parts.truncate(MAX_LINES);
+        parts.push(format!("and {more} more"));
+    }
+    parts.join("; ")
+}
+
+fn diff_lines(removed: &[String], added: &[String]) -> Vec<String> {
     use crate::contracts::{same_thing, shape};
     let mut parts = Vec::new();
     let mut used = BTreeSet::new();
@@ -1294,11 +1320,7 @@ pub fn summarize_diff(removed: &[String], added: &[String]) -> String {
         Some((route, is)) => format!("{route} answers `{}` now", clip(is, 90)),
         None => format!("added `{}`", clip(a, 90)),
     }));
-    if parts.is_empty() {
-        "export surface changed".into()
-    } else {
-        parts.join("; ")
-    }
+    parts
 }
 
 
