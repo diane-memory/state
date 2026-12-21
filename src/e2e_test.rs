@@ -1050,7 +1050,7 @@ fn a_humans_decision_reaches_agents_on_their_next_step() {
     hook(e, "codex", "s-codex", &f.u, read("r1"));
     crate::rpc::call(e, "decision.record", &json!({"kind": "human", "title": "DELETE answers 200 with the deleted record", "rationale": "the web app shows what it removed"})).unwrap();
     let out = hook(e, "codex", "s-codex", &f.u, read("r2"));
-    assert!(out.contains("[act] Your human decided: DELETE answers 200"), "{out}");
+    assert!(out.contains("[act] Your human decided: \\\"DELETE answers 200"), "{out}");
     // an agent's decision does not interrupt the others
     crate::rpc::call(e, "decision.record", &json!({"agent": crate::hooks::agent_id("claude", "s-claude"), "title": "Use tabs in the client"})).unwrap();
     let out = hook(e, "codex", "s-codex", &f.u, read("r3"));

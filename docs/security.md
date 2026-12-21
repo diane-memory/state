@@ -6,7 +6,7 @@ State on one machine keeps the human's powers behind a key, and redacts secrets 
 
 The local daemon listens on loopback only, and agents and the human reach the same port. Some
 actions belong to the human: pausing, resuming or waking an agent, freezing files, snoozing the
-attention list, changing a decision's status, issuing tokens, and speaking as "human" or
+attention list, changing a decision's status or replacing a human's decision, issuing tokens, and speaking as "human" or
 "supervisor". Those need the operator key.
 
 - **The key** is a random secret in `$STATE_DIR/operator.token`, made on first start with mode

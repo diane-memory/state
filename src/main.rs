@@ -102,6 +102,8 @@ mod deadlock_test;
 mod watch_test;
 #[cfg(test)]
 mod wakes_test;
+#[cfg(test)]
+mod knowledge_test;
 
 use std::io::Read;
 

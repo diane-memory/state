@@ -337,7 +337,7 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
             let mut res = if m == "decision.status" && name == "state_resolve" && !ctx.operator {
                 // decisions are the human's to revoke: say so instead of calling a method the
                 // agent may not use (spec MCP-6)
-                Err(format!("{} is a decision: only the human changes decisions. Ask them with state_tell (to: \"human\"), saying which decision and why.", p["id"].as_str().unwrap_or("this")))
+                Err(crate::rpc::only_the_human(p["id"].as_str().unwrap_or("this")))
             } else {
                 call(&m, p.clone(), if m == "state.wait" { 60_000 } else { 5_000 })
             };

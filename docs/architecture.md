@@ -75,8 +75,9 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that read, claim, plan or edit the file itself (an edit only from another copy), never the author's own session or subagents; the diff is computed against the recipient's version; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for, and an `[fyi]` without a conflict when it only adds to the API (`contracts.rs`); `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
-| decision with the same `topic` but a different `choice` | `contradiction` conflict |
-| decision `supersedes` / withdrawn | the old one → superseded; notes `derived_from` it → `invalid` |
+| decision with the same `topic` but a different `choice` | `contradiction` conflict; each author is told both ids and how to close the one that loses |
+| decision `supersedes` / withdrawn | the old one → superseded, its author is told, a `contradiction` it was part of closes; notes `derived_from` it → `invalid`. A human's decision is changed by the human only |
+| decision without a scope | told to the agents in its author's repository (outside one: in the same folder); a human's, to everyone |
 | task completed / cancelled | dependents are unblocked, and agents without a task of their own are told / `broken_dependency` conflict |
 | agent ended or quiet past the lease | its claimed tasks go back to the backlog |
 | session ended | its claims are released |

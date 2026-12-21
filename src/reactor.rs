@@ -5,6 +5,7 @@
 use crate::engine::{short, OVERLAP_WINDOW};
 use crate::index::Index;
 use crate::model::*;
+use crate::words::quote;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn notify(agent: &str, kind: &str, severity: &str, text: String, refs: Vec<String>, key: String) -> Body {
@@ -111,6 +112,45 @@ pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &
         }
     }
     out
+}
+
+/// Whom a decision concerns: the agents whose work it governs. One that names no files concerns
+/// everyone its author works with; a human's, everyone.
+fn audience(s: &State, idx: &Index, d: &Decision, now: Ms) -> BTreeSet<String> {
+    let mut who: BTreeSet<String> = BTreeSet::new();
+    if d.scope.is_empty() {
+        let by = s.agents.get(&d.by);
+        let (repo, cwd) = (by.and_then(|a| a.repo.as_ref()), by.map(|a| a.cwd.as_str()).unwrap_or(""));
+        // outside a repository, agents work together when their folder is the same or inside
+        let inside = |a: &str, b: &str| std::path::Path::new(a).starts_with(b);
+        let with = |a: &Agent| a.repo.as_ref() == repo && (repo.is_some() || inside(&a.cwd, cwd) || inside(cwd, &a.cwd));
+        who.extend(s.active_agents().filter(|a| is_operator(&d.by) || with(a)).map(|a| a.id.clone()));
+    } else {
+        for r in &d.scope {
+            let mut around: BTreeSet<String> = idx.dependents(r).into_iter().map(|x| x.resource).collect();
+            around.extend(idx.dependencies(r).into_iter().map(|x| x.resource));
+            around.insert(r.clone());
+            for x in around {
+                // on the decided file itself anyone counts; around it, only those changing code
+                who.extend(agents_on(s, &x, now - OVERLAP_WINDOW, now).into_iter().filter(|(_, how)| x == *r || *how != "read").map(|(a, _)| a));
+            }
+        }
+    }
+    who.retain(|a| !is_operator(a));
+    who
+}
+
+/// What the author of `mine` hears when `other` chose differently on one topic: whose is whose,
+/// and what settles it, without saying who is right.
+fn disagree(s: &State, mine: &Decision, other: &Decision, topic: &str) -> String {
+    let (m, o, topic) = (format!("{} {}", mine.id, quote(&mine.title)), format!("{} {}", other.id, quote(&other.title)), quote(topic));
+    if mine.by == other.by {
+        format!("Your decisions {o} and {m} disagree on {topic}. If the newer one stands, close the older: state_decide with the same title and supersedes={}.", other.id)
+    } else if is_operator(&other.by) && !is_operator(&mine.by) {
+        format!("Your human decided {o}; your decision {m} says otherwise on {topic}. Theirs stands until they change it: close yours (state_decide with the title of theirs and supersedes={}), or ask them with state_tell (to: \"human\").", mine.id)
+    } else {
+        format!("Your decision {m} and {o} by {} disagree on {topic}. Agree with them (state_tell) on which one stands; then close the other: state_decide with the title that stands and supersedes=<id of the other>.", s.agent_label(&other.by))
+    }
 }
 
 pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
@@ -436,40 +476,28 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     if o.id == d.id || o.status != "active" || o.topic.as_ref() != Some(topic) || Some(&o.id) == d.supersedes.as_ref() {
                         continue;
                     }
-                    if o.choice.is_some() && d.choice.is_some() && o.choice != d.choice {
-                        let key = format!("contra:{}:{}", o.id, d.id);
-                        out.push(conflict(key.clone(), "contradiction", "high", format!("Decisions disagree on {topic}"), format!("\"{}\" vs \"{}\"", o.title, d.title), vec![o.by.clone(), d.by.clone()], d.scope.clone(), vec![o.id.clone(), d.id.clone()]));
-                        for a in [&o.by, &d.by] {
-                            if live(s, a) {
-                                out.push(notify(a, "contradiction", "high", format!("Decision \"{}\" disagrees with \"{}\" ({topic}). Replace one of them (state_decide with supersedes).", d.title, o.title), vec![o.id.clone(), d.id.clone()], format!("c:{key}")));
-                            }
-                        }
+                    let (Some(theirs), Some(choice)) = (&o.choice, &d.choice) else { continue };
+                    if crate::memory::same(theirs, choice) {
+                        continue;
                     }
-                }
-            }
-            // tell the agents whose work the decision governs, not everyone
-            let repo = s.agents.get(&d.by).and_then(|a| a.repo.clone());
-            let mut who: BTreeSet<String> = BTreeSet::new();
-            if d.scope.is_empty() {
-                who.extend(s.active_agents().filter(|a| a.repo == repo || repo.is_none()).map(|a| a.id.clone()));
-            } else {
-                for r in &d.scope {
-                    let mut around: BTreeSet<String> = idx.dependents(r).into_iter().map(|x| x.resource).collect();
-                    around.extend(idx.dependencies(r).into_iter().map(|x| x.resource));
-                    around.insert(r.clone());
-                    for x in around {
-                        // on the decided file itself anyone counts; around it, only those changing code
-                        who.extend(agents_on(s, &x, now - OVERLAP_WINDOW, now).into_iter().filter(|(_, how)| x == *r || *how != "read").map(|(a, _)| a));
+                    let key = format!("contra:{}:{}", o.id, d.id);
+                    out.push(conflict(key.clone(), "contradiction", "high", format!("Decisions disagree on {topic}"), format!("\"{}\" vs \"{}\"", o.title, d.title), vec![o.by.clone(), d.by.clone()], d.scope.clone(), vec![o.id.clone(), d.id.clone()]));
+                    for (mine, other) in [(o, d), (d, o)] {
+                        if live(s, &mine.by) && !(mine.id == o.id && o.by == d.by) {
+                            out.push(notify(&mine.by, "contradiction", "high", disagree(s, mine, other, topic), vec![o.id.clone(), d.id.clone()], format!("c:{key}")));
+                        }
                     }
                 }
             }
             // a human's decision changes work already under way: it goes out on the next step;
             // an agent's waits for the others' next digest
             let sev = if is_operator(&d.by) { "high" } else { "info" };
-            for a in who {
-                if a != d.by && !is_operator(&a) {
-                    let why = if d.rationale.is_empty() { String::new() } else { format!(" ({})", d.rationale) };
-                    let text = if is_operator(&d.by) { format!("Your human decided: {}{why}. It applies to work already done and under way, yours included.", d.title) } else { format!("New decision by {}: {}", s.agent_label(&d.by), d.title) };
+            // the author of the decision this one replaces hears that instead
+            let replaced = d.supersedes.as_ref().and_then(|x| s.decisions.get(x)).filter(|o| o.status == "active").map(|o| o.by.clone());
+            for a in audience(s, idx, d, now) {
+                if a != d.by && Some(&a) != replaced.as_ref() {
+                    let why = if d.rationale.is_empty() { String::new() } else { format!(" (why: {})", quote(&d.rationale)) };
+                    let text = if is_operator(&d.by) { format!("Your human decided: {} ({}){why}. It applies to work already done and under way, yours included.", quote(&d.title), d.id) } else { format!("New decision by {}: {} ({})", s.agent_label(&d.by), quote(&d.title), d.id) };
                     out.push(notify(&a, "decision", sev, text, vec![d.id.clone()], format!("decision:{}", d.id)));
                 }
             }
@@ -478,6 +506,26 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             for m in s.memories.values() {
                 if m.status != "invalid" && m.derived_from.contains(id) {
                     out.push(Body::MemoryStatus { id: m.id.clone(), status: "invalid".into(), reason: format!("it rests on a decision that was {status}"), anchors: None });
+                }
+            }
+            // of two decisions that disagreed one is left
+            for c in s.conflicts.values().filter(|c| c.status == "open" && c.kind == "contradiction" && c.refs.contains(id)) {
+                out.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: format!("{id} was {status}") });
+            }
+            let Some(d) = s.decisions.get(id) else { return out };
+            match by.as_ref().and_then(|b| s.decisions.get(b)) {
+                // its author would go on following it
+                Some(n) if n.by != d.by && ev.actor != d.by && live(s, &d.by) => {
+                    out.push(notify(&d.by, "decision", "high", format!("Your decision {id} {} was replaced by {}: {} ({}).", quote(&d.title), s.agent_label(&n.by), quote(&n.title), n.id), vec![id.clone(), n.id.clone()], format!("decision:{id}")));
+                }
+                Some(_) => {}
+                None => {
+                    let who = by.as_deref().filter(|b| is_operator(b)).map(|_| "your human").unwrap_or("the author");
+                    for a in audience(s, idx, d, now).into_iter().chain([d.by.clone()]).collect::<BTreeSet<_>>() {
+                        if by.as_ref() != Some(&a) && live(s, &a) && !is_operator(&a) {
+                            out.push(notify(&a, "decision", "high", format!("Decision {id} {} no longer holds: {who} marked it {status}.", quote(&d.title)), vec![id.clone()], format!("decision:{id}")));
+                        }
+                    }
                 }
             }
         }

@@ -1067,29 +1067,55 @@ pub fn task_text(engine: &Engine, agent: &str) -> String {
     })
 }
 
+/// Why an agent may not change a decision: the same answer whichever way it tried.
+pub fn only_the_human(id: &str) -> String {
+    format!("{id} is a decision: only the human changes decisions. Ask them with state_tell (to: \"human\"), saying which decision and why.")
+}
+
 fn decision_record(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
     let supersedes = ps(p, "supersedes").map(|s| s.to_string());
-    if let Some(x) = &supersedes {
-        if !engine.read(|s| s.decisions.contains_key(x)) {
-            return Err(format!("no decision {x}"));
+    let old = match &supersedes {
+        Some(x) => Some(engine.read(|s| s.decisions.get(x).map(|d| (d.status.clone(), d.by.clone()))).ok_or_else(|| format!("no decision {x}"))?),
+        None => None,
+    };
+    if let (Some(x), Some((_, by))) = (&supersedes, &old) {
+        if crate::reactor::is_operator(by) && !crate::reactor::is_operator(&agent) {
+            return Err(only_the_human(x).replace("is a decision", "is your human's decision"));
         }
     }
     let title = req(p, "title")?.to_string();
-    // the same decision recorded twice (e.g. by the slow path and by the agent) is one decision
-    let dup = engine.read(|s| {
-        s.decisions.values().find(|d| d.status == "active" && memory::fingerprint(&d.title, "") == memory::fingerprint(&title, "")).map(|d| d.id.clone())
+    let topic = ps(p, "topic").map(|s| s.trim().to_lowercase());
+    let choice = ps(p, "choice").map(|s| s.to_string());
+    let scope = res_list(engine, &agent, p, "scope");
+    // the same decision recorded twice (e.g. by the slow path and by the agent) is one decision;
+    // with another topic, choice or scope it says something the first one does not
+    let standing = engine.read(|s| {
+        let says = |d: &Decision| {
+            memory::same(&d.title, &title)
+                && (topic.is_none() || d.topic == topic)
+                && choice.as_ref().map(|c| d.choice.as_ref().is_some_and(|o| memory::same(o, c))).unwrap_or(true)
+                && scope.iter().all(|r| d.scope.contains(r))
+        };
+        s.decisions.values().find(|d| d.status == "active" && Some(&d.id) != supersedes.as_ref() && says(d)).map(|d| d.id.clone())
     });
-    if let Some(id) = dup {
+    if let Some(id) = standing {
+        // the winner of a disagreement, recorded before: it stands, and the other one goes
+        if let (Some(x), Some((status, _))) = (&supersedes, &old) {
+            if status == "active" {
+                engine.commit(&agent, None, vec![Body::DecisionStatus { id: x.clone(), status: "superseded".into(), by: Some(id.clone()) }])?;
+            }
+            return Ok(json!({"id": id, "duplicate": true, "superseded": x}));
+        }
         return Ok(json!({"id": id, "duplicate": true}));
     }
     let d = Decision {
         id: String::new(),
         title,
         rationale: ps(p, "rationale").unwrap_or("").to_string(),
-        topic: ps(p, "topic").map(|s| s.to_lowercase()),
-        choice: ps(p, "choice").map(|s| s.to_string()),
-        scope: res_list(engine, &agent, p, "scope"),
+        topic,
+        choice,
+        scope,
         evidence: list(p, "evidence"),
         status: "active".into(),
         supersedes,

@@ -108,6 +108,35 @@ def decision_statuses(srv):
 
 
 @check("M-DEC-1")
+def one_letter_makes_another_decision(srv):
+    a, b = srv.agent(), srv.agent()
+    topic, w = srv.uniq("catalyst"), srv.uniq("reactor")
+    x = srv.ok("decision.record", {"title": f"Use catalyst X in {w}", "topic": topic, "choice": "X"}, a)["id"]
+    r = srv.ok("decision.record", {"title": f"Use catalyst Y in {w}", "topic": topic, "choice": "Y"}, b)
+    expect(r["id"] != x and not r.get("duplicate"), f"two decisions became one: {r}")
+    # the one that stands is there already: recorded again with the other's id, it closes the other
+    r2 = srv.ok("decision.record", {"title": f"Use catalyst Y in {w}", "supersedes": x}, b)
+    st = srv.snapshot()["state"]
+    expect(r2["id"] == r["id"] and r2.get("superseded") == x, f"{r2}")
+    expect(st["decisions"][x]["status"] == "superseded" and st["decisions"][r["id"]]["status"] == "active", f"{st['decisions'][x]}")
+    left = [c for c in st["conflicts"].values() if c["kind"] == "contradiction" and x in c["refs"] and c["status"] == "open"]
+    expect(not left, f"the disagreement outlived one of its sides: {left}")
+
+
+@check("M-DEC-3")
+def the_humans_decision_is_the_humans(srv):
+    op, a = Operator(srv), srv.agent()
+    d = srv.ok("decision.record", {"title": srv.uniq("Never delete data without a backup")}, op)["id"]
+    before = srv.version()
+    r = srv.rpc("decision.record", {"title": srv.uniq("Deleting is fine"), "supersedes": d}, a, validate=False)
+    kinds = [e["body"]["type"] for e in srv.events_since(before)]
+    expect(r.status == 400 and not [k for k in kinds if k.startswith("decision")], f"an agent replaced the human's decision: {r!r} {kinds}")
+    expect(srv.snapshot()["state"]["decisions"][d]["status"] == "active", "the human's decision changed")
+    srv.ok("decision.record", {"title": srv.uniq("Backups are automatic now"), "supersedes": d}, op)
+    expect(srv.snapshot()["state"]["decisions"][d]["status"] == "superseded", "an operator could not replace it")
+
+
+@check("M-DEC-1")
 def superseding_and_contradicting(srv):
     a, b = srv.agent(), srv.agent()
     topic = srv.uniq("cache")
