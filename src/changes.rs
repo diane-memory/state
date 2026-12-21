@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// An author who comes back to a file after this long starts another change.
 pub const CHANGE_WINDOW: i64 = 2 * 3600_000;
+/// How many lines of versions in between a change keeps, next to those of the last edit.
+const MAX_UNDONE: usize = 200;
 
 /// What one author changed in the public API of a file, in one copy of it. `removed` and `added`
 /// are the difference between the version before the first edit and the last one.
@@ -116,8 +118,16 @@ impl ContractChange {
         removed.extend(e.removed.iter().filter(|l| !p.added.contains(l) && !removed.contains(l)).cloned().collect::<Vec<_>>());
         added.extend(e.added.iter().filter(|l| !p.removed.contains(l) && !added.contains(l)).cloned().collect::<Vec<_>>());
         let since = removed.iter().chain(&added).map(|l| (l.clone(), p.since.get(l).copied().unwrap_or(if p.removed.contains(l) || p.added.contains(l) { p.seq } else { e.seq }))).collect();
+        let since: BTreeMap<String, u64> = since;
         let mut undone = p.undone;
-        undone.retain(|l, _| !removed.contains(l) && !added.contains(l));
+        undone.retain(|l, _| !since.contains_key(l));
+        // (a file written anew again and again leaves a version of every line each time)
+        if undone.len() > MAX_UNDONE {
+            let mut ends: Vec<u64> = undone.values().map(|u| u.to).collect();
+            ends.sort_unstable();
+            let old = ends[ends.len() - MAX_UNDONE];
+            undone.retain(|_, u| u.to > old);
+        }
         for (lines, by, back) in [(&p.removed, e.added, true), (&p.added, e.removed, false)] {
             undone.extend(lines.iter().filter(|l| by.contains(l)).map(|l| (l.clone(), Undone { from: p.since.get(l).copied().unwrap_or(p.seq), to: e.seq, back })));
         }
@@ -155,6 +165,24 @@ impl ContractChange {
     /// Whether anything is left of the change (its author may have taken it all back).
     pub fn stands(&self) -> bool {
         !self.removed.is_empty() || !self.added.is_empty()
+    }
+
+    /// The change as (removed, added) when the changed copy has the exports `now`, for an agent
+    /// that may have built on any version it was told of: the lines that are not there any more,
+    /// and what is there in their place, whoever made it.
+    pub fn as_it_is(&self, now: &BTreeSet<String>, agent: &str) -> (Vec<String>, Vec<String>) {
+        let told = self.told_up_to(agent).unwrap_or(0);
+        // of the versions in between, the last it was told of
+        let mut last: BTreeMap<&str, (&String, u64)> = BTreeMap::new();
+        for (l, u) in self.undone.iter().filter(|(l, u)| u.from <= told && !now.contains(*l)) {
+            let at = last.entry(subject(l)).or_insert((l, u.to));
+            if u.to > at.1 {
+                *at = (l, u.to);
+            }
+        }
+        let gone = self.removed.iter().chain(&self.added).filter(|l| !now.contains(*l) && !last.contains_key(subject(l))).chain(last.values().map(|(l, _)| *l));
+        let about: BTreeSet<&str> = self.removed.iter().chain(&self.added).chain(self.undone.keys()).map(|l| subject(l)).collect();
+        (gone.cloned().collect(), now.iter().filter(|l| about.contains(subject(l)) && !self.removed.contains(l)).cloned().collect())
     }
 
     /// The exports that the last edit brought back to where they were before the change: their
@@ -200,7 +228,10 @@ impl ContractChange {
             by.entry(subject(l)).or_default().1.push(l);
         }
         let when = |l: &String| self.since.get(l).copied().or_else(|| self.undone.get(l).map(|u| u.to)).unwrap_or(0);
-        let known = |l: &String, u: &Undone| !u.back && mine.map_or(after.is_some_and(|t| u.from <= t && t < u.to), |m| m.contains(l));
+        // (a copy without the export at all: code written ahead for what it heard of)
+        let lacks = |what: &str| mine.is_none_or(|m| !m.iter().any(|l| subject(l) == what));
+        let heard = |l: &String| after.is_some_and(|t| self.undone.get(l).is_some_and(|u| !u.back && u.from <= t && t < u.to));
+        let known = |l: &String, u: &Undone| !u.back && (mine.is_some_and(|m| m.contains(l)) || heard(l) && lacks(subject(l)));
         let mut between: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
         for (l, _) in self.undone.iter().filter(|(l, u)| known(l, u)) {
             between.entry(subject(l)).or_default().push(l);
@@ -231,7 +262,7 @@ impl ContractChange {
                 }
                 let had = gone.iter().any(|l| mine.contains(*l));
                 if !mine.iter().any(|l| subject(l) == what) {
-                    gone.clear();
+                    gone.retain(|l| heard(l));
                 } else if had {
                     gone.retain(|l| mine.contains(*l));
                 } else if new.is_empty() && now.map(|n| n.iter().any(|l| subject(l) == what)).unwrap_or(false) || !new.is_empty() && new.iter().all(|l| mine.contains(*l)) {

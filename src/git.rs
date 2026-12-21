@@ -524,7 +524,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
                 out.extend(gone);
             }
         }
-        out.extend(check_dependents(engine, info, &res, None));
+        out.extend(check_dependents(engine, info, &res));
         return out;
     }
     if let Some(agent) = agent {
@@ -560,7 +560,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             change = Some(body).filter(|b| !matches!(b, Body::ContractChanged { removed, added, .. } if removed.is_empty() && added.is_empty()));
         }
     }
-    let checked = check_dependents(engine, info, &res, change.as_ref());
+    let checked = check_dependents(engine, info, &res);
     out.extend(change);
     out.extend(checked);
     out
@@ -575,10 +575,11 @@ fn is_test(rel: &str) -> bool {
 
 /// This file is one side of open dependency conflicts in this worktree: check the text of the
 /// dependent file against each contract change and log the verdict (only when it changed since the
-/// last check). `edit`: the change of this file's API that is about to be logged.
-fn check_dependents(engine: &Engine, info: &GitInfo, res: &str, edit: Option<&Body>) -> Vec<Body> {
+/// last check).
+fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
     use crate::contracts::{asks, check, names, Uses};
-    let open: Vec<(String, String, Vec<String>, ContractChange, Option<String>)> = engine.read(|s| {
+    type Open = (String, String, Vec<String>, ContractChange, Option<BTreeSet<String>>, Option<String>);
+    let open: Vec<Open> = engine.read(|s| {
         s.conflicts
             .values()
             .filter(|c| c.status == "open" && c.kind == "dependency" && c.resources.len() == 2 && c.resources.iter().any(|r| r == res))
@@ -588,22 +589,24 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str, edit: Option<&Bo
                 if s.agents.get(&agent).and_then(|a| a.worktree.as_deref()) != Some(info.toplevel.as_str()) {
                     return None;
                 }
-                let mut cc = s.changes_of(&c.resources[0]).find(|cc| cc.agent == c.agents.first().cloned())?.clone();
-                if let Some(Body::ContractChanged { agent, worktree, removed, added, contract, exports, .. }) = edit.filter(|_| c.resources[0] == res) {
-                    if *agent == cc.agent {
-                        let edit = crate::changes::Edit { agent, worktree, branch: &info.branch, ts: now_ms(), seq: s.version + 1, removed, added, contract, exports };
-                        cc = crate::changes::record(vec![cc], &edit).0;
-                    }
-                }
-                Some((c.id.clone(), agent, c.resources.clone(), cc, c.check.clone()))
+                let cc = s.changes_of(&c.resources[0]).find(|cc| cc.agent == c.agents.first().cloned())?;
+                Some((c.id.clone(), agent, c.resources.clone(), cc.clone(), crate::reactor::changed_copy(s, &c.resources[0], cc), c.check.clone()))
             })
             .collect()
     });
     let mut out = Vec::new();
-    for (id, agent, sides, cc, last) in open {
+    for (id, agent, sides, mut cc, now, last) in open {
         let (changed, dep) = (&sides[0], &sides[1]);
         let rel = |r: &str| r.strip_prefix(&file_res(&info.repo, "")).unwrap_or(r).to_string();
         let source = rel(changed);
+        // what the change is by now: its author or another may have gone on, in the edit that is
+        // being looked at too (the index has it, the log not yet)
+        let here = cc.worktree.as_deref() == Some(info.toplevel.as_str());
+        let now = if here { engine.index.read().unwrap().get(changed, &info.toplevel).map(|f| f.exports.clone()) } else { now };
+        if let Some(now) = now.filter(|_| !cc.removed.iter().chain(&cc.added).any(|l| l.starts_with("api#"))) {
+            (cc.removed, cc.added) = cc.as_it_is(&now, &agent);
+            cc.exports = now.into_iter().collect();
+        }
         let asks = asks(&cc.removed, &cc.added, &cc.exports);
         let (mine, file, imports, linked) = {
             let idx = engine.index.read().unwrap();
@@ -618,7 +621,7 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str, edit: Option<&Bo
         };
         let linked = linked || engine.read(|s| s.edges.iter().any(|e| e.from == *dep && e.to == *changed));
         // the copy came to have the change (a pull, a merge)
-        let pulled = cc.worktree.as_deref() != Some(info.toplevel.as_str()) && match &mine {
+        let pulled = !here && match &mine {
             Some(f) => cc.added.iter().all(|l| f.exports.contains(l)) && !cc.removed.iter().any(|l| f.exports.contains(l)),
             None => cc.exports.is_empty(),
         };

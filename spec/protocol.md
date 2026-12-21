@@ -774,8 +774,8 @@ have, in that version or a later one, and that still stands in the changed copy.
 already told of as another author's change (the same work, squashed or copied to another branch) are
 no news, unless they are now in the agent's own copy and were not then. An export that the change
 brought or changed and then changed again or took out counts as changed or removed for an agent
-whose copy has that version in between, or that has seen the news of it in the changed copy: its
-code may use it. A change that was stashed still stands.
+whose copy has that version in between, or that has seen the news of it and works in the changed
+copy or in one without that export: its code may use it. A change that was stashed still stands.
 
 - **[G-ROUTE-1]** When `contract_changed` is appended, the server MUST notify an agent exactly when
   all of these hold: it is not the author, nor a member of its session family unless the two work
@@ -816,17 +816,19 @@ code may use it. A change that was stashed still stands.
   copy, or undone through git on the branch it was made on), an agent that has not seen the news of
   it MUST NOT get it any more, an agent that has is told (kind `contract_undone`, or
   `contract_changed` when what it had heard of or has in its copy is gone, which may ask something
-  of its code), and the `dependency` conflict it opened is resolved unless that does. News an agent
-  has not seen is also withdrawn when its own copy gets the change.
+  of its code), and the `dependency` conflict it opened is resolved, unless that does and somebody
+  has edited the dependent file since. News an agent has not seen is also withdrawn when its own
+  copy gets the change.
 - **[G-ROUTE-7]** A file that does not parse as a whole (half-written, or with conflict markers in
   it) has removed none of its exports, also when the server starts and finds it so; a change that is
   not committed when the server starts is no new one.
 - **[G-ROUTE-8]** The machine that holds the dependent file of an open `dependency` conflict MUST
   check it after every edit of that file, and of the changed file, in that copy
-  (`conflict_checked`), and an `ok` MUST resolve the conflict. It is `ok` when the file gives what
-  the change asks (names the new field, calls the function with the arguments it takes) and no
-  longer uses what is gone, when it uses nothing of what changed, when it no longer depends on
-  the changed file, and, where the text cannot show it, when its copy came to have the change.
+  (`conflict_checked`), against the API as it is then, whoever changed it last, and an `ok` MUST
+  resolve the conflict. It is `ok` when the file gives what the change asks (names the new field,
+  calls the function with the arguments it takes) and no longer uses what is gone, when it uses
+  nothing of what changed, when it no longer depends on the changed file, and, where the text cannot
+  show it, when its copy came to have the change.
 - **[G-ROUTE-9]** A file that takes a name from a file that re-exports it (`export … from`, an
   imported name exported again, a name a Python module imported, `pub use`) depends directly
   on the file that defines the name, however many re-exporting files are in between. It MUST NOT

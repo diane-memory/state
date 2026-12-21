@@ -530,3 +530,58 @@ fn a_file_that_is_written_again_has_its_api_back() {
     assert!(n.len() == 1 && n[0].1.contains("`export function login(a)` is as it was"), "{n:?}");
     assert_eq!(problems(&f), 0);
 }
+
+/// Code written in another copy for what an agent heard of there: it may not have it yet.
+#[test]
+fn code_written_ahead_for_an_addition_hears_that_it_changed() {
+    let f = shop("ahead");
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function send(to) {{}}\n"));
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login, send } from './api';\nlogin(2);\nsend(1);\n");
+    assert_eq!((told(&f, "ua").len(), news(&f, "ua")), (1, vec![]));
+    edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function send(to, body) {{}}\n"));
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("`export function send(to)` is now `export function send(to, body)`"), "{n:?}");
+}
+
+/// The problem a change made ends with the change for a file nobody had adapted, and stays for one
+/// that somebody had.
+#[test]
+fn the_problem_of_a_change_ends_with_it_unless_the_code_was_adapted() {
+    for (adapted, open) in [(false, 0), (true, 1)] {
+        let f = shop(&format!("problem-{adapted}"));
+        for wt in [&f.a, &f.u] {
+            std::fs::write(Path::new(wt).join("src/api.py"), "def login(a):\n    pass\n\nclass User:\n    name: str\n").unwrap();
+            std::fs::write(Path::new(wt).join("src/__init__.py"), "").unwrap();
+        }
+        commit(&f.a, "python");
+        commit(&f.u, "python");
+        let code = "from src.api import User, login\nlogin(1)\nUser().name\n";
+        edit(&f, "near", &f.a, "src/user.py", code);
+        edit(&f, "ua", &f.u, "src/user.py", code);
+        edit(&f, "ab", &f.a, "src/api.py", "def login(a, b):\n    pass\n\nclass User:\n    title: str\n");
+        assert_eq!(problems(&f), 2);
+        prompt(&f, "ua", &f.u);
+        prompt(&f, "near", &f.a);
+        if adapted {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            edit(&f, "near", &f.a, "src/user.py", "from src.api import User, login\nlogin(1, b=2)\nUser().title\n");
+        }
+        edit(&f, "ab", &f.a, "src/api.py", "def login(a):\n    pass\n\nclass User:\n    name: str\n");
+        let what: Vec<String> = f.engine.read(|s| s.conflicts.values().filter(|c| c.kind == "dependency").map(|c| format!("{} {} {:?} {:?}", c.status, c.title, c.check, c.resolution)).collect());
+        assert_eq!(problems(&f), open, "adapted: {adapted}: {what:#?}");
+    }
+}
+
+/// What State says of the dependent file is about the API as it is, whoever changed it last.
+#[test]
+fn a_check_is_against_the_api_as_it_is() {
+    let f = shop("check-now");
+    edit(&f, "near", &f.a, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    edit(&f, "ac", &f.a, "src/api.ts", "export function login(a, b, c) {}\nexport function list() {}\n");
+    let checks = || f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id("near") && n.kind == "check").map(|n| n.text.clone()).collect::<Vec<_>>());
+    assert!(checks().last().is_some_and(|t| t.contains("it takes 3")), "{:?}", checks());
+    edit(&f, "near", &f.a, "src/use.ts", "import { login } from './api';\nlogin(2, 3, 4);\n");
+    assert_eq!(problems(&f), 0, "{:?}", checks());
+}

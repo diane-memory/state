@@ -931,17 +931,17 @@ fn same_copy(s: &State, cc: &ContractChange, recipient: &str) -> bool {
     cc.worktree.is_some() && s.agents.get(recipient).and_then(|a| a.worktree.as_ref()) == cc.worktree.as_ref()
 }
 
+/// The exports of the changed copy today, unless another branch is checked out there now: the
+/// change is still on the one it was made on.
+pub(crate) fn changed_copy(s: &State, res: &str, cc: &ContractChange) -> Option<BTreeSet<String>> {
+    let w = cc.worktree.as_ref().filter(|w| cc.branch.is_empty() || s.worktrees.get(*w).map(|w| w.branch == cc.branch).unwrap_or(true))?;
+    let f = s.files.get(res)?.get(w).filter(|f| f.contract.is_none() || !f.exports.is_empty())?;
+    Some(f.exports.iter().cloned().collect())
+}
+
 /// What of the change `recipient` does not have (`ContractChange::news`), as (removed, added).
 fn news_to(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &str, after: Option<Seq>) -> (Vec<String>, Vec<String>) {
-    // the changed copy today, unless another branch is checked out there now: the change is still
-    // on the one it was made on
-    let now: Option<BTreeSet<String>> = cc
-        .worktree
-        .as_ref()
-        .filter(|w| cc.branch.is_empty() || s.worktrees.get(*w).map(|w| w.branch == cc.branch).unwrap_or(true))
-        .and_then(|w| s.files.get(res)?.get(w))
-        .filter(|f| f.contract.is_none() || !f.exports.is_empty())
-        .map(|f| f.exports.iter().cloned().collect());
+    let now = changed_copy(s, res, cc);
     // a machine that withholds its API sends fingerprints of the lines: compare like with like
     let hidden = |l: &String| l.starts_with("api#");
     let withheld = cc.removed.iter().chain(&cc.added).any(hidden);
@@ -1206,7 +1206,8 @@ fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, taken: Vec
         let told = |l: &str| said && (same_copy(s, cc, a) || left.0.iter().chain(&left.1).any(|x| subject(x) == subject(l)));
         let knew = |l: &str, came: u64| cc.heard_up_to(a).is_some_and(|t| came <= t) && !told(l);
         let (mut back, mut gone) = (Vec::new(), Vec::new());
-        for (_, l) in taken.iter().filter(|(came, l)| knew(l, *came)) {
+        // (what a route answers goes without saying: it comes and goes with the route)
+        for (_, l) in taken.iter().filter(|(came, l)| knew(l, *came) && !l.starts_with("answer ")) {
             if now.contains(l) {
                 back.push(format!("`{}` is as it was", clip(l, 90)));
             } else if !now.iter().any(|x| subject(x) == subject(l)) {
@@ -1219,8 +1220,14 @@ fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, taken: Vec
             back.extend(gone);
             out.push(notify(a, "contract_undone", severity, format!("{by}'s change to the public API of {} {} was taken back: {}. If you adapted code to it, adapt it back.", short(res), branch_of(s, cc.worktree.as_deref()), back.join("; ")), vec![res.to_string()], format!("undone:{}", cc.key(res))));
         }
-        if nothing || crate::contracts::asks_nothing(&left.0, &left.1, now) {
-            if let Some(c) = s.open_conflict_by_key(&format!("dep:{res}:{a}")).filter(|c| c.agents.first() == cc.agent.as_ref()) {
+        if let Some(c) = s.open_conflict_by_key(&format!("dep:{res}:{a}")).filter(|c| c.agents.first() == cc.agent.as_ref()) {
+            let dep = c.resources.get(1).unwrap_or(&c.resources[0]);
+            let asks = crate::contracts::asks(&left.0, &left.1, now);
+            let asks = if dep == res { asks } else { asked_of(s, idx, res, dep, "imports", a, asks) };
+            // a file nobody has edited there since fits what is there again
+            let place = s.agents.get(a).and_then(|a| a.worktree.as_ref());
+            let adapted = s.touches.get(dep).is_some_and(|t| t.values().any(|t| t.last_write > c.created && t.worktree.as_ref() == place));
+            if nothing || asks.is_empty() || !cc.stands() && !adapted {
                 out.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: TAKEN_BACK.into() });
             }
         }
