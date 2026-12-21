@@ -361,3 +361,20 @@ fn many_files_changed_in_copies_of_one_branch_are_one_line() {
     assert!(["src/list.js", "src/app.js", "src/new.js"].iter().all(|f| said.contains(f)) && said.contains("git pull --rebase"), "{said}");
     assert!(s.engine.read(|st| st.pending_for(&me).is_empty()), "all of it is delivered");
 }
+
+#[test]
+fn what_state_cannot_tell_is_no_news() {
+    use crate::model::{Body, Conflict};
+    let s = shop("unknown");
+    s.start("ana", "w1");
+    let me = crate::hooks::agent_id("codex", "ana");
+    let c = Conflict { id: String::new(), key: "dep:x".into(), kind: "dependency".into(), severity: "high".into(), title: "x".into(), detail: String::new(), agents: vec![String::new(), me.clone()], resources: vec!["file:r/a.js".into(), "file:r/b.js".into()], refs: vec![], status: "open".into(), created: 0, resolved_by: None, resolution: None, resolved_at: None, check: None };
+    s.engine.commit("test", None, vec![Body::ConflictOpened { conflict: c }]).unwrap();
+    let id = s.engine.read(|st| st.conflicts.keys().next().cloned()).unwrap();
+    let check = |verdict: &str| s.engine.commit("test", None, vec![Body::ConflictChecked { id: id.clone(), agent: me.clone(), verdict: verdict.into(), evidence: "uses `f`, which changed".into() }]).unwrap();
+    check("unknown");
+    assert!(s.pending("ana").is_empty(), "{:?}", s.pending("ana"));
+    assert!(s.engine.read(|st| st.conflicts[&id].check.clone()).is_some_and(|c| c.contains("unknown")), "the problem says so");
+    check("missing");
+    assert_eq!(s.pending("ana").len(), 1);
+}

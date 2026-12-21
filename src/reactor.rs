@@ -342,7 +342,9 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             match verdict.as_str() {
                 "ok" => out.push(Body::ConflictResolved { id: id.clone(), by: by.clone(), note: format!("{} adapted {}: {evidence}", s.agent_label(by), short(&dep)) }),
                 "missing" => out.push(notify(agent, "check", "warn", format!("{} still does not match the new API of {}: {evidence}.", short(&dep), short(&res)), vec![res.clone(), dep.clone(), id.clone()], format!("check:{id}"))),
-                _ => out.push(notify(agent, "check", "info", format!("State cannot check {} against the change to {} automatically. When it works with the new version, close it with state_resolve {id}.", short(&dep), short(&res)), vec![res.clone(), dep.clone(), id.clone()], format!("check:{id}"))),
+                // the verdict is on the problem; the agent has heard of the change itself, and a line
+                // about what State cannot tell asked for nothing (48 of them in one run, no reaction)
+                _ => {}
             }
         }
         Body::ContractChanged { agent, resource, contract, worktree, removed, exports, .. } => {
