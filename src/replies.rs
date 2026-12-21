@@ -343,7 +343,7 @@ fn agent(v: &Value) -> String {
         out.push(format!("Working on: {}", quote(t)));
     }
     for p in arr(&v["intention"], "plan").iter().take(8) {
-        out.push(format!("  [{}] {}", match str(p, "status") { "completed" => "x", "in_progress" => ">", _ => " " }, line(str(p, "text"), 200)));
+        out.push(format!("  [{}] {}", match str(p, "status") { "completed" => "x", "in_progress" => ">", _ => " " }, quote_to(str(p, "text"), 200)));
     }
     let texts = |k: &str| -> Vec<String> { arr(v, k).iter().map(|e| str(e, "text").to_string()).collect() };
     block(&mut out, "Waiting for it", texts("waiting"), 5);

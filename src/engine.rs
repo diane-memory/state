@@ -961,7 +961,7 @@ impl Engine {
                 }
                 if seen < now - lease && taken < now - lease {
                     b.push(crate::reactor::given_back(t, format!("{} did nothing for {}", s.agent_label(a), span(lease))));
-                    b.push(crate::reactor::notify(a, "task_lost", "high", format!("Your task {} ({}) is free for others to take, after {} without activity. If you are still on it, claim it again (state_task action=claim) before going on.", t.id, t.title, span(lease)), vec![], format!("task-lost:{}", t.id)));
+                    b.push(crate::reactor::notify(a, "task_lost", "high", format!("Your task {} ({}) is free for others to take, after {} without activity. If you are still on it, claim it again (state_task action=claim) before going on.", t.id, crate::words::quote(&t.title), span(lease)), vec![], format!("task-lost:{}", t.id)));
                 }
             }
             for a in s.agents.values() {

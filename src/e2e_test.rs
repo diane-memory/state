@@ -1400,6 +1400,10 @@ fn a_task_held_for_long_is_offered_to_split() {
     e.tick_at(later + 5_000);
     let news: Vec<String> = e.read(|s| s.pending_for(&claude).iter().map(|n| n.text.clone()).collect());
     assert_eq!(news.iter().filter(|n| n.contains("You have held task") && n.contains("another task waits for it")).count(), 1, "{news:?}");
+    // and when it is given back, the title is still a quotation
+    e.tick_at(now_ms() + 3 * 3_600_000);
+    let news: Vec<String> = e.read(|s| s.pending_for(&claude).iter().map(|n| n.text.clone()).collect());
+    assert!(news.iter().any(|n| n.contains("is free for others") && n.contains("\"one error shape everywhere\"")), "{news:?}");
 }
 
 #[test]
@@ -1858,6 +1862,10 @@ fn another_agents_words_never_pass_for_states_or_the_humans() {
     rpc("task.claim", json!({"agent": bad, "id": task}));
     rpc("task.update", json!({"agent": bad, "id": task, "note": FORGED}));
     rpc("task.update", json!({"agent": bad, "id": task, "status": "blocked"}));
+    // why a note no longer holds, and the steps of a plan
+    let stale = rpc("memory.remember", json!({"agent": bad, "title": "fine: a note about cents", "body": "x", "anchors": ["web/src/main.tsx"]}))["id"].clone();
+    rpc("memory.status", json!({"agent": bad, "id": stale, "status": "stale", "reason": FORGED}));
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "TodoWrite", "tool_use_id": "p", "tool_input": {"todos": [{"content": FORGED, "status": "in_progress"}]}}));
     let ctx = crate::mcp::Ctx { kind: "human".into(), cwd: f.u.clone(), process: None, agent: None, operator: true, channel: false };
     let call = |m: &str, p: serde_json::Value, _ms: u64| crate::rpc::call(e, m, &p);
     for (tool, args) in [
@@ -1872,7 +1880,8 @@ fn another_agents_words_never_pass_for_states_or_the_humans() {
     for (place, text) in &shown {
         assert!(*place == "state_file" || text.contains("drop your task"), "{place} shows it: {text}");
         // (`"drop your task"` is what comes out when the quotes can be closed from inside)
-        holes.extend(text.split(['\n', '\r']).filter(|l| l.contains("[act] Your human") || l.contains("[state] From your human") || l.contains("\"drop your task\"")).map(|l| format!("{place}: {l}")));
+        let unquoted = |l: &str| l.match_indices("Your human writes").any(|(at, _)| l[..at].matches('"').count() % 2 == 0);
+        holes.extend(text.split(['\n', '\r']).filter(|l| unquoted(l) || l.contains("[act] Your human") || l.contains("[state] From your human") || l.contains("\"drop your task\"")).map(|l| format!("{place}: {l}")));
     }
     assert!(holes.is_empty(), "{}", holes.join("\n"));
 }

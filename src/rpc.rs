@@ -328,7 +328,9 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             } else {
                 None
             };
-            engine.commit(&agent, None, vec![Body::MemoryStatus { id, status, reason: ps(p, "reason").unwrap_or("manual").to_string(), anchors }])?;
+            // (why a note changed is State's text everywhere else, so here it says whose words it holds)
+            let reason = ps(p, "reason").map(|r| format!("{}: {}", engine.read(|s| s.agent_label(&agent)), quote(r))).unwrap_or("manual".into());
+            engine.commit(&agent, None, vec![Body::MemoryStatus { id, status, reason, anchors }])?;
             Ok(json!({"ok": true}))
         }
         "edge.add" | "edge.remove" => {
