@@ -508,7 +508,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
         // one that was stashed is set aside
         if let Some(n) = new.as_ref().filter(|_| !is_test(rel)) {
             let gone: Vec<Body> = engine.read(|s| {
-                let here = |c: &&crate::model::ContractChange| c.worktree.as_deref() == Some(info.toplevel.as_str()) && (c.branch.is_empty() || c.branch == info.branch);
+                let here = |c: &&crate::model::ContractChange| c.worktree.as_deref() == Some(info.toplevel.as_str()) && ["", info.branch.as_str()].contains(&crate::reactor::branch_now(s, &res, c).as_str());
                 s.changes_of(&res)
                     .filter(here)
                     .filter_map(|c| {
@@ -1238,7 +1238,9 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
         None => true,
     });
     if changed {
-        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: started, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial, more, gone: false } });
+        // (with the machine's name, which stands before the path on an edge)
+        let store = index::hash_hex(format!("{}{}", dir.strip_suffix(root.as_str()).unwrap_or(""), w.info.common).as_bytes());
+        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: started, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial, store, more, gone: false } });
     }
     // what could not be recorded is news again for the next scan
     if !bodies.is_empty() && engine.commit("git", None, bodies).is_err() {

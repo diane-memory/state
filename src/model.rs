@@ -624,6 +624,10 @@ pub struct Worktree {
     /// the merge into `base`, tried without making it; None = not tried (yet)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<Trial>,
+    /// names the git repository on that machine: worktrees with the same one see each other's
+    /// branches, clones do not
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub store: String,
     /// uncommitted files that `dirty` does not list: untracked ones no agent touched, past a limit
     #[serde(default, skip_serializing_if = "none")]
     pub more: u32,

@@ -585,3 +585,40 @@ fn a_check_is_against_the_api_as_it_is() {
     edit(&f, "near", &f.a, "src/use.ts", "import { login } from './api';\nlogin(2, 3, 4);\n");
     assert_eq!(problems(&f), 0, "{:?}", checks());
 }
+
+/// Where a change can be read is told by a command that works there: a clone has no branch of
+/// another clone before it is pushed. And a change goes with `git checkout -b`.
+#[test]
+fn news_from_another_clone_names_no_branch_it_does_not_have() {
+    let mut f = shop("clones");
+    let top = Path::new(&f.a).parent().unwrap().to_path_buf();
+    sh(&top, &["clone", "-q", "--bare", &f.a, "origin.git"]);
+    let clone = |name: &str| {
+        sh(&top, &["clone", "-q", "-b", "a", "origin.git", name]);
+        sh(&top.join(name), &["checkout", "-q", "-b", &format!("of-{name}")]);
+        std::fs::canonicalize(top.join(name)).unwrap().to_string_lossy().to_string()
+    };
+    let (c, d) = (clone("c"), clone("d"));
+    f.engine = crate::engine::Engine::open(&top.join("data-clones")).unwrap();
+    for (sid, wt) in [("cc", &c), ("dd", &d)] {
+        hook(&f.engine, "claude", sid, wt, json!({"hook_event_name": "SessionStart"}));
+    }
+    let mut scan = crate::git::TestScanner::new();
+    scan.scan(&f.engine, &c);
+    scan.scan(&f.engine, &d);
+    edit(&f, "cc", &c, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    sh(Path::new(&c), &["checkout", "-q", "-b", "login-b"]);
+    let heard = |scan: &mut crate::git::TestScanner, sid: &str| {
+        scan.scan(&f.engine, &c);
+        read(&f, sid, &d, "src/use.ts");
+        told(&f, sid).pop().unwrap().1
+    };
+    let n = heard(&mut scan, "one");
+    assert!(n.contains("on branch login-b ") && n.contains("when login-b is merged into yours") && n.ends_with("It is not committed there yet."), "{n}");
+    commit(&c, "login takes b");
+    let n = heard(&mut scan, "two");
+    assert!(n.ends_with("It is committed there and not pushed yet."), "{n}");
+    sh(Path::new(&c), &["push", "-q", "-u", "origin", "login-b"]);
+    let n = heard(&mut scan, "three");
+    assert!(n.ends_with("See it: `git fetch`, then `git show origin/login-b:src/api.ts`."), "{n}");
+}

@@ -520,6 +520,9 @@
       }
      ]
     },
+    "store": {
+     "type": "string"
+    },
     "more": {
      "type": "integer"
     },

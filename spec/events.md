@@ -33,7 +33,7 @@ changed hands.
 
 **Edge** `{from, rel, to, by (opt "")}`: a declared dependency, `rel` usually `depends_on` or `uses`.
 
-**Worktree** `{path, repo, name, branch, head, subject, dirty: [{path, status, add, del}], agent (opt), updated, base (opt ""), ahead (opt 0), behind (opt 0), origin (opt ""), upstream (opt ""), unpushed (opt 0), unpulled (opt 0), trial (opt): {files, since (opt 0)}, more (opt 0), gone (opt false)}`. `dirty` lists the uncommitted files; `more` counts those it leaves out: a server MAY leave out untracked files that no agent touched. `gone` says that the worktree was removed: no worktree in the state has it.
+**Worktree** `{path, repo, name, branch, head, subject, dirty: [{path, status, add, del}], agent (opt), updated, base (opt ""), ahead (opt 0), behind (opt 0), origin (opt ""), upstream (opt ""), unpushed (opt 0), unpulled (opt 0), trial (opt): {files, since (opt 0)}, store (opt ""), more (opt 0), gone (opt false)}`. `store` names the git repository the worktree belongs to on its machine: two worktrees with the same one see each other's branches, clones do not. `dirty` lists the uncommitted files; `more` counts those it leaves out: a server MAY leave out untracked files that no agent touched. `gone` says that the worktree was removed: no worktree in the state has it.
 
 **Commit** `{sha, repo, worktree, branch, subject, author, ts, files, agent (opt)}`.
 

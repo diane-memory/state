@@ -931,10 +931,18 @@ fn same_copy(s: &State, cc: &ContractChange, recipient: &str) -> bool {
     cc.worktree.is_some() && s.agents.get(recipient).and_then(|a| a.worktree.as_ref()) == cc.worktree.as_ref()
 }
 
+/// The branch a change is on: the one it was made on, or the one checked out there since if the
+/// change came along (`git checkout -b` before the commit).
+pub(crate) fn branch_now(s: &State, res: &str, cc: &ContractChange) -> String {
+    let there = cc.worktree.as_ref().and_then(|w| s.worktrees.get(w)).filter(|w| !w.branch.is_empty());
+    let came_along = |w: &&Worktree| s.files.get(res).and_then(|m| m.get(&w.path)).is_some_and(|f| cc.added.iter().all(|l| f.exports.contains(l)) && !cc.removed.iter().any(|l| f.exports.contains(l)));
+    there.filter(|w| cc.branch.is_empty() || w.branch == cc.branch || came_along(w)).map(|w| w.branch.clone()).unwrap_or(cc.branch.clone())
+}
+
 /// The exports of the changed copy today, unless another branch is checked out there now: the
 /// change is still on the one it was made on.
 pub(crate) fn changed_copy(s: &State, res: &str, cc: &ContractChange) -> Option<BTreeSet<String>> {
-    let w = cc.worktree.as_ref().filter(|w| cc.branch.is_empty() || s.worktrees.get(*w).map(|w| w.branch == cc.branch).unwrap_or(true))?;
+    let w = cc.worktree.as_ref().filter(|w| cc.branch.is_empty() || s.worktrees.get(*w).map(|w| w.branch == branch_now(s, res, cc)).unwrap_or(true))?;
     let f = s.files.get(res)?.get(w).filter(|f| f.contract.is_none() || !f.exports.is_empty())?;
     Some(f.exports.iter().cloned().collect())
 }
@@ -1041,7 +1049,8 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
         None => summarize_diff(&removed, &added),
     };
     let by = cc.agent.as_deref().map(|a| s.agent_label(a)).unwrap_or("someone".into());
-    let place = if cc.branch.is_empty() { branch_of(s, cc.worktree.as_deref()) } else { format!("on branch {}", cc.branch) };
+    let branch = branch_now(s, res, cc);
+    let place = if branch.is_empty() { branch_of(s, cc.worktree.as_deref()) } else { format!("on branch {branch}") };
     let read = how == "read";
     let link = if dep == res {
         match how {
@@ -1145,7 +1154,10 @@ fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: 
 fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (String, String) {
     let rel = res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p).unwrap_or(res);
     let theirs = cc.worktree.as_ref().and_then(|w| s.worktrees.get(w));
-    let branch = if cc.branch.is_empty() { theirs.map(|w| w.branch.clone()).unwrap_or_default() } else { cc.branch.clone() };
+    let branch = branch_now(s, res, cc);
+    // a clone of its own does not have the other's branches before they are pushed
+    let mine = s.agents.get(recipient).and_then(|a| s.worktrees.get(a.worktree.as_ref()?));
+    let apart = theirs.zip(mine).is_some_and(|(t, m)| t.store != m.store && !t.store.is_empty() && !m.store.is_empty());
     let one_branch = !branch.is_empty() && agent_branch(s, recipient).as_ref() == Some(&branch);
     let meets = if one_branch {
         "you pull it".to_string()
@@ -1155,11 +1167,12 @@ fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (S
         format!("{branch} is merged into yours")
     };
     let shown = match theirs {
+        Some(w) if w.branch != branch && apart => format!("It is in another clone, on {branch}"),
         Some(w) if w.branch != branch => format!("See it: `git show {branch}:{rel}`"),
         Some(w) if w.updated >= cc.ts && !w.dirty.iter().any(|d| d.path == rel) => {
             if !w.upstream.is_empty() && w.unpushed == 0 {
                 format!("See it: `git fetch`, then `git show {}:{rel}`", w.upstream)
-            } else if one_branch {
+            } else if one_branch || apart {
                 "It is committed there and not pushed yet".to_string()
             } else {
                 format!("See it: `git show {branch}:{rel}`")
