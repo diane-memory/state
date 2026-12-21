@@ -163,7 +163,9 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "log.after" => {
             let since = p.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
             let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(2000).min(10_000) as usize;
-            // only what the log holds: a replica must never get ahead of what survives a restart
+            // what the caller just did is in the answer: a remote log confirms it within milliseconds.
+            // Then only what the log holds: a replica must never get ahead of what survives a restart
+            engine.wait_durable(engine.version(), 3_000);
             let durable = engine.durable_seq();
             let evs = engine.history_after(since, limit);
             Ok(json!({
