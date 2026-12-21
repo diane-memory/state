@@ -1166,25 +1166,6 @@ fn putting_a_file_back_is_not_an_edit_and_a_task_is_done_once() {
 }
 
 #[test]
-fn a_task_that_can_start_is_announced_to_agents_free_to_take_it() {
-    let f = fixture("unblock");
-    let codex = codex_id();
-    let claude = crate::hooks::agent_id("claude", "s-claude");
-    let mk = |title: &str, deps: Vec<String>| crate::rpc::call(&f.engine, "task.create", &json!({"kind": "human", "title": title, "deps": deps})).unwrap()["id"].as_str().unwrap().to_string();
-    let (a, c) = (mk("a", vec![]), mk("c", vec![]));
-    let (b, d) = (mk("b", vec![c.clone()]), mk("d", vec![a.clone()]));
-    let told = |who: &str, t: &str| f.engine.read(|s| s.notifications.values().any(|n| n.agent == who && n.kind == "task" && n.text.contains(&format!("({t})"))));
-    crate::rpc::call(&f.engine, "task.claim", &json!({"agent": codex, "id": a})).unwrap();
-    crate::rpc::call(&f.engine, "task.claim", &json!({"agent": claude, "id": c})).unwrap();
-    crate::rpc::call(&f.engine, "task.update", &json!({"agent": claude, "id": c, "status": "done"})).unwrap();
-    // codex is busy with a: it hears about b when it looks at the backlog, not now
-    assert!(!told(&codex, &b));
-    // claude is free now: it hears that d can start
-    crate::rpc::call(&f.engine, "task.update", &json!({"agent": codex, "id": a, "status": "done"})).unwrap();
-    assert!(told(&claude, &d));
-}
-
-#[test]
 fn a_humans_decision_reaches_agents_on_their_next_step() {
     let f = fixture("human-decision");
     let e = &f.engine;
@@ -1292,13 +1273,16 @@ fn a_task_held_for_long_is_offered_to_split() {
     let e = &f.engine;
     let claude = crate::hooks::agent_id("claude", "s-claude");
     let t = crate::rpc::call(e, "task.create", &json!({"kind": "human", "title": "one error shape everywhere"})).unwrap()["id"].as_str().unwrap().to_string();
+    let own = crate::rpc::call(e, "task.create", &json!({"kind": "human", "title": "nobody waits for this one"})).unwrap()["id"].as_str().unwrap().to_string();
+    crate::rpc::call(e, "task.create", &json!({"kind": "human", "title": "invoices", "deps": [t]})).unwrap();
+    crate::rpc::call(e, "task.claim", &json!({"agent": claude, "id": own})).unwrap();
     crate::rpc::call(e, "task.claim", &json!({"agent": claude, "id": t})).unwrap();
     // eleven minutes on, the agent still within its lease: alive, the task unchanged
     let later = now_ms() + 11 * 60_000;
     e.tick_at(later);
     e.tick_at(later + 5_000);
     let news: Vec<String> = e.read(|s| s.pending_for(&claude).iter().map(|n| n.text.clone()).collect());
-    assert_eq!(news.iter().filter(|n| n.contains("You have held task") && n.contains("create a task for the rest")).count(), 1, "{news:?}");
+    assert_eq!(news.iter().filter(|n| n.contains("You have held task") && n.contains("another task waits for it")).count(), 1, "{news:?}");
 }
 
 #[test]

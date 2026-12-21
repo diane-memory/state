@@ -374,7 +374,18 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
     if ev.is_empty() {
         return Err(why);
     }
-    Ok(if freed > 0 { json!({"ok": true, "locks_released": freed}) } else { json!({"ok": true}) })
+    let mut out = json!({"ok": true});
+    if freed > 0 {
+        out["locks_released"] = json!(freed);
+    }
+    // what waited for it: whoever finished it is the first who is free to go on
+    if status.as_deref() == Some("done") {
+        let next: Vec<Value> = engine.read(|s| sorted(s).into_iter().filter(|t| t.deps.contains(&id) && can_start(s, t)).take(12).map(|t| json!({"id": t.id, "title": t.title})).collect());
+        if !next.is_empty() {
+            out["can_start"] = json!(next);
+        }
+    }
+    Ok(out)
 }
 
 /// The task list as an agent needs it: what it can take now, what waits on what, who has what;

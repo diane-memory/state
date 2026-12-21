@@ -656,14 +656,13 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                             if t.status == "blocked" {
                                 out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: None, note: None, edit: None, by: "reactor".into() });
                             }
-                            let who: Vec<String> = match &t.assignee {
-                                Some(a) => vec![a.clone()],
-                                // only those free to take it: an agent busy with a task of its own
-                                // sees the backlog when it finishes
-                                None => s.active_agents().map(|a| a.id.clone()).filter(|a| a != by && !s.tasks.values().any(|x| x.status == "claimed" && x.assignee.as_deref() == Some(a.as_str()))).collect(),
-                            };
+                            // whoever it is meant for, else who made it. The agent that finished `id`
+                            // reads it in its answer, one that waits for work has its wait ended, and
+                            // the rest see it in the list: telling every free agent, with many of
+                            // them, was a third of all news, for one of them to win the task
+                            let who = t.holder().or(Some(t.created_by.as_str())).filter(|a| !s.same_family(a, by) && live(s, a));
                             for a in who {
-                                out.push(notify(&a, "task", "info", format!("Task {} ({}) can start now: what it waited for is done.", quote(&t.title), t.id), vec![t.id.clone()], format!("task:{}", t.id)));
+                                out.push(notify(a, "task", "info", format!("Task {} ({}) can start now: what it waited for is done.", quote(&t.title), t.id), vec![t.id.clone()], format!("task:{}", t.id)));
                             }
                         }
                     }

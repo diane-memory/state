@@ -79,6 +79,24 @@
     },
     "locks_released": {
      "type": "integer"
+    },
+    "can_start": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "title"
+      ]
+     }
     }
    },
    "required": [

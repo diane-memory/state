@@ -154,7 +154,8 @@ tasks it depends on, `{id, title, status, notes?}`. Appends `task_changed`.
 | `note` | string | For whoever holds the task now or takes it next |
 | `title`, `detail`, `deps`, `resources` | as in `task.create` | Replace what the task says |
 
-Result `{ok: true, locks_released?: n}`. Appends `task_changed`, and `claim_released` for the
+Result `{ok: true, locks_released?: n, can_start?: [{id, title}]}`: `can_start` are the tasks that
+waited for one now `done` and can be claimed. Appends `task_changed`, and `claim_released` for the
 holder family's leases when the task ends (`done`, `open`, `cancelled`) and the family holds no
 other claimed task. Anyone may add a note. The status, the holder and the text of a task an agent
 holds are changed only by that agent's family, the task's creator or an operator, and those of a

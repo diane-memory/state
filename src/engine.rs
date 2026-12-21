@@ -892,11 +892,13 @@ impl Engine {
                 }
                 let seen = s.agents.values().filter(|x| s.same_family(&x.id, a)).map(|x| x.last_seen).max().unwrap_or(0);
                 let taken = t.taken.unwrap_or(t.updated);
-                // alive but on it for long: a task bigger than it looked holds up whoever needs it
+                // alive but on it for long: a task bigger than it looked holds up whoever needs it.
+                // (Asked in the two minutes after; `key`: once.)
                 let long = task_nudge_ms();
                 let key = format!("task-long:{}:{a}", t.id);
-                if t.status == "claimed" && seen >= now - lease && taken < now - long && !s.notifications.values().any(|n| n.key == key && n.agent == a) {
-                    b.push(crate::reactor::notify(a, "task_long", "high", format!("You have held task {} ({}) for over {} min. If it is bigger than it looked, push what is done, mark the task done with a note saying what is left, and create a task for the rest (state_task action=create) so another agent can take it.", t.id, t.title, long / 60_000), vec![], key));
+                let waiting = || s.tasks.values().filter(|x| x.deps.contains(&t.id) && x.status != "done" && x.status != "cancelled").count();
+                if t.status == "claimed" && seen >= now - lease && (now - long - 120_000..now - long).contains(&taken) && waiting() > 0 && !s.notifications.values().any(|n| n.key == key && n.agent == a) {
+                    b.push(crate::reactor::notify(a, "task_long", "high", format!("You have held task {} ({}) for over {} min, and {} wait{} for it. If it is bigger than it looked, push what is done, mark the task done with a note saying what is left, and create a task for the rest (state_task action=create) so another agent can take it.", t.id, crate::words::quote(&t.title), long / 60_000, if waiting() == 1 { "another task".into() } else { format!("{} other tasks", waiting()) }, if waiting() == 1 { "s" } else { "" }), vec![], key));
                 }
                 if seen < now - lease && taken < now - lease {
                     b.push(crate::reactor::given_back(t, format!("{} did nothing for {}", s.agent_label(a), span(lease))));

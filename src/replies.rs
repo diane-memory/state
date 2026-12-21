@@ -230,7 +230,9 @@ fn task(args: &Value, v: &Value) -> Result<String, String> {
         "update" => {
             let status = if str(args, "status").is_empty() { "updated".into() } else { str(args, "status").replace("open", "open again") };
             let freed = v["locks_released"].as_u64().unwrap_or(0) as usize;
-            format!("{id} is {status}.{}", if freed > 0 { format!(" {} released with it.", plural(freed, "claim")) } else { String::new() })
+            let next: Vec<String> = arr(v, "can_start").iter().map(|t| format!("- {} {}", str(t, "id"), quote(str(t, "title")))).collect();
+            let next = if next.is_empty() { String::new() } else { format!("\nWhat waited for it can start now:\n{}", rows(next, ROWS).join("\n")) };
+            format!("{id} is {status}.{}{next}", if freed > 0 { format!(" {} released with it.", plural(freed, "claim")) } else { String::new() })
         }
         // the list by status (without one the daemon writes the text: what can be claimed now)
         _ => {

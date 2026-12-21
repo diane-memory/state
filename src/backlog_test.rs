@@ -122,3 +122,20 @@ fn a_task_is_held_by_signs_of_life_of_its_holder_alone() {
     f.engine.tick_at(now_ms());
     assert_eq!(task(&f, &t).status, "open");
 }
+
+/// A task that can start is news for whom it is meant for or who made it, and for the agent that
+/// just finished what it waited for, not for everyone.
+#[test]
+fn a_task_that_can_start_is_told_to_those_it_concerns() {
+    let f = fixture("unblock");
+    let (claude, codex) = ids();
+    let made = |by: &str, title: &str, dep: &str, to: Option<&str>| rpc(&f, "task.create", json!({"agent": by, "title": title, "deps": [dep], "assignee": to}))["id"].as_str().unwrap().to_string();
+    let first = new(&f, "first", &[]);
+    let (humans, codexs, for_codex) = (made("human", "one", &first, None), made(&codex, "two", &first, None), made("human", "three", &first, Some(&codex)));
+    rpc(&f, "task.claim", json!({"agent": claude, "id": first}));
+    let answer = tool(&f, "claude", "state_task", json!({"action": "update", "id": first, "status": "done"}));
+    assert!([&humans, &codexs, &for_codex].iter().all(|t| answer.contains(&format!("- {t} "))), "{answer}");
+    let told = |who: &str, t: &str| f.engine.read(|s| s.notifications.values().any(|n| n.agent == who && n.text.contains(&format!("({t}) can start now"))));
+    assert!(told(&codex, &codexs) && told(&codex, &for_codex) && !told(&codex, &humans));
+    assert!(!told(&claude, &humans) && !told(&claude, &codexs), "it has just read it");
+}

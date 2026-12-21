@@ -86,7 +86,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | decision with the same `topic` but a different `choice` | `contradiction` conflict; each author is told both ids and how to close the one that loses |
 | decision `supersedes` / withdrawn | the old one → superseded, its author is told, a `contradiction` it was part of closes; notes `derived_from` it → `invalid`. A human's decision is changed by the human only |
 | decision without a scope | told to the agents in its author's repository (outside one: in the same folder); a human's, to everyone |
-| task completed / cancelled | dependents are unblocked, and agents without a task of their own are told / `broken_dependency` conflict |
+| task completed / cancelled | dependents are unblocked: whom each is meant for, or who made it, is told, and whoever finished the task reads it in the answer / `broken_dependency` conflict |
 | agent ended or quiet past the lease | its claimed tasks go back to the backlog; one it marked blocked stays marked, held by nobody |
 | session ended | its claims are released |
 | message | a human's message, or one addressed to an agent, is urgent; an agent's message to everyone is news |
