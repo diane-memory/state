@@ -683,11 +683,20 @@ fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
 }
 
 /// Whether the branch work is merged into has this file already: a change to it creates nothing.
-/// One this step made, committed and pushed is there too, but not in the commit the folder was on.
+/// (Made, committed and pushed in one step it is there too, and is new all the same.)
 fn on_base(engine: &Engine, info: &GitInfo, rel: &str) -> bool {
-    let has = |commit: &str| git(&info.root, &["cat-file", "-e", &format!("{commit}:{rel}")]).is_some();
-    let before = engine.read(|s| s.worktrees.get(&info.toplevel).map(|w| w.head.clone())).filter(|h| !h.is_empty());
-    has(&base_branch(&info.root)) && before.is_none_or(|h| has(&h))
+    let (root, base) = (&info.root, base_branch(&info.root));
+    let has = |commit: &str| git(root, &["cat-file", "-e", &format!("{commit}:{rel}")]).is_some();
+    if !has(&base) {
+        return false;
+    }
+    let seen = engine.read(|s| s.worktrees.get(&info.toplevel).map(|w| (w.head.clone(), w.updated))).filter(|(h, _)| !h.is_empty() && !has(h));
+    let committed_here = |(seen, at): (String, Ms)| {
+        let line = |args: &[&str]| git(root, args).map(|o| o.trim().to_string());
+        let added = line(&["log", "-1", "--diff-filter=A", "--format=%H", &base, "--", rel])?;
+        Some(head_moves(root, &seen, &line(&["rev-parse", "HEAD"])?, at)?.iter().any(|m| m.made && m.to == added))
+    };
+    !seen.and_then(committed_here).unwrap_or(false)
 }
 
 /// The branch work is merged into: origin's default if known, else main, else master.

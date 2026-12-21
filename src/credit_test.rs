@@ -327,14 +327,19 @@ fn a_renamed_file_is_gone_from_its_old_path() {
 /// It takes its number all the same.
 #[test]
 fn a_migration_made_and_pushed_in_one_step_takes_its_number() {
-    let mut l = lab("mig", &["ann", "bob"]);
-    l.start("ann", "ann");
-    l.start("bob", "bob");
+    let mut l = lab("mig", &["ann", "bob", "cid"]);
+    for s in ["ann", "bob", "cid"] {
+        l.start(s, s);
+    }
     l.sh("bob", "bob", "mkdir -p migrations && echo b > migrations/0004_b.sql");
     l.sh("ann", "ann", "mkdir -p migrations && echo a > migrations/0004_a.sql && git add . && git commit -qm a && git push -q");
     let told = |l: &Lab| l.engine.read(|s| s.notifications.values().filter(|n| n.kind == "migration_number").count());
     assert_eq!(told(&l), 2);
-    // an edit of it later on creates nothing
+    // an edit of it creates nothing, also when it was pulled so lately that no scan has seen it
+    let cid = l.dir("cid");
+    run(Path::new(&cid), "git pull -q && echo more >> migrations/0004_a.sql");
+    l.hook("cid", "cid", json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "e1", "tool_input": {"file_path": format!("{cid}/migrations/0004_a.sql")}}));
+    assert_eq!(told(&l), 2);
     l.sh("bob", "bob", "rm migrations/0004_b.sql && echo b > migrations/0005_b.sql && git pull -q");
     l.sh("bob", "bob", "echo more >> migrations/0004_a.sql");
     assert_eq!(told(&l), 2);
