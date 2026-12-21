@@ -131,7 +131,7 @@ assignee; [M-TASK-6].
   `idem` appends nothing and answers `duplicate: true`.
 
 ### `task.claim` — caller. Durable.
-Params: `id` (required). Atomically: if the task is `open`, or `blocked` and held by nobody or by
+Params: `id` (required), `note` (left on the task with the claim). Atomically: if the task is `open`, or `blocked` and held by nobody or by
 the caller, and every dependency is `done`, it becomes `claimed` by the caller. Result `{claimed: true, id, title, detail, resources?, notes?,
 after?, about?}` or `{claimed: false, reason: string, open?: [{id, title}]}`, `open` being tasks that can be
 claimed now. `notes` are those left on the task, the oldest

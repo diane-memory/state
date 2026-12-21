@@ -79,6 +79,14 @@ def remote_mcp_takes_only_its_tools_and_their_parameters(srv):
     expect(not error and "agent" in text, f"an argument that is no parameter is not named: {r!r}")
     held = [c["agent"] for c in srv.snapshot()["state"]["claims"].values() if c["resource"] == res]
     expect(held and other.id not in held and "human" not in held, f"the claim went to {held}")
+    title = srv.uniq("Parser")
+    task = srv.ok("task.create", {"title": title}, other)["id"]
+    tool("state_task", {"action": "claim", "id": task, "note": "first the lexer"})
+    tool("state_task", {"action": "update", "id": task, "text": "lexer done", "status": ""})
+    t1 = srv.ok("task.get", {"id": task}, other)
+    expect(t1["title"] == title and [n["text"] for n in t1.get("notes", [])] == ["first the lexer", "lexer done"], f"words about a task are notes on it: {t1}")
+    tool("state_task", {"action": "release", "id": task, "status": "", "note": ""})
+    expect(srv.ok("task.get", {"id": task}, other)["status"] == "open", "an empty status kept a task from being given back")
 
 
 @check("MCP-9", profiles=("cloud",))

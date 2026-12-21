@@ -36,7 +36,7 @@ const GUESSES: &[(&str, &str, &[&str])] = &[
     ("state_task", "deps", &["depends_on", "dependencies", "after", "blocked_by"]),
     ("state_task", "resources", FILES),
     ("state_task", "assignee", &["assign_to", "assigned_to", "owner", "agent", "to"]),
-    ("state_task", "note", &["notes", "reason", "message", "summary", "comment", "result", "why", "text"]),
+    ("state_task", "note", &["notes", "reason", "message", "summary", "comment", "result", "why", "text", "description", "body", "details"]),
     ("state_decide", "title", &["decision", "summary", "name"]),
     ("state_decide", "rationale", &["reason", "why", "because", "detail", "details", "text", "description", "body", "context", "decision", "summary"]),
     ("state_decide", "scope", FILES),
@@ -160,7 +160,9 @@ fn example(tool: &str) -> String {
 }
 
 fn guess(tool: &str, o: &mut Map<String, Value>) {
-    for (_, to, from) in GUESSES.iter().filter(|(t, _, _)| *t == tool) {
+    // words about a task that exists are a note on it: they must not replace what the task says
+    let exists = tool == "state_task" && ["id", "task_id", "task", "ids"].iter().any(|k| o.contains_key(*k));
+    for (_, to, from) in GUESSES.iter().filter(|(t, to, _)| *t == tool && !(exists && ["title", "detail"].contains(to))) {
         if !o.contains_key(*to) {
             if let Some(v) = from.iter().find_map(|k| o.remove(*k)) {
                 o.insert(to.to_string(), v);
@@ -315,8 +317,6 @@ mod tests {
         assert_eq!(ok("state_recall", json!({"q": "tokens", "limit": 3})).1, json!({"query": "tokens", "limit": 3}));
         assert_eq!(ok("state_deps", json!({"file": "src/a.ts"})).1, json!({"resource": "src/a.ts"}));
         assert_eq!(ok("state_resolve", json!({"id": "x1", "status": "resolved", "reason": "done"})).1, json!({"id": "x1", "note": "done"}));
-        assert_eq!(ok("state_digest", json!({"period": "", "agent": "codex"})).1, json!({"agent": "codex"}));
-    }
         assert_eq!(ok("state_resolve", json!({"ids": ["x1", "x2"], "status": "resolved"})).1, json!({"id": "x1, x2"}));
         // a message for one must not go to all because its recipient has another name
         assert_eq!(ok("state_tell", json!({"recipients": ["r4"], "text": "yours"})).1, json!({"to": "r4", "text": "yours"}));
@@ -324,12 +324,14 @@ mod tests {
 
     #[test]
     fn what_is_empty_was_not_given() {
-
+        assert_eq!(ok("state_digest", json!({"period": "", "agent": "codex"})).1, json!({"agent": "codex"}));
         assert_eq!(ok("state_tell", json!({"to": "r4", "text": "", "message": "hi"})).1, json!({"to": "r4", "text": "hi"}));
         let filled = |action: &str, id: &str, title: &str| json!({"action": action, "id": id, "title": title, "detail": "", "deps": [], "resources": [], "assignee": "", "status": "", "note": ""});
         assert_eq!(ok("state_task", filled("create", "", "Add retries")).1, json!({"action": "create", "title": "Add retries"}));
         assert_eq!(ok("state_task", filled("release", "t4", "")).1, json!({"action": "update", "id": "t4", "status": "open"}));
         assert_eq!(ok("state_task", json!({"action": "update", "id": "t4", "deps": []})).1["deps"], json!([]), "this clears them");
+    }
+
     #[test]
     fn notes_and_decisions_keep_their_text() {
         assert_eq!(ok("state_remember", json!({"text": "f10 is now computeTen. Importers updated.", "files": ["src/m10.ts"]})).1, json!({"title": "f10 is now computeTen", "body": "f10 is now computeTen. Importers updated.", "anchors": ["src/m10.ts"]}));
@@ -354,6 +356,10 @@ mod tests {
         assert_eq!(ok("state_claim", json!({"task": "te1"})), ("state_task".into(), json!({"action": "claim", "id": "te1"})));
         assert_eq!(ok("state_task", json!({"action": "complete", "task_id": "t4"})).1, json!({"action": "update", "id": "t4", "status": "done"}));
         assert_eq!(ok("state_task", json!({"id": "t4", "status": "completed"})).1, json!({"action": "update", "id": "t4", "status": "done"}));
+        // what is said about a task leaves its title and text alone
+        assert_eq!(ok("state_task", json!({"action": "update", "id": "t4", "text": "lexer done"})).1, json!({"action": "update", "id": "t4", "note": "lexer done"}));
+        assert_eq!(ok("state_task", json!({"action": "done", "id": "t4", "description": "tests pass"})).1, json!({"action": "update", "id": "t4", "status": "done", "note": "tests pass"}));
+        assert_eq!(ok("state_task", json!({"action": "create", "text": "Add retries", "description": "to payments"})).1, json!({"action": "create", "title": "Add retries", "detail": "to payments"}));
         assert_eq!(ok("state_task", json!({"title": "Add retries"})).1, json!({"action": "create", "title": "Add retries"}));
         assert_eq!(ok("state_task", json!({})).1, json!({"action": "list"}));
         for (args, says) in [

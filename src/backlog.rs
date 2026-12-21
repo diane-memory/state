@@ -138,7 +138,7 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
             why = format!("waiting on {}", undone.join(", "));
             return vec![];
         }
-        vec![Body::TaskChanged { id: id.clone(), status: Some("claimed".into()), assignee: Some(agent.clone()), note: None, edit: None, by: agent.clone() }]
+        vec![Body::TaskChanged { id: id.clone(), status: Some("claimed".into()), assignee: Some(agent.clone()), note: ps(p, "note").map(str::to_string), edit: None, by: agent.clone() }]
     })?;
     if ev.is_empty() {
         // what is free now, so the next claim need not be a guess from an old list

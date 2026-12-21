@@ -519,7 +519,9 @@ endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per r
 - **[MCP-8]** The caller is the connection's agent, whatever the arguments say: an argument that is
   not a parameter of the tool (`agent`, `by`, `kind`, …) MUST NOT reach the RPC method, and the
   answer names it. A call without a required parameter runs nothing and answers a tool error that
-  names the parameter and shows a call that works.
+  names the parameter and shows a call that works. An empty string counts as not given. What a call
+  says about a task that exists (`text`, `description`) is a note on it: only `title` and `detail`
+  by those names change the task's own text.
 - **[MCP-9]** The text of a reply is for a model: sentences and short lines, not the method's JSON,
   with `format: "json"` as the way to get that. A list that is cut says how many entries it leaves
   out, and problems with one cause (a change that may break many agents' files) are told once, with
