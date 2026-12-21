@@ -367,7 +367,7 @@ Params: `id` (attention item, required), `hours` (default 4, clamped to [0.1, 33
 
 ### `token.create` *(cloud)* — operator; role `admin` needs an admin
 Params: `name` (slugged), `role` (`agent` default, `operator`, `admin`), `ttl_days` (0–3650; 0 =
-no expiry). Result `{token, name, role, workspace, join}`.
+no expiry). Result `{token, name, role, workspace, join}`, `name` being the one the token got ([ID-7]).
 ### `token.list` *(cloud)* — admin
 Result `{tokens: [{id, name, role, owner, created, last_used, expires, revoked}]}`; never secrets.
 ### `token.revoke` *(cloud)* — admin

@@ -171,7 +171,9 @@ def a_machine_that_joins_again_keeps_its_name(srv):
     stranger, _ = srv.token("other", "agent")
     r = go_on(stranger, old)
     expect(r.status == 400, f"a token made for another name took this one: {r!r}")
-    new = srv.ok("token.create", {"name": edge, "role": "agent"}, Admin(srv))["token"]
+    made = srv.ok("token.create", {"name": edge, "role": "agent"}, Admin(srv))
+    expect(made["name"] == f"{edge}-2", f"the name a second token of {edge} got: {made['name']}")
+    new = made["token"]
     r = go_on(new, old)
     expect(r.ok and r.result["name"] == edge, f"the machine's name after it joined again: {r!r}")
     r = push(srv, new, [{"seq": 2, "actor": me, "bodies": [{"type": "intention", "agent": me, "text": "go on", "source": "declared"}]}])

@@ -899,6 +899,8 @@ async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
         let days = p["ttl_days"].as_i64().unwrap_or(0).clamp(0, 3650);
         return match c.with_accounts(|acc| acc.create_token_expiring(&ws, &name, &role, days)) {
             Ok(t) => {
+                // the name it got: a taken one has a suffix
+                let name = tokio::task::block_in_place(|| c.auth(&t)).map(|i| i.name).unwrap_or(name);
                 let join = format!("state join {}/w/{ws}#token={t}", base_url(&headers));
                 Json(json!({"ok": true, "result": {"token": t, "name": name, "role": role, "workspace": ws, "join": join}})).into_response()
             }
