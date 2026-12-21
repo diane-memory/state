@@ -55,7 +55,8 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `knowledge.rs` | recording, finding and announcing decisions and notes; what each session was already shown |
 | `memory.rs` | notes in the style of the Diane core: dedup, BM25, priorities (importance, confirmations, freshness, status) |
 | `hooks.rs` | Claude Code / Codex hook adapter (one JSON protocol), lock enforcement before writes (edit tools and the files a shell command visibly writes), lease renewal, briefing at session start, notification delivery |
-| `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process |
+| `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process (or to the subagent whose hook announced the call), and ends a session whose process is gone. The table is `processes.json` beside the log |
+| `handover.rs` | what the last session in a folder leaves to the next (goal, the human's words, plan, task, uncommitted files), and what a subagent hears when it starts |
 | `steps.rs` | whose work a change on disk is: when each session's commands ran, and what fits a file or a commit made then |
 | `under.rs` | what a pull, a merge or a checkout replaced under the other sessions of a shared folder |
 | `overlap.rs` | several agents changing one file: whose copy still has an open change, and what that means in one folder, on one branch, on several |

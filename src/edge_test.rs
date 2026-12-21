@@ -354,3 +354,30 @@ fn work_that_arrives_late_keeps_its_time() {
     // the first is placed no earlier than what the log already held
     assert_eq!(ages, vec![40, 30, 10]);
 }
+
+/// The first briefing on a connected machine goes out before the cloud has answered: it knows the
+/// agent's name and repository all the same. And only this machine can see that a process here is
+/// gone: the whole team hears that its session is over.
+#[test]
+fn an_edge_knows_a_new_session_at_once_and_a_killed_one() {
+    let (url, c) = cloud("first-brief");
+    let (e, f) = edge(&url, &c, "laptop");
+    let (shop, blog) = (repo(tmp("first-brief-shop")), repo(tmp("first-brief-blog")));
+    let mut p = std::process::Command::new("sleep").arg("300").spawn().unwrap();
+    for _ in 0..2 {
+        crate::callers::seen(&e, "claude", "s1", &p.id().to_string());
+        hook(&e, &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    }
+    let agent = crate::hooks::agent_id("claude", "s1");
+    until("the session to be known", || e.read(|s| s.agents.contains_key(&agent)));
+    f.decide("task.create", json!({"agent": agent, "title": "Prices in cents"})).unwrap();
+    until("the task to arrive", || e.read(|s| !s.tasks.is_empty()));
+    let brief = crate::hooks::handle(&e, "claude", json!({"session_id": "s2", "cwd": blog, "hook_event_name": "SessionStart"}).to_string().as_bytes());
+    let place = std::path::Path::new(&blog).file_name().unwrap().to_string_lossy().to_string();
+    assert!(brief.contains(&format!("you are claude · {place}")) && brief.contains("1 agent, 1 task") && !brief.contains("Prices in cents"), "{brief}");
+    p.kill().unwrap();
+    p.wait().unwrap();
+    crate::callers::bury(&e);
+    let team = c.engine("team").unwrap();
+    until("the team to hear that it is over", || team.read(|s| s.agents[&agent].status == "ended"));
+}
