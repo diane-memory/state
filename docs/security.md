@@ -160,7 +160,8 @@ cloud workspace only after you connect it (`state up URL`, `state login`, `state
 For a connected repository, the edge sends:
 
 - **Paths** of files and worktrees, prefixed with the machine name, and the **import graph**
-  (the repo-relative files each file imports).
+  (the repo-relative files each file imports, and the names it takes from them; the names stay
+  here when you withhold the API).
 - **The public API of files:** exported names and signatures, the routes a file provides or
   calls, plus a contract hash. The code index is first sent as a manifest of content hashes;
   only files the cloud does not know are described.

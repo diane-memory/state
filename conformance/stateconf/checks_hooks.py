@@ -154,7 +154,7 @@ def operators_are_always_live(srv):
 class Repo:
     """A repository with worktrees the server can read (needs --shared-fs and git)."""
 
-    def __init__(self, srv, worktrees):
+    def __init__(self, srv, worktrees, files={}):
         if not shutil.which("git"):
             raise Skip("needs git on the runner's machine")
         self.srv = srv
@@ -169,6 +169,9 @@ class Repo:
         self.write_main("web/src/main.tsx", "export const App = 1;\n")
         self.write_main("db/migrations/0001_init.sql", "create table t (id int);\n")
         self.write_main("README", srv.uniq("a project of its own, whatever other checks change in theirs"))
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(self.main, rel)), exist_ok=True)
+            self.write_main(rel, text)
         self.git("init", "-q", "-b", "main")
         self.git("add", ".")
         self.git("-c", "user.email=conformance@example.invalid", "-c", "user.name=conformance", "commit", "-qm", "init")
@@ -451,6 +454,46 @@ def news_is_what_the_author_changed_while_it_is_true(srv):
         expect("contract_undone" in kinds[B.id], f"who heard of the change was not told that it is gone: {kinds[B.id]}")
         expect("LoginRequest" not in answer(N.hook("UserPromptSubmit", prompt="go on")).get("additionalContext", ""), "news of a change that is gone was delivered")
         expect([e for e in evs if e["type"] == "conflict_resolved"], "the problem the change made is still open")
+    finally:
+        repo.close()
+
+
+@check("G-ROUTE-9", "G-ROUTE-10", profiles=("local",), needs=("shared_fs",))
+def a_change_reaches_the_code_that_uses_it(srv):
+    files = {
+        "lib/user.ts": "export function loadUser(id: string) {}\n",
+        "lib/order.ts": "export function loadOrder(id: string) {}\n",
+        "lib/index.ts": "export * from './user';\nexport { loadOrder as order } from './order';\n",
+        "server/routes.ts": "app.get('/api/users/:id', h);\napp.get('/api/orders', h);\n",
+    }
+    repo = Repo(srv, ["a", "u"], files)
+    try:
+        A = repo.agent("claude", "a")
+        users = {
+            "takes loadUser": "import { loadUser } from '../../lib';\n",
+            "takes order": "import { order } from '../../lib';\n",
+            "calls a user": "fetch('/api/users/' + id);\n",
+            "calls orders": "fetch('/api/orders');\n",
+        }
+        who = {}
+        for i, (name, text) in enumerate(users.items()):
+            S = repo.agent("codex", "u")
+            repo.write("u", f"web/src/u{i}.ts", text)
+            S.hook("PostToolUse", tool_name="Write", tool_use_id=f"w{i}", tool_input={"file_path": repo.path("u", f"web/src/u{i}.ts")})
+            who[S.id] = name
+
+        def told(path, old, new):
+            before = srv.version()
+            repo.write("a", path, files[path].replace(old, new))
+            A.hook("PostToolUse", tool_name="Edit", tool_use_id=path + new, tool_input={"file_path": repo.path("a", path)})
+            return sorted(who.get(n["agent"], n["agent"]) for n in contract_notes(srv, before, path))
+
+        got = told("lib/user.ts", "id: string", "id: string, tenant: string")
+        expect(got == ["takes loadUser"], f"told of a function used through a barrel: {got}")
+        got = told("lib/order.ts", "id: string", "id: string, tenant: string")
+        expect(got == ["takes order"], f"told of a function a barrel renames: {got}")
+        got = told("server/routes.ts", "/api/users/", "/api/people/")
+        expect(got == ["calls a user"], f"told of a renamed route: {got}")
     finally:
         repo.close()
 

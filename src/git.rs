@@ -243,8 +243,8 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
     let modified: HashSet<String> = git(&info.root, &["diff", "--name-only", "HEAD"]).unwrap_or_default().lines().map(|l| l.to_string()).collect();
     let root = Path::new(&info.root);
     let exists = |r: &str| root.join(r).is_file();
-    // tsconfig paths and workspace packages, read once for this scan
-    let js = index::JsConfigs::new(root);
+    // tsconfig paths, workspace packages and crates, read once for this scan
+    let js = index::Configs::new(root);
     let mut batch: Vec<(String, String, Arc<FileInfo>)> = Vec::new();
     let mut fresh: Vec<(String, Arc<FileInfo>)> = Vec::new();
     let mut todo: Vec<(String, String, String)> = Vec::new();
@@ -551,7 +551,8 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
                 has.insert(n.to_string());
             });
             let calls = |p: &str| file.as_ref().map(|f| f.api_used.contains(p)).unwrap_or_else(|| text.contains(p));
-            let uses = Uses { has: &|n| if n.starts_with('/') { calls(n) } else { has.contains(n) }, imports };
+            let idx = engine.index.read().unwrap();
+            let uses = Uses { has: &|n| if n.starts_with('/') { calls(n) } else { idx.uses_name(changed, n, &|n| has.contains(n)) }, imports };
             match check(&asks, &text, &uses) {
                 (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
                 (v, _) if v != "ok" && !linked => ("ok".into(), "it no longer uses that file".into()),

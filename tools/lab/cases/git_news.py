@@ -382,6 +382,11 @@ case("ts-barrel-star-same-folder", "re-exports", BARREL, sub("src/lib/user.ts", 
 case("ts-barrel-named", "re-exports", {**BARREL, "src/lib/index.ts": 'export { loadUser } from "./user";\n'}, sub("src/lib/user.ts", SIG), says="tenant")
 case("ts-barrel-type", "re-exports", {**BARREL, "src/lib/index.ts": 'export type { User } from "./user";\n', "src/page.ts": 'import type { User } from "./lib";\n\nexport const page = (u: User): string => u.name;\n'}, sub("src/lib/user.ts", ("  name: string;\n", "")), says="name")
 case("ts-barrel-drops", "re-exports", BARREL, sub("src/lib/index.ts", ('export * from "./user";', 'export { countUsers } from "./user";')), says="user")
+TWO = {**BARREL, "src/lib/order.ts": "export function loadOrder(id: string): string {\n  return id;\n}\n", "src/lib/index.ts": 'export * from "./user";\nexport * from "./order";\n'}
+case("ts-barrel-other-file", "re-exports", TWO, sub("src/lib/order.ts", ("(id: string)", "(id: string, tenant: string)")), want="no", why="B takes loadUser from the barrel, order.ts defines loadOrder")
+case("ts-barrel-alias-twice", "re-exports", {**BARREL, "src/lib/index.ts": 'export { loadUser as getUser } from "./user";\n', "src/index.ts": 'export * from "./lib";\n', "src/page.ts": 'import { getUser } from "./index";\n\nexport const page = (id: string): string => getUser(id).name;\n'}, sub("src/lib/user.ts", SIG), says="tenant", why="two barrels, the first one renames")
+case("ts-default-export-other-name", "export forms", {**TS, U: DEFAULT, "src/page.ts": PAGE.replace("{ loadUser }", "fetchIt").replace("loadUser(id).name", "fetchIt(id)")}, sub(U, ("(id: string)", "(id: string, tenant: string)")), says="tenant", why="B gives the default export a name of its own")
+case("ts-export-object-key-gone", "export forms", {**TS, U: "export const users = {\n  load(id: string): string {\n    return id;\n  },\n  all: 1,\n};\n", "src/page.ts": 'import { users } from "./user";\n\nexport const page = (id: string): string => users.load(id);\n'}, sub(U, ("  load(id", "  find(id")), says="find")
 MONO = {
     "package.json": '{ "name": "acme", "private": true, "workspaces": ["packages/*", "apps/*"] }\n',
     "packages/core/package.json": '{ "name": "@acme/core", "main": "dist/index.js", "types": "dist/index.d.ts" }\n',

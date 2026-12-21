@@ -764,7 +764,8 @@ have, in that version or a later one, and that still stands in the changed copy.
   yet or the exports changed since it was told ask something of it (G-ROUTE-4); and it is linked to
   the change: it reads or edits (within two hours), holds a live claim on, or plans to change (an
   intention, while its session is `active`) `res` or a resource that depends directly on `res`
-  (through the code index, a declared `depends_on`/`uses` edge, or an API `res` serves); an edit of
+  (through the code index as G-ROUTE-9 and G-ROUTE-10 say, a declared `depends_on`/`uses` edge, or
+  an API `res` serves); an edit of
   `res` in the very worktree where it changed is not a link, nor is having read it there since.
   News the agent has not seen yet is replaced by the news as it is now, whole, so nothing in it is
   lost to a later edit. (The decisions `routing::offered_for_the_file` and `routing::tells` are
@@ -800,8 +801,16 @@ have, in that version or a later one, and that still stands in the changed copy.
   the change asks (names the new field, calls the function with the arguments it takes) and no
   longer uses what is gone, when it uses nothing of what changed, when it no longer depends on
   the changed file, and, where the text cannot show it, when its copy came to have the change.
-- Only direct dependents count: an agent on a file that imports a file that imports `res` is not
-  told, unless that middle file's own export surface changes.
+- **[G-ROUTE-9]** A file that takes a name from a file that re-exports it (`export … from`, an
+  imported name exported again, a name imported by an `__init__.py`, `pub use`) depends directly
+  on the file that defines the name, however many re-exporting files are in between. It MUST NOT
+  be linked through them to a file that defines none of the names it takes.
+- **[G-ROUTE-10]** Lines of the export surface about an HTTP route are news for the files that call
+  that route, the other lines for the files that import `res`: a change MUST link only the
+  dependents its removed and added lines are about. A file that calls a route the change removed
+  is linked although nobody serves the route any more.
+- No other indirect dependent counts: an agent on a file that imports a file that imports `res`
+  is not told, unless that middle file's own export surface changes.
 
 ### 11.5 Guarantee 4: deterministic replay
 

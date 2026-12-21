@@ -8,7 +8,7 @@
 //! and a change lists the lines that went away and the ones that came.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tree_sitter::{Language, Node, Parser, Tree};
 
 /// What the index needs from one file, before import paths are resolved against the repository.
@@ -20,20 +20,55 @@ pub struct Facts {
     pub routes: Vec<(String, String)>,
     /// raw URLs or paths this file calls
     pub api_used: Vec<String>,
-    /// the source with comments and string literals blanked (same byte offsets): for scans that
-    /// must not match inside them
+    /// Rust: the source with comments, strings and `use` lines blanked (same byte offsets), for
+    /// the paths written out in the code, which macros hide from the syntax tree
     pub code_only: Option<String>,
     /// the text does not parse as a whole: half-written, half-merged, or newer than the grammar
     pub broken: bool,
+    /// Rust: inline modules (`mod tests { … }`) as byte ranges: `super::` there is this very file
+    pub inline_mods: Vec<(usize, usize)>,
+    /// Rust: what a first path segment stands for here: `mod user;` → self::user, a `use`d name
+    /// → its path
+    pub local: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Import {
+pub enum Module {
     /// a JS/TS module specifier (`./db`, `@/lib/x`)
     Js(String),
-    /// `from ..pkg.mod import a, b` → dots "..", module "pkg.mod", names [a, b]
-    Py { dots: String, module: String, names: Vec<String> },
+    /// `from ..pkg.mod import …` → dots "..", module "pkg.mod"; `import pkg.mod` is `whole`
+    Py { dots: String, module: String, whole: bool },
+    /// `use crate::user::load` → the whole path
+    Rs(Vec<String>),
 }
+
+/// One import: from where, which names, and which of them this file hands on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    pub from: Module,
+    /// each name taken, with the members the code uses on it (`from app import models` →
+    /// models: load_user). `*`: any, it cannot be told. A namespace import takes its members.
+    pub names: BTreeMap<String, BTreeSet<String>>,
+    /// a re-export: name offered here → its name there; `*` → `*` for all of them, and
+    /// name → `*` for the module itself
+    pub passes: BTreeMap<String, String>,
+}
+
+impl Import {
+    fn of<'a>(from: Module, names: impl IntoIterator<Item = &'a str>) -> Import {
+        Import { from, names: names.into_iter().map(|n| (n.to_string(), BTreeSet::new())).collect(), passes: BTreeMap::new() }
+    }
+
+    fn passing(mut self, here: &str, there: &str) -> Import {
+        self.passes.insert(here.to_string(), there.to_string());
+        self
+    }
+}
+
+/// Object text → the members read on it anywhere in the file (`models` → load_user).
+type Members = HashMap<String, BTreeSet<String>>;
+/// A local name → the import it came from (index in `Facts::imports`) and its name there.
+type Locals = HashMap<String, (usize, String)>;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Lang {
@@ -90,7 +125,8 @@ pub fn facts(ext: &str, src: &str) -> Option<Facts> {
         Lang::Py => py(root, b, &mut f),
         Lang::Rs => {
             rs_items(root, b, "", &mut f);
-            f.code_only = Some(blank(root, b, &["line_comment", "block_comment", "string_literal", "raw_string_literal", "char_literal"]));
+            rs_uses(root, b, 0, &mut f);
+            f.code_only = Some(blank(root, b, &["line_comment", "block_comment", "string_literal", "raw_string_literal", "char_literal", "use_declaration"]));
         }
         Lang::Go => go(root, b, &mut f),
     }
@@ -223,15 +259,38 @@ fn string_value(n: Node, b: &[u8]) -> Option<String> {
     }
 }
 
-/// The first argument of a call, if it is a literal string.
+/// Argument `idx` of a call as the text of a URL or a path: a literal, or one put together from
+/// literals and values, where each value stands as `${}`.
 fn arg_string(call: Node, b: &[u8], idx: usize) -> Option<String> {
     let args = field(call, "arguments")?;
-    let mut a = named(args).into_iter().filter(|x| !is_comment(x.kind())).nth(idx)?;
-    // '/api/users/' + id: the literal start is the path
-    while a.kind() == "binary_expression" {
-        a = field(a, "left")?;
+    built_string(named(args).into_iter().filter(|x| !is_comment(x.kind())).nth(idx)?, b)
+}
+
+fn built_string(a: Node, b: &[u8]) -> Option<String> {
+    match a.kind() {
+        // '/api/users/' + id, base + '/api/users', '/api/users/%s' % id
+        "binary_expression" | "binary_operator" => {
+            let (l, r) = (field(a, "left")?, field(a, "right")?);
+            match kids(a).get(1).map(|o| text(*o, b)) {
+                Some("%") => built_string(l, b),
+                Some("+") => match (built_string(l, b), built_string(r, b)) {
+                    (None, None) => None,
+                    (l, r) => Some(format!("{}{}", l.unwrap_or("${}".into()), r.unwrap_or("${}".into()))),
+                },
+                _ => None,
+            }
+        }
+        // "/api/users/{}".format(id), fmt.Sprintf("/api/users/%s", id)
+        "call" | "call_expression" => {
+            let func = field(a, "function")?;
+            match text(func, b) {
+                "fmt.Sprintf" => arg_string(a, b, 0),
+                t if t.ends_with(".format") => field(func, "object").and_then(|o| string_value(o, b)),
+                _ => None,
+            }
+        }
+        _ => string_value(a, b),
     }
-    string_value(a, b)
 }
 
 /// Keyword argument `name=` of a Python call, as a string, or as a list of strings.
@@ -310,27 +369,28 @@ fn script_blocks(src: &str) -> String {
 // ---------------------------------------------------------------- JavaScript / TypeScript
 
 fn js(root: Node, b: &[u8], f: &mut Facts) {
-    for n in named(root) {
-        match n.kind() {
-            "export_statement" => js_export(n, b, f),
-            // CommonJS: module.exports = …, exports.x = …
-            "expression_statement" => {
-                if let Some(a) = named(n).into_iter().find(|x| x.kind() == "assignment_expression") {
-                    js_commonjs(a, b, f);
-                }
-            }
-            _ => {}
-        }
-    }
     // imports, requires, routes and calls anywhere in the file
     let mut controllers: Vec<(Node, String)> = Vec::new();
+    let mut members: Members = HashMap::new();
+    let mut imported: Vec<(String, Node)> = Vec::new();
     each(root, |n| match n.kind() {
         "import_statement" => {
             if let Some(s) = field(n, "source").and_then(|s| string_value(s, b)) {
-                f.imports.push(Import::Js(s));
+                imported.push((s, n));
             }
         }
-        "call_expression" => js_call(n, b, f),
+        "member_expression" | "nested_identifier" | "nested_type_identifier" => {
+            let (o, m) = (field(n, "object").or_else(|| field(n, "module")), field(n, "property").or_else(|| field(n, "name")));
+            if let (Some(o), Some(m)) = (o.filter(|o| o.kind() == "identifier"), m) {
+                members.entry(text(o, b).to_string()).or_default().insert(text(m, b).to_string());
+            }
+        }
+        "call_expression" => {
+            if let Some(s) = js_required(n, b) {
+                imported.push((s, n));
+            }
+            js_call(n, b, f)
+        }
         "class_declaration" | "abstract_class_declaration" | "class" => {
             // NestJS: @Controller('users') on the class
             for d in decorators_of(n) {
@@ -343,6 +403,20 @@ fn js(root: Node, b: &[u8], f: &mut Facts) {
         }
         _ => {}
     });
+    let locals = js_imports(imported, &members, b, f);
+    let decls = js_decls(root, b);
+    for n in named(root) {
+        match n.kind() {
+            "export_statement" => js_export(n, b, &decls, &locals, f),
+            // CommonJS: module.exports = …, exports.x = …
+            "expression_statement" => {
+                if let Some(a) = named(n).into_iter().find(|x| x.kind() == "assignment_expression") {
+                    js_commonjs(a, b, &decls, &locals, f);
+                }
+            }
+            _ => {}
+        }
+    }
     for (class, prefix) in controllers {
         let Some(body) = field(class, "body") else { continue };
         let mut pending: Vec<Node> = Vec::new();
@@ -364,6 +438,79 @@ fn js(root: Node, b: &[u8], f: &mut Facts) {
             }
         }
     }
+}
+
+/// The module a `require('./x')` or `import('./x')` names.
+fn js_required(call: Node, b: &[u8]) -> Option<String> {
+    let func = field(call, "function")?;
+    let is = func.kind() == "import" || func.kind() == "identifier" && matches!(text(func, b), "require" | "import");
+    is.then(|| arg_string(call, b, 0)).flatten()
+}
+
+/// What one import statement, `require(…)` or `import(…)` takes: `(name there, local name)`; the
+/// name `*` binds the whole module. None: it cannot be told.
+fn js_taken(n: Node, b: &[u8]) -> Option<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    if n.kind() == "import_statement" {
+        for c in named(n).into_iter().filter(|c| c.kind() == "import_clause").flat_map(named) {
+            match c.kind() {
+                "identifier" => out.push(("default".into(), text(c, b).to_string())),
+                "namespace_import" => out.extend(named(c).first().map(|x| ("*".to_string(), text(*x, b).to_string()))),
+                "named_imports" => {
+                    for s in named(c).into_iter().filter(|s| s.kind() == "import_specifier") {
+                        let name = field(s, "name").map(|x| text(x, b)).unwrap_or("");
+                        out.push((name.to_string(), field(s, "alias").map(|x| text(x, b)).unwrap_or(name).to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        return Some(out);
+    }
+    // const x = require(…), const { a, b: c } = await import(…)
+    let mut p = n.parent()?;
+    while matches!(p.kind(), "await_expression" | "parenthesized_expression") {
+        p = p.parent()?;
+    }
+    if p.kind() == "expression_statement" {
+        return Some(out);
+    }
+    let name = Some(p).filter(|p| p.kind() == "variable_declarator").and_then(|p| field(p, "name"))?;
+    if name.kind() == "identifier" {
+        return Some(vec![("*".into(), text(name, b).to_string()), ("default".into(), text(name, b).to_string())]);
+    }
+    for k in Some(name).filter(|n| n.kind() == "object_pattern").map(named)? {
+        match k.kind() {
+            "shorthand_property_identifier_pattern" => out.push((text(k, b).to_string(), text(k, b).to_string())),
+            "pair_pattern" => out.push((field(k, "key").map(|x| text(x, b)).unwrap_or("").to_string(), field(k, "value").map(|x| text(x, b)).unwrap_or("").to_string())),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn js_imports(imported: Vec<(String, Node)>, members: &Members, b: &[u8], f: &mut Facts) -> Locals {
+    let mut locals = Locals::new();
+    for (spec, n) in imported {
+        let mut imp = Import::of(Module::Js(spec), []);
+        match js_taken(n, b) {
+            Some(taken) => {
+                for (name, local) in taken {
+                    if name == "*" {
+                        imp.names.extend(members.get(&local).into_iter().flatten().map(|m| (m.clone(), BTreeSet::new())));
+                    } else {
+                        imp.names.insert(name.clone(), BTreeSet::new());
+                    }
+                    locals.entry(local).or_insert((f.imports.len(), name));
+                }
+            }
+            None => {
+                imp.names.insert("*".into(), BTreeSet::new());
+            }
+        }
+        f.imports.push(imp);
+    }
+    locals
 }
 
 /// `app`, `router`, `authRouter`, `userRoutes`, `fastify`…: an object that declares routes (a
@@ -400,11 +547,7 @@ fn js_call(n: Node, b: &[u8], f: &mut Facts) {
     match func.kind() {
         "identifier" | "import" => {
             let name = text(func, b);
-            if name == "require" || name == "import" || func.kind() == "import" {
-                if let Some(s) = arg_string(n, b, 0) {
-                    f.imports.push(Import::Js(s));
-                }
-            } else if name == "fetch" || name == "$fetch" || name == "ofetch" || name == "useFetch" {
+            if name == "fetch" || name == "$fetch" || name == "ofetch" || name == "useFetch" {
                 if let Some(s) = arg_string(n, b, 0) {
                     f.api_used.push(s);
                 }
@@ -434,31 +577,86 @@ fn js_call(n: Node, b: &[u8], f: &mut Facts) {
     }
 }
 
-fn js_export(n: Node, b: &[u8], f: &mut Facts) {
-    let default = kids(n).iter().any(|k| k.kind() == "default");
-    let prefix = if default { "export default " } else { "export " };
-    if let Some(src) = field(n, "source").and_then(|s| string_value(s, b)) {
-        f.imports.push(Import::Js(src.clone()));
-        // export * from './x' / export * as ns from './x' / export { a } from './x'
-        if !named(n).iter().any(|k| k.kind() == "export_clause") {
-            f.exports.insert(format!("{} from {src}", sig_until(n, b, field(n, "source").map(|s| s.start_byte()).unwrap_or(n.end_byte())).trim_end_matches(" from")));
-            return;
+/// The top-level declarations of a file by name: what `export { f }`, `export default f` and
+/// `module.exports = { f }` offer.
+fn js_decls<'t>(root: Node<'t>, b: &[u8]) -> HashMap<String, Node<'t>> {
+    let mut out = HashMap::new();
+    for n in named(root) {
+        let n = if n.kind() == "export_statement" { field(n, "declaration").unwrap_or(n) } else { n };
+        match n.kind() {
+            "lexical_declaration" | "variable_declaration" => {
+                for v in named(n).into_iter().filter(|x| x.kind() == "variable_declarator") {
+                    out.insert(field(v, "name").map(|x| text(x, b)).unwrap_or("").to_string(), v);
+                }
+            }
+            _ => {
+                if let Some(name) = field(n, "name") {
+                    out.insert(text(name, b).to_string(), n);
+                }
+            }
         }
     }
-    if let Some(clause) = named(n).into_iter().find(|k| k.kind() == "export_clause") {
+    out
+}
+
+/// The surface of the local declaration `name`, offered under `as_name` when that differs.
+fn js_local(name: &str, as_name: &str, prefix: &str, b: &[u8], decls: &HashMap<String, Node>, f: &mut Facts) -> bool {
+    let Some(d) = decls.get(name) else { return false };
+    let mut one = Facts::default();
+    js_declaration(*d, b, prefix, &mut one);
+    for l in one.exports {
+        f.exports.insert(if name == as_name { l } else { format!("{prefix}{as_name} (= {})", l.trim_start_matches(prefix)) });
+    }
+    true
+}
+
+/// `name` was imported here and is offered to others as `as_name`.
+fn pass_on(name: &str, as_name: &str, locals: &Locals, f: &mut Facts) {
+    if let Some((i, there)) = locals.get(name) {
+        f.imports[*i].passes.insert(as_name.to_string(), there.clone());
+    }
+}
+
+fn js_export(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f: &mut Facts) {
+    let default = kids(n).iter().any(|k| k.kind() == "default");
+    let prefix = if default { "export default " } else { "export " };
+    let source = field(n, "source").and_then(|s| string_value(s, b));
+    let clause = named(n).into_iter().find(|k| k.kind() == "export_clause");
+    if let Some(clause) = clause {
+        let mut from = source.map(|s| Import::of(Module::Js(s), []));
         for s in named(clause).into_iter().filter(|k| k.kind() == "export_specifier") {
             let name = field(s, "name").map(|x| text(x, b)).unwrap_or("");
-            match field(s, "alias").map(|x| text(x, b)) {
-                Some(a) => f.exports.insert(format!("export {a} (= {name})")),
-                None => f.exports.insert(format!("export {name}")),
-            };
+            let alias = field(s, "alias").map(|x| text(x, b)).unwrap_or(name);
+            match &mut from {
+                Some(i) => {
+                    i.passes.insert(alias.to_string(), name.to_string());
+                }
+                None if js_local(name, alias, prefix, b, decls, f) => continue,
+                None => pass_on(name, alias, locals, f),
+            }
+            f.exports.insert(if alias == name { format!("export {name}") } else { format!("export {alias} (= {name})") });
         }
+        f.imports.extend(from);
+        return;
+    }
+    if let Some(src) = source {
+        // export * from './x' / export * as ns from './x'
+        let ns = named(n).into_iter().find(|k| k.kind() == "namespace_export").and_then(|k| named(k).first().map(|x| text(*x, b).to_string()));
+        f.exports.insert(format!("{} from {src}", sig_until(n, b, field(n, "source").map(|s| s.start_byte()).unwrap_or(n.end_byte())).trim_end_matches(" from")));
+        f.imports.push(Import::of(Module::Js(src), []).passing(ns.as_deref().unwrap_or("*"), "*"));
         return;
     }
     let Some(d) = field(n, "declaration").or_else(|| field(n, "value")) else {
         f.exports.insert(whole(n, b));
         return;
     };
+    if d.kind() == "identifier" {
+        let name = text(d, b);
+        pass_on(name, "default", locals, f);
+        if js_local(name, name, prefix, b, decls, f) {
+            return;
+        }
+    }
     js_declaration(d, b, prefix, f);
 }
 
@@ -484,21 +682,30 @@ fn js_declaration(d: Node, b: &[u8], prefix: &str, f: &mut Facts) {
             f.exports.insert(format!("{prefix}{}", whole(d, b)));
         }
         "lexical_declaration" | "variable_declaration" => {
-            let kw = kids(d).first().map(|k| text(*k, b).to_string()).unwrap_or_else(|| "const".into());
             for v in named(d).into_iter().filter(|x| x.kind() == "variable_declarator") {
-                let name = field(v, "name").map(|x| text(x, b)).unwrap_or("");
-                let ty = field(v, "type").map(|t| whole(t, b)).unwrap_or_default();
-                let value = field(v, "value");
-                let line = match value.map(|x| (x.kind(), x)) {
-                    Some(("arrow_function" | "function_expression" | "function", fv)) => format!("{prefix}{kw} {name}{ty} = {}", arrow_head(fv, b)),
-                    // a wrapped component or handler: memo(…), forwardRef(…), withAuth(async (req) => …)
-                    Some(("call_expression", c)) => match field(c, "arguments").and_then(|a| named(a).into_iter().find(|x| matches!(x.kind(), "arrow_function" | "function_expression"))) {
-                        Some(inner) => format!("{prefix}{kw} {name}{ty} = {}({})", field(c, "function").map(|x| text(x, b)).unwrap_or(""), arrow_head(inner, b)),
-                        None => format!("{prefix}{kw} {name}{ty}"),
-                    },
-                    _ => format!("{prefix}{kw} {name}{ty}"),
-                };
-                f.exports.insert(line);
+                js_declaration(v, b, prefix, f);
+            }
+        }
+        "variable_declarator" => {
+            let kw = d.parent().and_then(|p| kids(p).first().map(|k| text(*k, b).to_string())).unwrap_or_else(|| "const".into());
+            let name = field(d, "name").map(|x| text(x, b)).unwrap_or("");
+            let ty = field(d, "type").map(|t| whole(t, b)).unwrap_or_default();
+            let value = field(d, "value");
+            let line = match value.map(|x| (x.kind(), x)) {
+                Some(("arrow_function" | "function_expression" | "function", fv)) => format!("{prefix}{kw} {name}{ty} = {}", arrow_head(fv, b)),
+                // a wrapped component or handler: memo(…), forwardRef(…), withAuth(async (req) => …)
+                Some(("call_expression", c)) => match field(c, "arguments").and_then(|a| named(a).into_iter().find(|x| matches!(x.kind(), "arrow_function" | "function_expression"))) {
+                    Some(inner) => format!("{prefix}{kw} {name}{ty} = {}({})", field(c, "function").map(|x| text(x, b)).unwrap_or(""), arrow_head(inner, b)),
+                    None => format!("{prefix}{kw} {name}{ty}"),
+                },
+                _ => format!("{prefix}{kw} {name}{ty}"),
+            };
+            f.exports.insert(line);
+            // a typed constant says its shape in its type
+            if ty.is_empty() {
+                for m in value.map(|v| js_shape(v, b)).unwrap_or_default() {
+                    f.exports.insert(format!("{prefix}{kw} {name}.{m}"));
+                }
             }
         }
         "identifier" => {
@@ -509,8 +716,69 @@ fn js_declaration(d: Node, b: &[u8], prefix: &str, f: &mut Facts) {
         }
         _ => {
             f.exports.insert(prefix.trim_end().to_string());
+            for m in js_shape(d, b) {
+                f.exports.insert(format!("{}.{m}", prefix.trim_end()));
+            }
         }
     }
+}
+
+/// More keys than this is data (translations, a theme), not an API.
+const SHAPE_KEYS: usize = 40;
+
+/// The members a value offers, one level deep: the keys of an object literal (functions with
+/// their signature), and the fields of a schema with their types (`z.object({ … })`).
+fn js_shape(v: Node, b: &[u8]) -> Vec<String> {
+    let mut v = v;
+    let mut schema = false;
+    let object = loop {
+        match v.kind() {
+            "object" => break v,
+            "as_expression" | "satisfies_expression" | "parenthesized_expression" => match named(v).first() {
+                Some(x) => v = *x,
+                None => return vec![],
+            },
+            // z.object({…}), z.object({…}).strict(), pgTable('users', {…}), new Schema({…})
+            "call_expression" | "new_expression" => {
+                let Some(func) = field(v, "function").or_else(|| field(v, "constructor")) else { return vec![] };
+                let name = text(func, b).rsplit('.').next().unwrap_or("");
+                if matches!(name, "object" | "strictObject" | "looseObject" | "Schema") || name.ends_with("Table") {
+                    schema = true;
+                    match field(v, "arguments").and_then(|a| named(a).into_iter().find(|x| x.kind() == "object")) {
+                        Some(x) => v = x,
+                        None => return vec![],
+                    }
+                } else {
+                    match field(func, "object").filter(|o| o.kind() == "call_expression") {
+                        Some(o) => v = o,
+                        None => return vec![],
+                    }
+                }
+            }
+            _ => return vec![],
+        }
+    };
+    let keys = named(object);
+    if keys.len() > SHAPE_KEYS {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    for p in keys {
+        match p.kind() {
+            "shorthand_property_identifier" => out.push(text(p, b).to_string()),
+            "method_definition" => out.push(head(p, b)),
+            "pair" => {
+                let key = field(p, "key").map(|k| text(k, b).trim_matches(['"', '\''])).unwrap_or("");
+                match field(p, "value") {
+                    Some(x) if matches!(x.kind(), "arrow_function" | "function_expression" | "function") => out.push(format!("{key} = {}", arrow_head(x, b))),
+                    Some(x) if schema => out.push(format!("{key}: {}", whole(x, b))),
+                    _ => out.push(key.to_string()),
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn strip_decorators(h: &str) -> String {
@@ -560,7 +828,7 @@ fn js_member(m: Node, b: &[u8]) -> Option<String> {
     }
 }
 
-fn js_commonjs(a: Node, b: &[u8], f: &mut Facts) {
+fn js_commonjs(a: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f: &mut Facts) {
     let (Some(left), Some(right)) = (field(a, "left"), field(a, "right")) else { return };
     let l = text(left, b);
     let name = if l == "module.exports" {
@@ -570,28 +838,60 @@ fn js_commonjs(a: Node, b: &[u8], f: &mut Facts) {
     } else {
         return;
     };
+    // `f` offered as `name`: its declaration's line, or the name alone when it is not made here
+    let offer = |f: &mut Facts, name: String, value: &str| {
+        let mut one = Facts::default();
+        if js_local(value, value, "", b, decls, &mut one) {
+            f.exports.extend(one.exports.into_iter().map(|l| format!("{name} = {l}")));
+        } else {
+            pass_on(value, name.trim_start_matches("exports.").trim_start_matches("module.exports."), locals, f);
+            f.exports.insert(name);
+        }
+    };
     match right.kind() {
         "object" => {
             for p in named(right) {
-                let key = match p.kind() {
-                    "shorthand_property_identifier" => text(p, b).to_string(),
-                    "pair" => field(p, "key").map(|k| text(k, b).to_string()).unwrap_or_default(),
-                    "method_definition" => head(p, b),
-                    _ => continue,
-                };
-                f.exports.insert(format!("{name}.{key}"));
+                match p.kind() {
+                    "shorthand_property_identifier" => offer(f, format!("{name}.{}", text(p, b)), text(p, b)),
+                    "pair" => {
+                        let key = field(p, "key").map(|k| text(k, b)).unwrap_or("");
+                        match field(p, "value") {
+                            Some(v) if v.kind() == "identifier" => offer(f, format!("{name}.{key}"), text(v, b)),
+                            Some(v) if matches!(v.kind(), "arrow_function" | "function_expression" | "function") => {
+                                f.exports.insert(format!("{name}.{key} = {}", arrow_head(v, b)));
+                            }
+                            _ => {
+                                f.exports.insert(format!("{name}.{key}"));
+                            }
+                        }
+                    }
+                    "method_definition" => {
+                        f.exports.insert(format!("{name}.{}", head(p, b)));
+                    }
+                    _ => {}
+                }
             }
         }
         "arrow_function" | "function_expression" | "function" => {
             f.exports.insert(format!("{name} = {}", arrow_head(right, b)));
         }
+        "identifier" => offer(f, name, text(right, b)),
         _ => {
+            // module.exports = require('./lib')
+            if let Some(i) = js_required(right, b).filter(|_| l == "module.exports").and_then(|s| f.imports.iter().position(|i| i.from == Module::Js(s.clone()))) {
+                f.imports[i].passes.insert("*".into(), "*".into());
+            }
             f.exports.insert(name);
         }
     }
 }
 
 // ---------------------------------------------------------------- Python
+
+/// `MAX_USERS`: a name Python code writes for a constant others read.
+fn constant(name: &str) -> bool {
+    name.chars().any(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
 
 fn py(root: Node, b: &[u8], f: &mut Facts) {
     // `__all__` names the public surface when present
@@ -628,14 +928,18 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
                 continue;
             }
             "expression_statement" => {
-                // module constants with a type: X: int = 1
+                // module constants: X: int = 1 with its type, LIMIT = 10 by name
                 for a in named(n).into_iter().filter(|x| x.kind() == "assignment") {
-                    if let (Some(l), Some(t)) = (field(a, "left"), field(a, "type")) {
-                        let name = text(l, b);
-                        if l.kind() == "identifier" && public(name) && name != "__all__" {
-                            f.exports.insert(format!("{name}: {}", whole(t, b)));
-                        }
+                    let Some(l) = field(a, "left").filter(|l| l.kind() == "identifier") else { continue };
+                    let name = text(l, b);
+                    if !public(name) || name == "__all__" {
+                        continue;
                     }
+                    match field(a, "type") {
+                        Some(t) => f.exports.insert(format!("{name}: {}", whole(t, b))),
+                        None if constant(name) || all.is_some() => f.exports.insert(name.to_string()),
+                        None => continue,
+                    };
                 }
                 continue;
             }
@@ -686,29 +990,13 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
             _ => {}
         }
     }
+    let mut members: Members = HashMap::new();
+    let mut imported: Vec<Node> = Vec::new();
     each(root, |n| match n.kind() {
-        "import_from_statement" => {
-            let Some(m) = field(n, "module_name") else { return };
-            let (dots, module) = if m.kind() == "relative_import" {
-                let t = text(m, b);
-                let dots: String = t.chars().take_while(|c| *c == '.').collect();
-                (dots.clone(), t[dots.len()..].to_string())
-            } else {
-                (String::new(), text(m, b).to_string())
-            };
-            let mut names = Vec::new();
-            let mut c = n.walk();
-            for x in n.children_by_field_name("name", &mut c) {
-                let x = if x.kind() == "aliased_import" { field(x, "name").unwrap_or(x) } else { x };
-                names.push(text(x, b).to_string());
-            }
-            f.imports.push(Import::Py { dots, module, names });
-        }
-        "import_statement" => {
-            let mut c = n.walk();
-            for x in n.children_by_field_name("name", &mut c) {
-                let x = if x.kind() == "aliased_import" { field(x, "name").unwrap_or(x) } else { x };
-                f.imports.push(Import::Py { dots: String::new(), module: text(x, b).to_string(), names: vec![] });
+        "import_from_statement" | "import_statement" => imported.push(n),
+        "attribute" => {
+            if let (Some(o), Some(a)) = (field(n, "object").filter(|o| matches!(o.kind(), "identifier" | "attribute")), field(n, "attribute")) {
+                members.entry(text(o, b).to_string()).or_default().insert(text(a, b).to_string());
             }
         }
         "call" => {
@@ -730,6 +1018,43 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
         }
         _ => {}
     });
+    for n in imported {
+        py_import(n, b, &members, f);
+    }
+}
+
+fn py_import(n: Node, b: &[u8], members: &Members, f: &mut Facts) {
+    let mut c = n.walk();
+    let taken: Vec<(String, String)> = n
+        .children_by_field_name("name", &mut c)
+        .map(|x| {
+            let name = if x.kind() == "aliased_import" { field(x, "name").unwrap_or(x) } else { x };
+            (text(name, b).to_string(), field(x, "alias").map(|a| text(a, b)).unwrap_or(text(name, b)).to_string())
+        })
+        .collect();
+    let seen = |local: &str| members.get(local).cloned().unwrap_or_default();
+    if n.kind() == "import_statement" {
+        for (module, local) in taken {
+            let names = seen(&local).into_iter().map(|m| (m, BTreeSet::new())).collect();
+            f.imports.push(Import { from: Module::Py { dots: String::new(), module, whole: true }, names, passes: BTreeMap::new() });
+        }
+        return;
+    }
+    let Some(m) = field(n, "module_name") else { return };
+    let t = text(m, b);
+    let dots: String = t.chars().take_while(|c| *c == '.').collect();
+    let mut imp = Import::of(Module::Py { module: t[dots.len()..].to_string(), dots, whole: false }, []);
+    // a name imported at the top of a module is a name others can take from it; State follows
+    // that through an __init__.py only, where it is done on purpose (index.rs)
+    let top = n.parent().map(|p| p.kind() == "module" || p.parent().map(|g| matches!(g.kind(), "try_statement" | "if_statement")).unwrap_or(false)).unwrap_or(false);
+    let star = named(n).iter().any(|k| k.kind() == "wildcard_import");
+    for (name, local) in taken.into_iter().chain(star.then(|| ("*".to_string(), "*".to_string()))) {
+        imp.names.insert(name.clone(), seen(&local));
+        if top {
+            imp.passes.insert(local, name);
+        }
+    }
+    f.imports.push(imp);
 }
 
 /// Whether what a field of a record is set to lets it be left out: not `Field(...)`, nor
@@ -777,6 +1102,95 @@ fn py_route(d: Node, b: &[u8], prefixes: &BTreeMap<String, String>, f: &mut Fact
 
 fn rs_vis(n: Node, b: &[u8]) -> Option<String> {
     named(n).into_iter().find(|k| k.kind() == "visibility_modifier").map(|k| text(k, b).to_string())
+}
+
+/// The paths of every `use` (each leaf of the tree) and what names stand for in this file.
+/// `depth`: how many inline modules it is in, where that many `super::` lead back to the file.
+fn rs_uses(container: Node, b: &[u8], depth: usize, f: &mut Facts) {
+    for n in named(container) {
+        match n.kind() {
+            "mod_item" => match (field(n, "body"), field(n, "name")) {
+                (Some(body), _) => {
+                    f.inline_mods.push((n.start_byte(), n.end_byte()));
+                    rs_uses(body, b, depth + 1, f);
+                }
+                (None, Some(name)) if depth == 0 => {
+                    f.local.insert(text(name, b).to_string(), vec!["self".into(), text(name, b).to_string()]);
+                }
+                _ => {}
+            },
+            "use_declaration" => {
+                let mut leaves = Vec::new();
+                if let Some(tree) = field(n, "argument") {
+                    rs_use_tree(tree, b, &[], &mut leaves);
+                }
+                let public = rs_vis(n, b).is_some();
+                for (path, name) in leaves {
+                    let Some(path) = rs_outside(&path, depth) else { continue };
+                    let last = path.last().cloned().unwrap_or_default();
+                    let mut imp = Import::of(Module::Rs(path.clone()), []);
+                    if public && depth == 0 {
+                        imp = imp.passing(&name, &last);
+                    }
+                    if name != "*" {
+                        f.local.entry(name).or_insert(path);
+                    }
+                    f.imports.push(imp);
+                }
+            }
+            // `use` inside a function
+            _ if n.named_child_count() > 0 && matches!(n.kind(), "function_item" | "impl_item" | "trait_item" | "block" | "declaration_list") => {
+                if let Some(body) = field(n, "body") {
+                    rs_uses(body, b, depth, f);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A path written `depth` inline modules deep, as the file itself would write it; None when it
+/// stays inside the file.
+pub fn rs_outside(path: &[String], depth: usize) -> Option<Vec<String>> {
+    let supers = path.iter().take_while(|s| *s == "super").count();
+    match supers {
+        0 if depth > 0 && path.first().map(|s| s == "self").unwrap_or(false) => None,
+        0 => Some(path.to_vec()),
+        _ if supers < depth => None,
+        // that many `super`s are the file itself
+        _ if supers == depth => Some(std::iter::once("self".to_string()).chain(path[supers..].iter().cloned()).collect()),
+        _ => Some(path[depth..].to_vec()),
+    }
+}
+
+/// `crate::{a::{b as c}, d::*}` → ([crate, a, b], c), ([crate, d, *], *).
+fn rs_use_tree(n: Node, b: &[u8], before: &[String], out: &mut Vec<(Vec<String>, String)>) {
+    let join = |n: Node| -> Vec<String> { before.iter().cloned().chain(text(n, b).split("::").map(|s| s.trim().to_string()).filter(|s| !s.is_empty())).collect() };
+    let mut leaf = |mut path: Vec<String>, name: Option<String>| {
+        // use a::b::{self}
+        if path.len() > 1 && path.last().map(|l| l == "self").unwrap_or(false) {
+            path.pop();
+        }
+        let name = name.or_else(|| path.last().cloned()).unwrap_or_default();
+        out.push((path, name));
+    };
+    match n.kind() {
+        "use_list" => named(n).into_iter().for_each(|x| rs_use_tree(x, b, before, out)),
+        "scoped_use_list" => {
+            let path = field(n, "path").map(join).unwrap_or(before.to_vec());
+            if let Some(list) = field(n, "list") {
+                rs_use_tree(list, b, &path, out);
+            }
+        }
+        "use_as_clause" => leaf(field(n, "path").map(join).unwrap_or_default(), field(n, "alias").map(|a| text(a, b).to_string())),
+        "use_wildcard" => {
+            let mut path = named(n).first().map(|x| join(*x)).unwrap_or(before.to_vec());
+            path.push("*".into());
+            leaf(path, Some("*".into()));
+        }
+        k if is_comment(k) => {}
+        _ => leaf(join(n), None),
+    }
 }
 
 /// Items visible outside their module (`pub`, `pub(crate)`, `pub(super)`): within a crate the
@@ -1027,8 +1441,24 @@ export default function Page({ id }: Props) { return null }
         assert!(e.contains(&"export * from ./types"), "{e:#?}");
         assert!(e.contains(&"export default function Page({ id }: Props)"), "{e:#?}");
         assert!(!e.iter().any(|x| x.contains("commented") || x.contains("inString") || x.contains("secret") || x.contains("hidden")), "{e:#?}");
-        assert!(f.imports.contains(&Import::Js("./util".into())) && f.imports.contains(&Import::Js("./types".into())));
+        let from = |s: &str| f.imports.iter().find(|i| i.from == Module::Js(s.into())).unwrap();
+        assert_eq!(from("./util").passes, [("h", "helper"), ("other", "other")].map(|(a, b)| (a.to_string(), b.to_string())).into());
+        assert_eq!(from("./types").passes, [("*".to_string(), "*".to_string())].into());
         assert!(f.api_used.contains(&"/api/auth/login".to_string()) && f.api_used.iter().any(|u| u.contains("/api/auth/logout/")), "{:?}", f.api_used);
+    }
+
+    #[test]
+    fn a_name_exported_apart_from_its_declaration_keeps_its_signature() {
+        assert_eq!(ex("ts", "function load(id: string): User { return x }\nexport { load };"), ["export function load(id: string): User"]);
+        assert_eq!(ex("ts", "const load = (id: string) => 1;\nexport { load as get };"), ["export get (= const load = (id: string))"]);
+        assert_eq!(ex("ts", "function load(id: string): User { return x }\nexport default load;"), ["export default function load(id: string): User"]);
+        assert_eq!(ex("ts", "export const users = { load(id: string) { return 1 }, find: (q: Query) => 2, max: 10 };"), ["export const users", "export const users.find = (q: Query)", "export const users.load(id: string)", "export const users.max"]);
+        assert_eq!(ex("ts", "export const User = z.object({ id: z.string(), name: z.string().optional() }).strict();"), ["export const User", "export const User.id: z.string()", "export const User.name: z.string().optional()"]);
+        assert_eq!(ex("js", "function load(id) {}\nmodule.exports = { load, get: load, max: 1, find: (q) => q };"), ["module.exports.find = (q)", "module.exports.get = function load(id)", "module.exports.load = function load(id)", "module.exports.max"]);
+        assert_eq!(ex("py", "LIMIT = 10\n_HIDDEN = 1\nlogger = get()\nT: int = 1\n"), ["LIMIT", "T: int"]);
+        // a table of data is not an API
+        let words: String = (0..50).map(|i| format!("k{i}: '{i}', ")).collect();
+        assert_eq!(ex("ts", &format!("export const en = {{ {words} }};")), ["export const en"]);
     }
 
     #[test]
@@ -1061,8 +1491,8 @@ const x = require('./lib/db');
         assert!(routes.contains(&"GET /api/users/:id".into()), "{routes:?}");
         assert!(routes.contains(&"GET /api/items".into()), "{routes:?}");
         assert!(routes.contains(&"GET /orders/:id".into()) && routes.contains(&"POST /orders".into()), "{routes:?}");
-        assert!(f.api_used.contains(&"/api/users/".to_string()), "{:?}", f.api_used);
-        assert!(f.imports.contains(&Import::Js("./lib/db".into())));
+        assert!(f.api_used.contains(&"/api/users/${}".to_string()), "{:?}", f.api_used);
+        assert!(f.imports.iter().any(|i| i.from == Module::Js("./lib/db".into())));
     }
 
     #[test]
@@ -1098,8 +1528,9 @@ def legacy(): pass
         let routes: Vec<String> = f.routes.iter().map(|(m, p)| format!("{m} {p}")).collect();
         assert!(routes.contains(&"POST /auth/login".into()), "{routes:?}");
         assert!(routes.contains(&"GET /legacy".into()) && routes.contains(&"POST /legacy".into()), "{routes:?}");
-        assert!(f.imports.contains(&Import::Py { dots: "..".into(), module: "models".into(), names: vec!["User".into(), "Token".into()] }), "{:?}", f.imports);
-        assert!(f.imports.contains(&Import::Py { dots: "".into(), module: "app.db".into(), names: vec![] }));
+        let models = f.imports.iter().find(|i| i.from == Module::Py { dots: "..".into(), module: "models".into(), whole: false }).unwrap();
+        assert!(models.names.keys().eq(["Token", "User"]), "{:?}", f.imports);
+        assert!(f.imports.iter().any(|i| i.from == Module::Py { dots: "".into(), module: "app.db".into(), whole: true }));
         assert!(f.api_used.iter().any(|u| u.contains("/api/users/")), "{:?}", f.api_used);
     }
 
@@ -1168,6 +1599,6 @@ func routes(mux *http.ServeMux, r *gin.Engine) {
         let src = "<template><div>{{ x }}</div></template>\n<script setup lang=\"ts\">\nimport { api } from './api'\nexport function useX(a: number): string { return '' }\n</script>\n";
         let f = facts("vue", src).unwrap();
         assert!(f.exports.contains("export function useX(a: number): string"), "{:?}", f.exports);
-        assert!(f.imports.contains(&Import::Js("./api".into())));
+        assert!(f.imports.iter().any(|i| i.from == Module::Js("./api".into())));
     }
 }

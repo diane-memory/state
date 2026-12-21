@@ -68,8 +68,9 @@ fn parse(line: &str) -> Line<'_> {
     }
     while let Some((w, rest)) = l.split_once(' ') {
         let (t, after) = named(rest);
-        if let Some(m) = after.strip_prefix('.').or_else(|| after.strip_prefix(" struct.")).filter(|_| matches!(w, "class" | "struct" | "type")) {
-            // `class Db.open(…)`, `struct Login.email: …`, Go: `type Login struct.Email …`
+        if let Some(m) = after.strip_prefix('.').or_else(|| after.strip_prefix(" struct.")).filter(|_| matches!(w, "class" | "struct" | "type" | "const" | "let" | "var")) {
+            // `class Db.open(…)`, `struct Login.email: …`, Go: `type Login struct.Email …`, the
+            // key of an exported object: `const users.load(…)`
             (owner, l) = (Some((w, t)), m);
         } else if let Some((receiver, m)) = rest.strip_prefix('(').and_then(|r| r.split_once(") ")).filter(|_| w == "func") {
             (owner, l) = (Some(("func", base(receiver.rsplit([' ', '*']).next().unwrap_or("")))), m);
@@ -98,7 +99,7 @@ impl Line<'_> {
     }
 
     fn callable(&self) -> bool {
-        let typed = self.kind.contains(&"pub") || self.owner.is_some_and(|(k, _)| k != "class");
+        let typed = self.kind.contains(&"pub") || self.owner.is_some_and(|(k, _)| !matches!(k, "class" | "const" | "let" | "var"));
         self.kind.iter().any(|k| matches!(*k, "def" | "fn" | "func" | "function" | "function*")) || !typed && self.rest.contains('(') && !self.rest.starts_with(" (=")
     }
 

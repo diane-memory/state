@@ -319,10 +319,16 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             }
             deps.insert((resource.clone(), "self".into()));
             let how = if write { "edits" } else { "read" };
+            // a route it calls that nobody serves any more: only the change that took it away knows
+            for r in s.contract_changes.keys().filter(|r| crate::index::same_repo(r, resource)) {
+                for cc in s.changes_of(r).filter(|cc| cc.ts >= now - OVERLAP_WINDOW) {
+                    deps.extend(idx.calls_removed(resource, &cc.removed).map(|via| (r.clone(), via)));
+                }
+            }
             for (r, via) in deps {
                 for cc in s.changes_of(&r).filter(|cc| cc.ts >= now - OVERLAP_WINDOW) {
                     let dep = if r == *resource { r.clone() } else { resource.clone() };
-                    contract_notice(s, idx, &r, cc, agent, &dep, &via, how, &mut out);
+                    contract_notice(s, idx, &r, cc, agent, &dep, &[&via], how, &mut out);
                 }
             }
         }
@@ -356,19 +362,15 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             }
             let mut affected: BTreeMap<String, (String, String, &'static str)> = BTreeMap::new(); // agent -> (dependent, via, how)
-            let mut deps: BTreeSet<(String, String)> = idx.dependents(resource).into_iter().map(|d| (d.resource, d.via)).collect();
+            let mut deps: BTreeSet<(String, String)> = idx.dependents_of_change(resource, &cc.removed, &cc.added).into_iter().map(|d| (d.resource, d.via)).collect();
             for e in &s.edges {
                 if e.to == *resource && (e.rel == "depends_on" || e.rel == "uses") {
                     deps.insert((e.from.clone(), "declared".into()));
                 }
             }
-            // agents who said they will work on an API this file serves
-            if let Some(m) = idx.files.get(resource) {
-                for f in m.values() {
-                    for api in &f.api_provided {
-                        deps.insert((crate::index::api_res(api), format!("serves {api}")));
-                    }
-                }
+            // agents who said they will work on an API this change is about
+            for api in crate::index::routes_of(cc.removed.iter().chain(&cc.added)) {
+                deps.insert((crate::index::api_res(api), format!("serves {api}")));
             }
             // per agent keep the strongest link: a file they edit beats a claim, a plan, a read;
             // a concrete file beats an API they only mentioned, and of two files they only read the
@@ -405,6 +407,10 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 links.entry(a).or_default().1 = how;
             }
             let itself = "self".to_string();
+            let mut vias: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+            for (a, (through, file_how)) in &links {
+                vias.insert(a.clone(), through.iter().map(|(_, via, _)| via.as_str()).chain((!file_how.is_empty()).then_some("self")).collect());
+            }
             for (a, (through, file_how)) in links {
                 let same = same_copy(s, cc, &a);
                 let dep_hows: Vec<&str> = through.iter().map(|(_, _, how)| *how).collect();
@@ -421,7 +427,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             let mut told = Vec::new();
             for (a, (d, via, how)) in &affected {
                 let before = out.len();
-                contract_notice(s, idx, resource, cc, a, d, via, how, &mut out);
+                let vias: Vec<&str> = std::iter::once(via.as_str()).chain(vias.remove(a).unwrap_or_default()).collect();
+                contract_notice(s, idx, resource, cc, a, d, &vias, how, &mut out);
                 // (news that asks nothing of them is no impact to report to the author)
                 if out[before..].iter().any(|b| matches!(b, Body::Notified { n } if n.severity != "info")) {
                     told.push(s.agent_label(a));
@@ -878,9 +885,11 @@ fn moved_to(idx: &Index, res: &str, cc: &ContractChange) -> Option<String> {
 
 /// Tell `recipient` what an author changed in the public API of `res`, as far as its own copy does
 /// not have it: once, and again when a later edit of the same change asks something more. Opens a
-/// dependency conflict when they build on it.
+/// dependency conflict when they build on it. `vias`: how what they work on depends on `res`, the
+/// link the news names first.
 #[allow(clippy::too_many_arguments)]
-fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &str, dep: &str, via: &str, how: &str, out: &mut Vec<Body>) {
+fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &str, dep: &str, vias: &[&str], how: &str, out: &mut Vec<Body>) {
+    let via = vias[0];
     let same_copy = same_copy(s, cc, recipient);
     // not the author's session family, not twice, only live sessions; and one folder holds one
     // copy of the file: whoever edits it there edits the changed version
@@ -906,6 +915,10 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     let (removed, added) = news_to(s, idx, res, cc, recipient, told.filter(|_| waiting.is_none()));
     if removed.is_empty() && added.is_empty() {
         return; // the recipient has all of it, or nothing of it is left
+    }
+    // a route is news for those who call it, the rest for those who import the file
+    if !vias.iter().any(|v| crate::index::concerns(v, removed.iter().chain(&added))) {
+        return;
     }
     // more to use and nothing to change, or a change of what this file does not use: good to know,
     // but no work
@@ -935,8 +948,9 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
             format!("{whose} calls {api}, which that file serves")
         } else if let Some(api) = via.strip_prefix("serves ") {
             format!("You plan to work on {api}, which that file serves")
-        } else if via == "imports" {
-            format!("{whose} imports that file")
+        } else if via.starts_with("imports") {
+            // "imports", or "imports through src/lib/index.ts"
+            format!("{whose} {}", via.replacen("imports", "imports that file", 1))
         } else {
             format!("{whose} depends on that file")
         }
@@ -1012,8 +1026,8 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
 fn concerned(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: &[crate::contracts::Ask]) -> bool {
     let wt = s.agents.get(recipient).and_then(|a| a.worktree.clone()).unwrap_or_default();
     let Some(f) = idx.get(dep, &wt) else { return true };
-    let imports = via == "imports" || f.imports.iter().any(|i| res.split_once('/').is_some_and(|(_, p)| p == i));
-    crate::contracts::concerns(asks, &crate::contracts::Uses { has: &|n| f.has(n), imports })
+    let imports = via.starts_with("imports") || f.imports.iter().any(|i| res.split_once('/').is_some_and(|(_, p)| p == i));
+    crate::contracts::concerns(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, n, &|n| f.has(n)), imports })
 }
 
 /// For a change made in another copy: what brings it into the recipient's, and where to see it.

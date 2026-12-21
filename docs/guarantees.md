@@ -79,7 +79,8 @@ of who read or edited what and when, is tested, and so is the whole routing in 1
 workspaces against that exact statement.
 
 It reaches direct dependents only: a session on a file that imports a file that imports the
-changed one is not told. If the change alters the middle file's API, that is a change of its own
+changed one is not told. A file that only hands names on (an `index.ts` barrel, an `__init__.py`,
+`pub use`) is looked through: whoever takes the changed file's names from it is told. If the change alters the middle file's API, that is a change of its own
 and reaches it. On the recorded [fifty-agent case](case-fifty-agents.md), a second step would have
 added 71 notices over 519 changes; 58 of those sessions heard within two hours anyway, and the other
 13 didn't touch anything on the path.

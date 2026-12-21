@@ -692,6 +692,9 @@ impl Withhold {
     pub fn file(&self, f: &mut FileInfo) {
         if self.api {
             f.exports = f.exports.iter().map(|l| crate::index::api_line(l)).collect();
+            // names of the API too: without them the cloud links direct imports only
+            f.uses.clear();
+            f.passes.clear();
         }
     }
 }

@@ -1,7 +1,7 @@
 //! What `contracts.rs` says of real changes: every case goes through `syntax::facts`, so the rules
 //! are tested on the lines State really writes.
 
-use crate::contracts::{asks, asks_nothing, can_check, check, concerns, names, Ask, Uses};
+use crate::contracts::{asks, asks_nothing, can_check, check, concerns, names, Ask, Uses, What};
 use std::collections::BTreeSet;
 
 type Lines = Vec<String>;
@@ -118,6 +118,18 @@ fn a_change_asks_something_exactly_when_it_breaks_who_used_the_old_api() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `export { f }`, `module.exports = { f }`, the keys of an exported object: the declaration counts.
+#[test]
+fn an_export_apart_from_its_declaration_is_judged_by_it() {
+    let what = |ext: &str, old: &str, new: &str| asked(ext, old, new).into_iter().map(|a| (a.users, a.what)).collect::<Vec<_>>();
+    let one = |user: &str, what: What| vec![(vec![user.to_string()], what)];
+    assert_eq!(what("ts", "function load(id: string) {}\nexport { load };", "function load(id: string, t: string) {}\nexport { load };"), one("load", What::Call(2, 2)));
+    assert_eq!(what("js", "function load(id) {}\nmodule.exports = { load };", "function load(id, t) {}\nmodule.exports = { load };"), one("load", What::Call(2, 2)));
+    assert_eq!(what("ts", "export const users = { load(id: string) {}, all: 1 };", "export const users = { find(id: string) {}, all: 1 };"), one("load", What::Drop("load".into())));
+    assert_eq!(what("ts", "export const users = { all: 1 };", "export const users = { all: 1, load(id: string) {} };"), vec![]);
+    assert_eq!(what("py", "LIMIT = 10\n", "MAX = 10\n"), one("LIMIT", What::Drop("LIMIT".into())));
 }
 
 #[test]

@@ -1701,7 +1701,7 @@ fn an_added_export_is_no_work_and_a_break_after_it_is_heard() {
     // now the type they use gains a required field
     edit("e2", &format!("{}export function logout(token: string) {{}}\n", old.replace("password: string;\n}", "password: string;\n  tenantId: string;\n}")));
     let (n, c) = (news(&near), news(&codex_id()));
-    assert!(n.iter().any(|(s, t)| s == "high" && t.contains("tenantId") && t.contains("update the call")), "{n:?}");
+    assert!(n.iter().any(|(s, t)| s == "high" && t.contains("tenantId") && t.contains("update it to match")), "{n:?}");
     assert!(c.iter().any(|(s, t)| s == "warn" && t.contains("tenantId")), "{c:?}");
     assert_eq!(open("dependency"), 2);
     // the heads-up on the file was not used up by the [fyi]

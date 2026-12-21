@@ -204,6 +204,10 @@ complete history of "why agent X learned Y".
 bloat the log. The base contract version used for comparison is stored in `State.files`
 (persistently); otherwise a daemon restart or a race between a hook and the scanner would lose
 changes (found by the advisor in review).
+Python modules resolve from every folder above the importing file that is not a package, and its
+`src/`; Rust paths through `mod`, `use` and the crates of the Cargo workspace; TypeScript through
+tsconfig `paths` and workspace packages. An import keeps the names it takes, so a re-exporting
+file (a barrel, an `__init__.py`, `pub use`) links its users to the file that defines the name.
 
 **"Contract" instead of "any edit".** Dependent agents care not about every change to `auth.ts`,
 but about a change to its export surface or routes. Regexes cover TS/JS (exports, interfaces,
