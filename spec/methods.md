@@ -196,10 +196,13 @@ their ids as strings.
 | `derived_from` | list | |
 | `importance` | 0–5 | Default 3 |
 
-Result `{id, merged: false}`, or `{id, merged: true, similarity}` when a live note is close
-enough (it is confirmed instead). Appends `memory_stored` or `memory_confirmed`.
+Result `{id, merged: false}`, or `{id, merged: true}` when a live note already says this (it is
+confirmed instead). Appends `memory_stored` or `memory_confirmed`.
 - **[M-MEM-1]** A new note's id is `m<base36 seq>`; remembering the same title and body again
   answers the same id with `merged: true`.
+- **[M-MEM-4]** Notes whose words differ, or stand in another order, are different notes: a server
+  MUST NOT merge two notes that differ in a number, a single letter, a sign or a negation. (It MAY
+  overlook case, punctuation and articles.)
 
 ### `memory.recall`
 Params: `query`, `limit` (default 8), `all` (include invalid and archived). Result

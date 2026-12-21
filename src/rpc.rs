@@ -1106,10 +1106,10 @@ fn remember(engine: &Arc<Engine>, p: &Value) -> R {
     let title = clip(req(p, "title")?, 120);
     let body = clip(ps(p, "body").unwrap_or(""), 1200);
     let anchors: Vec<Anchor> = res_list(engine, &agent, p, "anchors").iter().map(|r| anchor_now(engine, &agent, r)).collect();
-    let dup = engine.read(|s| memory::find_duplicate(s.memories.values().filter(|m| m.live()), &title, &body).map(|(m, score)| (m.id.clone(), score)));
-    if let Some((id, score)) = dup {
+    let dup = engine.read(|s| memory::find_duplicate(s.memories.values().filter(|m| m.live()), &title, &body).map(|m| m.id.clone()));
+    if let Some(id) = dup {
         engine.commit(&agent, None, vec![Body::MemoryConfirmed { id: id.clone(), agent: agent.clone(), anchors }])?;
-        return Ok(json!({"id": id, "merged": true, "similarity": (score * 100.0).round() / 100.0}));
+        return Ok(json!({"id": id, "merged": true}));
     }
     let m = Memory {
         id: String::new(),

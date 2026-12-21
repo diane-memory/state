@@ -140,6 +140,16 @@ def memory(srv):
     expect(srv.rpc("memory.status", {"id": r["id"], "status": "gone"}, a, validate=False).status == 400, "bad status")
 
 
+@check("M-MEM-4")
+def opposite_notes_stay_apart(srv):
+    a, b = srv.agent(), srv.agent()
+    w = srv.uniq("Reactor")
+    for one, other in [("needs pH 6", "needs pH 7"), ("A beats B", "B beats A"), ("effect is +6", "effect is -6"), ("must be stopped before every single refill of the main tank", "must not be stopped before every single refill of the main tank")]:
+        r = srv.ok("memory.remember", {"title": f"{w} {one}", "body": f"Seen twice: {one}."}, a)
+        r2 = srv.ok("memory.remember", {"title": f"{w} {other}", "body": f"Seen twice: {other}."}, b)
+        expect(r2["merged"] is False and r2["id"] != r["id"], f"{one!r} and {other!r} became one note: {r2}")
+
+
 @check("M-MEM-3", "M-CONF-3")
 def object_kinds_apart_from_the_callers(srv):
     a = srv.agent(kind="claude")

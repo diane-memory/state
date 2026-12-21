@@ -212,7 +212,7 @@ METHODS = {
     "decision.list": m(None, {"all": B}, arr(ref("Decision"))),
     # memory
     "memory.remember": m({"title": S}, {"body": S, "keywords": LIST, "note_kind": S, "kind": S, "anchors": LIST, "derived_from": LIST, "importance": I},
-                         {"anyOf": [obj({"id": opt(S), "merged": {"const": False}}), obj({"id": S, "merged": {"const": True}, "similarity": N})]}, caller=True),
+                         {"anyOf": [obj({"id": opt(S), "merged": {"const": False}}), obj({"id": S, "merged": {"const": True}})]}, caller=True),
     "memory.recall": m(None, {"query": S, "limit": I, "all": B}, obj({
         "memories": arr(obj({"id": S, "title": S, "body": S, "status": S, "score": N, "by": arr(), "anchors": arr()}, {"why_stale": opt(S)})),
         "decisions": arr(obj({"id": S, "title": S, "rationale": S})),

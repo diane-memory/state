@@ -38,7 +38,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 |---|---|
 | raw → trace | payload truncation (file contents are not stored), merging identical consecutive calls within 30 s into one row with a counter, retention of 200k rows |
 | trace → significant event | a file read is one event per (agent, file) per 30 min; a write is one per 10 min if the contract did not change and there is no open conflict; search and shell without writes produce no events |
-| event → knowledge | contract changes, decisions, notes; note dedup (fingerprint + Dice ≥ 0.85 when the "significant" tokens, including digits, match) |
+| event → knowledge | contract changes, decisions, notes; note dedup (the same words in the same order: numbers, signs and negations count, case, punctuation and articles do not) |
 | knowledge → state | in-memory `State`; notifications with a collapse key (a new one replaces an unread one with the same key) |
 
 ## Modules
@@ -52,7 +52,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `syntax.rs` | tree-sitter parsing (TypeScript/JavaScript, TSX, Vue/Svelte scripts, Python, Rust, Go): exports with their signatures, imports, HTTP routes served and called |
 | `index.rs` | code index: content hash, **contract** (export surface + HTTP routes, versioned so an upgrade of the extractor is not mistaken for an API change), imports, API calls; `dependents` / `dependencies` |
 | `git.rs` | worktrees, branches, commits, dirty files; `observe_write` with a base from persistent state, or from `HEAD` on first encounter |
-| `memory.rs` | notes in the style of the Diane core: fingerprints, dedup, BM25, priorities (importance, confirmations, freshness, status) |
+| `memory.rs` | notes in the style of the Diane core: dedup, BM25, priorities (importance, confirmations, freshness, status) |
 | `hooks.rs` | Claude Code / Codex hook adapter (one JSON protocol), lock enforcement before writes (edit tools and the files a shell command visibly writes), lease renewal, briefing at session start, notification delivery |
 | `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process |
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
