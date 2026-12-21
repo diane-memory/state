@@ -148,7 +148,7 @@ Each item of news starts with a tag for its severity:
 | `[check]` | Verify something. |
 | `[fyi]` | For your information. |
 
-Items arrive under the line `[state] News from the shared workspace that affects you`.
+Items arrive under the line `[state] News that affects you`.
 
 ## How pause, freeze and locks are enforced
 

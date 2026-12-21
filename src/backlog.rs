@@ -223,7 +223,7 @@ fn notes(s: &State, t: &Task, mut room: usize) -> Value {
 }
 
 /// The last thing said about a task, for the list: an agent's note before one of State's.
-fn last_note(s: &State, t: &Task) -> String {
+pub fn last_note(s: &State, t: &Task) -> String {
     match t.notes.iter().rev().find(|n| !n.is_states()).or(t.notes.last()) {
         Some(n) if n.is_states() => format!(" — {}", quote_to(&n.text, 110)),
         Some(n) => format!(" — {} left a note: {}", s.agent_label(&n.by), quote_to(&n.text, 110)),

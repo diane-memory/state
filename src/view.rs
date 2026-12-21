@@ -637,8 +637,10 @@ fn items(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -> Vec<V
             "actions": [act("Still true", "memory.status", json!({"id": m.id, "status": "active", "reason": "checked"})), act("Wrong", "memory.status", json!({"id": m.id, "status": "invalid", "reason": "no longer true"}))]})));
     }
     for t in s.tasks.values().filter(|t| t.status == "blocked") {
-        let waits: Vec<String> = t.deps.iter().map(|d| s.tasks.get(d).map(|x| quote(&x.title)).unwrap_or(d.clone())).collect();
-        out.push((2, t.updated, json!({"id": format!("blocked:{}", t.id), "kind": "Blocked task", "severity": "info", "title": quote(&t.title), "detail": format!("Waits for {}", waits.join(", ")), "agents": [], "resources": [], "since": t.updated,
+        // an agent that marked it blocked says why in a note
+        let waits: Vec<String> = t.deps.iter().filter_map(|d| s.tasks.get(d)).filter(|x| x.status != "done").map(|x| quote(&x.title)).collect();
+        let detail = if waits.is_empty() { crate::backlog::last_note(s, t).trim_start_matches(" — ").to_string() } else { format!("Waits for {}", waits.join(", ")) };
+        out.push((2, t.updated, json!({"id": format!("blocked:{}", t.id), "kind": "Blocked task", "severity": "info", "title": quote(&t.title), "detail": detail, "agents": [], "resources": [], "since": t.updated,
             "actions": [act("Unblock", "task.update", json!({"id": t.id, "status": "open"})), act("Cancel", "task.update", json!({"id": t.id, "status": "cancelled"}))]})));
     }
     // Each item names its repository, so a dashboard filtered to one project counts only its own.
