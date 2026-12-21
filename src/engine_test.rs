@@ -89,7 +89,7 @@ fn a_bug_in_the_reactor_does_not_lose_the_event() {
 }
 
 fn note(to: usize, n: usize, key: &str) -> Body {
-    Body::Notified { n: Notification { id: String::new(), agent: format!("claude-{to}"), kind: "note".into(), severity: "high".into(), text: format!("message <{n}>"), refs: vec![], created: now_ms(), acked: false, key: key.into() } }
+    Body::Notified { n: Notification { id: String::new(), agent: format!("claude-{to}"), kind: "note".into(), severity: "high".into(), text: format!("message <{n}>"), refs: vec![], created: now_ms(), acked: false, key: key.into(), from: None } }
 }
 
 /// What waits for an agent comes from the index, in the order a look at everything gives.

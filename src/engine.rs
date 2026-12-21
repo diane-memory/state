@@ -248,11 +248,11 @@ fn assign_ids(body: &mut Body, seq: Seq) {
     }
 }
 
+/// A resource as people read it: a file by its path in the repository. For showing only: a name
+/// is someone's words too (`words.rs`), so it stays one line of a sensible length.
 pub fn short(res: &str) -> String {
-    if let Some(rest) = res.strip_prefix("file:") {
-        return rest.split_once('/').map(|x| x.1.to_string()).unwrap_or_else(|| rest.to_string());
-    }
-    res.to_string()
+    let name = res.strip_prefix("file:").map(|rest| rest.split_once('/').map(|x| x.1).unwrap_or(rest)).unwrap_or(res);
+    crate::words::line(name, crate::words::SHORT)
 }
 
 impl Engine {

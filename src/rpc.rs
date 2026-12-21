@@ -8,7 +8,8 @@ use crate::hooks;
 use crate::index::{file_res, Dependent};
 use crate::memory;
 use crate::model::*;
-use crate::reactor::clip;
+use crate::reactor::{because, clip};
+use crate::words::{line, quote, quote_to};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering::Relaxed;
@@ -70,6 +71,19 @@ fn res_list(engine: &Engine, agent: &str, p: &Value, k: &str) -> Vec<String> {
     list(p, k).iter().map(|r| resolve_res(engine, agent, r)).collect()
 }
 
+/// The paths and ids a call names are shown to everyone they concern, as names and not as
+/// someone's words: what could not be one is refused.
+fn names_only(method: &str, p: &Value) -> Result<(), String> {
+    const MAX: usize = 1_000;
+    let edge: &[&str] = if method.starts_with("edge.") { &["from", "to"] } else { &[] };
+    for r in ["resources", "anchors", "scope"].iter().chain(edge).flat_map(|k| list(p, k)) {
+        if r.chars().count() > MAX || r.contains(|c: char| c.is_control() || c == '"' || c == '\u{2028}' || c == '\u{2029}') {
+            return Err(format!("{} is not a path or an id: one line without quotes, at most {MAX} characters", quote_to(&r, 60)));
+        }
+    }
+    Ok(())
+}
+
 /// Operations that must not be acknowledged before the log holds them.
 const DURABLE: &[&str] = &[
     "claim.acquire", "claim.release", "task.create", "task.claim", "task.update", "decision.record", "decision.status", "memory.remember", "memory.status",
@@ -119,6 +133,7 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
 
 fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     engine.metrics.rpc.fetch_add(1, Relaxed);
+    names_only(method, p)?;
     match method {
         "state.snapshot" => Ok(crate::view::snapshot(engine)),
         // the raw log, for edge replicas
@@ -481,6 +496,11 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 }
             };
             let text = req(p, "text")?.to_string();
+            // refused, not cut: the sender can still say it in another way
+            let long = text.chars().count();
+            if long > crate::words::MESSAGE {
+                return Err(format!("the message has {long} characters and at most {} are delivered: send the point of it, and put the rest in a file or in a task's detail and name it", crate::words::MESSAGE));
+            }
             let targets: Vec<Option<String>> = match ps(p, "to") {
                 None | Some("all") | Some("everyone") => vec![None],
                 // a question only the person can answer: it reaches them through their assistant
@@ -798,14 +818,14 @@ fn report(engine: &Arc<Engine>) -> String {
     let hidden = agents.len().saturating_sub(25);
     agents.truncate(25);
     for a in &agents {
-        let intent = a["intention"]["text"].as_str().unwrap_or("no stated intention");
+        let intent = a["intention"]["text"].as_str().map(|t| quote_to(t, 120)).unwrap_or("no stated intention".into());
         let plan = a["intention"]["plan"].as_array().map(|p| {
             let done = p.iter().filter(|x| x["status"] == "completed").count();
             let now = p.iter().find(|x| x["status"] == "in_progress").and_then(|x| x["text"].as_str()).unwrap_or("");
             if p.is_empty() { String::new() } else { format!(" | plan {done}/{}{}", p.len(), if now.is_empty() { String::new() } else { format!(", now: {now}") }) }
         }).unwrap_or_default();
         let editing: Vec<String> = a["editing"].as_array().map(|e| e.iter().take(5).filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-        out.push(format!("- {} [{}] on {}: {}{}{}", label(&a["id"]), a["status"].as_str().unwrap_or(""), a["branch"].as_str().unwrap_or("-"), clip(intent, 120), plan, if editing.is_empty() { String::new() } else { format!(" | editing {}", editing.join(", ")) }));
+        out.push(format!("- {} [{}] on {}: {}{}{}", label(&a["id"]), a["status"].as_str().unwrap_or(""), a["branch"].as_str().unwrap_or("-"), intent, plan, if editing.is_empty() { String::new() } else { format!(" | editing {}", editing.join(", ")) }));
     }
     if hidden > 0 {
         out.push(format!("- … and {hidden} more (the dashboard lists them all)"));
@@ -1045,16 +1065,16 @@ pub fn task_text(engine: &Engine, agent: &str) -> String {
         for t in ts {
             match t.status.as_str() {
                 "done" | "cancelled" => done += 1,
-                "claimed" if t.assignee.as_deref() == Some(agent) => mine.push(format!("- {} {}", t.id, t.title)),
+                "claimed" if t.assignee.as_deref() == Some(agent) => mine.push(format!("- {} {}", t.id, quote(&t.title))),
                 // work under way elsewhere is what your own change may have to fit: say what it is
                 "claimed" => {
-                    let what: String = t.detail.split(" Files:").next().unwrap_or("").chars().take(110).collect();
-                    let what = if what.is_empty() || what == t.title { String::new() } else { format!(": {}{}", what.trim(), if t.detail.chars().count() > 110 { "…" } else { "" }) };
-                    taken.push(format!("- {} {} → {}{what}", t.id, t.title, t.assignee.as_deref().map(|a| s.agent_label(a)).unwrap_or_default()))
+                    let what = t.detail.split(" Files:").next().unwrap_or("").trim();
+                    let what = if what.is_empty() || what == t.title { String::new() } else { format!(": {}", quote_to(what, 110)) };
+                    taken.push(format!("- {} {} → {}{what}", t.id, quote(&t.title), t.assignee.as_deref().map(|a| s.agent_label(a)).unwrap_or_default()))
                 }
                 _ => {
                     let u = undone(t);
-                    if u.is_empty() { can.push(format!("- {} {}", t.id, t.title)) } else { waits.push(format!("- {} {} (after {})", t.id, t.title, u.join(", "))) }
+                    if u.is_empty() { can.push(format!("- {} {}", t.id, quote(&t.title))) } else { waits.push(format!("- {} {} (after {})", t.id, quote(&t.title), u.join(", "))) }
                 }
             }
         }
@@ -1187,7 +1207,7 @@ fn recall(engine: &Arc<Engine>, p: &Value) -> R {
 }
 
 fn pending_text(engine: &Engine, agent: &str) -> Vec<String> {
-    engine.read(|s| s.pending_for(agent).iter().take(5).map(|n| format!("[{}] {}", n.id, n.text)).collect())
+    engine.read(|s| s.pending_for(agent).iter().take(5).map(|n| format!("[{}] {}", n.id, line(&n.text, 2 * crate::words::MESSAGE))).collect())
 }
 
 /// Compact picture for an agent: who else is here and doing what, what is claimed, open work.
@@ -1214,7 +1234,9 @@ fn relevant(s: &State, ev: &Event, agent: &str) -> bool {
 
 pub fn describe(s: &State, ev: &Event) -> String {
     let who = |a: &str| s.agent_label(a);
-    let task = |id: &str| s.tasks.get(id).map(|t| format!("\"{}\"", t.title)).unwrap_or_else(|| id.to_string());
+    let task = |id: &str| s.tasks.get(id).map(|t| quote(&t.title)).unwrap_or_else(|| id.to_string());
+    let conflict = |id: &str| quote(s.conflicts.get(id).map(|c| c.title.as_str()).unwrap_or(id));
+    let note = |id: &str| quote(s.memories.get(id).map(|m| m.title.as_str()).unwrap_or(id));
     match &ev.body {
         Body::AgentSeen { agent, branch, .. } => format!("{} started{}", who(agent), branch.as_ref().map(|b| format!(" on branch {b}")).unwrap_or_default()),
         Body::AgentState { agent, status } => match status.as_str() {
@@ -1226,18 +1248,18 @@ pub fn describe(s: &State, ev: &Event) -> String {
             if text.is_empty() {
                 let cur = plan.iter().find(|p| p.status == "in_progress").map(|p| p.text.clone()).unwrap_or_default();
                 let done = plan.iter().filter(|p| p.status == "completed").count();
-                format!("{} updated its plan ({done}/{} done){}", who(agent), plan.len(), if cur.is_empty() { String::new() } else { format!(", now: {}", clip(&cur, 80)) })
+                format!("{} updated its plan ({done}/{} done){}", who(agent), plan.len(), if cur.is_empty() { String::new() } else { format!(", now: {}", quote_to(&cur, 80)) })
             } else {
-                format!("{} is working on: {}", who(agent), clip(text, 140))
+                format!("{} is working on: {}", who(agent), quote_to(text, 140))
             }
         }
         Body::Touched { agent, resource, action, .. } => format!("{} {} {}", who(agent), match action.as_str() { "read" => "read", "delete" => "deleted", _ => "edited" }, short(resource)),
         Body::ContractChanged { agent, resource, removed, added, .. } => format!("{} changed the public API of {}: {}", agent.as_deref().map(who).unwrap_or("someone".into()), short(resource), crate::reactor::summarize_diff(removed, added)),
-        Body::ClaimAcquired { claim } => format!("{} locked {}{}", who(&claim.agent), short(&claim.resource), if claim.reason.is_empty() { String::new() } else { format!(": {}", claim.reason) }),
+        Body::ClaimAcquired { claim } => format!("{} locked {}{}", who(&claim.agent), short(&claim.resource), because(&claim.reason)),
         Body::ClaimRenewed { agent, .. } => format!("{} is still working: its lock stays", who(agent)),
         Body::ClaimBlocked { agent, resource, .. } => format!("{} waits for {}", who(agent), short(resource)),
-        Body::ClaimReleased { by, reason, resource, .. } => format!("{} unlocked {} ({reason})", if by == "system" { "Timer".to_string() } else { who(by) }, if resource.is_empty() { "a file".to_string() } else { short(resource) }),
-        Body::TaskCreated { task: t } => format!("{} added task \"{}\"{}", who(&t.created_by), t.title, t.assignee.as_ref().map(|a| format!(" for {}", who(a))).unwrap_or_default()),
+        Body::ClaimReleased { by, reason, resource, .. } => format!("{} unlocked {}{}", if by == "system" { "Timer".to_string() } else { who(by) }, if resource.is_empty() { "a file".to_string() } else { short(resource) }, because(reason)),
+        Body::TaskCreated { task: t } => format!("{} added task {}{}", who(&t.created_by), quote(&t.title), t.assignee.as_ref().map(|a| format!(" for {}", who(a))).unwrap_or_default()),
         Body::TaskChanged { id, status, assignee, by, .. } => match status.as_deref() {
             Some("claimed") => format!("{} took task {}", who(assignee.as_deref().unwrap_or(by)), task(id)),
             Some("done") => format!("{} finished task {}", who(by), task(id)),
@@ -1246,35 +1268,35 @@ pub fn describe(s: &State, ev: &Event) -> String {
             Some(st) => format!("Task {} is {st}", task(id)),
             None => format!("{} updated task {}", who(by), task(id)),
         },
-        Body::DecisionRecorded { decision } => format!("{} decided: {}", who(&decision.by), decision.title),
-        Body::DecisionStatus { id, status, by } => format!("Decision \"{}\" was {status}{}", s.decisions.get(id).map(|d| d.title.clone()).unwrap_or(id.clone()), by.as_ref().map(|b| format!(" by {}", who(b))).unwrap_or_default()),
-        Body::MemoryStored { memory } => format!("{} noted: {}", memory.provenance.first().map(|a| who(a)).unwrap_or_default(), memory.title),
-        Body::MemoryConfirmed { id, agent, .. } => format!("{} confirmed the note \"{}\"", who(agent), s.memories.get(id).map(|m| m.title.clone()).unwrap_or(id.clone())),
+        Body::DecisionRecorded { decision } => format!("{} decided: {}", who(&decision.by), quote(&decision.title)),
+        Body::DecisionStatus { id, status, by } => format!("Decision {} was {status}{}", quote(s.decisions.get(id).map(|d| d.title.as_str()).unwrap_or(id)), by.as_ref().map(|b| format!(" by {}", who(b))).unwrap_or_default()),
+        Body::MemoryStored { memory } => format!("{} noted: {}", memory.provenance.first().map(|a| who(a)).unwrap_or_default(), quote(&memory.title)),
+        Body::MemoryConfirmed { id, agent, .. } => format!("{} confirmed the note {}", who(agent), note(id)),
         Body::MemoryStatus { id, status, reason, .. } => {
-            let t = s.memories.get(id).map(|m| m.title.clone()).unwrap_or(id.clone());
+            let (t, reason) = (note(id), line(reason, crate::words::SHORT));
             match status.as_str() {
-                "stale" => format!("Note \"{t}\" may be outdated: {reason}"),
-                "invalid" => format!("Note \"{t}\" is no longer true: {reason}"),
-                _ => format!("Note \"{t}\" was confirmed"),
+                "stale" => format!("Note {t} may be outdated: {reason}"),
+                "invalid" => format!("Note {t} is no longer true: {reason}"),
+                _ => format!("Note {t} was confirmed"),
             }
         }
         Body::EdgeSet { edge, removed } => format!("{} {} {}{}", short(&edge.from), if *removed { "no longer depends on" } else { "depends on" }, short(&edge.to), if edge.by.is_empty() { String::new() } else { format!(" (said {})", who(&edge.by)) }),
         Body::WorktreeState { wt } => format!("{} ({}): {} uncommitted file(s)", wt.name, wt.branch, wt.dirty.len()),
-        Body::Commit { commit } => format!("{} committed on {}: {}", commit.agent.as_deref().map(who).unwrap_or(commit.author.clone()), commit.branch, commit.subject),
-        Body::ConflictOpened { conflict } => format!("Problem: {}", conflict.title),
-        Body::ConflictJoined { id, agent } => format!("{} joined the problem \"{}\"", who(agent), s.conflicts.get(id).map(|c| c.title.clone()).unwrap_or(id.clone())),
+        Body::Commit { commit } => format!("{} committed on {}: {}", commit.agent.as_deref().map(who).unwrap_or(commit.author.clone()), commit.branch, quote(&commit.subject)),
+        Body::ConflictOpened { conflict } => format!("Problem: {}", line(&conflict.title, crate::words::SHORT)),
+        Body::ConflictJoined { id, agent } => format!("{} joined the problem {}", who(agent), conflict(id)),
         Body::AgentOwner { agent, owner_name, .. } => format!("{} runs on {owner_name}'s machine", who(agent)),
-        Body::ConflictChecked { id, agent, verdict, evidence } => format!("{} checked \"{}\": {}", who(agent), s.conflicts.get(id).map(|c| c.title.clone()).unwrap_or(id.clone()), match verdict.as_str() { "ok" => format!("matches ({evidence})"), "missing" => format!("not yet ({evidence})"), _ => "needs a manual check".into() }),
-        Body::ConflictResolved { id, by, note } => format!("{} closed \"{}\"{}", who(by), s.conflicts.get(id).map(|c| c.title.clone()).unwrap_or(id.clone()), if note.is_empty() { String::new() } else { format!(": {}", clip(note, 100)) }),
-        Body::Notified { n } => format!("Told {}: {}", who(&n.agent), n.text),
+        Body::ConflictChecked { id, agent, verdict, evidence } => format!("{} checked {}: {}", who(agent), conflict(id), match verdict.as_str() { "ok" => format!("matches ({evidence})"), "missing" => format!("not yet ({evidence})"), _ => "needs a manual check".into() }),
+        Body::ConflictResolved { id, by, note } => format!("{} closed {}{}", who(by), conflict(id), if note.is_empty() { String::new() } else { format!(": {}", quote_to(note, 100)) }),
+        Body::Notified { n } => format!("Told {}: {}", who(&n.agent), line(&n.text, 2 * crate::words::MESSAGE)),
         Body::Acked { agent, ids } => format!("{} received {} message(s)", who(agent), ids.len()),
-        Body::Note { from, to, text } => format!("{from} → {}: {text}", to.as_deref().map(who).unwrap_or("everyone".into())),
-        Body::AgentControl { agent, paused, by, reason } => format!("{} {} {}{}", who(by), if *paused { "paused" } else { "resumed" }, who(agent), if reason.is_empty() { String::new() } else { format!(": {reason}") }),
-        Body::WakeRequested(r) => format!("{} asked {}'s machine to wake it: \"{}\"", who(r.by.as_str()), who(&r.agent), clip(&r.text, 100)),
+        Body::Note { from, to, text } => format!("{} → {}: {}", line(from, 120), to.as_deref().map(who).unwrap_or("everyone".into()), quote_to(text, crate::words::MESSAGE)),
+        Body::AgentControl { agent, paused, by, reason } => format!("{} {} {}{}", who(by), if *paused { "paused" } else { "resumed" }, who(agent), because(reason)),
+        Body::WakeRequested(r) => format!("{} asked {}'s machine to wake it: {}", who(r.by.as_str()), who(&r.agent), quote_to(&r.text, 100)),
         Body::Wake { agent, by, text, phase, detail } => match phase.as_str() {
-            "started" => format!("{} woke {}: \"{}\"", who(by), who(agent), clip(text, 100)),
-            "requested" => format!("{} asked {}'s machine to wake it: \"{}\"", who(by), who(agent), clip(text, 100)),
-            "finished" => format!("{} reported after waking up ({detail}): {}", who(agent), clip(text, 300)),
+            "started" => format!("{} woke {}: {}", who(by), who(agent), quote_to(text, 100)),
+            "requested" => format!("{} asked {}'s machine to wake it: {}", who(by), who(agent), quote_to(text, 100)),
+            "finished" => format!("{} reported after waking up ({detail}): {}", who(agent), quote(text)),
             _ => format!("Waking {} failed{}", who(agent), if detail.is_empty() { String::new() } else { format!(" ({detail})") }),
         },
         Body::Snoozed { id, until, by } => format!("{} put off \"{}\" until {}", who(by), id, until),

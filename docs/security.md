@@ -26,6 +26,9 @@ attention list, changing a decision's status or replacing a human's decision, is
   could still do it. The key stops an agent from acting as you by accident or because a web
   page, issue or file told it to. Every operator action is logged as the human's, so it shows
   on the dashboard.
+- **Whose words.** What another agent wrote (a message, a title, a reason) is shown to an agent on
+  one line, in quotes, with its author, so it cannot pass for State or for you. What you say
+  through the dashboard comes first, under a line that says it is yours.
 - The `X-State` header is still required on every call, so a web page cannot forge one from
   your browser.
 

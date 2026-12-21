@@ -606,6 +606,10 @@ pub struct Notification {
     /// Coalescing key: a second notification with the same key replaces the first instead of piling up.
     #[serde(default)]
     pub key: String,
+    /// "human" when the human (or the supervisor they run) said it: such news is shown first, as
+    /// theirs. None: State's own news, or another agent's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1189,7 +1193,14 @@ impl State {
             "warn" => 1,
             _ => 2,
         };
-        v.sort_by(|a, b| (rank(&a.severity), std::cmp::Reverse(a.created), &a.id).cmp(&(rank(&b.severity), std::cmp::Reverse(b.created), &b.id)));
+        // the human's words before everything else. Then by urgency; within it State's own news
+        // comes newest first (the latest about a file is the one that counts) and before other
+        // agents' messages, which come in the order they were sent: however many one agent
+        // sends, they hide neither the human's word nor a changed API
+        v.sort_by_key(|n| {
+            let message = n.kind == "directive";
+            (n.from.is_none(), rank(&n.severity), message, if message { n.created } else { -n.created }, n.id.len(), n.id.clone())
+        });
         v
     }
 }

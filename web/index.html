@@ -810,7 +810,9 @@ function home() {
 
 // sent → delivered → first action afterwards
 function messageStatus(d) {
-  const notes = (S.notifications || []).filter(n => n.kind === "directive" && n.text.endsWith(d.text) && n.created >= d.at - 3000);
+  // (the agent gets it on one line, in quotes: compare the words)
+  const words = t => t.replace(/[^\p{L}\p{N}]+/gu, "");
+  const notes = (S.notifications || []).filter(n => n.kind === "directive" && n.from && words(n.text).endsWith(words(d.text)) && n.created >= d.at - 3000);
   const parts = notes.map(n => {
     const a = S.agents.find(x => x.id === n.agent);
     const state = n.acked ? "delivered" : a && a.status !== "active" ? "waiting — the agent is quiet and reads it when prompted" : "waiting for its next step";

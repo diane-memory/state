@@ -565,6 +565,15 @@ agent news, or, for `PreToolUse`,
   unmasking the variables that mark an agent's shell).
 - **[HOOK-9]** Notifications delivered in an answer MUST be acknowledged by the server
   (`acked`), so each is delivered once.
+- **[HOOK-10]** Text an agent wrote (a message, a title, a reason, a goal) MUST NOT be able to
+  pass for the server's or an operator's words where another agent is shown it, in a hook answer
+  or a text result: it stays on one line, in double quotes it cannot close, with any `[act]`,
+  `[check]`, `[fyi]` or `[state]` in it changed, and attributed to its author. The log keeps what
+  was written.
+- **[HOOK-11]** Pending notifications are delivered in this order: those with `from` set (an
+  operator's words, which the answer sets apart from the rest); then by severity; within one
+  severity the server's own news, newest first, before messages (`directive`), oldest first. An
+  answer carries as many as fit in 10,000 characters; the rest stay pending.
 
 ### 9.4 Observing edits
 

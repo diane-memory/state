@@ -239,7 +239,7 @@ Params: `resource` (required). Result `{resource, depends_on: [{resource, via}],
 ## 7. Notifications and notes
 
 ### `notify.list` — caller
-Result: array of the caller's unacknowledged Notifications, most severe first, then newest.
+Result: array of the caller's unacknowledged Notifications, in the order of [HOOK-11](protocol.md#93-answers).
 - **[M-NOTIFY-1]** Lists exactly the caller's notifications that are not acknowledged.
 
 ### `notify.ack` — caller
@@ -264,6 +264,8 @@ several and `all_matching` is not set.
   the agent: only operators set `from` (local: with the operator key, [AUTH-L4]; cloud: an
   operator token, [AUTH-C5]). A reserved `from` without the key is refused ([AUTH-L3]); any other
   is dropped.
+- **[M-NOTE-3]** A `text` of more than 3,000 characters is refused, not cut: the sender hears that
+  it was not sent.
 
 ## 8. Conflicts
 

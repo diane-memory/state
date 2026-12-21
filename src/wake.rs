@@ -48,7 +48,7 @@ fn prompt(s: &State, a: &Agent, text: &str, fresh: bool) -> String {
     if !fresh {
         return format!("{msg}\n\nCall state_sync first to see what changed while you were away.");
     }
-    let goal = a.intention.as_ref().map(|i| i.text.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "(not recorded)".into());
+    let goal = a.intention.as_ref().map(|i| i.text.clone()).filter(|t| !t.is_empty()).map(|t| crate::words::quote(&t)).unwrap_or_else(|| "(not recorded)".into());
     let plan: Vec<String> = a.intention.as_ref().map(|i| i.plan.iter().map(|p| format!("- [{}] {}", if p.status == "completed" { "x" } else { " " }, p.text)).collect()).unwrap_or_default();
     let dirty = a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).map(|w| w.dirty.iter().map(|d| d.path.clone()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
     format!(

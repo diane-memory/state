@@ -79,7 +79,7 @@ DEFS = {
     ),
     "Notification": obj(
         {"id": S, "agent": S, "kind": S, "severity": {"enum": ["high", "warn", "info"]}, "text": S, "created": I},
-        {"refs": arr(), "acked": B, "key": S},
+        {"refs": arr(), "acked": B, "key": S, "from": opt(S)},
     ),
     "FileVer": obj({"hash": S}, {"contract": opt(S), "exports": arr()}),
     "PlanItem": obj({"text": S, "status": S}),

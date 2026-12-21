@@ -7,7 +7,7 @@
 /// How much of a title, a reason or a goal is shown.
 pub const SHORT: usize = 300;
 /// The longest message one agent may send another: longer ones are refused, not cut (rpc.rs).
-pub const MESSAGE: usize = 4_000;
+pub const MESSAGE: usize = 3_000;
 
 /// Another's words as a quotation: `"use euros"`.
 pub fn quote(text: &str) -> String {

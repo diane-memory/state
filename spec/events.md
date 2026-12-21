@@ -36,7 +36,7 @@ in the same step), the timer tick, git scanning, or an edge push.
 **Conflict** `{id, key, kind, severity, title, detail, agents, resources, refs (opt []), status, created, resolved_by (opt), resolution (opt), resolved_at (opt), check (opt)}`:
 `status` is `open` or `resolved`; `key` identifies the situation, so one open conflict exists per key.
 
-**Notification** `{id, agent, kind, severity, text, refs (opt []), created, acked (opt false), key (opt "")}`:
+**Notification** `{id, agent, kind, severity, text, refs (opt []), created, acked (opt false), key (opt ""), from (opt null)}` (`from` is `"human"` when an operator said it: their note, decision, pause or resume):
 `severity` is `high`, `warn` or `info`; a notification with a non-empty `key` replaces the
 recipient's unacknowledged ones with the same key.
 

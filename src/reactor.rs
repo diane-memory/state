@@ -5,13 +5,30 @@
 use crate::engine::{short, OVERLAP_WINDOW};
 use crate::index::Index;
 use crate::model::*;
-use crate::words::quote;
+use crate::words::{line, quote, quote_to};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn notify(agent: &str, kind: &str, severity: &str, text: String, refs: Vec<String>, key: String) -> Body {
     Body::Notified {
-        n: Notification { id: String::new(), agent: agent.into(), kind: kind.into(), severity: severity.into(), text, refs, created: now_ms(), acked: false, key },
+        n: Notification { id: String::new(), agent: agent.into(), kind: kind.into(), severity: severity.into(), text, refs, created: now_ms(), acked: false, key, from: None },
     }
+}
+
+/// The same news, said by the human (or the supervisor they run): it is shown first, as theirs.
+fn from_human(b: Body) -> Body {
+    match b {
+        Body::Notified { n } => Body::Notified { n: Notification { from: Some("human".into()), ..n } },
+        other => other,
+    }
+}
+
+/// Why someone locked something, in their words: ` ("schema change")`, or nothing.
+pub(crate) fn because(reason: &str) -> String {
+    because_to(reason, crate::words::SHORT)
+}
+
+pub(crate) fn because_to(reason: &str, max: usize) -> String {
+    if reason.trim().is_empty() { String::new() } else { format!(" ({})", quote_to(reason, max)) }
 }
 
 fn conflict(key: String, kind: &str, severity: &str, title: String, detail: String, agents: Vec<String>, resources: Vec<String>, refs: Vec<String>) -> Body {
@@ -241,11 +258,11 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         continue;
                     }
                     let owner = s.agent_label(&c.agent);
-                    out.push(conflict(key.clone(), "claim_violation", "high", format!("{me} edited {}, which {owner} locked", short(resource)), format!("Locked because: {}", if c.reason.is_empty() { "no reason given" } else { &c.reason }), vec![agent.clone(), c.agent.clone()], vec![resource.clone()], vec![c.id.clone()]));
+                    out.push(conflict(key.clone(), "claim_violation", "high", format!("{me} edited {}, which {owner} locked", short(resource)), format!("Locked because: {}", if c.reason.is_empty() { "no reason given".into() } else { quote(&c.reason) }), vec![agent.clone(), c.agent.clone()], vec![resource.clone()], vec![c.id.clone()]));
                     if !is_operator(&c.agent) {
-                        out.push(notify(&c.agent, "claim_violation", "high", format!("{me} edited {}, which you locked ({}).", short(resource), c.reason), vec![resource.clone(), c.id.clone()], format!("c:{key}")));
+                        out.push(notify(&c.agent, "claim_violation", "high", format!("{me} edited {}, which you locked{}.", short(resource), because(&c.reason)), vec![resource.clone(), c.id.clone()], format!("c:{key}")));
                     }
-                    out.push(notify(agent, "claim_violation", "high", format!("{} is locked by {owner} ({}). Undo your edit or ask them first.", short(resource), c.reason), vec![resource.clone(), c.id.clone()], format!("c:{key}")));
+                    out.push(notify(agent, "claim_violation", "high", format!("{} is locked by {owner}{}. Undo your edit or ask them first.", short(resource), because(&c.reason)), vec![resource.clone(), c.id.clone()], format!("c:{key}")));
                 }
                 // 3. agents who read this file before it changed hold an outdated view (a contract
                 //    notice in the same batch replaces this one: same coalescing key)
@@ -389,7 +406,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     to.extend(affected.keys());
                     for p in to {
                         if live(s, p) && Some(p) != agent.as_ref() {
-                            out.push(notify(p, "memory_stale", "info", format!("Note \"{}\" may be outdated: {me} changed {}. Check it before relying on it.", m.title, short(resource)), vec![m.id.clone()], format!("mstale:{}", m.id)));
+                            out.push(notify(p, "memory_stale", "info", format!("Note {} may be outdated: {me} changed {}. Check it before relying on it.", quote(&m.title), short(resource)), vec![m.id.clone()], format!("mstale:{}", m.id)));
                         }
                     }
                 }
@@ -428,7 +445,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     }
                     for (a, t) in ts {
                         if *a != claim.agent && t.last_write >= ev.ts - OVERLAP_WINDOW && live(s, a) && told.insert(a.clone()) {
-                            out.push(notify(a, "claimed", "warn", format!("{me} locked {} ({}). You edited {} recently — coordinate before you continue.", short(&claim.resource), claim.reason, short(res)), vec![claim.id.clone()], format!("claimed:{}", claim.id)));
+                            out.push(notify(a, "claimed", "warn", format!("{me} locked {}{}. You edited {} recently — coordinate before you continue.", short(&claim.resource), because(&claim.reason), short(res)), vec![claim.id.clone()], format!("claimed:{}", claim.id)));
                         }
                     }
                 }
@@ -451,7 +468,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         _ => "plan to change",
                     };
                     if told.insert(other.clone()) {
-                        out.push(notify(&other, "intention", "info", format!("{me} is about to work on {} (you {you} it): \"{}\"", short(r), clip(text, 120)), vec![r.clone()], format!("intent:{agent}:{other}")));
+                        out.push(notify(&other, "intention", "info", format!("{me} is about to work on {} (you {you} it): {}", short(r), quote_to(text, 120)), vec![r.clone()], format!("intent:{agent}:{other}")));
                     }
                     // someone who only read the file is no reason to hold back
                     let slot = match how { "edits" => 0, "claims" => 1, "read" => continue, _ => 2 };
@@ -481,7 +498,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         continue;
                     }
                     let key = format!("contra:{}:{}", o.id, d.id);
-                    out.push(conflict(key.clone(), "contradiction", "high", format!("Decisions disagree on {topic}"), format!("\"{}\" vs \"{}\"", o.title, d.title), vec![o.by.clone(), d.by.clone()], d.scope.clone(), vec![o.id.clone(), d.id.clone()]));
+                    out.push(conflict(key.clone(), "contradiction", "high", format!("Decisions disagree on {}", quote_to(topic, 80)), format!("{} vs {}", quote(&o.title), quote(&d.title)), vec![o.by.clone(), d.by.clone()], d.scope.clone(), vec![o.id.clone(), d.id.clone()]));
                     for (mine, other) in [(o, d), (d, o)] {
                         if live(s, &mine.by) && !(mine.id == o.id && o.by == d.by) {
                             out.push(notify(&mine.by, "contradiction", "high", disagree(s, mine, other, topic), vec![o.id.clone(), d.id.clone()], format!("c:{key}")));
@@ -498,7 +515,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 if a != d.by && Some(&a) != replaced.as_ref() {
                     let why = if d.rationale.is_empty() { String::new() } else { format!(" (why: {})", quote(&d.rationale)) };
                     let text = if is_operator(&d.by) { format!("Your human decided: {} ({}){why}. It applies to work already done and under way, yours included.", quote(&d.title), d.id) } else { format!("New decision by {}: {} ({})", s.agent_label(&d.by), quote(&d.title), d.id) };
-                    out.push(notify(&a, "decision", sev, text, vec![d.id.clone()], format!("decision:{}", d.id)));
+                    let n = notify(&a, "decision", sev, text, vec![d.id.clone()], format!("decision:{}", d.id));
+                    out.push(if is_operator(&d.by) { from_human(n) } else { n });
                 }
             }
         }
@@ -532,7 +550,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         Body::TaskCreated { task } => {
             if let Some(a) = &task.assignee {
                 if a != &task.created_by {
-                    out.push(notify(a, "task", "info", format!("{} assigned you a task: \"{}\" ({}).", s.agent_label(&task.created_by), task.title, task.id), vec![task.id.clone()], format!("task:{}", task.id)));
+                    out.push(notify(a, "task", "info", format!("{} assigned you a task: {} ({}).", s.agent_label(&task.created_by), quote(&task.title), task.id), vec![task.id.clone()], format!("task:{}", task.id)));
                 }
             }
         }
@@ -552,7 +570,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                                 None => s.active_agents().map(|a| a.id.clone()).filter(|a| a != by && !s.tasks.values().any(|x| x.status == "claimed" && x.assignee.as_deref() == Some(a.as_str()))).collect(),
                             };
                             for a in who {
-                                out.push(notify(&a, "task", "info", format!("Task \"{}\" ({}) can start now: what it waited for is done.", t.title, t.id), vec![t.id.clone()], format!("task:{}", t.id)));
+                                out.push(notify(&a, "task", "info", format!("Task {} ({}) can start now: what it waited for is done.", quote(&t.title), t.id), vec![t.id.clone()], format!("task:{}", t.id)));
                             }
                         }
                     }
@@ -564,9 +582,9 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         let mut agents = vec![by.clone()];
                         if let Some(a) = &t.assignee {
                             agents.push(a.clone());
-                            out.push(notify(a, "broken_dependency", "high", format!("Task \"{}\" ({}) waited for {id}, which was cancelled.", t.title, t.id), vec![t.id.clone(), id.clone()], format!("c:{key}")));
+                            out.push(notify(a, "broken_dependency", "high", format!("Task {} ({}) waited for {id}, which was cancelled.", quote(&t.title), t.id), vec![t.id.clone(), id.clone()], format!("c:{key}")));
                         }
-                        out.push(conflict(key, "broken_dependency", "warn", format!("\"{}\" waits for a cancelled task", t.title), t.title.clone(), agents, t.resources.clone(), vec![t.id.clone(), id.clone()]));
+                        out.push(conflict(key, "broken_dependency", "warn", format!("{} waits for a cancelled task", quote(&t.title)), line(&t.title, crate::words::SHORT), agents, t.resources.clone(), vec![t.id.clone(), id.clone()]));
                     }
                 }
             }
@@ -580,8 +598,15 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 Some(a) => vec![a.clone()],
                 None => s.active_agents().filter(|a| a.id != *from && s.agent_label(&a.id) != *from).map(|a| a.id.clone()).collect(),
             };
+            let said = quote_to(text, crate::words::MESSAGE);
             for a in targets.into_iter().filter(|a| !is_operator(a)) {
-                out.push(notify(&a, "directive", severity, format!("Message from {from}: {text}"), vec![], format!("note:{}", ev.seq)));
+                let key = format!("note:{}", ev.seq);
+                out.push(if human {
+                    let who = if from.contains("supervisor") { "The supervisor your human runs" } else { "Your human" };
+                    from_human(notify(&a, "directive", severity, format!("{who} writes: {said}"), vec![], key))
+                } else {
+                    notify(&a, "directive", severity, format!("{}, another agent, writes: {said}", line(from, 120)), vec![], key)
+                });
             }
         }
         Body::ClaimReleased { id, by, reason, .. } if reason != "renewed" => {
@@ -590,7 +615,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             // a lock taken away (expired, or released by someone else) must not go unnoticed
             if by != &c.agent && !is_operator(&c.agent) && live(s, &c.agent) {
                 let who = if by == "system" { String::new() } else { format!(" by {}", s.agent_label(by)) };
-                out.push(notify(&c.agent, "lock_lost", "high", format!("Your lock on {what} was released{who}: {reason}. If you still need it, claim it again (state_claim) before editing; someone else may have taken it."), vec![c.resource.clone()], format!("lost:{id}")));
+                out.push(notify(&c.agent, "lock_lost", "high", format!("Your lock on {what} was released{who}: {}. If you still need it, claim it again (state_claim) before editing; someone else may have taken it.", if by == "system" { line(reason, 200) } else { quote(reason) }), vec![c.resource.clone()], format!("lost:{id}")));
             }
             let owner = s.agent_label(&c.agent);
             for w in c.waiters.keys() {
@@ -652,12 +677,14 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             }
         }
         Body::AgentControl { agent, paused, by, reason } => {
-            let from = if is_operator(by) { "the human".to_string() } else { s.agent_label(by) };
-            if *paused {
-                out.push(notify(agent, "paused", "high", format!("Paused by {from}{}. Do not change files until you are resumed: finish your current thought, report where you are, and wait.", if reason.is_empty() { String::new() } else { format!(": {reason}") }), vec![], format!("pause:{agent}")));
+            let from = if is_operator(by) { "your human".to_string() } else { s.agent_label(by) };
+            let (kind, text) = if *paused {
+                ("paused", format!("Paused by {from}{}. Do not change files until you are resumed: finish your current thought, report where you are, and wait.", because(reason)))
             } else {
-                out.push(notify(agent, "resumed", "high", format!("Resumed by {from}. You can continue{}.", if reason.is_empty() { String::new() } else { format!(" ({reason})") }), vec![], format!("pause:{agent}")));
-            }
+                ("resumed", format!("Resumed by {from}{}. You can continue.", because(reason)))
+            };
+            let n = notify(agent, kind, "high", text, vec![], format!("pause:{agent}"));
+            out.push(if is_operator(by) { from_human(n) } else { n });
         }
         // the branch stopped merging into its base, or collides on one more file: the agents in
         // that folder hear it once, and the news is taken back if it merges again before they do
@@ -686,7 +713,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                             out.push(notify(a, "withdrawn", "info", String::new(), vec![], key.clone()));
                         } else if by != "system" || c.kind != "overlap" {
                             // (an overlap that is over by itself asks nothing of anyone)
-                            out.push(notify(a, "resolved", "info", format!("{} closed \"{}\": {}", s.agent_label(by), c.title, clip(note, 120)), vec![id.clone()], key.clone()));
+                            out.push(notify(a, "resolved", "info", format!("{} closed {}: {}", s.agent_label(by), quote(&c.title), if by == "system" { clip(note, 120) } else { quote_to(note, 120) }), vec![id.clone()], key.clone()));
                         }
                     }
                 }
@@ -793,12 +820,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
 }
 
 pub fn clip(s: &str, n: usize) -> String {
-    let s = s.trim().replace('\n', " ");
-    if s.chars().count() <= n {
-        s
-    } else {
-        format!("{}…", s.chars().take(n).collect::<String>())
-    }
+    line(s, n)
 }
 
 fn wt_name(p: &str) -> String {
