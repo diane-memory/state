@@ -234,6 +234,20 @@ fn a_deleted_file_is_heard_of_by_who_edits_what_imports_it() {
 }
 
 #[test]
+fn a_checkout_seen_halfway_is_nobodys_edit() {
+    let mut l = lab("half", &["w"]);
+    l.start("ana", "w");
+    // git has written the files, and moves HEAD in a moment
+    let w = l.dir("w");
+    run(Path::new(&w), &format!("touch .git/index.lock && {RENAME}"));
+    l.look("w");
+    assert_eq!(l.api("api.js"), vec![]);
+    run(Path::new(&w), "rm .git/index.lock");
+    l.look("w");
+    assert_eq!(l.api("api.js").len(), 1);
+}
+
+#[test]
 fn a_folder_full_of_build_output_does_not_fill_the_log() {
     let mut l = lab("output", &["w"]);
     run(Path::new(&l.dir("w")), "mkdir out && for i in $(seq 300); do echo $i > out/$i.txt; done");

@@ -576,7 +576,12 @@ fn git_busy(root: &str) -> bool {
 }
 
 fn git_dir(root: &str) -> Option<std::path::PathBuf> {
-    git(root, &["rev-parse", "--git-dir"]).map(|d| Path::new(root).join(d.trim()))
+    let at = Path::new(root).join(".git");
+    if at.is_dir() {
+        return Some(at);
+    }
+    // a linked worktree or a submodule: a file that says where
+    std::fs::read_to_string(at).ok()?.trim().strip_prefix("gitdir: ").map(|d| Path::new(root).join(d))
 }
 
 /// The branch a rebase in progress is rewriting: git shows no branch until it is done.
@@ -862,6 +867,13 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
     let started = now_ms();
     let dir = w.info.toplevel.clone();
     let root = w.info.root.clone();
+    // git is writing files (a checkout, a merge) and moves HEAD when it is done: until then its
+    // work looks like somebody's edits
+    let writing = || git_dir(&root).and_then(|d| std::fs::metadata(d.join("index.lock")).ok()?.modified().ok()).and_then(|t| t.elapsed().ok()).map(|t| t.as_secs() < 30).unwrap_or(false);
+    if writing() {
+        engine.request_scan(&dir);
+        return;
+    }
     let Some(status) = git(&root, &["status", "--porcelain=v1", "-b", "--no-renames", "--untracked-files=all"]) else { return };
     let (mut branch, files) = parse_status(&status);
     if branch.starts_with("HEAD (") {
@@ -869,6 +881,10 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
     }
     w.info.branch = branch.clone();
     let head = git(&root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
+    if writing() {
+        engine.request_scan(&dir);
+        return;
+    }
     let subject = if head.is_empty() { String::new() } else { git(&root, &["log", "-1", "--format=%s"]).unwrap_or_default().trim().to_string() };
     let stats = numstat(&root);
     let agent = worktree_agent(engine, &dir);
