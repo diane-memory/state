@@ -112,12 +112,15 @@ pub fn text(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
         "state_decide" => {
             let id = str(v, "id");
             if v["duplicate"] == true {
-                return Ok(format!("Already decided: this is {id}."));
+                return Ok(match str(v, "superseded") {
+                    "" => format!("Already decided: this is {id}."),
+                    old => format!("{id} says this already and stands; {old} is closed."),
+                });
             }
             let against = strs(v, "conflicts");
             match against.is_empty() {
                 true => format!("Recorded as {id}."),
-                false => format!("Recorded as {id}, but it disagrees with another decision: {}. Settle it with the one who made it; whoever replaces theirs calls state_decide with supersedes.", against.join("; ")),
+                false => format!("Recorded as {id}, but it disagrees with another decision: {}. Both stand until one of them is closed.", against.join("; ")),
             }
         }
         "state_remember" if v["merged"] == true => format!("Already known as {}: your confirmation was added to it.", str(v, "id")),

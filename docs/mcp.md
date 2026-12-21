@@ -51,16 +51,16 @@ Send a message to another agent, or to all of them. It is shown as coming from y
 
 ### `state_intend`
 
-Announce what you are about to do and which files/resources it will change, so other agents can avoid or adapt.
+Say what you are about to do and what it will change, so other agents can avoid it or adapt, and so that you hear what they do to it. It need not be a file: any id you agree on works, e.g. exp:ph-scan or topic:pricing.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `resources` | string[] |  | repo-relative file paths, globs ending in *, or ids like api:/api/login |
+| `resources` | string[] |  | repo-relative file paths, globs ending in *, or ids |
 | `text` | string | yes | the plan in one sentence |
 
 ### `state_claim`
 
-Reserve what git cannot merge before changing it: a migration number (migrations/), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test or env:staging. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.
+Reserve what git cannot merge before changing it: a migration number (migrations/), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test, env:staging or exp:ph-scan. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
@@ -100,25 +100,25 @@ Shared task list. action=create\|claim\|update\|list\|get. Claiming is atomic an
 
 ### `state_decide`
 
-Record an architectural or operational decision with its rationale so every agent (and future sessions) follows it. Use topic+choice to let contradictions be detected; supersedes replaces an older decision.
+Record a decision and why, so every agent and later session follows it. With topic and choice, two decisions that disagree are noticed. supersedes closes an older one; a human's decision only the human replaces.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `choice` | string |  | the chosen option |
 | `evidence` | string[] |  | commits, links, ids |
 | `rationale` | string | yes | why |
-| `scope` | string[] |  | files/resources it governs |
-| `supersedes` | string |  | decision id |
+| `scope` | string[] |  | files or ids it governs; empty: everyone here is told |
+| `supersedes` | string |  | id of the decision that no longer holds |
 | `title` | string | yes | the decision |
 | `topic` | string |  | short key, e.g. auth.session |
 
 ### `state_remember`
 
-Save a durable fact for other agents and future sessions. Anchor it to the files it describes: it is flagged stale automatically when their contract changes. Duplicates merge.
+Save a fact that others or later sessions need, one per note. Whoever works on what it is anchored to is told, and it is marked stale when the API of an anchored file changes.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `anchors` | string[] |  | files the fact is about |
+| `anchors` | string[] |  | what the fact is about: files, or ids such as param:salt |
 | `body` | string | yes | 1-3 sentences |
 | `derived_from` | string[] |  | decision ids |
 | `keywords` | string[] |  |  |
@@ -126,11 +126,11 @@ Save a durable fact for other agents and future sessions. Anchor it to the files
 
 ### `state_recall`
 
-Search shared knowledge and decisions. Stale notes are marked; verify them before relying on them.
+Search the team's notes and decisions. New ones are announced to you, so there is no need to poll. Verify a note marked stale before you rely on it.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `query` | string | yes | question or keywords |
+| `query` | string | yes | keywords, an id (m7, d2) for its full text, or * for the latest |
 
 ### `state_deps`
 
