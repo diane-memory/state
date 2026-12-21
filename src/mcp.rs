@@ -266,6 +266,11 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
         if let Some(pr) = &ctx.process {
             p["process"] = json!(pr);
         }
+        // Claude Code names the step the call belongs to, and its hook of that step says whether a
+        // subagent makes it (`callers.rs`)
+        if let Some(step) = msg["params"]["_meta"]["claudecode/toolUseId"].as_str() {
+            p["tool_use"] = json!(step);
+        }
         p
     };
     let result: Option<Result<Value, (i64, String)>> = match method {
@@ -393,7 +398,11 @@ pub fn serve(kind: &str) {
     let channel = std::env::var("STATE_CHANNEL").map(|v| v == "1").unwrap_or(false);
     let process = crate::process::server_process();
     let ctx = Ctx { kind: kind.to_string(), cwd: cwd.clone(), process: process.clone(), agent: None, operator, channel };
-    let call = |m: &str, p: Value, ms: u64| client::rpc_timeout(m, p, ms);
+    let ancestors = crate::process::server_ancestors();
+    let call = |m: &str, mut p: Value, ms: u64| {
+        p["ancestors"] = json!(ancestors);
+        client::rpc_timeout(m, p, ms)
+    };
     let stdin = std::io::stdin();
     let out = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
     let mut pusher_started = false;
@@ -407,7 +416,7 @@ pub fn serve(kind: &str) {
         }
         if channel && !pusher_started && msg["method"] == "initialize" {
             pusher_started = true;
-            let (out, me) = (out.clone(), json!({"kind": kind, "cwd": cwd, "process": process}));
+            let (out, me) = (out.clone(), json!({"kind": kind, "cwd": cwd, "process": process, "ancestors": ancestors}));
             std::thread::spawn(move || push_loop(out, me, operator));
         }
     }

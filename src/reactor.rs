@@ -684,10 +684,23 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                     out.push(Body::ClaimReleased { id: c.id.clone(), by: agent.clone(), reason: "session ended".into(), resource: c.resource.clone() });
                 }
             }
+            // its subagents end with it; a subagent's unfinished task stays with the session that
+            // started it
+            let sub = s.agents.get(agent).map(|a| a.is_subagent()).unwrap_or(false);
+            let family = || s.agents.values().filter(|a| a.id != *agent && a.status != "ended" && s.same_family(&a.id, agent));
+            if !sub {
+                out.extend(family().map(|a| Body::AgentState { agent: a.id.clone(), status: "ended".into() }));
+            }
+            let lead = family().find(|a| sub && !a.is_subagent());
             // a task taken by a session that ended unfinished goes back to the backlog, or it
             // would block everything that depends on it for good
             for t in s.tasks.values() {
                 if t.status == "claimed" && t.assignee.as_deref() == Some(agent.as_str()) {
+                    if let Some(lead) = lead {
+                        out.push(Body::TaskChanged { id: t.id.clone(), status: None, assignee: Some(lead.id.clone()), note: None, by: "system".into() });
+                        out.push(notify(&lead.id, "task_yours", "warn", format!("Your subagent {} stopped with task {} ({}) still claimed: it is yours now. Mark it done if it is, or finish it.", s.agent_label(agent), t.id, t.title), vec![], format!("task-yours:{}", t.id)));
+                        continue;
+                    }
                     out.push(Body::TaskChanged { id: t.id.clone(), status: Some("open".into()), assignee: Some(String::new()), note: Some(format!("reopened: {} ended before finishing it", s.agent_label(agent))), by: "system".into() });
                 }
             }

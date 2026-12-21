@@ -43,6 +43,24 @@ def a_subagent_is_an_agent_of_its_own_family(srv):
     expect(sub.id == hook_agent_id("claude", f"{a.session}/{sub.sub}"), "the subagent's id")
 
 
+@check("ID-8")
+def a_family_ends_together(srv):
+    a = srv.agent()
+    one, two = srv.agent(parent=a, sub=srv.uniq("one")), srv.agent(parent=a, sub=srv.uniq("two"))
+    res = srv.uniq("db:family")
+    expect(one.claim(res)["granted"], "claim")
+    t = srv.ok("task.create", {"title": srv.uniq("part")}, a)["id"]
+    expect(srv.ok("task.claim", {"id": t}, one)["claimed"], "task claim")
+    one.hook("SubagentStop")
+    s = srv.snapshot()["state"]
+    expect((s["tasks"][t]["status"], s["tasks"][t]["assignee"]) == ("claimed", a.id), f"the subagent's task did not go to its session: {s['tasks'][t]}")
+    expect([c["agent"] for c in s["claims"].values() if c["resource"] == res] == [a.id], "the lock a subagent took is not its session's")
+    a.hook("SessionEnd")
+    s = srv.snapshot()["state"]
+    expect(s["agents"][two.id]["status"] == "ended", "a subagent outlived its session")
+    expect(s["tasks"][t]["status"] == "open", "the ended session's task is still held")
+
+
 @check("HOOK-4")
 def the_life_of_a_session(srv):
     a = srv.agent()

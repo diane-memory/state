@@ -11,6 +11,10 @@ Claude Code connects in two ways, both set up by `state up` (or, for one reposit
 
 Several sessions in one folder are separate agents: State ties each session's tool calls to its hooks by the Claude Code process both come from. They share one copy of every file, so before a `git add`, `commit`, `stash` or `checkout`, and when a test or build fails, State names the uncommitted edits in the folder that are not the session's own, and whose they are.
 
+When the Claude Code process of a session is gone (killed, a closed terminal), State ends the session within 5 seconds and puts its task back.
+
+Subagents are agents of their own, with their own plan, tasks and messages. They end when they finish or with their session. A lock belongs to the whole session; a task a subagent leaves unfinished goes to the session that started it.
+
 ## Codex
 
 - **Hooks.** `state up` writes `~/.codex/hooks.json` (`state install`: the repository's `.codex/hooks.json`). Approve the hooks once in the Codex TUI with `/hooks`.
@@ -163,7 +167,7 @@ An agent's lock is a lease: every step of its session (or of its subagents) rene
 
 - **The human's key.** Pausing, waking, freezing and speaking as the human need the operator key (see [Security](security.md#the-local-daemon)). A shell command or a file read that reaches for it (`operator.token`, `state open`, `state mcp operator`) is denied.
 
-In the Claude Code settings written by `state up`, the `PreToolUse` hook covers the file-editing tools and `Bash`. Codex's hook has no tool filter. Agents without hooks are not blocked.
+In the Claude Code settings written by `state up`, the `PreToolUse` hook covers the file-editing tools, `Bash` and State's own tools (so that a subagent's calls are its own). Codex's hook has no tool filter. Agents without hooks are not blocked.
 
 ## How a dependency conflict closes
 

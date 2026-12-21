@@ -35,6 +35,10 @@ pub fn session_here(engine: &Engine, kind: &str, session: &str) -> String {
     }
 }
 
+/// A session whose steps record nothing (it runs tests, it thinks) says this often that it is at
+/// work: "last step 12 min ago" must be true, and a task's lease lives on it.
+const SIGN_OF_LIFE: Ms = 2 * 60_000;
+
 /// Ensure the agent exists and is current; returns its id and git context.
 pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (String, Option<GitInfo>, Vec<Body>) {
     ensure_agent_as(engine, kind, session, cwd, None, true)
@@ -78,13 +82,13 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
             f.local_agents.lock().unwrap().insert((kind.to_string(), cwd.to_string()), id.clone());
         }
     }
-    let (known, status) = engine.read(|st| match st.agents.get(&id) {
-        Some(a) => (a.cwd == *cwd && a.worktree == wt && a.branch == branch, a.status.clone()),
-        None => (false, String::new()),
+    let (known, status, seen) = engine.read(|st| match st.agents.get(&id) {
+        Some(a) => (a.cwd == *cwd && a.worktree == wt && a.branch == branch, a.status.clone(), a.last_seen),
+        None => (false, String::new(), 0),
     });
     if !known {
         bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()), worktree: wt, branch });
-    } else if status != "active" {
+    } else if status != "active" || seen < now_ms() - SIGN_OF_LIFE {
         bodies.push(Body::AgentState { agent: id.clone(), status: "active".into() });
     }
     (id, info, bodies)
@@ -897,6 +901,8 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             if let Some(i) = &info {
                 engine.request_scan(&i.toplevel);
             }
+            // whoever worked here before may have been killed a moment ago
+            crate::callers::bury(engine);
             context = briefing(engine, &agent);
         }
         "UserPromptSubmit" => {
@@ -912,6 +918,13 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         }
         "PreToolUse" => {
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
+            // a call of an MCP tool: who makes it (`callers.rs`). Its own answer brings the news
+            if tool.starts_with("mcp__") {
+                if let Some(t) = v.get("tool_use_id").and_then(|x| x.as_str()) {
+                    crate::callers::step(engine, &agent, t);
+                }
+                return String::new();
+            }
             // the human's key is not an agent's to use (`localauth`)
             let grab = shell_command(&input).and_then(|c| crate::localauth::reaches_for_key(&c)).or_else(|| paths.iter().any(|(p, _)| p.ends_with("operator.token")).then(|| crate::localauth::reaches_for_key("operator.token").unwrap_or_default()));
             if let Some(why) = grab {

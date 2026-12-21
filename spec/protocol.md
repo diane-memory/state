@@ -140,7 +140,8 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
 - **[ID-4]** Two agents are of the same **session family** when they are the same id, or when
   both are known and have the same kind and the same top-level session (the session up to its
   first `/`). An agent id the server does not know is a family of its own. A family shares its
-  claims (section 4.3): a session, its subagents and its parent never lock each other out.
+  claims (section 4.3): a session, its subagents and its parent never lock each other out. A claim
+  a subagent asks for is recorded as its top-level session's, if the server knows that one.
 
 ### 3.3 Operators and reserved identities
 
@@ -174,6 +175,16 @@ An agent's `status` is `active`, `idle` or `ended`. Any sign of life (a hook, a 
 intention) makes a session `active` unless it `ended`. A server SHOULD mark an agent `idle` after
 15 minutes without a sign of life and `ended` after a further 3 hours, and MUST release an ended
 agent's claims and reopen the tasks it held (`claim_released`, `task_changed` by the reactor).
+
+- **[ID-8]** A top-level session that ends takes its subagents with it: the server MUST mark each
+  of them `ended` in the same step. When a subagent ends before its session, the tasks it held MUST
+  go to that session (`task_changed` with the session's agent as `assignee`), not to the backlog.
+- A session that is killed sends no `SessionEnd`. A local server that can see the process a
+  session's hooks named (RPC-6) SHOULD mark the session `ended` once that process is gone, and
+  SHOULD do so before it writes the briefing of a session that starts. It MUST NOT do so for a
+  process it never saw running, or that only one hook named (a wrapper of that hook).
+- Steps that record nothing are signs of life too: a server SHOULD append `agent_state` `active`
+  for a session whose last event is a few minutes old (State: 2), so that `last_seen` is true.
 
 ## 4. Resources and locks
 
@@ -432,7 +443,8 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
 
 - **[RPC-1]** An unknown method MUST be refused with 400 and an error naming it.
 - **[RPC-2]** The caller of a method that acts for an agent is resolved in this order: an explicit
-  `params.agent`; `params.kind` `human` or `supervisor` (the operator itself); the live session of
+  `params.agent`; `params.kind` `human` or `supervisor` (the operator itself); the agent whose hook
+  announced this very call (`params.tool_use`, RPC-7); the live session of
   `params.kind` that runs in `params.process` (RPC-6); the live agent of `params.kind` whose `cwd`
   or worktree is `params.cwd` (preferring top-level sessions, then the most recently seen), but
   none known to call from another process; else a new agent registered for that kind and folder
@@ -450,8 +462,15 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   that started them, or `$STATE_PROCESS`. When a session's hooks named a process, a local server
   MUST take a call that names the same process and kind for that session's, whichever session of
   the folder was active last; when a process runs several sessions, for the one in `params.cwd`,
-  then the one whose hook came last. Process names mean something on one machine only: a cloud
-  server ignores them, and an edge resolves the caller before it forwards a call.
+  then the one whose hook came last. A launcher may stay between the agent and its MCP server
+  (`npx`, `doppler run --`): the client MAY name the processes above it, nearest first, as
+  `params.ancestors`, and the server takes the nearest that hooks of that kind named. Process names
+  mean something on one machine only: a cloud server ignores them, and an edge resolves the caller
+  before it forwards a call.
+- **[RPC-7]** A subagent shares its parent's process and MCP server. When the tool gives each call
+  an id and its `PreToolUse` hook for an MCP tool carries it as `tool_use_id` (Claude Code: also in
+  the call's `_meta["claudecode/toolUseId"]`), the client SHOULD pass it as `params.tool_use`; a
+  local server MUST then take the call for the agent of that hook, subagent or not.
 
 ## 8. MCP
 
@@ -530,7 +549,7 @@ The native format is Claude Code's and Codex's. Fields State reads:
 
 | Field | Meaning |
 |---|---|
-| `hook_event_name` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SubagentStop`, `SessionEnd`, `Notify` |
+| `hook_event_name` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SubagentStart`, `SubagentStop`, `SessionEnd`, `Notify` |
 | `session_id` | The session. A payload with an empty session, or one starting with `/`, is ignored (empty answer) |
 | `cwd` | The agent's working directory |
 | `agent_id`, `agent_type` | Set inside a subagent: its id and role. Its session becomes `<session_id>/<agent_id>` |

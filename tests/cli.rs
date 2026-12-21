@@ -118,6 +118,11 @@ fn install_keeps_what_a_repository_has() {
     assert_eq!(c["hooks"]["PreToolUse"].as_array().unwrap().len(), 2, "{c:#}");
     assert_eq!(c["hooks"]["Stop"][0]["hooks"], json!([{"type": "command", "command": "./done.sh"}]));
     assert_eq!(c["hooks"]["Stop"].as_array().unwrap().len(), 2, "{c:#}");
+    // Claude Code says which subagent works, and calls State's tools; Codex knows no such events
+    for (file, has) in [("shop/.claude/settings.json", true), ("shop/.codex/hooks.json", false)] {
+        assert_eq!(["SubagentStart", "SubagentStop"].map(|e| h.json(file)["hooks"][e].is_array()), [has; 2], "{file}");
+    }
+    assert!(c["hooks"]["PreToolUse"][1]["matcher"].as_str().unwrap().contains("|mcp__state__.*)"), "{c:#}");
     let text = h.read("shop/.claude/settings.json");
     assert!(text.starts_with("{\n\t\"permissions\": {\"deny\": [\"Read(.env)\"]},\n") && text.ends_with("\n\t\"env\": {\"А\": \"б\"}\n}\n"), "{text}");
     assert_eq!(h.read("shop/.claude/settings.json.before-state"), settings);

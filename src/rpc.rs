@@ -106,9 +106,11 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     if kind != "human" && kind != "supervisor" && ps(p, "agent").is_none() && ps(p, "by").is_none() {
         q["agent"] = json!(caller(engine, p)?);
     }
-    // a process number means something on this machine only
+    // process numbers and steps mean something on this machine only
     if let Some(o) = q.as_object_mut() {
-        o.remove("process");
+        for k in ["process", "ancestors", "tool_use"] {
+            o.remove(k);
+        }
     }
     f.rpc(method, q)
 }
@@ -205,7 +207,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             while engine.durable_seq() <= since && std::time::Instant::now() < until {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            let c = changes(engine, &json!({"agent": p.get("agent"), "kind": p.get("kind"), "cwd": p.get("cwd"), "process": p.get("process"), "since": since}))?;
+            let c = changes(engine, p)?;
             Ok(json!({"version": engine.durable_seq(), "changes": c["changes"], "total": c["total"], "attention": crate::view::attention(engine).len()}))
         }
         "state.graph" => {
@@ -801,7 +803,8 @@ fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
 }
 
 fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
-    let agent = caller(engine, p)?;
+    // a lock is the session's, whichever of its subagents takes it: it outlives that one
+    let agent = crate::callers::session_agent(engine, &caller(engine, p)?);
     // a claim holds for an operator or a live session (spec LOCK-11): one for an id no session
     // registered would keep the others out of nothing, since the edit check ignores it. A caller
     // met in this call (`kind` and `cwd`) counts: its registration goes in with the claim
@@ -884,7 +887,7 @@ pub(crate) fn claim_bodies(s: &State, agent: &str, resources: &[String], mode: &
 }
 
 fn claim_release(engine: &Arc<Engine>, p: &Value) -> R {
-    let agent = caller(engine, p)?;
+    let agent = crate::callers::session_agent(engine, &caller(engine, p)?);
     let ids = list(p, "ids");
     let resources = res_list(engine, &agent, p, "resources");
     let all = ids.is_empty() && resources.is_empty();

@@ -406,6 +406,20 @@ def the_caller_is_found_by_kind_and_folder(srv):
     expect(r["agent"] == a.id, f"an explicit agent did not win: {r}")
 
 
+@check("RPC-7", profiles=("local",))
+def a_subagents_call_is_its_own(srv):
+    cwd, process, step = f"/conformance/{srv.uniq('family')}", srv.uniq("pf"), srv.uniq("toolu")
+    a = srv.agent("claude", cwd=cwd)
+    sub = srv.agent("claude", cwd=cwd, parent=a, sub=srv.uniq("s"))
+    for who, use in ((a, srv.uniq("toolu")), (sub, step)):
+        p = {"hook_event_name": "PreToolUse", "session_id": a.session, "cwd": cwd, "tool_name": "mcp__state__state_intend", "tool_input": {}, "tool_use_id": use}
+        srv.hook("claude", {**p, "agent_id": sub.sub} if who is sub else p, process=process)
+    r = srv.ok("agent.whoami", {"kind": "claude", "cwd": cwd, "process": process, "tool_use": step})
+    expect(r["agent"] == sub.id, f"the subagent's call was taken for {r}")
+    r = srv.ok("agent.whoami", {"kind": "claude", "cwd": cwd, "process": process})
+    expect(r["agent"] == a.id, f"a call without a step was taken for {r}, not the session of its process")
+
+
 @check("RPC-6", profiles=("local",))
 def a_call_belongs_to_the_session_in_its_process(srv):
     cwd = f"/conformance/{srv.uniq('shared-folder')}"
@@ -428,5 +442,7 @@ def a_call_belongs_to_the_session_in_its_process(srv):
     srv.ok("task.claim", {"kind": "codex", "cwd": cwd, "process": pb, "id": t})
     task = srv.snapshot()["state"]["tasks"][t]
     expect((task["created_by"], task["assignee"]) == (a.id, b.id), f"created by {task['created_by']}, taken by {task['assignee']}")
+    r = srv.ok("agent.whoami", {"kind": "codex", "cwd": cwd, "process": srv.uniq("launcher"), "ancestors": [srv.uniq("up"), pa, pb]})
+    expect(r["agent"] == a.id, f"a call from behind a launcher went to {r}, not to the nearest session above it")
     third = who(srv.uniq("pc"))
     expect(third not in (a.id, b.id), "a client in a third process was taken for a session known to call from its own")

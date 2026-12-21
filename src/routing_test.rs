@@ -196,6 +196,10 @@ fn state_tells_exactly_whom_the_statement_says() {
             if rand(5) == 0 {
                 engine.commit(a, None, vec![Body::AgentState { agent: a.clone(), status: "ended".into() }]).unwrap();
                 work.get_mut(a).unwrap().ended = true;
+                // its subagents end with it (HOOK-4)
+                if *a == agents[0] {
+                    agents[7..].iter().for_each(|sub| work.get_mut(sub).unwrap().ended = true);
+                }
             }
         }
         // the author: often the first session, whose subagents then are its family

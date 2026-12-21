@@ -82,6 +82,8 @@ mod engine_test;
 #[cfg(test)]
 mod edge_test;
 #[cfg(test)]
+mod sessions_test;
+#[cfg(test)]
 mod locks_test;
 #[cfg(test)]
 mod access_test;
@@ -660,12 +662,18 @@ fn serve(cfg: hub::Config) {
         *engine.semantic_tx.lock().unwrap() = Some(sem_tx);
         tokio::spawn(semantic::run(engine.clone(), sem_rx));
         let e2 = engine.clone();
+        // a cloud workspace keeps its own time; only this machine can see that a process here is gone
+        let edges: Vec<_> = hub.spaces.iter().map(|s| s.engine.clone()).collect();
         tokio::spawn(async move {
             let mut t = tokio::time::interval(std::time::Duration::from_secs(5));
             loop {
                 t.tick().await;
-                let e = e2.clone();
-                let _ = tokio::task::spawn_blocking(move || e.tick()).await;
+                let (e, edges) = (e2.clone(), edges.clone());
+                let _ = tokio::task::spawn_blocking(move || {
+                    e.tick();
+                    edges.iter().for_each(|e| callers::bury(e));
+                })
+                .await;
             }
         });
         let listener = match tokio::net::TcpListener::bind(&addr).await {

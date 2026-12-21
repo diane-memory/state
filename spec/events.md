@@ -120,4 +120,6 @@ The reactor ([LOG-5]) derives many events; most are informative (section "Scope"
   sender when `to` is null; severity `high` for a note to one agent or from an operator.
 - `agent_control` → `paused` or `resumed` (severity `high`) to the agent.
 - `agent_state` `ended` → `claim_released` (reason `session ended`) for each of the agent's claims,
-  and `task_changed` back to `open` for each task it had claimed.
+  and `task_changed` back to `open` for each task it had claimed. For a top-level session, also
+  `agent_state` `ended` for each of its live subagents. A subagent's claimed tasks go to its session
+  instead, which gets a `task_yours` notification ([ID-8]).

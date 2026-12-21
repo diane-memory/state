@@ -173,7 +173,7 @@ fn merge_grok_hooks(path: &Path, add: bool, dry: bool) -> Result<bool, String> {
 /// Claude Code's and Codex's hooks file: add (or refresh) State's group for every event, or take it
 /// out, keeping everyone else's hooks. Whether the file changed.
 fn wire_hooks(path: &Path, kind: &str, add: bool, dry: bool) -> Result<bool, String> {
-    let by_hand = |e| if add { format!("{e}; no hooks, so no news: fix the file and run this again, or run `{}` on {} by hand", hook_cmd(kind), EVENTS.join(", ")) } else { e };
+    let by_hand = |e| if add { format!("{e}; no hooks, so no news: fix the file and run this again, or run `{}` on {} by hand", hook_cmd(kind), events(kind).join(", ")) } else { e };
     let mut cfg = read_json(path).map_err(by_hand)?;
     if !merge_hooks(&mut cfg, kind, add).map_err(|e| by_hand(format!("{} {e}, left it alone", path.display())))? {
         return Ok(false);
@@ -182,7 +182,17 @@ fn wire_hooks(path: &Path, kind: &str, add: bool, dry: bool) -> Result<bool, Str
     Ok(true)
 }
 
-const EVENTS: [&str; 6] = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"];
+/// The hooks State listens to.
+fn events(kind: &str) -> &'static [&'static str] {
+    // Claude Code also says when a subagent starts and ends, and reports a failed step apart
+    const CLAUDE: &[&str] = &["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStart", "SubagentStop", "Stop", "SessionEnd"];
+    const NATIVE: &[&str] = &["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"];
+    if kind == "claude" { CLAUDE } else { NATIVE }
+}
+
+/// Claude Code asks State before what may be refused (edits, shell) and before State's own tools:
+/// that hook says which subagent makes the call.
+const CLAUDE_MATCHER: &str = "^(Write|Edit|MultiEdit|NotebookEdit|apply_patch|Bash|mcp__state__.*)$";
 
 fn merge_hooks(cfg: &mut Value, kind: &str, add: bool) -> Result<bool, String> {
     let before = cfg["hooks"].clone();
@@ -191,14 +201,14 @@ fn merge_hooks(cfg: &mut Value, kind: &str, add: bool) -> Result<bool, String> {
     }
     let mut hooks = match &before {
         Value::Null => serde_json::Map::new(),
-        Value::Object(o) if EVENTS.iter().all(|e| o.get(*e).is_none_or(|v| v.is_array())) => o.clone(),
+        Value::Object(o) if events(kind).iter().all(|e| o.get(*e).is_none_or(|v| v.is_array())) => o.clone(),
         _ => return Err("has hooks in a form State does not know".into()),
     };
-    for ev in EVENTS {
+    for &ev in events(kind) {
         let was = hooks.get(ev).cloned().unwrap_or(json!([]));
         let mut g = json!({"hooks": [{"type": "command", "command": hook_cmd(kind), "timeout": 3}]});
         if kind == "claude" && ev == "PreToolUse" {
-            g["matcher"] = json!("Write|Edit|MultiEdit|NotebookEdit|apply_patch|Bash");
+            g["matcher"] = json!(CLAUDE_MATCHER);
         }
         let mut kept = without_ours(&was);
         if add {

@@ -16,7 +16,7 @@ pub(crate) struct Fixture {
     pub engine: Arc<Engine>,
     pub a: String,
     pub u: String,
-    _tmp: std::path::PathBuf,
+    pub _tmp: std::path::PathBuf,
 }
 
 pub(crate) fn fixture(name: &str) -> Fixture {

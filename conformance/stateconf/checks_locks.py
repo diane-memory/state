@@ -102,7 +102,7 @@ def a_session_family_shares_its_claims(srv):
     evs = [e["body"] for e in srv.events_since(before) if e["body"]["type"] in ("claim_released", "claim_acquired")]
     expect([(b["type"], b.get("id"), b.get("reason")) for b in evs[:-1]] == [("claim_released", i, "renewed") for i in mine] and evs[-1]["type"] == "claim_acquired", f"a second claim by the same agent on {res}: {evs}")
     held = claims_on(srv, [res])
-    expect(sorted(c["agent"] for c in held) == sorted([a.id, sub.id]), f"claims on {res}: {held}")
+    expect([c["agent"] for c in held] == [a.id], f"a family holds one claim, its session's, on {res}: {held}")
 
 
 @check("LOCK-1", "M-CLAIM-1")

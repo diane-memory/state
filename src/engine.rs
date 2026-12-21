@@ -152,6 +152,8 @@ pub struct Live {
     pub operators: HashMap<String, String>,
     /// agent -> the process its session runs in (see callers.rs)
     pub processes: HashMap<String, crate::callers::Bound>,
+    /// the id of an MCP call -> the agent that makes it, and when (see callers.rs)
+    pub steps: HashMap<String, (String, Ms)>,
 }
 
 impl Live {
@@ -299,7 +301,7 @@ impl Engine {
                 Inner { state, log, since_snapshot: replayed, recent, idems }
             }),
             index: RwLock::new(Index::default()),
-            live: Mutex::new(Live::default()),
+            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, ..Default::default() }),
             metrics: Metrics::default(),
             bus,
             traces_tx,
@@ -700,6 +702,7 @@ impl Engine {
 
     /// Periodic housekeeping: expire claims, mark idle agents.
     pub fn tick(&self) {
+        crate::callers::bury(self);
         self.tick_at(now_ms())
     }
 
@@ -753,6 +756,10 @@ impl Engine {
                 if a.status == "active" && a.last_seen < now - IDLE_AFTER {
                     b.push(Body::AgentState { agent: a.id.clone(), status: "idle".into() });
                 } else if a.status == "idle" && a.last_seen < now - ENDED_AFTER {
+                    // a session whose subagents still work has not ended: it waits for them
+                    if !a.is_subagent() && s.agents.values().any(|x| x.is_subagent() && x.last_seen >= now - ENDED_AFTER && x.status != "ended" && s.same_family(&x.id, &a.id)) {
+                        continue;
+                    }
                     // sessions killed without SessionEnd must not hold claims or receive notifications forever
                     b.push(Body::AgentState { agent: a.id.clone(), status: "ended".into() });
                 }
