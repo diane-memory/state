@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// what). A field State would drop is refused by name: an agent told "ok" would believe that what
 /// it wrote there reaches the next one.
 fn only_known(p: &Value, own: &[&str]) -> Result<(), String> {
-    const CALLER: &[&str] = &["agent", "kind", "cwd", "process", "session", "by", "action", "wait_s", "idem", "targets"];
+    const CALLER: &[&str] = &["agent", "kind", "cwd", "process", "session", "by", "action", "wait_s", "idem", "targets", "call_id"];
     let text = ["id", "title", "detail", "status", "assignee", "note"];
     for (k, v) in p.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
         if CALLER.contains(&k.as_str()) {
