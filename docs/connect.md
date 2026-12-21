@@ -160,7 +160,8 @@ for the tools agents get.
 A project is a git repository. Its id is the same on all machines and does not depend on the
 folder name: `<name>~<hash>`, where the hash is taken from the normalized `origin`
 (`git@github.com:org/shop.git` and `https://github.com/org/shop` → `github.com/org/shop`; ssh host
-aliases, git's `insteadOf`, `www.` and `ssh.github.com:443` are seen through; a single remote with
+aliases, git's `insteadOf`, `www.` and `ssh.github.com:443` are seen through, but a full domain name stays what
+it is, whatever address or mirror one machine reaches it by; a single remote with
 another name counts as `origin`), and without a remote, from the first commit. `state up` prints the id
 and the remote it stands for, to compare two machines. A fork is a project of its own. Two different `app` repositories from different
 organizations will not merge, and clones of one repository in different folders will match. The

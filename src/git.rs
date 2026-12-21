@@ -62,10 +62,27 @@ fn normalize(url: &str, real: impl Fn(&str, bool) -> String) -> String {
     format!("{host}/{path}")
 }
 
+/// Hosts everybody calls by the same name.
+const HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org"];
+
+/// Of a remote's URL as it stands (`said`) and as this machine's git and ssh read it, the one the
+/// other machines have too. A shorthand or an alias is known here only. A full domain name is what
+/// everybody writes, and the address ssh dials for it, or the mirror git reads instead, is this
+/// machine's own affair, unless it leads to one of `HOSTS` ("personal.github.com").
+fn shared_name(said: String, read: impl Fn() -> String) -> String {
+    let host = |o: &str| o.split('/').next().unwrap_or("").to_string();
+    let full = host(&said).rsplit_once('.').is_some_and(|(_, top)| !top.is_empty() && top.chars().all(|c| c.is_alphabetic()));
+    if HOSTS.contains(&host(&said).as_str()) {
+        return said;
+    }
+    let read = read();
+    if full && !HOSTS.contains(&host(&read).as_str()) { said } else { read }
+}
+
 /// Where ssh goes for a host name of its config ("github-work" → "github.com"). No network.
 fn ssh_host(host: &str, ssh: bool) -> String {
     let plain = || host.to_string();
-    if !ssh || host.starts_with('-') || ["github.com", "gitlab.com", "bitbucket.org"].contains(&host) {
+    if !ssh || host.starts_with('-') || HOSTS.contains(&host) {
         return plain();
     }
     let Ok(o) = Command::new("ssh").args(["-G", host]).stdin(std::process::Stdio::null()).output() else { return plain() };
@@ -103,8 +120,9 @@ fn origin_of(common: &str, cwd: &str) -> String {
     if let Some(o) = known.lock().unwrap().get(&key) {
         return o.clone();
     }
-    let url = git(cwd, &["ls-remote", "--get-url", &name]).map(|u| u.trim().to_string()).filter(|u| !u.is_empty() && *u != name).unwrap_or(url);
-    let origin = normalize(&url, ssh_host);
+    let origin = shared_name(normalize(&url, |h, _| h.into()), || {
+        normalize(&git(cwd, &["ls-remote", "--get-url", &name]).map(|u| u.trim().to_string()).filter(|u| !u.is_empty() && *u != name).unwrap_or(url.clone()), ssh_host)
+    });
     known.lock().unwrap().insert(key, origin.clone());
     origin
 }
@@ -1226,6 +1244,21 @@ mod tests {
         // a group with a number for a name is not a port
         assert_eq!((n("git@gitlab.com:2048/shop.git"), n("https://gitlab.com/2048/shop.git")), ("gitlab.com/2048/shop".into(), "gitlab.com/2048/shop".into()));
         assert_eq!((n("/srv/git/shop.git"), n("file:///srv/git/shop.git")), ("/srv/git/shop".into(), "/srv/git/shop".into()));
+    }
+
+    /// What one machine's ssh or git makes of a name everybody writes does not split the team.
+    #[test]
+    fn an_address_or_a_mirror_of_one_machine_is_not_the_projects_name() {
+        let name = |said: &str, read: &str| super::shared_name(said.into(), || read.into());
+        for (said, read, want) in [
+            ("git.corp.example/acme/shop", "10.1.2.3/acme/shop", "git.corp.example/acme/shop"),
+            ("github.com/acme/shop", "mirror.corp.example/github/acme/shop", "github.com/acme/shop"),
+            ("personal.github.com/acme/shop", "github.com/acme/shop", "github.com/acme/shop"),
+            ("github.com-work/acme/shop", "github.com/acme/shop", "github.com/acme/shop"),
+            ("work/acme/shop", "git.corp.example/acme/shop", "git.corp.example/acme/shop"),
+        ] {
+            assert_eq!(name(said, read), want, "{said} read as {read}");
+        }
     }
 }
 
