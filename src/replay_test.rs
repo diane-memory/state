@@ -373,6 +373,7 @@ fn record_the_replay_log() {
         Body::WakeRequested(crate::wakes::Request { agent: a1.clone(), by: crate::wakes::Operator::check("human").unwrap(), text: "go on".into() }),
         Body::Acked { agent: a0.clone(), ids: notes },
         Body::Note { from: "human".into(), to: Some(a0.clone()), text: "thanks".into() },
+        Body::Forgotten { before: now - 7 * 86_400_000 },
         Body::AgentState { agent: agents[3].clone(), status: "ended".into() },
         Body::ClaimReleased { id: claim.0, by: a0.clone(), reason: "done".into(), resource: claim.1 },
     ];

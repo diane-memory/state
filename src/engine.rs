@@ -76,6 +76,13 @@ const REACTIONS_MAX: usize = 500;
 /// many bytes an event, a start replays for well under a second and a large state is not
 /// rewritten all day.
 const SNAPSHOT_BYTES_PER_EVENT: usize = 2000;
+/// How long the state keeps what sessions that ended left behind: unread messages, the files they
+/// read and changed, problems among them (`STATE_KEEP_DAYS`, default 7; 0 keeps all of it). The
+/// log always has everything.
+fn keep_ms() -> Ms {
+    std::env::var("STATE_KEEP_DAYS").ok().and_then(|v| v.parse::<f64>().ok()).map(|d| (d * 86_400_000.0) as Ms).unwrap_or(7 * 86_400_000)
+}
+
 /// The second copy of the state (`survey`) is given up when nobody has looked at it for this long.
 const COPY_IDLE: Ms = 10 * 60 * 1000;
 
@@ -229,6 +236,8 @@ pub struct Engine {
     /// the log again, on a connection of its own: long reads of old events hold nobody up
     past: Mutex<Option<Log>>,
     cfg: crate::store::StoreCfg,
+    /// when the tick last looked for something to forget
+    forgot: std::sync::atomic::AtomicI64,
     /// asks the snapshot writer for one
     snapshot_tx: mpsc::SyncSender<()>,
     pub index: RwLock<Index>,
@@ -350,6 +359,7 @@ impl Engine {
             copy: Mutex::new((None, 0)),
             past: Mutex::new(None),
             cfg: cfg.clone(),
+            forgot: Default::default(),
             snapshot_tx,
             index: RwLock::new(Index::default()),
             live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, ..Default::default() }),
@@ -938,6 +948,14 @@ impl Engine {
                     }
                     // sessions killed without SessionEnd must not hold claims or receive notifications forever
                     b.push(Body::AgentState { agent: a.id.clone(), status: "ended".into() });
+                }
+            }
+            // once a day, and after a start: what ended sessions left behind long ago
+            let keep = keep_ms();
+            if keep > 0 && now - self.forgot.load(Relaxed) > 86_400_000 {
+                self.forgot.store(now, Relaxed);
+                if s.has_past(now - keep) {
+                    b.push(Body::Forgotten { before: now - keep });
                 }
             }
             b

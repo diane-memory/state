@@ -248,3 +248,46 @@ fn a_large_codemod_takes() {
     let n = e.commit("git", None, (0..200).map(change).collect()).unwrap().events.len();
     eprintln!("200 APIs, 50 readers: {n} events in {:?}", t.elapsed());
 }
+
+/// What sessions left behind that ended over a week ago leaves the state, which would otherwise
+/// only grow. Whoever is still here, and whoever left this week, keeps everything; a restart from
+/// the log gives the same state.
+#[test]
+fn what_ended_sessions_left_behind_is_forgotten() {
+    let d = Dir::new("forget");
+    let day = 86_400_000;
+    let now = now_ms();
+    let at = |days: i64| TEST_NOW.with(|t| t.set(Some(now - days * day)));
+    let ended = |i: usize| Body::AgentState { agent: format!("claude-{i}"), status: "ended".into() };
+    let e = d.engine();
+    // 1 and 2 collide on a file and end; 3 collides with them and is still here; 4 ends this week
+    at(20);
+    e.commit("x", None, vec![seen(1), seen(2), touch(1, "old.ts", "write"), touch(2, "old.ts", "write"), touch(1, "shared.ts", "write"), note(1, 1, "k"), note(1, 2, "")]).unwrap();
+    e.commit("x", None, vec![ended(1), ended(2)]).unwrap();
+    at(9);
+    e.commit("x", None, vec![seen(3), seen(4), touch(3, "shared.ts", "write"), note(3, 3, "k"), note(4, 4, "k"), touch(4, "new.ts", "read")]).unwrap();
+    at(3);
+    e.commit("x", None, vec![ended(4)]).unwrap();
+    let open = |a: usize, b: usize| Body::ConflictOpened { conflict: Conflict { id: format!("x-{a}-{b}"), key: format!("k-{a}-{b}"), kind: "overlap".into(), severity: "warn".into(), title: "t".into(), detail: String::new(), agents: vec![format!("claude-{a}"), format!("claude-{b}")], resources: vec![], refs: vec![], status: "open".into(), created: now - 20 * day, resolved_by: None, resolution: None, resolved_at: None, check: None } };
+    e.commit("x", None, vec![open(1, 2), open(1, 3), open(2, 4)]).unwrap();
+    TEST_NOW.with(|t| t.set(None));
+    e.commit("claude-3", None, vec![touch(3, "shared.ts", "read")]).unwrap();
+
+    e.tick();
+    e.read(|s| {
+        assert!(s.agents.contains_key("claude-1"), "who was here is still known");
+        assert_eq!(s.touches.keys().collect::<Vec<_>>(), ["file:shop~1/new.ts", "file:shop~1/shared.ts"]);
+        assert_eq!(s.touches["file:shop~1/shared.ts"].keys().collect::<Vec<_>>(), ["claude-3"]);
+        assert!(s.pending_for("claude-1").is_empty() && !s.pending_for("claude-3").is_empty() && !s.pending_for("claude-4").is_empty());
+        let left: Vec<&str> = s.conflicts.keys().map(|k| k.as_str()).filter(|k| k.starts_with("x-")).collect();
+        assert_eq!(left, ["x-1-3", "x-2-4"]);
+        assert!(s.open_conflict_by_key("k-1-2").is_none() && s.open_conflict_by_key("k-1-3").is_some());
+    });
+    // said once, not on every tick
+    let v = e.version();
+    e.tick();
+    assert_eq!(e.version(), v);
+    let again = Engine::open(&d.0).unwrap();
+    assert!(again.replayed > 0);
+    assert_eq!(json(&again), json(&e));
+}

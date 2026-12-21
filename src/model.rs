@@ -257,6 +257,11 @@ pub enum Body {
         until: Ms,
         by: String,
     },
+    /// What sessions left behind that ended before a time (`over_since`) leaves the state.
+    /// The log keeps all of it.
+    Forgotten {
+        before: Ms,
+    },
     /// A human or supervisor pauses or resumes an agent. Enforced in PreToolUse where hooks exist.
     AgentControl {
         agent: String,
@@ -311,6 +316,7 @@ impl Body {
             Body::WakeRequested(_) => "wake_requested",
             Body::Asked { .. } => "asked",
             Body::Snoozed { .. } => "snoozed",
+            Body::Forgotten { .. } => "forgotten",
             Body::Notified { .. } => "notified",
             Body::Acked { .. } => "acked",
             Body::Note { .. } => "note",
@@ -780,6 +786,22 @@ fn unacked_by_key(notifications: &BTreeMap<String, Notification>) -> BTreeMap<(S
     out
 }
 
+/// The sessions that ended and were last heard of before `before`. They stay in the state (who was
+/// here, and their numbers in labels); what they read, were told and quarrelled about goes with
+/// `Body::Forgotten`.
+fn over_since(agents: &BTreeMap<String, Agent>, before: Ms) -> std::collections::BTreeSet<String> {
+    agents.values().filter(|a| a.status == "ended" && a.last_seen < before).map(|a| a.id.clone()).collect()
+}
+
+/// Whether nobody has a use for a conflict any more: closed before `before`, or open since before
+/// it among sessions that are all over.
+fn conflict_over(c: &Conflict, over: &std::collections::BTreeSet<String>, before: Ms) -> bool {
+    if c.status != "open" {
+        return c.resolved_at.unwrap_or(c.created) < before;
+    }
+    c.created < before && !c.agents.is_empty() && c.agents.iter().all(|a| over.contains(a))
+}
+
 const MAX_COMMITS: usize = 300;
 const MAX_NOTES: usize = 100;
 const MAX_ACKED_NOTIFICATIONS: usize = 400;
@@ -1247,11 +1269,30 @@ impl State {
                     }
                 }
             }
+            Body::Forgotten { before } => {
+                let over = over_since(&self.agents, *before);
+                self.conflicts.retain(|_, c| !conflict_over(c, &over, *before));
+                self.notifications.retain(|_, n| !(n.created < *before && over.contains(&n.agent)));
+                self.touches.retain(|_, by| {
+                    by.retain(|a, _| !over.contains(a));
+                    !by.is_empty()
+                });
+                self.unacked = unacked_by_key(&self.notifications);
+                self.unacked_built = true;
+                self.open = open_by_key(&self.conflicts);
+            }
             Body::Note { from, to, text } => {
                 self.notes.push_front((ts, from.clone(), to.clone(), text.clone()));
                 self.notes.truncate(MAX_NOTES);
             }
         }
+    }
+
+    /// Whether `Body::Forgotten { before }` would find anything.
+    pub fn has_past(&self, before: Ms) -> bool {
+        let over = over_since(&self.agents, before);
+        self.conflicts.values().any(|c| conflict_over(c, &over, before))
+            || !over.is_empty() && (self.notifications.values().any(|n| n.created < before && over.contains(&n.agent)) || self.touches.values().any(|by| by.keys().any(|a| over.contains(a))))
     }
 
     pub fn active_agents(&self) -> impl Iterator<Item = &Agent> {

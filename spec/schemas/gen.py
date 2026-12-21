@@ -119,6 +119,7 @@ BODIES = {
     "wake": ({"agent": S, "by": S, "text": S, "phase": S}, {"detail": S}),
     "wake_requested": ({"agent": S, "by": OPERATOR, "text": S}, {}),
     "snoozed": ({"id": S, "until": I, "by": S}, {}),
+    "forgotten": ({"before": I}, {}),
     "agent_control": ({"agent": S, "paused": B, "by": S, "reason": S}, {}),
     "notified": ({"n": ref("Notification")}, {}),
     "acked": ({"agent": S, "ids": arr()}, {}),

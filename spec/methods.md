@@ -410,7 +410,7 @@ Params: `since` (optional). Delivers the caller's pending notifications (and ack
 
 ### `events`
 Params: `before`, `limit` (default 100, max 5000), `since_ms`. Result: array of `{seq, ts, actor,
-kind, text, agent, repo, cause}`, newest first, without `acked`, `snoozed`, `claim_renewed`.
+kind, text, agent, repo, cause}`, newest first, without `acked`, `snoozed`, `claim_renewed`, `forgotten`.
 
 ## 12. Hooks over RPC
 

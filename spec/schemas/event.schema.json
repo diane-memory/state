@@ -1566,6 +1566,21 @@
     "by"
    ]
   },
+  "body_forgotten": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "forgotten"
+    },
+    "before": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "before"
+   ]
+  },
   "body_agent_control": {
    "type": "object",
    "properties": {
@@ -1744,6 +1759,9 @@
     },
     {
      "$ref": "#/$defs/body_snoozed"
+    },
+    {
+     "$ref": "#/$defs/body_forgotten"
     },
     {
      "$ref": "#/$defs/body_agent_control"

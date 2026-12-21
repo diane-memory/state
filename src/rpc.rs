@@ -483,7 +483,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 // group into stories: an event and everything that followed from it
                 let mut stories: Vec<(Seq, Ms, String, Vec<String>, bool)> = Vec::new();
                 let mut at: std::collections::HashMap<Seq, usize> = Default::default();
-                for e in evs.iter().rev().filter(|e| e.ts >= since && !matches!(e.body, Body::Acked { .. } | Body::Asked { .. } | Body::Snoozed { .. } | Body::WorktreeState { .. })) {
+                for e in evs.iter().rev().filter(|e| e.ts >= since && !matches!(e.body, Body::Acked { .. } | Body::Asked { .. } | Body::Snoozed { .. } | Body::Forgotten { .. } | Body::WorktreeState { .. })) {
                     let text = describe(s, e);
                     let hit = kinds.as_ref().map(|k| k.contains(&e.body.kind())).unwrap_or(true)
                         && agent.as_ref().map(|a| event_agent(e).as_deref() == Some(a.as_str())).unwrap_or(true)
@@ -922,7 +922,7 @@ fn overview(engine: &Arc<Engine>, p: &Value) -> R {
 fn relevant(s: &State, ev: &Event, agent: &str) -> bool {
     let r = match &ev.body {
         Body::Notified { n } => n.agent == agent,
-        Body::Acked { .. } | Body::Asked { .. } | Body::AgentState { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. } => false,
+        Body::Acked { .. } | Body::Asked { .. } | Body::AgentState { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. } | Body::Forgotten { .. } => false,
         Body::Touched { agent: a, action, .. } => a != agent && action != "read",
         Body::AgentSeen { agent: a, .. } | Body::Intention { agent: a, .. } => a != agent,
         Body::ClaimAcquired { claim } => claim.agent != agent,
@@ -1001,6 +1001,7 @@ pub fn describe(s: &State, ev: &Event) -> String {
             _ => format!("Waking {} failed{}", who(agent), if detail.is_empty() { String::new() } else { format!(" ({detail})") }),
         },
         Body::Asked { agent, text } => format!("{} was asked: {}", who(agent), quote_to(text, 140)),
+        Body::Forgotten { .. } => "What sessions left behind that ended long ago left the working state (the log keeps it)".into(),
         Body::Snoozed { id, until, by } => format!("{} put off \"{}\" until {}", who(by), id, until),
     }
 }
@@ -1030,7 +1031,7 @@ fn changes(engine: &Arc<Engine>, p: &Value) -> R {
             .iter()
             // news of an event that is in this list itself would say it a second time
             .filter(|e| !matches!(&e.body, Body::Notified { .. }) || e.cause.map(|c| c < from).unwrap_or(true))
-            .filter(|e| if agent.is_empty() { !matches!(&e.body, Body::Acked { .. } | Body::Asked { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. }) && !matches!(&e.body, Body::Touched { action, .. } if action == "read") } else { relevant(s, e, &agent) })
+            .filter(|e| if agent.is_empty() { !matches!(&e.body, Body::Acked { .. } | Body::Asked { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. } | Body::Forgotten { .. }) && !matches!(&e.body, Body::Touched { action, .. } if action == "read") } else { relevant(s, e, &agent) })
             .map(|e| format!("v{} {}", e.seq, describe(s, e)))
             .collect();
         let n = lines.len();
@@ -1070,7 +1071,7 @@ fn events(engine: &Arc<Engine>, p: &Value) -> R {
     let before = p.get("before").and_then(|v| v.as_u64()).unwrap_or(u64::MAX / 2);
     let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(100).min(5000) as usize;
     let since = p.get("since_ms").and_then(|v| v.as_i64()).unwrap_or(0);
-    let hide: Vec<&str> = vec!["acked", "asked", "snoozed", "claim_renewed"];
+    let hide: Vec<&str> = vec!["acked", "asked", "snoozed", "claim_renewed", "forgotten"];
     let evs = engine.history_before(before, limit * 2);
     Ok(engine.read(|s| {
         json!(evs
