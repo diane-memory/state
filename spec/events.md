@@ -118,6 +118,11 @@ The reactor ([LOG-5]) derives many events; most are informative (section "Scope"
 - `claim_blocked` → `lock_wanted` (severity `high`) to a live non-operator holder of another family.
 - `note` → `notified` of kind `directive` to its recipient (`to`), or to every active agent but the
   sender when `to` is null; severity `high` for a note to one agent or from an operator.
+- `memory_stored` → `notified` of kind `memory`, severity `info`, to each live, non-operator agent
+  outside the author's family that works on an anchor of the note: it read or edited it lately,
+  holds a claim on it, or declared it in an intention.
+- `decision_status` `superseded` by another agent's decision → `decision` (severity `high`) to the
+  live author of the decision replaced.
 - `agent_control` → `paused` or `resumed` (severity `high`) to the agent.
 - `agent_state` `ended` → `claim_released` (reason `session ended`) for each of the agent's claims,
   and `task_changed` back to `open` for each task it had claimed. For a top-level session, also

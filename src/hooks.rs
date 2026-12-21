@@ -915,6 +915,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             }
             // whoever worked here before may have been killed a moment ago
             crate::callers::bury(engine);
+            crate::knowledge::forget(engine, &agent);
             context = briefing(engine, &agent);
         }
         "UserPromptSubmit" => {

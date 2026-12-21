@@ -138,6 +138,8 @@ pub struct Live {
     pub renewed: HashMap<String, Ms>,
     /// agent -> (hash of the task list it was last shown, when)
     pub listed: HashMap<String, (u64, Ms)>,
+    /// agent -> what it was shown of the notes and decisions (knowledge.rs)
+    pub knows: HashMap<String, crate::knowledge::Knows>,
     /// agent -> when it last got the news that was neither urgent nor about what it was doing
     pub digest: HashMap<String, Ms>,
     /// agent -> coalescing key -> when it was last delivered as urgent: the same subject is urgent

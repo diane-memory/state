@@ -125,3 +125,82 @@ fn a_decision_reaches_those_who_work_together() {
     t.call("human", "decision.status", json!({"id": h, "status": "revoked"}));
     assert!(t.news(&shop).contains(&format!("Decision {h} \"Stop at six\" no longer holds: your human marked it revoked")));
 }
+
+#[test]
+fn who_works_on_an_id_hears_of_a_note_about_it() {
+    let t = Team::new("anchor");
+    let (x, y, z) = (t.agent("x", "lab", true), t.agent("y", "lab", true), t.agent("z", "lab", true));
+    let far = t.agent("far", "other", true);
+    t.call(&y, "intent.set", json!({"text": "study salt", "resources": ["param:salt"]}));
+    for a in [&x, &y, &z, &far] {
+        t.news(a);
+    }
+    let m = t.call(&x, "memory.remember", json!({"title": "Salt ruins every zinc run", "body": "seen twice", "anchors": ["param:salt"]}))["id"].as_str().unwrap().to_string();
+    let news = t.news(&y);
+    assert!(news.contains(&format!("noted about param:salt: \"Salt ruins every zinc run\" ({m}). state_recall {m} has the text.")) && news.contains("[fyi]"), "{news}");
+    assert!(!t.news(&z).contains("Salt") && !t.news(&x).contains("Salt"));
+    // a note about nothing in particular is one line for the team, when an agent next asks State
+    for n in ["one", "two", "three", "four"] {
+        t.call(&x, "memory.remember", json!({"title": format!("Run {n} was dry"), "body": "b"}));
+    }
+    let news = t.news(&z);
+    assert!(news.contains("New notes by others: \"Run four was dry\"") && news.contains("and 1 more") && news.lines().count() == 1, "{news}");
+    assert!(!t.news(&z).contains("Run"), "said once");
+    assert!(!t.news(&x).contains("Run") && !t.news(&far).contains("Run"));
+    // no hook carries it: it would be a line about someone else's work on every step
+    let out = crate::hooks::handle(&t.e, "claude", json!({"hook_event_name": "PostToolUse", "session_id": "y", "cwd": t.dir.join("lab"), "tool_name": "Bash", "tool_use_id": "1", "tool_input": {"command": "true"}}).to_string().as_bytes());
+    assert!(!out.contains("New notes"), "{out}");
+    // what it found by itself is no news
+    t.call(&y, "memory.recall", json!({"query": "dry run", "brief": true}));
+    assert!(!t.news(&y).contains("Run"));
+}
+
+#[test]
+fn recall_ranks_and_says_how_much_more_there_is() {
+    let t = Team::new("rank");
+    let a = t.agent("a", "lab", true);
+    for w in ["alpha", "bravo", "carbon", "delta", "ember", "falcon", "garnet", "helium"] {
+        t.call(&a, "decision.record", json!({"title": format!("Yield plan for {w} runs"), "rationale": format!("{w} series"), "topic": format!("plan.{w}"), "scope": [format!("exp:{w}")]}));
+    }
+    let r = t.call(&a, "memory.recall", json!({"query": "yield plan for helium runs"}));
+    assert_eq!(r["decisions"][0]["title"], json!("Yield plan for helium runs"), "{r}");
+    let r = t.call(&a, "memory.recall", json!({"query": "yield plan"}));
+    assert_eq!((r["decisions"].as_array().unwrap().len(), &r["more"]["decisions"]), (5, &json!(3)));
+    // by topic and by what it governs too
+    assert_eq!(t.call(&a, "memory.recall", json!({"query": "exp:falcon"}))["decisions"][0]["title"], json!("Yield plan for falcon runs"));
+    // the latest, without a query
+    assert_eq!(t.call(&a, "memory.recall", json!({"query": "*"}))["decisions"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn recall_answers_an_id_and_does_not_repeat_itself() {
+    let t = Team::new("again");
+    let (a, b) = (t.agent("a", "lab", true), t.agent("b", "lab", true));
+    let d = t.call(&a, "decision.record", json!({"title": "fail(code, message)", "rationale": "one shape for errors"}))["id"].clone();
+    let m = t.call(&a, "memory.remember", json!({"title": "Errors are logged twice", "body": "Once by the router, once by the handler."}))["id"].clone();
+    let by_id = t.call(&b, "memory.recall", json!({"query": d, "brief": true}));
+    assert_eq!((&by_id["decisions"][0]["rationale"], &by_id["memories"]), (&json!("one shape for errors"), &json!([])));
+    let find = |who: &str| t.call(who, "memory.recall", json!({"query": "errors", "brief": true}))["memories"][0].clone();
+    assert_eq!(find(&b)["body"], json!("Once by the router, once by the handler."));
+    let again = find(&b);
+    assert_eq!((&again["id"], &again["seen"], again.get("body")), (&m, &json!(true), None), "{again}");
+    // its id brings the text back; another agent, or one whose context starts anew, gets it all
+    assert!(t.call(&b, "memory.recall", json!({"query": m, "brief": true}))["memories"][0].get("body").is_some());
+    assert!(find(&a).get("body").is_some());
+    t.agent("b", "lab", true);
+    assert!(find(&b).get("body").is_some());
+    // who does not ask for the short form always gets the text
+    assert!(t.call(&b, "memory.recall", json!({"query": "errors"}))["memories"][0].get("body").is_some());
+}
+
+#[test]
+fn a_declared_link_is_a_dependency() {
+    let t = Team::new("link");
+    let a = t.agent("a", "lab", true);
+    t.call(&a, "edge.add", json!({"from": "docs:api", "to": "api:/login"}));
+    let of = |r: &str| t.call(&a, "deps.of", json!({"resource": r}));
+    assert_eq!((&of("docs:api")["depends_on"][0]["resource"], &of("api:/login")["dependents"][0]["resource"]), (&json!("api:/login"), &json!("docs:api")));
+    assert!(of("docs:api")["depends_on"][0]["by"].as_str().unwrap().contains("claude"));
+    t.call(&a, "edge.remove", json!({"from": "docs:api", "to": "api:/login"}));
+    assert_eq!(of("docs:api")["depends_on"], json!([]));
+}

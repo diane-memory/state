@@ -171,11 +171,13 @@ CLAIM_RESULT = {"oneOf": [
     obj({"granted": {"const": False}, "denied": arr(DENIED), "next": S}),
 ]}
 TEXT = obj({"text": S})
-DEP = obj({"resource": S, "via": S})
 TASK_NOTES = arr(obj({"by": S, "text": S}, {"ago_min": I}))
 # what a claim and task.get answer: (required, optional)
 TASK_FULL = ({"id": S, "title": S, "detail": S},
              {"resources": arr(), "notes": TASK_NOTES, "after": arr(obj({"id": S, "title": S, "status": S}, {"notes": TASK_NOTES}))})
+DEP = obj({"resource": S, "via": S}, {"by": S})
+NOTE = {"id": S, "title": S, "status": S, "score": N, "by": arr(), "by_names": arr(), "anchors": arr()}
+CHOICE = {"id": S, "title": S, "status": S, "by": S, "by_name": S}
 
 
 def m(params_req=None, params_opt=None, result=ANY, caller=False):
@@ -218,10 +220,10 @@ METHODS = {
     # memory
     "memory.remember": m({"title": S}, {"body": S, "keywords": LIST, "note_kind": S, "kind": S, "anchors": LIST, "derived_from": LIST, "importance": I},
                          {"anyOf": [obj({"id": opt(S), "merged": {"const": False}}), obj({"id": S, "merged": {"const": True}})]}, caller=True),
-    "memory.recall": m(None, {"query": S, "limit": I, "all": B}, obj({
-        "memories": arr(obj({"id": S, "title": S, "body": S, "status": S, "score": N, "by": arr(), "anchors": arr()}, {"why_stale": opt(S)})),
-        "decisions": arr(obj({"id": S, "title": S, "rationale": S})),
-    })),
+    "memory.recall": m(None, {"query": S, "limit": I, "all": B, "brief": B}, obj({
+        "memories": arr({"anyOf": [obj(dict(NOTE, body=S), {"why_stale": opt(S)}), obj(dict(NOTE, seen={"const": True}), {"why_stale": opt(S)})]}),
+        "decisions": arr({"anyOf": [obj(dict(CHOICE, rationale=S), {"topic": opt(S), "choice": opt(S), "scope": arr()}), obj(dict(CHOICE, seen={"const": True}))]}),
+    }, {"more": obj({"memories": I, "decisions": I})})),
     "memory.status": m({"id": S, "status": {"enum": ["active", "stale", "invalid", "archived"]}}, {"reason": S}, OKR, caller=True),
     # dependencies
     "edge.add": m({"from": S, "to": S}, {"rel": S}, OKR, caller=True),

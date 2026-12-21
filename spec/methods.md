@@ -225,9 +225,18 @@ confirmed instead). Appends `memory_stored` or `memory_confirmed`.
   overlook case, punctuation and articles.)
 
 ### `memory.recall`
-Params: `query`, `limit` (default 8), `all` (include invalid and archived). Result
-`{memories: [{id, title, body, status, why_stale, score, by, anchors}], decisions: [{id, title,
-rationale}]}`.
+Params: `query`, `limit` (default 8; at most 5 decisions), `all` (include notes and decisions no
+longer in force), `brief`. Result `{memories: [{id, title, body, status, why_stale, score, by,
+by_names, anchors}], decisions: [{id, title, rationale, topic, choice, scope, status, by,
+by_name}], more: {memories, decisions}}`, the best answers first; `more` counts the matches left
+out and is absent when there are none.
+- **[M-MEM-5]** A `query` that is the id of a note or a decision answers that item in full,
+  whatever its status. An empty query or `*` answers the latest ones. A decision is found by the
+  words of its title, rationale, topic, choice and scope, and one that shares more of the query
+  comes before one that shares less.
+- **[M-MEM-6]** With `brief: true`, an item the caller was recently answered in full MAY come with
+  `seen: true` and without `body` (a note) or `rationale`, `topic`, `choice` and `scope` (a
+  decision). A query by its id MUST still answer it in full, and so MUST a call without `brief`.
 - **[M-MEM-2]** A live note whose title shares words with the query is found.
 - **[M-MEM-3]** The note's kind is `note_kind` when given, else the deprecated `kind`, else `fact`.
   A server MUST accept both names in 0.1. A client SHOULD send `note_kind`.
@@ -247,7 +256,10 @@ Appends `edge_set`.
 
 ### `deps.of` — caller
 Params: `resource` (required). Result `{resource, depends_on: [{resource, via}], dependents:
-[{resource, via}]}` from the code index (imports, HTTP calls).
+[{resource, via}]}` from the code index (imports, HTTP calls), and the declared edges, whose `via`
+is their `rel` and which carry `by`, the name of who declared them.
+- **[M-EDGE-2]** After `edge.add` from A to B, `deps.of` A lists B in `depends_on` and `deps.of` B
+  lists A in `dependents`; after `edge.remove`, no longer.
 
 ## 7. Notifications and notes
 
@@ -359,7 +371,8 @@ Params: `since`. Result `{version, since, changes: [string], total}`: one line p
 
 ### `state.sync` — caller
 Params: `since` (optional). Delivers the caller's pending notifications (and acknowledges them,
-[HOOK-9]) and summarizes changes since `since`. Result `{version, agent, text}`. Appends `acked`.
+[HOOK-9]), names the new notes of others that are anchored to nothing, and summarizes changes since
+`since`. Result `{version, agent, text}`. Appends `acked`.
 
 ### `events`
 Params: `before`, `limit` (default 100, max 5000), `since_ms`. Result: array of `{seq, ts, actor,

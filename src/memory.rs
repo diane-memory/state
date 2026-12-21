@@ -3,8 +3,8 @@
 //! contract of an anchored resource changes, and invalid when the decision they derive from is
 //! superseded. Search is BM25 over title/keywords/body with status, importance and recency priors.
 
-use crate::model::{Memory, Ms};
-use std::collections::{HashMap, HashSet};
+use crate::model::{Decision, Memory, Ms};
+use std::collections::HashMap;
 
 const STOP: &[&str] = &[
     "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "are", "be", "it", "this", "that", "with", "as", "by",
@@ -131,57 +131,64 @@ pub struct Hit<'a> {
     pub score: f64,
 }
 
-pub fn search<'a>(memories: &'a [&'a Memory], query: &str, limit: usize, now: Ms) -> Vec<Hit<'a>> {
-    let q: Vec<String> = {
-        let mut q = tokens(query);
-        q.sort();
-        q.dedup();
-        q
-    };
-    // everything only when that is what was asked: a query of words too common to look for finds nothing
-    let everything = matches!(query.trim(), "" | "*");
-    let docs: Vec<std::sync::Arc<Vec<String>>> = memories.iter().map(|m| doc_tokens(m)).collect();
+/// How well each text answers the query (BM25), for those that do. A text that shares only the
+/// query's common words with it, next to one that says it all, is not an answer.
+fn rank(docs: &[&Vec<String>], query: &str) -> Vec<(usize, f64)> {
+    let q: std::collections::BTreeSet<String> = tokens(query).into_iter().collect();
     let n = docs.len().max(1) as f64;
     let avg = docs.iter().map(|d| d.len()).sum::<usize>() as f64 / n;
-    let mut df: HashMap<&str, usize> = HashMap::new();
-    for d in &docs {
-        let set: HashSet<&str> = d.iter().map(|s| s.as_str()).collect();
-        for t in set {
-            *df.entry(t).or_default() += 1;
+    let count = |d: &Vec<String>, t: &String| d.iter().filter(|x| *x == t).count() as f64;
+    let mut scores = vec![0.0; docs.len()];
+    for t in &q {
+        let tf: Vec<f64> = docs.iter().map(|d| count(d, t)).collect();
+        let df = tf.iter().filter(|f| **f > 0.0).count() as f64;
+        let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
+        let (k1, b) = (1.2, 0.75);
+        for (i, f) in tf.into_iter().enumerate() {
+            scores[i] += idf * f * (k1 + 1.0) / (f + k1 * (1.0 - b + b * docs[i].len() as f64 / avg.max(1.0)));
         }
     }
-    let (k1, b) = (1.2, 0.75);
-    let mut hits: Vec<Hit> = memories
-        .iter()
-        .zip(docs.iter())
-        .filter_map(|(m, d)| {
-            let d: &Vec<String> = d;
-            let mut tf: HashMap<&str, usize> = HashMap::new();
-            for t in d {
-                *tf.entry(t.as_str()).or_default() += 1;
-            }
-            let mut s = 0.0;
-            for t in &q {
-                let f = *tf.get(t.as_str()).unwrap_or(&0) as f64;
-                if f == 0.0 {
-                    continue;
-                }
-                let dfi = *df.get(t.as_str()).unwrap_or(&0) as f64;
-                let idf = ((n - dfi + 0.5) / (dfi + 0.5) + 1.0).ln();
-                s += idf * f * (k1 + 1.0) / (f + k1 * (1.0 - b + b * d.len() as f64 / avg.max(1.0)));
-            }
-            if everything {
-                s = 1.0;
-            }
-            if s <= 0.0 {
-                return None;
-            }
-            Some(Hit { memory: m, score: s * prior(m, now) })
-        })
-        .collect();
-    hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    let best = scores.iter().cloned().fold(0.0, f64::max);
+    scores.into_iter().enumerate().filter(|(_, s)| *s > 0.0 && *s >= best * 0.2).collect()
+}
+
+/// Everything, when that is what was asked for. (A query of words too common to look for finds
+/// nothing instead.)
+fn everything(query: &str) -> bool {
+    matches!(query.trim(), "" | "*")
+}
+
+/// The best notes for a query, or the latest without one, and how many more there are.
+pub fn search<'a>(memories: &[&'a Memory], query: &str, limit: usize, now: Ms) -> (Vec<Hit<'a>>, usize) {
+    let mut hits: Vec<Hit> = if everything(query) {
+        let mut all: Vec<Hit> = memories.iter().map(|m| Hit { memory: m, score: 1.0 }).collect();
+        all.sort_by_key(|h| std::cmp::Reverse(h.memory.created));
+        all
+    } else {
+        let docs: Vec<_> = memories.iter().map(|m| doc_tokens(m)).collect();
+        let mut hits: Vec<Hit> = rank(&docs.iter().map(|d| &**d).collect::<Vec<_>>(), query).into_iter().map(|(i, s)| Hit { memory: memories[i], score: s * prior(memories[i], now) }).collect();
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        hits
+    };
+    let more = hits.len().saturating_sub(limit);
     hits.truncate(limit);
-    hits
+    (hits, more)
+}
+
+/// The same for decisions; of two that answer equally well, the newer first.
+pub fn search_decisions<'a>(decisions: &[&'a Decision], query: &str, limit: usize) -> (Vec<&'a Decision>, usize) {
+    let mut ds = decisions.to_vec();
+    ds.sort_by_key(|d| std::cmp::Reverse(d.created));
+    if !everything(query) {
+        let doc = |d: &Decision| tokens(&format!("{0} {0} {1} {2} {3} {4}", d.title, d.topic.as_deref().unwrap_or(""), d.choice.as_deref().unwrap_or(""), d.rationale, d.scope.join(" ")));
+        let docs: Vec<Vec<String>> = ds.iter().map(|d| doc(d)).collect();
+        let mut hits = rank(&docs.iter().collect::<Vec<_>>(), query);
+        hits.sort_by(|a, b| b.1.total_cmp(&a.1));
+        ds = hits.into_iter().map(|(i, _)| ds[i]).collect();
+    }
+    let more = ds.len().saturating_sub(limit);
+    ds.truncate(limit);
+    (ds, more)
 }
 
 /// Relevance prior: importance, confirmations, freshness; stale notes sink, invalid ones nearly vanish.
@@ -233,7 +240,7 @@ mod tests {
         assert_eq!(find_duplicate(all.iter(), "sessions are JWT.", "").map(|m| m.id.clone()), Some("m2".into()), "the same title and nothing to add");
         assert!(find_duplicate(all.iter(), "Use Postgres", "The database is Postgres 16").is_none());
         let refs: Vec<&Memory> = all.iter().collect();
-        let hits = search(&refs, "how does login work, what does the auth api accept", 5, 0);
+        let (hits, _) = search(&refs, "how does login work, what does the auth api accept", 5, 0);
         assert_eq!(hits[0].memory.id, "m1");
         assert_eq!(tokens("tenantId"), vec!["tenant", "id"]);
     }
@@ -267,7 +274,7 @@ mod tests {
     fn a_query_finds_what_it_names() {
         let all = [mem("m1", "Payments retry 3 times", ""), mem("m2", "Payments retry 5 times", ""), mem("m3", "Optimum pH is 6.5", "")];
         let refs: Vec<&Memory> = all.iter().collect();
-        let ids = |q: &str| search(&refs, q, 9, 0).iter().map(|h| h.memory.id.as_str()).collect::<Vec<_>>();
+        let ids = |q: &str| search(&refs, q, 9, 0).0.iter().map(|h| h.memory.id.as_str()).collect::<Vec<_>>();
         assert_eq!(ids("pH"), ["m3"]);
         assert_eq!(ids("6.5"), ["m3"]);
         assert_eq!(ids("payments retry 5 times"), ["m2", "m1"]);

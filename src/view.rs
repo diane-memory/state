@@ -853,6 +853,9 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
                 for x in a.decisions.iter().take(2) {
                     parts.push(format!("decided: {x}"));
                 }
+                for x in a.notes.iter().take(2) {
+                    parts.push(format!("noted: {x}"));
+                }
                 for x in a.commits.iter().take(3) {
                     parts.push(format!("committed \"{x}\""));
                 }

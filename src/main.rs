@@ -49,6 +49,7 @@ mod locktable;
 mod identities;
 mod index;
 mod keepjson;
+mod knowledge;
 mod mcp;
 mod memory;
 mod model;

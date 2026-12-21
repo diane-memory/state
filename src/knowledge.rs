@@ -1,0 +1,228 @@
+//! Decisions and notes as agents use them: recording one, finding them again, and hearing of
+//! those the others wrote. What makes two of them the same, and the search, are in `memory.rs`.
+
+use crate::engine::{short, Engine};
+use crate::memory;
+use crate::model::*;
+use crate::reactor::{clip, is_operator};
+use crate::rpc::{caller, list, ps, req, res_list, R};
+use crate::words::quote;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Why an agent may not change a decision: the same answer whichever way it tried.
+pub fn only_the_human(id: &str) -> String {
+    format!("{id} is a decision: only the human changes decisions. Ask them with state_tell (to: \"human\"), saying which decision and why.")
+}
+
+pub fn decide(engine: &Arc<Engine>, p: &Value) -> R {
+    let agent = caller(engine, p)?;
+    let supersedes = ps(p, "supersedes").map(|s| s.to_string());
+    let old = match &supersedes {
+        Some(x) => Some(engine.read(|s| s.decisions.get(x).map(|d| (d.status.clone(), d.by.clone()))).ok_or_else(|| format!("no decision {x}"))?),
+        None => None,
+    };
+    if let (Some(x), Some((_, by))) = (&supersedes, &old) {
+        if is_operator(by) && !is_operator(&agent) {
+            return Err(only_the_human(x).replace("is a decision", "is your human's decision"));
+        }
+    }
+    let title = req(p, "title")?.to_string();
+    let topic = ps(p, "topic").map(|s| s.trim().to_lowercase());
+    let choice = ps(p, "choice").map(|s| s.to_string());
+    let scope = res_list(engine, &agent, p, "scope");
+    // the same decision recorded twice (e.g. by the slow path and by the agent) is one decision;
+    // with another topic, choice or scope it says something the first one does not
+    let standing = engine.read(|s| {
+        let says = |d: &Decision| {
+            memory::same(&d.title, &title)
+                && (topic.is_none() || d.topic == topic)
+                && choice.as_ref().map(|c| d.choice.as_ref().is_some_and(|o| memory::same(o, c))).unwrap_or(true)
+                && scope.iter().all(|r| d.scope.contains(r))
+        };
+        s.decisions.values().find(|d| d.status == "active" && Some(&d.id) != supersedes.as_ref() && says(d)).map(|d| d.id.clone())
+    });
+    if let Some(id) = standing {
+        // the winner of a disagreement, recorded before: it stands, and the other one goes
+        if let (Some(x), Some((status, _))) = (&supersedes, &old) {
+            if status == "active" {
+                engine.commit(&agent, None, vec![Body::DecisionStatus { id: x.clone(), status: "superseded".into(), by: Some(id.clone()) }])?;
+            }
+            return Ok(json!({"id": id, "duplicate": true, "superseded": x}));
+        }
+        return Ok(json!({"id": id, "duplicate": true}));
+    }
+    let d = Decision {
+        id: String::new(),
+        title,
+        rationale: ps(p, "rationale").unwrap_or("").to_string(),
+        topic,
+        choice,
+        scope,
+        evidence: list(p, "evidence"),
+        status: "active".into(),
+        supersedes,
+        by: agent.clone(),
+        created: now_ms(),
+        history: vec![],
+    };
+    let c = engine.commit(&agent, None, vec![Body::DecisionRecorded { decision: d }])?;
+    let id = c.first_id("decision");
+    let conflicts: Vec<String> = c.events.iter().filter_map(|e| if let Body::ConflictOpened { conflict } = &e.body { Some(format!("{} {}", conflict.id, conflict.title)) } else { None }).collect();
+    Ok(json!({"id": id, "conflicts": conflicts}))
+}
+
+pub fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
+    // a caller met in this call is registered with its step: its worktree is in the staged events
+    let wt = engine.read(|s| s.agents.get(agent).map(|a| a.worktree.clone())).or_else(|| engine.staged_place(agent).map(|(_, wt)| wt)).flatten();
+    // the note must record the contract it was written against, so index the worktree first
+    if let Some(info) = wt.as_deref().and_then(|w| engine.git_info(w)) {
+        let missed = crate::git::index_worktree(engine, &info);
+        if !missed.is_empty() {
+            let _ = engine.commit("git", None, missed);
+        }
+    }
+    let idx = engine.index.read().unwrap();
+    let f = wt.as_deref().and_then(|w| idx.get(res, w)).or_else(|| idx.files.get(res).and_then(|m| m.values().next()).map(|v| &**v));
+    Anchor { resource: res.to_string(), contract: f.and_then(|f| f.contract.clone()), hash: f.map(|f| f.hash.clone()) }
+}
+
+pub fn remember(engine: &Arc<Engine>, p: &Value) -> R {
+    let agent = caller(engine, p)?;
+    let title = clip(req(p, "title")?, 120);
+    let body = clip(ps(p, "body").unwrap_or(""), 1200);
+    let anchors: Vec<Anchor> = res_list(engine, &agent, p, "anchors").iter().map(|r| anchor_now(engine, &agent, r)).collect();
+    let dup = engine.read(|s| memory::find_duplicate(s.memories.values().filter(|m| m.live()), &title, &body).map(|m| m.id.clone()));
+    if let Some(id) = dup {
+        engine.commit(&agent, None, vec![Body::MemoryConfirmed { id: id.clone(), agent: agent.clone(), anchors }])?;
+        return Ok(json!({"id": id, "merged": true}));
+    }
+    let m = Memory {
+        id: String::new(),
+        fingerprint: memory::fingerprint(&title, &body),
+        title,
+        body,
+        keywords: list(p, "keywords"),
+        // `kind` here is deprecated (spec M-MEM-2): it also names the caller's kind
+        kind: ps(p, "note_kind").or_else(|| ps(p, "kind")).unwrap_or("fact").to_string(),
+        anchors,
+        derived_from: list(p, "derived_from"),
+        status: "active".into(),
+        status_reason: None,
+        provenance: vec![agent.clone()],
+        confirmations: 0,
+        importance: p.get("importance").and_then(|v| v.as_u64()).unwrap_or(3).min(5) as u8,
+        created: now_ms(),
+        updated: now_ms(),
+    };
+    let c = engine.commit(&agent, None, vec![Body::MemoryStored { memory: m }])?;
+    Ok(json!({"id": c.first_id("memory"), "merged": false}))
+}
+
+/// What a session was shown of the team's knowledge, so that it is not shown it again. In memory
+/// only: after a restart it may hear something twice.
+#[derive(Default)]
+pub struct Knows {
+    /// id -> when it was answered in full
+    full: HashMap<String, Ms>,
+    /// the newest note it has heard of (ids count up: two notes may have one time)
+    upto: Option<(usize, String)>,
+}
+
+/// How long an agent is taken to remember what it read (its context may be summarized since).
+const REMEMBERS_MS: Ms = 30 * 60_000;
+
+/// The agent's context starts anew (a new, cleared or summarized session): what it was shown is gone.
+pub fn forget(engine: &Engine, agent: &str) {
+    if let Some(k) = engine.live.lock().unwrap().knows.get_mut(agent) {
+        k.full.clear();
+    }
+}
+
+fn knows<T>(engine: &Engine, agent: &str, f: impl FnOnce(&mut Knows) -> T) -> T {
+    let mut live = engine.live.lock().unwrap();
+    if live.knows.len() > 4_000 && !live.knows.contains_key(agent) {
+        live.knows.clear();
+    }
+    f(live.knows.entry(agent.to_string()).or_default())
+}
+
+/// Search notes and decisions. A query that is an id answers that one; an empty one or `*`, the
+/// latest. With `brief`, what the caller got in full a while ago comes as a title.
+pub fn recall(engine: &Arc<Engine>, p: &Value) -> R {
+    let q = ps(p, "query").unwrap_or("").trim();
+    let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
+    let all = p.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+    let brief = p.get("brief").and_then(|v| v.as_bool()).unwrap_or(false);
+    let me = if brief { caller(engine, p).ok() } else { None };
+    let now = now_ms();
+    let shown: HashMap<String, Ms> = me.as_ref().map(|a| knows(engine, a, |k| k.full.clone())).unwrap_or_default();
+    let seen = |id: &str| id != q && shown.get(id).is_some_and(|t| now - t < REMEMBERS_MS);
+    let answer = engine.read(|s| {
+        let label = |a: &String| s.agent_label(a);
+        let note = |m: &Memory, score: f64| {
+            let mut v = json!({"id": m.id, "title": m.title, "status": m.status, "why_stale": m.status_reason, "score": (score * 100.0).round() / 100.0, "by": m.provenance, "by_names": m.provenance.iter().map(label).collect::<Vec<_>>(), "anchors": m.anchors.iter().map(|a| short(&a.resource)).collect::<Vec<_>>()});
+            if seen(&m.id) { v["seen"] = json!(true) } else { v["body"] = json!(m.body) }
+            v
+        };
+        let decision = |d: &Decision| {
+            let mut v = json!({"id": d.id, "title": d.title, "status": d.status, "by": d.by, "by_name": label(&d.by)});
+            if seen(&d.id) {
+                v["seen"] = json!(true);
+            } else {
+                v["rationale"] = json!(d.rationale);
+                v["topic"] = json!(d.topic);
+                v["choice"] = json!(d.choice);
+                v["scope"] = json!(d.scope.iter().map(|r| short(r)).collect::<Vec<_>>());
+            }
+            v
+        };
+        // an id that was named in the news or the overview answers that very item, whatever its status
+        let (named_m, named_d) = (s.memories.get(q), s.decisions.get(q));
+        if named_m.is_some() || named_d.is_some() {
+            return json!({"memories": named_m.iter().map(|m| note(m, 1.0)).collect::<Vec<_>>(), "decisions": named_d.iter().map(|d| decision(d)).collect::<Vec<_>>()});
+        }
+        let pool: Vec<&Memory> = s.memories.values().filter(|m| all || m.live()).collect();
+        let (hits, more_m) = memory::search(&pool, q, limit, now);
+        let ds: Vec<&Decision> = s.decisions.values().filter(|d| all || d.status == "active").collect();
+        let (found, more_d) = memory::search_decisions(&ds, q, limit.min(5));
+        let mut v = json!({"memories": hits.iter().map(|h| note(h.memory, h.score)).collect::<Vec<_>>(), "decisions": found.into_iter().map(decision).collect::<Vec<_>>()});
+        if more_m + more_d > 0 {
+            v["more"] = json!({"memories": more_m, "decisions": more_d});
+        }
+        v
+    });
+    if let Some(a) = me {
+        let ids: Vec<String> = ["memories", "decisions"].iter().flat_map(|k| answer[k].as_array().into_iter().flatten()).filter(|x| x.get("seen").is_none()).filter_map(|x| x["id"].as_str().map(String::from)).collect();
+        knows(engine, &a, |k| {
+            k.full.retain(|_, t| now - *t < REMEMBERS_MS);
+            k.full.extend(ids.into_iter().map(|id| (id, now)));
+        });
+    }
+    Ok(answer)
+}
+
+/// The notes that name no file or id and that the others wrote since `agent` last asked: nothing
+/// it does would lead it to them, so a call to State says that they are there, in one line. (A note
+/// about something is news to those who work on that: `reactor.rs`.)
+pub fn news(engine: &Engine, agent: &str) -> Option<String> {
+    let (upto, shown): (_, Vec<String>) = knows(engine, agent, |k| (k.upto.clone(), k.full.keys().cloned().collect()));
+    let nth = |m: &Memory| (m.id.len(), m.id.clone());
+    let (new, latest) = engine.read(|s| {
+        let since = s.agents.get(agent).map(|a| a.first_seen).unwrap_or(Ms::MAX);
+        let mut new: Vec<&Memory> = s
+            .memories
+            .values()
+            .filter(|m| upto.as_ref().map(|u| nth(m) > *u).unwrap_or(m.created > since) && m.live() && m.anchors.is_empty() && !shown.contains(&m.id))
+            .filter(|m| m.provenance.first().is_some_and(|by| !s.same_family(by, agent) && s.agents.get(agent).is_some_and(|a| crate::reactor::together(s, by, a))))
+            .collect();
+        new.sort_by_key(|m| std::cmp::Reverse(nth(m)));
+        let titles: Vec<String> = new.iter().take(3).map(|m| format!("{} ({}, {})", quote(&m.title), m.id, s.agent_label(&m.provenance[0]))).collect();
+        let more = if new.len() > 3 { format!(" and {} more", new.len() - 3) } else { String::new() };
+        let text = (!new.is_empty()).then(|| format!("[state] New notes by others: {}{more}. state_recall with an id has the text.", titles.join("; ")));
+        (text, s.memories.values().map(nth).max())
+    });
+    knows(engine, agent, |k| k.upto = k.upto.take().max(latest));
+    new
+}

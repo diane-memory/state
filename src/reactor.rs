@@ -132,17 +132,24 @@ pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &
     out
 }
 
+/// Is what `by` says about no file in particular meant for `a` too? They work in one repository or,
+/// outside any, in one folder or a folder inside it. The human speaks to everyone.
+pub fn together(s: &State, by: &str, a: &Agent) -> bool {
+    if is_operator(by) {
+        return true;
+    }
+    let by = s.agents.get(by);
+    let (repo, cwd) = (by.and_then(|b| b.repo.as_ref()), by.map(|b| b.cwd.as_str()).unwrap_or(""));
+    let inside = |a: &str, b: &str| std::path::Path::new(a).starts_with(b);
+    a.repo.as_ref() == repo && (repo.is_some() || inside(&a.cwd, cwd) || inside(cwd, &a.cwd))
+}
+
 /// Whom a decision concerns: the agents whose work it governs. One that names no files concerns
 /// everyone its author works with; a human's, everyone.
 fn audience(s: &State, idx: &Index, d: &Decision, now: Ms) -> BTreeSet<String> {
     let mut who: BTreeSet<String> = BTreeSet::new();
     if d.scope.is_empty() {
-        let by = s.agents.get(&d.by);
-        let (repo, cwd) = (by.and_then(|a| a.repo.as_ref()), by.map(|a| a.cwd.as_str()).unwrap_or(""));
-        // outside a repository, agents work together when their folder is the same or inside
-        let inside = |a: &str, b: &str| std::path::Path::new(a).starts_with(b);
-        let with = |a: &Agent| a.repo.as_ref() == repo && (repo.is_some() || inside(&a.cwd, cwd) || inside(cwd, &a.cwd));
-        who.extend(s.active_agents().filter(|a| is_operator(&d.by) || with(a)).map(|a| a.id.clone()));
+        who.extend(s.active_agents().filter(|a| together(s, &d.by, a)).map(|a| a.id.clone()));
     } else {
         for r in &d.scope {
             let mut around: BTreeSet<String> = idx.dependents(r).into_iter().map(|x| x.resource).collect();
@@ -423,6 +430,20 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         break;
                     }
                 }
+            }
+            // who works on what the note is about hears of it, once
+            let Some(by) = m.provenance.first() else { return out };
+            let mut told: BTreeMap<String, &str> = BTreeMap::new();
+            for a in &m.anchors {
+                for who in agents_on(s, &a.resource, now - OVERLAP_WINDOW, now).into_keys() {
+                    if !is_operator(&who) && !same_family(s, by, &who) {
+                        told.entry(who).or_insert(&a.resource);
+                    }
+                }
+            }
+            for (a, res) in told {
+                let rest = if m.body.is_empty() { String::new() } else { format!(" state_recall {} has the text.", m.id) };
+                out.push(notify(&a, "memory", "info", format!("{} noted about {}: {} ({}).{rest}", s.agent_label(by), short(res), quote(&m.title), m.id), vec![m.id.clone(), res.to_string()], format!("memory:{}", m.id)));
             }
         }
         Body::ClaimAcquired { claim } => {

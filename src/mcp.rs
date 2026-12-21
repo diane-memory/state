@@ -205,7 +205,11 @@ fn route(name: &str, mut p: Value) -> (String, Value) {
             }
             ("memory.remember".into(), p)
         }
-        "state_recall" => ("memory.recall".into(), p),
+        "state_recall" => {
+            // what this agent has read a moment ago comes back as a title
+            p["brief"] = json!(true);
+            ("memory.recall".into(), p)
+        }
         "state_deps" => ("deps.of".into(), p),
         "state_link" => ("edge.add".into(), p),
         "state_resolve" => {
@@ -309,7 +313,7 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
     let (m, p) = route(&tool, ident(args));
     if m == "decision.status" && !ctx.operator {
         // say so instead of calling a method the agent may not use (spec MCP-6)
-        return Err(crate::rpc::only_the_human(p["id"].as_str().unwrap_or("this")));
+        return Err(crate::knowledge::only_the_human(p["id"].as_str().unwrap_or("this")));
     }
     let mut res = call(&m, p.clone(), if m == "state.wait" { 60_000 } else { 5_000 });
     // state_task list with wait_s: when every task left waits on tasks others are doing,

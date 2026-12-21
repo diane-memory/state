@@ -196,6 +196,34 @@ def opposite_notes_stay_apart(srv):
         expect(r2["merged"] is False and r2["id"] != r["id"], f"{one!r} and {other!r} became one note: {r2}")
 
 
+@check("M-MEM-5", "M-MEM-6")
+def recall_answers_what_was_asked(srv):
+    a, b = srv.agent(), srv.agent()
+    w = srv.uniq("yield")
+    ds = [srv.ok("decision.record", {"title": f"The {w} plan for {x} runs", "rationale": f"{x} first", "topic": f"{w}.{x}"}, a)["id"] for x in ["alpha", "bravo", "carbon", "delta", "ember", "falcon", "helium"]]
+    got = srv.ok("memory.recall", {"query": f"{w} plan for helium runs"}, b)
+    expect(got["decisions"] and got["decisions"][0]["id"] == ds[-1], f"the best match is not first: {[d['title'] for d in got['decisions']]}")
+    got = srv.ok("memory.recall", {"query": ds[3]}, b)
+    expect([d["id"] for d in got["decisions"]] == [ds[3]] and got["decisions"][0]["rationale"] == "delta first", f"by id: {got}")
+    m = srv.ok("memory.remember", {"title": f"A {w} above ninety is a sensor fault", "body": "Seen twice."}, a)["id"]
+    find = lambda **p: next(x for x in srv.ok("memory.recall", p, b)["memories"] if x["id"] == m)
+    expect(find(query=w, brief=True)["body"] == "Seen twice.", "the first answer has no text")
+    again = find(query=w, brief=True)
+    expect(again.get("seen") is True or again.get("body") == "Seen twice.", f"{again}")
+    expect(find(query=m, brief=True)["body"] == "Seen twice." and find(query=w)["body"] == "Seen twice.", "the text cannot be had again")
+    expect(any(x["id"] == m for x in srv.ok("memory.recall", {"query": "*"}, b)["memories"]), "the latest note is not among the latest")
+
+
+@check("LOG-5")
+def a_note_reaches_who_works_on_its_subject(srv):
+    a, b, c = srv.agent(), srv.agent(), srv.agent()
+    res = srv.uniq("param:salt")
+    srv.ok("intent.set", {"text": "study salt", "resources": [res]}, b)
+    m = srv.ok("memory.remember", {"title": srv.uniq("Salt ruins every run"), "anchors": [res]}, a)["id"]
+    heard = lambda x: [n for n in srv.ok("notify.list", {}, x) if n["kind"] == "memory" and m in n["refs"]]
+    expect(len(heard(b)) == 1 and not heard(a) and not heard(c), "a note about what an agent said it works on did not reach it, or reached others")
+
+
 @check("M-MEM-3", "M-CONF-3")
 def object_kinds_apart_from_the_callers(srv):
     a = srv.agent(kind="claude")
@@ -212,14 +240,17 @@ def object_kinds_apart_from_the_callers(srv):
         expect(c["kind"] == want and c["key"] == f"manual:{want}:{refs[0]}", f"conflict kind {params}: {c}")
 
 
-@check("M-EDGE-1", "AUTH-C5")
+@check("M-EDGE-1", "M-EDGE-2", "AUTH-C5")
 def edges(srv):
     a = srv.agent()
     x, y = srv.uniq("api:svc"), srv.uniq("api:client")
     srv.ok("edge.add", {"from": y, "to": x, "rel": "uses"}, a)
     edges = srv.snapshot()["state"]["edges"]
     expect({"from": y, "rel": "uses", "to": x, "by": a.id} in edges, f"{[e for e in edges if e['from'] == y]}")
+    of = lambda r, side: [d["resource"] for d in srv.ok("deps.of", {"resource": r}, a)[side]]
+    expect(x in of(y, "depends_on") and y in of(x, "dependents"), "deps.of does not show a declared edge")
     srv.ok("edge.remove", {"from": y, "to": x, "rel": "uses"}, a)
+    expect(x not in of(y, "depends_on"), "deps.of shows a removed edge")
     edges = srv.snapshot()["state"]["edges"]
     expect(not [e for e in edges if e["from"] == y and e["to"] == x and e["rel"] == "uses"], "edge.remove")
 
