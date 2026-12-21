@@ -519,7 +519,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             out.push(Body::Touched {
                 agent: agent.to_string(),
                 resource: res.clone(),
-                action: if new.is_none() { "delete" } else if crate::model::migration(&res).is_some() && on_base(root, rel) { "edit" } else { "write" }.into(),
+                action: if new.is_none() { "delete" } else if crate::model::migration(&res).is_some() && on_base(engine, info, rel) { "edit" } else { "write" }.into(),
                 worktree: Some(info.toplevel.clone()),
                 file: new.as_ref().map(filever),
                 via: via.into(),
@@ -677,9 +677,11 @@ fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
 }
 
 /// Whether the branch work is merged into has this file already: a change to it creates nothing.
-fn on_base(root: &Path, rel: &str) -> bool {
-    let root = root.to_string_lossy();
-    git(&root, &["cat-file", "-e", &format!("{}:{rel}", base_branch(&root))]).is_some()
+/// One this step made, committed and pushed is there too, but not in the commit the folder was on.
+fn on_base(engine: &Engine, info: &GitInfo, rel: &str) -> bool {
+    let has = |commit: &str| git(&info.root, &["cat-file", "-e", &format!("{commit}:{rel}")]).is_some();
+    let before = engine.read(|s| s.worktrees.get(&info.toplevel).map(|w| w.head.clone())).filter(|h| !h.is_empty());
+    has(&base_branch(&info.root)) && before.is_none_or(|h| has(&h))
 }
 
 /// The branch work is merged into: origin's default if known, else main, else master.
