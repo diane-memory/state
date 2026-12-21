@@ -912,7 +912,7 @@ fn arrow_head(fv: Node, b: &[u8]) -> String {
 fn js_member(m: Node, b: &[u8]) -> Option<String> {
     let private = named(m).iter().any(|k| k.kind() == "accessibility_modifier" && matches!(text(*k, b), "private" | "protected"));
     let name = field(m, "name").map(|x| text(x, b)).unwrap_or("");
-    if private || name.starts_with('#') || name == "constructor" && false {
+    if private || name.starts_with('#') {
         return None;
     }
     match m.kind() {

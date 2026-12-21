@@ -419,6 +419,12 @@ fn a_change_of_what_a_file_does_not_use_is_no_work_for_it() {
     let (told, problem) = heard(&f);
     assert!(matches!(&told[..], [(level, text)] if level == "info" && text.contains("uses nothing of what changed")), "{told:?}");
     assert!(problem.is_none(), "{problem:?}");
+    // what State could check is not asked of this page, and what is asked cannot be checked: no
+    // problem is opened that nothing would close
+    let f = users_and_page("no-check", "import { loadUser } from '../../server/users';\nloadUser('1');\n");
+    edit(&f, "claude", "server/users.ts", "export function loadUser(id: number): User {}\n");
+    let (told, problem) = heard(&f);
+    assert!(matches!(&told[..], [(level, _)] if level == "warn") && problem.is_none(), "{told:?} {problem:?}");
     // the page that calls it has work
     let f = users_and_page("used", "import { countUsers } from '../../server/users';\ncountUsers();\n");
     edit(&f, "claude", "server/users.ts", two);

@@ -1,7 +1,7 @@
 //! What `contracts.rs` says of real changes: every case goes through `syntax::facts`, so the rules
 //! are tested on the lines State really writes.
 
-use crate::contracts::{asks, asks_nothing, can_check, check, concerns, names, Ask, Uses, What};
+use crate::contracts::{asks, asks_nothing, can_check, check, concerning, names, Ask, Uses, What};
 use std::collections::BTreeSet;
 
 type Lines = Vec<String>;
@@ -28,7 +28,7 @@ fn verdict(asks: &[Ask], text: &str, imports: bool) -> (String, String, bool) {
     });
     let uses = Uses { has: &|n| if n.starts_with('/') { text.contains(n) } else { has.contains(n) }, imports };
     let (v, why) = check(asks, text, &uses);
-    (v, why, concerns(asks, &uses))
+    (v, why, !concerning(asks.to_vec(), &uses).is_empty())
 }
 
 #[test]
@@ -179,6 +179,30 @@ fn a_change_is_only_the_business_of_a_file_that_uses_what_changed() {
     let method = asked("ts", "export abstract class Repo { abstract find(id: string): X; }", "export abstract class Repo { abstract find(id: string): X; abstract save(x: X): void; }");
     assert!(!verdict(&method, "import { Repo } from './repo'\nfunction f(r: Repo) { r.find('1') }", true).2);
     assert_eq!(verdict(&method, "class Mem extends Repo {\n find(id: string) {} }", true).0, "missing");
+}
+
+/// A type is built and extended under another name, with type arguments, or through a subclass.
+#[test]
+fn whoever_builds_a_type_uses_it_however_it_is_written() {
+    let db = asked("ts", "export class Db<T> { q(): void {} }", "export class Db<T> { constructor(url: string) {} q(): void {} }");
+    for text in ["import { Db as Store } from './db'\nnew Store()", "import { Db } from './db'\nnew Db<string>()", "import { Db } from './db'\nconst d = new Db;", "import { Db } from './db'\nexport class Pg extends Db<string> {}"] {
+        assert!(verdict(&db, text, true).2, "{text}");
+    }
+    assert!(!verdict(&db, "import { Db } from './db'\nfunction f(d: Db<string>) { d.q() }", true).2);
+    let default = asked("ts", "export default class Db { }", "export default class Db { constructor(url: string) {} }");
+    assert!(verdict(&default, "import Store from './db'\nnew Store()", true).2);
+    let base = asked("py", "class Base(BaseModel):\n    a: str\nclass New(Base):\n    b: str\nclass Old(New):\n    c: str\n", "class Base(BaseModel):\n    a: str\n    t: str\nclass New(Base):\n    b: str\nclass Old(New):\n    c: str\n");
+    for text in ["from m import Base as B\nB(a=1)\n", "from m import New\nNew(a=1, b=2)\n", "import m\nm.Old(a=1, b=2, c=3)\n"] {
+        assert_eq!(verdict(&base, text, true).0, "missing", "{text}");
+    }
+    let (v, _, concerned) = verdict(&base, "from m import Base\nclass C(Base):\n    b: str\n", true);
+    assert_eq!((v.as_str(), concerned), ("unknown", true), "who builds a subclass gives the field, not who writes it");
+    let own = asked("py", "class Db:\n    def __init__(self): pass\nclass Mem(Db):\n    def __init__(self): pass\n", "class Db:\n    def __init__(self, url): pass\nclass Mem(Db):\n    def __init__(self): pass\n");
+    assert!(!verdict(&own, "from db import Mem\nMem()\n", true).2, "it has a constructor of its own");
+    let login = asked("rs", "pub struct Login { pub email: String }", "pub struct Login { pub email: String, pub tenant: String }");
+    assert_eq!(verdict(&login, "use auth::Login as L;\nfn f() { g(L { email }) }", true).0, "missing");
+    let store = asked("rs", "pub trait Store { fn get(&self); }", "pub trait Store { fn get(&self); fn put(&self); }");
+    assert_eq!(verdict(&store, "use store::Store as S;\nimpl S for Mem {}", true).0, "missing");
 }
 
 #[test]

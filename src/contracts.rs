@@ -113,11 +113,7 @@ impl Line<'_> {
 
     /// What shows in a text that it uses this.
     fn users(&self) -> Vec<String> {
-        match self.owner {
-            _ if self.unnamed => vec![],
-            Some((_, c)) if self.constructor() => vec![format!("{c}("), format!("impl {c}")],
-            _ => vec![self.name.to_string()],
-        }
+        if self.unnamed { vec![] } else { vec![self.name.to_string()] }
     }
 
     /// Whether the words before the name promise all that those of `old` did: the same words, but
@@ -299,13 +295,33 @@ pub enum What {
 }
 
 /// The names that lead to a type: its own, and those of what takes or gives it.
-fn leading_to(ty: &str, now: &[String]) -> Vec<String> {
-    let takes = now.iter().map(|l| parse(l)).filter(|l| l.name != ty && words(l.rest).any(|w| w == ty));
+fn leading_to(ty: &str, now: &[Line]) -> Vec<String> {
+    let takes = now.iter().filter(|l| l.name != ty && words(l.rest).any(|w| w == ty));
     std::iter::once(ty.to_string()).chain(takes.flat_map(|l| l.users())).collect()
 }
 
+/// What a class asks of whoever builds one, or one of its subclasses here that has no constructor of
+/// its own. A class of another file that extends it is built elsewhere: what that asks of it does
+/// not show.
+fn to_build(class: &str, now: &[Line], what: What) -> Vec<Ask> {
+    let mut all = vec![class];
+    let mut i = 0;
+    let own = |c: &str| now.iter().any(|l| l.constructor() && l.owner.is_some_and(|(_, o)| o == c));
+    while let Some(base) = all.get(i).copied() {
+        let subs = now.iter().filter(|l| l.kind.contains(&"class") && words(l.rest).any(|w| w == base));
+        let subs: Vec<&str> = subs.map(|l| l.name).filter(|n| !all.contains(n) && !own(n)).collect();
+        all.extend(subs);
+        i += 1;
+    }
+    if now.iter().any(|l| l.unnamed && all.contains(&l.name)) {
+        return vec![Ask { users: vec![], what }];
+    }
+    let users = |f: &dyn Fn(&str) -> String| all.iter().map(|t| f(t)).collect();
+    vec![Ask { users: users(&|t| format!("{t}(")), what }, Ask { users: users(&|t| format!("impl {t}")), what: What::Fit }]
+}
+
 /// What a line that changed in place asks.
-fn changed(old: &Line, new: &Line, now: &[String]) -> Vec<Ask> {
+fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
     let ask = |users: Vec<String>, what: What| vec![Ask { users: if old.unnamed { vec![] } else { users }, what }];
     let (t, fits) = (old.name, new.as_open_as(old));
     if old.is_type() {
@@ -332,10 +348,11 @@ fn changed(old: &Line, new: &Line, now: &[String]) -> Vec<Ask> {
     }
     match old.owner {
         Some(("trait", o)) => ask(vec![t.to_string(), format!("impl {o}")], What::Fit),
-        Some((_, c)) if old.rest.strip_suffix(DEFAULT) == Some(new.rest) => ask(vec![format!("{c}(")], What::Give(t.to_string())),
+        Some((_, c)) if old.rest.strip_suffix(DEFAULT) == Some(new.rest) => to_build(c, now, What::Give(t.to_string())),
+        Some((_, c)) if old.constructor() => call(old, new).map(|what| to_build(c, now, what)).unwrap_or_default(),
         _ if !fits => ask(old.users(), What::Fit),
         // (calls of a function are counted; other types may have a method of the same name)
-        _ if old.callable() && new.callable() => call(old, new).map(|what| ask(old.users(), if old.owner.is_none() || old.constructor() { what } else { What::Fit })).unwrap_or_default(),
+        _ if old.callable() && new.callable() => call(old, new).map(|what| ask(old.users(), if old.owner.is_none() { what } else { What::Fit })).unwrap_or_default(),
         _ if old.rest.is_empty() || new.rest.is_empty() => vec![],
         _ => ask(old.users(), What::Fit),
     }
@@ -347,13 +364,15 @@ fn route(line: &str) -> Option<&str> {
     r.split_whitespace().nth(1).map(|p| p.trim_end_matches(':'))
 }
 
+fn lines(of: &[String]) -> Vec<Line<'_>> {
+    of.iter().filter(|l| route(l).is_none()).map(|l| parse(l)).collect()
+}
+
 /// What the change of a file's API asks of code that worked with the old one; `now` is all of the
 /// new one. Nothing: exports, routes and members were only added, and what was there takes all it
 /// took.
 pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
-    let lines = |of: &[String]| -> Vec<String> { of.iter().filter(|l| route(l).is_none()).cloned().collect() };
-    let (gone, new) = (lines(removed), lines(added));
-    let (gone, new): (Vec<Line>, Vec<Line>) = (gone.iter().map(|l| parse(l)).collect(), new.iter().map(|l| parse(l)).collect());
+    let (gone, new, all) = (lines(removed), lines(added), lines(now));
     let mut out: Vec<Ask> = Vec::new();
     for p in removed.iter().filter_map(|l| route(l)) {
         let there = now.iter().chain(added).any(|a| route(a) == Some(p));
@@ -370,32 +389,39 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
                 let kept: BTreeSet<&str> = new.iter().filter(|a| a.name == "use").flat_map(|a| words(a.rest)).collect();
                 out.extend(words(old.rest).filter(|w| !kept.contains(w)).map(|w| Ask { users: vec![w.to_string()], what: What::Drop(w.to_string()) }));
             }
-            (Some(a), None) => out.extend(changed(old, a, now)),
+            (Some(a), None) => out.extend(changed(old, a, &all)),
             // the members of a type that is gone go with it
             _ if old.owner.is_some_and(|(_, t)| whole(&gone, t) && !whole(&new, t)) => {}
             // `impl Drop for Engine`
             _ if old.name == "impl" => out.push(Ask { users: old.rest.rsplit(' ').take(1).map(|t| base(t).to_string()).collect(), what: What::Fit }),
-            _ => out.push(Ask { users: old.users(), what: if old.unnamed || old.constructor() { What::Fit } else { What::Drop(old.name.to_string()) } }),
+            _ if old.constructor() => out.extend(to_build(old.owner.unwrap_or_default().1, &all, What::Fit)),
+            _ => out.push(Ask { users: old.users(), what: if old.unnamed { What::Fit } else { What::Drop(old.name.to_string()) } }),
         }
     }
     // a member of a type that was there before, which whoever builds or implements it must give
     for a in new.iter().filter(|a| !gone.iter().any(|g| g.same_thing(a))) {
         let Some((of, t)) = a.owner.filter(|(_, t)| !whole(&new, t)) else { continue };
-        let of_t = |known: &dyn Fn(&Line) -> bool| now.iter().map(|l| parse(l)).any(|l| (l.name == t || l.owner.is_some_and(|(_, o)| o == t)) && known(&l));
+        let of_t = |known: &dyn Fn(&Line) -> bool| all.iter().any(|l| (l.name == t || l.owner.is_some_and(|(_, o)| o == t)) && known(l));
         let give = What::Give(a.name.to_string());
-        let ask = match of {
-            "struct" if !of_t(&|l| l.is_type() && l.rest.ends_with(MORE)) => (format!("{t}{{"), give),
-            "trait" if !a.rest.ends_with(MORE) && (a.callable() || !a.rest.contains(" = ")) => (format!("impl {t}"), give),
-            "class" if a.is_abstract() => (format!("impl {t}"), give),
+        let user = match of {
+            "struct" if !of_t(&|l| l.is_type() && l.rest.ends_with(MORE)) => format!("{t}{{"),
+            "trait" if !a.rest.ends_with(MORE) && (a.callable() || !a.rest.contains(" = ")) => format!("impl {t}"),
+            "class" if a.is_abstract() => format!("impl {t}"),
             "class" if a.constructor() => match arity(&split(bracket(a.rest, '(').map(|b| b.1).unwrap_or(""), &[','])) {
                 What::Call(0, _) => continue,
-                call => (format!("{t}("), call),
+                call => {
+                    out.extend(to_build(t, &all, call));
+                    continue;
+                }
             },
             // the field of a Python record
-            "class" if a.record && !a.rest.ends_with(DEFAULT) && !a.rest.contains("NotRequired") && !of_t(&|l| l.constructor()) => (format!("{t}("), give),
+            "class" if a.record && !a.rest.ends_with(DEFAULT) && !a.rest.contains("NotRequired") && !of_t(&|l| l.constructor()) => {
+                out.extend(to_build(t, &all, give));
+                continue;
+            }
             _ => continue,
         };
-        out.push(Ask { users: vec![ask.0], what: ask.1 });
+        out.push(Ask { users: vec![user], what: give });
     }
     out
 }
@@ -433,6 +459,12 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
             heads.push(w);
         }
         let next = text[at..].trim_start_matches(' ').chars().next();
+        if w == "as" && text[..at - 2].trim_end().ends_with(last) {
+            // `Db as Store`: built or extended under the other name
+            [format!("{last}("), format!("{last}{{"), format!("impl {last}")].iter().for_each(|n| found(n));
+        } else if text[..at - w.len()].trim_end_matches(|c| word(c) || c == '.').ends_with("new ") {
+            found(&format!("{w}(")); // `new Db<string>(…)`, `new Db;`
+        }
         // not where it is declared: `fn f(`, `struct T {`, `impl T {`, `-> T {`
         let before = text[..at - w.len()].trim_end_matches(|c| word(c) || c == ':').trim_end();
         let after = |k: &[&str]| k.contains(&last) && text[..at - w.len()].trim_end().ends_with(last);
@@ -469,9 +501,10 @@ impl Uses<'_> {
     }
 }
 
-/// Whether a change asks something of this very file, as far as the names in it show.
-pub fn concerns(asks: &[Ask], uses: &Uses) -> bool {
-    asks.iter().any(|a| uses.concerned(a))
+/// What of `asks` is asked of this very file, as far as the names in it show.
+pub fn concerning(mut asks: Vec<Ask>, uses: &Uses) -> Vec<Ask> {
+    asks.retain(|a| uses.concerned(a));
+    asks
 }
 
 /// Whether a file's text can show that it was adapted.
