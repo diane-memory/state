@@ -811,7 +811,7 @@ stands.
   longer uses what is gone, when it uses nothing of what changed, when it no longer depends on
   the changed file, and, where the text cannot show it, when its copy came to have the change.
 - **[G-ROUTE-9]** A file that takes a name from a file that re-exports it (`export … from`, an
-  imported name exported again, a name imported by an `__init__.py`, `pub use`) depends directly
+  imported name exported again, a name a Python module imported, `pub use`) depends directly
   on the file that defines the name, however many re-exporting files are in between. It MUST NOT
   be linked through them to a file that defines none of the names it takes.
 - **[G-ROUTE-10]** Lines of the export surface about an HTTP route are news for the files that call

@@ -1144,8 +1144,7 @@ fn py_import(n: Node, b: &[u8], members: &Members, f: &mut Facts) {
     let t = text(m, b);
     let dots: String = t.chars().take_while(|c| *c == '.').collect();
     let mut imp = Import::of(Module::Py { module: t[dots.len()..].to_string(), dots, whole: false }, []);
-    // a name imported at the top of a module is a name others can take from it; State follows
-    // that through an __init__.py only, where it is done on purpose (index.rs)
+    // a name imported at the top of a module is a name others can take from it
     let top = n.parent().map(|p| p.kind() == "module" || p.parent().map(|g| matches!(g.kind(), "try_statement" | "if_statement")).unwrap_or(false)).unwrap_or(false);
     let star = named(n).iter().any(|k| k.kind() == "wildcard_import");
     for (name, local) in taken.into_iter().chain(star.then(|| ("*".to_string(), "*".to_string()))) {

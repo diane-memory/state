@@ -1075,8 +1075,12 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
                 let names: Vec<&str> = i.names.keys().map(|n| n.as_str()).filter(|_| !whole).collect();
                 let found = resolve_py(rel, dots, module, &names, exists, js);
                 let modules: Vec<&str> = found.iter().filter_map(|(_, n)| *n).collect();
-                // names imported by an __init__.py are there for others to take
-                let passes = |f: &dyn Fn(&str) -> bool| i.passes.iter().filter(|(_, there)| rel.ends_with("__init__.py") && f(there)).map(|(h, t)| (h.clone(), t.clone())).collect::<Vec<_>>();
+                // names a module imported are there for others to take from it
+                let passes = |f: &dyn Fn(&str) -> bool| i.passes.iter().filter(|(_, there)| f(there)).map(|(h, t)| (h.clone(), t.clone())).collect::<Vec<_>>();
+                // and a package offers them on purpose
+                if rel.ends_with("/__init__.py") && !found.is_empty() {
+                    contract.extend(i.passes.keys().filter(|n| *n != "*" && !n.starts_with('_')).cloned());
+                }
                 for (p, module) in &found {
                     match module {
                         // from package import module: what is taken are the members used on it
@@ -1450,6 +1454,7 @@ impl Index {
             return out;
         }
         let repo = repo_of(res);
+        let mut defines: HashMap<String, BTreeSet<&str>> = HashMap::new();
         for f in self.any_version(res) {
             for i in &f.imports {
                 out.insert(Dependent { resource: file_res(repo, i), via: "imports".into() });
@@ -1465,7 +1470,7 @@ impl Index {
                     for (path, passes) in self.any_version(&file).flat_map(|f| f.passes.iter()) {
                         let there = file_res(repo, path);
                         let taken = taken_from(passes, &names);
-                        if taken.contains("*") || self.defines(&there).iter().any(|n| taken.contains(*n)) {
+                        if taken.contains("*") || defines.entry(there.clone()).or_insert_with(|| self.defines(&there)).iter().any(|n| taken.contains(*n)) {
                             out.insert(Dependent { resource: there.clone(), via: format!("imports through {i}") });
                         }
                         if !taken.is_empty() {
@@ -1812,9 +1817,11 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
     fn a_name_passes_through_init_py_and_pub_use() {
         let idx = index_of("init", &[("app/__init__.py", "from .models import load as load_user\nfrom . import jobs\n"), ("app/models.py", "def load(id): pass\n"), ("app/jobs.py", "def run(): pass\n"), ("a.py", "import app\napp.load_user(1)\n"), ("b.py", "from app import other\n")]);
         assert_eq!(links(idx.dependents("file:shop/app/models.py")), ["imports through app/__init__.py a.py", "imports app/__init__.py"]);
-        // an ordinary module that imports a name does not offer it
-        let idx = index_of("plain", &[("m.py", "def load(id): pass\n"), ("n.py", "from m import load\n"), ("a.py", "from n import load\n")]);
-        assert_eq!(links(idx.dependents("file:shop/m.py")), ["imports n.py"]);
+        // a name that goes from the package is a change of the package
+        assert!(idx.get("file:shop/app/__init__.py", "/w").unwrap().exports.iter().eq(["jobs", "load_user"]));
+        // from any module that imported the name, and to nobody who takes another one from it
+        let idx = index_of("plain", &[("m.py", "def load(id): pass\n"), ("n.py", "from m import load\ndef own(): pass\n"), ("a.py", "from n import load\n"), ("b.py", "from n import own\n")]);
+        assert_eq!(links(idx.dependents("file:shop/m.py")), ["imports through n.py a.py", "imports n.py"]);
         let idx = index_of("pubuse", &[("src/main.rs", "mod model;\nmod page;"), ("src/model/mod.rs", "mod user;\npub use user::load;\n"), ("src/model/user.rs", "pub fn load() {}\npub fn drop_it() {}"), ("src/page.rs", "use crate::model::load;")]);
         assert_eq!(links(idx.dependents("file:shop/src/model/user.rs")), ["imports src/model/mod.rs", "imports through src/model/mod.rs src/page.rs"]);
     }
