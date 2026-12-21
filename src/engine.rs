@@ -120,8 +120,8 @@ pub struct Metrics {
     pub failed_steps: AtomicU64,
     /// events whose reactions were lost to a bug: the event stands, its news went to nobody
     pub failed_reactions: AtomicU64,
-    /// events nobody was told about because the step's event they follow from had set off
-    /// `REACTIONS_MAX` others already
+    /// events whose own reactions were dropped because the step's event they follow from had set
+    /// off `REACTIONS_MAX` already
     pub reactions_cut: AtomicU64,
     /// what State put into agents' context through hooks, in bytes
     pub context_bytes: AtomicU64,
@@ -611,23 +611,22 @@ impl Engine {
                 }
                 _ => {}
             }
+            let root = ev.cause.unwrap_or(ev.seq);
+            // a bug in what should follow from an event costs its news, not the event: the
+            // reactor only reads the state
+            let news = catch_unwind(AssertUnwindSafe(|| {
+                #[cfg(test)]
+                BREAK.with(|b| assert!(b.get() != Some("react"), "a bug in the reactor"));
+                crate::reactor::react(state, idx, &ev)
+            }));
+            if news.is_err() {
+                self.metrics.failed_reactions.fetch_add(1, Relaxed);
+            }
+            let news = news.unwrap_or_default();
             if budget[origin] > 0 {
-                let root = ev.cause.unwrap_or(ev.seq);
-                // a bug in what should follow from an event costs its news, not the event: the
-                // reactor only reads the state
-                let news = catch_unwind(AssertUnwindSafe(|| {
-                    #[cfg(test)]
-                    BREAK.with(|b| assert!(b.get() != Some("react"), "a bug in the reactor"));
-                    crate::reactor::react(state, idx, &ev)
-                }));
-                if news.is_err() {
-                    self.metrics.failed_reactions.fetch_add(1, Relaxed);
-                }
-                for b in news.unwrap_or_default() {
-                    budget[origin] = budget[origin].saturating_sub(1);
-                    queue.push_back((b, true, Some(root), origin));
-                }
-            } else {
+                budget[origin] = budget[origin].saturating_sub(news.len());
+                queue.extend(news.into_iter().map(|b| (b, true, Some(root), origin)));
+            } else if !news.is_empty() {
                 self.metrics.reactions_cut.fetch_add(1, Relaxed);
             }
             fresh.push(Arc::new(ev.clone()));

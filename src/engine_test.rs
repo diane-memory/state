@@ -416,3 +416,15 @@ fn an_open_problem_keeps_the_edits_it_is_about() {
     // and nothing is left to forget: the next start does not say so again
     assert!(!e.read(|s| s.has_past(now_ms() - 7 * day)));
 }
+
+/// One change with more readers than a step's budget: all hear of it, and nothing was cut.
+#[test]
+fn what_was_told_is_not_counted_as_cut() {
+    let d = Dir::new("cut");
+    let e = d.engine();
+    e.commit("x", None, (0..=600).map(seen).collect()).unwrap();
+    e.commit("x", None, (1..=600).map(|i| touch(i, "m.ts", "read")).collect()).unwrap();
+    e.commit("git", None, vec![Body::ContractChanged { agent: Some("claude-0".into()), resource: "file:shop~1/m.ts".into(), worktree: Some("/w0".into()), removed: vec!["export function f(a)".into()], added: vec!["export function f(a, b)".into()], contract: Some("c".into()), exports: vec!["export function f(a, b)".into()] }]).unwrap();
+    assert_eq!(e.read(|s| s.notifications.values().filter(|n| n.kind == "contract_changed").count()), 600);
+    assert_eq!(e.metrics.reactions_cut.load(Relaxed), 0);
+}
