@@ -130,6 +130,18 @@ def code_files_inform_and_serial_files_bind(srv):
         expect(r["granted"] is False, f"{path} is serial but was granted twice: {r}")
 
 
+@check("RES-5")
+def a_migration_number_is_one_resource(srv):
+    a, b = srv.agent(), srv.agent()
+    m = f"file:{srv.uniq('repo')}/db/migrations/"
+    expect(a.claim(m + "0004")["granted"], "claim a number")
+    for name in ["0004_cents.sql", "0004-cents.js", "0004.sql", "0004", "0004*", "0004_init/migration.sql"]:
+        expect(b.claim(m + name)["granted"] is False, f"{name} was granted beside 0004")
+    for name in ["0005_cents.sql", "00045_x.sql", "2024-01-02_a.sql", "2024-01-02_b.sql"]:
+        expect(b.claim(m + name)["granted"], f"{name} was refused beside 0004")
+    expect(a.claim(m + "2024-01-02_c.sql")["granted"], "a date alone was taken for a number")
+
+
 @check("M-CLAIM-4", "M-CLAIM-5")
 def release(srv):
     a, b = srv.agent(), srv.agent()

@@ -810,7 +810,7 @@ pub(crate) fn claim_bodies(s: &State, agent: &str, resources: &[String], mode: &
     let table: Vec<crate::locktable::Held> = families.iter().map(|(c, f)| crate::locktable::held(c, f)).collect();
     let mine = s.family_key(agent);
     for r in resources {
-        let claim = crate::locktable::Held { family: &mine, resource: r, mode, serial: crate::model::serial(r), operator, expires: now + ttl * 1000 };
+        let claim = crate::locktable::Held { family: &mine, resource: crate::model::lock_key(r), mode, serial: crate::model::serial(r), operator, expires: now + ttl * 1000 };
         // the decision is `admits`; who keeps it out is only for the answer
         if !crate::locktable::admits(&table, &claim, now) && !force {
             let blockers = families.iter().zip(&table).filter(|(_, held)| crate::locktable::keeps_out(held, &claim, now)).map(|((c, _), _)| *c);

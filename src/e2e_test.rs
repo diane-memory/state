@@ -1249,6 +1249,22 @@ fn two_migrations_with_one_number_are_caught() {
     assert!(claude.iter().any(|n| n.contains("Keep yours")), "{claude:?}");
 }
 
+/// Agents claim the number before they name the file: that keeps every file with the number.
+#[test]
+fn a_claimed_migration_number_is_one_agents() {
+    let f = fixture("mignum");
+    let e = &f.engine;
+    let claim = |kind: &str, cwd: &str, res: &str| crate::rpc::call(e, "claim.acquire", &json!({"kind": kind, "cwd": cwd, "resources": [res]})).unwrap()["granted"] == json!(true);
+    assert!(claim("claude", &f.a, "server/migrations/0004"));
+    assert!(!claim("codex", &f.u, "server/migrations/0004_cents.sql"), "two agents hold one number");
+    assert!(claim("codex", &f.u, "server/migrations/0005_cents.sql"));
+    assert!(claim("claude", &f.a, "server/migrations/0004_tenant.sql"), "its holder names the file");
+    let write = |kind: &str, sid: &str, cwd: &str, name: &str| pre(&f, kind, sid, cwd, "Write", json!({"file_path": format!("{cwd}/server/migrations/{name}")}));
+    assert!(write("codex", "s-codex", &f.u, "0004_cents.sql").contains("deny"), "nor write a file with it");
+    assert!(!write("claude", "s-claude", &f.a, "0004_other.sql").contains("deny"));
+    assert!(!write("codex", "s-codex", &f.u, "0005_cents.sql").contains("deny"));
+}
+
 #[test]
 fn a_task_held_for_long_is_offered_to_split() {
     use crate::model::now_ms;

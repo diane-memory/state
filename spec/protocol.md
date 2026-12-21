@@ -218,6 +218,13 @@ there. What git cannot merge is **serial**.
   ttf mp3 mp4 sqlite db bin wasm`). A server MAY let its operator add serial paths
   (State: `STATE_SERIAL`, comma-separated substrings) or make every resource serial
   (State: `STATE_LOCKS=all`); such settings MUST NOT change while claims are held.
+- **[RES-5]** Locks compare a numbered migration by its folder and number, so a claim on
+  `migrations/0004`, one on `migrations/0004_a.sql` and an edit of `migrations/0004_b.sql` are
+  about one resource: before RES-1 and RES-2 apply in LOCK-1 and LOCK-6, a file pattern whose name
+  below the last `migrations` directory (Alembic's `versions` and folders that are only digits
+  aside) starts with a number, followed by nothing, `_`, `-` or `.`, is cut after that number. The
+  number is a counter or a timestamp (`20240102030405`, `2024-01-02-030405`); a date alone
+  (`20240102`, `2024-01-02`) is none. Claims keep the pattern they were given.
 - **[RES-4]** A claim **binds** a resource when the claim's holder is an operator identity, or
   when the resource or the claim's pattern is serial. A claim that binds keeps other families
   out; one that does not only informs.

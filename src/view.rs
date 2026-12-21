@@ -375,7 +375,7 @@ pub fn impact(idx: &crate::index::Index, s: &State, labels: &BTreeMap<String, St
                 "editors": people(&["edits"]),
                 "readers": people(&["read"]),
                 "planners": people(&["plans to change"]),
-                "claims": s.claims.values().filter(|c| claim_covers(&c.resource, r)).map(|c| json!({"agent": label(&c.agent), "mode": c.mode, "reason": c.reason})).collect::<Vec<_>>(),
+                "claims": s.claims.values().filter(|c| lock_covers(&c.resource, r)).map(|c| json!({"agent": label(&c.agent), "mode": c.mode, "reason": c.reason})).collect::<Vec<_>>(),
                 "change": change_of(r),
                 "dependents": dependents_of(r).into_iter().map(|(d, via)| json!({"res": short(&d), "via": via, "agents": on(&d).into_iter().map(|(a, h)| format!("{} ({h})", label(&a))).collect::<Vec<_>>()})).collect::<Vec<_>>(),
                 "dependencies": idx.dependencies(r).into_iter().map(|d| json!({"res": short(&d.resource), "via": d.via})).collect::<Vec<_>>(),
@@ -714,7 +714,7 @@ pub fn file_view(engine: &Engine, res: &str) -> Value {
             match &e.body {
                 Body::Touched { resource, action, .. } => resource == res && action != "read",
                 Body::ContractChanged { resource, .. } => resource == res,
-                Body::ClaimAcquired { claim } => claim_covers(&claim.resource, res),
+                Body::ClaimAcquired { claim } => lock_covers(&claim.resource, res),
                 Body::ClaimReleased { resource, .. } => resource == res,
                 Body::ConflictOpened { conflict } => conflict.resources.iter().any(|r| r == res),
                 Body::DecisionRecorded { decision } => decision.scope.iter().any(|r| r == res),

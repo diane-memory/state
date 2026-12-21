@@ -195,9 +195,9 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 if let Some((dir, num, name)) = migration(resource) {
                     let taken: Vec<(String, String)> = s
                         .touches
-                        .range(format!("{dir}/")..)
-                        .take_while(|(r, _)| r.starts_with(&format!("{dir}/")))
-                        .filter(|(r, _)| *r != resource && migration(r).map(|(_, n, _)| n == num).unwrap_or(false))
+                        .range(lock_key(resource).to_string()..)
+                        .take_while(|(r, _)| r.starts_with(lock_key(resource)))
+                        .filter(|(r, _)| migration(r).map(|(d, n, other)| d == dir && n == num && other != name).unwrap_or(false))
                         .flat_map(|(r, ts)| ts.iter().filter(|(o, t)| *o != agent && !same_family(s, agent, o) && live(s, o) && t.last_write >= now - OVERLAP_WINDOW).map(move |(o, _)| (o.clone(), r.clone())))
                         .collect();
                     for (o, r) in taken {
@@ -259,7 +259,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
                 // 2. editing something another agent claimed exclusively
                 for c in s.claims.values() {
-                    if c.agent == *agent || same_family(s, agent, &c.agent) || !crate::model::lock_binds(c, resource) || !claim_covers(&c.resource, resource) || !live(s, &c.agent) {
+                    if c.agent == *agent || same_family(s, agent, &c.agent) || !crate::model::lock_binds(c, resource) || !lock_covers(&c.resource, resource) || !live(s, &c.agent) {
                         continue;
                     }
                     let key = format!("claim:{}:{agent}", c.id);
@@ -461,7 +461,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             let locks = crate::model::locks(claim);
             let mut told = BTreeSet::new();
             for o in s.claims.values() {
-                if o.id == claim.id || o.agent == claim.agent || !patterns_overlap(&o.resource, &claim.resource) || (o.mode != "exclusive" && claim.mode != "exclusive") {
+                if o.id == claim.id || o.agent == claim.agent || !patterns_overlap(lock_key(&o.resource), lock_key(&claim.resource)) || (o.mode != "exclusive" && claim.mode != "exclusive") {
                     continue;
                 }
                 if !locks && !crate::model::locks(o) {
@@ -479,7 +479,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             }
             if claim.mode == "exclusive" {
                 for (res, ts) in &s.touches {
-                    if !claim_covers(&claim.resource, res) {
+                    if !lock_covers(&claim.resource, res) {
                         continue;
                     }
                     for (a, t) in ts {
@@ -1075,15 +1075,3 @@ pub fn summarize_diff(removed: &[String], added: &[String]) -> String {
 }
 
 
-/// A numbered migration (`.../migrations/0002_cents.js`): its folder, number and file name.
-fn migration(resource: &str) -> Option<(String, String, String)> {
-    let (dir, name) = resource.rsplit_once('/')?;
-    if !dir.ends_with("/migrations") && !dir.ends_with("/migrations/versions") {
-        return None;
-    }
-    let num: String = name.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if num.is_empty() || !name[num.len()..].starts_with(['_', '-', '.']) {
-        return None;
-    }
-    Some((dir.to_string(), num, name.to_string()))
-}

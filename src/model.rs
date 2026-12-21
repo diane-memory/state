@@ -817,6 +817,52 @@ pub fn patterns_overlap(a: &str, b: &str) -> bool {
     }
 }
 
+/// A migration by the number in its name: `file:shop/migrations/0004_cents.sql` is
+/// (`file:shop/migrations`, `0004`, `0004_cents.sql`). The number may be all there is of it
+/// (`migrations/0004`, claimed before the file exists), and the name a folder with the migration
+/// in it (Prisma, Diesel).
+pub fn migration(resource: &str) -> Option<(&str, &str, &str)> {
+    let mut at = resource.rfind("/migrations/")? + "/migrations/".len();
+    loop {
+        let name = resource[at..].split('/').next().unwrap_or("");
+        let end = at + name.len();
+        // a folder inside: Alembic's versions/, one per year
+        if end < resource.len() && (name == "versions" || name.bytes().all(|b| b.is_ascii_digit())) {
+            at = end + 1;
+            continue;
+        }
+        let len = migration_number(name.as_bytes());
+        return (len > 0 && (len == name.len() || name[len..].starts_with(['_', '-', '.']))).then(|| (&resource[..at - 1], &name[..len], name));
+    }
+}
+
+/// How much of a migration's name is its number: a counter or a timestamp. A date alone is none,
+/// since a day may have several migrations.
+fn migration_number(name: &[u8]) -> usize {
+    let digits = |from: usize| name[from.min(name.len())..].iter().take_while(|b| b.is_ascii_digit()).count();
+    let sep = |i: usize| matches!(name.get(i), Some(b'-' | b'_'));
+    match digits(0) {
+        4 if sep(4) && digits(5) == 2 && sep(7) && digits(8) == 2 => if sep(10) && digits(11) >= 4 { 11 + digits(11) } else { 0 },
+        8 => 0,
+        n => n,
+    }
+}
+
+/// What a lock on `resource` is compared by. One number is one migration, whatever the file is
+/// called: git keeps both files of two agents and the numbers collide on main, so a migration
+/// goes by its folder and number. Everything else goes by its name.
+pub fn lock_key(resource: &str) -> &str {
+    match migration(resource) {
+        Some((dir, num, _)) => &resource[..dir.len() + 1 + num.len()],
+        None => resource,
+    }
+}
+
+/// `claim_covers` as locks mean it (`lock_key`).
+pub fn lock_covers(pattern: &str, resource: &str) -> bool {
+    claim_covers(lock_key(pattern), lock_key(resource))
+}
+
 /// `agent`'s session family as one string (`State::family_key`), from the agents State knows:
 /// `families::known` for an agent State knows, `families::stranger` for one it doesn't.
 pub fn family_key(agents: &BTreeMap<String, Agent>, agent: &str) -> String {
@@ -1224,7 +1270,7 @@ impl State {
         let operator = |id: &str| id == "human" || id.starts_with("human ") || id.starts_with("supervisor");
         self.claims
             .values()
-            .filter(|c| c.expires > now && crate::model::claim_covers(&c.resource, res) && lock_binds(c, res) && !mine(&c.agent))
+            .filter(|c| c.expires > now && lock_covers(&c.resource, res) && lock_binds(c, res) && !mine(&c.agent))
             .filter(|c| operator(&c.agent) || self.agents.get(&c.agent).map(|a| a.status != "ended").unwrap_or(false))
             // a freeze first: it is never negotiable
             .min_by_key(|c| (!operator(&c.agent), c.created))
