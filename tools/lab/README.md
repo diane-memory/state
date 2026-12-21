@@ -10,6 +10,7 @@ State where the outcome can be scored, to find where State fails, misleads or ad
 - `s`: the same `Session` as a command, to play an agent by hand or give one to a subagent.
 - `withkeys`: runs a script with the two model keys, and only them, from Doppler.
 - `cases/`: the scenarios. Each prints one JSON scorecard.
+- `JOURNAL.md`: what each run asked, got and changed, in a few lines.
 
 Money: every paid agent reserves its worst case in a ledger (`STATE_LAB_LEDGER`) before it starts;
 a run that would pass the ledger's cap does not start.
