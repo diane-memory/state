@@ -503,4 +503,6 @@ def foreign_kinds_are_allowed_by_default(srv):
         expect(isinstance(g, dict) and g.get("permission") == "allow", f"grok preToolUse default: {g}")
         a = answer("antigravity", {"hookEventName": "PreToolUse", "conversationId": "", "toolCall": {"name": "run_command", "args": {}}, "cwd": cwd} if raw is None else None, raw)
         expect(isinstance(a, dict) and a.get("decision", "allow") == "allow", f"antigravity PreToolUse default: {a}")
-    expect(srv.version() == before, "ignored foreign hooks appended events")
+    # (the server's own clock may tick meanwhile: a folder of an earlier check that is gone)
+    news = [e for e in srv.events_since(before) if e["body"]["type"].startswith("agent_") or e["body"]["type"] in ("intention", "touched")]
+    expect(not news, f"ignored foreign hooks appended events: {news}")
