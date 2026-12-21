@@ -63,7 +63,8 @@ fn token_set(m_title: &str, m_body: &str) -> HashSet<String> {
 
 /// Token sets of stored notes, cached by fingerprint (notes are immutable in text once stored).
 fn cached_set(m: &Memory) -> std::sync::Arc<HashSet<String>> {
-    use std::sync::{Arc, Mutex, OnceLock};
+    use crate::sync::Mutex;
+    use std::sync::{Arc, OnceLock};
     static CACHE: OnceLock<Mutex<HashMap<String, Arc<HashSet<String>>>>> = OnceLock::new();
     let c = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(v) = c.lock().unwrap().get(&m.fingerprint) {
@@ -117,7 +118,8 @@ pub fn find_duplicate<'a>(memories: impl Iterator<Item = &'a Memory>, title: &st
 
 /// Search tokens of a note (title and keywords weighted twice), cached by content.
 fn doc_tokens(m: &Memory) -> std::sync::Arc<Vec<String>> {
-    use std::sync::{Arc, Mutex, OnceLock};
+    use crate::sync::Mutex;
+    use std::sync::{Arc, OnceLock};
     static CACHE: OnceLock<Mutex<HashMap<String, Arc<Vec<String>>>>> = OnceLock::new();
     let key = format!("{}|{}|{}", m.fingerprint, m.keywords.join(","), m.anchors.iter().map(|a| a.resource.as_str()).collect::<Vec<_>>().join(","));
     let c = CACHE.get_or_init(|| Mutex::new(HashMap::new()));

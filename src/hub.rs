@@ -8,7 +8,7 @@ use crate::engine::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use crate::sync::Mutex;
 use std::path::PathBuf;
 use std::sync::Arc;
 

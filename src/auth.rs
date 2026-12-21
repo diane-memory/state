@@ -5,7 +5,7 @@
 
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use crate::sync::Mutex;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Firebase {

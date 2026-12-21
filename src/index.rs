@@ -6,7 +6,8 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use crate::sync::Mutex;
+use std::sync::{Arc, OnceLock};
 
 pub const CODE_EXT: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "py", "pyi", "rs", "go", "vue", "svelte"];
 
@@ -589,7 +590,7 @@ impl JsConfigs {
 
     /// The tsconfig.json or jsconfig.json nearest at or above `dir`, cached per folder.
     fn tsconfig_for(&self, dir: &str) -> Option<Arc<TsPaths>> {
-        let cache = || self.tsconfigs.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = || self.tsconfigs.lock().unwrap();
         let mut walked = Vec::new();
         let mut at = Some(dir.to_string());
         let found = loop {

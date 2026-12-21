@@ -172,10 +172,10 @@ fn aliases(name: &str, p: &mut Value) {
         }
         "state_intend" => take(o, "text", &["intent", "task", "goal", "intention", "message", "description", "summary"]),
         "state_remember" => {
-            take(o, "text", &["content", "body", "note", "fact"]);
+            take(o, "body", &["text", "content", "note", "fact"]);
             // a note without a title takes its first sentence
             if !o.contains_key("title") {
-                if let Some(t) = o.get("text").and_then(|t| t.as_str()) {
+                if let Some(t) = o.get("body").and_then(|t| t.as_str()) {
                     let first = t.split(['\n', '.']).next().unwrap_or(t).trim();
                     let title: String = first.chars().take(80).collect();
                     o.insert("title".into(), json!(title));
@@ -475,7 +475,7 @@ mod tests {
         let (_, p) = route("state_intend", &json!({"intent": "rename f10", "files": ["src/m10.ts"]}));
         assert_eq!((&p["text"], &p["resources"]), (&json!("rename f10"), &json!(["src/m10.ts"])));
         let (_, p) = route("state_remember", &json!({"text": "f10 is now computeTen. Importers updated."}));
-        assert_eq!(p["title"], json!("f10 is now computeTen"));
+        assert_eq!((&p["title"], &p["body"]), (&json!("f10 is now computeTen"), &json!("f10 is now computeTen. Importers updated.")));
         // the caller's kind, filled in for every call, does not become the note's (spec M-MEM-3)
         let (_, p) = route("state_remember", &json!({"title": "t", "body": "b", "kind": "claude"}));
         assert_eq!(p["note_kind"], json!("fact"));

@@ -10,7 +10,8 @@
 
 use crate::model::{Event, Seq, State};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use crate::sync::Mutex;
+use std::sync::{mpsc, Arc, Condvar};
 use std::time::Duration;
 
 enum Job {

@@ -58,6 +58,7 @@ mod wakes;
 mod semantic;
 mod store;
 mod swarm;
+mod sync;
 mod trial;
 mod syntax;
 mod up;

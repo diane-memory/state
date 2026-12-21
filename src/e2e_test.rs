@@ -1508,3 +1508,18 @@ fn an_added_export_is_no_work_and_a_break_after_it_is_heard() {
     let out = hook(&f.engine, "codex", "s-near", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "b1", "tool_input": {"command": "ls"}}));
     assert!(out.contains("[act]") && out.contains("tenantId"), "{out}");
 }
+
+/// Through the MCP server, as an agent saves and finds a note: its text survives.
+#[test]
+fn a_note_saved_over_mcp_keeps_its_text() {
+    let f = fixture("mcp-note");
+    let ctx = crate::mcp::Ctx { kind: "claude".into(), cwd: f.a.clone(), process: None, agent: None, operator: false, channel: false };
+    let call = |m: &str, p: serde_json::Value, _ms: u64| crate::rpc::call(&f.engine, m, &p);
+    let tool = |name: &str, args: serde_json::Value| {
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        crate::mcp::handle_message(&msg, &ctx, &call).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    tool("state_remember", json!({"title": "Login tokens live an hour", "body": "The refresh job runs every 50 minutes; see server/auth.ts."}));
+    let found = tool("state_recall", json!({"query": "login tokens"}));
+    assert!(found.contains("every 50 minutes"), "{found}");
+}

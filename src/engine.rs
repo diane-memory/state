@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{mpsc, Arc, Mutex, RwLock};
+use crate::sync::{Mutex, RwLock};
+use std::sync::{mpsc, Arc};
 use tokio::sync::broadcast;
 
 thread_local! {
@@ -504,7 +505,7 @@ impl Engine {
         let kinds: BTreeSet<&str> = out.iter().map(|e| e.body.kind()).collect();
         let _ = self.bus.send(json!({"v": version, "kinds": kinds}).to_string());
         let us = t0.elapsed().as_micros() as u64;
-        if let Ok(mut live) = self.live.try_lock() {
+        if let Some(mut live) = self.live.try_lock() {
             live.commit_us.push_back(us);
             if live.commit_us.len() > 4096 {
                 live.commit_us.pop_front();

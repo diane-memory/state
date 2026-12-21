@@ -1180,9 +1180,22 @@ fn fit(text: String, max: usize) -> String {
     if text.len() <= max {
         return text;
     }
-    let mut cut = text[..max].rfind('\n').unwrap_or(0);
-    while !text.is_char_boundary(cut) {
-        cut -= 1;
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
     }
+    let cut = text[..end].rfind('\n').unwrap_or(0);
     format!("{}\n… (cut to fit; state_overview has the rest)", &text[..cut])
+}
+
+#[cfg(test)]
+mod fit_tests {
+    #[test]
+    fn a_briefing_is_cut_between_characters() {
+        let text = "Перенести корзину на новую схему\n- задача 日本 🚀\n".repeat(6);
+        for max in 0..text.len() + 2 {
+            let cut = super::fit(text.clone(), max);
+            assert!(cut == text || text.starts_with(cut.split("\n… (cut").next().unwrap()), "{max}");
+        }
+    }
 }
