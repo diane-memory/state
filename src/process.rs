@@ -60,15 +60,37 @@ pub fn birth(process: &str) -> Option<String> {
         return None;
     }
     if std::path::Path::new("/proc/self").exists() {
-        let s = std::fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
-        return s[s.rfind(')')? + 1..].split_whitespace().nth(19).map(str::to_string);
+        return started(&std::fs::read_to_string(format!("/proc/{process}/stat")).ok()?);
     }
-    ps("lstart=", process)
+    ps("lstart=", process).ok().filter(|s| !s.is_empty())
 }
 
-fn ps(what: &str, process: &str) -> Option<String> {
-    let out = std::process::Command::new("ps").args(["-o", what, "-p", process]).stderr(std::process::Stdio::null()).output().ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+/// Whether the process that was `born` then has ended. One that State cannot look at right now (no
+/// file handle is left, `ps` does not start) has not: its session would lose its task for nothing.
+pub fn over(process: &str, born: &str) -> bool {
+    if std::path::Path::new("/proc/self").exists() {
+        return match std::fs::read_to_string(format!("/proc/{process}/stat")) {
+            Ok(stat) => started(&stat).as_deref() != Some(born),
+            // (3, ESRCH: it ended while it was read)
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(3),
+        };
+    }
+    ps("lstart=", process).is_ok_and(|now| now != born)
+}
+
+/// The start time in `/proc/<pid>/stat`. None for a process that ended and that its parent has not
+/// taken notice of (a zombie).
+fn started(stat: &str) -> Option<String> {
+    let mut words = stat[stat.rfind(')')? + 1..].split_whitespace();
+    words.next().filter(|state| !matches!(*state, "Z" | "X"))?;
+    words.nth(18).map(str::to_string)
+}
+
+/// Empty when there is no such process. (The same words in every locale and time zone: a start time
+/// is compared with one taken before a restart of the daemon, or a journey.)
+fn ps(what: &str, process: &str) -> std::io::Result<String> {
+    let out = std::process::Command::new("ps").args(["-o", what, "-p", process]).envs([("LC_ALL", "C"), ("TZ", "UTC0")]).stderr(std::process::Stdio::null()).output()?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 #[cfg(unix)]
@@ -96,7 +118,7 @@ fn parent_of(pid: u32) -> Option<u32> {
     if std::path::Path::new("/proc/self").exists() {
         return stat(pid).map(|(_, up)| up);
     }
-    ps("ppid=", &pid.to_string())?.parse().ok()
+    ps("ppid=", &pid.to_string()).ok()?.parse().ok()
 }
 
 /// (command name, parent pid) from `/proc/<pid>/stat`: `pid (name) state ppid …`.
@@ -120,5 +142,8 @@ mod tests {
         assert!(born.is_some() && born == super::birth(&me.to_string()));
         assert_eq!((super::birth("999999999"), super::birth("a-name")), (None, None));
         assert_eq!(super::parent_of(me), Some(up));
+        let born = born.unwrap();
+        assert!(!super::over(&me.to_string(), &born) && super::over(&me.to_string(), "1") && super::over("999999999", &born));
+        assert!(!super::over("1\0", &born), "what cannot be read proves nothing");
     }
 }

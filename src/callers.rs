@@ -31,7 +31,7 @@ pub struct Bound {
 impl Bound {
     /// The session's process was here and is not any more.
     fn gone(&self) -> bool {
-        self.sure && self.birth.is_some() && crate::process::birth(&self.process) != self.birth
+        self.sure && self.birth.as_ref().is_some_and(|born| crate::process::over(&self.process, born))
     }
 }
 
@@ -61,18 +61,17 @@ pub fn bury(engine: &Engine) {
         return;
     }
     let bound: Vec<(String, Bound)> = engine.live.lock().unwrap().processes.iter().map(|(id, b)| (id.clone(), b.clone())).collect();
-    let gone: Vec<(String, Bound)> = bound.into_iter().filter(|(_, b)| b.gone()).collect();
+    let mut gone: Vec<(String, Bound)> = bound.into_iter().filter(|(_, b)| b.gone()).collect();
     if gone.is_empty() {
         return;
     }
     {
         let mut live = engine.live.lock().unwrap();
-        for (id, b) in &gone {
-            // unless it came back in another process meanwhile
-            if live.processes.get(id).map(|n| n.process == b.process && n.birth == b.birth).unwrap_or(false) {
-                live.processes.remove(id);
-                live.ran.close(id, crate::model::now_ms());
-            }
+        // (not one that came back in another process meanwhile, nor one that another hook ends now)
+        gone.retain(|(id, b)| live.processes.get(id).is_some_and(|n| n.process == b.process && n.birth == b.birth));
+        for (id, _) in &gone {
+            live.processes.remove(id);
+            live.ran.close(id, crate::model::now_ms());
         }
         save(engine, &live.processes);
     }

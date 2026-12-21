@@ -182,7 +182,8 @@ agent's claims and reopen the tasks it held (`claim_released`, `task_changed` by
 - A session that is killed sends no `SessionEnd`. A local server that can see the process a
   session's hooks named (RPC-6) SHOULD mark the session `ended` once that process is gone, and
   SHOULD do so before it writes the briefing of a session that starts. It MUST NOT do so for a
-  process it never saw running, or that only one hook named (a wrapper of that hook).
+  process it never saw running, that only one hook named (a wrapper of that hook) or that it cannot
+  look at right now, nor when the session's hooks have named another process since.
 - Steps that record nothing are signs of life too: a server SHOULD append `acked` with no `ids`
   for a session whose last event is a few minutes old (State: 2), so that `last_seen` is true.
 

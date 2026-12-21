@@ -2,7 +2,7 @@
 
 use crate::e2e_test::{fixture, hook, Fixture};
 use crate::engine::Engine;
-use crate::model::Agent;
+use crate::model::{Agent, Body};
 use serde_json::{json, Value};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -96,6 +96,47 @@ fn a_process_that_is_not_the_agents_ends_nobody() {
         e.tick();
         assert_eq!(status(e, &one), "active", "{process}");
     }
+}
+
+/// The old process is seen to be gone while the session already goes on in a new one: it keeps what
+/// it holds.
+#[test]
+fn a_session_that_comes_back_meanwhile_is_not_ended() {
+    let f = fixture("comes-back");
+    let e = &f.engine;
+    // (many sessions to look at, so that there is a meanwhile)
+    let me = std::process::id().to_string();
+    let others = (0..800).flat_map(|i| [i, i]);
+    others.for_each(|i| crate::callers::seen(e, "claude", &format!("other{i}"), &me));
+    for round in 0..12 {
+        let mut p = Proc::new();
+        let (one, _) = begin(e, "one", &f.a, &p.id(), "Build the invoice service");
+        p.kill();
+        let q = Proc::new();
+        let mut back = 0;
+        std::thread::scope(|s| {
+            s.spawn(|| crate::callers::bury(e));
+            std::thread::sleep(std::time::Duration::from_millis(round));
+            crate::callers::seen(e, "claude", "one", &q.id());
+            back = e.read(|s| s.version);
+        });
+        let ended = |b: &Body| matches!(b, Body::AgentState { agent, status } if *agent == one && status == "ended");
+        assert!(!e.history_after(back, 1000).iter().any(|ev| ended(&ev.body)), "after {round} ms");
+    }
+}
+
+/// Killed, but whoever started it has not asked how it ended (a script, a container's first
+/// process): the number is still taken, the process is over.
+#[test]
+fn a_zombie_is_over() {
+    let f = fixture("zombie");
+    let e = &f.engine;
+    let mut p = Proc::new();
+    let (one, _) = begin(e, "one", &f.a, &p.id(), "Build the invoice service");
+    p.0.kill().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    e.tick();
+    assert_eq!(status(e, &one), "ended");
 }
 
 /// The daemon restarts on every upgrade; the first call after it is often a state_* call.
