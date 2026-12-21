@@ -614,6 +614,7 @@ fn a_key_in_a_signature_is_redacted_and_its_types_are_not() {
         (format!("export function charge(n: number, key = '{key}')"), "export function charge(n: number, key = '[redacted]')"),
         (format!("export type T = '{key}' | 'x'"), "export type T = '[redacted]' | 'x'"),
         ("def f(a, password='hunter2-hunter2', b=1)".into(), "def f(a, password='[redacted]', b=1)"),
+        ("function f(q = 'it\\'s', password = 'hunter2-hunter2')".into(), "function f(q = 'it\\'s', password = '[redacted]')"),
         ("def f(secret: str = \"abcdefgh1\")".into(), "def f(secret: str = \"[redacted]\")"),
     ];
     for (s, want) in gone {

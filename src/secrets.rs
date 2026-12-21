@@ -31,7 +31,14 @@ pub fn redact_signature(code: &str) -> String {
     while let Some(open) = rest.find(['\'', '"', '`']) {
         let quote = &rest[open..open + 1];
         let (before, value) = (&rest[..open], &rest[open + 1..]);
-        let Some(end) = value.find(quote) else { break };
+        // (a quote after a backslash is part of the value)
+        let mut escaped = false;
+        let ends = |c: char| {
+            let real = !escaped;
+            escaped = real && c == '\\';
+            real && quote.starts_with(c)
+        };
+        let Some(end) = value.find(ends) else { break };
         // the parameter a default value is for tells as much as the value: `password = '…'`
         let name = before.trim_end().strip_suffix('=').map(|b| b.rsplit([',', '(', '{', ';', '|']).next().unwrap_or(b).trim_start()).map(|b| b.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or(b)).unwrap_or("");
         let value = &value[..end];
