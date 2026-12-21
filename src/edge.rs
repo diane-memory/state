@@ -18,7 +18,7 @@ use crate::model::*;
 use crate::push::Pushed;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use crate::sync::Mutex;
 use std::sync::{Arc, Condvar};
 use std::time::Duration;
@@ -49,6 +49,9 @@ pub struct GitInfoAt {
     pub cwd: String,
     pub info: GitInfo,
 }
+
+/// A link silent for this long is down.
+const CUT_OFF: Ms = 40_000;
 
 /// How long an agent's call waits for the cloud: less than its MCP server waits for this daemon
 /// (`mcp::CALL_MS`), so that the agent hears what happened from here.
@@ -138,7 +141,11 @@ pub struct Follower {
     pub connected: AtomicBool,
     pub sent: AtomicU64,
     pub dropped: AtomicU64,
-    pub replica_lag_ms: AtomicU64,
+    /// when the cloud last answered the downlink (0: not since this daemon started)
+    heard: AtomicI64,
+    started: Ms,
+    /// the cloud's last answer was that this machine's token doesn't work
+    token_refused: AtomicBool,
 }
 
 fn http() -> ureq::Agent {
@@ -168,7 +175,9 @@ impl Follower {
             connected: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
-            replica_lag_ms: AtomicU64::new(0),
+            heard: AtomicI64::new(0),
+            started: now_ms(),
+            token_refused: AtomicBool::new(false),
         })
     }
 
@@ -179,11 +188,29 @@ impl Follower {
             let token = self.token.lock().unwrap().clone();
             self.http.post(&format!("{}{path}", self.upstream)).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").timeout(wait).send_json(body)
         };
-        match go() {
-            Err(ureq::Error::Status(401, r)) if !self.renew_token() => Err(Box::new(ureq::Error::Status(401, r))),
-            Err(ureq::Error::Status(401, _)) => go().map_err(Box::new),
-            r => r.map_err(Box::new),
+        let r = match go() {
+            Err(ureq::Error::Status(401, _)) if self.renew_token() => go(),
+            r => r,
+        };
+        if matches!(&r, Ok(_) | Err(ureq::Error::Status(..))) {
+            self.token_refused.store(matches!(&r, Err(ureq::Error::Status(401, _))), Relaxed);
         }
+        r.map_err(Box::new)
+    }
+
+    /// What an agent has to know when this machine is cut off from the team: what it sees of the
+    /// others is old. None while the link is up (an idle one answers every 25 s).
+    pub fn cut_off(&self) -> Option<String> {
+        if self.token_refused.load(Relaxed) {
+            return Some("The team's State server no longer accepts this machine's token (revoked or expired): the team doesn't see this work, and what the others do is unknown here. Tell your human: `state join` with a new link brings the machine back, with everything it did meanwhile.".into());
+        }
+        let heard = self.heard.load(Relaxed);
+        let away = now_ms() - if heard > 0 { heard } else { self.started };
+        (away > CUT_OFF).then(|| {
+            let min = (away / 60_000).max(1);
+            let since = if heard > 0 { format!("for {min} min") } else { format!("since State started here {min} min ago") };
+            format!("This machine has had no contact with the team's State server {since}: locks, changes and messages of the others after that are unknown here. What you do is recorded and reaches them when the server answers again.")
+        })
     }
 
     /// Take the token the config has for this workspace now, if it is another one for the same name.
@@ -297,7 +324,9 @@ impl Follower {
                     let _ = tx.send(StoreOp::Del(vec![shed.seq]));
                 }
             }
-            self.dropped.fetch_add(1, Relaxed);
+            if self.dropped.fetch_add(1, Relaxed) % 1000 == 0 {
+                eprintln!("state edge: {OUTBOX_MAX} steps wait for the cloud, no more fit: the least important (reads, folder states), then the oldest, are dropped");
+            }
         }
         q.push_back(batch);
         self.cv.notify_one();
@@ -487,6 +516,8 @@ impl Follower {
                                 eprintln!("state edge: the cloud's snapshot holds a lock table State's steps could not have built; following its log from the start");
                                 State::default()
                             }));
+                            self.heard.store(now_ms(), Relaxed);
+                            engine.snapshot_now();
                             break;
                         }
                     }
@@ -502,7 +533,13 @@ impl Follower {
     /// cloud restart, an event this version cannot read); then the caller starts over.
     fn follow(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
         let mut boot: Option<i64> = None;
+        let (mut saved, mut saved_at) = (engine.version(), now_ms());
         loop {
+            // the copy a restart without the cloud works from: pauses, freezes and locks still hold
+            if engine.version() != saved && now_ms() - saved_at > 60_000 {
+                engine.snapshot_now();
+                (saved, saved_at) = (engine.version(), now_ms());
+            }
             let since = engine.version();
             let v = match self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000}), Duration::from_secs(35)) {
                 Ok(v) => v,
@@ -511,6 +548,7 @@ impl Follower {
                     continue;
                 }
             };
+            self.heard.store(now_ms(), Relaxed);
             let raw = v["events"].as_array().cloned().unwrap_or_default();
             let events: Vec<Event> = raw.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
             let cloud_boot = v["boot"].as_i64();
@@ -520,9 +558,6 @@ impl Follower {
             if restarted || gap {
                 eprintln!("state edge: replica out of line with the cloud ({}); taking a fresh snapshot", if gap { "gap" } else { "cloud restarted" });
                 return;
-            }
-            if let Some(last) = events.last() {
-                self.replica_lag_ms.store((now_ms() - last.ts).max(0) as u64, Relaxed);
             }
             // wake-ups asked of this machine's agents run here, only on a person's (or a
             // supervisor's) word

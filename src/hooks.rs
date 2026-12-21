@@ -1106,6 +1106,17 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             let _ = engine.commit(&agent, None, bodies);
         }
     }
+    // cut off from the team: said while it lasts, once per quiet period
+    if !hold && (hook == "UserPromptSubmit" || hook == "PostToolUse") {
+        if let Some(cut) = engine.cut_off() {
+            let (key, now) = (format!("cut off:{agent}"), now_ms());
+            let mut live = engine.live.lock().unwrap();
+            if live.warned.get(&key).map(|t| now - t > quiet_ms()).unwrap_or(true) {
+                live.warned.insert(key, now);
+                context = format!("[state] {cut}\n{context}").trim_end().to_string();
+            }
+        }
+    }
     // the human's own assistant also hears what happened among the others, to pass on
     if !hold {
         let news = crate::feed::for_hook(engine, &agent, &hook, &tool, &cwd);
@@ -1247,6 +1258,7 @@ pub fn briefing_text(engine: &Engine, agent: &str) -> String {
 /// The briefing with room for `rows` agents and locks, cut to `max` bytes (state_overview asks
 /// for more than the session-start briefing gets).
 pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> String {
+    let cut_off = engine.cut_off();
     engine.read(|st| {
         let me = st.agents.get(agent);
         let repo = me.and_then(|a| a.repo.clone());
@@ -1262,6 +1274,7 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
         let alone = !st.active_agents().any(|a| a.id != agent && !st.same_family(&a.id, agent));
         let company = if alone { "No other agent works now; those that come later find what you leave through the state_* tools" } else { "Other agents work in parallel; coordinate through the state_* tools" };
         let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). {company} (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", st.version, st.agent_label(agent))];
+        out.extend(cut_off);
         // (each line gives its share of the room: one long title or name must not push out the rest)
         const SHARE: usize = 160;
         // a decision or a note that names files is about those files, whoever wrote it

@@ -199,6 +199,11 @@ server the old token, which stops working. Its open sessions, their locks and wh
 outbox stay its own. Without the old token (after `state logout`, or on another machine) the server
 gives it a name of its own ("laptop-2"), and a session that goes on there is an agent of its own.
 
+**Cut off.** After 40 s without the server (it is down, the line is dead, the token was revoked) the
+machine works from its copy: pauses, freezes and locks it knew still hold, also after a restart. Agents
+are told, at their next prompt or step and in `state_sync` and `state_overview`, that what the others do
+is unknown for now, and `state status` shows it. What they do waits in the outbox, up to 20,000 steps.
+
 ## Edge reliability
 
 Everything the edge sends to the cloud first goes into an on-disk outbox (SQLite in its data

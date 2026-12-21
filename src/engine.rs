@@ -624,6 +624,11 @@ impl Engine {
         }
     }
 
+    /// On an edge that lost the cloud: what that means for an agent, in a sentence or two.
+    pub fn cut_off(&self) -> Option<String> {
+        self.follower.lock().unwrap().clone()?.cut_off()
+    }
+
     /// Whether a path of the shared state is on this machine (always, where State is not shared).
     pub fn here(&self, path: &str) -> bool {
         self.edge.as_ref().map(|e| path.starts_with(&crate::identities::machine(e))).unwrap_or(true)

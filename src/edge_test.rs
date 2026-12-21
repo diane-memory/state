@@ -192,7 +192,7 @@ fn a_call_without_an_answer_is_done_once() {
         if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
             std::thread::sleep(Duration::from_secs(5));
         }
-        (200, json!({"ok": true, "result": r.unwrap()}).to_string())
+        (200, json!({"ok": r.is_ok(), "result": r.as_ref().ok(), "error": r.as_ref().err()}).to_string())
     });
     let f = Follower::new(&slow, "t", "laptop");
     let ask = || f.decide("task.create", json!({"title": "write the migration", "by": "human"}));
@@ -229,4 +229,24 @@ fn a_first_call_on_an_edge_does_not_overtake_its_own_registration() {
     std::thread::spawn(move || f1.uplink(e1));
     let r = crate::rpc::call(&e, "claim.acquire", &json!({"kind": "gemini", "cwd": here, "resources": ["migrations/1.sql"]}));
     assert!(r.as_ref().is_ok_and(|v| v["granted"] == json!(true)), "{r:?}");
+}
+
+#[test]
+fn a_machine_whose_token_stopped_says_it_is_cut_off() {
+    let (url, c) = cloud("revoked");
+    let (e, f) = edge(&url, &c, "laptop");
+    let here = repo(tmp("revoked-a"));
+    hook(&e, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    until("the first contact", || e.version() > 0 && f.queued() == 0);
+    let sync = || crate::rpc::call(&e, "state.sync", &json!({"kind": "claude", "cwd": here})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(!sync().contains("no longer accepts"));
+    c.accounts.lock().unwrap().revoke_token("team", "laptop").unwrap();
+    c.forget_credentials();
+    hook(&e, &here, "Stop", json!({}));
+    until("the refusal to be noticed", || f.cut_off().is_some());
+    let text = sync();
+    assert!(text.contains("no longer accepts this machine's token") && !text.contains("No new changes"), "{text}");
+    let told = |event: &str| hook(&e, &here, event, json!({"prompt": "go on"})).contains("no longer accepts");
+    assert_eq!((told("UserPromptSubmit"), told("UserPromptSubmit")), (true, false), "said once per quiet period");
+    assert!(f.queued() > 0, "what it did waits");
 }

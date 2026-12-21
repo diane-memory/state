@@ -607,6 +607,10 @@ pub fn status() {
             }
             None => "nobody yet: agents show up with their next session".to_string(),
         });
+        for w in crate::client::rpc("workspaces", json!({})).unwrap_or_default().as_array().into_iter().flatten().filter(|w| w["url"].is_string()) {
+            let link = w["cut_off"].as_str().map(|c| format!("CUT OFF, {} steps wait. {c}", w["queued"])).unwrap_or("connected".into());
+            line("team", &format!("{} as \"{}\": {link}", w["url"].as_str().unwrap_or(""), w["machine"].as_str().unwrap_or("")));
+        }
     }
     if !up {
         std::process::exit(1)

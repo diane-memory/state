@@ -633,7 +633,7 @@ fn open_space(url: &str, conn: &hub::Conn, handle: &tokio::runtime::Handle) -> O
     let who: Option<serde_json::Value> = ureq::post(&format!("{url}/v1/session")).set("Authorization", &format!("Bearer {}", conn.token)).set("X-State", "1").timeout(std::time::Duration::from_secs(5)).call().ok().and_then(|r| r.into_json().ok());
     let name = who.as_ref().and_then(|w| w["name"].as_str()).map(|s| s.to_string()).or_else(|| Some(conn.name.clone()).filter(|n| !n.is_empty()));
     let Some(name) = name else {
-        eprintln!("state: cannot reach {url} and do not know this machine's name there yet; its repositories stay local until it answers");
+        eprintln!("state: cannot reach {url} and do not know this machine's name there yet; its repositories stay on this machine until State is started again");
         return None;
     };
     if who.is_none() {
@@ -726,6 +726,8 @@ fn serve(cfg: hub::Config) {
         let shutdown = async move {
             stop_signal().await;
             h2.local.snapshot_now();
+            // an edge started again without the cloud goes on from here
+            h2.spaces.iter().for_each(|s| s.engine.snapshot_now());
             // give the outboxes a moment to drain
             for _ in 0..20 {
                 if h2.spaces.iter().all(|s| s.follower.queued() == 0) {

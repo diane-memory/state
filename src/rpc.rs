@@ -1000,7 +1000,7 @@ fn sync(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
     let since = p.get("since").and_then(|v| v.as_u64());
     let notes = hooks::deliver(engine, &agent, 10);
-    let mut text = Vec::new();
+    let mut text: Vec<String> = engine.cut_off().map(|c| format!("[state] {c}")).into_iter().collect();
     if !notes.is_empty() {
         text.push(notes);
     }
