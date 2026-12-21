@@ -260,3 +260,15 @@ fn a_worktree_that_git_is_still_making_is_left_alone() {
     let res = format!("file:{}/src/a.ts", projects.first().unwrap());
     assert_eq!(engine.index.read().unwrap().files[&res].len(), 2, "both copies are indexed");
 }
+
+#[test]
+fn an_edit_made_while_the_worktree_is_first_read_counts() {
+    let (dir, engine) = repo("late");
+    // git looked before the edit: here because it is told not to look
+    git(&dir, &["update-index", "--assume-unchanged", "src/a.ts"]);
+    std::fs::write(dir.join("src/a.ts"), "export const b = 1;\n").unwrap();
+    std::fs::File::options().write(true).open(dir.join("src/a.ts")).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(60)).unwrap();
+    let step = json!({"hook_event_name": "PostToolUse", "session_id": "s1", "cwd": dir, "tool_name": "Edit", "tool_use_id": "e", "tool_input": {"file_path": dir.join("src/a.ts")}});
+    crate::hooks::handle(&engine, "claude", step.to_string().as_bytes());
+    within(5, "the edit and the changed API", || engine.read(|s| s.touches.iter().any(|(res, _)| s.changes_of(res).next().is_some())));
+}

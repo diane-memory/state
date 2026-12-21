@@ -296,7 +296,7 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
     if engine.index.read().unwrap().scanned.contains(&info.toplevel) {
         return vec![];
     }
-    let t0 = std::time::Instant::now();
+    let (t0, began) = (std::time::Instant::now(), std::time::SystemTime::now());
     // The baseline is what is committed (HEAD): a file already modified when we first look must
     // still count as changed, and an untracked file as new. `ls-files -s` gives each tracked
     // file's blob id, so a version already analysed for another worktree is reused, not re-parsed.
@@ -307,6 +307,8 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
     let modified: HashSet<String> = git(&info.root, &["diff", "--name-only", "HEAD"]).unwrap_or_default().lines().map(|l| l.to_string()).collect();
     let root = Path::new(&info.root);
     let exists = |r: &str| root.join(r).is_file();
+    // edited while this runs, after git looked
+    let late = |r: &str| std::fs::metadata(root.join(r)).and_then(|m| m.modified()).is_ok_and(|t| t >= began);
     // tsconfig paths, workspace packages and crates, read once for this scan
     let js = index::Configs::new(root);
     let mut batch: Vec<(String, String, Arc<FileInfo>)> = Vec::new();
@@ -335,11 +337,12 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
             .map(|part| {
                 let exists = &exists;
                 let js = &js;
-                let modified = &modified;
+                let (modified, late) = (&modified, &late);
                 sc.spawn(move || {
                     part.iter()
                         .filter_map(|(rel, res, key)| {
-                            let content = if modified.contains(rel) { git(&info.root, &["show", &format!("HEAD:{rel}")]) } else { std::fs::read_to_string(root.join(rel)).ok() }?;
+                            let read = if modified.contains(rel) { None } else { std::fs::read_to_string(root.join(rel)).ok().filter(|_| !late(rel)) };
+                            let content = read.or_else(|| git(&info.root, &["show", &format!("HEAD:{rel}")]))?;
                             Some((rel.clone(), res.clone(), key.clone(), Arc::new(index::analyze_with(rel, &content, exists, Some(js)))))
                         })
                         .collect::<Vec<_>>()
