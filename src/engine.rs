@@ -39,6 +39,8 @@ fn with_staged(bodies: Vec<Body>) -> Vec<Body> {
     }
 }
 
+/// How a step ends that State itself failed on: it would fail again.
+pub const BROKEN: &str = "State failed on this step (a bug in State; its log says where)";
 pub const OVERLAP_WINDOW: Ms = 2 * 3600 * 1000;
 pub const READ_DEDUP: Ms = 30 * 60 * 1000;
 pub const WRITE_DEDUP: Ms = 10 * 60 * 1000;
@@ -525,7 +527,7 @@ impl Engine {
         }
         let before = g.state.version;
         let done = catch_unwind(AssertUnwindSafe(|| self.commit_locked(&mut g, &idx, actor, idem, late, bodies)))
-            .unwrap_or_else(|_| Err("State failed on this step (a bug in State; its log says where)".into()));
+            .unwrap_or_else(|_| Err(BROKEN.into()));
         if let Err(e) = &done {
             self.metrics.failed_steps.fetch_add(1, Relaxed);
             eprintln!("state: a step of {actor} was not recorded: {e}");

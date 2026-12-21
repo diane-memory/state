@@ -439,3 +439,17 @@ fn a_call_asked_again_while_it_runs_is_done_once() {
     assert_eq!(a.join().unwrap(), b.join().unwrap());
     assert_eq!(e.read(|s| s.tasks.len()), 1);
 }
+
+/// A step State itself stumbles over fails every time: it is refused by itself, and does not hold up
+/// all that the machine did after it.
+#[test]
+fn a_step_that_breaks_the_server_does_not_block_the_line() {
+    let e = Engine::open(&tmp("breaks")).unwrap();
+    let seen = |n: usize| json!({"type": "agent_seen", "agent": format!("a{n}"), "kind": "claude", "name": "claude", "session": format!("s{n}"), "cwd": "laptop:/shop", "repo": null, "worktree": null, "branch": null});
+    let batch = |seq: usize, bodies: Vec<Value>| json!({"seq": seq, "actor": "git", "bodies": bodies});
+    crate::engine::BREAK.with(|b| b.set(Some("apply")));
+    let r = crate::edge::push(&e, "laptop", &json!({"batches": [batch(1, vec![seen(1), seen(2)]), batch(2, vec![seen(3)])]}));
+    crate::engine::BREAK.with(|b| b.set(None));
+    assert_eq!(r.map(|r| r["refused"].clone()), Ok(json!(2)));
+    assert_eq!(e.read(|s| s.agents.keys().cloned().collect::<Vec<_>>()), vec!["a3"]);
+}

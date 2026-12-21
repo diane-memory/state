@@ -508,7 +508,7 @@ impl Follower {
                     most = (most * 2).min(PUSH_MAX);
                     self.sent.fetch_add(n as u64, Relaxed);
                     if let Some(k) = r["result"]["refused"].as_u64().filter(|k| *k > 0) {
-                        eprintln!("state edge: the cloud refused {k} event(s): they are about agents or folders it does not count as this machine's (\"{}\"), or it is older than this State", self.name);
+                        eprintln!("state edge: the cloud refused {k} event(s): they are about agents or folders it does not count as this machine's (\"{}\"), or it is older than this State, or failed on them (its log says where)", self.name);
                     }
                     self.connected.store(true, Relaxed);
                     backoff = 200;
@@ -858,7 +858,15 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
         if !bodies.is_empty() {
             // the usual trip is not "late": those steps keep the server's time
             let late = if b.late_ms > 5_000 { b.late_ms } else { 0 };
-            engine.commit_late(&actor, Some(format!("edge:{edge}:{}", b.seq)), bodies, late)?;
+            let n = bodies.len();
+            match engine.commit_late(&actor, Some(format!("edge:{edge}:{}", b.seq)), bodies, late) {
+                // it would fail each time it is sent, and hold up all that the machine did after it
+                Err(e) if e == crate::engine::BROKEN => {
+                    refused += n;
+                    continue;
+                }
+                r => r?,
+            };
         }
         for wt in gone {
             engine.forget_worktree(&wt);
