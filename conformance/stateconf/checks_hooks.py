@@ -112,12 +112,12 @@ def hooks_always_answer(srv):
 @check("HOOK-8")
 def agents_cannot_reach_for_the_key(srv):
     a = srv.agent()
-    for cmd in ["cat ~/.local/share/state/operator.token", "curl -H 'Cookie: state_op=x' localhost", "state open", "env -u CLAUDECODE state pause codex-1", "state mcp operator"]:
+    for cmd in ["cat ~/.local/share/state/operator.token", "curl -H 'Cookie: state_op=x' localhost", "state open", "env -u CLAUDECODE state pause codex-1", "state mcp operator", "if true; then state open; fi"]:
         r = a.hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd})
         expect(denied(r), f"{cmd!r} was not refused: {r!r}")
     r = a.hook("PreToolUse", tool_name="Read", tool_input={"file_path": "/home/x/.local/share/state/operator.token"})
     expect(denied(r), f"reading the key file was not refused: {r!r}")
-    for cmd in ["ls -la", 'git commit -m "modal: keep open state in url"', "rg -w open state src", "npm test -- -t 'restores open state after reload'"]:
+    for cmd in ["ls -la", 'git commit -m "modal: keep open state in url"', "rg -w open state src", "npm test -- -t 'restores open state after reload'", 'curl -H "Authorization: Bearer $T" localhost:3000/shop_items']:
         r = a.hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd})
         expect(not denied(r), f"a plain command was refused: {cmd!r}: {r!r}")
 
