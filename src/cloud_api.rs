@@ -118,6 +118,10 @@ fn admit(c: &Cloud, ws: &str, token: &str) -> Result<(Arc<Engine>, TokenInfo), R
 
 async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, headers: HeaderMap, Json(mut body): Json<Value>) -> Answer {
     let (e, info) = gate(&c, &ws, &headers)?;
+    // (JSON of another shape names no method, and is told so)
+    if !body.is_object() {
+        body = json!({});
+    }
     let method = body["method"].as_str().unwrap_or("").to_string();
     // who is looking: the dashboard's "Mine" filter
     if method == "whoami" {
@@ -235,7 +239,8 @@ fn push(c: &Cloud, e: &Engine, ws: &str, info: &TokenInfo, mut body: Value) -> R
 /// session family belongs to one token, an edge's as a hook's. Returns how many, for `refused`.
 fn family_filter(c: &Cloud, ws: &str, edge: &str, body: &mut Value) -> usize {
     let mut dropped = 0;
-    for bodies in body["batches"].as_array_mut().into_iter().flatten().filter_map(|b| b["bodies"].as_array_mut()) {
+    let batches = body.get_mut("batches").and_then(|b| b.as_array_mut());
+    for bodies in batches.into_iter().flatten().filter_map(|b| b.get_mut("bodies")?.as_array_mut()) {
         let n = bodies.len();
         bodies.retain(|x| {
             let (kind, session) = (x["kind"].as_str().unwrap_or(""), x["session"].as_str().unwrap_or(""));

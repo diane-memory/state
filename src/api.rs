@@ -203,7 +203,7 @@ async fn end_session(headers: HeaderMap) -> Response {
 /// The RPC dispatcher shared by the local daemon and every cloud workspace.
 pub async fn rpc_body(e: St, mut body: Value) -> Response {
     let method = body["method"].as_str().unwrap_or("").to_string();
-    let params = body.get_mut("params").map(Value::take).unwrap_or_else(|| json!({}));
+    let params = body.get_mut("params").map(Value::take).filter(Value::is_object).unwrap_or_else(|| json!({}));
     match method.as_str() {
         "state.wait" => wait(e, params).await,
         "state.snapshot" => {
@@ -414,6 +414,45 @@ mod tests {
         let c = r.headers()["set-cookie"].to_str().unwrap().to_string();
         // same name and path as the cookie `session` sets, or the browser would keep that one
         assert!(r.status() == 200 && c.starts_with("state_op=; Path=/;") && c.contains("Max-Age=0"), "{c}");
+    }
+}
+
+#[cfg(test)]
+mod shape_test {
+    use serde_json::json;
+
+    /// A call that is no object, or whose parameters are none, is answered, not dropped with the
+    /// connection.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_of_another_shape_gets_an_answer() {
+        let e = crate::engine::Engine::open(&crate::scratch::dir("shape")).unwrap();
+        // (something happened: state.wait answers at once)
+        e.commit("claude-1", None, vec![crate::model::Body::Note { from: "claude-1".into(), to: None, text: "hello".into() }]).unwrap();
+        for body in [json!([1]), json!(1), json!(null), json!({"method": "state.wait", "params": [1]})] {
+            let answer = tokio::spawn(super::rpc_body(e.clone(), body.clone())).await;
+            assert!(answer.is_ok(), "{body}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cloud_answers_calls_and_pushes_of_another_shape() {
+        let c = crate::cloud::Cloud::open(crate::scratch::dir("shape-cloud")).unwrap();
+        let (ws, token) = c.accounts.lock().unwrap().create_workspace("shape").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/w/{ws}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, crate::cloud_api::router(c)).await });
+        let ask = move |path: &str, body: serde_json::Value| match ureq::post(&format!("{url}/{path}")).set("authorization", &format!("Bearer {token}")).send_json(&body) {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r.status(),
+            Err(e) => panic!("{path} {body}: {e}"),
+        };
+        tokio::task::spawn_blocking(move || {
+            for (path, body) in [("rpc", json!([1])), ("rpc", json!("x")), ("edge/push", json!([1])), ("edge/push", json!({"batches": 1})), ("edge/files", json!([]))] {
+                assert_eq!(ask(path, body.clone()), 400, "{path} {body}");
+            }
+            assert_eq!(ask("edge/push", json!({"batches": [1, {"bodies": 2}]})), 200);
+        })
+        .await
+        .unwrap();
     }
 }
 
