@@ -2,10 +2,12 @@
 //! shared environment an agent needs.
 
 use crate::delivery::deliver_within;
-use crate::engine::Engine;
+use crate::engine::{short_to, Engine};
 use crate::model::*;
-use crate::reactor::because_to;
+use crate::reactor::{because_to, is_operator};
+use crate::replies::{by_cause, plural, rows};
 use crate::words::{name, quote_to};
+use std::cmp::Reverse;
 
 /// Agents and locks that state_overview lists.
 pub const OVERVIEW_ROWS: usize = 16;
@@ -36,120 +38,173 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
 }
 
 fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, max: usize) -> String {
-    let now = now_ms();
     let cut_off = engine.cut_off();
-    engine.read(|st| {
-        let me = st.agents.get(agent).or(met);
-        let repo = me.and_then(|a| a.repo.clone());
-        // a workspace can hold several repositories: the agent gets its own and what is shared,
-        // and only a count of the rest (all of it is the rest to an agent outside any repository).
-        // The human gets everything.
-        let here = |resources: &[String], agents: &[&String]| me.is_none() || st.concerns(repo.as_deref().unwrap_or(""), resources, agents.iter().copied());
-        let mut elsewhere: Vec<String> = Vec::new();
-        let mut left_out = |n: usize, one: &str| {
-            if n > 0 {
-                elsewhere.push(format!("{n} {one}{}", if n == 1 { "" } else { "s" }));
-            }
-        };
-        let alone = !st.active_agents().any(|a| a.id != agent && !st.same_family(&a.id, agent));
-        let company = if alone { "No other agent works now; those that come later find what you leave through the state_* tools" } else { "Other agents work in parallel; coordinate through the state_* tools" };
-        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). {company} (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", st.version, met.filter(|_| !st.agents.contains_key(agent)).map(|m| m.name.clone()).unwrap_or_else(|| st.agent_label(agent)))];
-        out.extend(cut_off);
-        // (each line gives its share of the room: one long title or name must not push out the rest)
-        const SHARE: usize = 160;
-        // a decision or a note that names files is about those files, whoever wrote it
-        let (mut decisions, other): (Vec<&Decision>, Vec<&Decision>) = st.decisions.values().filter(|d| d.status == "active").partition(|d| if d.scope.is_empty() { here(&[], &[&d.by]) } else { here(&d.scope, &[]) });
-        left_out(other.len(), "decision");
-        decisions.sort_by_key(|d| std::cmp::Reverse(d.created));
+    engine.read(|s| {
+        let me = s.agents.get(agent).or(met);
+        let mut p = Picture { s, agent, me, rows, now: now_ms(), parts: vec![], elsewhere: vec![] };
+        p.who_you_are();
+        p.parts.extend(cut_off);
         // what the human decided comes before anything another agent wrote
-        let (theirs, decisions): (Vec<&Decision>, Vec<&Decision>) = decisions.into_iter().partition(|d| crate::reactor::is_operator(&d.by));
-        if !theirs.is_empty() {
-            let lines = crate::replies::rows(theirs.iter().map(|d| format!("- {} {}", d.id, quote_to(&d.title, SHARE))).collect(), 8);
-            out.push(format!("Your human decided:\n{}", lines.join("\n")));
-        }
-        if let Some(last) = me.filter(|a| !a.is_subagent()).and_then(|me| crate::handover::from_the_last(st, me, now)) {
-            out.push(last);
-        }
-        // with many agents the briefing names the few that matter to this one (same folder or
-        // branch, the files it said it will work on) and counts the rest: it must stay short
-        let mine: Vec<String> = me.and_then(|a| a.intention.as_ref()).map(|i| i.resources.clone()).unwrap_or_default();
-        let (wt, branch) = (me.and_then(|a| a.worktree.clone()), me.and_then(|a| a.branch.clone()));
-        let (others, other): (Vec<&Agent>, Vec<&Agent>) = st.active_agents().filter(|a| a.id != agent && !st.same_family(&a.id, agent)).partition(|a| me.is_none() || a.repo == repo);
-        left_out(other.len(), "agent");
-        let mut others: Vec<(u8, Ms, String)> = others
-            .into_iter()
-            .map(|a| {
-                let near = a.intention.as_ref().map(|i| i.resources.iter().any(|r| mine.contains(r))).unwrap_or(false);
-                let rank = if wt.is_some() && a.worktree == wt { 0 } else if near { 1 } else if branch.is_some() && a.branch == branch { 2 } else { 3 };
-                let what = a.intention.as_ref().map(|i| format!(": {}", quote_to(&i.text, 100))).unwrap_or_default();
-                let quiet = if a.last_seen < now - 5 * 60_000 { format!(", last step {}", crate::handover::ago(now - a.last_seen)) } else { String::new() };
-                (rank, a.last_seen, format!("- {} [{}{}]{}{}", st.agent_label(&a.id), a.status, quiet, a.branch.as_ref().map(|b| format!(" on {}", name(b, 100))).unwrap_or_default(), what))
-            })
-            .collect();
-        others.sort_by_key(|(rank, seen, _)| (*rank, std::cmp::Reverse(*seen)));
-        if !others.is_empty() {
-            // (of more than fit, those who share nothing with it only show what is going on)
-            let n = others.len();
-            let near = others.iter().filter(|x| x.0 < 3).count();
-            let shown = if n > rows && rows < OVERVIEW_ROWS { near.clamp(3, rows) } else { rows };
-            let mut lines: Vec<String> = others.into_iter().take(shown).map(|x| x.2).collect();
-            if n > shown {
-                lines.push(format!("- … and {} more agents ({})", n - shown, if rows < OVERVIEW_ROWS { "state_overview lists more" } else { "the dashboard lists them all" }));
-            }
-            out.push(format!("Agents ({n}):\n{}", lines.join("\n")));
-        }
+        let (humans, agents) = p.decisions();
+        p.section("Your human decided", humans);
+        p.parts.extend(me.filter(|a| !a.is_subagent()).and_then(|me| crate::handover::from_the_last(s, me, p.now)));
+        p.others();
         // news may have come before this session did: the state of its own branch is always current
-        if let Some(w) = wt.as_ref().and_then(|w| st.worktrees.get(w)).filter(|w| w.trial.as_ref().map(|t| !t.files.is_empty()).unwrap_or(false)) {
-            out.push(crate::reactor::diverged(w));
-        }
-        let mut claims: Vec<(bool, String)> = st.claims.values().filter(|c| c.agent != agent && !st.same_family(&c.agent, agent))
-            // what is not a file (a database, a staging slot) is shared by every repository
-            .filter(|c| !c.resource.starts_with("file:") || here(std::slice::from_ref(&c.resource), &[]))
-            .map(|c| (!mine.contains(&c.resource), format!("- {} {} by {}{}", crate::engine::short_to(&c.resource, SHARE), c.mode, st.agent_label(&c.agent), because_to(&c.reason, SHARE)))).collect();
-        claims.sort();
-        if !claims.is_empty() {
-            let n = claims.len();
-            let mut lines: Vec<String> = claims.into_iter().take(rows).map(|x| x.1).collect();
-            if n > rows {
-                lines.push(format!("- … and {} more (an edit to a locked file is refused with who holds it)", n - rows));
-            }
-            out.push(format!("Claimed ({n}):\n{}", lines.join("\n")));
-        }
-        let (mut open, other): (Vec<&Conflict>, Vec<&Conflict>) = st.conflicts.values().filter(|c| c.status == "open").partition(|c| here(&c.resources, &c.agents.iter().collect::<Vec<_>>()));
-        left_out(other.len(), "open conflict");
-        open.sort_by_key(|c| (!c.agents.iter().any(|a| a == agent), std::cmp::Reverse(c.created)));
-        let titles: Vec<&str> = open.iter().map(|c| c.title.as_str()).collect();
-        let causes: Vec<String> = crate::replies::by_cause(&titles).into_iter().map(|(at, text)| format!("- {} {text}", open[at[0]].id)).collect();
-        if !causes.is_empty() {
-            out.push(format!("Open conflicts:\n{}", crate::replies::rows(causes, 5).join("\n")));
-        }
-        let (tasks, other): (Vec<&Task>, Vec<&Task>) = st.tasks.values().filter(|t| t.status == "open" || t.status == "claimed" || t.status == "blocked").partition(|t| t.assignee.as_deref() == Some(agent) || here(&t.resources, &t.assignee.iter().chain([&t.created_by]).collect::<Vec<_>>()));
-        left_out(other.len(), "task");
-        let tasks = crate::replies::rows(tasks.iter().map(|t| format!("- {} [{}] {}{}", t.id, t.status, quote_to(&t.title, SHARE), t.assignee.as_ref().map(|a| format!(" → {}", st.agent_label(a))).unwrap_or_default())).collect(), 8);
-        if !tasks.is_empty() {
-            out.push(format!("Tasks:\n{}", tasks.join("\n")));
-        }
-        let ds = crate::replies::rows(decisions.iter().map(|d| format!("- {} {} by {}", d.id, quote_to(&d.title, SHARE), st.agent_label(&d.by))).collect(), 6);
-        if !ds.is_empty() {
-            out.push(format!("Decisions of agents:\n{}", ds.join("\n")));
-        }
-        let (mut mems, other): (Vec<&Memory>, Vec<&Memory>) = st.memories.values().filter(|m| m.live()).partition(|m| {
-            let files: Vec<String> = m.anchors.iter().map(|a| a.resource.clone()).collect();
-            if files.is_empty() { here(&[], &m.provenance.iter().collect::<Vec<_>>()) } else { here(&files, &[]) }
-        });
-        left_out(other.len(), "note");
-        mems.sort_by(|a, b| crate::memory::prior(b, now).partial_cmp(&crate::memory::prior(a, now)).unwrap_or(std::cmp::Ordering::Equal));
-        let ms = crate::replies::rows(mems.iter().map(|m| format!("- {} {}{}", m.id, quote_to(&m.title, SHARE), if m.status == "stale" { " (STALE: verify)" } else { "" })).collect(), 6);
-        if !ms.is_empty() {
-            out.push(format!("Knowledge:\n{}", ms.join("\n")));
-        }
-        if !elsewhere.is_empty() {
-            out.push(format!("Other repositories in this workspace: {} (state_recall finds their decisions and notes).", elsewhere.join(", ")));
+        let mine = me.and_then(|a| s.worktrees.get(a.worktree.as_ref()?));
+        p.parts.extend(mine.filter(|w| w.trial.as_ref().is_some_and(|t| !t.files.is_empty())).map(crate::reactor::diverged));
+        p.claims();
+        p.conflicts();
+        p.tasks();
+        p.section("Decisions of agents", agents);
+        p.notes();
+        if !p.elsewhere.is_empty() {
+            p.parts.push(format!("Other repositories in this workspace: {} (state_recall finds their decisions and notes).", p.elsewhere.join(", ")));
         }
         // Claude Code moves hook context over 10,000 characters to a file and shows the agent a
         // preview, so the briefing (and the news delivered with it) must stay well under that
-        fit(out.join("\n"), max)
+        fit(p.parts.join("\n"), max)
     })
+}
+
+/// The share of the room one title or name may take: a long one must not push out the rest.
+const SHARE: usize = 160;
+
+/// What one agent (None: the human) is shown of the state.
+struct Picture<'a> {
+    s: &'a State,
+    agent: &'a str,
+    me: Option<&'a Agent>,
+    /// how many agents and locks are listed
+    rows: usize,
+    now: Ms,
+    parts: Vec<String>,
+    /// what belongs to other repositories, counted
+    elsewhere: Vec<String>,
+}
+
+impl<'a> Picture<'a> {
+    /// A workspace can hold several repositories: an agent gets its own and what is shared, and only a
+    /// count of the rest (all of it is the rest to an agent outside any repository). The human gets
+    /// everything.
+    fn is_here(&self, resources: &[String], agents: &[&String]) -> bool {
+        self.me.is_none_or(|me| self.s.concerns(me.repo.as_deref().unwrap_or(""), resources, agents.iter().copied()))
+    }
+
+    /// Of `all`, what is here; the rest is counted as so many of `one`.
+    fn ours<T>(&mut self, one: &str, all: impl Iterator<Item = &'a T>, here: impl Fn(&Self, &T) -> bool) -> Vec<&'a T> {
+        let (ours, rest): (Vec<&T>, Vec<&T>) = all.partition(|x| here(self, x));
+        if !rest.is_empty() {
+            self.elsewhere.push(plural(rest.len(), one));
+        }
+        ours
+    }
+
+    fn is_other(&self, id: &str) -> bool {
+        id != self.agent && !self.s.same_family(id, self.agent)
+    }
+
+    /// The files this agent said it will work on.
+    fn my_files(&self) -> &'a [String] {
+        self.me.and_then(|a| a.intention.as_ref()).map(|i| i.resources.as_slice()).unwrap_or_default()
+    }
+
+    fn section(&mut self, title: &str, lines: Vec<String>) {
+        if !lines.is_empty() {
+            self.parts.push(format!("{title}:\n{}", lines.join("\n")));
+        }
+    }
+
+    fn who_you_are(&mut self) {
+        let alone = !self.s.active_agents().any(|a| self.is_other(&a.id));
+        let company = if alone { "No other agent works now; those that come later find what you leave through the state_* tools" } else { "Other agents work in parallel; coordinate through the state_* tools" };
+        let name = self.me.filter(|_| !self.s.agents.contains_key(self.agent)).map(|m| m.name.clone()).unwrap_or_else(|| self.s.agent_label(self.agent));
+        self.parts.push(format!("[state] Shared workspace v{} — you are {name} ({}). {company} (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", self.s.version, self.agent));
+    }
+
+    /// The decisions in force, the newest first: the human's, and those of agents.
+    fn decisions(&mut self) -> (Vec<String>, Vec<String>) {
+        // (one that names files is about those files, whoever wrote it)
+        let here = |p: &Self, d: &Decision| if d.scope.is_empty() { p.is_here(&[], &[&d.by]) } else { p.is_here(&d.scope, &[]) };
+        let mut all = self.ours("decision", self.s.decisions.values().filter(|d| d.status == "active"), here);
+        all.sort_by_key(|d| Reverse(d.created));
+        let (humans, agents): (Vec<&Decision>, Vec<&Decision>) = all.into_iter().partition(|d| is_operator(&d.by));
+        let line = |d: &Decision| format!("- {} {}", d.id, quote_to(&d.title, SHARE));
+        let by = |d: &Decision| format!("{} by {}", line(d), self.s.agent_label(&d.by));
+        (rows(humans.into_iter().map(line).collect(), 8), rows(agents.into_iter().map(by).collect(), 6))
+    }
+
+    /// Who else works here. Of many, the few that matter to this agent are named (same folder or branch,
+    /// the files it said it will work on) and the rest is counted: a briefing must stay short.
+    fn others(&mut self) {
+        let (me, s, now) = (self.me, self.s, self.now);
+        let (folder, branch) = (me.and_then(|a| a.worktree.as_ref()), me.and_then(|a| a.branch.as_ref()));
+        let mut others = self.ours("agent", s.active_agents().filter(|a| self.is_other(&a.id)).collect::<Vec<_>>().into_iter(), |_, a| me.is_none_or(|me| a.repo == me.repo));
+        let shares_a_file = |a: &Agent| a.intention.as_ref().is_some_and(|i| i.resources.iter().any(|r| self.my_files().contains(r)));
+        let distance = |a: &Agent| match a {
+            a if folder.is_some() && a.worktree.as_ref() == folder => 0,
+            a if shares_a_file(a) => 1,
+            a if branch.is_some() && a.branch.as_ref() == branch => 2,
+            _ => 3,
+        };
+        others.sort_by_cached_key(|a| (distance(a), Reverse(a.last_seen)));
+        // (of more than fit, those who share nothing with it only show what is going on)
+        let n = others.len();
+        let near = others.iter().filter(|a| distance(a) < 3).count();
+        let shown = if n > self.rows && self.rows < OVERVIEW_ROWS { near.clamp(3, self.rows) } else { self.rows };
+        let line = |a: &Agent| {
+            let quiet = if a.last_seen < now - 5 * 60_000 { format!(", last step {}", crate::handover::ago(now - a.last_seen)) } else { String::new() };
+            let on = a.branch.as_ref().map(|b| format!(" on {}", name(b, 100))).unwrap_or_default();
+            let what = a.intention.as_ref().map(|i| format!(": {}", quote_to(&i.text, 100))).unwrap_or_default();
+            format!("- {} [{}{quiet}]{on}{what}", s.agent_label(&a.id), a.status)
+        };
+        let mut lines: Vec<String> = others.into_iter().take(shown).map(line).collect();
+        if n > shown {
+            lines.push(format!("- … and {} more agents ({})", n - shown, if self.rows < OVERVIEW_ROWS { "state_overview lists more" } else { "the dashboard lists them all" }));
+        }
+        self.section(&format!("Agents ({n})"), lines);
+    }
+
+    /// The locks of others, those on files this agent will work on first.
+    fn claims(&mut self) {
+        // (what is not a file, a database or a staging slot, is shared by every repository)
+        let here = |c: &&Claim| !c.resource.starts_with("file:") || self.is_here(std::slice::from_ref(&c.resource), &[]);
+        let line = |c: &Claim| format!("- {} {} by {}{}", short_to(&c.resource, SHARE), c.mode, self.s.agent_label(&c.agent), because_to(&c.reason, SHARE));
+        let mut claims: Vec<(bool, String)> = self.s.claims.values().filter(|c| self.is_other(&c.agent)).filter(here).map(|c| (!self.my_files().contains(&c.resource), line(c))).collect();
+        claims.sort();
+        let n = claims.len();
+        let mut lines: Vec<String> = claims.into_iter().take(self.rows).map(|x| x.1).collect();
+        if n > self.rows {
+            lines.push(format!("- … and {} more (an edit to a locked file is refused with who holds it)", n - self.rows));
+        }
+        self.section(&format!("Claimed ({n})"), lines);
+    }
+
+    fn conflicts(&mut self) {
+        let mut open = self.ours("open conflict", self.s.conflicts.values().filter(|c| c.status == "open"), |p, c| p.is_here(&c.resources, &c.agents.iter().collect::<Vec<_>>()));
+        open.sort_by_key(|c| (!c.agents.iter().any(|a| a == self.agent), Reverse(c.created)));
+        let titles: Vec<&str> = open.iter().map(|c| c.title.as_str()).collect();
+        let causes = by_cause(&titles).into_iter().map(|(at, text)| format!("- {} {text}", open[at[0]].id)).collect();
+        self.section("Open conflicts", rows(causes, 5));
+    }
+
+    fn tasks(&mut self) {
+        let open = self.s.tasks.values().filter(|t| matches!(t.status.as_str(), "open" | "claimed" | "blocked"));
+        let tasks = self.ours("task", open, |p, t| t.assignee.as_deref() == Some(p.agent) || p.is_here(&t.resources, &t.assignee.iter().chain([&t.created_by]).collect::<Vec<_>>()));
+        let whose = |t: &Task| t.assignee.as_ref().map(|a| format!(" → {}", self.s.agent_label(a))).unwrap_or_default();
+        let lines = tasks.iter().map(|t| format!("- {} [{}] {}{}", t.id, t.status, quote_to(&t.title, SHARE), whose(t))).collect();
+        self.section("Tasks", rows(lines, 8));
+    }
+
+    fn notes(&mut self) {
+        let mut notes = self.ours("note", self.s.memories.values().filter(|m| m.live()), |p, m| {
+            let files: Vec<String> = m.anchors.iter().map(|a| a.resource.clone()).collect();
+            if files.is_empty() { p.is_here(&[], &m.provenance.iter().collect::<Vec<_>>()) } else { p.is_here(&files, &[]) }
+        });
+        let worth = |m: &Memory| crate::memory::prior(m, self.now);
+        notes.sort_by(|a, b| worth(b).partial_cmp(&worth(a)).unwrap_or(std::cmp::Ordering::Equal));
+        let lines = notes.iter().map(|m| format!("- {} {}{}", m.id, quote_to(&m.title, SHARE), if m.status == "stale" { " (STALE: verify)" } else { "" })).collect();
+        self.section("Knowledge", rows(lines, 6));
+    }
 }
 
 /// Cut text to at most `max` bytes at a line boundary, saying where the rest is.
