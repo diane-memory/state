@@ -58,6 +58,9 @@ const JS_EXT: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", 
 /// The start of a link of `Index::type_between`; the file in between follows.
 pub const TYPE_BETWEEN: &str = "imports a type through ";
 
+/// The start of a link of `Index::routes_speaking`: the route follows, " of " and the handler's file.
+pub const SPEAKS: &str = "speaks a type through ";
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Dependent {
     pub resource: String,
@@ -270,6 +273,11 @@ impl Index {
                 out.extend(self.type_between(r, &types).map(|via| Dependent { resource: r.clone(), via }));
             }
         }
+        for (api, by) in self.routes_speaking(res, lines()) {
+            for r in self.api_users.of(&api).filter(|r| *r != res && repo_of(r) == repo) {
+                out.insert(Dependent { resource: r.clone(), via: format!("{SPEAKS}{api} of {by}") });
+            }
+        }
         let mut routes: BTreeSet<&str> = removed.iter().filter_map(|l| route_path(l)).collect();
         routes.extend(self.any_version(res).flat_map(|f| f.exports.iter().filter_map(|l| route_path(l)).chain(f.api_provided.iter().map(|p| p.as_str()))));
         routes.retain(|p| lines().next().is_none() || lines().any(|l| withheld(l) || route_path(l) == Some(p)));
@@ -308,6 +316,7 @@ impl Index {
                 lines.any(|l| withheld(l) || route_path(l).is_some_and(|p| self.serves(res, &at, p, api)) || type_of(l).is_some_and(|t| types.takes.contains(t) || types.gives.contains(t)))
             }
             None if via.starts_with("imports") => lines.any(|l| route_path(l).is_none()),
+            None if via.starts_with(SPEAKS) => lines.any(|l| type_of(l).is_some()),
             // to who works on the file itself, another answer is another body of a function
             None => lines.any(|l| !l.starts_with("answer ")),
         }
@@ -383,6 +392,46 @@ impl Index {
         asks
     }
 
+    /// The routes whose handlers, in other files, name a type of `res` that these lines of its surface
+    /// are about: (the path, the handler's file).
+    fn routes_speaking<'a>(&self, res: &str, lines: impl Iterator<Item = &'a String>) -> BTreeSet<(String, &str)> {
+        let types: BTreeSet<String> = lines.filter_map(|l| type_of(l)).map(String::from).collect();
+        let mut out = BTreeSet::new();
+        if types.is_empty() {
+            return out;
+        }
+        for (file, names) in self.offered(res, types) {
+            for by in self.importers.of(&file).filter(|by| *by != res) {
+                let taken = |f: &'_ FileInfo, s: &Speaks| f.uses.get(path_of(&file)).is_some_and(|u| u.iter().any(|t| names.contains(t) && (s.takes.contains(t) || s.gives.contains(t))));
+                let routes: BTreeSet<&String> = self.any_version(by).flat_map(|f| f.speaks.iter().filter(move |(_, s)| taken(f, s))).map(|(p, _)| p).collect();
+                if !routes.is_empty() {
+                    let at = self.mounted_at(by);
+                    out.extend(routes.iter().flat_map(|p| at.iter().map(move |q| (join_route(q, p), path_of(by)))));
+                }
+            }
+        }
+        out
+    }
+
+    /// The files that declare the types which the handler of the route `api`, in `by`, names and imports.
+    pub fn spoken_from(&self, by: &str, api: &str) -> BTreeSet<String> {
+        let types = self.spoken_at(by, api);
+        let mut out = BTreeSet::new();
+        for (path, names) in self.any_version(by).flat_map(|f| &f.uses) {
+            let taken: BTreeSet<String> = names.iter().filter(|n| types.takes.contains(*n) || types.gives.contains(*n)).cloned().collect();
+            if !taken.is_empty() {
+                out.extend(self.sources(repo_of(by), path, taken, None).into_keys().map(|p| file_res(repo_of(by), &p)));
+            }
+        }
+        out
+    }
+
+    /// The types that the handler of the route `api` names, which `res` serves.
+    pub fn spoken_at(&self, res: &str, api: &str) -> Speaks {
+        let at = self.mounted_at(res);
+        self.spoken(res, |p| self.serves(res, &at, p, api))
+    }
+
     /// The types that the handlers of these routes of `res` name.
     fn spoken(&self, res: &str, of: impl Fn(&str) -> bool) -> Speaks {
         let mut all = Speaks::default();
@@ -403,7 +452,7 @@ impl Index {
         let hidden = now.iter().any(|l| withheld(l));
         asks.into_iter().filter(|a| match a.users.first() {
             Some(p) if p.starts_with('/') => calls(p),
-            Some(u) if !withheld(u) => a.of.as_ref().is_some_and(|t| crate::contracts::of_route(a, types.takes.contains(t), types.gives.contains(t), now, has)),
+            Some(u) if !withheld(u) => crate::contracts::of_route(a, &types.takes, &types.gives, now, has),
             _ => hidden,
         }).collect()
     }

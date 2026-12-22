@@ -3,8 +3,9 @@
 //! `contracts.rs`; who depends on what, `index.rs`.
 
 use crate::api_diff::{diff_for, first_lines};
+use crate::contracts::Ask;
 use crate::engine::{short, OVERLAP_WINDOW};
-use crate::index::Index;
+use crate::index::{Index, SPEAKS, TYPE_BETWEEN};
 use crate::model::*;
 use crate::overlap::{ago, agent_branch, one_party, taken_out};
 use crate::reactor::{agents_on, branch_of, by_name, clip, code, conflict, few, live, notify};
@@ -190,8 +191,8 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, to: &
     let additive = all.is_empty();
     // (whoever edits the file that mounts routers does not call them)
     let asks = if itself { all.into_iter().filter(|a| a.mounted().is_none()).collect() } else { asked_of(s, idx, res, to.dep, to.vias[0], to.agent, all, &cc.exports) };
-    let between = to.vias[0].starts_with(crate::index::TYPE_BETWEEN);
-    if between && asks.is_empty() {
+    let far = [TYPE_BETWEEN, SPEAKS].iter().any(|w| to.vias[0].starts_with(w));
+    if far && asks.is_empty() {
         return; // (it does not depend on the file: only what it uses of the type counts)
     }
     // how a handler makes its answer is read off its code: a reason to look, not a break for sure
@@ -227,7 +228,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, to: &
     // a problem is opened where State will see it solved: in the text of the dependent file, or, for
     // the file itself, when the change comes to the other copy
     // (a file that never imported the type shows no end)
-    let ends = if itself { !same_copy } else { !between && crate::contracts::can_check(&asks) };
+    let ends = if itself { !same_copy } else { !far && crate::contracts::can_check(&asks) };
     let key = format!("dep:{res}:{}", to.agent);
     if ready || !ends || !matches!(to.how, "edits" | "claims" | "plans to change") || s.open_conflict_by_key(&key).is_some() {
         return;
@@ -319,8 +320,10 @@ fn link_in_words(res: &str, to: &Link) -> String {
         format!("{whose} calls {}, which that file serves", name(api, 200))
     } else if let Some(api) = via.strip_prefix("serves ") {
         format!("You plan to work on {}, which that file serves", name(api, 200))
-    } else if let Some(m) = via.strip_prefix(crate::index::TYPE_BETWEEN) {
+    } else if let Some(m) = via.strip_prefix(TYPE_BETWEEN) {
         format!("{whose} has that type from {}", name(m, 200))
+    } else if let Some((api, by)) = via.strip_prefix(SPEAKS).and_then(|v| v.rsplit_once(" of ")) {
+        format!("{whose} calls {}, whose handler in {} uses that type", name(api, 200), name(by, 200))
     } else if via.starts_with("imports through ") && via.ends_with('/') {
         // a Go package: another file of it, or one that imports it
         let folder = |r: &str| r.rfind('/').map(|i| r[..i].to_string());
@@ -353,7 +356,7 @@ fn what_to_do(s: &State, res: &str, cc: &ContractChange, to: &Link, answers: boo
         (_, "read") => "",
         _ if via.starts_with("serves ") => "",
         _ if answers => " — check what it reads from the answer",
-        _ if via.starts_with("calls ") => " — update the call",
+        _ if via.starts_with("calls ") || via.starts_with(SPEAKS) => " — update the call",
         _ => " — update it to match",
     }
     .to_string()
@@ -362,10 +365,10 @@ fn what_to_do(s: &State, res: &str, cc: &ContractChange, to: &Link, answers: boo
 /// What of `asks`, by a change of `res`, is asked of the file `dep`, as `recipient` has it. In doubt
 /// (a file this machine does not have the text of) all. `now`: the surface of `res`.
 #[allow(clippy::too_many_arguments)]
-fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: Vec<crate::contracts::Ask>, now: &[String]) -> Vec<crate::contracts::Ask> {
+fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: Vec<Ask>, now: &[String]) -> Vec<Ask> {
     let wt = s.agents.get(recipient).and_then(|a| a.worktree.clone()).unwrap_or_default();
     let file = idx.get(dep, &wt);
-    if let Some(m) = via.strip_prefix(crate::index::TYPE_BETWEEN) {
+    if let Some(m) = via.strip_prefix(TYPE_BETWEEN) {
         // (the text of a file on another machine shows nothing)
         let Some(f) = file.filter(|f| !f.names.is_empty()) else { return vec![] };
         let between = res.split_once('/').and_then(|(repo, _)| idx.get(&format!("{repo}/{m}"), &wt));
@@ -376,11 +379,19 @@ fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: 
     let Some(f) = file else { return asks };
     let asks = idx.without_replaced(res, f, asks, now);
     let imports = via.starts_with("imports") || f.imports.iter().any(|i| res.split_once('/').is_some_and(|(_, p)| p == i));
-    if via.starts_with("calls ") && !imports {
+    let by_route = via.strip_prefix(SPEAKS).and_then(|v| v.rsplit_once(" of "));
+    if by_route.is_some() || via.starts_with("calls ") && !imports {
         // (the text of a file on another machine shows nothing)
         let has = |n: &str| !f.names.is_empty() && f.has(n);
-        let given = |a: &crate::contracts::Ask| matches!(&a.what, crate::contracts::What::Give(n) if has(n));
-        return idx.asked_of_caller(res, f, asks, now, &has).into_iter().filter(|a| !given(a)).collect();
+        let given = |a: &Ask| matches!(&a.what, crate::contracts::What::Give(n) if has(n));
+        let asks = match by_route.zip(res.split_once('/')) {
+            Some(((api, by), (repo, _))) => {
+                let types = idx.spoken_at(&format!("{repo}/{by}"), api);
+                asks.into_iter().filter(|a| crate::contracts::of_route(a, &types.takes, &types.gives, now, &has)).collect()
+            }
+            None => idx.asked_of_caller(res, f, asks, now, &has),
+        };
+        return asks.into_iter().filter(|a| !given(a)).collect();
     }
     crate::contracts::concerning(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), takes: &|n| idx.takes(res, f, n), imports })
 }
@@ -507,6 +518,12 @@ pub(crate) fn builds_on(s: &State, idx: &Index, resource: &str, since: Ms) -> BT
         if e.from == *resource && (e.rel == "depends_on" || e.rel == "uses") {
             deps.insert((e.to.clone(), "declared".into()));
         }
+    }
+    // the types that the handlers of the routes it calls have from other files
+    let calls: Vec<(String, String)> = deps.iter().filter_map(|(r, via)| Some((r.clone(), via.strip_prefix("calls ")?.to_string()))).collect();
+    for (by, api) in calls {
+        let via = format!("{SPEAKS}{api} of {}", by.split_once('/').map(|x| x.1).unwrap_or(&by));
+        deps.extend(idx.spoken_from(&by, &api).into_iter().map(|r| (r, via.clone())));
     }
     deps.insert((resource.to_string(), "self".into()));
     // a route or a name it uses that nobody offers any more: only the change that took it away knows

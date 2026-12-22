@@ -911,13 +911,15 @@ copy or in one without that export: its code may use it. A change that was stash
 - **[G-ROUTE-13]** A type of `res` is part of a route that `res` serves when the route's handler names
   it for what it takes from a request (`const l: LoginRequest = req.body`, a parameter that the
   framework fills from the body, the parameter of a function of `res` that is handed the body) or for
-  what it sends back (its declared result, or that of a function whose result it sends). A file that
-  calls the route and does not import `res` MUST be told of a change of such a type when its text shows
+  what it sends back (its declared result, or that of a function whose result it sends); also when the
+  handler is in another file, which imports the type from `res` or from a file that hands it on. A file
+  that calls the route and does not import `res` MUST be told of a change of such a type when its text shows
   that it breaks: it names every other required field of a type the route takes and one more is
   required now, or a field of it that is gone or changed; or it reaches for such a field of a type the
   route sends back (`session.token`). It MUST NOT be told of any other change of a type: of a field
   that may be left out, of a type of another route, of one the handler uses for itself, or when the
-  server cannot tie the type to the route or does not know the names of the caller's text.
+  server cannot tie the type to the route or does not know the names of the caller's text. News of a
+  type that the handler's file imports MUST NOT open a `dependency` conflict.
 - No other indirect dependent counts: an agent on a file that imports a file that imports `res`
   is not told, unless that middle file's own export surface changes.
 

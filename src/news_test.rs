@@ -1121,6 +1121,37 @@ fn the_callers_of_a_route_hear_that_the_type_it_speaks_changed() {
     }
 }
 
+/// The type is declared beside the handler's file, and the router is mounted by a third.
+#[test]
+fn the_type_a_route_speaks_may_come_from_another_file() {
+    let f = shop("route-types-far");
+    let types = |more: &str| format!("export interface Login {{ email: string; password: string{more} }}\nexport interface Other {{ email: string{more} }}\n");
+    let all = [
+        ("src/types.ts", types("")),
+        ("src/shared.ts", "export * from './types';\n".into()),
+        ("src/auth.ts", "import { Router } from 'express';\nimport type { Login, Other } from './shared';\nconst router = Router();\nrouter.post('/login', (req, res) => {\n  const login: Login = req.body;\n  const other: Other = make();\n  res.json({ ok: true });\n});\nrouter.post('/reset', (req, res) => res.json({}));\nexport default router;\n".into()),
+        ("src/app.ts", "import auth from './auth';\napp.use('/api/auth', auth);\n".into()),
+    ];
+    all.iter().for_each(|(rel, text)| std::fs::write(Path::new(&f.a).join(rel), text).unwrap());
+    commit(&f.a, "auth");
+    sh(Path::new(&f.u), &["merge", "-q", "a"]);
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    let form = |path: &str| format!("fetch('/api/auth/{path}', {{ method: 'POST', body: JSON.stringify({{ email, password }}) }});\n");
+    edit(&f, "ua", &f.u, "src/form.ts", &form("login"));
+    hook(&f.engine, "claude", "uo", &f.u, json!({"hook_event_name": "SessionStart"}));
+    edit(&f, "uo", &f.u, "src/reset.ts", &form("reset"));
+    edit(&f, "ab", &f.a, "src/types.ts", &types("; otp?: string"));
+    assert_eq!((told(&f, "ua"), told(&f, "uo")), (vec![], vec![]));
+    edit(&f, "ab", &f.a, "src/types.ts", &types("; tenantId: string"));
+    let n = told(&f, "ua");
+    assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("Your src/form.ts calls /api/auth/login, whose handler in src/auth.ts uses that type: it has to match when"), "{n:?}");
+    // whoever opens the form later hears it too, and a problem whose end State does not see is not opened
+    read(&f, "late", &f.u, "src/form.ts");
+    assert_eq!((told(&f, "late").len(), told(&f, "uo").len(), problems(&f)), (1, 0, 0));
+}
+
 /// The problem closes when the form sends the new field.
 #[test]
 fn a_form_adapted_to_what_the_route_takes_closes_the_problem() {

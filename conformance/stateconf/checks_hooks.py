@@ -682,8 +682,10 @@ app.post('/api/login', (req, res) => {
   res.json(login(req.body));
 });
 """
+    types = "export interface Reset {\n  email: string;\n  password: string;\n}\n"
+    far = "import type { Reset } from './types';\napp.post('/api/reset', (req, res) => {\n  const reset: Reset = req.body;\n  res.json({});\n});\n"
     form = "fetch('/api/login', { method: 'POST', body: JSON.stringify({ email, password%s }) }).then((s) => keep(s.token));\n"
-    repo = Repo(srv, ["a", "u"], {"server/api.ts": auth, "web/src/form.ts": form % ""})
+    repo = Repo(srv, ["a", "u"], {"server/api.ts": auth, "web/src/form.ts": form % "", "server/far.ts": far, "server/types.ts": types})
     try:
         A = repo.agent("claude", "a")
         B = repo.agent("codex", "u")
@@ -718,6 +720,16 @@ app.post('/api/login', (req, res) => {
         send(", tenantId", "b2")
         kinds = [e["body"]["type"] for e in srv.events_since(before)]
         expect("conflict_opened" in kinds and "conflict_resolved" in kinds, f"the form sends the field now, and the problem did not close: {kinds}")
+
+        # a type that the handler's file imports
+        repo.write("u", "web/src/reset.ts", "fetch('/api/reset', { method: 'POST', body: JSON.stringify({ email, password }) });\n")
+        B.hook("PostToolUse", tool_name="Write", tool_use_id="b3", tool_input={"file_path": repo.path("u", "web/src/reset.ts")})
+        before = srv.version()
+        for use, more in [("t1", "  hint?: string;\n"), ("t2", "  code: string;\n")]:
+            repo.write("a", "server/types.ts", types.replace("}", more + "}"))
+            A.hook("PostToolUse", tool_name="Edit", tool_use_id=use, tool_input={"file_path": repo.path("a", "server/types.ts")})
+            got = [n["text"] for n in contract_notes(srv, before, "server/types.ts") if n["agent"] == B.id]
+            expect(not got if use == "t1" else len(got) == 1 and "code" in got[0], f"news of `{more.strip()}` in a type that the handler imports: {got}")
     finally:
         repo.close()
 

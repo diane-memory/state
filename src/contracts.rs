@@ -632,12 +632,13 @@ fn fields_of(t: &str, now: &[String]) -> Vec<(String, bool)> {
     written.chain(own.map(|l| (l.name.to_string(), l.rest.starts_with('?') || l.rest.ends_with(DEFAULT) || l.rest.contains("NotRequired")))).collect()
 }
 
-/// Whether a change of a type is asked of a file that calls a route which `takes` that type, or `gives`
-/// it, as far as its text shows, which `has` names. Such a file imports nothing: of a type the route
+/// Whether a change of a type is asked of a file that calls a route which `takes` and `gives` these
+/// types, as far as its text shows, which `has` names. Such a file imports nothing: of a type the route
 /// takes, it gives every other required field by name and one more is required now, or it names a field
 /// that is gone or changed; of one the route sends back, it reaches for such a field (`user.name`).
-pub fn of_route(a: &Ask, takes: bool, gives: bool, now: &[String], has: &dyn Fn(&str) -> bool) -> bool {
+pub fn of_route(a: &Ask, takes: &BTreeSet<String>, gives: &BTreeSet<String>, now: &[String], has: &dyn Fn(&str) -> bool) -> bool {
     let Some(t) = &a.of else { return false };
+    let (takes, gives) = (takes.contains(t), gives.contains(t));
     match (&a.what, a.users.as_slice()) {
         (What::Give(new), _) if takes => {
             let mut others = fields_of(t, now).into_iter().filter(|(f, optional)| !optional && f != new).peekable();
