@@ -2,7 +2,7 @@
 //! where the syntax trees do badly.
 
 use crate::analyze::{next_methods, next_route, norm_api, FileInfo};
-use crate::imports::{resolve_js, resolve_py, resolve_rs, rs_crate_root, Configs};
+use crate::imports::Importer;
 use crate::index::hash_hex;
 use regex::Regex;
 use std::collections::BTreeSet;
@@ -194,87 +194,58 @@ fn go_exports(content: &str) -> BTreeSet<String> {
         .collect()
 }
 
-pub fn analyze_lines(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, cfg: Option<&Configs>) -> FileInfo {
+pub fn analyze_lines(at: Importer, content: &str) -> FileInfo {
     let r = rx();
-    let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("");
+    let ext = Path::new(at.rel).extension().and_then(|e| e.to_str()).unwrap_or("");
     let mut info = FileInfo { hash: hash_hex(content.as_bytes()), ..Default::default() };
     let mut contract: BTreeSet<String> = BTreeSet::new();
+    let paths = |rx: &Regex| rx.captures_iter(content).filter_map(|c| norm_api(&c[1])).collect::<Vec<_>>();
+    let routes = |rx: &Regex| rx.captures_iter(content).filter_map(|c| Some((c[1].to_uppercase(), norm_api(&c[2])?))).collect::<Vec<_>>();
+    let mut serves = |info: &mut FileInfo, routes: Vec<(String, String)>| {
+        for (method, path) in routes {
+            contract.insert(format!("route {method} {path}"));
+            info.api_provided.insert(path);
+        }
+    };
     match ext {
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" => {
-            contract.extend(js_exports(content));
-            for c in r.js_import.captures_iter(content) {
-                if let Some(m) = c.get(1).or_else(|| c.get(2)) {
-                    if let Some(p) = resolve_js(rel, m.as_str(), exists, cfg) {
-                        info.imports.insert(p);
-                    }
-                }
-            }
-            for c in r.js_require.captures_iter(content) {
-                if let Some(p) = resolve_js(rel, &c[1], exists, cfg) {
-                    info.imports.insert(p);
-                }
-            }
-            for c in r.route.captures_iter(content) {
-                if let Some(p) = norm_api(&c[2]) {
-                    contract.insert(format!("route {} {}", c[1].to_uppercase(), p));
-                    info.api_provided.insert(p);
-                }
-            }
-            if let Some(p) = next_route(rel) {
-                contract.extend(next_methods(content).map(|m| format!("route {m} {p}")));
+            let specs = r.js_import.captures_iter(content).chain(r.js_require.captures_iter(content)).filter_map(|c| c.get(1).or_else(|| c.get(2)));
+            info.imports.extend(specs.filter_map(|spec| at.js(spec.as_str())));
+            serves(&mut info, routes(&r.route));
+            if let Some(p) = next_route(at.rel) {
+                serves(&mut info, next_methods(content).map(|m| (m, p.clone())).collect());
                 info.api_provided.insert(p);
             }
-            for c in r.used.captures_iter(content) {
-                if let Some(p) = norm_api(&c[1]) {
-                    if !info.api_provided.contains(&p) {
-                        info.api_used.insert(p);
-                    }
-                }
-            }
+            info.api_used.extend(paths(&r.used).into_iter().filter(|p| !info.api_provided.contains(p)));
+            contract.extend(js_exports(content));
         }
         "py" => {
-            contract.extend(py_exports(content));
             for c in r.py_from.captures_iter(content) {
                 let names: Vec<&str> = c[3].split(',').map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
-                info.imports.extend(resolve_py(rel, &c[1], &c[2], &names, exists, cfg).into_iter().map(|x| x.0));
+                info.imports.extend(at.python(&c[1], &c[2], &names).into_iter().map(|x| x.0));
             }
             for c in r.py_import.captures_iter(content) {
-                info.imports.extend(resolve_py(rel, "", &c[1], &[], exists, cfg).into_iter().map(|x| x.0));
+                info.imports.extend(at.python("", &c[1], &[]).into_iter().map(|x| x.0));
             }
-            for c in r.py_route.captures_iter(content) {
-                if let Some(p) = norm_api(&c[2]) {
-                    contract.insert(format!("route {} {}", c[1].to_uppercase(), p));
-                    info.api_provided.insert(p);
-                }
-            }
-            for c in r.py_used.captures_iter(content) {
-                if let Some(p) = norm_api(&c[1]) {
-                    info.api_used.insert(p);
-                }
-            }
+            serves(&mut info, routes(&r.py_route));
+            info.api_used.extend(paths(&r.py_used));
+            contract.extend(py_exports(content));
         }
         "rs" => {
-            contract.extend(rs_exports(content));
-            if let Some(root) = rs_crate_root(rel, exists) {
+            if let Some(root) = at.crate_root() {
                 let find = |base: &str, path: &str| {
                     let path: Vec<String> = std::iter::once(base).chain(path.split("::").map(|x| x.trim())).filter(|x| !x.is_empty() && !x.starts_with('{')).map(String::from).collect();
-                    resolve_rs(rel, &root, &path, exists).map(|x| x.0)
+                    at.rust(&root, &path).map(|x| x.0)
                 };
                 info.imports.extend(r.rs_path.captures_iter(content).filter_map(|c| find(&c[1], &c[2])));
                 for c in r.rs_group.captures_iter(content) {
                     info.imports.extend(c[2].split(',').filter_map(|item| find(&c[1], item)));
                 }
             }
+            contract.extend(rs_exports(content));
         }
         "go" => contract.extend(go_exports(content)),
         _ => {}
     }
-    info.imports.remove(rel);
-    if !contract.is_empty() {
-        let joined: Vec<&str> = contract.iter().map(|s| s.as_str()).collect();
-        info.contract = Some(hash_hex(joined.join("\n").as_bytes()));
-    }
-    // (the contract above tells a changed value from the same one, without showing it)
-    info.exports = contract.iter().map(|l| crate::secrets::redact_signature(l)).collect();
-    info
+    info.surface(at.rel, contract, "")
 }

@@ -491,7 +491,7 @@ impl Configs {
     /// The folder of a Go package of this repository, as `package_of` names it: by an import path
     /// under the name of the module `rel` is in, of one its go.mod replaces with a folder, or of
     /// another in the go.work above; an empty path is the package of `rel` itself.
-    pub fn go_package(&self, rel: &str, path: &str) -> Option<String> {
+    fn go_package(&self, rel: &str, path: &str) -> Option<String> {
         if path.is_empty() {
             return Some(format!("{}/", parent_dir(rel)?));
         }
@@ -519,167 +519,188 @@ impl Configs {
     }
 }
 
-/// The repository file a JS/TS import names: relative specs (`./x`, `../y`), then, with the
-/// repository's configs, tsconfig `paths`/`baseUrl` and workspace packages, then `@/` → `src/`.
-pub fn resolve_js(from_rel: &str, spec: &str, exists: &dyn Fn(&str) -> bool, cfg: Option<&Configs>) -> Option<String> {
-    if spec.starts_with('.') {
-        let dir = Path::new(from_rel).parent().and_then(|p| p.to_str()).unwrap_or("");
-        return probe_js(&format!("{dir}/{spec}"), exists);
-    }
-    if let Some(p) = cfg.and_then(|c| c.resolve(from_rel, spec, exists)) {
-        return Some(p);
-    }
-    spec.strip_prefix("@/").and_then(|rest| probe_js(&format!("src/{rest}"), exists))
+/// The file whose imports are looked up, and the repository around it.
+#[derive(Clone, Copy)]
+pub struct Importer<'a> {
+    pub rel: &'a str,
+    /// whether a path is a file of the repository
+    pub exists: &'a dyn Fn(&str) -> bool,
+    pub cfg: Option<&'a Configs>,
 }
 
-/// The folders an absolute Python import may start from: those above the importing file that are
-/// not packages themselves (`backend/`, a script's own folder, the repository), nearest first,
-/// each with its `src/`.
-fn py_roots(from_rel: &str, first: &str, exists: &dyn Fn(&str) -> bool, cfg: Option<&Configs>) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut at = parent_dir(from_rel);
-    while let Some(dir) = at {
-        if dir.is_empty() || !exists(&join_rel(&dir, "__init__.py")) {
-            out.extend([dir.clone(), join_rel(&dir, "src")]);
-        }
-        at = parent_dir(&dir);
+impl Importer<'_> {
+    fn is_file(&self, rel: &str) -> bool {
+        (self.exists)(rel)
     }
-    out.retain(|d| cfg.map(|c| c.has_py(d, first)).unwrap_or(true));
-    out
-}
 
-/// The files a Python import names: the module (or a package's `__init__.py`) for the names it
-/// defines, and for `from package import module` that module, with its name.
-pub fn resolve_py<'n>(from_rel: &str, dots: &str, module: &str, names: &[&'n str], exists: &dyn Fn(&str) -> bool, cfg: Option<&Configs>) -> Vec<(String, Option<&'n str>)> {
-    let path = module.replace('.', "/");
-    let bases: Vec<String> = if dots.is_empty() {
-        py_roots(from_rel, path.split('/').next().unwrap_or(""), exists, cfg).iter().map(|r| normalize_path(&join_rel(r, &path))).collect()
-    } else {
-        let up = "../".repeat(dots.len() - 1);
-        vec![normalize_path(&format!("{}/{up}{path}", parent_dir(from_rel).unwrap_or_default()))]
-    };
-    let module_at = |base: &str| [format!("{base}.py"), join_rel(base, "__init__.py")].into_iter().find(|c| exists(c));
-    for base in bases {
-        let own = module_at(&base);
-        let package = own.as_ref().map(|o| o.ends_with("__init__.py")).unwrap_or(true);
-        let sub = |n: &&'n str| module_at(&join_rel(&base, n)).filter(|_| package && *n != "*").map(|m| (m, Some(*n)));
-        let mut out: Vec<(String, Option<&str>)> = names.iter().filter_map(sub).collect();
-        if names.is_empty() || out.len() < names.len() {
-            out.extend(own.map(|o| (o, None)));
-        }
-        if !out.is_empty() {
-            return out;
-        }
+    fn dir(&self) -> String {
+        parent_dir(self.rel).unwrap_or_default()
     }
-    vec![]
-}
 
-/// The folder of the crate a Rust file belongs to (the nearest one up with main.rs or lib.rs).
-pub fn rs_crate_root(rel: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
-    let mut d = Path::new(rel).parent();
-    while let Some(dir) = d {
-        let ds = dir.to_str().unwrap_or("");
-        let join = |f: &str| if ds.is_empty() { f.to_string() } else { format!("{ds}/{f}") };
-        if exists(&join("main.rs")) || exists(&join("lib.rs")) {
-            return Some(ds.to_string());
+    /// The repository file a JS/TS import names: relative specs (`./x`, `../y`), then, with the
+    /// repository's configs, tsconfig `paths`/`baseUrl` and workspace packages, then `@/` → `src/`.
+    pub fn js(&self, spec: &str) -> Option<String> {
+        if spec.starts_with('.') {
+            return probe_js(&join_rel(&self.dir(), spec), self.exists);
         }
-        d = dir.parent();
+        if let Some(p) = self.cfg.and_then(|c| c.resolve(self.rel, spec, self.exists)) {
+            return Some(p);
+        }
+        spec.strip_prefix("@/").and_then(|rest| probe_js(&format!("src/{rest}"), self.exists))
     }
-    None
-}
 
-/// `crate::git::resolve` used in `src/hooks.rs` → `src/git.rs` and what is left of the path
-/// (`resolve`): the longest module path that is a file (`a/b.rs`, `a/b/mod.rs`, then `a.rs`,
-/// `a/mod.rs`), else the crate's own lib.rs or main.rs. None when that is the file itself.
-pub fn resolve_rs(rel: &str, root: &str, path: &[String], exists: &dyn Fn(&str) -> bool) -> Option<(String, Vec<String>)> {
-    let me: Vec<String> = {
-        let inner = rel.strip_prefix(root).unwrap_or(rel).trim_start_matches('/').trim_end_matches(".rs");
-        let mut segs: Vec<String> = inner.split('/').map(|x| x.to_string()).collect();
-        // (a test or an example is the root of a crate of its own)
-        let alone = segs.len() == 1 && !["lib.rs", "main.rs"].iter().any(|f| exists(&join_rel(root, f)));
-        if alone || matches!(segs.last().map(|x| x.as_str()), Some("mod" | "main" | "lib")) {
-            segs.pop();
+    /// The folders an absolute Python import may start from: those above the importing file that are
+    /// not packages themselves (`backend/`, a script's own folder, the repository), nearest first,
+    /// each with its `src/`.
+    fn py_roots(&self, first: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut at = parent_dir(self.rel);
+        while let Some(dir) = at {
+            if dir.is_empty() || !self.is_file(&join_rel(&dir, "__init__.py")) {
+                out.extend([dir.clone(), join_rel(&dir, "src")]);
+            }
+            at = parent_dir(&dir);
         }
-        segs
-    };
-    let supers = path.iter().take_while(|s| *s == "super").count();
-    // a path into this crate, or into another one by its name
-    let here = matches!(path.first().map(|s| s.as_str()), Some("crate" | "self" | "super"));
-    let mut segs: Vec<String> = match path.first().map(|s| s.as_str()) {
-        Some("self") => me,
-        Some("super") => me[..me.len().saturating_sub(supers)].to_vec(),
-        _ => vec![],
-    };
-    segs.extend(path[supers.max(1)..].iter().cloned());
-    for n in (0..=segs.len()).rev() {
-        let m = segs[..n].join("/");
-        let files: Vec<String> = match n {
-            0 if here => vec!["lib.rs".into(), "main.rs".into()],
-            0 => vec!["lib.rs".into()],
-            _ => vec![format!("{m}.rs"), format!("{m}/mod.rs")],
+        out.retain(|d| self.cfg.is_none_or(|c| c.has_py(d, first)));
+        out
+    }
+
+    /// The files a Python import names: the module (or a package's `__init__.py`) for the names it
+    /// defines, and for `from package import module` that module, with its name.
+    pub fn python<'n>(&self, dots: &str, module: &str, names: &[&'n str]) -> Vec<(String, Option<&'n str>)> {
+        let path = module.replace('.', "/");
+        let bases: Vec<String> = if dots.is_empty() {
+            self.py_roots(path.split('/').next().unwrap_or("")).iter().map(|r| normalize_path(&join_rel(r, &path))).collect()
+        } else {
+            let up = "../".repeat(dots.len() - 1);
+            vec![normalize_path(&format!("{}/{up}{path}", self.dir()))]
         };
-        let files: Vec<String> = files.iter().map(|f| join_rel(root, f)).collect();
-        if files.iter().any(|f| f == rel) {
-            return None;
+        let module_at = |base: &str| [format!("{base}.py"), join_rel(base, "__init__.py")].into_iter().find(|c| self.is_file(c));
+        for base in bases {
+            let own = module_at(&base);
+            let package = own.as_ref().map(|o| o.ends_with("__init__.py")).unwrap_or(true);
+            let sub = |n: &&'n str| module_at(&join_rel(&base, n)).filter(|_| package && *n != "*").map(|m| (m, Some(*n)));
+            let mut out: Vec<(String, Option<&str>)> = names.iter().filter_map(sub).collect();
+            if names.is_empty() || out.len() < names.len() {
+                out.extend(own.map(|o| (o, None)));
+            }
+            if !out.is_empty() {
+                return out;
+            }
         }
-        if let Some(f) = files.into_iter().find(|f| exists(f)) {
-            return Some((f, segs[n..].to_vec()));
+        vec![]
+    }
+
+    /// The folder of the crate a Rust file belongs to (the nearest one up with main.rs or lib.rs).
+    pub fn crate_root(&self) -> Option<String> {
+        let mut at = parent_dir(self.rel);
+        while let Some(dir) = at {
+            if ["main.rs", "lib.rs"].iter().any(|f| self.is_file(&join_rel(&dir, f))) {
+                return Some(dir);
+            }
+            at = parent_dir(&dir);
+        }
+        None
+    }
+
+    /// `crate::git::resolve` used in `src/hooks.rs` → `src/git.rs` and what is left of the path
+    /// (`resolve`): the longest module path that is a file (`a/b.rs`, `a/b/mod.rs`, then `a.rs`,
+    /// `a/mod.rs`), else the lib.rs or main.rs of the crate in `root`. None when that is the file itself.
+    pub fn rust(&self, root: &str, path: &[String]) -> Option<(String, Vec<String>)> {
+        let me: Vec<String> = {
+            let inner = self.rel.strip_prefix(root).unwrap_or(self.rel).trim_start_matches('/').trim_end_matches(".rs");
+            let mut segs: Vec<String> = inner.split('/').map(|x| x.to_string()).collect();
+            // (a test or an example is the root of a crate of its own)
+            let alone = segs.len() == 1 && !["lib.rs", "main.rs"].iter().any(|f| self.is_file(&join_rel(root, f)));
+            if alone || matches!(segs.last().map(|x| x.as_str()), Some("mod" | "main" | "lib")) {
+                segs.pop();
+            }
+            segs
+        };
+        let supers = path.iter().take_while(|s| *s == "super").count();
+        // a path into this crate, or into another one by its name
+        let here = matches!(path.first().map(|s| s.as_str()), Some("crate" | "self" | "super"));
+        let mut segs: Vec<String> = match path.first().map(|s| s.as_str()) {
+            Some("self") => me,
+            Some("super") => me[..me.len().saturating_sub(supers)].to_vec(),
+            _ => vec![],
+        };
+        segs.extend(path[supers.max(1)..].iter().cloned());
+        for n in (0..=segs.len()).rev() {
+            let m = segs[..n].join("/");
+            let files: Vec<String> = match n {
+                0 if here => vec!["lib.rs".into(), "main.rs".into()],
+                0 => vec!["lib.rs".into()],
+                _ => vec![format!("{m}.rs"), format!("{m}/mod.rs")],
+            };
+            let files: Vec<String> = files.iter().map(|f| join_rel(root, f)).collect();
+            if files.iter().any(|f| f == self.rel) {
+                return None;
+            }
+            if let Some(f) = files.into_iter().find(|f| self.is_file(f)) {
+                return Some((f, segs[n..].to_vec()));
+            }
+        }
+        None
+    }
+
+    /// The Rust imports of a file: every `use`, and every path written out in the code.
+    pub fn rust_imports(&self, fx: &crate::syntax::Facts, info: &mut FileInfo) {
+        use crate::syntax::Module;
+        let root = self.crate_root().unwrap_or_else(|| self.dir());
+        let find = |path: &[String]| -> Option<(String, Vec<String>)> {
+            let mut path = path.to_vec();
+            for _ in 0..4 {
+                let first = path.first()?.clone();
+                if matches!(first.as_str(), "crate" | "self" | "super") {
+                    return self.rust(&root, &path);
+                }
+                if matches!(first.as_str(), "std" | "core" | "alloc") {
+                    return None;
+                }
+                // a name this file gave: `mod user;`, `use crate::user;`; else a crate next door
+                match fx.local.get(&first).filter(|p| p.first() != Some(&first)) {
+                    Some(p) => path.splice(0..1, p.iter().cloned()),
+                    None => {
+                        let lib = self.cfg?.crates_for(self.rel).get(&first)?.clone();
+                        return self.rust(&lib, &path);
+                    }
+                };
+            }
+            None
+        };
+        // `crate::late::go`, before late.rs is there
+        let module = |rest: &[String]| rest.first().filter(|m| rest.len() > 1 && m.starts_with(|c: char| c.is_ascii_lowercase())).cloned();
+        for i in &fx.imports {
+            let Module::Rs(path) = &i.from else { continue };
+            if let Some((file, rest)) = find(path) {
+                let there = rest.first().cloned();
+                info.missing.extend(module(&rest));
+                let passes: Vec<(String, String)> = i.passes.keys().map(|here| (here.clone(), there.clone().unwrap_or("*".into()))).collect();
+                info.import(file, there, passes);
+            }
+        }
+        let code = fx.code_only.as_deref().unwrap_or_default();
+        for m in rs_path().find_iter(code) {
+            let path: Vec<String> = m.as_str().split("::").map(String::from).collect();
+            let depth = fx.inline_mods.iter().filter(|(a, z)| *a <= m.start() && m.start() < *z).count();
+            if let Some((file, rest)) = crate::syntax::rs_outside(&path, depth).and_then(|p| find(&p)) {
+                info.missing.extend(module(&rest));
+                info.import(file, rest.into_iter().next(), []);
+            }
         }
     }
-    None
+
+    /// The folder that stands for a Go package of this repository.
+    pub fn go(&self, path: &str) -> Option<String> {
+        self.cfg?.go_package(self.rel, path)
+    }
 }
 
 /// A path in Rust code: `page::row::draw`.
 fn rs_path() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"\b[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+").unwrap())
-}
-
-/// The Rust imports of a file: every `use`, and every path written out in the code.
-pub fn rust_imports(rel: &str, fx: &crate::syntax::Facts, exists: &dyn Fn(&str) -> bool, cfg: Option<&Configs>, info: &mut FileInfo) {
-    use crate::syntax::Module;
-    let root = rs_crate_root(rel, exists).or_else(|| parent_dir(rel)).unwrap_or_default();
-    let find = |path: &[String]| -> Option<(String, Vec<String>)> {
-        let mut path = path.to_vec();
-        for _ in 0..4 {
-            let first = path.first()?.clone();
-            if matches!(first.as_str(), "crate" | "self" | "super") {
-                return resolve_rs(rel, &root, &path, exists);
-            }
-            if matches!(first.as_str(), "std" | "core" | "alloc") {
-                return None;
-            }
-            // a name this file gave: `mod user;`, `use crate::user;`; else a crate next door
-            match fx.local.get(&first).filter(|p| p.first() != Some(&first)) {
-                Some(p) => path.splice(0..1, p.iter().cloned()),
-                None => {
-                    let lib = cfg?.crates_for(rel).get(&first)?.clone();
-                    return resolve_rs(rel, &lib, &path, exists);
-                }
-            };
-        }
-        None
-    };
-    // `crate::late::go`, before late.rs is there
-    let module = |rest: &[String]| rest.first().filter(|m| rest.len() > 1 && m.starts_with(|c: char| c.is_ascii_lowercase())).cloned();
-    for i in &fx.imports {
-        let Module::Rs(path) = &i.from else { continue };
-        if let Some((file, rest)) = find(path) {
-            let there = rest.first().cloned();
-            info.missing.extend(module(&rest));
-            let passes: Vec<(String, String)> = i.passes.keys().map(|here| (here.clone(), there.clone().unwrap_or("*".into()))).collect();
-            info.import(file, there, passes);
-        }
-    }
-    let code = fx.code_only.as_deref().unwrap_or_default();
-    for m in rs_path().find_iter(code) {
-        let path: Vec<String> = m.as_str().split("::").map(String::from).collect();
-        let depth = fx.inline_mods.iter().filter(|(a, z)| *a <= m.start() && m.start() < *z).count();
-        if let Some((file, rest)) = crate::syntax::rs_outside(&path, depth).and_then(|p| find(&p)) {
-            info.missing.extend(module(&rest));
-            info.import(file, rest.into_iter().next(), []);
-        }
-    }
 }
 
 /// The name others import a file by: `ui/card.tsx`, `card/index.ts`, `card/__init__.py`, `./ui/card` → card.
@@ -776,7 +797,7 @@ export const Page = () => null;
         // the regular-expression scan resolves the same way
         let cfg = Configs::new(&root);
         let exists = |r: &str| root.join(r).is_file();
-        assert_eq!(crate::linescan::analyze_lines("apps/web/src/app/page.tsx", page, &exists, Some(&cfg)).imports, want);
+        assert_eq!(crate::linescan::analyze_lines(Importer { rel: "apps/web/src/app/page.tsx", exists: &exists, cfg: Some(&cfg) }, page).imports, want);
     }
 
     #[test]

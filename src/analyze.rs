@@ -2,9 +2,9 @@
 //! routes it serves), what it imports and which routes it calls. From a syntax tree (`syntax`);
 //! `imports` says which file an import leads to.
 
-use crate::imports::{module_name, resolve_js, resolve_py, rust_imports, Configs};
+use crate::imports::{module_name, Configs, Importer};
 use crate::index::{fnv64, hash_hex};
-use crate::syntax::join_route;
+use crate::syntax::{join_route, Facts, Import, Module, Mount};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -97,6 +97,19 @@ impl FileInfo {
             self.passes.entry(path.clone()).or_default().extend(passes);
         }
         self.imports.insert(path);
+    }
+
+    /// The end of reading the file `rel`: what it offers, and the hash of that under a scheme
+    /// (`CONTRACT_SCHEME`). The hash tells a changed value from the same one, the lines do not show it.
+    pub fn surface(mut self, rel: &str, contract: BTreeSet<String>, scheme: &str) -> FileInfo {
+        // (a file is no import of its own)
+        self.imports.remove(rel);
+        self.uses.remove(rel);
+        self.passes.remove(rel);
+        let lines: Vec<&str> = contract.iter().map(|s| s.as_str()).collect();
+        self.contract = (!lines.is_empty()).then(|| format!("{scheme}{}", hash_hex(lines.join("\n").as_bytes())));
+        self.exports = contract.iter().map(|l| crate::secrets::redact_signature(l)).collect();
+        self
     }
 }
 
@@ -196,7 +209,7 @@ pub fn next_methods(text: &str) -> impl Iterator<Item = String> + '_ {
 /// What the file `rel` with this text says. `exists` tells which paths are files of the repository;
 /// `cfg`, its config files (one `Configs` per index build), lead to imports by a bare name.
 pub fn analyze(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, cfg: Option<&Configs>) -> FileInfo {
-    let mut info = analyze_api(rel, content, exists, cfg);
+    let mut info = analyze_api(Importer { rel, exists, cfg }, content);
     if !info.imports.is_empty() || !info.api_used.is_empty() {
         crate::contracts::names(content, &mut |n| info.names.push(name_hash(n)));
         info.names.sort_unstable();
@@ -206,110 +219,104 @@ pub fn analyze(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, cfg: Opt
     info
 }
 
-fn analyze_api(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, cfg: Option<&Configs>) -> FileInfo {
-    let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("");
+fn analyze_api(at: Importer, content: &str) -> FileInfo {
+    let ext = Path::new(at.rel).extension().and_then(|e| e.to_str()).unwrap_or("");
     // STATE_INDEX=regex: the older scan by regular expressions, kept as an escape hatch
-    if std::env::var("STATE_INDEX").map(|v| v != "regex").unwrap_or(true) {
+    if std::env::var("STATE_INDEX").map_or(true, |v| v != "regex") {
         if let Some(fx) = crate::syntax::facts(ext, content) {
-            return from_syntax(rel, content, fx, exists, cfg);
+            return from_syntax(at, content, fx);
         }
     }
-    crate::linescan::analyze_lines(rel, content, exists, cfg)
+    crate::linescan::analyze_lines(at, content)
 }
 
-fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn Fn(&str) -> bool, cfg: Option<&Configs>) -> FileInfo {
-    use crate::syntax::Module;
+fn from_syntax(at: Importer, content: &str, fx: Facts) -> FileInfo {
     let mut info = FileInfo { hash: hash_hex(content.as_bytes()), broken: fx.broken, ..Default::default() };
-    if rel.ends_with(".rs") {
-        rust_imports(rel, &fx, exists, cfg, &mut info);
+    if at.rel.ends_with(".rs") {
+        at.rust_imports(&fx, &mut info);
     }
     let mut contract = fx.exports;
-    let mounted = |m: &crate::syntax::Mount, name: &str, from: &str| format!("route MOUNT {}/** = {name} from {from}", norm_api(&m.prefix).unwrap_or_default());
     // (a router of this file at no other path is as good as its routes)
-    contract.extend(fx.mounts.iter().filter(|m| m.import.is_none() && norm_api(&m.prefix).is_some()).map(|m| mounted(m, &m.name, rel)));
-    let mut api_used = fx.api_used;
-    for (at, i) in fx.imports.into_iter().enumerate() {
-        let mounts = || fx.mounts.iter().filter(|m| m.import == Some(at));
+    contract.extend(fx.mounts.iter().filter(|m| m.import.is_none() && norm_api(&m.prefix).is_some()).map(|m| mounted(m, &m.name, at.rel)));
+    let mut calls = fx.api_used;
+    for (n, i) in fx.imports.into_iter().enumerate() {
+        let mounts: Vec<&Mount> = fx.mounts.iter().filter(|m| m.import == Some(n)).collect();
         match &i.from {
             Module::Js(spec) => {
-                let found = resolve_js(rel, spec, exists, cfg);
-                for (_, name, path) in fx.api_through.iter().filter(|(i, ..)| *i == at) {
-                    let base = found.as_ref().and_then(|p| cfg?.base_url(p, name)).unwrap_or_default();
-                    api_used.push(join_route(&base, path));
+                let found = at.js(spec);
+                for (_, client, path) in fx.api_through.iter().filter(|(of, ..)| *of == n) {
+                    let base = found.as_ref().and_then(|p| at.cfg?.base_url(p, client)).unwrap_or_default();
+                    calls.push(join_route(&base, path));
                 }
-                match found {
-                    Some(p) => {
-                        contract.extend(mounts().map(|m| mounted(m, if m.name == "*" && !m.member.is_empty() { &m.member } else { &m.name }, &p)));
-                        info.import(p, i.names.into_keys(), i.passes)
-                    }
-                    None => info.missing.extend(spec.contains('/').then(|| module_name(spec).to_string())),
-                }
+                let Some(p) = found else {
+                    info.missing.extend(spec.contains('/').then(|| module_name(spec).to_string()));
+                    continue;
+                };
+                contract.extend(mounts.iter().map(|m| mounted(m, if m.name == "*" && !m.member.is_empty() { &m.member } else { &m.name }, &p)));
+                info.import(p, i.names.into_keys(), i.passes);
             }
-            Module::Py { dots, module, whole } => {
-                let names: Vec<&str> = i.names.keys().map(|n| n.as_str()).filter(|_| !whole).collect();
-                let found = resolve_py(rel, dots, module, &names, exists, cfg);
-                let modules: Vec<&str> = found.iter().filter_map(|(_, n)| *n).collect();
-                // what a package does not have as a module may be one that is yet to be written
-                match found.iter().find(|(_, n)| n.is_none()) {
-                    Some((p, _)) if !p.ends_with("__init__.py") => {}
-                    _ => info.missing.extend(names.iter().filter(|n| !modules.contains(n)).chain(&module.rsplit('.').next().filter(|_| found.is_empty())).map(|n| n.to_string())),
-                }
-                // names a module imported are there for others to take from it
-                let passes = |f: &dyn Fn(&str) -> bool| i.passes.iter().filter(|(_, there)| f(there)).map(|(h, t)| (h.clone(), t.clone())).collect::<Vec<_>>();
-                // and a package offers them on purpose
-                if rel.ends_with("/__init__.py") && !found.is_empty() {
-                    contract.extend(i.passes.keys().filter(|n| *n != "*" && !n.starts_with('_')).cloned());
-                }
-                for (p, module) in &found {
-                    let named = |m: &&crate::syntax::Mount| module.map_or(!modules.contains(&m.name.as_str()), |n| n == m.name);
-                    contract.extend(mounts().filter(named).map(|m| mounted(m, if module.is_none() { &m.name } else if m.member.is_empty() { "*" } else { &m.member }, p)));
-                    match module {
-                        // from package import module: what is taken are the members used on it
-                        Some(m) => info.import(p.clone(), i.names[*m].iter().cloned(), passes(&|t| t == *m).into_iter().map(|(h, _)| (h, "*".into()))),
-                        None => info.import(p.clone(), i.names.keys().filter(|n| !modules.contains(&n.as_str())).cloned(), passes(&|t| !modules.contains(&t))),
-                    }
-                }
-            }
+            Module::Py { .. } => python_import(at, &i, &mounts, &mut contract, &mut info),
             Module::Go(path) => {
-                if let Some(p) = cfg.and_then(|c| c.go_package(rel, path)).filter(|_| !i.names.is_empty()) {
+                if let Some(p) = at.go(path).filter(|_| !i.names.is_empty()) {
                     info.import(p, i.names.into_keys(), []);
                 }
             }
             Module::Rs(_) => {}
         }
     }
-    for (m, p) in &fx.routes {
-        if let Some(p) = norm_route(p) {
-            contract.insert(format!("route {m} {p}"));
-            info.api_provided.insert(p);
-        }
+    let answer = |m: &str, p: &str, sends: &str| format!("answer {m} {p}: {sends}");
+    for (m, p) in fx.routes.iter().filter_map(|(m, p)| Some((m, norm_route(p)?))) {
+        contract.insert(format!("route {m} {p}"));
+        info.api_provided.insert(p);
     }
-    for (m, p, answer) in fx.answers.iter().filter(|(_, p, _)| !p.is_empty()) {
-        contract.extend(norm_route(p).map(|p| format!("answer {m} {p}: {answer}")));
-    }
-    if let Some(p) = next_route(rel) {
-        contract.extend(fx.answers.iter().filter(|(_, p, _)| p.is_empty()).map(|(m, _, answer)| format!("answer {m} {p}: {answer}")));
+    contract.extend(fx.answers.iter().filter(|(_, p, _)| !p.is_empty()).filter_map(|(m, p, sends)| Some(answer(m, &norm_route(p)?, sends))));
+    if let Some(p) = next_route(at.rel) {
+        contract.extend(fx.answers.iter().filter(|(_, p, _)| p.is_empty()).map(|(m, _, sends)| answer(m, &p, sends)));
         let methods: Vec<String> = contract.iter().flat_map(|line| next_methods(line)).collect();
         contract.extend(methods.iter().map(|m| format!("route {m} {p}")));
         info.api_provided.insert(p);
     }
-    for u in &api_used {
-        if let Some(p) = norm_api(u) {
-            if !info.api_provided.contains(&p) {
-                info.api_used.insert(p);
+    info.api_used.extend(calls.iter().filter_map(|u| norm_api(u)).filter(|p| !info.api_provided.contains(p)));
+    info.surface(at.rel, contract, &format!("{CONTRACT_SCHEME}:"))
+}
+
+/// The surface line of a router that is served below a path: `name` of the file `from`.
+fn mounted(m: &Mount, name: &str, from: &str) -> String {
+    format!("route MOUNT {}/** = {name} from {from}", norm_api(&m.prefix).unwrap_or_default())
+}
+
+/// `from package import a, b` takes modules of the package, and names that its `__init__.py` has.
+fn python_import(at: Importer, i: &Import, mounts: &[&Mount], contract: &mut BTreeSet<String>, info: &mut FileInfo) {
+    let Module::Py { dots, module, whole } = &i.from else { return };
+    let names: Vec<&str> = i.names.keys().map(|n| n.as_str()).filter(|_| !whole).collect();
+    let found = at.python(dots, module, &names);
+    let modules: Vec<&str> = found.iter().filter_map(|(_, n)| *n).collect();
+    // what a package does not have as a module may be one that is yet to be written
+    let own = found.iter().find(|(_, n)| n.is_none());
+    if own.is_none_or(|(p, _)| p.ends_with("__init__.py")) {
+        let itself = module.rsplit('.').next().filter(|_| found.is_empty());
+        info.missing.extend(names.iter().copied().filter(|n| !modules.contains(n)).chain(itself).map(String::from));
+    }
+    // names a module imported are there for others to take from it, and a package offers them on purpose
+    if at.rel.ends_with("/__init__.py") && !found.is_empty() {
+        contract.extend(i.passes.keys().filter(|n| *n != "*" && !n.starts_with('_')).cloned());
+    }
+    for (p, module) in found.iter().cloned() {
+        match module {
+            // what is taken of a module are the members used on it
+            Some(module) => {
+                contract.extend(mounts.iter().filter(|m| m.name == module).map(|m| mounted(m, if m.member.is_empty() { "*" } else { &m.member }, &p)));
+                let passes = i.passes.iter().filter(|(_, there)| *there == module).map(|(here, _)| (here.clone(), "*".into()));
+                info.import(p, i.names[module].iter().cloned(), passes);
+            }
+            None => {
+                let other = |n: &String| !modules.contains(&n.as_str());
+                contract.extend(mounts.iter().filter(|m| other(&m.name)).map(|m| mounted(m, &m.name, &p)));
+                let passes = i.passes.iter().filter(|(_, there)| other(there)).map(|(here, there)| (here.clone(), there.clone()));
+                info.import(p, i.names.keys().filter(|n| other(n)).cloned(), passes);
             }
         }
     }
-    info.imports.remove(rel);
-    info.uses.remove(rel);
-    info.passes.remove(rel);
-    if !contract.is_empty() {
-        let joined: Vec<&str> = contract.iter().map(|s| s.as_str()).collect();
-        info.contract = Some(format!("{CONTRACT_SCHEME}:{}", hash_hex(joined.join("\n").as_bytes())));
-    }
-    // (the contract above tells a changed value from the same one, without showing it)
-    info.exports = contract.iter().map(|l| crate::secrets::redact_signature(l)).collect();
-    info
 }
 
 pub fn analyze_path(root: &Path, rel: &str) -> Option<FileInfo> {
