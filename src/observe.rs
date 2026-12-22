@@ -4,7 +4,7 @@
 use crate::analyze::{analyze, analyze_path, api_line, comparable, is_code, withheld, FileInfo};
 use crate::credit::worktree_agent;
 use crate::engine::{Engine, OVERLAP_WINDOW, READ_DEDUP, WRITE_DEDUP};
-use crate::git::{base_branch, git, git_busy, head_moves, merged_in, GitInfo};
+use crate::git::{base_branch, changed_at, git, git_busy, head_moved, head_moves, merged_in, GitInfo};
 use crate::imports::Configs;
 use crate::index::{self, file_res};
 use crate::model::*;
@@ -333,8 +333,9 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     let wrote = || if new.is_none() { "delete" } else if migration(&res).is_some() && on_base(engine, info, rel) { "edit" } else { "write" };
     if before.hash.as_ref() == new.as_ref().map(|n| &n.hash) {
         // (the scanner may have read what the agent wrote before its hook came to say so: it is the
-        // agent's all the same)
-        let unsaid = via == "hook" && logged.is_none() && new.is_some() && git(&info.root, &["status", "--porcelain", "--", rel]).is_some_and(|s| !s.is_empty());
+        // agent's all the same. Git is asked only of a file that changed since HEAD last moved)
+        let changed_since = || head_moved(&info.root).is_none_or(|t| changed_at(&info.root, rel) >= t);
+        let unsaid = via == "hook" && logged.is_none() && new.is_some() && changed_since() && git(&info.root, &["status", "--porcelain", "--", rel]).is_some_and(|s| !s.is_empty());
         out.extend(agent.filter(|_| unsaid).map(|a| touched(a, &res, info, wrote(), new.as_deref(), via)));
         return out;
     }
