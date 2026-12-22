@@ -665,7 +665,9 @@ impl Engine {
         }
         self.metrics.events.fetch_add(out.len() as u64, Relaxed);
         recent.extend(fresh);
-        while recent.len() > RECENT_MAX {
+        // (what a database that is behind has not taken yet is to be had here only)
+        let logged = |seq: Seq| self.persister.as_ref().is_none_or(|p| seq <= p.durable());
+        while recent.len() > RECENT_MAX && logged(recent[0].seq) {
             recent.pop_front();
         }
         *since_snapshot += out.len();

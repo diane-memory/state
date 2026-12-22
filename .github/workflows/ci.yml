@@ -93,4 +93,4 @@ jobs:
             --token-file "$CONF_DIR/cloud.admin" --other-token "$(cat "$CONF_DIR/cloud.other")" \
             --restart-cmd "conformance/adapters/state.sh restart cloud" \
             --json "$CONF_DIR/cloud.json"
-          STATE_TEST_PG="$DATABASE_URL" cargo test --release --locked postgres
+          STATE_TEST_PG="$DATABASE_URL" cargo test --release --locked -- postgres history_and_snapshots

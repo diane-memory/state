@@ -214,6 +214,25 @@ fn spans(d: &Dir, cfg: StoreCfg) {
     assert_eq!((again.replayed, json(&again)), (0, json(&e)));
 }
 
+/// A database that is behind by more than memory holds: nothing is forgotten before it is written.
+#[test]
+fn postgres_history_has_no_gap_while_the_log_is_behind() {
+    let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
+    let (d, ws) = (Dir::new("behind"), format!("behind-{}", now_ms()));
+    let e = Engine::open_cfg(&d.0, &StoreCfg::Postgres { url: url.clone(), workspace: ws.clone() }, false).unwrap();
+    // every write of this workspace waits for this row
+    let mut other = crate::store::pg_connect(&url).unwrap();
+    let mut held = other.transaction().unwrap();
+    held.execute("SELECT 1 FROM state_ws WHERE ws=$1 FOR UPDATE", &[&ws]).unwrap();
+    for _ in 0..42 {
+        e.commit("claude-1", None, (0..500).map(seen).collect()).unwrap();
+    }
+    let all = |e: &Engine| e.history_before(Seq::MAX / 2, 1_000_000).iter().map(|e| e.seq).eq((1..=e.version()).rev());
+    assert!(all(&e), "while the database is behind");
+    held.rollback().unwrap();
+    assert!(e.wait_durable(e.version(), 60_000) && all(&e), "and when it has caught up");
+}
+
 /// The dashboard's page stays readable, and small, on a log of months: old sessions are named but
 /// not listed, and thousands of leftovers are counted, with the newest at hand.
 #[test]
