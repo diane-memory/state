@@ -7,7 +7,7 @@ use crate::engine::Engine;
 use crate::git::git;
 use crate::index::hash_hex;
 use crate::index::path_of;
-use crate::model::Worktree;
+use crate::model::{now_ms, CommitRec, Ms, Worktree};
 use crate::words::quote;
 use std::path::Path;
 
@@ -79,7 +79,7 @@ fn differs(engine: &Engine, mine: &Worktree, other: &Worktree, res: &str) -> boo
     if other.dirty.iter().any(|d| d.path == rel) {
         return false;
     }
-    let Some(theirs) = version(engine, &other.path, res) else { return false };
+    let Some(theirs) = version(engine, &other.path, res) else { return changed(engine, other, rel) };
     let root = engine.real(&mine.path);
     let base = |with: &str| git(&root, &["merge-base", "HEAD", with]).map(|b| b.trim().to_string());
     let started = (!engine.remote).then(|| base(&other.head).or_else(|| base("@{upstream}"))).flatten();
@@ -88,6 +88,22 @@ fn differs(engine: &Engine, mine: &Worktree, other: &Worktree, res: &str) -> boo
         None => version(engine, &mine.path, res),
     };
     ours != Some(theirs)
+}
+
+/// A copy on another machine, whose files are not known here: whether what it committed of late
+/// changed the file. Rather yes than no when its commit was not told: a wait that ends too early
+/// can go on, one that misses the push it was for cannot.
+fn changed(engine: &Engine, other: &Worktree, rel: &str) -> bool {
+    const LATELY: Ms = 3_600_000;
+    if !engine.remote && Path::new(&engine.real(&other.path)).is_dir() {
+        return false; // it is on this machine, and the file is not in it
+    }
+    engine.read(|s| {
+        // (a rebase gives the commit another name, and nobody tells of it again)
+        let told = s.commits.iter().any(|c| c.sha == other.head || c.worktree == other.path && c.subject == other.subject);
+        let on_file = |c: &CommitRec| c.worktree == other.path && now_ms() - c.ts < LATELY && c.files.iter().any(|f| f == rel);
+        !told || s.commits.iter().any(on_file)
+    })
 }
 
 /// The version of a file in a copy: read there when it is on this machine, else as its machine
