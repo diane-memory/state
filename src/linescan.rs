@@ -64,81 +64,66 @@ fn js_exports(content: &str) -> BTreeSet<String> {
     let mut i = 0;
     while i < lines.len() {
         let t = lines[i].trim_start();
-        if !t.starts_with("export ") {
+        let starts = |what: &[&str]| what.iter().any(|p| t.starts_with(p));
+        let (line, read) = if !t.starts_with("export ") {
             i += 1;
             continue;
-        }
-        let is_block = ["export interface ", "export type ", "export enum ", "export declare ", "export const enum "]
-            .iter()
-            .any(|p| t.starts_with(p));
-        if is_block {
-            let mut acc = String::new();
-            let mut depth = 0;
-            let mut j = i;
-            loop {
-                let l = clean(lines[j]);
-                depth += brace_delta(&l);
-                if !acc.is_empty() && !l.is_empty() {
-                    // keep member separators so field-level diffs stay readable
-                    if acc.ends_with('{') || l.starts_with('}') || acc.ends_with(['|', '&', '=', '(', '<']) {
-                        acc.push(' ');
-                    } else {
-                        acc.push_str("; ");
-                    }
-                }
-                acc.push_str(&l);
-                j += 1;
-                let done = depth <= 0 && (acc.contains('{') || acc.ends_with(';') || !lines[j - 1].trim_end().ends_with(['=', '|', '&', '<', ',']));
-                if done || j >= lines.len() || j - i > 80 {
-                    break;
-                }
-            }
-            out.insert(rx().ws.replace_all(&acc, " ").to_string());
-            i = j;
-            continue;
-        }
-        if t.starts_with("export class ") || t.starts_with("export abstract class ") || t.starts_with("export default class") {
-            let head = clean(t);
-            out.insert(head.split('{').next().unwrap_or("").trim().to_string());
-            i += 1;
-            continue;
-        }
-        if t.contains("function") || t.contains("=>") || (t.starts_with("export const ") && t.contains("= (")) || t.contains("= async") {
-            // signature: accumulate until the body starts
-            let mut acc = String::new();
-            let mut j = i;
-            loop {
-                let l = clean(lines[j]);
-                if !acc.is_empty() {
-                    acc.push(' ');
-                }
-                acc.push_str(&l);
-                j += 1;
-                if acc.contains("=>") || acc.contains(") {") || acc.ends_with('{') || acc.contains("): ") && acc.contains('{') || j >= lines.len() || j - i > 20 {
-                    break;
-                }
-            }
-            let sig = if let Some(k) = acc.find("=>") {
-                acc[..k].to_string()
-            } else {
-                // cut at the body brace that follows the parameter list
-                let close = acc.rfind(')').unwrap_or(0);
-                match acc[close..].find('{') {
-                    Some(k) => acc[..close + k].to_string(),
-                    None => acc.clone(),
-                }
-            };
-            out.insert(rx().ws.replace_all(sig.trim(), " ").trim().to_string());
-            i = j;
-            continue;
-        }
-        // export const X = ... / export default ... / export { a, b }
-        let l = clean(t);
-        let name = l.split('=').next().unwrap_or(&l).trim().to_string();
-        out.insert(name);
-        i += 1;
+        } else if starts(&["export interface ", "export type ", "export enum ", "export declare ", "export const enum "]) {
+            js_block(&lines[i..])
+        } else if starts(&["export class ", "export abstract class ", "export default class"]) {
+            (clean(t).split('{').next().unwrap_or("").trim().to_string(), 1)
+        } else if t.contains("function") || t.contains("=>") || (t.starts_with("export const ") && t.contains("= (")) || t.contains("= async") {
+            js_signature(&lines[i..])
+        } else {
+            // export const X = ... / export default ... / export { a, b }
+            let l = clean(t);
+            (l.split('=').next().unwrap_or(&l).trim().to_string(), 1)
+        };
+        out.insert(line);
+        i += read;
     }
     out
+}
+
+/// A type with its members on one line, and how many lines it took.
+fn js_block(lines: &[&str]) -> (String, usize) {
+    let mut acc = String::new();
+    let mut depth = 0;
+    for (n, line) in lines.iter().enumerate() {
+        let l = clean(line);
+        depth += brace_delta(&l);
+        if !acc.is_empty() && !l.is_empty() {
+            // keep member separators so field-level diffs stay readable
+            let joined = acc.ends_with(['{', '|', '&', '=', '(', '<']) || l.starts_with('}');
+            acc.push_str(if joined { " " } else { "; " });
+        }
+        acc.push_str(&l);
+        let done = depth <= 0 && (acc.contains('{') || acc.ends_with(';') || !line.trim_end().ends_with(['=', '|', '&', '<', ',']));
+        if done || n + 1 == lines.len() || n + 1 > 80 {
+            return (rx().ws.replace_all(&acc, " ").to_string(), n + 1);
+        }
+    }
+    (acc, lines.len())
+}
+
+/// A function up to where its body starts, and how many lines that took.
+fn js_signature(lines: &[&str]) -> (String, usize) {
+    let mut acc = String::new();
+    let mut read = 0;
+    for line in lines.iter().take(21) {
+        if !acc.is_empty() {
+            acc.push(' ');
+        }
+        acc.push_str(&clean(line));
+        read += 1;
+        if acc.contains("=>") || acc.contains(") {") || acc.ends_with('{') || acc.contains("): ") && acc.contains('{') {
+            break;
+        }
+    }
+    // cut at the arrow, or at the body brace that follows the parameter list
+    let close = acc.rfind(')').unwrap_or(0);
+    let end = acc.find("=>").or_else(|| acc[close..].find('{').map(|k| close + k)).unwrap_or(acc.len());
+    (rx().ws.replace_all(acc[..end].trim(), " ").to_string(), read)
 }
 
 fn py_exports(content: &str) -> BTreeSet<String> {
