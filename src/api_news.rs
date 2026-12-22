@@ -15,100 +15,18 @@ use std::collections::{BTreeMap, BTreeSet};
 /// it may be outdated, and what it takes back of a change is taken back for who heard of it.
 pub fn changed(s: &State, idx: &Index, ev: &Event, out: &mut Vec<Body>) {
     let Body::ContractChanged { agent, resource, contract, worktree, removed, added, exports } = &ev.body else { return };
-    let now = ev.ts;
     let Some(cc) = s.contract_changes.get(resource) else { return };
-    let by = agent.as_deref().unwrap_or("someone");
-    let me = s.agent_label(by);
-    // an edit that took out what someone else had just added there: whoever made it can put
-    // it back at once (a family is no exception: nobody meant to lose the work)
-    for (who, what, at) in worktree.as_ref().map(|w| taken_out(s, by, resource, w, removed, exports)).unwrap_or_default() {
-        let what: Vec<String> = what.iter().map(|w| code(w, 90)).collect();
-        let (what, file, refs, key) = (few(&what), short(resource), vec![resource.clone()], format!("lost:{resource}"));
-        if agent.is_some() {
-            out.push(notify(by, "lost_work", "high", format!("Your edit of {file} took out {what}, which {} added there {} and nobody has committed. If that was not meant, put it back.", s.agent_label(&who), ago(now - at)), refs.clone(), key.clone()));
-        }
-        if live(s, &who) {
-            out.push(notify(&who, "lost_work", "warn", format!("{me}'s edit of {file} took out {what}, which you added there and had not committed.{}", if agent.is_some() { " They were told." } else { "" }), refs, key));
-        }
+    if let Some(w) = worktree {
+        lost_work(s, ev.ts, agent.as_deref(), resource, w, removed, exports, out);
     }
-    let mut affected: BTreeMap<String, (String, String, &'static str)> = BTreeMap::new(); // agent -> (dependent, via, how)
     let taken = cc.taken_back();
     let gone: Vec<String> = cc.removed.iter().chain(taken.iter().map(|(_, l)| l)).cloned().collect();
-    let mut deps: BTreeSet<(String, String)> = idx.dependents_of_change(resource, &gone, &cc.added).into_iter().map(|d| (d.resource, d.via)).collect();
-    for e in &s.edges {
-        if e.to == *resource && (e.rel == "depends_on" || e.rel == "uses") {
-            deps.insert((e.from.clone(), "declared".into()));
-        }
-    }
-    // agents who said they will work on an API this change is about
-    let at = idx.mounted_at(resource);
-    for p in gone.iter().chain(&cc.added).filter_map(|l| crate::contracts::route_path(l)) {
-        for api in at.iter().map(|q| crate::syntax::join_route(q, p)) {
-            deps.insert((crate::index::api_res(&api), format!("serves {api}")));
-        }
-    }
-    // per agent keep the strongest link: a file they edit beats a claim, a plan, a read;
-    // a concrete file beats an API they only mentioned, and of two files they only read the
-    // changed one says more
-    let rank = |d: &str, how: &str| -> u8 {
-        let h = match how {
-            "edits" => 0,
-            "claims" => 1,
-            "plans to change" => 2,
-            _ if d == resource => 3,
-            _ => 4,
-        };
-        h * 2 + if d.starts_with("file:") { 0 } else { 1 }
-    };
-    // every agent's link through each dependent and through the file itself; it is linked
-    // to the change when `routing::reaches` says so, through its strongest link
-    let mut links: BTreeMap<String, (Vec<(&String, &String, &'static str)>, &'static str)> = BTreeMap::new();
-    for (d, via) in &deps {
-        for (a, how) in agents_on(s, d, now - OVERLAP_WINDOW, now) {
-            links.entry(a).or_default().0.push((d, via, how));
-        }
-    }
-    for (a, how) in agents_on(s, resource, now - OVERLAP_WINDOW, now) {
-        links.entry(a).or_default().1 = how;
-    }
-    let itself = "self".to_string();
-    let mut vias: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for (a, (through, file_how)) in &links {
-        vias.insert(a.clone(), through.iter().map(|(_, via, _)| via.as_str()).chain((!file_how.is_empty()).then_some("self")).collect());
-    }
-    for (a, (through, file_how)) in links {
-        let same = same_copy(s, cc, &a);
-        let dep_hows: Vec<&str> = through.iter().map(|(_, _, how)| *how).collect();
-        if !crate::routing::reaches(&dep_hows, file_how, same) {
-            continue;
-        }
-        // the author's session and its subagents made the change (those in the same copy)
-        let place = s.agents.get(&a).and_then(|x| x.worktree.as_ref());
-        if agent.as_deref().is_some_and(|b| one_party(s, b, cc.worktree.as_ref(), &a, place)) {
-            continue;
-        }
-        // of the files that depend on it, the strongest link that uses what changed, if any
-        let mut through = through;
-        through.sort_by_key(|(d, _, how)| rank(d, how));
-        let own = (!file_how.is_empty() && crate::routing::offered_for_the_file(file_how, same) && !keeps(s, &a, resource, file_how, same)).then_some((resource, &itself, file_how));
-        let asks = if through.len() + own.iter().len() > 1 {
-            let (removed, added) = news_to(s, idx, resource, cc, &a, cc.heard_up_to(&a));
-            crate::contracts::asks(&removed, &added, &cc.exports)
-        } else {
-            vec![]
-        };
-        let uses = |(d, via, _): &&(&String, &String, &str)| !asked_of(s, idx, resource, d, via, &a, asks.clone(), &cc.exports).is_empty();
-        // (one that uses nothing of it says nothing to whoever works on the changed file too)
-        let dep = through.iter().find(uses).or(through.first().filter(|_| own.is_none() || asks.is_empty())).copied();
-        if let Some((d, via, how)) = dep.into_iter().chain(own).min_by_key(|(d, _, how)| rank(d, how)) {
-            affected.insert(a, (d.clone(), via.clone(), how));
-        }
-    }
+    let deps = dependents(s, idx, resource, &gone, &cc.added);
+    let linked = linked(s, idx, ev.ts, resource, cc, &deps);
     let mut told = Vec::new();
-    for (a, (d, via, how)) in &affected {
+    for (a, l) in &linked {
         let before = out.len();
-        let vias: Vec<&str> = std::iter::once(via.as_str()).chain(vias.remove(a).unwrap_or_default()).collect();
-        contract_notice(s, idx, resource, cc, &Link { agent: a, dep: d, vias: &vias, how }, out);
+        contract_notice(s, idx, resource, cc, &Link { agent: a, dep: l.dep, vias: &l.vias, how: l.how }, out);
         if out[before..].iter().any(|b| matches!(b, Body::Notified { n } if n.kind == "contract_changed" && n.severity != "info")) {
             told.push(s.agent_label(a));
         }
@@ -122,26 +40,117 @@ pub fn changed(s: &State, idx: &Index, ev: &Event, out: &mut Vec<Body>) {
         let came = |l: &String| c.since.get(l).copied().unwrap_or(0);
         taken_back(s, idx, resource, c, taken.map(|l| (came(&l), l)).collect(), exports, out);
     }
-    if let Some(by) = agent {
-        if !told.is_empty() {
-            out.push(notify(by, "impact", "info", format!("Your change to {} affects {}: they will be told.", short(resource), few(&told)), vec![resource.clone()], format!("impact:{resource}")));
+    if let Some(by) = agent.as_ref().filter(|_| !told.is_empty()) {
+        out.push(notify(by, "impact", "info", format!("Your change to {} affects {}: they will be told.", short(resource), few(&told)), vec![resource.clone()], format!("impact:{resource}")));
+    }
+    outdated_notes(s, agent.as_deref(), resource, contract, linked.keys(), out);
+}
+
+/// An edit that took out what someone else had just added there: whoever made it can put it back at
+/// once (a family is no exception: nobody meant to lose the work).
+#[allow(clippy::too_many_arguments)]
+fn lost_work(s: &State, now: Ms, agent: Option<&str>, resource: &String, place: &str, removed: &[String], exports: &[String], out: &mut Vec<Body>) {
+    let by = agent.unwrap_or("someone");
+    for (who, what, at) in taken_out(s, by, resource, place, removed, exports) {
+        let what: Vec<String> = what.iter().map(|w| code(w, 90)).collect();
+        let (what, file, refs, key) = (few(&what), short(resource), vec![resource.clone()], format!("lost:{resource}"));
+        if agent.is_some() {
+            out.push(notify(by, "lost_work", "high", format!("Your edit of {file} took out {what}, which {} added there {} and nobody has committed. If that was not meant, put it back.", s.agent_label(&who), ago(now - at)), refs.clone(), key.clone()));
+        }
+        if live(s, &who) {
+            out.push(notify(&who, "lost_work", "warn", format!("{}'s edit of {file} took out {what}, which you added there and had not committed.{}", s.agent_label(by), if agent.is_some() { " They were told." } else { "" }), refs, key));
         }
     }
-    // knowledge anchored to the old contract is now an outdated assumption
-    for m in s.memories.values() {
-        if m.status != "active" {
+}
+
+/// What depends on `resource` through the lines `gone` and `added` of its API, and how: files, and the
+/// API paths it serves, which agents may have said they will work on.
+fn dependents(s: &State, idx: &Index, resource: &str, gone: &[String], added: &[String]) -> BTreeSet<(String, String)> {
+    let mut deps: BTreeSet<(String, String)> = idx.dependents_of_change(resource, gone, added).into_iter().map(|d| (d.resource, d.via)).collect();
+    let declared = s.edges.iter().filter(|e| e.to == *resource && (e.rel == "depends_on" || e.rel == "uses"));
+    deps.extend(declared.map(|e| (e.from.clone(), "declared".into())));
+    let at = idx.mounted_at(resource);
+    for p in gone.iter().chain(added).filter_map(|l| crate::contracts::route_path(l)) {
+        for api in at.iter().map(|q| crate::syntax::join_route(q, p)) {
+            deps.insert((crate::index::api_res(&api), format!("serves {api}")));
+        }
+    }
+    deps
+}
+
+/// The strongest link of an agent to a change, and all the ways it is linked, that one first.
+struct Strongest<'a> {
+    dep: &'a str,
+    how: &'static str,
+    vias: Vec<&'a str>,
+}
+
+/// The agents that the change `cc` of `resource` concerns (`routing::reaches`), each with its strongest
+/// link through one of `deps` or through the file itself: a file they edit beats a claim, a plan, a
+/// read; a concrete file beats an API they only mentioned, and of two files they only read the changed
+/// one says more.
+fn linked<'a>(s: &State, idx: &Index, now: Ms, resource: &'a str, cc: &ContractChange, deps: &'a BTreeSet<(String, String)>) -> BTreeMap<String, Strongest<'a>> {
+    let rank = |d: &str, how: &str| -> u8 {
+        let h = match how {
+            "edits" => 0,
+            "claims" => 1,
+            "plans to change" => 2,
+            _ if d == resource => 3,
+            _ => 4,
+        };
+        h * 2 + if d.starts_with("file:") { 0 } else { 1 }
+    };
+    // (dependent, via, how) for each dependent an agent is on, and how it is on the file itself
+    type Links<'a> = (Vec<(&'a str, &'a str, &'static str)>, &'static str);
+    let mut links: BTreeMap<String, Links> = BTreeMap::new();
+    for (d, via) in deps {
+        for (a, how) in agents_on(s, d, now - OVERLAP_WINDOW, now) {
+            links.entry(a).or_default().0.push((d, via, how));
+        }
+    }
+    for (a, how) in agents_on(s, resource, now - OVERLAP_WINDOW, now) {
+        links.entry(a).or_default().1 = how;
+    }
+    let mut out = BTreeMap::new();
+    for (a, (mut through, file_how)) in links {
+        let same = same_copy(s, cc, &a);
+        let dep_hows: Vec<&str> = through.iter().map(|(_, _, how)| *how).collect();
+        // the author's session and its subagents made the change (those in the same copy)
+        let place = s.agents.get(&a).and_then(|x| x.worktree.as_ref());
+        let its_own = cc.agent.as_deref().is_some_and(|b| one_party(s, b, cc.worktree.as_ref(), &a, place));
+        if its_own || !crate::routing::reaches(&dep_hows, file_how, same) {
             continue;
         }
-        let hit = m.anchors.iter().any(|a| a.resource == *resource && a.contract.is_some() && a.contract != *contract);
-        if hit {
-            out.push(Body::MemoryStatus { id: m.id.clone(), status: "stale".into(), reason: format!("{me} changed the public API of {}", short(resource)), anchors: None });
-            let mut to: BTreeSet<&String> = m.provenance.iter().collect();
-            to.extend(affected.keys());
-            for p in to {
-                if live(s, p) && Some(p) != agent.as_ref() {
-                    out.push(notify(p, "memory_stale", "info", format!("Note {} may be outdated: {me} changed {}. Check it before relying on it.", quote(&m.title), short(resource)), vec![m.id.clone()], format!("mstale:{}", m.id)));
-                }
-            }
+        let vias: Vec<&str> = through.iter().map(|(_, via, _)| *via).chain((!file_how.is_empty()).then_some("self")).collect();
+        let own = (!file_how.is_empty() && crate::routing::offered_for_the_file(file_how, same) && !keeps(s, &a, resource, file_how, same)).then_some((resource, "self", file_how));
+        let asks = if through.len() + own.iter().len() > 1 {
+            let (removed, added) = news_to(s, idx, resource, cc, &a, cc.heard_up_to(&a));
+            crate::contracts::asks(&removed, &added, &cc.exports)
+        } else {
+            vec![]
+        };
+        // of the files that depend on it, the strongest link that uses what changed, if any (one that
+        // uses nothing of it says nothing to whoever works on the changed file too)
+        through.sort_by_key(|(d, _, how)| rank(d, how));
+        let uses = |(d, via, _): &&(&str, &str, &str)| !asked_of(s, idx, resource, d, via, &a, asks.clone(), &cc.exports).is_empty();
+        let dep = through.iter().find(uses).or(through.first().filter(|_| own.is_none() || asks.is_empty())).copied();
+        if let Some((dep, via, how)) = dep.into_iter().chain(own).min_by_key(|(d, _, how)| rank(d, how)) {
+            out.insert(a, Strongest { dep, how, vias: std::iter::once(via).chain(vias).collect() });
+        }
+    }
+    out
+}
+
+/// Notes anchored to the API as it was may be wrong now: who wrote one, and who is `linked` to the
+/// change, hears so.
+fn outdated_notes<'a>(s: &'a State, by: Option<&str>, resource: &str, contract: &Option<String>, linked: impl Iterator<Item = &'a String> + Clone, out: &mut Vec<Body>) {
+    let me = s.agent_label(by.unwrap_or("someone"));
+    let hit = |m: &&Memory| m.status == "active" && m.anchors.iter().any(|a| a.resource == resource && a.contract.is_some() && a.contract != *contract);
+    for m in s.memories.values().filter(hit) {
+        out.push(Body::MemoryStatus { id: m.id.clone(), status: "stale".into(), reason: format!("{me} changed the public API of {}", short(resource)), anchors: None });
+        let to: BTreeSet<&String> = m.provenance.iter().chain(linked.clone()).collect();
+        for p in to.into_iter().filter(|p| live(s, p) && Some(p.as_str()) != by) {
+            out.push(notify(p, "memory_stale", "info", format!("Note {} may be outdated: {me} changed {}. Check it before relying on it.", quote(&m.title), short(resource)), vec![m.id.clone()], format!("mstale:{}", m.id)));
         }
     }
 }
