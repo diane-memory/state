@@ -631,6 +631,9 @@ pub struct Worktree {
     /// uncommitted files that `dirty` does not list: untracked ones no agent touched, past a limit
     #[serde(default, skip_serializing_if = "none")]
     pub more: u32,
+    /// the last tests and builds here that say something about a commit (`broken.rs`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<Run>,
     /// it was removed: the row leaves the state (never set on a row of the state itself)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
@@ -648,6 +651,26 @@ pub struct Trial {
     /// when the last of them started to collide
     #[serde(default)]
     pub since: Ms,
+}
+
+/// A command that tests or builds the code, run in a worktree: how it went at which commit.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    /// the command itself: no redirection, timeout or variables; `cd web && npm test` below the root
+    pub command: String,
+    pub commit: String,
+    pub ok: bool,
+    /// it passed with changes that are not committed yet
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    /// the first line of the error; empty: none was seen, or it is kept on its machine
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    pub by: String,
+    pub ts: Ms,
+    /// of one that passed: the commits in its history where it had failed
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mends: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -168,13 +168,16 @@ For a connected repository, the edge sends:
   only files the cloud does not know are described.
 - **Git state:** worktree status (branches, changed files, ahead/behind) and commit records
   (sha, branch, subject line, author, time, files).
+- **Tests and builds that say something about a commit:** the program and what it was asked for
+  (`cargo test`), the commit, whether it passed, and by whom. Its other arguments and the first
+  line of its error go as fingerprints.
 - **Each prompt's goal:** the first non-empty line of the prompt, clipped to 240 characters (or
   the first line of a task file such as `TASK.md` the prompt points to), as the agent's stated
   intention. The rest of the prompt never goes: State on one machine keeps up to 700 characters of
   it (redacted; the first prompt and the last two of a session) for the briefing of the next
   session in the same folder, and a machine connected to a cloud workspace keeps none.
 - **Plan items** (the steps of Claude Code's task list or Codex's plan), clipped to 140 characters each.
-- **Which files** each step read or wrote. Shell commands, search patterns and tool errors stay
+- **Which files** each step read or wrote. Other shell commands, search patterns and tool errors stay
   in the machine's own trace log and do not go through the edge. They reach a server only when
   an agent sends its hooks straight to it, with no State on its machine (an agent in the cloud),
   and then after [redaction](#secrets-are-redacted).

@@ -187,6 +187,10 @@ pub struct Live {
     pub steps: HashMap<String, (String, Ms)>,
     /// the tool calls that ran lately: whose work a change on disk is
     pub ran: crate::steps::Steps,
+    /// worktree -> tests and builds that ran there since its last scan (see broken.rs)
+    pub checks: HashMap<String, Vec<crate::broken::Outcome>>,
+    /// folder and commit -> whether the folder's HEAD had that commit, and when HEAD had moved last
+    pub reach: HashMap<String, (Ms, bool)>,
     /// agent -> notices this machine gives it itself, connected to a cloud (which takes none from it)
     pub aside: HashMap<String, Vec<Notification>>,
     /// machine -> when its edge last asked for news (cloud)

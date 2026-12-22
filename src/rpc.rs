@@ -293,8 +293,10 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let agent = caller(engine, p)?;
             let text = req(p, "text")?.to_string();
             let resources = res_list(engine, &agent, p, "resources");
+            let mut about = knowledge::about(engine, &agent, &resources);
+            about.extend(engine.read(|s| crate::broken::also_on_it(s, &agent, &text)));
             engine.commit(&agent, None, vec![Body::Intention { agent: agent.clone(), text, resources: resources.clone(), source: "declared".into(), plan: vec![] }])?;
-            Ok(json!({"ok": true, "notes": pending_text(engine, &agent), "about": knowledge::about(engine, &agent, &resources)}))
+            Ok(json!({"ok": true, "notes": pending_text(engine, &agent), "about": about}))
         }
         "claim.acquire" => claim_acquire(engine, p),
         "claim.release" => claim_release(engine, p),

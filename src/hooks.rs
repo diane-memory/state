@@ -995,6 +995,9 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             crate::callers::bury(engine);
             crate::knowledge::forget(engine, &agent);
             context = briefing(engine, &agent, met.as_ref());
+            if let Some(news) = info.as_ref().filter(|_| !hold).and_then(|i| crate::broken::news(engine, &agent, i, None)) {
+                context = format!("{context}\n[state] {news}");
+            }
         }
         "UserPromptSubmit" => {
             let prompt = s(&v, "prompt");
@@ -1111,6 +1114,13 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         "PostToolUse" => {
             engine.live.lock().unwrap().ran.end(&agent, s(&v, "tool_use_id"), now_ms());
             let mut seen: git::Held = vec![];
+            let command = shell_command(&input);
+            let checked = command.as_ref().and_then(|c| crate::broken::outcome(engine, &agent, c, &cwd, &input, &resp));
+            if let Some(o) = &checked {
+                // (the scan knows whether anything was changed there)
+                engine.live.lock().unwrap().checks.entry(o.at.toplevel.clone()).or_default().push(o.clone());
+                engine.request_scan(&o.at.toplevel);
+            }
             if let Some(i) = &info {
                 // (a call that failed read and wrote no file)
                 let named = paths.iter().filter(|_| !failed_call).map(|(p, w)| (p.clone(), *w));
@@ -1146,7 +1156,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             }
             if !hold {
                 context = deliver_for(engine, &agent, 4, Some(&focus));
-                let command = shell_command(&input).unwrap_or_default();
+                let command = command.unwrap_or_default();
                 let note = if let Some(place) = failure.as_ref().and_then(|_| code_run(engine, &command, &cwd)) {
                     // tests that fail in a shared folder may fail for what the others have half done
                     unfinished_note(engine, &agent, &place, "failure").map(|n| format!("{n} They may be why this failed."))
@@ -1154,7 +1164,10 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                     // (an agent whose CLI shows nothing before a call hears it here)
                     git_work(engine, &command, &cwd).filter(|(verb, _)| verb == "status" || verb == "add").and_then(|(_, place)| commit_note(engine, &agent, &place))
                 };
-                if let Some(note) = note {
+                // a command may have moved HEAD to a commit that is broken, or found it broken
+                let at = checked.as_ref().map(|o| &o.at).or(info.as_ref()).filter(|_| !command.is_empty());
+                let broken = at.and_then(|i| crate::broken::news(engine, &agent, i, checked.as_ref()));
+                for note in broken.into_iter().chain(note) {
                     context = format!("{context}{}[state] {note}", if context.is_empty() { "" } else { "\n" });
                 }
             }
@@ -1224,7 +1237,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
 }
 
 /// The commands of a shell line, each with the folder it runs in (`cd ../shop && npm test`).
-fn commands_in(cmd: &str, cwd: &str) -> Vec<(std::path::PathBuf, Vec<String>)> {
+pub(crate) fn commands_in(cmd: &str, cwd: &str) -> Vec<(std::path::PathBuf, Vec<String>)> {
     let mut dir = std::path::PathBuf::from(cwd);
     let mut out = Vec::new();
     for seg in shell_segments(&strip_heredocs(cmd)) {
@@ -1259,14 +1272,19 @@ fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
     None
 }
 
+/// A command that runs the project's code or checks it, from the program on (`CI=1 timeout -k 5 60
+/// npm test` is `npm test`).
+pub(crate) fn runs_code(seg: &[String]) -> Option<&[String]> {
+    const RUN: &[&str] = &["npm", "npx", "pnpm", "yarn", "bun", "deno", "node", "tsc", "jest", "vitest", "cargo", "go", "make", "just", "pytest", "python", "python3", "tox", "uv", "ruff", "mypy", "mvn", "gradle", "gradlew", "dotnet", "rspec", "rake", "bundle", "mix", "phpunit", "swift", "zig", "ctest", "bazel"];
+    let before = |w: &str| w.contains('=') || w.starts_with('-') || w.starts_with(|c: char| c.is_ascii_digit()) || matches!(w, "timeout" | "time" | "env" | "nice");
+    let at = seg.iter().position(|w| !before(w))?;
+    RUN.contains(&seg[at].rsplit('/').next().unwrap_or(&seg[at])).then(|| &seg[at..])
+}
+
 /// The folder where a command runs the project's code or checks it, so that it can fail for what
 /// is in it.
 fn code_run(engine: &Engine, cmd: &str, cwd: &str) -> Option<String> {
-    const RUN: &[&str] = &["npm", "npx", "pnpm", "yarn", "bun", "deno", "node", "tsc", "jest", "vitest", "cargo", "go", "make", "just", "pytest", "python", "python3", "tox", "uv", "ruff", "mypy", "mvn", "gradle", "gradlew", "dotnet", "rspec", "rake", "bundle", "mix", "phpunit", "swift", "zig", "ctest", "bazel"];
-    // (`CI=1 timeout -k 5 60 npm test`)
-    let before = |w: &str| w.contains('=') || w.starts_with('-') || w.starts_with(|c: char| c.is_ascii_digit()) || matches!(w, "timeout" | "time" | "env" | "nice");
-    let runs = |seg: &[String]| seg.iter().find(|w| !before(w)).is_some_and(|w| RUN.contains(&w.rsplit('/').next().unwrap_or(w)));
-    let (dir, _) = commands_in(cmd, cwd).into_iter().find(|(_, seg)| runs(seg))?;
+    let (dir, _) = commands_in(cmd, cwd).into_iter().find(|(_, seg)| runs_code(seg).is_some())?;
     Some(engine.git_info(&dir.to_string_lossy())?.toplevel)
 }
 

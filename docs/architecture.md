@@ -60,6 +60,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `steps.rs` | whose work a change on disk is: when each session's commands ran, and what fits a file or a commit made then |
 | `under.rs` | what a pull, a merge or a checkout replaced under the other sessions of a shared folder |
 | `overlap.rs` | several agents changing one file: whose copy still has an open change, and what that means in one folder, on one branch, on several |
+| `broken.rs` | which commit does not build or pass its tests, from runs in folders with nothing uncommitted: who is told, who is on it, where it passed again |
 | `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
 | `rpc.rs` | internal API shared by HTTP, MCP, and CLI |
@@ -77,6 +78,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | write to a file that another agent changed recently and has not committed (in the same folder) or merged and pushed (elsewhere) | `overlap` conflict, notify both, each told how the other's copy relates to its own: the same file in this folder, a copy of the same branch to pull, another branch to merge. It closes by itself, without news, when at most one copy still has a change |
 | an edit that takes out an export another agent (a sibling subagent too) added in the same folder and had not committed | the one who edited is told to put it back if that was not meant (`[act]`), the one who added it that it is gone |
 | a git command that takes or throws away what is in a folder, or a failed test there | the agent is told which uncommitted files there others changed, and who |
+| a test or a build fails in a folder with nothing uncommitted | each agent whose folder has that commit is told once, at its next shell command: which command failed, at which commit, for whom, since when, with which error, and who said it is on it. Those who met the failure themselves also hear where it passed again. A command that also passed at that commit is a flaky test or one machine's trouble: nobody is told |
 | write to a resource under another agent's exclusive claim | PreToolUse refuses it (`STATE_LOCKS=warn`: warns); a write that got through anyway (a script, a lagging replica) opens a `claim_violation` conflict and notifies both |
 | an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each |
 | a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |

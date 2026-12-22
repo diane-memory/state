@@ -726,6 +726,7 @@ pub(crate) struct WtScan {
     pub info: GitInfo,
     head: String,
     dirty: BTreeSet<String>,
+    runs: Vec<Run>,
 }
 
 fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
@@ -885,6 +886,12 @@ struct Move {
     verb: String,
     /// this move made the commit it leads to; otherwise HEAD went to one that was there
     made: bool,
+}
+
+/// When HEAD last moved in this worktree; None when git keeps no record of it.
+pub(crate) fn head_moved(root: &str) -> Option<Ms> {
+    let at = std::fs::metadata(git_dir(root)?.join("logs/HEAD")).ok()?.modified().ok()?;
+    Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as Ms)
 }
 
 /// How HEAD came from `old` to `new` in this worktree, the last move first. None when git keeps no
@@ -1195,6 +1202,7 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
     let (gone, there): (Vec<&String>, Vec<&String>) = check.iter().partition(|rel| std::fs::symlink_metadata(Path::new(&root).join(rel)).is_err());
     let (known, new): (Vec<&String>, Vec<&String>) = there.into_iter().partition(|rel| gone.is_empty() || engine.index.read().unwrap().get(&file_res(&w.info.repo, rel), &dir).is_some());
     let told = new.len() + gone.len();
+    let committed = moves.as_ref().is_some_and(|m| m.first().is_some_and(|m| m.made));
     // in a shared folder: what git replaced under the other sessions, and who had it do so
     let shared = moved && working_in(engine, &dir).iter().filter(|a| !a.is_subagent()).count() > 1;
     let mut replaced: Vec<crate::under::Replaced> = Vec::new();
@@ -1285,7 +1293,8 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
             (None, before) => before,
         }
     };
-    let rest = |o: &Worktree| o.head != head || o.branch != branch || o.more != more || (agent.is_some() && o.agent != agent) || o.ahead != ahead || o.behind != behind || o.base != base || o.upstream != upstream || o.unpushed != unpushed || o.unpulled != unpulled || o.trial != trial;
+    let runs = crate::broken::runs(engine, &w.info, &w.runs, &head, files.is_empty() && !git_op, committed);
+    let rest = |o: &Worktree| o.runs != runs || o.head != head || o.branch != branch || o.more != more || (agent.is_some() && o.agent != agent) || o.ahead != ahead || o.behind != behind || o.base != base || o.upstream != upstream || o.unpushed != unpushed || o.unpulled != unpulled || o.trial != trial;
     let changed = engine.read(|s| match s.worktrees.get(&dir) {
         // while someone types, the line counts of the same files are news once in a while
         Some(o) if o.dirty != dirty && now - o.updated < LINES_EVERY && o.dirty.iter().map(|f| (&f.path, &f.status)).eq(dirty.iter().map(|f| (&f.path, &f.status))) => rest(o),
@@ -1295,7 +1304,7 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
     if changed {
         // (with the machine's name, which stands before the path on an edge)
         let store = index::hash_hex(format!("{}{}", dir.strip_suffix(root.as_str()).unwrap_or(""), w.info.common).as_bytes());
-        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: started, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial, store, more, gone: false } });
+        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: started, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial, store, more, runs: runs.clone(), gone: false } });
     }
     if !record(bodies, seen) {
         return;
@@ -1304,6 +1313,7 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
         w.head = head;
         w.dirty = now_dirty;
     }
+    w.runs = runs;
     engine.metrics.git_scans.fetch_add(1, Relaxed);
     engine.metrics.git_scan_us.fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
 }
@@ -1317,7 +1327,8 @@ pub(crate) fn open_worktree(engine: &Engine, info: GitInfo) -> WtScan {
     }
     let head = engine.read(|s| s.worktrees.get(&info.toplevel).map(|w| w.head.clone())).unwrap_or_else(|| git(&info.root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default());
     let dirty = engine.read(|s| s.worktrees.get(&info.toplevel).map(|w| w.dirty.iter().map(|d| d.path.clone()).collect()).unwrap_or_default());
-    WtScan { info, head, dirty }
+    let runs = engine.read(|s| s.worktrees.get(&info.toplevel).map(|w| w.runs.clone())).unwrap_or_default();
+    WtScan { info, head, dirty, runs }
 }
 
 /// Opt-in (`STATE_GIT_FETCH=<seconds>`): fetch each project's remote now and then, so "behind

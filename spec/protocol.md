@@ -678,6 +678,16 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
   SHOULD get one notification of kind `replaced`, naming who moved it if known. Nobody else does:
   the change itself was reported where it was made. An edge, whose cloud takes no notifications
   from it, gives this one to its agents itself, with the answer to a hook.
+- **[HOOK-19]** A command that tests or builds the code and fails in a worktree with nothing
+  uncommitted (untracked files count) says something about the commit HEAD is at. A server that
+  sees it SHOULD record it (`runs` of the worktree) and tell each session of another family, with
+  the answer to the first shell step or session start where its own HEAD has that commit: the
+  command, the commit, who met it and when, the first line of the error, and who said it is on it.
+  A session hears of one break once, and that the command passed again once more, only if its own
+  run had failed, too. A server MUST NOT tell of a failure when the same command passed at the same
+  commit, before or after, nor when the exit status is a signal's, a timeout's or a missing
+  program's. What an edge appends of such a run MUST NOT hold the command's arguments or its error,
+  only fingerprints of them.
 
 ## 10. Edges
 

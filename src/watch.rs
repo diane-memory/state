@@ -453,7 +453,7 @@ pub(crate) fn gone(engine: &Engine, listed: &HashSet<String>, repos: &HashSet<St
                 let unlisted = repos.contains(&w.repo) && !listed.contains(&w.path);
                 unlisted || s.agents.values().filter(|a| a.worktree.as_deref() == Some(w.path.as_str())).map(|a| a.last_seen).fold(w.updated, Ms::max) < now - DAY
             })
-            .map(|w| Worktree { gone: true, dirty: vec![], more: 0, ahead: 0, unpushed: 0, trial: None, updated: now, ..w.clone() })
+            .map(|w| Worktree { gone: true, dirty: vec![], more: 0, ahead: 0, unpushed: 0, trial: None, runs: vec![], updated: now, ..w.clone() })
             .collect()
     })
 }

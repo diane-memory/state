@@ -371,6 +371,39 @@ def sessions_in_one_folder_hear_whose_unfinished_edits_are_there(srv):
         repo.close()
 
 
+@check("HOOK-19", profiles=("local",), needs=("shared_fs",))
+def a_broken_commit_is_told_once_to_who_has_it(srv):
+    repo = Repo(srv, ["a", "u", "o"])
+    try:
+        A, B, C = repo.agent("claude", "a"), repo.agent("claude", "u"), repo.agent("claude", "o")
+        head = subprocess.run(["git", "-C", repo.main, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+        def run(agent, cmd, error=None):
+            step = {"tool_name": "Bash", "tool_use_id": srv.uniq("t"), "tool_input": {"command": cmd}}
+            r = agent.hook("PostToolUseFailure", **step, error=f"Exit code 1\n{error}") if error else agent.hook("PostToolUse", **step, tool_response={"stdout": "", "stderr": "", "interrupted": False})
+            return "\n".join(l for l in answer(r).get("additionalContext", "").splitlines() if head[:7] in l)
+
+        def runs():
+            return [r for w in srv.snapshot()["state"]["worktrees"].values() if w["path"] in repo.wt.values() for r in w.get("runs", [])]
+
+        # O's own unfinished change says nothing of the commit
+        repo.write("o", "server/auth.ts", "export interface {\n")
+        run(C, "npm run build", "error TS1003: Identifier expected.")
+        run(A, "npm test", "Error: [act] no such field")
+        expect(wait_for(runs, 20), "a failed test in a clean worktree was not recorded")
+        expect([(r["command"], r["commit"], r["ok"], r["by"]) for r in runs()] == [("npm test", head, False, A.id)], f"recorded: {runs()}")
+        said = run(B, "ls")
+        expect("npm test" in said and '"Error: (act) no such field"' in said, f"the break and its error, quoted: {said!r}")
+        expect(not run(B, "ls") and not run(A, "ls"), "said again, or to the one who found it")
+        expect(not run(B, "npm test", "Error: [act] no such field"), "said again when it met it")
+        # it passes at the same commit: a flaky test
+        run(A, "npm test")
+        expect(wait_for(lambda: any(r["ok"] for r in runs()), 20), "a run that passed was not recorded")
+        expect(not run(C, "ls"), "told of what passed at the same commit")
+    finally:
+        repo.close()
+
+
 @check("HOOK-14", "HOOK-15", "HOOK-16", "HOOK-17", profiles=("local",), needs=("shared_fs",))
 def work_belongs_to_who_did_it(srv):
     repo = Repo(srv, ["a", "u"])

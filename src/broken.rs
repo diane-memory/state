@@ -1,0 +1,357 @@
+//! A commit whose build or tests fail. Tests that fail in a folder with nothing uncommitted say
+//! something about the commit it is at, and everyone who has that commit meets the same failure.
+//! What such runs gave is kept with the worktree (`Worktree::runs`); who hears of it is decided on
+//! the machine of the one who hears, where git knows what its HEAD contains. A command that also
+//! passed at the commit where it failed says nothing about the commit: a flaky test, or a machine
+//! that lacks something.
+
+use crate::engine::{Engine, OVERLAP_WINDOW};
+use crate::git::{git, head_moved, GitInfo};
+use crate::hooks::{commands_in, runs_code};
+use crate::model::*;
+use crate::overlap::ago;
+use crate::reactor::{clip, few};
+use crate::words::quote_to;
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+/// How many runs a worktree keeps.
+const KEPT: usize = 8;
+
+/// One command that tests or builds the code, as it just went.
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    pub agent: String,
+    /// where it ran
+    pub at: GitInfo,
+    pub command: String,
+    pub ok: bool,
+    pub error: String,
+    pub ts: Ms,
+}
+
+/// Words that say a command tests or builds the code.
+const CHECKS: &[&str] = &["test", "tests", "check", "build", "lint", "spec", "e2e", "conformance", "clippy", "compile", "typecheck", "tsc", "vet", "verify", "vitest", "jest", "pytest", "unittest", "mypy", "ruff", "rspec", "phpunit", "ctest", "tox"];
+/// Arguments that do not change what passes.
+const QUIET: &[&str] = &["-q", "--quiet", "-v", "--verbose", "--no-fail-fast"];
+
+/// The command, if it tests or builds the code, without what does not change its result.
+fn check(seg: &[String]) -> Option<String> {
+    let mut words = Vec::new();
+    let mut seg = runs_code(seg)?.iter();
+    while let Some(w) = seg.next() {
+        if w.contains(['>', '<']) {
+            seg.next();
+        } else {
+            words.push(w.as_str());
+        }
+    }
+    let says = |w: &&str| w.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|t| CHECKS.contains(&t));
+    // (code given on the command line is not the project's)
+    let inline = words.iter().skip(1).take(2).any(|w| matches!(*w, "-c" | "-e" | "-" | "-p"));
+    (!inline && words.iter().any(says)).then(|| crate::secrets::redact(&words.join(" ")))
+}
+
+/// Whether a line counts something that is not zero: `3 failed`.
+fn counts(l: &str, what: &[&str]) -> bool {
+    let words: Vec<&str> = l.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).collect();
+    words.windows(2).any(|w| what.contains(&w[1]) && w[0].parse::<u32>().is_ok_and(|n| n > 0))
+}
+
+fn fails(l: &str) -> bool {
+    const FAILED: &[&str] = &["error: could not compile", "error: test failed", "test result: FAILED", "FAILED (", "--- FAIL", "FAIL\t", "FAIL ", "npm ERR!", "npm error", "BUILD FAILED", "make: ***", "SyntaxError:"];
+    FAILED.iter().any(|f| l.starts_with(f)) || l.contains("error TS") || counts(l, &["failed", "failures"])
+}
+
+/// What the output says of the result, where the exit code is another command's (`npm test | tail`).
+fn verdict(command: &str, out: &str) -> Option<bool> {
+    let builds = !command.contains("test");
+    let passes = |l: &str| l == "OK" || l.starts_with("ok  ") || l.starts_with("test result: ok") || builds && l.starts_with("Finished ") || counts(l, &["passed"]);
+    if out.lines().any(|l| fails(l.trim())) {
+        return Some(false);
+    }
+    out.lines().any(|l| passes(l.trim())).then_some(true)
+}
+
+/// The line that says what went wrong, the same on every machine.
+fn error_line(out: &str, root: &str) -> String {
+    let tells = |l: &&str| !l.starts_with("warning") && (l.starts_with("error") || l.contains("Error:") || l.contains("error:") || l.contains("error[") || l.ends_with("FAILED") || l.contains("panicked at") || fails(l));
+    let lines = || out.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("Exit code "));
+    let line = lines().find(tells).or_else(|| lines().last()).unwrap_or("");
+    clip(&crate::secrets::redact(&line.replace(&format!("{root}/"), "")), 160)
+}
+
+/// What a shell step says about the code in the folder it ran in. None when it ran no test or
+/// build, or several, or when its result cannot be told.
+pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value, resp: &Value) -> Option<Outcome> {
+    let ran = commands_in(cmd, cwd);
+    let mut checks = ran.iter().enumerate().filter_map(|(i, (dir, seg))| Some((i, dir, check(seg)?)));
+    let (i, dir, command) = checks.next().filter(|_| checks.next().is_none())?;
+    let background = input["run_in_background"] == true || !resp["backgroundTaskId"].is_null() || cmd.trim_end().ends_with('&');
+    if background || resp["interrupted"] == true {
+        return None;
+    }
+    let text = |k: &str| resp[k].as_str().unwrap_or("");
+    let out = [resp.as_str().unwrap_or(""), text("error"), text("stdout"), text("stderr"), text("output")].join("\n");
+    let out = strip_colours(&out);
+    let said = ["exit_code", "exitCode"].iter().find_map(|k| resp[*k].as_i64().or(resp["metadata"][*k].as_i64()));
+    let exit = said.or_else(|| text("error").strip_prefix("Exit code ")?.lines().next()?.trim().parse().ok());
+    // (Claude Code tells of a command that failed in a hook of its own)
+    let exit = exit.or((resp["stdout"].is_string() && resp["error"].is_null()).then_some(0));
+    let last = i + 1 == ran.len();
+    let alone = ran.iter().enumerate().all(|(j, (_, seg))| i == j || matches!(seg[0].as_str(), "export" | "source" | "." | "set" | "echo"));
+    let ok = match exit {
+        // killed, timed out, not found: nothing the code did
+        Some(n) if !(0..124).contains(&n) => return None,
+        Some(0) if last => true,
+        Some(n) if n != 0 && last && alone => false,
+        _ => verdict(&command, &out)?,
+    };
+    let at = engine.git_info(&dir.to_string_lossy()).filter(|i| !i.root.is_empty())?;
+    let below = std::fs::canonicalize(dir).ok()?.strip_prefix(&at.root).ok()?.to_string_lossy().to_string();
+    let error = if ok { String::new() } else { error_line(&out, &at.root) };
+    // the machine's own trouble
+    const OWN: &[&str] = &["No space left", "Address already in use", "EADDRINUSE", "ECONNREFUSED", "Connection refused", "Permission denied", "command not found", ": not found", "Could not resolve host"];
+    if OWN.iter().any(|o| error.contains(o)) {
+        return None;
+    }
+    let (command, error) = if engine.edge.is_some() { sealed(&command, &error) } else { (command, error) };
+    let command = if below.is_empty() { command } else { format!("cd {below} && {command}") };
+    Some(Outcome { agent: agent.into(), at, command: clip(&command, 200), ok, error, ts: now_ms() })
+}
+
+/// What a machine tells its team of a command and its error: shell commands and errors stay on the
+/// machine (docs/security.md), so all but the program and the words State knows go as fingerprints,
+/// by which two reports of one failure are still known as one.
+fn sealed(command: &str, error: &str) -> (String, String) {
+    let print = |t: &str| format!("#{}", &crate::index::hash_hex(t.as_bytes())[..8]);
+    let known = |w: &str| CHECKS.contains(&w) || QUIET.contains(&w) || w == "run";
+    let words: Vec<String> = command.split(' ').enumerate().map(|(i, w)| if i == 0 { w.rsplit('/').next().unwrap_or(w).to_string() } else if known(w) { w.to_string() } else { print(w) }).collect();
+    (words.join(" "), if error.is_empty() { String::new() } else { print(error) })
+}
+
+/// Terminal colours (`ESC [ … m`) would hide what a line starts with.
+fn strip_colours(text: &str) -> String {
+    let mut parts = text.split("\u{1b}[");
+    let first = parts.next().unwrap_or("").to_string();
+    parts.fold(first, |out, p| out + p.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';').strip_prefix(['m', 'K']).unwrap_or(p))
+}
+
+/// The folder and the program, without its arguments.
+fn program(command: &str) -> &str {
+    let run = command.rfind("&& ").map(|i| i + 3).unwrap_or(0);
+    &command[..run + command[run..].find(' ').unwrap_or(command.len() - run)]
+}
+
+/// Whether `failed` passes too when `passed` does: the same command, or a wider one (`cargo test`
+/// for `cargo test cart`). Tests of a compiled language that pass were built.
+fn covers(passed: &str, failed: &str) -> bool {
+    if passed == failed {
+        return true;
+    }
+    let args = |c: &str| c[program(c).len()..].split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    let theirs = args(failed);
+    let built = matches!(program(failed).rsplit(' ').next(), Some("cargo" | "go" | "swift" | "zig" | "dotnet")) && theirs.iter().any(|w| w == "build" || w == "check");
+    program(passed) == program(failed) && args(passed).iter().all(|w| theirs.contains(w) || QUIET.contains(&w.as_str()) || built && w == "test")
+}
+
+fn known<'a>(s: &'a State, repo: &'a str) -> impl Iterator<Item = (&'a Worktree, &'a Run)> {
+    s.worktrees.values().filter(move |w| w.repo == repo).flat_map(|w| w.runs.iter().map(move |r| (w, r)))
+}
+
+/// Two reports of one break.
+fn same(a: &Run, b: &Run) -> bool {
+    a.commit == b.commit && a.command == b.command || !a.error.is_empty() && a.error == b.error
+}
+
+/// Whether the same command passed at the very commit where it failed, there or anywhere.
+fn either_way(s: &State, repo: &str, f: &Run) -> bool {
+    known(s, repo).any(|(_, r)| r.ok && !r.open && r.commit == f.commit && covers(&r.command, &f.command))
+}
+
+/// Where what failed has passed since, at a commit that has the one where it failed.
+fn mended<'a>(s: &'a State, repo: &'a str, f: &Run) -> Option<(&'a Worktree, &'a Run)> {
+    known(s, repo).find(|(_, r)| r.ok && !r.open && r.ts >= f.ts && covers(&r.command, &f.command) && known(s, repo).any(|(_, o)| !o.ok && same(o, f) && r.mends.contains(&o.commit)))
+}
+
+/// Whether the folder's HEAD has `commit`. Asked of git once, until HEAD moves.
+fn has(engine: &Engine, root: &str, commit: &str) -> bool {
+    let (key, moved) = (format!("{root}\u{1}{commit}"), head_moved(root));
+    let was = engine.live.lock().unwrap().reach.get(&key).copied();
+    if let Some((_, yes)) = was.filter(|(at, _)| Some(*at) == moved) {
+        return yes;
+    }
+    let yes = contains(root, "HEAD", commit);
+    if let Some(at) = moved {
+        let mut live = engine.live.lock().unwrap();
+        if live.reach.len() > 1000 {
+            live.reach.clear();
+        }
+        live.reach.insert(key, (at, yes));
+    }
+    yes
+}
+
+fn contains(root: &str, head: &str, commit: &str) -> bool {
+    head == commit || git(root, &["merge-base", "--is-ancestor", commit, head]).is_some()
+}
+
+/// The runs a worktree keeps after a scan that found it at `head`: those it had, and what ran there
+/// since. `clean`: nothing is uncommitted; `committed`: HEAD moved here by a commit made here.
+pub fn runs(engine: &Engine, at: &GitInfo, had: &[Run], head: &str, clean: bool, committed: bool) -> Vec<Run> {
+    let mut runs = had.to_vec();
+    // what passed before it was committed is in this commit
+    if clean && committed {
+        for r in runs.iter_mut().filter(|r| r.open) {
+            (r.open, r.commit) = (false, head.to_string());
+        }
+    }
+    let ran = engine.live.lock().unwrap().checks.remove(&at.toplevel);
+    for o in ran.unwrap_or_default() {
+        // (HEAD has left the commit it ran at)
+        if head.is_empty() || !clean && !o.ok || head_moved(&at.root).is_some_and(|t| t > o.ts) {
+            continue;
+        }
+        let mut run = Run { command: o.command, commit: head.to_string(), ok: o.ok, open: !clean, error: o.error, by: o.agent, ts: o.ts, mends: vec![] };
+        if run.ok {
+            let failed: BTreeSet<String> = engine.read(|s| known(s, &at.repo).filter(|(_, f)| !f.ok && covers(&run.command, &f.command) && mended(s, &at.repo, f).is_none()).map(|(_, f)| f.commit.clone()).collect());
+            run.mends = failed.into_iter().filter(|c| contains(&at.root, head, c)).collect();
+            // (changes that mend nothing are nobody's news)
+            if run.open && run.mends.is_empty() {
+                continue;
+            }
+        }
+        // again as before is no news: the first time says since when
+        let again = |r: &Run| r.ok == run.ok && r.command == run.command && if r.ok { r.commit == run.commit && r.open == run.open && r.mends == run.mends } else { same(r, &run) && engine.read(|s| mended(s, &at.repo, r).is_none()) };
+        if runs.iter().any(again) {
+            continue;
+        }
+        runs.retain(|r| r.ts > run.ts - OVERLAP_WINDOW && !(r.ok && run.ok && r.command == run.command));
+        runs.push(run);
+        let more = runs.len().saturating_sub(KEPT);
+        runs.drain(..more);
+    }
+    runs
+}
+
+/// A failure as one agent sees it.
+struct Broken {
+    run: Run,
+    /// its own family saw it
+    mine: bool,
+    /// the others who did, and since when
+    by: Vec<String>,
+    since: Ms,
+    /// where it passed again, and that in words
+    passed: Option<(String, String)>,
+    /// where the same command passed, perhaps at a commit that has this one
+    maybe: Vec<String>,
+    /// who has it in hand
+    hand: String,
+}
+
+fn seen_by(s: &State, repo: &str, agent: &str, now: Ms) -> Vec<Broken> {
+    let mut failed: Vec<&Run> = known(s, repo).map(|(_, r)| r).filter(|r| !r.ok && r.ts > now - OVERLAP_WINDOW).collect();
+    failed.sort_by_key(|r| r.ts);
+    let doubtful: Vec<&Run> = failed.iter().copied().filter(|f| either_way(s, repo, f)).collect();
+    let mut out = Vec::new();
+    for f in &failed {
+        if doubtful.iter().any(|d| same(d, f)) {
+            continue;
+        }
+        let (mine, others): (Vec<&Run>, Vec<&Run>) = failed.iter().filter(|o| same(o, f)).partition(|o| s.same_family(&o.by, agent));
+        let mut by: Vec<String> = Vec::new();
+        for o in &others {
+            let label = s.agent_label(&o.by);
+            if !by.contains(&label) {
+                by.push(label);
+            }
+        }
+        let passed = mended(s, repo, f);
+        if passed.is_some_and(|(_, r)| s.same_family(&r.by, agent)) {
+            continue;
+        }
+        let passed = passed.map(|(w, r)| {
+            let pushed = if w.head == r.commit && w.unpushed > 0 { ", not pushed yet" } else { "" };
+            (r.commit.clone(), format!("passed again for {} {}, at {}{pushed}", s.agent_label(&r.by), ago(now - r.ts), short(&r.commit)))
+        });
+        let maybe = known(s, repo).filter(|(_, r)| r.ok && !r.open && covers(&r.command, &f.command)).map(|(_, r)| r.commit.clone()).collect();
+        let fix = known(s, repo).find(|(w, r)| r.open && r.commit == w.head && r.mends.contains(&f.commit) && !s.same_family(&r.by, agent));
+        let fix = fix.map(|(_, r)| format!(" It passes for {} with changes not committed yet.", s.agent_label(&r.by)));
+        let hand = fix.or_else(|| on_it(s, agent, &f.commit).map(|w| format!(" {w}"))).unwrap_or_default();
+        out.push(Broken { run: (*f).clone(), mine: !mine.is_empty(), since: others.first().map(|o| o.ts).unwrap_or(f.ts), by, passed, maybe, hand });
+    }
+    out
+}
+
+fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(7)]
+}
+
+/// Who else says it is on a broken commit: it names it in what it announced, or in its task.
+fn on_it(s: &State, agent: &str, commit: &str) -> Option<String> {
+    let names = |t: &str| t.contains(short(commit));
+    let said = s.agents.values().filter(|a| a.status != "ended" && !s.same_family(&a.id, agent)).find_map(|a| {
+        let plan = a.intention.as_ref().filter(|i| i.source == "declared" && names(&i.text)).map(|i| (i.ts, &i.text));
+        let task = || s.tasks.values().find(|t| t.status == "claimed" && t.holder() == Some(&a.id) && (names(&t.title) || names(&t.detail))).map(|t| (t.taken.unwrap_or(t.updated), &t.title));
+        plan.or_else(task).map(|(ts, text)| (a, ts, text))
+    })?;
+    let (a, ts, text) = said;
+    Some(format!("{} said {} that it is on it: {}.", s.agent_label(&a.id), ago(now_ms() - ts), quote_to(text, 100)))
+}
+
+/// For an agent that announces it is on a broken commit: who already is.
+pub fn also_on_it(s: &State, agent: &str, text: &str) -> Vec<String> {
+    let commits: BTreeSet<&str> = s.worktrees.values().flat_map(|w| &w.runs).filter(|r| !r.ok && text.contains(short(&r.commit))).map(|r| r.commit.as_str()).collect();
+    commits.into_iter().filter_map(|c| Some(format!("commit {}: {}", short(c), on_it(s, agent, c)?))).collect()
+}
+
+/// What an agent whose folder is `at` has not heard yet of the broken commits its HEAD has: one
+/// line for a break, and one when it passed again if the agent met it itself. `ran`: the test or
+/// build that this step was.
+pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -> Option<String> {
+    let all = engine.read(|s| seen_by(s, &at.repo, agent, now_ms()));
+    let key = |what: &str, f: &Run| format!("{agent}\u{1}{what}\u{1}{}\u{1}{}", f.commit, program(&f.command));
+    let was = |what: &str, f: &Run| engine.live.lock().unwrap().warned.contains_key(&key(what, f));
+    let now = |what: &str, f: &Run| {
+        engine.live.lock().unwrap().warned.insert(key(what, f), now_ms());
+    };
+    let failed = ran.filter(|o| !o.ok);
+    let mut open: BTreeSet<&str> = BTreeSet::new();
+    let mut said = Vec::new();
+    for b in &all {
+        let f = &b.run;
+        // (what stayed on its machine: `sealed`)
+        let words: Vec<&str> = f.command.split(' ').map(|w| if w.starts_with('#') { "…" } else { w }).collect();
+        let (command, commit) = (quote_to(&words.join(" "), 100), short(&f.commit));
+        let error = if f.error.is_empty() || f.error.starts_with('#') { String::new() } else { format!(": {}", quote_to(&f.error, 160)) };
+        let failure = format!("{command} failed at commit {commit}, which you have, for {} {}, with nothing uncommitted{error}.", few(&b.by), ago(now_ms() - b.since));
+        if let Some((there, passed)) = &b.passed {
+            let again = failed.is_some_and(|o| !o.error.is_empty() && o.error == f.error);
+            let met = b.mine || was("met", f) || again;
+            if met && !was("passed", f) && has(engine, &at.root, &f.commit) && !has(engine, &at.root, there) {
+                now("passed", f);
+                let known = b.mine || was("told", f);
+                said.push(if known { format!("{command}, which failed at commit {commit}, {passed}.") } else { format!("{failure} It {passed}.") });
+            }
+            continue;
+        }
+        // one break at a time for a program: what fails after it may follow from it
+        if open.contains(program(&f.command)) || !has(engine, &at.root, &f.commit) {
+            continue;
+        }
+        if !b.mine && !was("told", f) {
+            if b.maybe.iter().any(|c| contains(&at.root, c, &f.commit)) {
+                continue;
+            }
+            now("told", f);
+            let nobody = || format!(" Nobody has said they are on it; naming {commit} in state_intend says that you are.");
+            said.push(format!("{failure}{}", if b.hand.is_empty() { nobody() } else { b.hand.clone() }));
+        }
+        if failed.is_some_and(|o| program(&o.command) == program(&f.command)) {
+            now("met", f);
+        }
+        open.insert(program(&f.command));
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}

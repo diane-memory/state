@@ -432,6 +432,45 @@
     "del"
    ]
   },
+  "Run": {
+   "type": "object",
+   "properties": {
+    "command": {
+     "type": "string"
+    },
+    "commit": {
+     "type": "string"
+    },
+    "ok": {
+     "type": "boolean"
+    },
+    "by": {
+     "type": "string"
+    },
+    "ts": {
+     "type": "integer"
+    },
+    "open": {
+     "type": "boolean"
+    },
+    "error": {
+     "type": "string"
+    },
+    "mends": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "command",
+    "commit",
+    "ok",
+    "by",
+    "ts"
+   ]
+  },
   "Trial": {
    "type": "object",
    "properties": {
@@ -525,6 +564,12 @@
     },
     "more": {
      "type": "integer"
+    },
+    "runs": {
+     "type": "array",
+     "items": {
+      "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Run"
+     }
     },
     "gone": {
      "type": "boolean"

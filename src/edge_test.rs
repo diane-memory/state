@@ -520,6 +520,42 @@ fn a_task_is_handed_over_between_machines() {
     assert!(!no.contains("Yours:") && team.read(|s| s.claims.values().count()) == 1, "{no}");
 }
 
+/// A commit that does not build, found on one machine, is told on another that has it; the command
+/// and the error, which stay on their machine, are not.
+#[test]
+fn a_broken_commit_is_told_on_another_machine() {
+    let (url, c) = cloud("broken");
+    let ((a, _), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "desk"));
+    let here = repo(tmp("broken-a"));
+    let there = tmp("broken-b").join("clone").to_string_lossy().to_string();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["-C", &here, "remote", "add", "origin", "https://git.example/team/shop.git"]);
+    git(&["clone", "-q", &here, &there]);
+    git(&["-C", &there, "remote", "set-url", "origin", "https://git.example/team/shop.git"]);
+    let mut scan = crate::git::TestScanner::new();
+    hook_of(&a, "ana", &here, "SessionStart", json!({}));
+    hook_of(&b, "ben", &there, "SessionStart", json!({}));
+    let test = |cmd: &str, error: &str| json!({"tool_name": "Bash", "tool_input": {"command": cmd}, "error": error});
+    hook_of(&a, "ana", &here, "PostToolUseFailure", test("cargo test cart_of_acme", "Exit code 101\nerror[E0425]: cannot find value `margin_of_acme`"));
+    scan.scan(&a, &here);
+    let runs = || b.read(|s| s.worktrees.values().flat_map(|w| w.runs.clone()).collect::<Vec<_>>());
+    until("the other machine to have the run", || !runs().is_empty());
+    let said = hook_of(&b, "ben", &there, "PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "git pull"}, "tool_response": {"stdout": ""}}));
+    assert!(said.contains("cargo test …") && said.contains("failed at commit"), "{said}");
+    assert!(!serde_json::to_string(&runs()).unwrap().contains("acme"), "{:?}", runs());
+    // the same failure is known as the same, and a wider run that passes mends it
+    std::fs::write(PathBuf::from(&here).join("price.ts"), "export const price = 2;\n").unwrap();
+    git(&["-C", &here, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "mend"]);
+    scan.scan(&a, &here);
+    hook_of(&b, "ben", &there, "PostToolUseFailure", test("cargo test", "Exit code 101\nerror[E0425]: cannot find value `margin_of_acme`"));
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    hook_of(&a, "ana", &here, "PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "cargo test -q"}, "tool_response": {"stdout": ""}}));
+    scan.scan(&a, &here);
+    until("the other machine to have the repair", || runs().iter().any(|r| r.ok));
+    let said = hook_of(&b, "ben", &there, "PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""}}));
+    assert!(said.contains("passed again for"), "{said}");
+}
+
 /// What a merge replaced under a session of a connected machine is told on that machine: the cloud
 /// takes no notices from it, and the new signatures may be withheld from it.
 #[test]

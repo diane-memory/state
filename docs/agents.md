@@ -11,6 +11,8 @@ Claude Code connects in two ways, both set up by `state up` (or, for one reposit
 
 Several sessions in one folder are separate agents: State ties each session's tool calls to its hooks by the Claude Code process both come from. They share one copy of every file, so before a `git add`, `commit`, `stash` or `checkout`, and when a test or build fails, State names the uncommitted edits in the folder that are not the session's own, and whose they are.
 
+When a test or build fails in a folder with nothing uncommitted, the commit is what is broken, and everyone who pulls it meets the same failure. State tells each agent that has the commit, once: the command, the commit, who met it, the first line of the error, and who has said they are on it (by naming the commit in `state_intend`). Whoever met it themselves also hears where it passed again. State reads the result of commands such as `cargo test`, `npm run build` or `pytest`, also through a pipe where the output shows it (`cargo test 2>&1 | tail`).
+
 When the Claude Code process of a session is gone (killed, a closed terminal), State ends the session within 5 seconds and puts its task back.
 
 Subagents are agents of their own, with their own plan, tasks and messages. They end when they finish or with their session. A lock belongs to the whole session; a task a subagent leaves unfinished goes to the session that started it. Subagents working in one folder with their session are one party: State does not report their edits to each other. A subagent with a worktree of its own hears of the others' API changes, overlapping edits and migration numbers as any other session does.

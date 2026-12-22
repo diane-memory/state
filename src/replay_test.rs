@@ -348,7 +348,7 @@ fn record_the_replay_log() {
         )
     });
     let now = crate::model::now_ms();
-    let wt = Worktree { path: "/w/0".into(), repo: "/r".into(), name: "w0".into(), branch: "b0".into(), head: "abc123".into(), subject: "start".into(), updated: now, base: "main".into(), ..Default::default() };
+    let wt = Worktree { path: "/w/0".into(), repo: "/r".into(), name: "w0".into(), branch: "b0".into(), head: "abc123".into(), subject: "start".into(), updated: now, base: "main".into(), runs: vec![crate::model::Run { command: "npm test".into(), commit: "abc123".into(), error: "no such file".into(), by: a0.clone(), ts: now, ..Default::default() }], ..Default::default() };
     let bodies = vec![
         Body::ClaimRenewed { id: claim.0.clone(), agent: a0.clone(), expires: now + 900_000 },
         Body::ClaimBlocked { agent: a1.clone(), claim: claim.0.clone(), resource: claim.1.clone() },
