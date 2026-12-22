@@ -52,6 +52,9 @@ pub struct Index {
     packages: Links,
 }
 
+/// The languages whose imports name what they take, next to Rust.
+const JS_EXT: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "vue", "svelte"];
+
 /// The start of a link of `Index::type_between`; the file in between follows.
 pub const TYPE_BETWEEN: &str = "imports a type through ";
 
@@ -497,6 +500,31 @@ impl Index {
         others.any(|a| has(&n.replacen(name, a, 1)))
     }
 
+    /// Whether `file` imports the export `name` of `res`, from there or from a file that hands it on.
+    /// None: its imports do not say (all of a module, one passed around as a whole, a language whose
+    /// imports name no exports).
+    pub fn takes(&self, res: &str, file: &FileInfo, name: &str) -> Option<bool> {
+        let rust = res.ends_with(".rs");
+        if !rust && !JS_EXT.iter().any(|e| res.rsplit('.').next() == Some(e)) {
+            return None;
+        }
+        let offered = self.offered(res, [name.to_string()].into());
+        // (`use super::*` also brings what that file imported for itself)
+        let has_it = |p: &str| rust && self.any_version(&file_res(repo_of(res), p)).any(|f| f.uses.get(path_of(res)).is_some_and(|u| u.contains(name) || u.contains("*")));
+        let mut said = false;
+        for (p, names) in &file.uses {
+            let there = offered.get(&file_res(repo_of(res), p));
+            if there.is_some_and(|there| !names.is_disjoint(there)) {
+                return Some(true);
+            }
+            if names.contains("*") && (there.is_some() || has_it(p)) || there.is_some() && names.is_empty() && !rust {
+                return None;
+            }
+            said |= there.is_some();
+        }
+        said.then_some(false)
+    }
+
     /// What `res` depends on (union over worktrees).
     pub fn dependencies(&self, res: &str) -> BTreeSet<Dependent> {
         let mut out = BTreeSet::new();
@@ -738,6 +766,28 @@ mod tests {
         assert!(uses("x.ts", "load(") && !uses("x.ts", "save("));
         assert!(uses("y.ts", "save(") && !uses("y.ts", "load("));
         assert!(!uses("z.ts", "save("), "it is the one of other.ts");
+    }
+
+    /// A word is no export of a file: whoever names one has imported it.
+    #[test]
+    fn an_export_is_used_by_who_imports_it() {
+        let files = [
+            ("src/main.rs", "mod git;\nmod look;\nmod store;\nmod all;\nmod inner;\n"),
+            ("src/git.rs", "pub fn held() {}\npub fn root() {}\n"),
+            ("src/look.rs", "pub fn held() {}\n"),
+            ("src/store.rs", "use crate::git::root;\nfn f() { crate::look::held(); root() }\n"),
+            ("src/all.rs", "use crate::git::*;\nfn f() { held() }\n"),
+            ("src/inner.rs", "use super::store::*;\nuse crate::git;\nfn f() { git::held() }\n"),
+        ];
+        let idx = index_of("takes", &files);
+        let takes = |rel: &str, n: &str| idx.takes("file:shop/src/git.rs", idx.get(&format!("file:shop/{rel}"), "/w").unwrap(), n);
+        assert_eq!((takes("src/store.rs", "held"), takes("src/store.rs", "root")), (Some(false), Some(true)), "that `held` is the one of look.rs");
+        assert_eq!(takes("src/all.rs", "held"), None);
+        assert_eq!((takes("src/inner.rs", "held"), takes("src/inner.rs", "root")), (Some(true), None), "a glob may bring what store.rs imports");
+        assert_eq!(takes("src/look.rs", "held"), None, "it does not import the file");
+        let idx = index_of("takes-ts", &[("user.ts", "export function load() {}\nexport function split() {}\n"), ("lib.ts", "export { load as get } from './user';\nexport { split } from './user';\n"), ("a.ts", "import { split } from './lib';\nget(split());\n"), ("b.ts", "import * as user from './user';\nrun(user);\n")]);
+        let takes = |rel: &str, n: &str| idx.takes("file:shop/user.ts", idx.get(&format!("file:shop/{rel}"), "/w").unwrap(), n);
+        assert_eq!((takes("a.ts", "load"), takes("a.ts", "split"), takes("b.ts", "load")), (Some(false), Some(true), None));
     }
 
     #[test]

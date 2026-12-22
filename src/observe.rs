@@ -540,10 +540,14 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
         cc.exports = now.into_iter().collect();
     }
     let asks = asks(&cc.removed, &cc.added, &cc.exports);
-    let (mine, file, imports, linked, asks) = {
+    let text = std::fs::read_to_string(Path::new(&info.root).join(rel(dep))).unwrap_or_default();
+    // a pull writes both files, and the index may have looked at one of them so far
+    let known = engine.index.read().unwrap().get(dep, &info.toplevel).cloned();
+    let file = known.map(|f| if f.hash == index::hash_hex(text.as_bytes()) { f } else { analyze_text(Path::new(&info.root), &rel(dep), &text) });
+    let (mine, imports, linked, asks) = {
         let idx = engine.index.read().unwrap();
         let get = |r: &str| idx.get(r, &info.toplevel);
-        let (mine, file) = (get(changed).cloned(), get(dep).cloned());
+        let mine = get(changed).cloned();
         // it imports the file, directly or through others, or calls a route it has or had
         let imports = |f: &FileInfo| f.imports.contains(&source);
         let imported = file.as_ref().is_some_and(|f| imports(f) || f.imports.iter().any(|i| get(&file_res(&info.repo, i)).is_some_and(imports)) || idx.takes_through(f, changed, &info.toplevel));
@@ -553,7 +557,7 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
             Some(f) => idx.without_replaced(changed, f, asks, &cc.exports),
             None => asks,
         };
-        (mine, file, imported, linked, asks)
+        (mine, imported, linked, asks)
     };
     let linked = linked || engine.read(|s| s.edges.iter().any(|e| e.from == *dep && e.to == *changed));
     // the copy came to have the change (a pull, a merge)
@@ -564,13 +568,12 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
     if changed == dep {
         return pulled.then(|| ("ok".into(), "it has the new version now".into()));
     }
-    let text = std::fs::read_to_string(Path::new(&info.root).join(rel(dep))).unwrap_or_default();
     let mut has: BTreeSet<String> = BTreeSet::new();
     names(&text, &mut |n| {
         has.insert(n.to_string());
     });
     let idx = engine.index.read().unwrap();
-    let uses = Uses { has: &|n| if file.is_none() && n.starts_with('/') { text.contains(n) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, imports };
+    let uses = Uses { has: &|n| if file.is_none() && n.starts_with('/') { text.contains(n) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, takes: &|n| idx.takes(changed, file.as_ref()?, n), imports };
     Some(match check(&asks, &text, &uses) {
         (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
         (v, _) if v != "ok" && !linked && mine.is_some() => ("ok".into(), "it no longer uses that file".into()),

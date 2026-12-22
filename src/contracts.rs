@@ -288,9 +288,21 @@ pub struct Ask {
     /// Whom: a file with any of these among its `names`. None here: whoever uses the file.
     pub users: Vec<String>,
     pub what: What,
+    /// they are exports, which a file has to import; else members, which any object may have
+    pub exports: bool,
 }
 
 impl Ask {
+    /// Something asked of whoever has one of these names, wherever from.
+    fn of(users: Vec<String>, what: What) -> Ask {
+        Ask { users, what, exports: false }
+    }
+
+    /// No longer to use this export.
+    fn dropped(export: &str) -> Ask {
+        Ask { users: vec![export.to_string()], what: What::Drop(export.to_string()), exports: true }
+    }
+
     /// The path (`mount`) of a router that is not mounted there any more.
     pub fn mounted(&self) -> Option<&str> {
         self.users.first().map(|p| p.as_str()).filter(|p| mount(p).is_some())
@@ -329,15 +341,17 @@ fn to_build(class: &str, now: &[Line], what: What) -> Vec<Ask> {
         i += 1;
     }
     if now.iter().any(|l| l.unnamed && all.contains(&l.name)) {
-        return vec![Ask { users: vec![], what }];
+        return vec![Ask::of(vec![], what)];
     }
     let users = |f: &dyn Fn(&str) -> String| all.iter().map(|t| f(t)).collect();
-    vec![Ask { users: users(&|t| format!("{t}(")), what }, Ask { users: users(&|t| format!("impl {t}")), what: What::Fit }]
+    vec![Ask::of(users(&|t| format!("{t}(")), what), Ask::of(users(&|t| format!("impl {t}")), What::Fit)]
 }
 
 /// What a line that changed in place asks.
 fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
-    let ask = |users: Vec<String>, what: What| vec![Ask { users: if old.unnamed { vec![] } else { users }, what }];
+    let ask = |users: Vec<String>, what: What| vec![Ask::of(if old.unnamed { vec![] } else { users }, what)];
+    // (whoever names an export has imported it; a member may be another type's)
+    let itself = |what: What| vec![Ask { exports: old.owner.is_none(), ..Ask::of(old.users(), what) }];
     let (t, fits) = (old.name, new.as_open_as(old));
     if old.is_type() {
         let has = |k: &str| old.kind.contains(&k);
@@ -365,11 +379,11 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
         Some(("trait", o)) => ask(vec![t.to_string(), format!("impl {o}")], What::Fit),
         Some((_, c)) if old.rest.strip_suffix(DEFAULT) == Some(new.rest) => to_build(c, now, What::Give(t.to_string())),
         Some((_, c)) if old.constructor() => call(old, new).map(|what| to_build(c, now, what)).unwrap_or_default(),
-        _ if !fits => ask(old.users(), What::Fit),
+        _ if !fits => itself(What::Fit),
         // (calls of a function are counted; other types may have a method of the same name)
-        _ if old.callable() && new.callable() => call(old, new).map(|what| ask(old.users(), if old.owner.is_none() { what } else { What::Fit })).unwrap_or_default(),
+        _ if old.callable() && new.callable() => call(old, new).map(|what| itself(if old.owner.is_none() { what } else { What::Fit })).unwrap_or_default(),
         _ if old.rest.is_empty() || new.rest.is_empty() => vec![],
-        _ => ask(old.users(), What::Fit),
+        _ => itself(What::Fit),
     }
 }
 
@@ -386,6 +400,12 @@ pub fn mount(path: &str) -> Option<(&str, &str, &str)> {
     Some((at, name, from))
 }
 
+/// The names that `pub use model::{A, inner::B as C}` hands on, given what follows `use`: A, C.
+fn handed_on(tree: &str) -> Vec<&str> {
+    let leaves = tree.split(['{', '}', ',']).map(str::trim).filter(|l| !l.ends_with(['*', ':']));
+    leaves.filter_map(|l| words(l).last()).filter(|n| *n != "self").collect()
+}
+
 fn lines(of: &[String]) -> Vec<Line<'_>> {
     of.iter().filter(|l| route_path(l).is_none()).map(|l| parse(l)).collect()
 }
@@ -398,26 +418,27 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     let mut out: Vec<Ask> = Vec::new();
     for p in removed.iter().filter_map(|l| route_path(l)) {
         let there = now.iter().chain(added).any(|a| route_path(a) == Some(p));
-        out.push(Ask { users: vec![p.to_string()], what: if there { What::Fit } else { What::Drop(p.to_string()) } });
+        out.push(Ask::of(vec![p.to_string()], if there { What::Fit } else { What::Drop(p.to_string()) }));
     }
     let whole = |of: &[Line], t: &str| of.iter().any(|l| l.is_type() && l.owner.is_none() && l.name == t);
     // `export { f } from './x'`, `pub use x::f`: it moved, and is here under the same name
-    let moved = |n: &str| new.iter().any(|a| a.name == n && a.kind == ["export"] && a.rest.is_empty() || a.name == "use" && words(a.rest).last() == Some(n));
+    let moved = |n: &str| new.iter().any(|a| a.name == n && a.kind == ["export"] && a.rest.is_empty() || a.name == "use" && handed_on(a.rest).contains(&n));
     for old in gone.iter().filter(|o| o.owner.is_some() || o.unnamed || !moved(o.name)) {
         let mut same = new.iter().filter(|a| a.same_thing(old));
         match (same.next(), same.next()) {
             // `pub use model::{A, B}`: what it no longer re-exports
             _ if old.name == "use" => {
-                let kept: BTreeSet<&str> = new.iter().filter(|a| a.name == "use").flat_map(|a| words(a.rest)).collect();
-                out.extend(words(old.rest).filter(|w| !kept.contains(w)).map(|w| Ask { users: vec![w.to_string()], what: What::Drop(w.to_string()) }));
+                let kept: Vec<&str> = new.iter().filter(|a| a.name == "use").flat_map(|a| handed_on(a.rest)).collect();
+                out.extend(handed_on(old.rest).into_iter().filter(|w| !kept.contains(w)).map(Ask::dropped));
             }
             (Some(a), None) => out.extend(changed(old, a, &all)),
             // the members of a type that is gone go with it
             _ if old.owner.is_some_and(|(_, t)| whole(&gone, t) && !whole(&new, t)) => {}
             // `impl Drop for Engine`
-            _ if old.name == "impl" => out.push(Ask { users: old.rest.rsplit(' ').take(1).map(|t| base(t).to_string()).collect(), what: What::Fit }),
+            _ if old.name == "impl" => out.push(Ask::of(old.rest.rsplit(' ').take(1).map(|t| base(t).to_string()).collect(), What::Fit)),
             _ if old.constructor() => out.extend(to_build(old.owner.unwrap_or_default().1, &all, What::Fit)),
-            _ => out.push(Ask { users: old.users(), what: if old.unnamed { What::Fit } else { What::Drop(old.name.to_string()) } }),
+            _ if old.unnamed => out.push(Ask::of(vec![], What::Fit)),
+            _ => out.push(Ask { exports: old.owner.is_none(), ..Ask::dropped(old.name) }),
         }
     }
     // a member of a type that was there before, which whoever builds or implements it must give
@@ -443,7 +464,7 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
             }
             _ => continue,
         };
-        out.push(Ask { users: vec![user], what: give });
+        out.push(Ask::of(vec![user], give));
     }
     // an overload, or a member that another type has too: that a text names it says nothing
     let fields = all.iter().filter(|l| l.is_type()).filter_map(|l| bracket(l.rest, '{')).flat_map(|(_, f, _)| split(f, &[';', ','])).map(|f| part(f).name);
@@ -516,6 +537,8 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
 pub struct Uses<'a> {
     /// whether it has a name (see `names`), or calls a path (`/api/users`)
     pub has: &'a dyn Fn(&str) -> bool,
+    /// whether it imports this export of the changed file; None when its imports do not say
+    pub takes: &'a dyn Fn(&str) -> Option<bool>,
     /// it imports the changed file; else it is linked in a way its names need not show
     pub imports: bool,
 }
@@ -526,8 +549,14 @@ impl Uses<'_> {
         (self.has)(n) && (!(self.has)(&format!("own {n}")) || (self.has)(&format!(".{n}")))
     }
 
+    /// Whether it uses the name `n` of what `a` is about: a word of its text that it imports from
+    /// another file, or never imported, is no export of the changed one.
+    fn uses_of(&self, a: &Ask, n: &str) -> bool {
+        Some(n).filter(|_| a.exports).and_then(self.takes).unwrap_or_else(|| self.uses(n))
+    }
+
     fn concerned(&self, a: &Ask) -> bool {
-        a.users.is_empty() || !self.imports && !a.users[0].starts_with('/') || a.users.iter().any(|u| self.uses(u))
+        a.users.is_empty() || !self.imports && !a.users[0].starts_with('/') || a.users.iter().any(|u| self.uses_of(a, u))
     }
 }
 
@@ -602,7 +631,7 @@ pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
             u => ("use", u),
         };
         match &a.what {
-            What::Drop(n) if uses.uses(n) => wrong.insert(format!("still uses `{}`", brief(n))),
+            What::Drop(n) if uses.uses_of(a, n) => wrong.insert(format!("still uses `{}`", brief(n))),
             What::Drop(n) => right.insert(format!("no longer uses `{}`", brief(n))),
             _ if !uses.concerned(a) => apart.insert(format!("does not {verb} `{user}`")),
             What::Give(n) if has(n) => right.insert(format!("now uses `{n}`")),

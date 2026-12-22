@@ -1065,3 +1065,32 @@ fn an_edit_that_begins_to_use_what_is_gone_hears_so() {
     let said = edit(&f, "near", &f.a, "main.go", "package main\n\nimport \"shop/store\"\n\nfunc main() { store.Put(\"a\") }\n");
     assert!(said.contains("[act]") && said.contains("removed `func Put(id string) int`"), "{said}");
 }
+
+/// A function moved to another file and its user followed: git brings both, and nothing is left to do.
+#[test]
+fn a_name_taken_from_another_file_now_is_not_still_used() {
+    let f = shop("moved-fn");
+    let files = |git: &str, look: &str, user: &str| [("src/main.rs", "mod git;\nmod look;\nmod user;\n".to_string()), ("src/git.rs", git.into()), ("src/look.rs", look.into()), ("src/user.rs", user.into())];
+    let user = "pub fn go() {\n    crate::git::held(\"a b\".split(' '));\n    crate::git::root();\n}\n";
+    let write = |wt: &str, all: &[(&str, String)]| all.iter().for_each(|(rel, text)| std::fs::write(Path::new(wt).join(rel), text).unwrap());
+    write(&f.a, &files("pub fn held() {}\npub fn root() {}\npub fn split() {}\n", "", user));
+    commit(&f.a, "rust");
+    sh(Path::new(&f.u), &["merge", "-q", "a"]);
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ua", &f.u, "src/user.rs", &format!("{user}// at work\n"));
+    // a word of the text that is not imported is nothing of the file's
+    edit(&f, "ab", &f.a, "src/git.rs", "pub fn held() {}\npub fn root() {}\n");
+    assert_eq!((told(&f, "ua"), problems(&f)), (vec![], 0));
+    edit(&f, "ab", &f.a, "src/git.rs", "pub fn root() {}\n");
+    assert_eq!(problems(&f), 1);
+    edit(&f, "ab", &f.a, "src/look.rs", "pub fn held() {}\n");
+    edit(&f, "ab", &f.a, "src/user.rs", &user.replace("git::held", "look::held"));
+    commit(&f.a, "held moved");
+    commit(&f.u, "at work");
+    sh(Path::new(&f.u), &["-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", "a"]);
+    scan.scan(&f.engine, &f.u);
+    let checks = f.engine.read(|s| s.notifications.values().filter(|n| n.kind == "check").map(|n| n.text.clone()).collect::<Vec<_>>());
+    assert_eq!((problems(&f), checks), (0, vec![]));
+}

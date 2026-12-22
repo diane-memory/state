@@ -838,8 +838,10 @@ copy or in one without that export: its code may use it. A change that was stash
   method without a body, an argument of a constructor) asks something, and so does everything
   the server cannot tell apart. A change asks nothing **of an agent** when none of the
   dependent files that link it to `res` uses anything of what it asks something about, as far as
-  the names in their text and the routes they call show, and `res` itself does not link it; where the server does not know them, it
-  asks. A change that asks nothing of an agent MUST NOT be
+  the names in their text and the routes they call show, and `res` itself does not link it; where the
+  server does not know them, it asks. The name of an export (not of a member) in a file that says
+  which names it imports is a use of that export only when the file imports it from `res`, or from a
+  file that hands it on. A change that asks nothing of an agent MUST NOT be
   told to it (but for G-ROUTE-3) and MUST NOT open a `dependency` conflict; news of an earlier part of
   it that still waits and asks nothing any more is withdrawn. It stays in the log.
 - **[G-ROUTE-5]** News names as removed or changed only what the author removed or changed, never

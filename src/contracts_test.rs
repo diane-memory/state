@@ -26,7 +26,7 @@ fn verdict(asks: &[Ask], text: &str, imports: bool) -> (String, String, bool) {
     names(text, &mut |n| {
         has.insert(n.to_string());
     });
-    let uses = Uses { has: &|n| if n.starts_with('/') { text.contains(n) } else { has.contains(n) }, imports };
+    let uses = Uses { has: &|n| if n.starts_with('/') { text.contains(n) } else { has.contains(n) }, takes: &|_| None, imports };
     let (v, why) = check(asks, text, &uses);
     (v, why, !concerning(asks.to_vec(), &uses).is_empty())
 }
@@ -74,6 +74,7 @@ fn a_change_asks_something_exactly_when_it_breaks_who_used_the_old_api() {
         ("rust: a method of one of two impl lines", true, "rs", "impl E { pub fn f(&self) {} pub fn g(&self) {} }", "impl E { pub fn f(&self, a: u8) {} pub fn g(&self) {} }"),
         ("rust: one more name re-exported", false, "rs", "pub use a::{A, B};", "pub use a::{A, B, C};"),
         ("rust: one name less re-exported", true, "rs", "pub use a::{A, B};", "pub use a::{A};"),
+        ("rust: re-exported from elsewhere under the same name", false, "rs", "pub use a::{b::A, B as C};", "pub use z::{A, C};"),
         ("rust: moved and re-exported", false, "rs", "pub fn f(a: u8) {}", "pub use other::f;"),
         ("ts: moved and re-exported", false, "ts", "export function f(a: string): void {}\nexport interface L { a: string }", "export { f, L } from './other'"),
         ("rust: async", true, "rs", "pub fn f(a: u8) {}", "pub async fn f(a: u8) {}"),
@@ -250,7 +251,7 @@ fn a_file_that_was_adapted_is_told_from_one_that_was_not() {
     assert_eq!(verdict(&rs, "o.total_cents", true).0, "ok");
     // a variant that changed is not one that went
     let variant = asked("rs", "pub enum Body { A { id: String }, B(u8), C }", "pub enum Body { A { id: String, #[serde(default)] at: u64 }, #[serde(rename = \"b\")] B(u8) }");
-    assert_eq!(variant, [Ask { users: vec!["Body".into()], what: What::Fit }, Ask { users: vec!["C".into()], what: What::Drop("C".into()) }]);
+    assert_eq!(variant, [Ask { users: vec!["Body".into()], what: What::Fit, exports: false }, Ask { users: vec!["C".into()], what: What::Drop("C".into()), exports: false }]);
     // a parameter more: calls are counted
     let more = asked("ts", "export function send(to: string): void {}", "export function send(to: string, body: string): void {}");
     assert!(can_check(&more));
