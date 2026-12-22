@@ -147,6 +147,17 @@ pub fn git_busy(root: &str) -> bool {
     git_dir(root).map(|d| ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].iter().any(|f| d.join(f).exists())).unwrap_or(false)
 }
 
+/// Of the merge or rebase in progress: the commit where the two sides parted, and the one whose work
+/// comes in. (What a cherry-pick brings is the work of whoever asked for it.)
+pub fn merged_in(root: &str) -> Option<(String, String)> {
+    let dir = git_dir(root)?;
+    let said = |f: &str| std::fs::read_to_string(dir.join(f)).ok().and_then(|t| t.lines().next().map(String::from));
+    let rebase = || ["rebase-merge", "rebase-apply"].iter().find_map(|d| Some((said(&format!("{d}/orig-head"))?, said(&format!("{d}/onto"))?)));
+    let (ours, theirs) = rebase().or_else(|| Some(("HEAD".to_string(), said("MERGE_HEAD")?)))?;
+    let base = git(root, &["merge-base", &ours, &theirs])?.trim().to_string();
+    Some((base, theirs))
+}
+
 pub fn git_dir(root: &str) -> Option<std::path::PathBuf> {
     let at = Path::new(root).join(".git");
     if at.is_dir() {

@@ -101,13 +101,14 @@ pub fn scan_one(engine: &Engine, w: &mut WtScan) {
     if moved {
         let since = engine.read(|s| s.worktrees.get(&w.info.toplevel).map(|o| o.updated)).unwrap_or(Ms::MAX);
         moves = head_moves(&w.info.root, &w.head, &look.head, since);
+        let between = git(&w.info.root, &["diff", "--no-renames", "--name-only", &w.head, &look.head]).unwrap_or_default();
+        let between: Vec<String> = between.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         let bodies;
-        (bodies, own) = commits(engine, w, &look, moves.as_deref());
+        (bodies, own) = commits(engine, w, &look, moves.as_deref(), &between);
         if !record(engine, &w.info, bodies, vec![]) {
             return;
         }
-        let between = git(&w.info.root, &["diff", "--no-renames", "--name-only", &w.head, &look.head]).unwrap_or_default();
-        check.extend(between.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
+        check.extend(between);
     }
     let Some((mut bodies, seen)) = read_again(engine, w, &look, &check, &own, moves.as_deref()) else { return };
     let committed = moves.as_ref().and_then(|m| m.iter().find(|m| m.verb == "commit")).map(|m| m.to.as_str());
@@ -197,11 +198,11 @@ fn new_commits(engine: &Engine, w: &WtScan, look: &Look, moves: Option<&[Move]>)
 }
 
 /// What HEAD's way since the last scan says: the commits nobody has told of yet, and whose work it
-/// brought here.
-fn commits(engine: &Engine, w: &WtScan, look: &Look, moves: Option<&[Move]>) -> (Vec<Body>, Own) {
+/// brought here. `between`: the files that differ between the two.
+fn commits(engine: &Engine, w: &WtScan, look: &Look, moves: Option<&[Move]>, between: &[String]) -> (Vec<Body>, Own) {
     let mut own = Own::new();
     let mut bodies = Vec::new();
-    let new = new_commits(engine, w, look, moves);
+    let mut new = new_commits(engine, w, look, moves);
     for (c, here) in new.commits {
         if here {
             own.extend(c.files.iter().map(|f| (f.clone(), c.agent.clone())));
@@ -213,13 +214,22 @@ fn commits(engine: &Engine, w: &WtScan, look: &Look, moves: Option<&[Move]>) -> 
             bodies.push(Body::Commit { commit: c });
         }
     }
+    // (another branch may lack what the last one had, and no commit says so)
+    if moves.into_iter().flatten().any(|m| matches!(m.verb.as_str(), "checkout" | "pull" | "merge" | "rebase")) {
+        new.brought.extend(between.iter().filter(|rel| !own.contains_key(*rel)).cloned());
+    }
     // a file that others changed as well: first what they made of it, then the work on top. When
-    // the two were merged, what is whose cannot be told from the file.
+    // the two were merged, what is whose cannot be told from the file. Edits that are not committed
+    // (stashed, and back after a pull) are on top of what HEAD has.
     for rel in new.brought {
-        if !own.contains_key(&rel) {
-            continue;
-        }
-        let theirs = new.under.as_ref().and_then(|c| git(&w.info.root, &["show", &format!("{c}:{rel}")]));
+        let edited = look.files.iter().any(|(f, _)| *f == rel);
+        let under = match own.contains_key(&rel) {
+            true if new.under.is_some() => new.under.as_ref(),
+            _ if edited => Some(&look.head),
+            true => None,
+            false => continue,
+        };
+        let theirs = under.and_then(|c| git(&w.info.root, &["show", &format!("{c}:{rel}")]));
         if let (Some(text), Some(agent)) = (theirs, &look.agent) {
             let file = analyze_text(Path::new(&w.info.root), &rel, &text);
             bodies.push(touched(agent, &file_res(&w.info.repo, &rel), &w.info, "write", Some(&file), "sync"));

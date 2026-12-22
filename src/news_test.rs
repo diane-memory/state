@@ -891,3 +891,93 @@ fn a_withheld_answer_is_news_for_callers_only() {
     assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("check what it reads from the answer"), "{n:?}");
     assert_eq!(problems(&f), 0);
 }
+
+fn git(wt: &str, args: &[&str]) -> bool {
+    std::process::Command::new("git").arg("-C").arg(wt).args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.editor=true"]).args(args).output().unwrap().status.success()
+}
+
+/// Another worktree beside the two, on a branch of its name.
+fn worktree(f: &Fixture, name: &str) -> String {
+    let wt = Path::new(&f.a).parent().unwrap().join(name).to_string_lossy().to_string();
+    assert!(git(&f.a, &["worktree", "add", "-q", "-b", name, &wt]));
+    wt
+}
+
+/// The changes of an API logged after `before`: who, what went and what came.
+fn changes(f: &Fixture, before: u64) -> Vec<(Option<String>, Vec<String>, Vec<String>)> {
+    let of = |b: &crate::model::Body| match b {
+        crate::model::Body::ContractChanged { agent, removed, added, .. } => Some((agent.clone(), removed.clone(), added.clone())),
+        _ => None,
+    };
+    f.engine.history_after(before, 1000).iter().filter_map(|e| of(&e.body)).collect()
+}
+
+/// `git stash && git pull && git stash pop` in one command: the file has the agent's edits on top of
+/// what others changed in it, and only the first are the agent's.
+#[test]
+fn what_a_pull_brought_below_an_edit_is_not_the_editors() {
+    let f = shop("below");
+    let api = |login: &str, list: &str| format!("export function {login} {{}}\n\n\n\n\n\n\n\nexport function {list} {{}}\n");
+    std::fs::write(Path::new(&f.a).join("src/api.ts"), api("login(a)", "list()")).unwrap();
+    commit(&f.a, "room between the two");
+    sh(Path::new(&f.u), &["merge", "-q", "a"]);
+    let third = worktree(&f, "third");
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    edit(&f, "far", &third, "src/use.ts", "import { login } from './api';\nlogin(3);\n");
+    edit(&f, "ua", &f.u, "src/api.ts", &api("login(a)", "list(all)"));
+    commit(&f.u, "list takes all");
+    edit(&f, "ab", &f.a, "src/api.ts", &api("login(a, b)", "list()"));
+    scan.scan(&f.engine, &f.a);
+    assert!(git(&f.a, &["stash"]) && git(&f.a, &["merge", "-q", "u"]) && git(&f.a, &["stash", "pop"]));
+    assert_eq!(std::fs::read_to_string(Path::new(&f.a).join("src/api.ts")).unwrap(), api("login(a, b)", "list(all)"));
+    scan.scan(&f.engine, &f.a);
+    f.engine.read(|s| {
+        let c = s.contract_changes.values().find(|c| c.agent == Some(id("ab"))).unwrap();
+        assert_eq!((&c.removed[..], &c.added[..]), (&["export function login(a)".to_string()][..], &["export function login(a, b)".to_string()][..]));
+    });
+    let n: Vec<String> = told(&f, "far").into_iter().map(|n| n.1).filter(|t| t.contains("on branch a:")).collect();
+    assert!(n.len() == 1 && n[0].contains("login(a, b)") && !n[0].contains("list"), "{n:?}");
+}
+
+/// Another branch checked out and a file edited there in one command: what only the last branch had
+/// was removed by nobody.
+#[test]
+fn an_edit_on_another_branch_is_measured_against_that_branch() {
+    let f = shop("onto");
+    let more = |name: &str| format!("{BASE}export function {name}() {{}}\n");
+    let mut scan = crate::scan::TestScanner::new();
+    edit(&f, "ab", &f.a, "src/api.ts", &more("extra"));
+    commit(&f.a, "extra");
+    scan.scan(&f.engine, &f.a);
+    let before = f.engine.read(|s| s.version);
+    assert!(git(&f.a, &["checkout", "-q", "-b", "other", "HEAD~1"]));
+    std::fs::write(Path::new(&f.a).join("src/api.ts"), more("more")).unwrap();
+    scan.scan(&f.engine, &f.a);
+    assert_eq!(changes(&f, before), [(Some(id("ab")), vec![], vec!["export function more()".to_string()])]);
+}
+
+/// Whoever settles a conflict did not remove what the other side of it had removed, also when that
+/// was somebody State does not see; what they take out on their own is theirs.
+#[test]
+fn whoever_settles_a_conflict_did_not_make_the_other_side() {
+    for how in ["merge", "rebase"] {
+        let f = shop(how);
+        let other = worktree(&f, "other");
+        std::fs::write(Path::new(&other).join("src/api.ts"), "export function login(a) { return 5 }\nexport function new_there() {}\n").unwrap();
+        commit(&other, "no list any more");
+        let mut scan = crate::scan::TestScanner::new();
+        scan.scan(&f.engine, &f.a);
+        edit(&f, "ab", &f.a, "src/api.ts", &BASE.replace("login(a) {}", "login(a) { return 2 }\nexport function mine() {}"));
+        commit(&f.a, "mine");
+        scan.scan(&f.engine, &f.a);
+        let before = f.engine.read(|s| s.version);
+        assert!(!git(&f.a, &[how, "other"]), "the two conflict");
+        edit(&f, "ab", &f.a, "src/api.ts", "export function login(a) { return 7 }\nexport function mine() {}\nexport function new_there() {}\n");
+        assert_eq!(changes(&f, before), [], "{how}");
+        edit(&f, "ab", &f.a, "src/api.ts", "export function mine() {}\nexport function new_there() {}\n");
+        assert!(git(&f.a, &["add", "-A"]) && git(&f.a, &[how, "--continue"]));
+        scan.scan(&f.engine, &f.a);
+        assert_eq!(changes(&f, before), [(Some(id("ab")), vec!["export function login(a)".to_string()], vec![])], "{how}");
+    }
+}

@@ -4,7 +4,7 @@
 use crate::analyze::{analyze, analyze_path, api_line, comparable, is_code, withheld, FileInfo};
 use crate::credit::worktree_agent;
 use crate::engine::{Engine, READ_DEDUP, WRITE_DEDUP};
-use crate::git::{base_branch, git, git_busy, head_moves, GitInfo};
+use crate::git::{base_branch, git, git_busy, head_moves, merged_in, GitInfo};
 use crate::imports::Configs;
 use crate::index::{self, file_res};
 use crate::model::*;
@@ -350,7 +350,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             }
         }
         if changed {
-            out.extend(contract_change(engine, agent, info, &res, &before.exports, &new.unwrap_or_default()));
+            out.extend(contract_change(engine, agent, info, rel, &res, &before.exports, &new.unwrap_or_default()));
         }
     }
     out.extend(check_dependents(engine, info, &res));
@@ -386,7 +386,7 @@ fn contract_changed(engine: &Engine, info: &GitInfo, res: &str, before: &Before,
 }
 
 /// What a file offers now that it did not, and the other way round; None when that is nothing.
-fn contract_change(engine: &Engine, agent: Option<&str>, info: &GitInfo, res: &str, old: &BTreeSet<String>, new: &FileInfo) -> Option<Body> {
+fn contract_change(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: &str, res: &str, old: &BTreeSet<String>, new: &FileInfo) -> Option<Body> {
     let mut body = contract_body(agent, res, &info.toplevel, old, new);
     let Body::ContractChanged { removed, added, .. } = &mut body else { return None };
     // in the middle of a merge or a rebase the file also takes in what others changed
@@ -396,6 +396,16 @@ fn contract_change(engine: &Engine, agent: Option<&str>, info: &GitInfo, res: &s
             removed.retain(|l| !s.changes_of(res).filter(others).any(|c| c.removed.contains(l)));
             added.retain(|l| !s.files.get(res).is_some_and(|m| m.iter().any(|(w, f)| *w != info.toplevel && f.exports.contains(l))));
         });
+        // (and what somebody changed whom State does not see)
+        if let Some((base, theirs)) = merged_in(&info.root) {
+            let had = |commit: String| {
+                let text = git(&info.root, &["show", &format!("{commit}:{rel}")]).unwrap_or_default();
+                aligned(old, &analyze_text(Path::new(&info.root), rel, &text).exports)
+            };
+            let (base, theirs) = (had(base), had(theirs));
+            removed.retain(|l| theirs.contains(l) || !base.contains(l));
+            added.retain(|l| base.contains(l) || !theirs.contains(l));
+        }
     }
     let nothing = removed.is_empty() && added.is_empty();
     (!nothing).then_some(body)
