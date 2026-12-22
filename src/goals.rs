@@ -3,7 +3,7 @@
 
 use crate::engine::Engine;
 use crate::git::GitInfo;
-use crate::hooks::s;
+use crate::hooks::text;
 use crate::model::*;
 use crate::reactor::clip;
 use serde_json::Value;
@@ -115,7 +115,7 @@ pub fn plan_items(input: &Value) -> Option<Vec<PlanItem>> {
     let arr = input.get("todos").or_else(|| input.get("plan")).and_then(|v| v.as_array())?;
     Some(
         arr.iter()
-            .map(|t| PlanItem { text: clip(&crate::secrets::redact(t.get("content").or_else(|| t.get("step")).and_then(|v| v.as_str()).unwrap_or("")), 140), status: s(t, "status").to_string(), ..Default::default() })
+            .map(|t| PlanItem { text: clip(&crate::secrets::redact(t.get("content").or_else(|| t.get("step")).and_then(|v| v.as_str()).unwrap_or("")), 140), status: text(t, "status").to_string(), ..Default::default() })
             .filter(|p| !p.text.is_empty())
             .collect(),
     )
@@ -134,20 +134,20 @@ pub fn plan_step(engine: &Engine, agent: &str, tool: &str, input: &Value, resp: 
         engine.live.lock().unwrap().plans.insert(agent.to_string(), plan.clone());
         let _ = engine.commit(agent, None, vec![Body::Intention { agent: agent.to_string(), text: String::new(), resources: vec![], source: "plan".into(), plan }]);
     };
-    let text = clip(&crate::secrets::redact(s(input, "subject")), 140);
+    let subject = clip(&crate::secrets::redact(text(input, "subject")), 140);
     if tool == "TaskCreate" {
-        let id = s(&resp["task"], "id").to_string();
-        if text.is_empty() || (!id.is_empty() && plan.iter().any(|p| p.id == id)) {
+        let id = text(&resp["task"], "id").to_string();
+        if subject.is_empty() || (!id.is_empty() && plan.iter().any(|p| p.id == id)) {
             return;
         }
         // a new list begins when the last one is done
         if plan.iter().all(|p| p.status == "completed") {
             plan.clear();
         }
-        plan.push(PlanItem { text, status: "pending".into(), id });
+        plan.push(PlanItem { text: subject, status: "pending".into(), id });
     } else {
-        let Some(i) = plan.iter().position(|p| !p.id.is_empty() && p.id == s(input, "taskId")) else { return };
-        match s(input, "status") {
+        let Some(i) = plan.iter().position(|p| !p.id.is_empty() && p.id == text(input, "taskId")) else { return };
+        match text(input, "status") {
             "" => {}
             "deleted" => {
                 plan.remove(i);
@@ -155,8 +155,8 @@ pub fn plan_step(engine: &Engine, agent: &str, tool: &str, input: &Value, resp: 
             }
             to => plan[i].status = to.to_string(),
         }
-        if let Some(p) = plan.get_mut(i).filter(|_| !text.is_empty()) {
-            p.text = text;
+        if let Some(p) = plan.get_mut(i).filter(|_| !subject.is_empty()) {
+            p.text = subject;
         }
     }
     keep(plan);

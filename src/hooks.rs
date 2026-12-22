@@ -1,6 +1,7 @@
-//! Adapter for Claude Code and Codex hooks (both speak the same JSON hook protocol). A raw hook
-//! payload becomes: one trace row (telemetry), zero or more coordination events (significant
-//! changes only), and a reply that feeds relevant state back into the agent's context.
+//! What happens at each step of a session. An agent's tool runs a hook when a session starts, when
+//! its human writes, before and after each tool call, and at the end; each becomes one row in the
+//! traces, the events that matter to others, and an answer: news for the agent's context, or why the
+//! call is refused. The story is told by `take_step` and the five steps after it.
 
 use crate::briefing::briefing;
 use crate::delivery::{deliver, deliver_for, quiet_ms};
@@ -10,6 +11,7 @@ use crate::git::{self, GitInfo};
 use crate::goals::{goal_from_file, mentioned_resources, plan_items, plan_step, prompt_goal, prompt_lines};
 use crate::model::*;
 use crate::observe::{held, observe, unsee, Held};
+use crate::params::ps;
 use crate::reactor::{because, clip};
 use crate::shell::{commands_in, runs_code, shell_reads, shell_segments, shell_writes};
 use crate::words::{line, name};
@@ -17,14 +19,637 @@ use serde_json::{json, Value};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
+/// Every agent's hooks end up here. Claude Code and Codex speak the native format; Antigravity
+/// and Grok Build (formerly Cursor) are translated in and their answers translated back out.
+pub fn handle(engine: &Arc<Engine>, kind: &str, raw: &[u8]) -> String {
+    let v = match serde_json::from_slice::<Value>(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            if std::env::var("STATE_DEBUG").is_ok() {
+                eprintln!("hook {kind}: unreadable payload ({e}): {}", String::from_utf8_lossy(&raw[..raw.len().min(300)]));
+            }
+            return foreign_default(kind, "");
+        }
+    };
+    if kind != "claude" && kind != "codex" {
+        let event = v["hookEventName"].as_str().or(v["hook_event_name"].as_str()).unwrap_or("");
+        remember_shape(engine, &format!("{kind} (raw)"), &v, json!({"event": event}));
+    }
+    match kind {
+        "antigravity" => antigravity(engine, &v, raw.len()),
+        "grok" | "cursor" => grok(engine, &v, raw.len()),
+        _ => native(text(&v, "hook_event_name"), take_step(engine, kind, &v, raw.len())),
+    }
+}
+
+/// What an agent actually sends (field names and small identifiers, no contents), for debug.hooks.
+fn remember_shape(engine: &Engine, kind: &str, v: &Value, ids: Value) {
+    let keys: Vec<&String> = v.as_object().map(|o| o.keys().collect()).unwrap_or_default();
+    let mut live = engine.live.lock().unwrap();
+    live.shapes.push_back(json!({"kind": kind, "keys": keys, "ids": ids}));
+    while live.shapes.len() > 40 {
+        live.shapes.pop_front();
+    }
+}
+
+/// What State answers to a step: words for the agent's context (often none), or why the tool call
+/// is refused.
+pub type Answer = Result<String, String>;
+
+/// The answer in the JSON of Claude Code and Codex.
+fn native(event: &str, answer: Answer) -> String {
+    match answer {
+        Err(why) => json!({"hookSpecificOutput": {"hookEventName": event, "permissionDecision": "deny", "permissionDecisionReason": why}}).to_string(),
+        Ok(context) if context.is_empty() => String::new(),
+        Ok(context) => json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}).to_string(),
+    }
+}
+
+/// One step of a session, as its hook reports it.
+struct Step<'a> {
+    engine: &'a Arc<Engine>,
+    payload: &'a Value,
+    kind: &'a str,
+    /// `<session>`, or `<session>/<subagent>`: a subagent is an agent of its own, not its parent
+    session: String,
+    agent: String,
+    is_sub: bool,
+    cwd: &'a str,
+    /// the worktree the agent works in
+    place: Option<GitInfo>,
+    /// the event: `SessionStart`, `PreToolUse`…
+    hook: &'a str,
+    tool: &'a str,
+    input: &'a Value,
+    /// the shell command, if the tool runs one
+    command: Option<String>,
+    /// the files the tool call names: (path, whether it writes it)
+    paths: Vec<(String, bool)>,
+    /// what the tool answered
+    response: &'a Value,
+    /// why it failed, if it did
+    failure: Option<String>,
+    /// this answer never reaches the model: news waits instead of being marked delivered
+    hold: bool,
+}
+
+/// From the payload of a hook to its answer: the step is recorded, and what matters to the agent now
+/// comes back.
+pub fn take_step(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) -> Answer {
+    let ids: serde_json::Map<String, Value> = ["session_id", "agent_id", "agent_type", "hook_event_name", "tool_name", "parent_session_id", "subagent_type"].iter().filter_map(|k| Some((k.to_string(), json!(clip(v[*k].as_str()?, 60))))).collect();
+    remember_shape(engine, kind, v, ids.into());
+    let began = std::time::Instant::now();
+    engine.metrics.hooks.fetch_add(1, Relaxed);
+    engine.metrics.raw_bytes.fetch_add(raw_len as u64, Relaxed);
+
+    let sub = ps(v, "agent_id");
+    let session = match sub {
+        Some(sub) => format!("{}/{sub}", text(v, "session_id")),
+        None => text(v, "session_id").to_string(),
+    };
+    if session.is_empty() || session.starts_with('/') {
+        return Ok(String::new());
+    }
+    let session = session_here(engine, kind, &session);
+    // Claude Code reports a tool call that failed as an event of its own
+    let event = text(v, "hook_event_name");
+    let failed_call = event == "PostToolUseFailure";
+    let hook = if failed_call { "PostToolUse" } else { event };
+    let error = json!({"error": text(v, "error")});
+    let response = if failed_call { &error } else { &v["tool_response"] };
+
+    let cwd = text(v, "cwd");
+    let role = ps(v, "agent_type").or(sub.map(|_| "subagent"));
+    let (agent, place, mut bodies) = ensure_agent_as(engine, kind, &session, cwd, role, hook == "SessionStart" || hook == "UserPromptSubmit");
+    {
+        let mut live = engine.live.lock().unwrap();
+        live.ran.seen(&agent, now_ms());
+        // a command its human stopped or refused is over: no word comes of that
+        if matches!(hook, "UserPromptSubmit" | "SessionEnd") {
+            live.ran.close(&agent, now_ms());
+        }
+    }
+    // every hook is a sign of life: it keeps this session's locks (and its family's) leased
+    if hook != "SessionEnd" {
+        bodies.extend(renewals(engine, &agent, kind, &session));
+    }
+
+    let (tool, input) = (text(v, "tool_name"), &v["tool_input"]);
+    let step = Step { engine, payload: v, kind, session, agent, is_sub: sub.is_some(), cwd, place, hook, tool, input, command: shell_command(input), paths: tool_paths(tool, input), response, failure: tool_failed(response), hold: v["hold_news"] == true };
+    step.trace(raw_len);
+    let first = step.is_first(&bodies);
+
+    // a call of State's own tools: who makes it (`callers.rs`). Its own answer brings the news
+    if hook == "PreToolUse" && tool.starts_with("mcp__state__") {
+        step.record(bodies);
+        if let Some(id) = v["tool_use_id"].as_str() {
+            crate::callers::step(engine, &step.agent, id);
+        }
+        return Ok(String::new());
+    }
+    let answer = match hook {
+        "SessionStart" => Ok(step.session_starts(bodies)),
+        "UserPromptSubmit" => Ok(step.prompt(bodies)),
+        "PreToolUse" => step.before_tool(bodies),
+        "PostToolUse" => Ok(step.after_tool(bodies, failed_call)),
+        "Stop" | "SubagentStop" => Ok(step.turn_ends(bodies)),
+        "SessionEnd" => Ok(step.session_ends(bodies)),
+        "SubagentStart" => {
+            let met = first_met(engine, &bodies);
+            step.record(bodies);
+            Ok(crate::handover::for_a_subagent(engine, &step.agent, met.as_ref()))
+        }
+        // a step with nothing to record (an Antigravity model call): only pick up news
+        "Notify" => {
+            step.record(bodies);
+            Ok(if step.hold { String::new() } else { step.news() })
+        }
+        _ => {
+            step.record(bodies);
+            Ok(String::new())
+        }
+    };
+    let answer = answer.map(|context| step.with_the_rest(context, first));
+    engine.live.lock().unwrap().record_latency(began.elapsed().as_micros() as u64);
+    answer
+}
+
+// ---------------------------------------------------------------- the story of a session
+
+impl Step<'_> {
+    fn session_starts(&self, bodies: Vec<Body>) -> String {
+        let met = first_met(self.engine, &bodies);
+        self.record(bodies);
+        if let Some(i) = &self.place {
+            self.engine.request_scan(&i.toplevel);
+        }
+        // whoever worked here before may have been killed a moment ago
+        crate::callers::bury(self.engine);
+        crate::knowledge::forget(self.engine, &self.agent);
+        let brief = briefing(self.engine, &self.agent, met.as_ref());
+        let broken = self.place.as_ref().filter(|_| !self.hold).and_then(|i| crate::broken::news(self.engine, &self.agent, i, None));
+        match broken {
+            Some(news) => format!("{brief}\n[state] {news}"),
+            None => brief,
+        }
+    }
+
+    fn prompt(&self, mut bodies: Vec<Body>) -> String {
+        let prompt = text(self.payload, "prompt");
+        if let Some(goal) = prompt_goal(prompt).map(|g| goal_from_file(&g, &self.engine.real(self.cwd))) {
+            let resources = self.place.as_ref().map(|i| mentioned_resources(self.engine, i, prompt)).unwrap_or_default();
+            let goal = clip(&crate::secrets::redact(&goal), 240);
+            let words = crate::handover::asked(self.engine, &self.agent, &prompt_lines(prompt), &goal);
+            bodies.push(Body::Intention { agent: self.agent.clone(), text: goal, resources, source: "prompt".into(), plan: vec![] });
+            bodies.extend(words);
+        }
+        self.record(bodies);
+        if self.hold { String::new() } else { deliver(self.engine, &self.agent, 6) }
+    }
+
+    fn before_tool(&self, bodies: Vec<Body>) -> Answer {
+        self.record(bodies);
+        // the human's key is not an agent's to use (`localauth`)
+        let key_file = self.paths.iter().any(|(p, _)| p.ends_with("operator.token")).then_some("operator.token");
+        if let Some(why) = self.command.as_deref().into_iter().chain(key_file).find_map(crate::localauth::reaches_for_key) {
+            return Err(format!("[state] {why}"));
+        }
+        if let Some(why) = self.paused() {
+            return Err(why);
+        }
+        let mut warn = Vec::new();
+        if let Some(i) = &self.place {
+            let writes = self.would_write();
+            warn = self.locks(&writes)?;
+            // (an answer the agent never shows its model marks nothing: Antigravity and Grok Build
+            // would lose the warning)
+            if !self.hold {
+                warn.retain(|w| self.anew(w, 10 * 60_000));
+                warn.extend(self.command.as_deref().and_then(|c| git_work(self.engine, c, self.cwd)).and_then(|(_, at)| self.commit_note(&at)));
+            }
+            if self.command.is_some() || self.paths.iter().any(|(_, write)| *write) {
+                let mut places = self.command.as_deref().map(|c| worktrees_entered(self.engine, c, self.cwd)).unwrap_or_default();
+                places.push(i.toplevel.clone());
+                self.engine.live.lock().unwrap().ran.begin(&self.agent, self.call_id(), places, self.command.clone(), writes, now_ms());
+            }
+        }
+        if !warn.is_empty() {
+            return Ok(format!("[state] {}", warn.join(" ")));
+        }
+        Ok(if self.hold { String::new() } else { self.news() })
+    }
+
+    fn after_tool(&self, mut bodies: Vec<Body>, failed_call: bool) -> String {
+        let engine = self.engine;
+        engine.live.lock().unwrap().ran.end(&self.agent, self.call_id(), now_ms());
+        let checked = self.command.as_ref().and_then(|c| crate::broken::outcome(engine, &self.agent, c, self.cwd, self.input, self.response));
+        if let Some(o) = &checked {
+            // (the scan knows whether anything was changed there)
+            engine.live.lock().unwrap().checks.entry(o.at.toplevel.clone()).or_default().push(o.clone());
+            engine.request_scan(&o.at.toplevel);
+        }
+        let mut seen: Held = vec![];
+        if let Some(i) = &self.place {
+            // (a call that failed read and wrote no file)
+            let named = self.paths.iter().filter(|_| !failed_call).cloned();
+            let read = self.command.as_deref().map(shell_reads).unwrap_or_default().into_iter().map(|p| (p, false));
+            let files: Vec<(String, bool)> = named.chain(read).filter_map(|(p, w)| Some((git::rel_path(i, &p, self.cwd)?, w))).collect();
+            seen.extend(files.iter().filter(|(_, write)| *write).map(|(rel, _)| held(engine, i, rel)));
+            bodies.extend(observe(engine, &self.agent, i, files));
+            // a command may write anything, a patch more than it names: the scan compares the folder
+            if self.command.is_some() || self.tool == "apply_patch" {
+                engine.request_scan(&i.toplevel);
+            }
+        }
+        if self.failure.is_some() {
+            // (a plan that was refused is no plan)
+        } else if self.tool == "TaskCreate" || self.tool == "TaskUpdate" {
+            plan_step(engine, &crate::callers::session_agent(engine, &self.agent), self.tool, self.input, self.response);
+        } else if let Some(plan) = plan_items(self.input) {
+            bodies.push(Body::Intention { agent: self.agent.clone(), text: String::new(), resources: vec![], source: "plan".into(), plan });
+        }
+        // a subagent handing its result back is done (Claude Code sends no SubagentStop for it)
+        if self.is_sub && self.tool == "SubagentHandback" {
+            bodies.push(self.turns("ended"));
+        }
+        if std::env::var("STATE_DEBUG").is_ok() {
+            eprintln!("hook {} {} {} paths={:?} info={} bodies={}", self.kind, self.hook, self.tool, self.paths, self.place.is_some(), bodies.iter().map(|b| b.kind()).collect::<Vec<_>>().join(","));
+        }
+        let once = self.payload["tool_use_id"].as_str().map(|id| format!("{}:{}:{}:{id}", self.kind, self.session, self.hook));
+        if let (Err(_), Some(i)) = (engine.commit(&self.agent, once, bodies), &self.place) {
+            // (the scan finds the edit once the log takes it)
+            unsee(engine, i, seen);
+            engine.request_scan(&i.toplevel);
+        }
+        if self.hold { String::new() } else { self.news_after(checked.as_ref()) }
+    }
+
+    fn turn_ends(&self, mut bodies: Vec<Body>) -> String {
+        self.engine.live.lock().unwrap().ran.close(&self.agent, now_ms());
+        if self.hook == "Stop" {
+            bodies.extend(decision_nudge(self.engine, &self.agent));
+            bodies.push(self.turns("idle"));
+        } else if self.is_sub {
+            // the subagent finished its job: it will not act again
+            bodies.push(self.turns("ended"));
+        }
+        self.record(bodies);
+        let transcript = text(self.payload, "transcript_path");
+        if !transcript.is_empty() {
+            self.engine.submit_semantic(crate::semantic::Job { agent: self.agent.clone(), transcript: transcript.to_string() });
+        }
+        String::new()
+    }
+
+    fn session_ends(&self, mut bodies: Vec<Body>) -> String {
+        self.engine.live.lock().unwrap().plans.remove(&self.agent);
+        bodies.push(self.turns("ended"));
+        self.record(bodies);
+        String::new()
+    }
+}
+
+// ---------------------------------------------------------------- what the steps are made of
+
+impl Step<'_> {
+    /// (a hook that cannot be recorded still gets its answer)
+    fn record(&self, bodies: Vec<Body>) {
+        let _ = self.engine.commit(&self.agent, None, bodies);
+    }
+
+    fn turns(&self, status: &str) -> Body {
+        Body::AgentState { agent: self.agent.clone(), status: status.into() }
+    }
+
+    fn call_id(&self) -> &str {
+        text(self.payload, "tool_use_id")
+    }
+
+    /// Whether the agent was not told this in the last `every`; from now on it was.
+    fn anew(&self, what: &str, every: Ms) -> bool {
+        let (key, now) = (format!("{}\u{1}{what}", self.agent), now_ms());
+        let mut live = self.engine.live.lock().unwrap();
+        let fresh = live.warned.get(&key).is_none_or(|t| now - t > every);
+        if fresh {
+            live.warned.insert(key, now);
+        }
+        fresh
+    }
+
+    /// Telemetry: one row in the traces, whatever came of the step.
+    fn trace(&self, raw_bytes: usize) {
+        let redacted = |t: &str, max: usize| clip(&crate::secrets::redact(t), max);
+        let target = if let Some((path, _)) = self.paths.first() {
+            path.clone()
+        } else if let Some(c) = &self.command {
+            redacted(c, 160)
+        } else if let Some(p) = self.input["pattern"].as_str() {
+            redacted(p, 120)
+        } else if self.hook == "UserPromptSubmit" {
+            redacted(text(self.payload, "prompt"), 160)
+        } else {
+            String::new()
+        };
+        let status = if self.failure.is_some() { "error" } else { "ok" };
+        self.engine.trace(TraceRow { ts: now_ms(), agent: self.agent.clone(), hook: self.hook.into(), tool: self.tool.into(), target, status: status.into(), detail: self.failure.clone().unwrap_or_default(), raw_bytes });
+    }
+
+    /// The first step of a subagent whose tool says nothing when one starts: it hears now what it
+    /// needs. (On an edge its replica learns of the agent only some steps later: said once.)
+    fn is_first(&self, bodies: &[Body]) -> bool {
+        self.is_sub
+            && !self.hold
+            && matches!(self.hook, "PreToolUse" | "PostToolUse")
+            && bodies.iter().any(|b| matches!(b, Body::AgentSeen { .. }))
+            && !self.engine.read(|s| s.agents.contains_key(&self.agent))
+            && self.engine.live.lock().unwrap().warned.insert(format!("{}\u{1}first", self.agent), now_ms()).is_none()
+    }
+
+    fn resource(&self, path: &str) -> Option<String> {
+        let i = self.place.as_ref()?;
+        Some(crate::index::file_res(&i.repo, &git::rel_path(i, path, self.cwd)?))
+    }
+
+    /// The files this call would change: those the edit tools name, and what a shell command visibly
+    /// writes (redirections, sed -i, mv, rm, tee…).
+    fn would_write(&self) -> Vec<String> {
+        let named = self.paths.iter().filter(|(_, write)| *write).map(|(p, _)| p.clone());
+        let by_shell = self.command.as_deref().map(shell_writes).unwrap_or_default();
+        named.chain(by_shell).filter_map(|p| self.resource(&p)).collect()
+    }
+
+    /// News that goes out with this step: what is urgent, and what is about the files it works on.
+    /// The rest waits for a digest.
+    fn news(&self) -> String {
+        let mut paths: Vec<String> = self.paths.iter().map(|(p, _)| p.clone()).collect();
+        if let Some(c) = &self.command {
+            paths.extend(shell_writes(c));
+            paths.extend(shell_reads(c));
+        }
+        let focus: Vec<String> = paths.iter().filter_map(|p| self.resource(p)).collect();
+        deliver_for(self.engine, &self.agent, 4, Some(&focus))
+    }
+
+    /// Why nothing may be changed now: a pause from a human or supervisor is enforced, not just
+    /// announced. A subagent pauses with the session it works for: a lead that delegates edits nothing
+    /// itself. A paused agent's edit tool is refused by its name, even when State cannot tell which file
+    /// it would change (spec HOOK-6).
+    fn paused(&self) -> Option<String> {
+        if !is_edit_tool(self.tool) && !self.paths.iter().any(|(_, write)| *write) && self.command.is_none() {
+            return None;
+        }
+        let lead = self.is_sub.then(|| agent_id(self.kind, self.session.split('/').next().unwrap_or(&self.session)));
+        let paused = |id: &String| self.engine.read(|st| st.agents.get(id)?.paused.clone());
+        let (who, p) = match paused(&self.agent) {
+            Some(p) => ("You are", p),
+            None => ("The session you work for is", lead.as_ref().and_then(paused)?),
+        };
+        let by = if crate::reactor::is_operator(&p.by) { "your human".to_string() } else { name(&p.by, 100) };
+        Some(format!("[state] {who} paused by {by}{}. Do not change anything until you are resumed; report where you are and wait.", because(&p.reason)))
+    }
+
+    /// The locks of others on the files this call would change: Err refuses it. With
+    /// `STATE_LOCKS=warn` a lock (but never a freeze) is only a warning.
+    fn locks(&self, writes: &[String]) -> Result<Vec<String>, String> {
+        let engine = self.engine;
+        let now = engine.now();
+        let block = engine.locks_block.load(Relaxed);
+        let mut warn = Vec::new();
+        for res in writes {
+            // the claim in the way, whether it is a freeze, and what to say of it
+            let found = engine.read(|st| {
+                let c = st.blocking_claim_for(&self.agent, self.kind, &self.session, res, now)?;
+                let (file, holder, why) = (short(res), st.agent_label(&c.agent), because(&c.reason));
+                let frozen = crate::reactor::is_operator(&c.agent);
+                let text = if frozen {
+                    format!("[state] {file} is frozen by {holder}{why}. Do not change it; work around it or ask.")
+                } else if block {
+                    let until = if c.lease_ms > 0 { format!("held while it keeps working, and freed {} min after it stops", c.lease_ms / 60_000) } else { format!("for about {} more min", ((c.expires - now) / 60_000).max(1)) };
+                    format!("[state] {file} is locked by {holder}{why}, {until}. Do not change it now: work on something else (you will be told when it frees); if there is nothing else, wait for it with state_claim and wait_s; or ask {holder} with state_tell.")
+                } else {
+                    format!("{file} is locked by {holder}{why}. Editing it will open a problem for both of you.")
+                };
+                Some((c.id.clone(), frozen, text))
+            });
+            let Some((claim, frozen, text)) = found else { continue };
+            if !frozen && !block {
+                warn.push(text);
+                continue;
+            }
+            if !frozen {
+                self.record(vec![Body::ClaimBlocked { agent: self.agent.clone(), claim, resource: res.clone() }]);
+            }
+            engine.metrics.refused.fetch_add(1, Relaxed);
+            return Err(text);
+        }
+        Ok(warn)
+    }
+
+    /// News after a tool call, and what this very command makes worth knowing.
+    fn news_after(&self, checked: Option<&crate::broken::Outcome>) -> String {
+        let engine = self.engine;
+        let news = self.news();
+        let command = self.command.as_deref().unwrap_or("");
+        let note = if let Some(at) = self.failure.as_ref().and_then(|_| code_run(engine, command, self.cwd)) {
+            // tests that fail in a shared folder may fail for what the others have half done
+            self.unfinished_note(&at, "failure").map(|n| format!("{n} They may be why this failed."))
+        } else {
+            // (an agent whose CLI shows nothing before a call hears it here)
+            git_work(engine, command, self.cwd).filter(|(verb, _)| verb == "status" || verb == "add").and_then(|(_, at)| self.commit_note(&at))
+        };
+        // a command may have moved HEAD to a commit that is broken, or found it broken
+        let at = checked.map(|o| &o.at).or(self.place.as_ref()).filter(|_| !command.is_empty());
+        let broken = at.and_then(|i| crate::broken::news(engine, &self.agent, i, checked));
+        let notes = broken.into_iter().chain(note).map(|n| format!("[state] {n}"));
+        Some(news).filter(|n| !n.is_empty()).into_iter().chain(notes).collect::<Vec<_>>().join("\n")
+    }
+
+    fn commit_note(&self, place: &str) -> Option<String> {
+        self.unfinished_note(place, "commit").map(|n| format!("{n} Commands that take everything (git add -A, commit -a, stash, reset --hard) take these too."))
+    }
+
+    /// Whose unfinished edits are in the folder besides the agent's own, as one line. Each is said once
+    /// per quiet period for each reason to say it.
+    fn unfinished_note(&self, place: &str, reason: &str) -> Option<String> {
+        let now = now_ms();
+        let mut all = self.engine.read(|st| crate::overlap::unfinished_by_others(st, &self.agent, place, now));
+        all.retain(|(file, who, ..)| self.anew(&format!("{reason}\u{1}{file}\u{1}{who}"), quiet_ms()));
+        if all.is_empty() {
+            return None;
+        }
+        let mut list: Vec<String> = all.iter().take(5).map(|(file, who, at, mine)| format!("{} ({who}, {}{})", name(file, 200), crate::overlap::ago(now - at), if *mine { "; you edited it too" } else { "" })).collect();
+        if all.len() > 5 {
+            list.push(format!("and {} more", all.len() - 5));
+        }
+        Some(format!("Uncommitted in this folder and not yours: {}.", list.join(", ")))
+    }
+
+    /// What goes with an answer whatever the step was.
+    fn with_the_rest(&self, mut context: String, first: bool) -> String {
+        // cut off from the team: said while it lasts, once per quiet period
+        if !self.hold && matches!(self.hook, "UserPromptSubmit" | "PostToolUse") {
+            if let Some(cut) = self.engine.cut_off().filter(|_| self.anew("cut off", quiet_ms())) {
+                context = format!("[state] {cut}\n{context}").trim_end().to_string();
+            }
+        }
+        if first {
+            context = paragraphs([crate::handover::for_a_subagent(self.engine, &self.agent, None), context]);
+        }
+        // the human's own assistant also hears what happened among the others, to pass on
+        if !self.hold {
+            context = paragraphs([context, crate::feed::for_hook(self.engine, &self.agent, self.hook, self.tool, self.cwd)]);
+        } else if crate::feed::opens_seat(self.tool) {
+            crate::feed::register(self.engine, &self.agent, self.cwd);
+        }
+        context
+    }
+}
+
+fn paragraphs(texts: [String; 2]) -> String {
+    texts.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+// ---------------------------------------------------------------- what a payload says
+
+/// A text field of a payload, "" when it is not there.
+pub fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    ps(v, k).unwrap_or("")
+}
+
+/// The tools that change files, whatever their arguments say.
+fn is_edit_tool(tool: &str) -> bool {
+    matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "apply_patch" | "write_file" | "edit_file" | "create_file")
+}
+
+/// Paths a tool call touched: (path, is_write).
+fn tool_paths(tool: &str, input: &Value) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let write_tool = is_edit_tool(tool);
+    for key in ["file_path", "notebook_path", "path", "filePath"] {
+        if let Some(p) = input.get(key).and_then(|v| v.as_str()) {
+            if matches!(tool, "Glob" | "Grep" | "LS") {
+                continue; // a search root, not a file
+            }
+            out.push((p.to_string(), write_tool));
+        }
+    }
+    // Codex apply_patch (input may be a string or {input|patch|command})
+    let mut texts: Vec<String> = Vec::new();
+    collect_strings(input, &mut texts, 0);
+    for t in texts {
+        if t.contains("*** Begin Patch") {
+            for line in t.lines() {
+                for (pfx, w) in [("*** Update File: ", true), ("*** Add File: ", true), ("*** Delete File: ", true), ("*** Move to: ", true)] {
+                    if let Some(p) = line.strip_prefix(pfx) {
+                        out.push((p.trim().to_string(), w));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_strings(v: &Value, out: &mut Vec<String>, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    match v {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out, depth + 1)),
+        Value::Object(o) => o.values().for_each(|x| collect_strings(x, out, depth + 1)),
+        _ => {}
+    }
+}
+
+fn shell_command(input: &Value) -> Option<String> {
+    match input.get("command").or_else(|| input.get("cmd")) {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" ")),
+        _ => None,
+    }
+}
+
+fn tool_failed(resp: &Value) -> Option<String> {
+    if resp.is_null() {
+        return None;
+    }
+    let err = resp.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false)
+        || resp.get("success").and_then(|v| v.as_bool()) == Some(false)
+        || resp.get("interrupted").and_then(|v| v.as_bool()).unwrap_or(false)
+        || resp.get("exit_code").or_else(|| resp.get("exitCode")).and_then(|v| v.as_i64()).map(|c| c != 0).unwrap_or(false)
+        || resp.get("error").map(|e| !e.is_null()).unwrap_or(false);
+    if !err {
+        return None;
+    }
+    let msg = resp.get("error").and_then(|e| e.as_str()).or_else(|| resp.get("stderr").and_then(|e| e.as_str())).unwrap_or("error");
+    Some(clip(&crate::secrets::redact(msg.lines().find(|l| !l.trim().is_empty()).unwrap_or("error")), 200))
+}
+
+// ---------------------------------------------------------------- where a command works
+
+/// The worktrees a command goes to by itself: `cd ../shop && git merge x`, `git -C ../shop merge x`.
+fn worktrees_entered(engine: &Engine, cmd: &str, cwd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for seg in shell_segments(cmd) {
+        let to = if seg[0] == "cd" { seg.get(1) } else { seg.iter().position(|w| w == "-C").and_then(|i| seg.get(i + 1)) };
+        let Some(dir) = to.map(|d| std::path::Path::new(cwd).join(d)).filter(|d| d.is_dir()) else { continue };
+        out.extend(engine.git_info(&dir.to_string_lossy()).map(|i| i.toplevel));
+    }
+    out
+}
+
+/// The git command in a shell line that shows, takes or throws away what is changed in a folder:
+/// its verb and that folder (`cd ../shop && git commit`, `git -C ../shop commit`).
+fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
+    for (dir, seg) in commands_in(cmd, cwd) {
+        let mut words = seg.iter().skip_while(|w| w.contains('=')).map(|w| w.as_str());
+        if words.next() != Some("git") {
+            continue;
+        }
+        let mut at = dir;
+        while let Some(w) = words.next() {
+            match w {
+                "-C" => at = at.join(words.next()?),
+                "-c" => drop(words.next()),
+                "add" | "commit" | "status" | "stash" | "checkout" | "switch" | "restore" | "reset" | "clean" => return Some((w.into(), engine.git_info(&at.to_string_lossy())?.toplevel)),
+                w if w.starts_with('-') => {}
+                _ => break,
+            }
+        }
+    }
+    None
+}
+
+/// The folder where a command runs the project's code or checks it, so that it can fail for what
+/// is in it.
+fn code_run(engine: &Engine, cmd: &str, cwd: &str) -> Option<String> {
+    let (dir, _) = commands_in(cmd, cwd).into_iter().find(|(_, seg)| runs_code(seg).is_some())?;
+    Some(engine.git_info(&dir.to_string_lossy())?.toplevel)
+}
+
+/// Agents record decisions themselves; this only reminds them. If during the turn that just ended
+/// the agent changed a public API and recorded no decision, its next step carries
+/// a [check] asking whether there is a choice the others should follow.
+fn decision_nudge(engine: &Engine, agent: &str) -> Vec<Body> {
+    engine.read(|st| {
+        let Some(start) = st.agents.get(agent).and_then(|a| a.intention.as_ref()).map(|i| i.ts) else { return vec![] };
+        let changed: Vec<String> = st.contract_changes.keys().filter(|r| st.changes_of(r).any(|c| c.agent.as_deref() == Some(agent) && c.ts >= start && c.stands())).map(|r| short(r)).collect();
+        let decided = st.decisions.values().any(|d| d.by == agent && d.created >= start);
+        if decided || changed.is_empty() {
+            return vec![];
+        }
+        let text = format!("This turn you changed the public API of {} and recorded no decision. A choice others should follow: state_decide (one line why); something durable you learned about the code: state_remember.", changed.join(", "));
+        vec![crate::reactor::notify(agent, "nudge", "warn", text, vec![], format!("nudge:{agent}:{start}"))]
+    })
+}
+
+// ---------------------------------------------------------------- which agent a session is, and that it is alive
+
 pub fn agent_id(kind: &str, session: &str) -> String {
     // hash the whole id: time-prefixed session ids (UUIDv7) share their first characters; 10 hex
     // digits keep ids unique across many machines sharing one workspace
     format!("{}-{}", crate::families::kept(kind), &crate::index::hash_hex(session.as_bytes())[..10])
-}
-
-pub(crate) fn s<'a>(v: &'a Value, k: &str) -> &'a str {
-    v.get(k).and_then(|x| x.as_str()).unwrap_or("")
 }
 
 /// The name a session goes by on this machine. A session the workspace knows on another machine
@@ -107,517 +732,14 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
     (id, info, bodies)
 }
 
-/// The tools that change files, whatever their arguments say.
-fn is_edit_tool(tool: &str) -> bool {
-    matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "apply_patch" | "write_file" | "edit_file" | "create_file")
-}
-
-/// Paths a tool call touched: (path, is_write).
-fn tool_paths(tool: &str, input: &Value) -> Vec<(String, bool)> {
-    let mut out = Vec::new();
-    let write_tool = is_edit_tool(tool);
-    for key in ["file_path", "notebook_path", "path", "filePath"] {
-        if let Some(p) = input.get(key).and_then(|v| v.as_str()) {
-            if matches!(tool, "Glob" | "Grep" | "LS") {
-                continue; // a search root, not a file
-            }
-            out.push((p.to_string(), write_tool));
-        }
-    }
-    // Codex apply_patch (input may be a string or {input|patch|command})
-    let mut texts: Vec<String> = Vec::new();
-    collect_strings(input, &mut texts, 0);
-    for t in texts {
-        if t.contains("*** Begin Patch") {
-            for line in t.lines() {
-                for (pfx, w) in [("*** Update File: ", true), ("*** Add File: ", true), ("*** Delete File: ", true), ("*** Move to: ", true)] {
-                    if let Some(p) = line.strip_prefix(pfx) {
-                        out.push((p.trim().to_string(), w));
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-fn collect_strings(v: &Value, out: &mut Vec<String>, depth: usize) {
-    if depth > 4 {
-        return;
-    }
-    match v {
-        Value::String(s) => out.push(s.clone()),
-        Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out, depth + 1)),
-        Value::Object(o) => o.values().for_each(|x| collect_strings(x, out, depth + 1)),
-        _ => {}
-    }
-}
-
-fn shell_command(input: &Value) -> Option<String> {
-    match input.get("command").or_else(|| input.get("cmd")) {
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" ")),
+/// An agent this step introduces, on an edge: its replica learns of it only when the cloud has
+/// answered, and the briefing goes out now.
+fn first_met(engine: &Engine, bodies: &[Body]) -> Option<Agent> {
+    engine.follower.lock().unwrap().as_ref()?;
+    bodies.iter().find_map(|b| match b {
+        Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch } => Some(Agent { id: agent.clone(), kind: kind.clone(), name: name.clone(), session: session.clone(), cwd: cwd.clone(), repo: repo.clone(), worktree: worktree.clone(), branch: branch.clone(), ..Default::default() }),
         _ => None,
-    }
-}
-
-/// The worktrees a command goes to by itself: `cd ../shop && git merge x`, `git -C ../shop merge x`.
-fn worktrees_entered(engine: &Engine, cmd: &str, cwd: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for seg in shell_segments(cmd) {
-        let to = if seg[0] == "cd" { seg.get(1) } else { seg.iter().position(|w| w == "-C").and_then(|i| seg.get(i + 1)) };
-        let Some(dir) = to.map(|d| std::path::Path::new(cwd).join(d)).filter(|d| d.is_dir()) else { continue };
-        out.extend(engine.git_info(&dir.to_string_lossy()).map(|i| i.toplevel));
-    }
-    out
-}
-
-fn tool_failed(resp: &Value) -> Option<String> {
-    if resp.is_null() {
-        return None;
-    }
-    let err = resp.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false)
-        || resp.get("success").and_then(|v| v.as_bool()) == Some(false)
-        || resp.get("interrupted").and_then(|v| v.as_bool()).unwrap_or(false)
-        || resp.get("exit_code").or_else(|| resp.get("exitCode")).and_then(|v| v.as_i64()).map(|c| c != 0).unwrap_or(false)
-        || resp.get("error").map(|e| !e.is_null()).unwrap_or(false);
-    if !err {
-        return None;
-    }
-    let msg = resp.get("error").and_then(|e| e.as_str()).or_else(|| resp.get("stderr").and_then(|e| e.as_str())).unwrap_or("error");
-    Some(clip(&crate::secrets::redact(msg.lines().find(|l| !l.trim().is_empty()).unwrap_or("error")), 200))
-}
-
-pub fn reply(event: &str, context: &str) -> String {
-    if context.is_empty() {
-        return String::new();
-    }
-    json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}).to_string()
-}
-
-/// Every agent's hooks end up here. Claude Code and Codex speak the native format; Antigravity
-/// and Grok Build (formerly Cursor) are translated in and their answers translated back out.
-pub fn handle(engine: &Arc<Engine>, kind: &str, raw: &[u8]) -> String {
-    let v = match serde_json::from_slice::<Value>(raw) {
-        Ok(v) => v,
-        Err(e) => {
-            if std::env::var("STATE_DEBUG").is_ok() {
-                eprintln!("hook {kind}: unreadable payload ({e}): {}", String::from_utf8_lossy(&raw[..raw.len().min(300)]));
-            }
-            return foreign_default(kind, "");
-        }
-    };
-    if kind != "claude" && kind != "codex" {
-        // record what foreign agents actually send (keys only), for debug.hooks
-        let keys: Vec<String> = v.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
-        let event = v["hookEventName"].as_str().or(v["hook_event_name"].as_str()).unwrap_or("").to_string();
-        let mut live = engine.live.lock().unwrap();
-        live.shapes.push_back(json!({"kind": format!("{kind} (raw)"), "keys": keys, "ids": {"event": event}}));
-        while live.shapes.len() > 40 {
-            live.shapes.pop_front();
-        }
-    }
-    match kind {
-        "antigravity" => antigravity(engine, &v, raw.len()),
-        "grok" | "cursor" => grok(engine, &v, raw.len()),
-        _ => handle_native(engine, kind, &v, raw.len()),
-    }
-}
-
-pub(crate) fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) -> String {
-    {
-        let keys: Vec<&String> = v.as_object().map(|o| o.keys().collect()).unwrap_or_default();
-        let ids: serde_json::Map<String, Value> = ["session_id", "agent_id", "agent_type", "hook_event_name", "tool_name", "parent_session_id", "subagent_type"].iter().filter_map(|k| v.get(*k).filter(|x| x.is_string()).map(|x| (k.to_string(), json!(clip(x.as_str().unwrap_or(""), 60))))).collect();
-        let mut live = engine.live.lock().unwrap();
-        live.shapes.push_back(json!({"kind": kind, "keys": keys, "ids": ids}));
-        while live.shapes.len() > 40 {
-            live.shapes.pop_front();
-        }
-    }
-    let t0 = std::time::Instant::now();
-    engine.metrics.hooks.fetch_add(1, Relaxed);
-    engine.metrics.raw_bytes.fetch_add(raw_len as u64, Relaxed);
-    let event = s(&v, "hook_event_name").to_string();
-    // Claude Code reports a tool call that failed as an event of its own
-    let failed_call = event == "PostToolUseFailure";
-    let hook = if failed_call { "PostToolUse".to_string() } else { event.clone() };
-    // a subagent's calls carry its own id: it is an agent of its own, not its parent
-    let sub = Some(s(&v, "agent_id")).filter(|x| !x.is_empty());
-    let role = Some(s(&v, "agent_type")).filter(|x| !x.is_empty()).or(sub.map(|_| "subagent"));
-    let session = match sub {
-        Some(a) => format!("{}/{a}", s(&v, "session_id")),
-        None => s(&v, "session_id").to_string(),
-    };
-    let cwd = s(&v, "cwd").to_string();
-    let hold = v["hold_news"] == json!(true);
-    let tool = s(&v, "tool_name").to_string();
-    let input = v.get("tool_input").cloned().unwrap_or(Value::Null);
-    let resp = if failed_call { json!({"error": s(&v, "error")}) } else { v.get("tool_response").cloned().unwrap_or(Value::Null) };
-    if session.is_empty() || session.starts_with('/') {
-        return String::new();
-    }
-    let session = session_here(engine, kind, &session);
-    let (agent, info, mut bodies) = ensure_agent_as(engine, kind, &session, &cwd, role, hook == "SessionStart" || hook == "UserPromptSubmit");
-    let idem = v.get("tool_use_id").and_then(|x| x.as_str()).map(|t| format!("{kind}:{session}:{hook}:{t}"));
-    {
-        let mut live = engine.live.lock().unwrap();
-        live.ran.seen(&agent, now_ms());
-        // a command its human stopped or refused is over: no word comes of that
-        if matches!(hook.as_str(), "UserPromptSubmit" | "SessionEnd") {
-            live.ran.close(&agent, now_ms());
-        }
-    }
-    // every hook is a sign of life: it keeps this session's locks (and its family's) leased
-    if hook != "SessionEnd" {
-        bodies.extend(renewals(engine, &agent, kind, &session));
-    }
-
-    // ---- telemetry
-    let mut target = String::new();
-    let paths = tool_paths(&tool, &input);
-    // what this step works on: news about these goes out now, the rest waits for a digest
-    let focus: Vec<String> = info
-        .as_ref()
-        .map(|i| {
-            let mut f: Vec<String> = paths.iter().map(|(p, _)| p.clone()).collect();
-            if let Some(cmd) = shell_command(&input) {
-                f.extend(shell_writes(&cmd));
-                f.extend(shell_reads(&cmd));
-            }
-            f.iter().filter_map(|p| git::rel_path(i, p, &cwd).map(|r| crate::index::file_res(&i.repo, &r))).collect()
-        })
-        .unwrap_or_default();
-    if let Some((p, _)) = paths.first() {
-        target = p.clone();
-    } else if let Some(c) = shell_command(&input) {
-        target = clip(&crate::secrets::redact(&c), 160);
-    } else if let Some(p) = input.get("pattern").and_then(|x| x.as_str()) {
-        target = clip(&crate::secrets::redact(p), 120);
-    } else if hook == "UserPromptSubmit" {
-        target = clip(&crate::secrets::redact(s(&v, "prompt")), 160);
-    }
-    let failure = tool_failed(&resp);
-    engine.trace(TraceRow {
-        ts: now_ms(),
-        agent: agent.clone(),
-        hook: hook.clone(),
-        tool: tool.clone(),
-        target: target.clone(),
-        status: if failure.is_some() { "error".into() } else { "ok".into() },
-        detail: failure.clone().unwrap_or_default(),
-        raw_bytes: raw_len,
-    });
-
-    // a subagent of a tool that says nothing when one starts hears what it needs on its first step
-    let first_step = sub.is_some() && !hold && matches!(hook.as_str(), "PreToolUse" | "PostToolUse") && bodies.iter().any(|b| matches!(b, Body::AgentSeen { .. })) && !engine.read(|s| s.agents.contains_key(&agent)) && engine.live.lock().unwrap().warned.insert(format!("{agent}\u{1}first"), now_ms()).is_none();
-    let mut context = String::new();
-    match hook.as_str() {
-        "SessionStart" => {
-            let met = first_met(engine, &bodies);
-            let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
-            if let Some(i) = &info {
-                engine.request_scan(&i.toplevel);
-            }
-            // whoever worked here before may have been killed a moment ago
-            crate::callers::bury(engine);
-            crate::knowledge::forget(engine, &agent);
-            context = briefing(engine, &agent, met.as_ref());
-            if let Some(news) = info.as_ref().filter(|_| !hold).and_then(|i| crate::broken::news(engine, &agent, i, None)) {
-                context = format!("{context}\n[state] {news}");
-            }
-        }
-        "UserPromptSubmit" => {
-            let prompt = s(&v, "prompt");
-            if let Some(goal) = prompt_goal(prompt).map(|g| goal_from_file(&g, &engine.real(&cwd))) {
-                let resources = info.as_ref().map(|i| mentioned_resources(engine, i, prompt)).unwrap_or_default();
-                let goal = clip(&crate::secrets::redact(&goal), 240);
-                let words = crate::handover::asked(engine, &agent, &prompt_lines(prompt), &goal);
-                bodies.push(Body::Intention { agent: agent.clone(), text: goal, resources, source: "prompt".into(), plan: vec![] });
-                bodies.extend(words);
-            }
-            let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
-            if !hold {
-                context = deliver(engine, &agent, 6);
-            }
-        }
-        "PreToolUse" => {
-            let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
-            // a call of State's own tools: who makes it (`callers.rs`). Its own answer brings the news
-            if tool.starts_with("mcp__state__") {
-                if let Some(t) = v.get("tool_use_id").and_then(|x| x.as_str()) {
-                    crate::callers::step(engine, &agent, t);
-                }
-                return String::new();
-            }
-            // the human's key is not an agent's to use (`localauth`)
-            let grab = shell_command(&input).and_then(|c| crate::localauth::reaches_for_key(&c)).or_else(|| paths.iter().any(|(p, _)| p.ends_with("operator.token")).then(|| crate::localauth::reaches_for_key("operator.token").unwrap_or_default()));
-            if let Some(why) = grab {
-                engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
-                return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": format!("[state] {why}")}}).to_string();
-            }
-            // a pause from a human or supervisor is enforced, not just announced
-            // (a subagent with the session it works for: a lead that delegates edits nothing itself)
-            let lead = sub.map(|_| agent_id(kind, session.split('/').next().unwrap_or(&session)));
-            let paused = engine.read(|st| [Some(&agent), lead.as_ref()].into_iter().flatten().find_map(|a| st.agents.get(a).and_then(|a| a.paused.clone()).map(|p| (p, a == &agent))));
-            // a paused agent's edit tool is refused by its name, even when State cannot tell
-            // which file it would change (spec HOOK-6)
-            let writes = is_edit_tool(&tool) || paths.iter().any(|(_, w)| *w) || shell_command(&input).is_some();
-            if let Some((p, own)) = paused {
-                if writes {
-                    let who = if own { "You are" } else { "The session you work for is" };
-                    let text = format!("[state] {who} paused by {}{}. Do not change anything until you are resumed; report where you are and wait.", if crate::reactor::is_operator(&p.by) { "your human".to_string() } else { name(&p.by, 100) }, because(&p.reason));
-                    engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
-                    return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
-                }
-            }
-            if let Some(i) = &info {
-                // every file this call would change: the edit tools' paths, and what a shell
-                // command visibly writes (redirections, sed -i, mv, rm, tee…)
-                let mut targets: Vec<String> = paths.iter().filter(|(_, w)| *w).map(|(p, _)| p.clone()).collect();
-                if let Some(cmd) = shell_command(&input) {
-                    targets.extend(shell_writes(&cmd));
-                }
-                let now = engine.now();
-                let mut warn = Vec::new();
-                for p in &targets {
-                    let Some(rel) = git::rel_path(i, p, &cwd) else { continue };
-                    let res = crate::index::file_res(&i.repo, &rel);
-                    // (refusal, the claim it waits for)
-                    let refusal: Option<(String, Option<String>)> = engine.read(|st| {
-                        let c = st.blocking_claim_for(&agent, kind, &session, &res, now)?;
-                        let why = because(&c.reason);
-                        if crate::reactor::is_operator(&c.agent) {
-                            return Some((format!("[state] {} is frozen by {}{why}. Do not change it; work around it or ask.", short(&res), st.agent_label(&c.agent)), None));
-                        }
-                        let holder = st.agent_label(&c.agent);
-                        let mins = ((c.expires - now) / 60_000).max(1);
-                        let until = if c.lease_ms > 0 { format!("held while it keeps working, and freed {} min after it stops", c.lease_ms / 60_000) } else { format!("for about {mins} more min") };
-                        if engine.locks_block.load(Relaxed) {
-                            Some((format!("[state] {} is locked by {holder}{why}, {until}. Do not change it now: work on something else (you will be told when it frees); if there is nothing else, wait for it with state_claim and wait_s; or ask {holder} with state_tell.", short(&res)), Some(c.id.clone())))
-                        } else {
-                            warn.push(format!("{} is locked by {holder}{why}. Editing it will open a problem for both of you.", short(&res)));
-                            None
-                        }
-                    });
-                    if let Some((text, claim)) = refusal {
-                        if let Some(claim) = claim {
-                            let _ = engine.commit(&agent, None, vec![Body::ClaimBlocked { agent: agent.clone(), claim, resource: res.clone() }]);
-                        }
-                        engine.metrics.refused.fetch_add(1, Relaxed);
-                        engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
-                        return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
-                    }
-                }
-                // say it once per agent and file, not on every edit (an answer the agent never shows
-                // its model marks nothing: Antigravity and Grok Build would lose the warning)
-                if !hold {
-                    let mut live = engine.live.lock().unwrap();
-                    warn.retain(|w| {
-                        let k = format!("{agent}\u{1}{w}");
-                        let fresh = live.warned.get(&k).map(|t| now - t > 10 * 60 * 1000).unwrap_or(true);
-                        if fresh {
-                            live.warned.insert(k, now);
-                        }
-                        fresh
-                    });
-                }
-                if let Some(note) = shell_command(&input).filter(|_| !hold).and_then(|c| git_work(engine, &c, &cwd)).and_then(|(_, place)| commit_note(engine, &agent, &place)) {
-                    warn.push(note);
-                }
-                if !warn.is_empty() {
-                    context = format!("[state] {}", warn.join(" "));
-                }
-                let command = shell_command(&input);
-                if command.is_some() || !targets.is_empty() {
-                    let writes = targets.iter().filter_map(|p| git::rel_path(i, p, &cwd)).map(|r| crate::index::file_res(&i.repo, &r)).collect();
-                    let places = command.as_deref().map(|c| worktrees_entered(engine, c, &cwd)).unwrap_or_default().into_iter().chain([i.toplevel.clone()]).collect();
-                    engine.live.lock().unwrap().ran.begin(&agent, s(&v, "tool_use_id"), places, command, writes, now_ms());
-                }
-            }
-            if context.is_empty() && !hold {
-                context = deliver_for(engine, &agent, 4, Some(&focus));
-            }
-        }
-        "PostToolUse" => {
-            engine.live.lock().unwrap().ran.end(&agent, s(&v, "tool_use_id"), now_ms());
-            let mut seen: Held = vec![];
-            let command = shell_command(&input);
-            let checked = command.as_ref().and_then(|c| crate::broken::outcome(engine, &agent, c, &cwd, &input, &resp));
-            if let Some(o) = &checked {
-                // (the scan knows whether anything was changed there)
-                engine.live.lock().unwrap().checks.entry(o.at.toplevel.clone()).or_default().push(o.clone());
-                engine.request_scan(&o.at.toplevel);
-            }
-            if let Some(i) = &info {
-                // (a call that failed read and wrote no file)
-                let named = paths.iter().filter(|_| !failed_call).map(|(p, w)| (p.clone(), *w));
-                let read = shell_command(&input).map(|cmd| shell_reads(&cmd)).unwrap_or_default().into_iter().map(|p| (p, false));
-                let files: Vec<(String, bool)> = named.chain(read).filter_map(|(p, w)| Some((git::rel_path(i, &p, &cwd)?, w))).collect();
-                seen.extend(files.iter().filter(|(_, write)| *write).map(|(rel, _)| held(engine, i, rel)));
-                bodies.extend(observe(engine, &agent, i, files));
-                if shell_command(&input).is_some() {
-                    // shell commands may write anything: let the scanner diff the worktree now
-                    engine.request_scan(&i.toplevel);
-                } else if tool == "apply_patch" {
-                    engine.request_scan(&i.toplevel);
-                }
-            }
-            if failure.is_some() {
-                // (a plan that was refused is no plan)
-            } else if tool == "TaskCreate" || tool == "TaskUpdate" {
-                plan_step(engine, &crate::callers::session_agent(engine, &agent), &tool, &input, &resp);
-            } else if let Some(plan) = plan_items(&input) {
-                bodies.push(Body::Intention { agent: agent.clone(), text: String::new(), resources: vec![], source: "plan".into(), plan });
-            }
-            if std::env::var("STATE_DEBUG").is_ok() {
-                eprintln!("hook {kind} {hook} {tool} paths={paths:?} info={} bodies={}", info.is_some(), bodies.iter().map(|b| b.kind()).collect::<Vec<_>>().join(","));
-            }
-            // a subagent handing its result back is done (Claude Code sends no SubagentStop for it)
-            if sub.is_some() && tool == "SubagentHandback" {
-                bodies.push(Body::AgentState { agent: agent.clone(), status: "ended".into() });
-            }
-            if let (Err(_), Some(i)) = (engine.commit(&agent, idem, bodies), &info) {
-                // (the scan finds the edit once the log takes it)
-                unsee(engine, i, seen);
-                engine.request_scan(&i.toplevel);
-            }
-            if !hold {
-                context = deliver_for(engine, &agent, 4, Some(&focus));
-                let command = command.unwrap_or_default();
-                let note = if let Some(place) = failure.as_ref().and_then(|_| code_run(engine, &command, &cwd)) {
-                    // tests that fail in a shared folder may fail for what the others have half done
-                    unfinished_note(engine, &agent, &place, "failure").map(|n| format!("{n} They may be why this failed."))
-                } else {
-                    // (an agent whose CLI shows nothing before a call hears it here)
-                    git_work(engine, &command, &cwd).filter(|(verb, _)| verb == "status" || verb == "add").and_then(|(_, place)| commit_note(engine, &agent, &place))
-                };
-                // a command may have moved HEAD to a commit that is broken, or found it broken
-                let at = checked.as_ref().map(|o| &o.at).or(info.as_ref()).filter(|_| !command.is_empty());
-                let broken = at.and_then(|i| crate::broken::news(engine, &agent, i, checked.as_ref()));
-                for note in broken.into_iter().chain(note) {
-                    context = format!("{context}{}[state] {note}", if context.is_empty() { "" } else { "\n" });
-                }
-            }
-        }
-        "Stop" | "SubagentStop" => {
-            engine.live.lock().unwrap().ran.close(&agent, now_ms());
-            if hook == "Stop" {
-                bodies.extend(decision_nudge(engine, &agent));
-                bodies.push(Body::AgentState { agent: agent.clone(), status: "idle".into() });
-            } else if sub.is_some() {
-                // the subagent finished its job: it will not act again
-                bodies.push(Body::AgentState { agent: agent.clone(), status: "ended".into() });
-            }
-            let _ = engine.commit(&agent, None, bodies);
-            let tp = s(&v, "transcript_path");
-            if !tp.is_empty() {
-                engine.submit_semantic(crate::semantic::Job { agent: agent.clone(), transcript: tp.to_string() });
-            }
-        }
-        "SessionEnd" => {
-            engine.live.lock().unwrap().plans.remove(&agent);
-            bodies.push(Body::AgentState { agent: agent.clone(), status: "ended".into() });
-            let _ = engine.commit(&agent, None, bodies);
-        }
-        "SubagentStart" => {
-            let met = first_met(engine, &bodies);
-            let _ = engine.commit(&agent, None, bodies);
-            context = crate::handover::for_a_subagent(engine, &agent, met.as_ref());
-        }
-        // a step with nothing to record (an Antigravity model call): only pick up news
-        "Notify" => {
-            let _ = engine.commit(&agent, None, bodies);
-            if !hold {
-                context = deliver_for(engine, &agent, 4, Some(&focus));
-            }
-        }
-        _ => {
-            let _ = engine.commit(&agent, None, bodies);
-        }
-    }
-    // cut off from the team: said while it lasts, once per quiet period
-    if !hold && (hook == "UserPromptSubmit" || hook == "PostToolUse") {
-        if let Some(cut) = engine.cut_off() {
-            let (key, now) = (format!("cut off:{agent}"), now_ms());
-            let mut live = engine.live.lock().unwrap();
-            if live.warned.get(&key).map(|t| now - t > quiet_ms()).unwrap_or(true) {
-                live.warned.insert(key, now);
-                context = format!("[state] {cut}\n{context}").trim_end().to_string();
-            }
-        }
-    }
-    if first_step {
-        let brief = crate::handover::for_a_subagent(engine, &agent, None);
-        context = [brief, context].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
-    }
-    // the human's own assistant also hears what happened among the others, to pass on
-    if !hold {
-        let news = crate::feed::for_hook(engine, &agent, &hook, &tool, &cwd);
-        if !news.is_empty() {
-            context = if context.is_empty() { news } else { format!("{context}\n\n{news}") };
-        }
-    } else if crate::feed::opens_seat(&tool) {
-        crate::feed::register(engine, &agent, &cwd);
-    }
-    engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
-    reply(&event, &context)
-}
-
-/// The git command in a shell line that shows, takes or throws away what is changed in a folder:
-/// its verb and that folder (`cd ../shop && git commit`, `git -C ../shop commit`).
-fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
-    for (dir, seg) in commands_in(cmd, cwd) {
-        let mut words = seg.iter().skip_while(|w| w.contains('=')).map(|w| w.as_str());
-        if words.next() != Some("git") {
-            continue;
-        }
-        let mut at = dir;
-        while let Some(w) = words.next() {
-            match w {
-                "-C" => at = at.join(words.next()?),
-                "-c" => drop(words.next()),
-                "add" | "commit" | "status" | "stash" | "checkout" | "switch" | "restore" | "reset" | "clean" => return Some((w.into(), engine.git_info(&at.to_string_lossy())?.toplevel)),
-                w if w.starts_with('-') => {}
-                _ => break,
-            }
-        }
-    }
-    None
-}
-
-/// The folder where a command runs the project's code or checks it, so that it can fail for what
-/// is in it.
-fn code_run(engine: &Engine, cmd: &str, cwd: &str) -> Option<String> {
-    let (dir, _) = commands_in(cmd, cwd).into_iter().find(|(_, seg)| runs_code(seg).is_some())?;
-    Some(engine.git_info(&dir.to_string_lossy())?.toplevel)
-}
-
-fn commit_note(engine: &Engine, agent: &str, place: &str) -> Option<String> {
-    unfinished_note(engine, agent, place, "commit").map(|n| format!("{n} Commands that take everything (git add -A, commit -a, stash, reset --hard) take these too."))
-}
-
-/// Whose unfinished edits are in the folder besides the agent's own, as one line. Each is said once
-/// per quiet period for each reason to say it.
-fn unfinished_note(engine: &Engine, agent: &str, place: &str, reason: &str) -> Option<String> {
-    let now = now_ms();
-    let mut all = engine.read(|st| crate::overlap::unfinished_by_others(st, agent, place, now));
-    let mut live = engine.live.lock().unwrap();
-    all.retain(|(file, who, ..)| {
-        let key = format!("{agent}\u{1}{reason}\u{1}{file}\u{1}{who}");
-        let fresh = live.warned.get(&key).map(|t| now - t > quiet_ms()).unwrap_or(true);
-        if fresh {
-            live.warned.insert(key, now);
-        }
-        fresh
-    });
-    if all.is_empty() {
-        return None;
-    }
-    let mut list: Vec<String> = all.iter().take(5).map(|(file, who, at, mine)| format!("{} ({who}, {}{})", name(file, 200), crate::overlap::ago(now - at), if *mine { "; you edited it too" } else { "" })).collect();
-    if all.len() > 5 {
-        list.push(format!("and {} more", all.len() - 5));
-    }
-    Some(format!("Uncommitted in this folder and not yours: {}.", list.join(", ")))
+    })
 }
 
 /// Leases of this agent's family that are past half their time: renewed from now. Asked at most
@@ -663,30 +785,4 @@ pub fn alive(engine: &Engine, agent: &str) {
     if let Some((kind, session)) = me {
         let _ = engine.commit(agent, None, renewals(engine, agent, &kind, &session));
     }
-}
-
-/// Agents record decisions themselves; this only reminds them. If during the turn that just ended
-/// the agent changed a public API and recorded no decision, its next step carries
-/// a [check] asking whether there is a choice the others should follow.
-fn decision_nudge(engine: &Engine, agent: &str) -> Vec<Body> {
-    engine.read(|st| {
-        let Some(start) = st.agents.get(agent).and_then(|a| a.intention.as_ref()).map(|i| i.ts) else { return vec![] };
-        let changed: Vec<String> = st.contract_changes.keys().filter(|r| st.changes_of(r).any(|c| c.agent.as_deref() == Some(agent) && c.ts >= start && c.stands())).map(|r| short(r)).collect();
-        let decided = st.decisions.values().any(|d| d.by == agent && d.created >= start);
-        if decided || changed.is_empty() {
-            return vec![];
-        }
-        let text = format!("This turn you changed the public API of {} and recorded no decision. A choice others should follow: state_decide (one line why); something durable you learned about the code: state_remember.", changed.join(", "));
-        vec![crate::reactor::notify(agent, "nudge", "warn", text, vec![], format!("nudge:{agent}:{start}"))]
-    })
-}
-
-/// An agent this step introduces, on an edge: its replica learns of it only when the cloud has
-/// answered, and the briefing goes out now.
-fn first_met(engine: &Engine, bodies: &[Body]) -> Option<Agent> {
-    engine.follower.lock().unwrap().as_ref()?;
-    bodies.iter().find_map(|b| match b {
-        Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch } => Some(Agent { id: agent.clone(), kind: kind.clone(), name: name.clone(), session: session.clone(), cwd: cwd.clone(), repo: repo.clone(), worktree: worktree.clone(), branch: branch.clone(), ..Default::default() }),
-        _ => None,
-    })
 }
