@@ -269,16 +269,16 @@ fn the_page_leaves_out_what_is_long_over() {
     assert_eq!((folded[0]["items"].as_array().unwrap().len(), folded[0]["items"][0]["since"].as_i64()), (100, Some(149)));
 }
 
-/// A codemod, a pull or a branch switch changes many APIs in one step: whoever read any of them
-/// hears of it, not only the readers of the first few.
+/// A codemod, a pull or a branch switch changes many APIs in one step: whoever works on any of
+/// them hears of it, not only those on the first few.
 #[test]
-fn a_step_that_changes_many_apis_reaches_every_reader() {
+fn a_step_that_changes_many_apis_reaches_everyone_on_them() {
     let d = Dir::new("codemod");
     let e = d.engine();
     let (agents, files) = (20, 40);
     e.commit("x", None, (0..=agents).map(seen).collect()).unwrap();
     for i in 1..=agents {
-        e.commit("x", None, (0..files).map(|f| touch(i, &format!("m{f}.ts"), "read")).collect()).unwrap();
+        e.commit("x", None, (0..files).map(|f| touch(i, &format!("m{f}.ts"), "write")).collect()).unwrap();
     }
     let change = |f: usize| Body::ContractChanged {
         agent: Some("claude-0".into()),
@@ -464,13 +464,13 @@ fn an_open_problem_keeps_the_edits_it_is_about() {
     assert!(!e.read(|s| s.has_past(now_ms() - 7 * day)));
 }
 
-/// One change with more readers than a step's budget: all hear of it, and nothing was cut.
+/// One change of a file more agents work on than a step's budget: all hear of it, and nothing was cut.
 #[test]
 fn what_was_told_is_not_counted_as_cut() {
     let d = Dir::new("cut");
     let e = d.engine();
     e.commit("x", None, (0..=600).map(seen).collect()).unwrap();
-    e.commit("x", None, (1..=600).map(|i| touch(i, "m.ts", "read")).collect()).unwrap();
+    e.commit("x", None, (1..=600).map(|i| touch(i, "m.ts", "write")).collect()).unwrap();
     e.commit("git", None, vec![Body::ContractChanged { agent: Some("claude-0".into()), resource: "file:shop~1/m.ts".into(), worktree: Some("/w0".into()), removed: vec!["export function f(a)".into()], added: vec!["export function f(a, b)".into()], contract: Some("c".into()), exports: vec!["export function f(a, b)".into()] }]).unwrap();
     assert_eq!(e.read(|s| s.notifications.values().filter(|n| n.kind == "contract_changed").count()), 600);
     assert_eq!(e.metrics.reactions_cut.load(Relaxed), 0);

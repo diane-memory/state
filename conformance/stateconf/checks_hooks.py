@@ -214,18 +214,22 @@ def exactly_the_linked_sessions_hear_of_a_change(srv):
         E = repo.agent("claude", "a", parent=A, sub=srv.uniq("ex"))  # its subagent: same family
         B = repo.agent("codex", "u")  # edits a direct dependent
         C = repo.agent("codex", "o")  # plans to change the file
-        R = repo.agent("claude", "o")  # read the file
+        R = repo.agent("claude", "o")  # only read the file, in its own copy
+        S = repo.agent("claude", "a")  # read the file in the author's copy
+        P = repo.agent("claude", "u")  # read the dependent
         K = repo.agent("codex", "k")  # holds a claim on the file
         D = repo.agent("codex", "o")  # plans to change an unrelated file
         Z = repo.agent("claude", "o")  # read the file, then ended
         F = repo.agent("claude", "o")  # reads a dependent's dependent's... nothing: unrelated reader
-        L = repo.agent("codex", "o")  # links itself after the change
+        L = repo.agent("codex", "u")  # reads the dependent after the change
 
         E.hook("PostToolUse", tool_name="Read", tool_use_id="e1", tool_input={"file_path": repo.path("a", "server/auth.ts")})
         repo.write("u", "web/src/LoginForm.tsx", "import type { LoginRequest } from '../../server/auth';\nexport const form = 2;\n")
         B.hook("PostToolUse", tool_name="Write", tool_use_id="b1", tool_input={"file_path": repo.path("u", "web/src/LoginForm.tsx")})
         srv.ok("intent.set", {"text": "add a field to the login request", "resources": ["server/auth.ts"]}, C)
         R.hook("PostToolUse", tool_name="Read", tool_use_id="r1", tool_input={"file_path": repo.path("o", "server/auth.ts")})
+        S.hook("PostToolUse", tool_name="Read", tool_use_id="s1", tool_input={"file_path": repo.path("a", "server/auth.ts")})
+        P.hook("PostToolUse", tool_name="Read", tool_use_id="p1", tool_input={"file_path": repo.path("u", "web/src/LoginForm.tsx")})
         srv.ok("claim.acquire", {"resources": ["server/auth.ts"]}, K)
         srv.ok("intent.set", {"text": "restyle the app", "resources": ["web/src/main.tsx"]}, D)
         Z.hook("PostToolUse", tool_name="Read", tool_use_id="z1", tool_input={"file_path": repo.path("o", "server/auth.ts")})
@@ -238,8 +242,8 @@ def exactly_the_linked_sessions_hear_of_a_change(srv):
         evs = srv.events_since(before)
         expect([e for e in evs if e["body"]["type"] == "contract_changed"], "the edit of an export made no contract_changed (does the server see the folder?)")
         told = sorted(n["agent"] for n in contract_notes(srv, before, "server/auth.ts"))
-        want = sorted([B.id, C.id, R.id, K.id])
-        names = {A.id: "author", E.id: "author's subagent", B.id: "dependent's editor", C.id: "intention", R.id: "reader", K.id: "claim holder", D.id: "unrelated intention", Z.id: "ended reader", F.id: "unrelated reader", L.id: "later"}
+        want = sorted([B.id, C.id, S.id, P.id, K.id])
+        names = {A.id: "author", E.id: "author's subagent", B.id: "dependent's editor", C.id: "intention", R.id: "reader in another copy", S.id: "reader in the same copy", P.id: "reader of a dependent", K.id: "claim holder", D.id: "unrelated intention", Z.id: "ended reader", F.id: "unrelated reader", L.id: "later"}
         expect(told == want, f"told {[names.get(t, t) for t in told]}, expected {[names[w] for w in want]}")
 
         # a follow-up by the same author from the same worktree that asks nothing is not told again
@@ -249,7 +253,7 @@ def exactly_the_linked_sessions_hear_of_a_change(srv):
             A.hook("PostToolUse", tool_name="Edit", tool_use_id=use, tool_input={"file_path": repo.path("a", "server/auth.ts")})
             return [n for n in contract_notes(srv, before, "server/auth.ts") if n["agent"] in want]
 
-        for x in (B, C, R, K):  # the news is delivered
+        for x in (B, C, S, P, K):  # the news is delivered
             x.hook("UserPromptSubmit", prompt="go on")
         body = "export interface LoginRequest {\n  email: string;\n  password: string;\n  tenantId: string;\n%s}\n"
         again = told_of(body % "" + "export const VERSION = 1;\n", "a2")
@@ -260,8 +264,8 @@ def exactly_the_linked_sessions_hear_of_a_change(srv):
 
         # an agent that links itself later is told, once
         before = srv.version()
-        L.hook("PostToolUse", tool_name="Read", tool_use_id="l1", tool_input={"file_path": repo.path("o", "server/auth.ts")})
-        L.hook("PostToolUse", tool_name="Read", tool_use_id="l2", tool_input={"file_path": repo.path("o", "server/auth.ts")})
+        L.hook("PostToolUse", tool_name="Read", tool_use_id="l1", tool_input={"file_path": repo.path("u", "web/src/LoginForm.tsx")})
+        L.hook("PostToolUse", tool_name="Read", tool_use_id="l2", tool_input={"file_path": repo.path("u", "web/src/LoginForm.tsx")})
         late = [n["agent"] for n in contract_notes(srv, before, "server/auth.ts")]
         expect(late == [L.id], f"a later reader was told {late.count(L.id)} times; told: {[names.get(t, t) for t in late]}")
     finally:
@@ -276,7 +280,8 @@ def a_subagent_with_its_own_worktree_hears_of_a_change(srv):
         beside = repo.agent("claude", "a", parent=A, sub=srv.uniq("beside"))
         apart = repo.agent("claude", "u", parent=A, sub=srv.uniq("apart"))
         for x, wt in [(beside, "a"), (apart, "u")]:
-            x.hook("PostToolUse", tool_name="Read", tool_use_id=f"r-{wt}", tool_input={"file_path": repo.path(wt, "server/auth.ts")})
+            repo.write(wt, "web/src/LoginForm.tsx", "import type { LoginRequest } from '../../server/auth';\nexport const form = 2;\n")
+            x.hook("PostToolUse", tool_name="Read", tool_use_id=f"r-{wt}", tool_input={"file_path": repo.path(wt, "web/src/LoginForm.tsx")})
         before = srv.version()
         repo.write("a", "server/auth.ts", "export interface LoginRequest {\n  email: string;\n  password: string;\n  tenantId: string;\n}\n")
         A.hook("PostToolUse", tool_name="Edit", tool_use_id="a1", tool_input={"file_path": repo.path("a", "server/auth.ts")})
@@ -305,13 +310,13 @@ def an_added_export_asks_nothing(srv):
             return [n for n in contract_notes(srv, before, "server/auth.ts") if n["agent"] == B.id], opened
 
         told, opened = change(old + "export const VERSION = 1;\n", "a1")
-        expect(len(told) == 1 and told[0]["severity"] != "high", f"news of an added export: {told}")
+        expect(not told, f"news of an added export that the file does not use: {told}")
         expect(not opened, f"an added export opened a dependency problem: {opened}")
         told, opened = change(old + "export const VERSION = 1;\nexport function signIn(r: LoginRequest, retry = 2): void {}\n", "a2")
         told, opened = change(old + "export const VERSION = 1;\nexport function signIn(r: LoginRequest, retry = 3, trace?: string): void {}\n", "a3")
-        expect(not opened and not [n for n in told if n["severity"] == "high"], f"optional parameters asked something: {told} {opened}")
+        expect(not opened and not told, f"optional parameters asked something: {told} {opened}")
         told, opened = change(old + "export const VERSION = 1;\nexport function signIn(user: string, code: string): void {}\n", "a3b")
-        expect(not opened and not [n for n in told if n["severity"] != "info"], f"a change of what the file does not use asked something of it: {told} {opened}")
+        expect(not opened and not told, f"a change of what the file does not use asked something of it: {told} {opened}")
         told, opened = change("export interface LoginRequest {\n  login: string;\n}\nexport const VERSION = 1;\n", "a4")
         expect(len(told) == 1, f"a break after an addition was told {len(told)} times")
         expect(opened, "a break of an API the agent builds on opened no dependency problem")
@@ -324,6 +329,15 @@ def an_added_export_asks_nothing(srv):
         page = "import type { LoginRequest } from '../../server/auth';\nexport const form: LoginRequest = "
         expect(edited(page + "{ email: '', password: '' };\n", "b2") == "open", "an edit that does not adapt the file closed the problem")
         expect(edited(page + "{ login: '' };\n", "b3") == "resolved", "the problem stays open though the file matches the new API")
+        # an addition is news once the file uses it, and so is what becomes of it
+        change("export interface LoginRequest {\n  login: string;\n}\nexport function signOut(id: string): void {}\n", "a5")
+        before = srv.version()
+        edited("import { signOut } from '../../server/auth';\nsignOut('1');\n", "b4")
+        told = [n for n in contract_notes(srv, before, "server/auth.ts") if n["agent"] == B.id]
+        expect(len(told) == 1 and told[0]["severity"] == "info" and "signOut" in told[0]["text"], f"the first use of an addition: {told}")
+        B.hook("UserPromptSubmit", prompt="go on")
+        told, _ = change("export interface LoginRequest {\n  login: string;\n}\nexport function signOut(id: string, why: string): void {}\n", "a6")
+        expect(len(told) == 1 and told[0]["severity"] == "warn", f"a change of an addition the file uses: {told}")
     finally:
         repo.close()
 
@@ -480,6 +494,7 @@ def news_is_what_the_author_changed_while_it_is_true(srv):
         A = repo.agent("claude", "a")
         B = repo.agent("codex", "u")
         N = repo.agent("codex", "u")  # hears nothing until the change is gone
+        repo.write("u", "web/src/LoginForm.tsx", "import type { LoginRequest } from '../../server/auth';\nexport const form = 2;\n")
         with open(repo.path("a", "server/auth.ts")) as f:
             old = f.read()
 
@@ -490,10 +505,10 @@ def news_is_what_the_author_changed_while_it_is_true(srv):
             return before
 
         write(B, "u", old + "export const MINE = 1;\n", "b1")
-        N.hook("PostToolUse", tool_name="Read", tool_use_id="n1", tool_input={"file_path": repo.path("u", "server/auth.ts")})
-        before = write(A, "a", old + "export const THEIRS = 1;\n", "a1")
+        N.hook("PostToolUse", tool_name="Read", tool_use_id="n1", tool_input={"file_path": repo.path("u", "web/src/LoginForm.tsx")})
+        before = write(A, "a", old.replace("email", "mail"), "a1")
         told = [n for n in contract_notes(srv, before, "server/auth.ts") if n["agent"] == B.id]
-        expect(len(told) == 1 and "THEIRS" in told[0]["text"] and "MINE" not in told[0]["text"], f"news of an addition beside the reader's own: {told}")
+        expect(len(told) == 1 and "mail" in told[0]["text"] and "MINE" not in told[0]["text"], f"news of a change beside the reader's own: {told}")
 
         # conflict markers remove nothing
         before = write(A, "a", "<" * 7 + " ours\n" + old[: len(old) // 2] + "\n" + "=" * 7 + "\n" + old[len(old) // 2 :] + "\n" + ">" * 7 + " theirs\n", "a2")

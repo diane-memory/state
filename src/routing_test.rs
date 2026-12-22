@@ -100,16 +100,19 @@ struct Work {
 
 /// The statement: an agent hears of a change to `res` by `author` exactly when it isn't in the
 /// author's session family (the author or its subagents), is a live session (or the human or the
-/// supervisor), wasn't told of this change yet (or what followed asks something more), its copy of
-/// `res` doesn't already have the new version, and it is linked to the change: it reads, edits, claims or plans to change `res` or a
-/// file that depends on `res`. (An edit of `res` in the very copy where it changed is no link to
-/// the news; the changes here come from no copy in particular, and `a_change_reaches_who_…` and
+/// supervisor), what is new in the change since it was told asks something, its copy of
+/// `res` doesn't already have the new version, and it is linked to the change: it reads, edits,
+/// claims or plans to change a file that depends on `res`, or edits, claims or plans to change `res`.
+/// (A read of `res` is a link only in the very copy where it changed, and an edit of it there is
+/// none; the changes here come from no copy in particular, and `a_change_reaches_who_…` and
 /// the proof of `offered_for_the_file` cover that case.)
-fn should_hear(a: &str, w: &Work, family: impl Fn(&str) -> String, author: &str, res: &str, deps: &[String], exports: &[String], already: bool) -> bool {
-    let on = |d: &str| w.read.contains(d) || w.wrote.contains(d) || w.claims.iter().any(|c| claim_covers(c, d)) || w.plan.iter().any(|p| patterns_overlap(p, d));
-    let linked = deps.iter().any(|d| on(d)) || on(res);
+#[allow(clippy::too_many_arguments)]
+fn should_hear(a: &str, w: &Work, family: impl Fn(&str) -> String, author: &str, res: &str, deps: &[String], exports: &[String], asks: bool) -> bool {
+    let works = |d: &str| w.wrote.contains(d) || w.claims.iter().any(|c| claim_covers(c, d));
+    let plans = |d: &str| w.plan.iter().any(|p| patterns_overlap(p, d));
+    let linked = deps.iter().any(|d| w.read.contains(d) || works(d) || plans(d)) || works(res) || plans(res);
     let has_it = w.copy.as_ref().map(|(r, e)| r == res && e == exports).unwrap_or(false);
-    family(a) != family(author) && !w.ended && !already && linked && !has_it
+    family(a) != family(author) && !w.ended && asks && linked && !has_it
 }
 
 #[test]
@@ -204,8 +207,8 @@ fn state_tells_exactly_whom_the_statement_says() {
         // the author: often the first session, whose subagents then are its family
         let author = if rand(3) == 0 { agents[0].clone() } else { agents[rand(agents.len() as u64) as usize].clone() };
         let family = |a: &str| engine.read(|s| s.family_key(a));
-        // the change, then more work, then a follow-up by the same author that adds an export: who
-        // heard of the change is not told again. Then one that breaks another: everyone linked is.
+        // the change, then more work, then a follow-up by the same author that adds an export: nobody
+        // is told. Then one that breaks another: everyone linked is.
         let more: Vec<String> = vec![new[0].clone(), "export function g(a)".into()];
         let last: Vec<String> = vec!["export function f(a, b, c)".into(), more[1].clone()];
         let mut heard: BTreeSet<String> = BTreeSet::new();
@@ -214,7 +217,9 @@ fn state_tells_exactly_whom_the_statement_says() {
             let gone = |x: &Vec<String>, y: &Vec<String>| x.iter().filter(|l| !y.contains(l)).cloned().collect::<Vec<_>>();
             let done = engine.commit(&author, None, vec![Body::ContractChanged { agent: Some(author.clone()), resource: res.clone(), worktree: None, removed: gone(from, to), added: gone(to, from), contract: Some(to.join(";")), exports: to.clone() }]).unwrap();
             let now_told: BTreeSet<String> = engine.read(|s| s.contract_changes.get(&res).map(|c| c.notified.clone()).unwrap_or_default());
-            let expected: BTreeSet<String> = everyone.iter().filter(|a| should_hear(a, &work[*a], &family, &author, &res, &deps, to, pass == 1 && heard.contains(*a))).cloned().collect();
+            // (the follow-up asks something only of who has not heard of the change it is a part of)
+            let asks = |a: &String| pass != 1 || !heard.contains(a) && work[a].copy.as_ref().is_none_or(|(_, e)| *e != new);
+            let expected: BTreeSet<String> = everyone.iter().filter(|a| should_hear(a, &work[*a], &family, &author, &res, &deps, to, asks(a))).cloned().collect();
             // (news still waiting is brought up to date, which tells nobody twice)
             let fresh: BTreeSet<String> = done.events.iter().filter_map(|e| match &e.body { Body::Notified { n } if n.kind == "contract_changed" => Some(n.agent.clone()), _ => None }).filter(|a| pass != 1 || !heard.contains(a)).collect();
             assert_eq!(fresh, expected, "round {round}, pass {pass}: told {fresh:?}, the statement says {expected:?}");
@@ -248,9 +253,9 @@ fn state_tells_exactly_whom_the_statement_says() {
     assert!(told_total > 300 && checked > 1500 && told_late > 10, "told {told_total} of {checked} at the change, {told_late} later");
 }
 
-/// A change to a file reaches whoever reads it, plans to change it, claims it, or edits it in
-/// another copy; it doesn't reach whoever edits it in the very copy where it changed, nor the
-/// author's own subagents.
+/// A change to a file reaches whoever plans to change it, claims it, edits it in another copy or read
+/// it in the same one; it doesn't reach whoever edits it in the very copy where it changed or only
+/// read it in another, nor the author's own subagents.
 #[test]
 fn a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family() {
     let dir = crate::scratch::dir("routing-file-links");
@@ -267,18 +272,23 @@ fn a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family() {
     let editor = id("codex", "s3", "/w/c");
     let here = id("claude", "s4", "/w/a");
     let reader = id("claude", "s5", "/w/e");
+    let beside = id("claude", "s6", "/w/a");
+    let planner = id("claude", "s7", "/w/f");
     let touch = |a: &str, action: &str| engine.commit(a, None, vec![Body::Touched { agent: a.into(), resource: res.clone(), action: action.into(), worktree: None, file: None, via: String::new() }]).unwrap();
     touch(&sub, "read");
     touch(&editor, "edit");
     touch(&here, "edit");
     touch(&reader, "read");
+    touch(&beside, "read");
+    touch(&planner, "read");
+    engine.commit(&planner, None, vec![Body::Intention { agent: planner.clone(), text: "add a field".into(), resources: vec![res.clone()], source: "declared".into(), plan: vec![] }]).unwrap();
     let claim = Claim { id: String::new(), agent: claimer.clone(), resource: res.clone(), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default() };
     engine.commit(&claimer, None, vec![Body::ClaimAcquired { claim }]).unwrap();
     let new = vec!["export function login(user, otp)".to_string()];
     engine.commit(&author, None, vec![Body::ContractChanged { agent: Some(author.clone()), resource: res.clone(), worktree: Some("/w/a".into()), removed: vec!["export function login(user)".into()], added: new.clone(), contract: Some(new.join(";")), exports: new }]).unwrap();
     let told: BTreeSet<String> = engine.read(|s| s.contract_changes[&res].notified.clone());
     let texts: Vec<String> = engine.read(|s| s.notifications.values().filter(|n| n.kind == "contract_changed").map(|n| format!("{}: {}", n.agent, n.text)).collect());
-    assert_eq!(told, [claimer.clone(), editor.clone(), reader.clone()].into_iter().collect::<BTreeSet<_>>(), "{texts:#?}");
+    assert_eq!(told, [claimer.clone(), editor.clone(), beside.clone(), planner.clone()].into_iter().collect::<BTreeSet<_>>(), "{texts:#?}");
     for (who, says) in [(&claimer, "You claimed this file"), (&editor, "You edit this file too")] {
         assert!(texts.iter().any(|t| t.starts_with(who.as_str()) && t.contains(says)), "{who}: {texts:#?}");
     }

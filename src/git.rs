@@ -575,7 +575,12 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
         return out;
     }
     if let Some(agent) = agent {
-        if now_ms() - recent < WRITE_DEDUP && !contract_changed && new.is_some() && !contested && !shared && base.is_some() {
+        // (it may use now what others changed in a file it builds on: that is looked at with the edit)
+        let builds_on_a_change = || {
+            let on = engine.index.read().unwrap().dependencies(&res);
+            engine.read(|s| on.iter().any(|d| s.contract_changes.contains_key(&d.resource)))
+        };
+        if now_ms() - recent < WRITE_DEDUP && !contract_changed && new.is_some() && !contested && !shared && base.is_some() && !builds_on_a_change() {
             engine.metrics.coalesced.fetch_add(1, Relaxed);
         } else {
             out.push(Body::Touched {

@@ -471,7 +471,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 };
                 let uses = |(d, via, _): &&(&String, &String, &str)| !asked_of(s, idx, resource, d, via, &a, asks.clone(), &cc.exports).is_empty();
                 let dep = through.iter().find(uses).or(through.first()).copied();
-                let own = (!file_how.is_empty() && crate::routing::offered_for_the_file(file_how, same)).then_some((resource, &itself, file_how));
+                let own = (!file_how.is_empty() && crate::routing::offered_for_the_file(file_how, same) && !keeps(s, &a, resource, file_how, same)).then_some((resource, &itself, file_how));
                 if let Some((d, via, how)) = dep.into_iter().chain(own).min_by_key(|(d, _, how)| rank(d, how)) {
                     affected.insert(a, (d.clone(), via.clone(), how));
                 }
@@ -481,8 +481,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 let before = out.len();
                 let vias: Vec<&str> = std::iter::once(via.as_str()).chain(vias.remove(a).unwrap_or_default()).collect();
                 contract_notice(s, idx, resource, cc, a, d, &vias, how, &mut out);
-                // (news that asks nothing of them is no impact to report to the author)
-                if out[before..].iter().any(|b| matches!(b, Body::Notified { n } if n.severity != "info")) {
+                if out[before..].iter().any(|b| matches!(b, Body::Notified { n } if n.kind == "contract_changed" && n.severity != "info")) {
                     told.push(s.agent_label(a));
                 }
             }
@@ -938,6 +937,14 @@ fn view_of(s: &State, idx: &Index, res: &str, agent: &str) -> Option<BTreeSet<St
     idx.get(res, &wt).map(|f| f.exports.clone()).or_else(|| idx.scanned.contains(&wt).then(BTreeSet::new))
 }
 
+/// Who only read `res` in its own copy, with no plan to change it, and it changed in another: what
+/// was read still holds there. The change is news once code of theirs uses the file.
+fn keeps(s: &State, agent: &str, res: &str, how: &str, same_copy: bool) -> bool {
+    let plan = || s.agents.get(agent).and_then(|a| a.intention.as_ref()).into_iter().flat_map(|i| &i.resources);
+    let tasks = || s.tasks.values().filter(|t| t.status == "claimed" && t.holder() == Some(agent)).flat_map(|t| &t.resources);
+    how == "read" && !same_copy && !plan().chain(tasks()).any(|r| patterns_overlap(r, res))
+}
+
 /// Whether `recipient` works in the very copy (worktree) where the change was made.
 fn same_copy(s: &State, cc: &ContractChange, recipient: &str) -> bool {
     cc.worktree.is_some() && s.agents.get(recipient).and_then(|a| a.worktree.as_ref()) == cc.worktree.as_ref()
@@ -1006,10 +1013,12 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     if !crate::routing::tells(cc.agent.as_deref().map(party).as_deref(), &party(recipient), told.map(|t| t >= cc.seq).unwrap_or(false), live(s, recipient), same_copy, dep == res, how) {
         return;
     }
+    if dep == res && keeps(s, recipient, res, how, same_copy) {
+        return;
+    }
     let key = cc.key(res);
-    // (of several files of theirs, one that uses what changed says more than one that does not)
-    let said = out.iter().position(|b| matches!(b, Body::Notified { n } if n.agent == recipient && n.key == key));
-    if said.is_some_and(|i| !matches!(&out[i], Body::Notified { n } if n.severity == "info")) {
+    // (of several files of theirs, the first that uses what changed)
+    if out.iter().any(|b| matches!(b, Body::Notified { n } if n.agent == recipient && n.key == key && n.kind == "contract_changed")) {
         return;
     }
     // who read the file in this folder after it changed has the new version
@@ -1046,8 +1055,8 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     if removed.iter().chain(&added).all(|l| known.clone().any(|c| knows(c, l))) {
         return;
     }
-    // more to use and nothing to change, or a change of what this file does not use: good to know,
-    // but no work
+    // more to use and nothing to change, or a change of what this file does not use, is no news: with
+    // many agents that was most of it, and it hid the rest. Who comes to use what changed hears then
     let all = crate::contracts::asks(&removed, &added, &cc.exports);
     let additive = all.is_empty();
     // (whoever edits the file that mounts routers does not call them)
@@ -1058,24 +1067,22 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     }
     // how a handler makes its answer is read off its code: a reason to look, not a break for sure
     let answers = !(removed.is_empty() && added.is_empty()) && removed.iter().chain(&added).all(|l| l.starts_with("answer "));
-    let harmless = asks.is_empty() && !(additive && answers && heard.is_some());
-    if harmless && (said.is_some() || heard.is_some() && waiting.is_none()) {
+    // (what their file already uses is there now, or changed since they heard of it)
+    let brought = || added.iter().filter(|a| !removed.iter().any(|r| crate::changes::subject(r) == crate::changes::subject(a))).cloned().collect::<Vec<_>>();
+    let ahead = || s.agents.get(recipient).and_then(|a| a.worktree.as_deref()).is_some_and(|w| idx.get(dep, w).is_some()) && !asked_of(s, idx, res, dep, via, recipient, crate::contracts::asks(&brought(), &[], &[]), &cc.exports).is_empty();
+    let ready = asks.is_empty() && dep != res && ahead();
+    if asks.is_empty() && !ready && !(additive && answers && heard.is_some()) {
+        // (what was asked of them and still waits is no longer true)
+        if waiting.is_some_and(|n| additive || n.refs.get(1).is_some_and(|d| d == dep)) {
+            out.push(notify(recipient, "withdrawn", "info", String::new(), vec![], key));
+        }
         return;
-    }
-    if let Some(i) = said {
-        out.remove(i);
     }
     let diff = match moved_to(idx, res, cc) {
         Some(to) => format!("the file is gone, and {} exports all it did", short(&to)),
         None => {
-            // (which of them the recipient's file uses says more than their order)
-            let mut parts = diff_lines(&removed, &added);
-            if parts.len() > MAX_LINES {
-                let names: Vec<&str> = asks.iter().flat_map(|a| &a.users).map(|u| u.trim_start_matches("impl ").trim_end_matches(['(', '{'])).collect();
-                let word = |c: char| c.is_alphanumeric() || c == '_';
-                parts.sort_by_key(|p| !names.iter().any(|n| if n.starts_with('/') { p.contains(n) } else { p.split(|c| !word(c)).any(|w| w == *n) }));
-            }
-            first_lines(parts)
+            let asked: &[crate::contracts::Ask] = if dep == res { &[] } else { &asks };
+            diff_for(&removed, &added, asked)
         }
     };
     let by = cc.agent.as_deref().map(|a| s.agent_label(a)).unwrap_or("someone".into());
@@ -1111,16 +1118,11 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     };
     // what follows from it, and when: an API the recipient's copy does not have yet cannot be
     // matched there before the merge
-    let todo = if harmless {
-        match (dep == res, additive) {
-            (true, _) => String::new(),
-            (_, true) => "; nothing in it has to change".to_string(),
-            _ => "; it uses nothing of what changed".to_string(),
-        }
+    let todo = if ready {
+        " and uses what was added".to_string()
     } else if !same_copy {
         let (meets, shown) = where_it_is(s, cc, res, recipient);
         match (dep == res, how) {
-            (true, "read") => format!(", which your copy keeps until {meets}. {shown}"),
             (true, _) => format!(": the two versions meet when {meets}. {shown}"),
             _ if via.starts_with("serves ") => format!(": your copy has the old version until {meets}. {shown}"),
             _ if answers => format!(": check what it reads from the answer, for when {meets}. {shown}"),
@@ -1140,14 +1142,8 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     // urgent only once it is in the recipient's own copy and in what it works on; from another
     // branch it is a merge to prepare for, and it arrives when they next touch the file or the
     // code that depends on it
-    let severity = match (harmless, same_copy) {
-        // whoever is about to change this very copy starts from the new version; the rest can wait
-        (true, true) if dep == res && !read => "warn",
-        (true, _) => "info",
-        (false, true) if !answers && (dep == res || !read) => "high",
-        (false, _) => "warn",
-    };
-    let text = format!("{by} changed the public API of {} {place}{}: {diff}. {link}{todo}.", short(res), if same_copy { "" } else { " (not merged into yours)" });
+    let severity = if ready { "info" } else if same_copy && !answers && (dep == res || !read) { "high" } else { "warn" };
+    let text = format!("{by} changed the public API of {} {place}{}: {diff}. {link}{todo}.", short(res), if same_copy || !ready { "" } else { " (not merged into yours)" });
     if waiting.map(|n| n.text == text).unwrap_or(false) {
         return;
     }
@@ -1160,7 +1156,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     // the file itself, when the change comes to the other copy
     // (a file that never imported the type shows no end)
     let ends = if dep == res { !same_copy } else if between.is_some() { false } else { crate::contracts::can_check(&asks) };
-    if !harmless && ends && (how == "edits" || how == "claims" || how == "plans to change") {
+    if !ready && ends && (how == "edits" || how == "claims" || how == "plans to change") {
         let key = format!("dep:{res}:{recipient}");
         if s.open_conflict_by_key(&key).is_none() {
             let author = cc.agent.clone().unwrap_or_default();
@@ -1342,7 +1338,24 @@ pub fn summarize_diff(removed: &[String], added: &[String]) -> String {
 }
 
 /// How many lines of a change its news names.
-const MAX_LINES: usize = 12;
+const MAX_LINES: usize = 6;
+
+/// The change for whoever is asked `asks` by it: of many lines those come first, and of the rest it
+/// says how many there are and what went away or changed, by name.
+fn diff_for(removed: &[String], added: &[String], asks: &[crate::contracts::Ask]) -> String {
+    let mut parts = diff_lines(removed, added);
+    if parts.len() <= MAX_LINES {
+        return first_lines(parts);
+    }
+    let names: Vec<&str> = asks.iter().flat_map(|a| &a.users).map(|u| u.trim_start_matches("impl ").trim_end_matches(['(', '{'])).collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    parts.sort_by_key(|p| !names.iter().any(|n| if n.starts_with('/') { p.contains(n) } else { p.split(|c| !word(c)).any(|w| w == *n) }));
+    let subject = crate::changes::subject;
+    let unsaid = removed.iter().map(|l| subject(l)).filter(|s| !parts[..MAX_LINES].iter().any(|p| p.contains(s)));
+    let unsaid: Vec<String> = unsaid.take(MAX_LINES).map(|s| code(s, 60)).collect();
+    let among = if unsaid.is_empty() { String::new() } else { format!(", {} among them", unsaid.join(", ")) };
+    first_lines(parts) + &among
+}
 
 fn first_lines(mut parts: Vec<String>) -> String {
     let more = parts.len().saturating_sub(MAX_LINES);

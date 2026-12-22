@@ -439,8 +439,11 @@ fn a_change_of_what_a_file_does_not_use_is_no_work_for_it() {
     let f = users_and_page("unused", "import { loadUser } from '../../server/users';\nloadUser('1');\n");
     edit(&f, "claude", "server/users.ts", two);
     let (told, problem) = heard(&f);
-    assert!(matches!(&told[..], [(level, text)] if level == "info" && text.contains("uses nothing of what changed")), "{told:?}");
-    assert!(problem.is_none(), "{problem:?}");
+    assert!(told.is_empty() && problem.is_none(), "{told:?} {problem:?}");
+    // until it comes to use it
+    edit(&f, "codex", "web/src/page.ts", "import { countUsers } from '../../server/users';\ncountUsers();\n");
+    let (told, problem) = heard(&f);
+    assert!(matches!(&told[..], [(level, text)] if level == "warn" && text.contains("countUsers(org: string)")) && problem.is_some(), "{told:?} {problem:?}");
     // what State could check is not asked of this page, and what is asked cannot be checked: no
     // problem is opened that nothing would close
     let f = users_and_page("no-check", "import { loadUser } from '../../server/users';\nloadUser('1');\n");
@@ -992,14 +995,14 @@ fn news_is_urgent_once_and_otherwise_waits_for_the_step_it_concerns() {
     // state_sync (or the next prompt) brings the rest
     let out = crate::hooks::deliver(&f.engine, &a, 10);
     assert!(out.contains("decision") && out.contains("lock_lost") && out.contains("overlap") && out.contains("contract_changed"), "{out}");
-}
-
-#[test]
     // what asks for something now is not counted against the rest, which says how much of it waits
     let many = |kind: &str, sev: &str| (0..6).map(|i| n(kind, sev, &format!("file:r/{kind}{i}.ts"), &format!("{kind}{i}"))).collect::<Vec<_>>();
     f.engine.commit("test", None, [many("lock_free", "info"), many("check", "warn"), many("deadlock", "high")].concat()).unwrap();
     let out = crate::hooks::deliver(&f.engine, &a, 5);
     assert!((0..6).all(|i| out.contains(&format!("deadlock{i}.ts"))) && out.contains("… and 1 [check], 6 [fyi] more: call state_sync"), "{out}");
+}
+
+#[test]
 fn an_agent_speaks_as_itself_not_as_the_human() {
     let f = fixture("tell");
     for (kind, sid, cwd) in [("claude", "s-a", f.a.clone()), ("codex", "s-codex", f.u.clone())] {
@@ -1842,8 +1845,8 @@ fn an_agent_in_a_folder_with_a_long_name_is_found_by_its_name() {
     assert!(f.engine.read(|s| s.agents[&id].paused.is_some()));
 }
 
-/// An export added to a file asks nothing of the code that imports it: its author's neighbour gets
-/// an [fyi], no problem is opened. When the same author then breaks the API, everybody hears of it.
+/// An export added to a file asks nothing of the code that imports it: nobody is told, no problem
+/// is opened. When the same author then breaks the API, everybody hears of it.
 #[test]
 fn an_added_export_is_no_work_and_a_break_after_it_is_heard() {
     let f = fixture("additive");
@@ -1861,9 +1864,7 @@ fn an_added_export_is_no_work_and_a_break_after_it_is_heard() {
     let reply = edit("e1", &format!("{old}export function logout(token: string) {{}}\n"));
     let news = |who: &str| f.engine.read(|s| s.notifications.values().filter(|n| n.agent == who && n.kind == "contract_changed").map(|n| (n.severity.clone(), n.text.clone())).collect::<Vec<_>>());
     for who in [near.as_str(), codex_id().as_str()] {
-        let n = news(who);
-        assert_eq!(n.len(), 1, "{n:?}");
-        assert!(n[0].0 == "info" && n[0].1.contains("logout") && n[0].1.contains("nothing in it has to change"), "{n:?}");
+        assert!(news(who).is_empty(), "{:?}", news(who));
     }
     assert!(!reply.contains("affects"), "nobody has to act on it: {reply}");
     let open = |k: &str| f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == k).count());
@@ -1874,7 +1875,6 @@ fn an_added_export_is_no_work_and_a_break_after_it_is_heard() {
     assert!(n.iter().any(|(s, t)| s == "high" && t.contains("tenantId") && t.contains("update it to match")), "{n:?}");
     assert!(c.iter().any(|(s, t)| s == "warn" && t.contains("tenantId")), "{c:?}");
     assert_eq!(open("dependency"), 2);
-    // the heads-up on the file was not used up by the [fyi]
     let out = hook(&f.engine, "codex", "s-near", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "b1", "tool_input": {"command": "ls"}}));
     assert!(out.contains("[act]") && out.contains("tenantId"), "{out}");
 }

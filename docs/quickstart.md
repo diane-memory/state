@@ -62,10 +62,10 @@ When an earlier session in the same folder is over, the briefing also says what 
 After that, news arrives with its next prompt, or with the first tool call it matters to. For example, if the Claude agent changes the public API of `server/auth.ts` and the Codex agent's `web/src/LoginForm.tsx` calls it, the Codex agent sees something like this when it next reads or edits one of the two files (or within ten minutes, in a digest):
 
 ```text
-[check] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth
-(not merged into yours): LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls
-/api/auth/login, which that file serves: it has to match when claude/tenant-auth is merged into
-yours, not before. See it: `git show claude/tenant-auth:server/auth.ts`.
+[check] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth:
+LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls /api/auth/login, which that
+file serves: it has to match when claude/tenant-auth is merged into yours, not before. See it:
+`git show claude/tenant-auth:server/auth.ts`.
 ```
 
 `[check]` means the change is on another branch; had it been made in the Codex agent's own copy, it would say `[act]` and come with the very next tool call. No agent messaged the other. When the Codex agent updates `LoginForm.tsx` to match, the problem closes by itself. See [Agents](agents.md) for the details.

@@ -27,10 +27,10 @@ All the details below.
 ## What an agent sees
 
 ```
-[check] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth
-(not merged into yours): LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls
-/api/auth/login, which that file serves: it has to match when claude/tenant-auth is merged into
-yours, not before. See it: `git show claude/tenant-auth:server/auth.ts`.
+[check] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth:
+LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls /api/auth/login, which that
+file serves: it has to match when claude/tenant-auth is merged into yours, not before. See it:
+`git show claude/tenant-auth:server/auth.ts`.
 ```
 
 It arrives in the agent's context with its next step on one of those files (hooks), else with its

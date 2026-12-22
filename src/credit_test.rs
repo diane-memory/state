@@ -195,7 +195,7 @@ fn an_edit_committed_in_the_same_command_is_an_edit() {
     let mut l = lab("one", &["a", "b"]);
     l.start("a", "a");
     l.start("b", "b");
-    l.read("b", "b", "src/api.js");
+    l.read("b", "b", "src/page.js");
     l.sh("a", "a", &format!("{RENAME} && git commit -qam 'Rename' && git push -q"));
     assert_eq!((l.writers("api.js"), l.api("api.js")), (vec![id("a")], vec![Some(id("a"))]));
     assert_eq!(l.told("b").len(), 1);

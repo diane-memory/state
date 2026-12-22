@@ -804,14 +804,16 @@ copy or in one without that export: its code may use it. A change that was stash
 - **[G-ROUTE-1]** When `contract_changed` is appended, the server MUST notify an agent exactly when
   all of these hold: it is not the author, nor a member of its session family unless the two work
   in different worktrees (a subagent with a worktree of its own); it is a live session (not
-  `ended`) or an operator identity; there is news of the change for it, and it was not told of the change
-  yet or the exports changed since it was told ask something of it (G-ROUTE-4); and it is linked to
+  `ended`) or an operator identity; there is news of the change for it that asks something of it
+  (G-ROUTE-4); and it is linked to
   the change: it reads or edits (within two hours), holds a live claim on, or plans to change (an
   intention, or a task it has claimed whose resources name the file, while its session is `active`
   or waits, idle, for a subagent that is) `res` or a resource that depends directly on `res`
   (through the code index as G-ROUTE-9 and G-ROUTE-10 say, a declared `depends_on`/`uses` edge, or
   an API `res` serves); an edit of
-  `res` in the very worktree where it changed is not a link, nor is having read it there since.
+  `res` in the very worktree where it changed is not a link, nor is having read it there since, nor
+  having only read `res` in another worktree: what was read still holds there, and G-ROUTE-3 tells the
+  agent once a file of its own uses what changed.
   News the agent has not seen yet is replaced by the news as it is now, whole, so nothing in it is
   lost to a later edit. (The decisions `routing::offered_for_the_file` and `routing::tells` are
   proved in `verified/guarantees/routing`; the routing is tested against this statement in
@@ -821,7 +823,9 @@ copy or in one without that export: its code may use it. A change that was stash
   that changed since.
 - **[G-ROUTE-3]** An agent that links itself to `res` or a direct dependent later (reads, edits, an
   intention or a claimed task that names the file),
-  within two hours of a change, MUST then be told of every change there is news of, once.
+  within two hours of a change, MUST then be told of every change there is news of that asks
+  something of it, once. So MUST one whose edit begins to use what changed. An export added elsewhere
+  that the edited file uses already is told as `info`: its later versions are news then.
 - **[G-ROUTE-4]** A change **asks nothing** when code that worked with the old API works with the
   new one as it is: exports, routes and members were only added, a type gained only optional
   fields, or a function takes all it took (its new parameters are optional or have a default). A
@@ -831,12 +835,13 @@ copy or in one without that export: its code may use it. A change that was stash
   the server cannot tell apart. A change asks nothing **of an agent** when none of the
   dependent files that link it to `res` uses anything of what it asks something about, as far as
   the names in their text and the routes they call show; where the server does not know them, it
-  asks. News that asks
-  nothing of the recipient MUST NOT be sent as `high` and MUST NOT open a `dependency` conflict.
+  asks. A change that asks nothing of an agent MUST NOT be
+  told to it (but for G-ROUTE-3) and MUST NOT open a `dependency` conflict; news of an earlier part of
+  it that still waits and asks nothing any more is withdrawn. It stays in the log.
 - **[G-ROUTE-5]** News names as removed or changed only what the author removed or changed, never
   what the recipient's copy has and the author's does not. News of a change in another worktree
   MUST NOT ask the recipient to match it now: it says that the change is not in its copy. News of
-  many changed exports MAY name some of them, those that ask something of the recipient's file first,
+  many changed exports MAY show some of them, those that ask something of the recipient's file first,
   and MUST then say how many more there are.
 - **[G-ROUTE-6]** When a change, or an export in it, is taken back (edited back by anyone in that
   copy, or undone through git on the branch it was made on), an agent that has not seen the news of

@@ -14,7 +14,7 @@ those are proved; the code around them is tested.
 | Lock overlap | Two locks conflict exactly when some file is covered by both. No conflict is missed, and none is invented | Proved |
 | Access isolation | An agent's token can't act as you, use your controls, or speak for another machine's agent | Proved, who goes by your name included; the code that gathers its inputs is tested |
 | The lock table | Two sessions never both hold a lock that binds, such as a migration or a lockfile | Proved; the table is a type that changes only through the proved steps, and a table read back from a snapshot is taken only if those steps could have built it |
-| Who hears of a change | When a file's API changes, State tells the agents working on that file or on files that import it, once | Proved, from how a session's work and claims link it to a file to who is told, and which sessions are one family; the import graph and the touch times that feed it are tested |
+| Who hears of a change | When a file's API changes, State tells the agents it asks something of, those working on that file or on files that use what changed, once | Proved, from how a session's work and claims link it to a file to who is told, and which sessions are one family; the import graph and the touch times that feed it are tested |
 | Replay | The same event log always folds to the same state | Tested on a recorded log of every release that changed one, not proved |
 | What a machine may report | A machine's edge reports only its own sessions and worktrees, and never pauses, directs or locks anything | Proved; the code that gathers its inputs is tested |
 | Secrets stay out | Keys agents paste into commands, prompts and errors are replaced before anything is stored | Proved for every key of the formats State knows, from the text's characters to the bytes hidden |
@@ -70,8 +70,9 @@ real table, some of them claims written past the usual check, are checked after 
 ## Who hears of a change
 
 When a session changes a file's exports or routes, State tells each live session linked to that
-file (it reads, edits, claims or plans to change it) or to a file that depends on it directly,
-except the author and its own subagents. A claim links while it lives, a plan (what
+file (it edits, claims or plans to change it, or read it in the same copy) or to a file that depends
+on it directly, except the author and its own subagents, if the change asks something of it: an
+addition, or a change of what its files do not use, is told once a file of its own uses it. A claim links while it lives, a plan (what
 it said it will change, or a task it claimed that names the file) while its session is active or
 waits for its subagents, and reads and edits for two hours. What is proved runs in State: how a session's work
 links it to a file (with the claims it holds read from the lock table itself), whether those links
@@ -205,8 +206,8 @@ changed to match the rule, with the proof now covering it. What proving made exa
 
 - A lease is renewed only while it still lives, so a session that went quiet can't take back a
   file another session has locked since.
-- When a file's API changes, every session linked to that file hears of it, including one that
-  holds a lock on it, and the author's own subagents don't.
+- When a file's API changes in a way that asks something of a session linked to that file, it hears
+  of it, also when it only holds a lock on it, and the author's own subagents don't.
 - An agent can't skip the lock check, on a local daemon as in the cloud.
 - A role State doesn't know gets nothing.
 - Which token an agent belongs to survives a restart of the server, and a revoked token's agents

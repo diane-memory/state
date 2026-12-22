@@ -112,12 +112,12 @@ fn nobody_removed_what_only_the_reader_has() {
     let f = shop("only-mine");
     edit(&f, "ua", &f.u, "src/api.ts", &format!("{BASE}export function mine() {{}}\n"));
     edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function theirs() {{}}\n"));
-    for (who, own, other) in [("ua", "mine", "theirs"), ("ab", "theirs", "mine")] {
-        let n = told(&f, who);
-        assert!(n.len() == 1 && n[0].0 == "info", "an addition is no work: {n:?}");
-        assert!(n[0].1.contains(&format!("added `export function {other}()`")) && !n[0].1.contains(own) && !n[0].1.contains("removed"), "{n:?}");
+    for who in ["ua", "ab"] {
+        assert!(told(&f, who).is_empty(), "an addition is no work: {:?}", told(&f, who));
     }
-    assert_eq!(problems(&f), 0);
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\nexport function theirs() {}\n");
+    let n = told(&f, "ua");
+    assert!(n.len() == 1 && n[0].1.contains("login(a, b)") && !n[0].1.contains("mine") && !n[0].1.contains("removed"), "{n:?}");
 }
 
 #[test]
@@ -166,14 +166,12 @@ fn an_addition_followed_by_a_break_is_one_message_of_a_break() {
     read(&f, "near", &f.a, "src/api.ts");
     read(&f, "near", &f.a, "src/use.ts");
     edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function extra(a) {{}}\n"));
-    let n = news(&f, "near");
-    assert!(n.len() == 1 && n[0].0 == "info", "one edit, one message: {n:?}");
+    assert!(news(&f, "near").is_empty(), "nothing asks for it: {:?}", news(&f, "near"));
     edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function extra(a, b) {{}}\n"));
-    let n = news(&f, "near");
-    assert!(n.len() == 1 && n[0].0 == "info" && n[0].1.contains("extra(a, b)"), "a function still being written breaks nobody: {n:?}");
+    assert!(news(&f, "near").is_empty(), "a function still being written breaks nobody: {:?}", news(&f, "near"));
     edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\nexport function extra(a, b) {}\n");
     let n = news(&f, "near");
-    assert!(n.len() == 1 && n[0].0 == "high" && !n[0].1.contains("nothing in it has to change"), "{n:?}");
+    assert!(n.len() == 1 && n[0].0 == "high" && n[0].1.contains("login(a, b)"), "{n:?}");
 }
 
 #[test]
@@ -187,7 +185,7 @@ fn the_other_worktree_hears_a_break_after_two_harmless_edits() {
     using(3);
     assert_eq!((news(&f, "ua").len(), problems(&f)), (0, 0));
     edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, tenant) {}\nexport function list() {}\nexport function foo(a, b) {}\n");
-    // the [fyi] did not use up the heads-up on the file: the next step on it brings the [check]
+    // the next step on the file brings it
     let n = news(&f, "ua");
     assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("login(a, tenant)"), "{n:?}");
     assert_eq!(problems(&f), 1);
@@ -216,8 +214,7 @@ fn two_branches_that_change_one_file_are_both_told() {
     // someone who comes to the file afterwards, in a third copy
     edit(&f, "late", &main, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
     let seen: Vec<String> = told(&f, "late").into_iter().map(|n| n.1).collect();
-    assert!(seen.len() == 2, "{seen:?}");
-    assert!(seen.iter().any(|t| t.contains("login(a, b)") && t.contains("list(page)")) && seen.iter().any(|t| t.contains("extra") && t.contains("nothing in it has to change")), "{seen:?}");
+    assert!(seen.len() == 1 && seen[0].contains("login(a, b)") && seen[0].contains("list(page)"), "the addition asks nothing: {seen:?}");
 }
 
 #[test]
@@ -288,7 +285,7 @@ fn a_branch_switch_takes_nothing_back() {
     assert!(n.len() == 1 && n[0].1.contains("login(a, b)"), "{n:?}");
     read(&f, "late", &f.u, "src/use.ts");
     let seen: Vec<String> = told(&f, "late").into_iter().map(|n| n.1).collect();
-    assert!(seen.len() == 1 && seen[0].contains("on branch a ") && seen[0].contains("`git show a:src/api.ts`"), "{seen:?}");
+    assert!(seen.len() == 1 && seen[0].contains("on branch a:") && seen[0].contains("`git show a:src/api.ts`"), "{seen:?}");
 }
 
 /// A file with conflict markers or half of a function in it has lost no exports, and what a merge
@@ -328,7 +325,7 @@ fn a_half_merged_file_removes_nothing() {
     prompt(&f, "far", &third);
     edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\nexport function ours() {}\nexport function theirs() {}\n");
     let n = news(&f, "far");
-    assert!(n.len() == 1 && n[0].1.contains("login(a, b)") && !n[0].1.contains("ours()") && !n[0].1.contains("theirs"), "{n:?}");
+    assert!(n.len() == 1 && n[0].1.contains("login(a, b)") && !n[0].1.contains("ours()"), "{n:?}");
 }
 
 #[test]
@@ -339,8 +336,9 @@ fn a_test_file_has_no_api() {
             std::fs::write(Path::new(wt).join(rel), "export function one() {}\n").unwrap();
             read(&f, if *wt == f.a { "ab" } else { "ua" }, wt, rel);
         }
+        edit(&f, "ua", &f.u, rel, "export function one() {}\n// ua\n");
         edit(&f, "ab", &f.a, rel, "export function one() {}\nexport function two() {}\n");
-        edit(&f, "ab", &f.a, rel, "export function one() {}\nexport function three() {}\n");
+        edit(&f, "ab", &f.a, rel, "export function one(a) {}\n");
         assert_eq!(told(&f, "ua").len(), news, "{rel}");
     }
 }
@@ -456,9 +454,10 @@ fn whoever_uses_an_addition_hears_of_every_change_to_it() {
         edit(&f, "near", at, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
         let api = |text: &str| format!("{BASE}{text}");
         edit(&f, "ab", &f.a, "src/api.ts", &api("export function send(to) {}\n"));
-        let said = prompt(&f, "near", at);
-        assert!(said.contains("added `export function send(to)`"), "{how}: {said} {:?}", told(&f, "near"));
-        edit(&f, "near", at, "src/use.ts", "import { send } from './api';\nsend(1);\n");
+        // (news of it comes with the first use)
+        assert!(!prompt(&f, "near", at).contains("send"), "{how}");
+        let said = edit(&f, "near", at, "src/use.ts", "import { send } from './api';\nsend(1);\n");
+        assert!(said.contains("added `export function send(to)`") && said.contains("uses what was added"), "{how}: {said} {:?}", told(&f, "near"));
         edit(&f, "ab", &f.a, "src/api.ts", &api("export function send(to, body) {}\n"));
         if hears_between {
             let said = prompt(&f, "near", at);
@@ -653,7 +652,7 @@ fn news_from_another_clone_names_no_branch_it_does_not_have() {
         told(&f, sid).pop().unwrap().1
     };
     let n = heard(&mut scan, "one");
-    assert!(n.contains("on branch login-b ") && n.contains("when login-b is merged into yours") && n.ends_with("It is not committed there yet."), "{n}");
+    assert!(n.contains("on branch login-b:") && n.contains("when login-b is merged into yours") && n.ends_with("It is not committed there yet."), "{n}");
     commit(&c, "login takes b");
     let n = heard(&mut scan, "two");
     assert!(n.ends_with("It is committed there and not pushed yet."), "{n}");
@@ -684,7 +683,7 @@ fn news_of_many_changes_starts_with_what_the_file_uses() {
     edit(&f, "near", &f.a, "src/use.ts", "import { a_function_with_a_name_87 } from './api';\na_function_with_a_name_87('');\n");
     edit(&f, "ab", &f.a, "src/api.ts", &api("id: string, tenant: string"));
     let n = news(&f, "near");
-    assert!(n.len() == 1 && n[0].1.contains("a_function_with_a_name_87(id: string, tenant: string)") && n[0].1.contains("and 77 more") && n[0].1.ends_with("update it to match."), "{n:?}");
+    assert!(n.len() == 1 && n[0].1.contains("a_function_with_a_name_87(id: string, tenant: string)") && n[0].1.contains("and 83 more, `function a_function_with_a_name_15`") && n[0].1.ends_with("update it to match."), "{n:?}");
     prompt(&f, "near", &f.a);
     edit(&f, "ab", &f.a, "src/api.ts", &api("id: string"));
     assert!(news(&f, "near").iter().all(|n| n.1.len() < 2500), "{:?}", news(&f, "near"));
