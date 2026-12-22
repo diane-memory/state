@@ -22,7 +22,7 @@ those are proved; the code around them is tested.
 | Deadlocks | Sessions waiting for each other's locks are all told, and nobody else is | Proved; the code that gathers the waits is tested |
 | Wake | An agent's CLI is restarted only when you or a supervisor ask | Proved for the machine's decision and the check of who asks; that every start names you or a supervisor is held by the types |
 | Another agent's words | What one agent writes can't pass for State's word or yours when another agent is shown it | Proved for how the words are shown; that every place shows them so is tested |
-| What was changed | "Removed `login(user)`" means that it was there before the author's first edit and is not there now, whatever was tried and put back in between | Proved for the record of a change and for what an agent is told of each export; that each edit is read as it was is tested |
+| What was changed | "Removed `login(user)`" means that the author took it out and it is not there now, whatever was tried and put back in between | Proved for the record of a change and for what an agent is told of each export; that each edit is read as it was is tested |
 
 Every proved function also has no undefined behavior, never panics and always returns.
 
@@ -248,6 +248,8 @@ changed to match the rule, with the proof now covering it. What proving made exa
 
 - A file that was deleted no longer has anything "added" to it, and whoever still builds on an older
   version of what it had is told that it is gone.
+- What a pull, another branch or the other side of a merge brought into a file is not told as the change of
+  the agent who edits the file next. (Found by testing what the proof takes as given.)
 
 The large random runs that hold State to the proved models also pointed at the fold of the event
 log, which slowed down with many broad locks. It is now 66 times faster on an 81,908-event log.

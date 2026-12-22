@@ -58,6 +58,8 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 29 | A file that lost its whole API kept lines that "were added" to it | wrong result, news missed | f0bc737 |
 | 30 | A version in between that was back hid what else had gone | news missed | f0bc737 |
 | 31 | News of a file with thousands of changed exports took a third of a second per agent | speed | f0bc737 |
+| 32 | What git brought below an edit was told as the editor's change | wrong result | f25b694 |
+| 33 | Whoever settled a conflict was said to have removed what the other side had | wrong result | f25b694 |
 
 ## The findings
 
@@ -489,6 +491,34 @@ agent told, and folding the edit 48 ms (up to 150 when the machine was busy), wh
 Measured while making sure that the proved functions are not slower.
 
 *Fix.* Lines are looked up in sets, and the exports a copy has are read once: 5 ms each (f0bc737).
+
+### 32. What git brought below an edit was told as the editor's change
+
+The theorems about a record take each edit as it is reported. An edit that no hook reports is read by the
+scan, against what State last saw in that copy. If git moved the file as well since then, in the same
+command, what git brought was counted as the edit. Found in the review of guarantee 11, by running git
+the way agents do.
+
+*Input.* `u` commits `list(all)` in place of `list()`; `a` has an edit of `login` in the same file that
+is not committed, and runs `git stash && git merge u && git stash pop`. A third agent was told that `a` had
+changed `list()` into `list(all)`. So too for `git checkout other` and an edit there in one command: what
+only the first branch had was "removed" (`news_test::what_a_pull_brought_below_an_edit_is_not_the_editors`,
+`an_edit_on_another_branch_is_measured_against_that_branch`).
+
+*Fix.* A file that a pull, a merge, a rebase or a checkout changed, and that has edits which are not
+committed, is measured against what HEAD has now (f25b694).
+
+### 33. Whoever settled a conflict was said to have removed what the other side had
+
+In the middle of a merge State leaves out of an edit what it knows others to have changed. It did not know
+the changes of someone who works without State.
+
+*Input.* A teammate's branch drops `list()`; `a` merges it, there is a conflict elsewhere in the file, and
+`a` settles it with an edit. Others were told that `a` had removed `list()`. The same in a rebase
+(`news_test::whoever_settles_a_conflict_did_not_make_the_other_side`).
+
+*Fix.* What the other side of the merge took out and put in since the two parted is read from git, and is
+not the change of whoever settles it (f25b694).
 
 ## Smaller notes, no fix needed
 

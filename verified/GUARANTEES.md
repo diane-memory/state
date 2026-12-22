@@ -1176,15 +1176,20 @@ and the news of that 5 ms per agent instead of 347. In a file of 30 lines an edi
 
 **What stays trusted.** Rattle's contracts for `BTreeSet`, for `==` on text and for `to_vec`. That
 an edit is reported as it was: which lines a file's API has (`index.rs`), that the edit's two lists
-are the difference between what State saw in that copy before and after (`git::contract_body`), whose
-edit it was, and that `after` hands `folded` the lines of the record and the edit as they are and
-keeps what comes back. Which record an edit goes on with (the same author, copy and branch, not two
+are the difference between what State saw in that copy before and after (`observe::contract_body`),
+without what git brought there meanwhile (findings 32 and 33), whose edit it was, and that `after`
+hands `folded` the lines of the record and the edit as they are and keeps what comes back. Which record an edit goes on with (the same author, copy and branch, not two
 hours later): a new one begins with `V₀` as it is then.
 
 **What it doesn't cover.** The rest of the record: with which event each line came (`since`), what was
 tried and dropped in between (`undone`), who was told. How `news` puts together what `told` is asked,
-export by export, and which lines are about the same export (`subject`): tested. Changes State did not
-see or saw as someone else's: an edit made by a script while no hook ran is somebody's edit in between.
+export by export, and which lines are about the same export (`subject`): tested. An edit that no hook
+reported: the scan finds it and takes it for the edit of the session whose command ran then, or
+else of the one session at work in that folder, so what a person changes there by hand can be told as that
+session's. A removal, with nothing added, by an author who then goes on in the same folder on
+another branch that never had the line: State can't tell it from work taken along with
+`git checkout -b`, so the news says that the line was removed, which is so, and names the later branch,
+where there was none to remove.
 And how the news is worded, and to whom it goes (guarantee 3).
 
 ## Building the proofs

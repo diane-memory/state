@@ -516,6 +516,9 @@ writes the receipt `verified/PROVED`.
   the contract was false, and the loop now asks the edit's own set.
 - A history is a list with the last edit first. The induction then has nothing to turn around, and each
   theorem is a few lines.
+- The false news that was left came from what the theorems take as given: that an edit's two lists are what
+  its author did. The review ran git as agents do and found three commands after which they were not
+  (findings 32 and 33, both fixed).
 
 ## Next
 
