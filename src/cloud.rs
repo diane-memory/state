@@ -10,7 +10,7 @@ use crate::access::{self, Access, Refusal};
 use crate::accounts::{hash, valid_ws, Accounts, TokenInfo};
 use crate::engine::Engine;
 use crate::identities::{edge_of, reserved};
-use crate::model::Body;
+use crate::model::{now_ms, slug_kind, Body, Ms, State};
 use crate::store::StoreCfg;
 use crate::sync::Mutex;
 use serde_json::{json, Value};
@@ -27,23 +27,24 @@ pub struct Cloud {
     opening: Mutex<()>,
     /// (workspace, agent id) → the token name that speaks for it (agents not on an edge)
     owners: Mutex<HashMap<(String, String), String>>,
-    tokens: Mutex<HashMap<String, (TokenInfo, i64)>>,
+    /// credentials that worked, and when they were checked (`checked`)
+    tokens: Mutex<HashMap<String, (TokenInfo, Ms)>>,
     /// hashes of credentials that failed in the last minute: a flood of bad tokens never
     /// reaches the database
-    bad: Mutex<HashMap<String, i64>>,
+    bad: Mutex<HashMap<String, Ms>>,
     /// request budgets: credential or client address -> (tokens left, refilled at)
-    budgets: Mutex<HashMap<String, (f64, i64)>>,
+    budgets: Mutex<HashMap<String, (f64, Ms)>>,
     /// Google sign-in (Firebase Auth); None = links and tokens only
     pub firebase: Option<crate::auth::Firebase>,
 }
 
-/// Cache key for a credential: a session is per workspace (membership), a token is not.
-fn cred_key(tok: &str, ws: &str) -> String {
-    if tok.starts_with("sess:") {
-        format!("{tok}#{ws}")
-    } else {
-        tok.to_string()
-    }
+/// How long a check of a credential counts: a hook must not pay a database round trip.
+const CHECK_HOLDS: Ms = 60_000;
+
+/// A session's key among the checked credentials: it is checked per workspace (membership), a
+/// token is not.
+fn session_key(sess: &str, ws: &str) -> String {
+    format!("sess:{sess}#{ws}")
 }
 
 impl Cloud {
@@ -52,7 +53,18 @@ impl Cloud {
         let mut accounts = Accounts::open(&dir, db_url.as_deref())?;
         // which token each agent without a machine belongs to survives a restart
         let owners: HashMap<(String, String), String> = accounts.bindings()?.into_iter().map(|(ws, agent, token)| ((ws, agent), token)).collect();
-        Ok(Arc::new(Cloud { dir, db_url, accounts: Mutex::new(accounts), engines: Mutex::new(HashMap::new()), opening: Mutex::new(()), owners: Mutex::new(owners), tokens: Mutex::new(HashMap::new()), bad: Mutex::new(HashMap::new()), budgets: Mutex::new(HashMap::new()), firebase: crate::auth::Firebase::from_env() }))
+        Ok(Arc::new(Cloud {
+            dir,
+            db_url,
+            accounts: Mutex::new(accounts),
+            engines: Default::default(),
+            opening: Default::default(),
+            owners: Mutex::new(owners),
+            tokens: Default::default(),
+            bad: Default::default(),
+            budgets: Default::default(),
+            firebase: crate::auth::Firebase::from_env(),
+        }))
     }
 
     /// The workspace's engine, opened (snapshot + replay) on first use and kept warm.
@@ -74,7 +86,7 @@ impl Cloud {
         let e = Engine::open_cfg(&self.dir.join("ws").join(ws), &cfg, true).map_err(|e| e.to_string())?;
         let mut map = self.engines.lock().unwrap();
         let e = map.entry(ws.to_string()).or_insert(e).clone();
-        // housekeeping per workspace: expire locks, mark quiet agents
+        // each workspace has its own housekeeping
         let e2 = e.clone();
         if let Ok(h) = tokio::runtime::Handle::try_current() {
             h.spawn(async move {
@@ -101,51 +113,48 @@ impl Cloud {
         }
     }
 
-    /// Only what is already in memory: a token checked in the last minute, an open workspace.
-    pub fn cached(&self, token: &str, ws: &str) -> Option<(Arc<Engine>, TokenInfo)> {
-        let info = match self.tokens.lock().unwrap().get(&cred_key(token, ws)) {
-            Some((t, at)) if crate::model::now_ms() - at < 60_000 => t.clone(),
-            _ => return None,
+    /// Only what is already in memory: a credential checked in the last minute, an open workspace.
+    pub fn cached(&self, credential: &str, ws: &str) -> Option<(Arc<Engine>, TokenInfo)> {
+        let info = match credential.strip_prefix("sess:") {
+            Some(sess) => self.checked(&session_key(sess, ws))?,
+            None => self.checked(credential)?,
         };
-        let e = self.engines.lock().unwrap().get(ws).cloned()?;
-        Some((e, info))
+        Some((self.engines.lock().unwrap().get(ws).cloned()?, info))
+    }
+
+    fn checked(&self, key: &str) -> Option<TokenInfo> {
+        self.tokens.lock().unwrap().get(key).filter(|(_, at)| now_ms() - at < CHECK_HOLDS).map(|(t, _)| t.clone())
     }
 
     /// A signed-in person acting in a workspace they belong to.
     pub fn auth_session(&self, sess: &str, ws: &str) -> Option<TokenInfo> {
-        let key = format!("sess:{sess}#{ws}");
-        let now = crate::model::now_ms();
-        if let Some((t, at)) = self.tokens.lock().unwrap().get(&key) {
-            if now - at < 60_000 {
-                return Some(t.clone());
-            }
+        let key = session_key(sess, ws);
+        if let Some(t) = self.checked(&key) {
+            return Some(t);
         }
         let mut acc = self.accounts.lock().unwrap();
         let p = acc.session(sess)?;
         let role = acc.role_of(ws, &p.uid)?;
         drop(acc);
-        let display = if p.name.is_empty() { p.email.clone() } else { p.name.clone() };
-        let t = TokenInfo { workspace: ws.to_string(), name: display.clone(), role, owner: Some(p.uid.clone()), owner_name: Some(display) };
-        self.tokens.lock().unwrap().insert(key, (t.clone(), now));
+        let name = if p.name.is_empty() { p.email } else { p.name };
+        let t = TokenInfo { workspace: ws.to_string(), name: name.clone(), role, owner: Some(p.uid), owner_name: Some(name) };
+        self.tokens.lock().unwrap().insert(key, (t.clone(), now_ms()));
         Some(t)
     }
 
-    /// Token check with a short cache (a hook must not pay a database round trip).
+    /// Who a token is, if it works.
     pub fn auth(&self, token: &str) -> Option<TokenInfo> {
-        let now = crate::model::now_ms();
-        if let Some((t, at)) = self.tokens.lock().unwrap().get(token) {
-            if now - at < 60_000 {
-                return Some(t.clone());
-            }
+        if let Some(t) = self.checked(token) {
+            return Some(t);
         }
-        let h = hash(token);
-        if self.bad.lock().unwrap().get(&h).map(|at| now - at < 60_000).unwrap_or(false) {
+        let (h, now) = (hash(token), now_ms());
+        if self.bad.lock().unwrap().get(&h).is_some_and(|at| now - at < CHECK_HOLDS) {
             return None;
         }
         let Some(t) = self.accounts.lock().unwrap().check(token) else {
             let mut bad = self.bad.lock().unwrap();
             if bad.len() > 10_000 {
-                bad.retain(|_, at| now - *at < 60_000);
+                bad.retain(|_, at| now - *at < CHECK_HOLDS);
             }
             bad.insert(h, now);
             return None;
@@ -165,13 +174,15 @@ impl Cloud {
         self.tokens.lock().unwrap().clear();
     }
 
+    /// Forget a session in every workspace.
     pub fn forget_session(&self, sess: &str) {
-        self.tokens.lock().unwrap().retain(|k, _| !k.starts_with(&format!("sess:{sess}#")));
+        let keys = session_key(sess, "");
+        self.tokens.lock().unwrap().retain(|k, _| !k.starts_with(&keys));
     }
 
     /// Token bucket: `rate` requests a second, bursts up to `burst`. False = over budget.
     pub fn spend(&self, key: &str, rate: f64, burst: f64) -> bool {
-        let now = crate::model::now_ms();
+        let now = now_ms();
         let mut b = self.budgets.lock().unwrap();
         if b.len() > 50_000 {
             b.retain(|_, (_, at)| now - *at < 600_000);
@@ -195,7 +206,7 @@ impl Cloud {
         if reserved(agent) {
             return Err(refusal_text(Refusal::Reserved, agent));
         }
-        let edge = e.read(|s| s.agents.get(agent).and_then(|a| edge_of(&a.cwd).map(str::to_string)));
+        let edge = machine_of(e, agent);
         self.bind_key(ws, token_name, agent, edge.as_deref()).map_err(|r| refusal_text(r, agent))
     }
 
@@ -268,23 +279,12 @@ impl Cloud {
         let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("agent").to_string();
         let agent = match p.get("agent").and_then(|v| v.as_str()) {
             Some(a) => a.to_string(),
-            None => format!("{}-{}", crate::model::slug_kind(&kind), crate::model::slug_kind(&info.name)),
+            None => format!("{}-{}", slug_kind(&kind), slug_kind(&info.name)),
         };
-        let edge = if agent_token { e.read(|s| s.agents.get(&agent).and_then(|a| edge_of(&a.cwd).map(str::to_string))) } else { None };
-        // the agents a pause or wake would reach, and the people they belong to; the call then acts
-        // on exactly these (`targets`), not on what the name matches by the time it runs
+        let edge = if agent_token { machine_of(e, &agent) } else { None };
         let pause = !agent_token && (method == "agent.control" || method == "agent.wake");
-        let (targets, owners): (Vec<String>, Vec<Option<String>>) = if pause {
-            let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let mut targets = crate::rpc::resolve_agents(e, id);
-            targets.push(id.to_string());
-            let mut seen = std::collections::BTreeSet::new();
-            targets.retain(|a| seen.insert(a.clone()));
-            e.read(|s| targets.into_iter().filter_map(|a| s.agents.get(&a).map(|ag| (a, ag.owner.clone()))).unzip())
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        let owners: Vec<Option<&str>> = owners.iter().map(|o| o.as_deref()).collect();
+        let targets = if pause { reached(e, p.get("id").and_then(|v| v.as_str()).unwrap_or("")) } else { vec![] };
+        let owners: Vec<Option<&str>> = targets.iter().map(|(_, owner)| owner.as_deref()).collect();
         let admin_token = p.get("role").and_then(|v| v.as_str()) == Some("admin");
         // checked and bound under one lock, so that two tokens can't both take a new agent
         let mut bindings = agent_token.then(|| self.owners.lock().unwrap());
@@ -296,7 +296,7 @@ impl Cloud {
         let verdict = access::decide(&info.role, &info.name, method, reserved(&kind), reserved(&agent), edge.as_deref(), bound_to, info.owner.as_deref(), &owners, admin_token);
         match verdict {
             Access::Refused(Refusal::NotYours(i)) => {
-                let who = e.read(|s| s.agent_label(&targets[i]));
+                let who = e.read(|s| s.agent_label(&targets[i].0));
                 Err(format!("{who} is someone else's agent: only its owner or an admin can pause or wake it. Send it a note instead (note.send)."))
             }
             Access::Refused(r) => Err(refusal_text(r, &agent)),
@@ -319,7 +319,7 @@ impl Cloud {
             }
             Access::Operator => {
                 if pause {
-                    p.insert("targets".into(), json!(targets));
+                    p.insert("targets".into(), targets.into_iter().map(|(agent, _)| json!(agent)).collect());
                 }
                 // operators act as "the human (via <token name>)" unless they speak as an agent or the supervisor
                 let by = p.get("by").and_then(|v| v.as_str()).unwrap_or("");
@@ -331,6 +331,25 @@ impl Cloud {
             }
         }
     }
+}
+
+/// The machine an agent works on, if State knows the agent and it is on an edge.
+fn machine_of(e: &Engine, agent: &str) -> Option<String> {
+    e.read(|s| edge_of(&s.agents.get(agent)?.cwd).map(str::to_string))
+}
+
+/// The agents a pause or wake of `id` would reach, and the people they belong to. The call then
+/// acts on exactly these (`targets`), not on what the name matches by the time it runs.
+fn reached(e: &Engine, id: &str) -> Vec<(String, Option<String>)> {
+    let mut agents = crate::rpc::resolve_agents(e, id);
+    if !agents.iter().any(|a| a == id) {
+        agents.push(id.to_string());
+    }
+    let with_owner = |s: &State, a: String| {
+        let owner = s.agents.get(&a)?.owner.clone();
+        Some((a, owner))
+    };
+    e.read(|s| agents.into_iter().filter_map(|a| with_owner(s, a)).collect())
 }
 
 /// What a refusal says.
