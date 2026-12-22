@@ -1,6 +1,6 @@
 # Install
 
-State is one Rust binary, `state`, plus a small companion, `state-hook`, that agents call on every tool call. This page covers installing both, building them from source, checking that they work and removing them.
+State is one Rust binary, `state`, plus a small companion, `state-hook`, that agents call on every tool call. This page covers installing both, building them from source, upgrading, checking that they work and removing them.
 
 ## Install script
 
@@ -68,11 +68,15 @@ This produces two binaries in `target/release/`:
 - `state`: the daemon, the CLI and the MCP servers.
 - `state-hook`: the small binary hooks call. `state install` uses it when it sits next to `state`. If it is missing, hooks call `state hook` instead.
 
-Copy both to a folder on your `PATH`, keeping them side by side:
+Put both in a folder on your `PATH`, side by side (`install`, unlike `cp`, can replace a `state` that is running):
 
 ```bash
-cp target/release/state target/release/state-hook ~/.local/bin/
+install -m 755 target/release/state target/release/state-hook ~/.local/bin/
 ```
+
+## Upgrade
+
+Run the install script again (or build again), then `state up` once: it restarts the daemon with the new build.
 
 ## Verify
 
