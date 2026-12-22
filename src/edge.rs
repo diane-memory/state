@@ -667,9 +667,9 @@ impl Follower {
     fn retire_overlays(&self, engine: &Engine) {
         let cutoff = now_ms() - 120_000;
         self.recent_touch.lock().unwrap().retain(|_, t| *t > cutoff);
-        let mut known = self.delivered.lock().unwrap().clone();
-        engine.read(|s| known.retain(|id| s.notifications.get(id).is_some_and(|n| n.acked)));
-        self.delivered.lock().unwrap().retain(|id| !known.contains(id));
+        let mut acked = self.delivered.lock().unwrap().clone();
+        engine.read(|s| acked.retain(|id| s.notifications.get(id).is_some_and(|n| n.acked)));
+        self.delivered.lock().unwrap().retain(|id| !acked.contains(id));
     }
 }
 

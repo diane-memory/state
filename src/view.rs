@@ -389,8 +389,10 @@ pub fn file_view(engine: &Engine, res: &str) -> Value {
         let versions: Vec<Value> = copies.iter().map(version).collect();
         // the public API as most of the copies have it
         let mut apis: BTreeMap<&BTreeSet<String>, usize> = BTreeMap::new();
-        copies.values().for_each(|f| *apis.entry(&f.exports).or_default() += 1);
-        let api = apis.into_iter().max_by_key(|(_, copies)| *copies).map(|(api, _)| api);
+        for f in copies.values() {
+            *apis.entry(&f.exports).or_default() += 1;
+        }
+        let api = apis.into_iter().max_by_key(|(_, n)| *n).map(|(api, _)| api);
         json!({"res": bare(res), "id": res, "sheet": sheet, "history": history, "versions": versions, "api": api.into_iter().flatten().collect::<Vec<_>>()})
     })
 }

@@ -334,7 +334,7 @@ impl Accounts {
     pub fn create_token_expiring(&mut self, ws: &str, name: &str, role: &str, days: i64) -> Result<String, String> {
         let t = self.create_token(ws, name, role)?;
         if days > 0 {
-            self.exec("UPDATE state_tokens SET expires=$1 WHERE hash=$2", &[ago(-days * DAY), s(&hash(&t))])?;
+            self.exec("UPDATE state_tokens SET expires=$1 WHERE hash=$2", &[Val::I(now_ms() + days * DAY), s(&hash(&t))])?;
         }
         Ok(t)
     }
