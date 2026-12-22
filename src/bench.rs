@@ -13,15 +13,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// How long `f` takes, in microseconds, each of `n` times.
-fn timed(n: usize, mut f: impl FnMut(usize)) -> Vec<u64> {
-    (0..n)
-        .map(|i| {
-            let t = Instant::now();
-            f(i);
-            t.elapsed().as_micros() as u64
-        })
-        .collect()
+/// How long `f` takes, in microseconds, each of `n` times (without letting go of what it made).
+fn timed<T>(n: usize, mut f: impl FnMut(usize) -> T) -> Vec<u64> {
+    let once = |i| {
+        let t = Instant::now();
+        let _made = f(i);
+        t.elapsed().as_micros() as u64
+    };
+    (0..n).map(once).collect()
 }
 
 fn stats(name: &str, us: Vec<u64>) {
@@ -228,9 +227,9 @@ fn pages(engine: &Arc<Engine>) {
     let len = |k: &str| map[k].as_array().map(|x| x.len()).unwrap_or(0);
     println!("  impact: {} links, {} files in {:?}", len("links"), len("files"), t.elapsed());
     println!("  memory at most: {} MB", rig::rss_mb(std::process::id()));
-    stats("digest (24 h)", timed(5, |_| drop(crate::digest::digest(engine, &json!({"period": "today"})))));
-    stats("agent page", timed(5, |_| drop(crate::view::agent_view(engine, &hooks::agent_id("claude", "s0")))));
-    stats("events (3000)", timed(5, |_| drop(call(engine, "events", &json!({"limit": 3000})).unwrap())));
+    stats("digest (24 h)", timed(5, |_| crate::digest::digest(engine, &json!({"period": "today"}))));
+    stats("agent page", timed(5, |_| crate::view::agent_view(engine, &hooks::agent_id("claude", "s0"))));
+    stats("events (3000)", timed(5, |_| call(engine, "events", &json!({"limit": 3000})).unwrap()));
     println!("dashboard snapshot size {} KB", crate::view::snapshot(engine).to_string().len() / 1024);
-    stats("dashboard snapshot", timed(5, |_| drop(crate::view::snapshot(engine))));
+    stats("dashboard snapshot", timed(5, |_| crate::view::snapshot(engine)));
 }
