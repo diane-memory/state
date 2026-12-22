@@ -38,7 +38,7 @@ impl Work {
             Body::Touched { resource, action, via, .. } if action != "read" && via != "sync" => {
                 self.files.insert(short(resource));
             }
-            Body::ContractChanged { resource, removed, added, .. } => self.api.push(format!("{}: {}", short(resource), crate::reactor::summarize_diff(removed, added))),
+            Body::ContractChanged { resource, removed, added, .. } => self.api.push(format!("{}: {}", short(resource), crate::api_diff::summarize_diff(removed, added))),
             Body::DecisionRecorded { decision } => self.decisions.push(decision.title.clone()),
             Body::MemoryStored { memory } => self.notes.push(memory.title.clone()),
             Body::Commit { commit } => self.commits.push(commit.subject.clone()),

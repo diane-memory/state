@@ -1,11 +1,12 @@
 //! What happened, told in sentences: an event as one line, the lines since a version, and the
 //! activity list of the dashboard.
 
+use crate::api_diff::summarize_diff;
 use crate::callers::caller;
 use crate::engine::{short, Engine};
 use crate::model::*;
 use crate::params::{about, ps, R};
-use crate::reactor::{because, clip, is_operator, summarize_diff};
+use crate::reactor::{because, clip, is_operator};
 use crate::replies::{gathered, rows, some};
 use crate::rpc::{dashboard_url, one_agent};
 use crate::words::{line, name, quote, quote_to};

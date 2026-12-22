@@ -35,6 +35,8 @@ mod accounts;
 mod address;
 mod analyze;
 mod api;
+mod api_diff;
+mod api_news;
 mod args;
 mod attention;
 mod auth;

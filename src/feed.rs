@@ -207,7 +207,7 @@ impl News<'_> {
                 let told = self.told_about(resource, e.seq);
                 if !told.is_empty() {
                     let by = agent.as_deref().map(|a| self.who(a)).unwrap_or("someone".into());
-                    let diff = clip(&crate::reactor::summarize_diff(removed, added), 90);
+                    let diff = clip(&crate::api_diff::summarize_diff(removed, added), 90);
                     self.apis.push(ApiChange { by, file: short(resource), diff, told });
                 }
             }

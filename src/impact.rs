@@ -1,9 +1,10 @@
 //! The impact map: where one agent's work meets another's.
 
+use crate::api_diff::summarize_diff;
 use crate::engine::{bare, Engine};
 use crate::index::Index;
 use crate::model::*;
-use crate::reactor::{agents_on, summarize_diff};
+use crate::reactor::agents_on;
 use crate::sync::RwLock;
 use serde_json::{json, Value};
 use std::cell::RefCell;

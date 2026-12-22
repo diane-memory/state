@@ -383,7 +383,7 @@ fn said_already(engine: &Engine, agent: &str, res: &str, same_words: bool) -> bo
     let since = now_ms() - OVERLAP_WINDOW;
     let others = |s: &State, r: &str| s.changes_of(r).any(|c| c.ts >= since && c.agent.as_deref() != Some(agent));
     let idx = engine.index.read().unwrap();
-    !engine.read(|s| crate::reactor::builds_on(s, &idx, res, since).iter().any(|(r, _)| others(s, r)))
+    !engine.read(|s| crate::api_news::builds_on(s, &idx, res, since).iter().any(|(r, _)| others(s, r)))
 }
 
 /// Whether what a file offers is another than before, for anyone to build on. Nothing builds on the
@@ -428,7 +428,7 @@ fn contract_change(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: &s
 /// is set aside.
 fn taken_back(engine: &Engine, info: &GitInfo, rel: &str, res: &str, new: &FileInfo, before: &Before, indexed: Option<&FileInfo>) -> Vec<Body> {
     let gone: Vec<Body> = engine.read(|s| {
-        let here = |c: &&ContractChange| c.worktree.as_deref() == Some(info.toplevel.as_str()) && ["", info.branch.as_str()].contains(&crate::reactor::branch_now(s, res, c).as_str());
+        let here = |c: &&ContractChange| c.worktree.as_deref() == Some(info.toplevel.as_str()) && ["", info.branch.as_str()].contains(&crate::api_news::branch_now(s, res, c).as_str());
         let undone = |c: &ContractChange| {
             let (removed, added) = c.undone_by(&aligned(&c.removed.iter().chain(&c.added).cloned().collect(), &new.exports));
             let exports = aligned(&before.exports, &new.exports).into_iter().collect();
@@ -510,7 +510,7 @@ fn open_on(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Open> {
                 return None;
             }
             let change = s.changes_of(changed).find(|cc| cc.agent == c.agents.first().cloned())?;
-            Some(Open { id: c.id.clone(), agent, changed: changed.clone(), dep: dep.clone(), change: change.clone(), now: crate::reactor::changed_copy(s, changed, change), last: c.check.clone() })
+            Some(Open { id: c.id.clone(), agent, changed: changed.clone(), dep: dep.clone(), change: change.clone(), now: crate::api_news::changed_copy(s, changed, change), last: c.check.clone() })
         };
         s.conflicts.values().filter_map(open).collect()
     })

@@ -2,9 +2,10 @@
 //! pulled or checked out something, and what this one read or builds on is another version now.
 //! Whoever made the change was reported where it was made; here the news is that it has arrived.
 
+use crate::api_diff::summarize_diff;
 use crate::engine::{short, OVERLAP_WINDOW};
 use crate::model::*;
-use crate::reactor::{agents_on, notify, summarize_diff};
+use crate::reactor::{agents_on, notify};
 use std::collections::BTreeMap;
 
 /// A file with another API than before the move.

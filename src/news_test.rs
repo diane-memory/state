@@ -364,7 +364,7 @@ fn a_reader_of_a_dependent_is_not_its_author() {
 
 #[test]
 fn a_function_is_shown_whole_and_a_type_by_its_fields() {
-    let diff = |a: &str, b: &str| crate::reactor::summarize_diff(&[a.to_string()], &[b.to_string()]);
+    let diff = |a: &str, b: &str| crate::api_diff::summarize_diff(&[a.to_string()], &[b.to_string()]);
     assert_eq!(diff("export function list({ store })", "export function list({ config, store })"), "`export function list({ store })` is now `export function list({ config, store })`");
     assert_eq!(diff("export interface User { name: string }", "export interface User { name: string; age: number }"), "User gained `age: number`");
 }

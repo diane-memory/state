@@ -51,6 +51,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `housekeeping.rs` | what time alone brings about: claims that ran out, idle and ended sessions, tasks given back, and once a day what sessions that ended over `STATE_KEEP_DAYS` ago left behind leaves the state, not the log |
 | `traces.rs` | `traces.db`, the raw tool calls: one thread writes it, and what it cannot keep up with is dropped |
 | `reactor.rs` | deterministic reactions (see below) |
+| `api_news.rs`, `api_diff.rs` | the reaction to a change of a file's public API: who hears of it, what of it is news to them, and how the change reads |
 | `syntax.rs`, `syntax/*.rs` | tree-sitter parsing, a file per language (TypeScript/JavaScript, TSX, Vue/Svelte scripts, Python, Rust, Go): exports with their signatures, imports, HTTP routes served and called |
 | `analyze.rs` | what one file says: content hash, **contract** (export surface + HTTP routes, versioned so an upgrade of the extractor is not mistaken for an API change), imports, API calls; `linescan.rs` is the older scan by regular expressions (`STATE_INDEX=regex`) |
 | `imports.rs` | which file of the repository an import names: relative paths, tsconfig `paths`, workspace packages, Python packages, Cargo and Go modules |
