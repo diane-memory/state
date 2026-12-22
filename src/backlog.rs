@@ -1,11 +1,14 @@
 //! The shared task list: `task.*`. Who may change a task is decided in `tasks` (proved); here is
 //! what a task says, and what the next agent to take it is told.
 
-use crate::model::*;
-use crate::rpc::{caller, list, ps, req, res_list, R};
 use crate::engine::Engine;
-use crate::words::{quote, quote_to};
+use crate::model::*;
+use crate::reactor::is_operator;
+use crate::rpc::{caller, list, ps, req, res_list, R};
+use crate::tasks::{allows, Asked};
+use crate::words::{line, quote, quote_to};
 use serde_json::{json, Value};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::sync::Arc;
 
 /// The fields `task.create` and `task.update` take, beside those that say who calls (and through
@@ -18,7 +21,7 @@ fn only_known(p: &Value, own: &[&str]) -> Result<(), String> {
             continue;
         }
         if !own.contains(&k.as_str()) {
-            return Err(format!("a task has no '{}': nothing was changed. It takes {}; what does not fit goes in 'note'.", crate::words::line(k, 40), own.join(", ")));
+            return Err(format!("a task has no '{}': nothing was changed. It takes {}; what does not fit goes in 'note'.", line(k, 40), own.join(", ")));
         }
         if text.contains(&k.as_str()) && !v.is_string() {
             return Err(format!("'{k}' must be text: nothing was changed"));
@@ -34,7 +37,7 @@ fn named_agent(engine: &Engine, me: &str, name: &str) -> Result<String, String> 
         return Ok(me.to_string());
     }
     engine
-        .read(|s| if s.agents.contains_key(name) || crate::reactor::is_operator(name) { Some(name.to_string()) } else { s.agents.keys().find(|k| s.agent_label(k) == name).cloned() })
+        .read(|s| if s.agents.contains_key(name) || is_operator(name) { Some(name.to_string()) } else { s.agents.keys().find(|k| s.agent_label(k) == name).cloned() })
         .ok_or_else(|| format!("no agent {name}: give its id or name from state_overview, or \"me\""))
 }
 
@@ -45,7 +48,7 @@ fn check_deps(s: &State, id: &str, deps: &[String]) -> Result<(), String> {
         let mut open: Vec<&Task> = s.tasks.values().filter(|t| !matches!(t.status.as_str(), "done" | "cancelled")).collect();
         open.sort_by_key(|t| std::cmp::Reverse(t.created));
         let some: Vec<String> = open.iter().take(8).map(|t| format!("{} {}", t.id, quote_to(&t.title, 60))).collect();
-        return Err(format!("no task {}: deps takes the ids that action=create answered{}", crate::words::line(d, 60), if some.is_empty() { ". Create that task first".into() } else { format!(", such as {}", some.join(", ")) }));
+        return Err(format!("no task {}: deps takes the ids that action=create answered{}", line(d, 60), if some.is_empty() { ". Create that task first".into() } else { format!(", such as {}", some.join(", ")) }));
     }
     if let Some(d) = deps.iter().find(|d| s.tasks[*d].status == "cancelled") {
         return Err(format!("{d} is cancelled: a task that waits for it would never start. Leave it out of deps"));
@@ -255,18 +258,14 @@ pub fn text(engine: &Engine, p: &Value) -> R {
     let text = list_text(engine, &me);
     // the same list again: say so in one line instead of repeating it into the context, but always
     // what can be claimed. (A task taken and given back leaves the list as it was.)
-    let h = { use std::hash::{Hash, Hasher}; let mut x = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut x); x.finish() };
+    let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(&text);
     let now = now_ms();
-    let same = {
+    {
         let mut live = engine.live.lock().unwrap();
-        let same = live.listed.get(&me).map(|(lh, at)| *lh == h && now - at < 10 * 60_000).unwrap_or(false);
-        if !same {
-            live.listed.insert(me.clone(), (h, now));
+        if !live.listed.get(&me).is_some_and(|(before, at)| *before == hash && now - at < 10 * 60_000) {
+            live.listed.insert(me, (hash, now));
+            return Ok(json!({"text": text}));
         }
-        same
-    };
-    if !same {
-        return Ok(json!({"text": text}));
     }
     let next = engine.read(|s| {
         let can: Vec<String> = sorted(s).into_iter().filter(|t| can_start(s, t)).take(8).map(|t| format!("{} {}", t.id, quote(&t.title))).collect();
@@ -299,99 +298,62 @@ pub fn ready(engine: &Engine, p: &Value) -> R {
     }))
 }
 
+/// What `task.update` asks for.
+struct Change {
+    id: String,
+    /// who asks
+    agent: String,
+    status: Option<String>,
+    /// who shall hold it; "": nobody
+    assignee: Option<String>,
+    note: Option<String>,
+    edit: TaskEdit,
+}
+
+impl Change {
+    fn to(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    /// It changes what the task says.
+    fn edits(&self) -> bool {
+        let e = &self.edit;
+        e.title.is_some() || e.detail.is_some() || e.deps.is_some() || e.resources.is_some()
+    }
+}
+
 pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
     let id = req(p, "id")?.to_string();
-    let status = ps(p, "status").map(|s| s.to_string());
-    if let Some(st) = &status {
-        if !["open", "claimed", "done", "cancelled", "blocked"].contains(&st.as_str()) {
-            return Err(format!("bad status {st}"));
-        }
+    let status = ps(p, "status").map(str::to_string);
+    if let Some(st) = status.as_ref().filter(|st| !["open", "claimed", "done", "cancelled", "blocked"].contains(&st.as_str())) {
+        return Err(format!("bad status {st}"));
     }
     only_known(p, &["id", "title", "detail", "assignee", "status", "deps", "resources", "note"])?;
     // a task put back is held by nobody, or meant for another agent
-    let named = match ps(p, "assignee") {
-        None => (status.as_deref() == Some("open")).then(String::new),
-        Some(a) => Some(named_agent(engine, &agent, a)?).map(|a| if a == agent && status.as_deref() == Some("open") { String::new() } else { a }),
+    let reopens = status.as_deref() == Some("open");
+    let assignee = match ps(p, "assignee") {
+        None => reopens.then(String::new),
+        Some(a) => Some(named_agent(engine, &agent, a)?).map(|a| if a == agent && reopens { String::new() } else { a }),
     };
     let edit = TaskEdit {
-        title: ps(p, "title").map(|t| t.to_string()),
-        detail: ps(p, "detail").map(|t| t.to_string()),
-        deps: p.get("deps").filter(|d| !d.is_null()).map(|_| list(p, "deps")),
-        resources: p.get("resources").filter(|r| !r.is_null()).map(|_| res_list(engine, &agent, p, "resources")),
+        title: ps(p, "title").map(str::to_string),
+        detail: ps(p, "detail").map(str::to_string),
+        deps: (!p["deps"].is_null()).then(|| list(p, "deps")),
+        resources: (!p["resources"].is_null()).then(|| res_list(engine, &agent, p, "resources")),
     };
-    let edits = edit.title.is_some() || edit.detail.is_some() || edit.deps.is_some() || edit.resources.is_some();
+    let change = Change { id, agent, status, assignee, note: ps(p, "note").map(str::to_string), edit };
     // decided and recorded in one step, so two agents can't both finish or take the task
     let (mut why, mut freed) = (String::new(), 0);
-    let ev = engine.commit_if(&agent, |s| {
-        let Some(t) = s.tasks.get(&id) else {
-            why = format!("no task {id}");
-            return vec![];
-        };
-        let holder = t.assignee.clone().filter(|a| !a.is_empty());
-        // claiming without naming anyone claims for the caller, unless someone holds it (an open
-        // task is only meant for someone)
-        let assignee = match &named {
-            None if status.as_deref() == Some("claimed") && (holder.is_none() || t.status == "open") => Some(agent.clone()),
-            n => n.clone(),
-        };
-        let deps = edit.deps.as_ref().unwrap_or(&t.deps);
-        if let Err(e) = check_deps(s, &id, edit.deps.as_deref().unwrap_or(&[])) {
+    let ev = engine.commit_if(&change.agent, |s| match changed(engine, s, &change) {
+        Ok((task, released)) => {
+            freed = released.len();
+            std::iter::once(task).chain(released).collect()
+        }
+        Err(e) => {
             why = e;
-            return vec![];
+            vec![]
         }
-        let waits = undone(s, deps);
-        let asked = crate::tasks::Asked {
-            status: &t.status,
-            held: holder.is_some() && (t.status == "claimed" || t.status == "blocked"),
-            mine: holder.as_ref().map(|h| s.same_family(h, &agent)).unwrap_or(false),
-            created: s.same_family(&t.created_by, &agent),
-            operator: crate::reactor::is_operator(&agent),
-            ready: waits.is_empty(),
-            to: status.as_deref(),
-            // what a task says changes by the same rule as who holds it
-            names_holder: assignee.is_some() || edits,
-            held_after: match &assignee {
-                Some(a) => !a.is_empty(),
-                None => holder.is_some(),
-            },
-        };
-        if !crate::tasks::allows(&asked) {
-            let label = |a: &Option<String>| a.as_ref().map(|a| s.agent_label(a)).unwrap_or_else(|| "someone".into());
-            why = if t.status == "done" && status.as_deref() == Some("done") {
-                // a second "done" means two agents did the same work: say so
-                engine.metrics.dup_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                format!("{id} is already done (by {}). Check that your change does not duplicate theirs before you push it.", label(&holder))
-            } else if t.status == "done" {
-                format!("{id} is done: a done task stays done. Create a new task for what is left.")
-            } else if asked.held && !asked.mine && !asked.created && !asked.operator {
-                format!("{id} is held by {}: only it, {}, the human or the supervisor can end it, change it or give it to someone else. You can add a note.", label(&holder), s.agent_label(&t.created_by))
-            } else if !asked.held_after {
-                format!("a claimed task needs someone to hold it: give assignee \"me\" or an agent id")
-            } else {
-                format!("{id} is waiting on {}", waits.join(", "))
-            };
-            return vec![];
-        }
-        // a task that ends takes its locks with it: they were for this work, and carried
-        // into the agent's next task they keep others out of files it no longer needs
-        let ending = matches!(status.as_deref(), Some("done" | "open" | "cancelled"));
-        let release: Vec<Body> = match holder.as_ref().filter(|_| ending) {
-            Some(holder) if !crate::reactor::is_operator(holder) && !s.tasks.values().any(|x| x.id != id && x.status == "claimed" && x.assignee.as_ref().map(|a| s.same_family(a, holder)).unwrap_or(false)) => {
-                s.claims.values().filter(|c| c.lease_ms > 0 && s.same_family(&c.agent, holder)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: c.agent.clone(), reason: format!("task {id} {}", status.clone().unwrap_or_default()), resource: c.resource.clone() }).collect()
-            }
-            _ => vec![],
-        };
-        freed = release.len();
-        // new dependencies decide whether a task nobody works on can start
-        let status = status.clone().or_else(|| match t.status.as_str() {
-            "open" if edit.deps.is_some() && !waits.is_empty() => Some("blocked".to_string()),
-            "blocked" if edit.deps.is_some() && waits.is_empty() && !undone(s, &t.deps).is_empty() => Some("open".to_string()),
-            _ => None,
-        });
-        let mut bodies = vec![Body::TaskChanged { id: id.clone(), status, assignee, note: ps(p, "note").map(|s| s.to_string()), edit: edits.then(|| edit.clone()), by: agent.clone() }];
-        bodies.extend(release);
-        bodies
     })?;
     if ev.is_empty() {
         return Err(why);
@@ -401,13 +363,87 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
         out["locks_released"] = json!(freed);
     }
     // what waited for it: whoever finished it is the first who is free to go on
-    if status.as_deref() == Some("done") {
-        let next: Vec<Value> = engine.read(|s| sorted(s).into_iter().filter(|t| t.deps.contains(&id) && can_start(s, t)).take(12).map(|t| offer(s, &agent, t)).collect());
+    if change.to() == Some("done") {
+        let next: Vec<Value> = engine.read(|s| sorted(s).into_iter().filter(|t| t.deps.contains(&change.id) && can_start(s, t)).take(12).map(|t| offer(s, &change.agent, t)).collect());
         if !next.is_empty() {
             out["can_start"] = json!(next);
         }
     }
     Ok(out)
+}
+
+/// The change as an event, and the locks that go with it; or why it may not be (`tasks::allows`).
+fn changed(engine: &Engine, s: &State, c: &Change) -> Result<(Body, Vec<Body>), String> {
+    let t = s.tasks.get(&c.id).ok_or_else(|| format!("no task {}", c.id))?;
+    let holder = t.holder();
+    // claiming without naming anyone claims for the caller, unless someone holds it (an open task is
+    // only meant for someone)
+    let for_me = c.assignee.is_none() && c.to() == Some("claimed") && (holder.is_none() || t.status == "open");
+    let assignee = if for_me { Some(c.agent.clone()) } else { c.assignee.clone() };
+    check_deps(s, &c.id, c.edit.deps.as_deref().unwrap_or(&[]))?;
+    let waits = undone(s, c.edit.deps.as_ref().unwrap_or(&t.deps));
+    let asked = Asked {
+        status: &t.status,
+        held: holder.is_some() && (t.status == "claimed" || t.status == "blocked"),
+        mine: holder.is_some_and(|h| s.same_family(h, &c.agent)),
+        created: s.same_family(&t.created_by, &c.agent),
+        operator: is_operator(&c.agent),
+        ready: waits.is_empty(),
+        to: c.to(),
+        // what a task says changes by the same rule as who holds it
+        names_holder: assignee.is_some() || c.edits(),
+        held_after: match &assignee {
+            Some(a) => !a.is_empty(),
+            None => holder.is_some(),
+        },
+    };
+    if !allows(&asked) {
+        if t.status == "done" && c.to() == Some("done") {
+            engine.metrics.dup_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        return Err(refusal(s, t, &asked, &waits));
+    }
+    let released = match holder {
+        Some(h) if matches!(c.to(), Some("done" | "open" | "cancelled")) => locks_of(s, h, &c.id, c.to().unwrap_or_default()),
+        _ => vec![],
+    };
+    // new dependencies decide whether a task nobody works on can start
+    let status = c.status.clone().or_else(|| match t.status.as_str() {
+        "open" if c.edit.deps.is_some() && !waits.is_empty() => Some("blocked".to_string()),
+        "blocked" if c.edit.deps.is_some() && waits.is_empty() && !undone(s, &t.deps).is_empty() => Some("open".to_string()),
+        _ => None,
+    });
+    let task = Body::TaskChanged { id: c.id.clone(), status, assignee, note: c.note.clone(), edit: c.edits().then(|| c.edit.clone()), by: c.agent.clone() };
+    Ok((task, released))
+}
+
+/// Why `tasks::allows` said no, and what the caller can do.
+fn refusal(s: &State, t: &Task, asked: &Asked, waits: &[&str]) -> String {
+    let id = &t.id;
+    let holder = t.holder().map(|a| s.agent_label(a)).unwrap_or_else(|| "someone".into());
+    if t.status == "done" && asked.to == Some("done") {
+        // two agents did the same work: say so
+        format!("{id} is already done (by {holder}). Check that your change does not duplicate theirs before you push it.")
+    } else if t.status == "done" {
+        format!("{id} is done: a done task stays done. Create a new task for what is left.")
+    } else if asked.held && !asked.mine && !asked.created && !asked.operator {
+        format!("{id} is held by {holder}: only it, {}, the human or the supervisor can end it, change it or give it to someone else. You can add a note.", s.agent_label(&t.created_by))
+    } else if !asked.held_after {
+        "a claimed task needs someone to hold it: give assignee \"me\" or an agent id".into()
+    } else {
+        format!("{id} is waiting on {}", waits.join(", "))
+    }
+}
+
+/// A task that ends takes its holder's locks with it, unless the holder has another one: they were
+/// for this work, and carried into the agent's next task they keep others out of files it no longer
+/// needs.
+fn locks_of(s: &State, holder: &str, id: &str, ends: &str) -> Vec<Body> {
+    let works_on = |t: &Task| t.id != id && t.status == "claimed" && t.assignee.as_ref().is_some_and(|a| s.same_family(a, holder));
+    if is_operator(holder) || s.tasks.values().any(works_on) {
+        return vec![];
+    }
+    s.claims.values().filter(|c| c.lease_ms > 0 && s.same_family(&c.agent, holder)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: c.agent.clone(), reason: format!("task {id} {ends}"), resource: c.resource.clone() }).collect()
 }
 
 /// The task list as an agent needs it: what it can take now, what waits on what, who has what;
@@ -422,7 +458,7 @@ pub fn list_text(engine: &Engine, agent: &str) -> String {
         let mut mine = vec![];
         let mut done = 0;
         for t in sorted(s) {
-            let line = format!("- {} {}", t.id, quote(&t.title));
+            let task = format!("- {} {}", t.id, quote(&t.title));
             let after = undone(s, &t.deps);
             let after = if after.is_empty() { String::new() } else { format!(" (after {})", after.join(", ")) };
             let whose = t.holder().filter(|h| *h != agent).map(|a| s.agent_label(a));
@@ -432,18 +468,18 @@ pub fn list_text(engine: &Engine, agent: &str) -> String {
                     // what another left on it, or handed over with it; its own notes it knows
                     let note = if t.notes.iter().rev().find(|n| !n.is_states()).is_some_and(|n| n.by != agent) { last_note(s, t) } else { String::new() };
                     let mark = if t.status == "blocked" { format!(" [blocked]{after}") } else { String::new() };
-                    mine.push(format!("{line}{mark}{note}"))
+                    mine.push(format!("{task}{mark}{note}"))
                 }
                 // work under way elsewhere is what your own change may have to fit: say what it is
                 // (once: a text that many tasks share says nothing about each)
                 "claimed" => {
                     let what = t.detail.split(" Files:").next().unwrap_or("").trim();
                     let what = if what.is_empty() || what == t.title || !told.insert(what) { String::new() } else { format!(": {}", quote_to(what, 110)) };
-                    taken.push(format!("{line} → {}{what}{}", whose.unwrap_or_default(), last_note(s, t)))
+                    taken.push(format!("{task} → {}{what}{}", whose.unwrap_or_default(), last_note(s, t)))
                 }
-                _ if !after.is_empty() => waits.push(line + &after),
-                "blocked" => stuck.push(format!("{line}{}{}", whose.map(|w| format!(" → {w}")).unwrap_or_default(), last_note(s, t))),
-                _ => can.push(format!("{line}{}{}", whose.map(|w| format!(" (meant for {w})")).unwrap_or_default(), last_note(s, t))),
+                _ if !after.is_empty() => waits.push(task + &after),
+                "blocked" => stuck.push(format!("{task}{}{}", whose.map(|w| format!(" → {w}")).unwrap_or_default(), last_note(s, t))),
+                _ => can.push(format!("{task}{}{}", whose.map(|w| format!(" (meant for {w})")).unwrap_or_default(), last_note(s, t))),
             }
         }
         let block = |title: &str, v: &Vec<String>, max: usize| -> Option<String> {
