@@ -275,56 +275,43 @@ pub fn agent_view(engine: &Engine, id: &str) -> Value {
     // active time: sum of gaps between this agent's tool calls shorter than 5 minutes
     let active_ms: Ms = traces.windows(2).map(|w| (w[0].ts - w[1].ts).max(0)).filter(|g| *g < 5 * 60_000).sum();
     let evs = engine.history_before(u64::MAX / 2, 3000);
+    let evs: Vec<&Event> = evs.iter().map(|e| &**e).filter(|e| crate::history::event_agent(e).as_deref() == Some(id)).collect();
     engine.survey(|s| {
         let Some(a) = s.agents.get(id) else { return json!({"error": "no such agent"}) };
         let labels = display_labels(s);
-        let attention: Vec<Value> = crate::attention::items_in(engine, s, &labels).into_iter().filter(|a| a["agents"].as_array().map(|x| x.iter().any(|v| v == id)).unwrap_or(false)).collect();
         let me = labels.get(id).cloned().unwrap_or(id.to_string());
-        let mine: Vec<&Event> = evs.iter().filter(|e| crate::history::event_agent(e).as_deref() == Some(id) && !matches!(e.body, Body::Notified { .. } | Body::Acked { .. })).map(|e| e.as_ref()).collect();
-        let timeline: Vec<Value> = mine.iter().take(60).map(|e| json!({"seq": e.seq, "ts": e.ts, "kind": e.body.kind(), "text": crate::history::describe(s, e)})).collect();
-        // coupling with other agents, both directions
-        let imp = crate::impact::impact_for(engine, s, &labels);
-        let mut coupled: Vec<Value> = Vec::new();
-        for l in imp["links"].as_array().cloned().unwrap_or_default() {
-            let (dir, other) = if l["a"] == me.as_str() { ("affects", l["b"].clone()) } else if l["b"] == me.as_str() { ("affected by", l["a"].clone()) } else { continue };
-            let state = match l["conflicts"].as_array().and_then(|c| c.first()) {
-                Some(c) if c["status"] == "open" => "not adapted yet",
-                Some(_) => "adapted",
-                None => if l["change"].is_null() { "no change yet" } else { "changed" },
-            };
-            coupled.push(json!({"direction": dir, "agent": other, "file": l["r"], "dependent": l["d"], "via": l["via"], "state": state, "change": l["change"]}));
-        }
+        let mut attention = crate::attention::items_in(engine, s, &labels);
+        attention.retain(|item| item["agents"].as_array().is_some_and(|x| x.iter().any(|v| v == id)));
+        let coupled: Vec<Value> = crate::impact::impact_for(engine, s, &labels)["links"].as_array().into_iter().flatten().filter_map(|link| coupling(link, &me)).collect();
+        let timeline = evs.iter().filter(|e| !matches!(e.body, Body::Notified { .. } | Body::Acked { .. })).take(60);
+        let timeline: Vec<Value> = timeline.map(|e| json!({"seq": e.seq, "ts": e.ts, "kind": e.body.kind(), "text": crate::history::describe(s, e)})).collect();
         // its work
-        let dirty: BTreeSet<String> = a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).map(|w| w.dirty.iter().map(|d| d.path.clone()).collect()).unwrap_or_default();
-        let mut files: Vec<Value> = s.touches.iter().filter_map(|(r, m)| m.get(id).filter(|t| t.last_write > 0).map(|t| (r, t))).map(|(r, t)| json!({"file": bare(r), "edits": t.writes, "last": t.last_write, "uncommitted": dirty.contains(&bare(r))})).collect();
-        files.sort_by_key(|f| std::cmp::Reverse(f["last"].as_i64().unwrap_or(0)));
-        let read: Vec<String> = s.touches.iter().filter(|(_, m)| m.get(id).map(|t| t.last_read > 0 && t.last_write == 0).unwrap_or(false)).map(|(r, _)| bare(r)).take(30).collect();
+        let dirty: BTreeSet<&str> = a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).into_iter().flat_map(|w| &w.dirty).map(|d| d.path.as_str()).collect();
+        let touched = || s.touches.iter().filter_map(|(r, by)| Some((bare(r), by.get(id)?)));
+        let mut files: Vec<Value> = touched().filter(|(_, t)| t.last_write > 0).map(|(file, t)| json!({"file": file, "edits": t.writes, "last": t.last_write, "uncommitted": dirty.contains(file.as_str())})).collect();
+        files.sort_by_key(|f| std::cmp::Reverse(f["last"].as_i64()));
+        let read: Vec<String> = touched().filter(|(_, t)| t.last_read > 0 && t.last_write == 0).map(|(file, _)| file).take(30).collect();
         let commits: Vec<&CommitRec> = s.commits.iter().filter(|c| c.agent.as_deref() == Some(id)).collect();
-        // what it was told, and what it did right after
-        let mut told: Vec<Value> = s.notifications.values().filter(|n| n.agent == id).map(|n| {
-            let at = id_seq(&n.id).unwrap_or(0);
-            let reaction = evs.iter().rev().find(|e| e.seq > at && crate::history::event_agent(e).as_deref() == Some(id) && matches!(e.body, Body::Touched { .. } | Body::Commit { .. } | Body::Intention { .. } | Body::DecisionRecorded { .. } | Body::MemoryStored { .. } | Body::TaskChanged { .. } | Body::ConflictResolved { .. }));
-            json!({"text": n.text, "severity": n.severity, "at": n.created, "sent": n.acked, "then": reaction.map(|e| json!({"text": crate::history::describe(s, e), "ts": e.ts}))})
-        }).collect();
-        told.sort_by_key(|t| std::cmp::Reverse(t["at"].as_i64().unwrap_or(0)));
-        told.truncate(30);
-        let caused: Vec<&Conflict> = s.conflicts.values().filter(|c| c.agents.first().map(|x| x == id).unwrap_or(false)).collect();
-        let received: Vec<&Conflict> = s.conflicts.values().filter(|c| c.agents.iter().skip(1).any(|x| x == id)).collect();
-        let adapt: Vec<Ms> = s.conflicts.values().filter(|c| c.kind == "dependency" && c.resolved_by.as_deref() == Some(id)).filter_map(|c| c.resolved_at.map(|r| r - c.created)).collect();
+        // problems: the first agent of one caused it, the others got it
+        let caused = s.conflicts.values().filter(|c| c.agents.first().is_some_and(|x| x == id)).count();
+        let received = s.conflicts.values().filter(|c| c.agents.iter().skip(1).any(|x| x == id)).count();
+        let resolved: Vec<&Conflict> = s.conflicts.values().filter(|c| c.resolved_by.as_deref() == Some(id)).collect();
+        let adapt: Vec<Ms> = resolved.iter().filter(|c| c.kind == "dependency").filter_map(|c| Some(c.resolved_at? - c.created)).collect();
+        let waiting = s.pending_for(id);
         json!({
             "id": id, "label": me, "kind": a.kind, "status": a.status, "branch": a.branch, "worktree": a.worktree, "paused": a.paused,
             "first_seen": a.first_seen, "last_seen": a.last_seen,
             "intention": a.intention, "last_tool": stats.last_tool, "last_target": bare(&stats.last_target), "last_ts": stats.last_ts,
-            "waiting": s.pending_for(id).iter().map(|n| json!({"text": n.text, "severity": n.severity, "at": n.created})).collect::<Vec<_>>(),
+            "waiting": waiting.iter().map(|n| json!({"text": n.text, "severity": n.severity, "at": n.created})).collect::<Vec<_>>(),
             "attention": attention,
             "coupled": coupled,
             "files": files, "read": read,
             "commits": commits,
             "locks": s.claims.values().filter(|c| c.agent == id).collect::<Vec<_>>(),
             "tasks": s.tasks.values().filter(|t| t.assignee.as_deref() == Some(id) || t.created_by == id).collect::<Vec<_>>(),
-            "told": told,
+            "told": told(s, id, &evs),
             "decisions": s.decisions.values().filter(|d| d.by == id).collect::<Vec<_>>(),
-            "notes": s.memories.values().filter(|m| m.provenance.first().map(|p| p == id).unwrap_or(false)).collect::<Vec<_>>(),
+            "notes": s.memories.values().filter(|m| m.provenance.first().is_some_and(|p| p == id)).collect::<Vec<_>>(),
             "timeline": timeline,
             "tool_calls": traces,
             "wake": engine.wakes.lock().unwrap().runs.get(id).cloned(),
@@ -334,16 +321,41 @@ pub fn agent_view(engine: &Engine, id: &str) -> Value {
                 "quiet_for_ms": now - a.last_seen,
                 "uncommitted": dirty.len(),
                 "commits": commits.len(),
-                "problems_caused": caused.len(),
-                "problems_received": received.len(),
-                "self_resolved": s.conflicts.values().filter(|c| c.resolved_by.as_deref() == Some(id)).count(),
-                "adapt_ms_avg": if adapt.is_empty() { Value::Null } else { json!(adapt.iter().sum::<Ms>() / adapt.len() as Ms) },
+                "problems_caused": caused,
+                "problems_received": received,
+                "self_resolved": resolved.len(),
+                "adapt_ms_avg": (!adapt.is_empty()).then(|| adapt.iter().sum::<Ms>() / adapt.len() as Ms),
                 "failed_calls": stats.errors,
                 "calls": stats.tool_calls,
-                "waiting": s.pending_for(id).len(),
+                "waiting": waiting.len(),
             },
         })
     })
+}
+
+/// A link of the impact map as `me` sees it: whom its work affects, or whose affects it.
+fn coupling(link: &Value, me: &str) -> Option<Value> {
+    let (direction, other) = if link["a"] == me { ("affects", &link["b"]) } else if link["b"] == me { ("affected by", &link["a"]) } else { return None };
+    let state = match link["conflicts"].get(0) {
+        Some(c) if c["status"] == "open" => "not adapted yet",
+        Some(_) => "adapted",
+        None if link["change"].is_null() => "no change yet",
+        None => "changed",
+    };
+    Some(json!({"direction": direction, "agent": other, "file": link["r"], "dependent": link["d"], "via": link["via"], "state": state, "change": link["change"]}))
+}
+
+/// What an agent was told lately, and what it did right after. `events`: its own, the latest first.
+fn told(s: &State, agent: &str, events: &[&Event]) -> Vec<Value> {
+    let acts = |e: &&&Event| matches!(e.body, Body::Touched { .. } | Body::Commit { .. } | Body::Intention { .. } | Body::DecisionRecorded { .. } | Body::MemoryStored { .. } | Body::TaskChanged { .. } | Body::ConflictResolved { .. });
+    let mut news: Vec<&Notification> = s.notifications.values().filter(|n| n.agent == agent).collect();
+    news.sort_by_key(|n| std::cmp::Reverse(n.created));
+    let line = |n: &Notification| {
+        let at = id_seq(&n.id).unwrap_or(0);
+        let then = events.iter().take_while(|e| e.seq > at).filter(acts).last();
+        json!({"text": n.text, "severity": n.severity, "at": n.created, "sent": n.acked, "then": then.map(|e| json!({"text": crate::history::describe(s, e), "ts": e.ts}))})
+    };
+    news.into_iter().take(30).map(line).collect()
 }
 
 // ---------------------------------------------------------------- file page
