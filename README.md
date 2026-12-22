@@ -96,7 +96,7 @@ Agents without a machine of their own use the workspace's remote MCP endpoint
 | `state mcp operator` | your own assistant, acts as you | the above plus `state_attention`, `state_agent`, `state_file`, `state_watch`, `state_pause`, `state_resume`, `state_freeze`, `state_wake`, `state_search`, `state_branch` |
 | `state mcp supervisor` | an autonomous supervisor | the same, under its own name |
 
-`/llms.txt` on any State server describes the setup for agents. Full tool reference: [docs/mcp.md](docs/mcp.md).
+`/llms.txt` on a workspace server describes the setup for agents. Full tool reference: [docs/mcp.md](docs/mcp.md).
 
 ## Speed (Apple M-series, release build)
 
@@ -129,7 +129,7 @@ demo/outbox_kill_test.sh  # an edge killed with SIGKILL loses nothing
 demo/attack.sh            # what a rogue agent token can do (everything is refused)
 ```
 
-Full documentation: [docs/](docs/index.md) — install, quickstart, connecting machines, agents, operator, dashboard, MCP and CLI reference, configuration, self-hosting, security, architecture. Any State server also serves it at `/docs`.
+Full documentation: [docs/](docs/index.md) — install, quickstart, connecting machines, agents, operator, dashboard, MCP and CLI reference, configuration, self-hosting, security, architecture. A workspace server also serves it at `/docs`.
 
 ## License
 
