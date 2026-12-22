@@ -104,16 +104,17 @@ pub fn problems(list: &[(&str, &str, &str)], said: &mut Vec<String>) -> Vec<Stri
             let ids: Vec<&str> = at.iter().map(|i| list[*i].0).collect();
             // one author can have changed the file more than once, each time for others
             let mut more: Vec<String> = Vec::new();
-            for detail in at.iter().map(|i| list[*i].2) {
-                match change(detail) {
-                    Some(c) if said.iter().any(|s| s == c) => {}
-                    Some(c) => {
-                        said.push(c.to_string());
-                        more.push(format!(". Change: {c}"));
-                    }
-                    None if detail.is_empty() || !more.is_empty() => {}
-                    None => more.push(format!(" — {detail}")),
+            let details: Vec<&str> = at.iter().map(|i| list[*i].2).filter(|d| !d.is_empty()).collect();
+            let changes: Vec<&str> = details.iter().filter_map(|d| change(d)).collect();
+            for c in &changes {
+                if !said.iter().any(|s| s == c) {
+                    said.push(c.to_string());
+                    more.push(format!(". Change: {c}"));
                 }
+            }
+            // (next to a change that is spelled out, another problem's detail says it over again)
+            if let (true, Some(detail)) = (changes.is_empty(), details.first()) {
+                more.push(format!(" — {detail}"));
             }
             if more.len() > 3 {
                 let left = plural(more.len() - 3, "more change");
@@ -579,4 +580,19 @@ pub fn report(snap: &Value, recent: Vec<String>, url: &str) -> String {
     section("Recent", recent, 10);
     out.push(format!("\nDashboard: {url}"));
     out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    /// Which of two problems of one moment comes first is chance: the text must not depend on it.
+    #[test]
+    fn a_change_is_told_once_whichever_problem_comes_first() {
+        let (told, seen) = (("x1", "a's change to m.ts may break b's n.ts", "It uses m.ts. Change: f() is now g()"), ("x2", "a's change to m.ts may break c's m.ts", "m.ts changed on branch red: f() is now g()"));
+        for list in [[told, seen], [seen, told]] {
+            let lines = super::problems(&list, &mut vec![]);
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0].matches("f() is now g()").count(), 1, "{lines:?}");
+        }
+        assert_eq!(super::problems(&[seen], &mut vec![]), ["a's change to m.ts may break c's m.ts — m.ts changed on branch red: f() is now g() (x2)"]);
+    }
 }
