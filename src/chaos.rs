@@ -14,11 +14,12 @@
 //!
 //!   state bench chaos [--only a|b|c]
 
-use crate::swarm::{free_port, make_repo, pct, rpc, spawn, wait_up, worktree};
+use crate::loopback::Answer;
+use crate::rig::{self, ask, free_port, make_repo, pct_ms, rpc, worktree, Server};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,39 +32,12 @@ fn agent(i: usize) -> String {
     crate::hooks::agent_id("claude", &session(i))
 }
 
-fn hook(url: &str, i: usize, wt: &Path, event: &str, extra: Value) -> (u64, Option<Result<String, String>>) {
-    let mut p = json!({"hook_event_name": event, "session_id": session(i), "cwd": wt.to_string_lossy(), "transcript_path": ""});
-    if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) {
-        for (k, v) in e {
-            o.insert(k.clone(), v.clone());
-        }
-    }
-    let t = Instant::now();
-    let out = send(url, "/v1/hook/claude", &p.to_string(), "");
-    (t.elapsed().as_micros() as u64, out)
-}
-
-/// One request as state-hook makes it, with its timeouts. None: no answer (the hook fails open);
-/// Some(Err): an answer that is not a success; Some(Ok(body)): a success, often an empty body.
-fn send(url: &str, path: &str, body: &str, headers: &str) -> Option<Result<String, String>> {
-    use std::io::{Read, Write};
-    use std::net::{TcpStream, ToSocketAddrs};
-    let hp = url.trim_start_matches("http://").split('/').next()?.to_string();
-    let addr = hp.to_socket_addrs().ok()?.next()?;
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
-    let _ = s.set_read_timeout(Some(Duration::from_millis(1500)));
-    let head = format!("POST {path} HTTP/1.1\r\nHost: {hp}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-    s.write_all(head.as_bytes()).ok()?;
-    s.write_all(body.as_bytes()).ok()?;
-    let mut out = Vec::new();
-    s.read_to_end(&mut out).ok()?;
-    let text = String::from_utf8_lossy(&out).to_string();
-    let (head, body) = text.split_once("\r\n\r\n")?;
-    Some(if head.starts_with("HTTP/1.1 2") { Ok(body.to_string()) } else { Err(format!("{} {body}", head.lines().next().unwrap_or(""))) })
+fn hook(url: &str, i: usize, wt: &Path, event: &str, extra: Value) -> (u64, Option<Answer>) {
+    rig::hook(url, &session(i), wt, event, extra)
 }
 
 /// An edit as an agent makes it: the check before, the write, the report after.
-fn edit(url: &str, i: usize, wt: &Path, rel: &str, step: usize) -> Vec<(u64, Option<Result<String, String>>)> {
+fn edit(url: &str, i: usize, wt: &Path, rel: &str, step: usize) -> Vec<(u64, Option<Answer>)> {
     let path = wt.join(rel);
     let input = json!({"file_path": path.to_string_lossy()});
     let mut out = vec![hook(url, i, wt, "PreToolUse", json!({"tool_name": "Edit", "tool_input": input, "tool_use_id": format!("e{i}-{step}")}))];
@@ -99,14 +73,14 @@ impl Load {
         self.order.lock().unwrap().push(p.into());
     }
 
-    fn record(&self, (us, out): (u64, Option<Result<String, String>>)) {
+    fn record(&self, (us, answer): (u64, Option<Answer>)) {
         let ph = self.phase.lock().unwrap().clone();
         let mut m = self.phases.lock().unwrap();
         let e = m.entry(ph).or_default();
-        match out {
+        match answer {
             None => e.failed_open += 1,
-            Some(Err(_)) => e.errors += 1,
-            Some(Ok(_)) => e.lat.push(us),
+            Some(a) if a.status != 200 => e.errors += 1,
+            Some(_) => e.lat.push(us),
         }
     }
 
@@ -148,12 +122,12 @@ impl Load {
         for ph in self.order.lock().unwrap().iter() {
             let Some(e) = m.get_mut(ph) else { continue };
             let n = e.lat.len() as u64 + e.failed_open + e.errors;
-            println!("    {:<16} {:>7} {:>9.2} {:>9.2} {:>9.1} {:>12} {:>7}", ph, n, pct(&mut e.lat, 0.5) as f64 / 1000.0, pct(&mut e.lat, 0.99) as f64 / 1000.0, pct(&mut e.lat, 1.0) as f64 / 1000.0, e.failed_open, e.errors);
+            println!("    {:<16} {:>7} {:>9.2} {:>9.2} {:>9.1} {:>12} {:>7}", ph, n, pct_ms(&mut e.lat, 0.5), pct_ms(&mut e.lat, 0.99), pct_ms(&mut e.lat, 1.0), e.failed_open, e.errors);
         }
     }
 
     fn p99_ms(&self, ph: &str) -> f64 {
-        self.phases.lock().unwrap().get_mut(ph).map(|e| pct(&mut e.lat, 0.99) as f64 / 1000.0).unwrap_or(f64::MAX)
+        self.phases.lock().unwrap().get_mut(ph).map(|e| pct_ms(&mut e.lat, 0.99)).unwrap_or(f64::MAX)
     }
 
     fn errors(&self) -> u64 {
@@ -174,8 +148,26 @@ fn real_hook(url: &str, wt: &Path) -> (f64, String) {
     (t.elapsed().as_secs_f64() * 1000.0, String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-fn result(v: Option<Value>) -> Value {
-    v.map(|v| if v.get("result").is_some() { v["result"].clone() } else { v }).unwrap_or(Value::Null)
+/// The answer to a call that may be refused: then it is null.
+fn call(url: &str, method: &str, params: Value) -> Value {
+    rpc(url, method, params).unwrap_or(Value::Null)
+}
+
+/// Agent `i` asks for a lock.
+fn claim(url: &str, i: usize, trees: &[PathBuf], what: &str) -> Value {
+    call(url, "claim.acquire", json!({"agent": agent(i), "resources": [what], "cwd": trees[i].to_string_lossy(), "reason": "chaos"}))
+}
+
+/// A task that agent `i` holds.
+fn claimed_task(url: &str, i: usize, title: &str) -> String {
+    let id = call(url, "task.create", json!({"kind": "lead", "title": title}))["id"].as_str().unwrap_or("").to_string();
+    call(url, "task.claim", json!({"agent": agent(i), "id": id}));
+    id
+}
+
+/// The task as the list shows it.
+fn task(url: &str, id: &str) -> Value {
+    call(url, "task.list", json!({})).as_array().into_iter().flatten().find(|t| t["id"] == id).cloned().unwrap_or(Value::Null)
 }
 
 fn trees(dir: &Path, n: usize) -> Vec<PathBuf> {
@@ -186,23 +178,9 @@ fn trees(dir: &Path, n: usize) -> Vec<PathBuf> {
     (0..n).map(|i| worktree(&repo, &wts, i)).collect()
 }
 
-struct Kill(Vec<Child>);
-impl Drop for Kill {
-    fn drop(&mut self) {
-        for c in &mut self.0 {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-}
-
 fn check(ok: bool, what: &str) -> bool {
     println!("  {} {what}", if ok { "PASS" } else { "FAIL" });
     ok
-}
-
-fn daemon(dir: &Path, port: u16, lease: &str) -> Child {
-    spawn(&["serve"], &[("STATE_DIR", dir.join("daemon").to_string_lossy().to_string()), ("STATE_ADDR", format!("127.0.0.1:{port}")), ("HOME", dir.to_string_lossy().to_string()), ("STATE_LEASE_S", lease.into())], &dir.join("daemon.log"))
 }
 
 // ---------------------------------------------------------------- a: the daemon dies
@@ -212,54 +190,45 @@ fn crash(tmp: &Path) -> bool {
     let dir = tmp.join("a");
     let trees = trees(&dir, 30);
     let port = free_port();
-    let url = format!("http://127.0.0.1:{port}");
-    let mut kill = Kill(vec![daemon(&dir, port, "600")]);
-    wait_up(&url, "/v1/health");
+    let daemon = || Server::daemon(&dir, port, &[("STATE_LEASE_S", "600")]);
+    let first = daemon();
+    let url = first.url.clone();
     for i in 0..2 {
         hook(&url, i, &trees[i], "SessionStart", json!({"source": "startup"}));
     }
-    let lock = result(rpc(&url, "", "claim.acquire", json!({"agent": agent(0), "resources": ["db:chaos"], "cwd": trees[0].to_string_lossy(), "reason": "chaos"})));
-    let task = result(rpc(&url, "", "task.create", json!({"kind": "lead", "title": "survive a crash"})))["id"].as_str().unwrap_or("").to_string();
-    result(rpc(&url, "", "task.claim", json!({"agent": agent(1), "id": task})));
+    let lock = claim(&url, 0, &trees, "db:chaos");
+    let id = claimed_task(&url, 1, "survive a crash");
     let load = Load::new("before");
     let hs = load.run(vec![url.clone()], &trees, 2);
     std::thread::sleep(Duration::from_secs(15));
 
     load.set("daemon down");
-    let mut c = kill.0.pop().unwrap();
-    let _ = c.kill();
-    let _ = c.wait();
+    drop(first);
     let down = Instant::now();
-    let mut hook_ms: Vec<f64> = vec![];
-    let mut answers = vec![];
+    let mut hooks: Vec<(f64, String)> = vec![];
     for _ in 0..10 {
-        let (ms, out) = real_hook(&url, &trees[0]);
-        hook_ms.push(ms);
-        answers.push(out);
+        hooks.push(real_hook(&url, &trees[0]));
         std::thread::sleep(Duration::from_millis(500));
     }
     std::thread::sleep(Duration::from_secs(10).saturating_sub(down.elapsed()));
 
     let t = Instant::now();
-    kill.0.push(daemon(&dir, port, "600"));
-    wait_up(&url, "/v1/health");
+    let _second = daemon();
     let back_ms = t.elapsed().as_millis();
     load.set("after restart");
     std::thread::sleep(Duration::from_secs(15));
     load.finish(hs);
 
-    for i in 2..3 {
-        hook(&url, i, &trees[i], "SessionStart", json!({"source": "startup"}));
-    }
-    let other = result(rpc(&url, "", "claim.acquire", json!({"agent": agent(2), "resources": ["db:chaos"], "cwd": trees[2].to_string_lossy(), "reason": "try"})));
-    let tasks = result(rpc(&url, "", "task.list", json!({})));
-    let held = tasks.as_array().map(|ts| ts.iter().any(|t| t["id"] == task.as_str() && t["status"] == "claimed" && t["assignee"] == agent(1).as_str())).unwrap_or(false);
+    hook(&url, 2, &trees[2], "SessionStart", json!({"source": "startup"}));
+    let other = claim(&url, 2, &trees, "db:chaos");
+    let task = task(&url, &id);
+    let held = task["status"] == "claimed" && task["assignee"] == agent(1).as_str();
     load.report();
-    let max_hook = hook_ms.iter().cloned().fold(0.0, f64::max);
-    println!("    the real state-hook while the daemon was down: {:.0} ms at most over {} calls, answer {:?} (empty: Claude Code goes on)", max_hook, hook_ms.len(), answers.iter().find(|a| !a.is_empty()).cloned().unwrap_or_default());
+    let max_hook = hooks.iter().map(|h| h.0).fold(0.0, f64::max);
+    println!("    the real state-hook while the daemon was down: {:.0} ms at most over {} calls, answer {:?} (empty: Claude Code goes on)", max_hook, hooks.len(), hooks.iter().map(|h| h.1.as_str()).find(|a| !a.is_empty()).unwrap_or_default());
     println!("    restart to first answer: {back_ms} ms");
     let mut ok = check(lock["granted"] == true, "the lock was taken before the crash");
-    ok &= check(max_hook < 1000.0 && answers.iter().all(|a| a.is_empty()), "while the daemon is down, the agent's hook answers within a second and lets the edit through");
+    ok &= check(max_hook < 1000.0 && hooks.iter().all(|h| h.1.is_empty()), "while the daemon is down, the agent's hook answers within a second and lets the edit through");
     ok &= check(other["granted"] == false, "after the restart the lock is still held: another agent is refused");
     ok &= check(held, "after the restart the task is still claimed by its agent");
     ok &= check(load.p99_ms("after restart") < 10.0, "after the restart p99 is back under 10 ms");
@@ -273,48 +242,20 @@ fn partition(tmp: &Path) -> bool {
     println!("\nb. A cloud server and two edges, 20 agents; the cloud is gone for 15 s");
     let dir = tmp.join("b");
     let trees = trees(&dir, 20);
-    let exe = std::env::current_exe().unwrap();
-    let cdir = dir.join("cloud");
-    let cenv = |c: &mut Command| {
-        c.env("STATE_DIR", &cdir).env("HOME", &dir).env_remove("DATABASE_URL").env_remove("STATE_URL");
-    };
-    let mut init = Command::new(&exe);
-    init.args(["cloud", "init", "swarm"]);
-    cenv(&mut init);
-    let _ = init.output();
-    let pc = free_port();
-    let cloud = || spawn(&["serve", "--cloud"], &[("STATE_DIR", cdir.to_string_lossy().to_string()), ("PORT", pc.to_string()), ("STATE_ADDR", format!("127.0.0.1:{pc}")), ("HOME", dir.to_string_lossy().to_string()), ("STATE_RATE_PER_S", "100000".into())], &dir.join("cloud.log"));
-    let mut kill = Kill(vec![cloud()]);
-    wait_up(&format!("http://127.0.0.1:{pc}"), "/healthz");
-    let mut edges = vec![];
-    for e in 0..2 {
-        let mut tok = Command::new(&exe);
-        tok.args(["cloud", "token", "swarm", &format!("machine{e}"), "operator"]);
-        cenv(&mut tok);
-        let token = String::from_utf8_lossy(&tok.output().unwrap().stdout).trim().to_string();
-        let ep = free_port();
-        kill.0.push(spawn(
-            &["serve", "--upstream", &format!("http://127.0.0.1:{pc}/w/swarm"), "--token", &token],
-            &[("STATE_DIR", dir.join(format!("edge{e}")).to_string_lossy().to_string()), ("STATE_ADDR", format!("127.0.0.1:{ep}")), ("HOME", dir.join(format!("home{e}")).to_string_lossy().to_string())],
-            &dir.join(format!("edge{e}.log")),
-        ));
-        let eu = format!("http://127.0.0.1:{ep}");
-        wait_up(&eu, "/v1/health");
-        edges.push(eu);
-    }
-    let e0 = edges[0].clone();
+    let port = free_port();
+    let cloud = Server::cloud(&dir, port);
+    let edges: Vec<Server> = (0..2).map(|n| Server::edge(&dir, &cloud, n)).collect();
+    let e0 = edges[0].url.clone();
     hook(&e0, 0, &trees[0], "SessionStart", json!({"source": "startup"}));
     let load = Load::new("before");
-    let hs = load.run(edges.clone(), &trees, 2);
+    let hs = load.run(edges.iter().map(|e| e.url.clone()).collect(), &trees, 2);
     std::thread::sleep(Duration::from_secs(15));
 
     load.set("cloud gone");
-    let mut c = kill.0.remove(0);
-    let _ = c.kill();
-    let _ = c.wait();
+    drop(cloud);
     std::thread::sleep(Duration::from_secs(2));
     let t = Instant::now();
-    let claim_down = send(&e0, "/v1/rpc", &json!({"method": "claim.acquire", "params": {"agent": agent(0), "resources": ["db:outage"], "cwd": trees[0].to_string_lossy(), "reason": "during the outage"}}).to_string(), "x-state: 1\r\n");
+    let claim_down = ask(&e0, "claim.acquire", json!({"agent": agent(0), "resources": ["db:outage"], "cwd": trees[0].to_string_lossy(), "reason": "during the outage"}));
     let claim_ms = t.elapsed().as_millis();
     // a fact only this outage produces: a new file, written and reported through edge 0
     let marker = format!("src/outage-{}.ts", std::process::id());
@@ -322,14 +263,12 @@ fn partition(tmp: &Path) -> bool {
     let wrote = hook(&e0, 0, &trees[0], "PostToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": trees[0].join(&marker).to_string_lossy()}, "tool_use_id": "outage"}));
     std::thread::sleep(Duration::from_secs(13));
 
-    kill.0.insert(0, cloud());
-    wait_up(&format!("http://127.0.0.1:{pc}"), "/healthz");
+    let _cloud = Server::cloud(&dir, port);
     let back = Instant::now();
     load.set("cloud back");
     let mut regained = None;
     while back.elapsed() < Duration::from_secs(60) {
-        let r = result(rpc(&e0, "", "claim.acquire", json!({"agent": agent(0), "resources": ["db:outage"], "cwd": trees[0].to_string_lossy(), "reason": "after the outage"})));
-        if r["granted"] == true {
+        if claim(&e0, 0, &trees, "db:outage")["granted"] == true {
             regained = Some(back.elapsed().as_millis());
             break;
         }
@@ -338,22 +277,19 @@ fn partition(tmp: &Path) -> bool {
     std::thread::sleep(Duration::from_secs(10));
     load.finish(hs);
     std::thread::sleep(Duration::from_secs(3));
-    let seen = rusqlite::Connection::open(cdir.join("ws").join("swarm").join("state.db"))
+    let seen = rusqlite::Connection::open(rig::cloud_data(&dir).join("state.db"))
         .and_then(|db| db.query_row("SELECT count(*) FROM events WHERE kind = 'touched' AND body LIKE ?1", [format!("%{marker}%")], |r| r.get::<_, i64>(0)))
         .unwrap_or(-1);
     load.report();
-    let refused = match &claim_down {
-        Some(Err(e)) => Some(e.clone()),
-        Some(Ok(b)) if !b.contains("\"granted\":true") => Some(b.clone()),
-        _ => None,
-    };
-    println!("    a lock asked for while the cloud was gone, answered in {claim_ms} ms: {}", format!("{claim_down:?}").chars().take(240).collect::<String>());
+    let said = claim_down.as_ref().map(|a| a.body.as_str()).unwrap_or("nothing");
+    let refused = claim_down.is_some() && !said.contains("\"granted\":true");
+    println!("    a lock asked for while the cloud was gone, answered in {claim_ms} ms: {}", said.chars().take(240).collect::<String>());
     println!("    cloud back to the first lock granted through an edge: {}", regained.map(|m| format!("{m} ms")).unwrap_or_else(|| "never".into()));
     println!("    the file written during the outage, in the cloud's log: {seen} time(s)");
     let mut ok = check(load.p99_ms("cloud gone") < 10.0 && load.phases.lock().unwrap().get("cloud gone").map(|e| e.failed_open).unwrap_or(1) == 0, "while the cloud is gone, the edges answer every hook, p99 under 10 ms");
-    ok &= check(matches!(wrote.1, Some(Ok(_))), "the agent's report of a new file is accepted during the outage");
-    ok &= check(refused.is_some(), "a lock is refused with a reason during the outage, not granted");
-    ok &= check(regained.map(|m| m < 30_000).unwrap_or(false), "once the cloud is back, locks work again within 30 s");
+    ok &= check(wrote.1.is_some_and(|a| a.status == 200), "the agent's report of a new file is accepted during the outage");
+    ok &= check(refused, "a lock is refused with a reason during the outage, not granted");
+    ok &= check(regained.is_some_and(|m| m < 30_000), "once the cloud is back, locks work again within 30 s");
     ok &= check(seen == 1, "what happened during the outage reaches the cloud exactly once");
     ok &= check(load.errors() == 0, "no hook returned an error");
     ok
@@ -365,17 +301,14 @@ fn vanish(tmp: &Path) -> bool {
     println!("\nc. An agent holding a lock and a task disappears; another ends its session properly (lease 30 s)");
     let dir = tmp.join("c");
     let trees = trees(&dir, 4);
-    let port = free_port();
-    let url = format!("http://127.0.0.1:{port}");
-    let _kill = Kill(vec![daemon(&dir, port, "30")]);
-    wait_up(&url, "/v1/health");
+    let daemon = Server::daemon(&dir, free_port(), &[("STATE_LEASE_S", "30")]);
+    let url = daemon.url.clone();
     for i in 0..4 {
         hook(&url, i, &trees[i], "SessionStart", json!({"source": "startup"}));
     }
-    let lock = |i: usize, f: &str| result(rpc(&url, "", "claim.acquire", json!({"agent": agent(i), "resources": [f], "cwd": trees[i].to_string_lossy(), "reason": "chaos"})))["granted"] == true;
+    let lock = |i: usize, what: &str| claim(&url, i, &trees, what)["granted"] == true;
     let a = lock(0, "db:one");
-    let task = result(rpc(&url, "", "task.create", json!({"kind": "lead", "title": "outlive its agent"})))["id"].as_str().unwrap_or("").to_string();
-    result(rpc(&url, "", "task.claim", json!({"agent": agent(0), "id": task})));
+    let id = claimed_task(&url, 0, "outlive its agent");
     let b = lock(2, "db:two");
     let gone = Instant::now();
 
@@ -399,11 +332,8 @@ fn vanish(tmp: &Path) -> bool {
         if lock_free.is_none() && lock(1, "db:one") {
             lock_free = Some(gone.elapsed().as_secs_f64());
         }
-        if task_open.is_none() {
-            let ts = result(rpc(&url, "", "task.list", json!({})));
-            if ts.as_array().map(|ts| ts.iter().any(|x| x["id"] == task.as_str() && x["status"] == "open")).unwrap_or(false) {
-                task_open = Some(gone.elapsed().as_secs_f64());
-            }
+        if task_open.is_none() && task(&url, &id)["status"] == "open" {
+            task_open = Some(gone.elapsed().as_secs_f64());
         }
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -411,30 +341,22 @@ fn vanish(tmp: &Path) -> bool {
     println!("    ended properly: the next agent had the file after {}", polite.map(|m| format!("{m} ms")).unwrap_or_else(|| "never".into()));
     println!("    vanished: the lock went to the waiting agent after {}, the task back to the backlog after {}", fmt(lock_free), fmt(task_open));
     let mut ok = check(a && b, "both locks were taken");
-    ok &= check(polite.map(|m| m < 1000).unwrap_or(false), "a session that ends properly frees its lock at once");
-    ok &= check(lock_free.map(|s| s <= 45.0).unwrap_or(false), "a vanished agent's lock frees within the lease and a tick (45 s)");
-    ok &= check(task_open.map(|s| s <= 45.0).unwrap_or(false), "a vanished agent's task goes back to the backlog within the lease and a tick (45 s)");
+    ok &= check(polite.is_some_and(|m| m < 1000), "a session that ends properly frees its lock at once");
+    ok &= check(lock_free.is_some_and(|s| s <= 45.0), "a vanished agent's lock frees within the lease and a tick (45 s)");
+    ok &= check(task_open.is_some_and(|s| s <= 45.0), "a vanished agent's task goes back to the backlog within the lease and a tick (45 s)");
     ok
 }
 
 pub fn run(args: &[String]) {
     let only = args.iter().position(|a| a == "--only").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
-    let tmp = std::env::temp_dir().join(format!("state-chaos-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = rig::temp("chaos");
     let mut ok = true;
-    if only.is_empty() || only == "a" {
-        ok &= crash(&tmp);
+    for (name, breaks) in [("a", crash as fn(&Path) -> bool), ("b", partition), ("c", vanish)] {
+        if only.is_empty() || only == name {
+            ok &= breaks(&tmp);
+        }
     }
-    if only.is_empty() || only == "b" {
-        ok &= partition(&tmp);
-    }
-    if only.is_empty() || only == "c" {
-        ok &= vanish(&tmp);
-    }
-    if std::env::var("STATE_SWARM_KEEP").is_err() {
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
+    rig::remove(&tmp);
     println!("\n{}", if ok { "all checks passed" } else { "some checks FAILED" });
     if !ok {
         std::process::exit(1);

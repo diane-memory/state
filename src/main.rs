@@ -77,6 +77,7 @@ mod project;
 mod push;
 mod reactor;
 mod replies;
+mod rig;
 mod routing;
 mod rpc;
 mod scan;

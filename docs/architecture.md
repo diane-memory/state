@@ -86,6 +86,8 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `attention.rs` | the queue of what a human or a supervisor should look at, each item with the calls that resolve it |
 | `impact.rs` | the impact map: where one agent's work meets another's, a sheet per file in flight |
 | `digest.rs` | what was done in a period, per agent, and what State did for the team |
+| `loopback.rs` | one HTTP request to a server on this machine, for the hook binary, the commands, the MCP servers and the benches |
+| `rig.rs` | what the load tests stand on: a repository with worktrees, servers as programs of their own, the calls agents make |
 | `swarm.rs` | `state bench swarm`: many simulated agents against a real daemon, for latency and context-load measurements (see [100 agents at once](scale.md)) |
 | `chaos.rs` | `state bench chaos`: kills the daemon, cuts edges off the cloud and makes an agent vanish while simulated agents work, and checks what survives |
 
