@@ -53,8 +53,8 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 24 | An edge could speak for paths that name another machine | rule not exact | 2f454a0 |
 | 25 | A forged mark with a path's punctuation after it was kept | open to misuse | ba91f19 |
 | 26 | An invisible character inside a mark hid it | open to misuse | ba91f19 |
-| 27 | A sentence could stand as a name in State's own text | open to misuse | 5c2309e |
-| 28 | A commit's subject, a plan's steps and files were shown as written | open to misuse | 5c2309e |
+| 27 | A sentence could stand as a name in State's own text | open to misuse | 9012341 |
+| 28 | A commit's subject, a plan's steps and files were shown as written | open to misuse | 9012341 |
 
 ## The findings
 
@@ -428,7 +428,7 @@ problem's `severity` and a link's `rel`. An API signature with a backtick in it 
 it is shown in. Not tried on a model.
 
 *Fix.* `words::name`: one word of visible ASCII stands as it is, anything else is a quotation, which
-is proved (5c2309e). `short`, through which files and ids are shown, uses it, and so do folders and
+is proved (9012341). `short`, through which files and ids are shown, uses it, and so do folders and
 branches. `severity`, `conflict_kind` and `rel` must be plain words or the call is refused. Code has
 no backtick inside its backticks, and a quotation cut short in one of State's lines is closed. The
 cost: a file with a space or a letter beyond ASCII in its name is shown in quotes (`"форма.ts"`), and
@@ -444,7 +444,7 @@ uncommitted files by their paths. The prompt that wakes an agent in a new sessio
 the human's message, had the steps of the earlier session's plan and its files as written. So did the
 news that a branch no longer merges, for the files. None tried on a model.
 
-*Fix.* `quote` and `name` in each (5c2309e), and `e2e_test::a_sentence_as_a_name_stands_in_quotes`
+*Fix.* `quote` and `name` in each (9012341), and `e2e_test::a_sentence_as_a_name_stands_in_quotes`
 goes through them.
 
 ## Smaller notes, no fix needed
