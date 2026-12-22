@@ -75,7 +75,7 @@ pub fn by_cause(titles: &[&str]) -> Vec<(Vec<usize>, String)> {
         let breaks = t.match_indices(" may break ").find(|(at, _)| t[..*at].matches('"').count() % 2 == 0);
         match breaks {
             Some((at, words)) if at + words.len() < t.len() => ((&t[..at], None), (i, t[at + words.len()..].to_string())),
-            // of another form: a problem of its own
+            // of another form: its place in the key keeps it apart from all others
             _ => ((*t, Some(i)), (i, String::new())),
         }
     });

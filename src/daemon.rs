@@ -140,8 +140,8 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
     env.extend(std::env::var("STATE_DIR").ok().map(|d| ("STATE_DIR", std::fs::canonicalize(&d).map(|p| p.to_string_lossy().to_string()).unwrap_or(d))));
     let was_service = now.as_ref().is_some_and(|h| h.started_by() == "service");
     if let Some(f) = service_file().filter(|_| service) {
-        let start = if cfg!(target_os = "macos") { launchd } else { systemd };
-        if let Some(said) = start(&f, &env, &log, now.is_some(), was_service, restart)? {
+        let started = if cfg!(target_os = "macos") { launchd(&f, &env, &log, now.is_some(), restart).map(Some) } else { systemd(&f, &env, was_service, restart) };
+        if let Some(said) = started? {
             return wait(None, &log, said);
         }
     }
@@ -176,7 +176,7 @@ fn write_service(f: &Path, text: &str) -> Result<Option<String>, String> {
 }
 
 /// macOS. `running`: a daemon of this folder is there.
-fn launchd(f: &Path, env: &[(&str, String)], log: &Path, running: bool, _as_service: bool, restart: bool) -> Result<Option<&'static str>, String> {
+fn launchd(f: &Path, env: &[(&str, String)], log: &Path, running: bool, restart: bool) -> Result<&'static str, String> {
     let x = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let vars: String = env.iter().map(|(k, v)| format!("<key>{k}</key><string>{}</string>", x(v))).collect();
     let log = x(&log.to_string_lossy());
@@ -207,12 +207,12 @@ fn launchd(f: &Path, env: &[(&str, String)], log: &Path, running: bool, _as_serv
     } else if restart {
         ctl(&["kickstart", "-k", &format!("{target}/{LABEL}")]);
     }
-    Ok(Some("runs in the background and starts at login (launchd)"))
+    Ok("runs in the background and starts at login (launchd)")
 }
 
 /// Linux. `Ok(None)`: no service manager here for a user. `as_service`: the daemon that runs is the
 /// service.
-fn systemd(f: &Path, env: &[(&str, String)], _log: &Path, _running: bool, as_service: bool, restart: bool) -> Result<Option<&'static str>, String> {
+fn systemd(f: &Path, env: &[(&str, String)], as_service: bool, restart: bool) -> Result<Option<&'static str>, String> {
     const SAID: &str = "runs in the background and starts at login (systemd)";
     let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
     let vars: String = env.iter().map(|(k, v)| format!("Environment={}\n", q(&format!("{k}={v}")))).collect();

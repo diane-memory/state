@@ -9,7 +9,7 @@ use crate::reactor::is_operator;
 use crate::tasks::{allows, Asked};
 use crate::words::{line, quote, quote_to};
 use serde_json::{json, Value};
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 /// The fields `task.create` and `task.update` take, beside those that say who calls (and through
@@ -272,7 +272,9 @@ pub fn text(engine: &Engine, p: &Value) -> R {
     let text = list_text(engine, &me);
     // the same list again: say so in one line instead of repeating it into the context, but always
     // what can be claimed. (A task taken and given back leaves the list as it was.)
-    let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(&text);
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    let hash = hasher.finish();
     let now = now_ms();
     {
         let mut live = engine.live.lock().unwrap();

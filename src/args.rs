@@ -119,8 +119,8 @@ pub fn read(offered: &Value, all: &Value, name: &str, args: &Value) -> Result<Ca
     if tool == "state_resolve" && o.get("id").and_then(|i| i.as_str().or_else(|| i[0].as_str())).is_some_and(|i| i.starts_with('x')) {
         o.remove("status");
     }
-    if !o.contains_key("title") {
-        o.extend(first_sentence(&tool, &o).map(|title| ("title".into(), json!(title))));
+    if let (false, Some(title)) = (o.contains_key("title"), first_sentence(&tool, &o)) {
+        o.insert("title".into(), json!(title));
     }
 
     let schema = find(offered, &tool).map(|t| &t["inputSchema"]).unwrap_or(&Value::Null);

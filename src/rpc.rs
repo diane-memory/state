@@ -265,8 +265,12 @@ fn deps(engine: &Engine, p: &Value) -> R {
     engine.read(|s| {
         for e in &s.edges {
             let declared = |other: &str| json!({"resource": other, "via": e.rel, "by": s.agent_label(&e.by)});
-            uses.extend((e.from == res).then(|| declared(&e.to)));
-            used.extend((e.to == res).then(|| declared(&e.from)));
+            if e.from == res {
+                uses.push(declared(&e.to));
+            }
+            if e.to == res {
+                used.push(declared(&e.from));
+            }
         }
     });
     let idx = engine.index.read().unwrap();

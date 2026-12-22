@@ -250,6 +250,7 @@ pub fn search(engine: &Engine, p: &Value) -> R {
 fn told_once(lines: &[String]) -> Vec<String> {
     let parts = lines.iter().enumerate().map(|(i, l)| match l.strip_prefix("Told ").and_then(|t| t.split_once(": ")) {
         Some((who, text)) => ((text, None), who.to_string()),
+        // (its place in the key keeps it apart from all others)
         None => ((l.as_str(), Some(i)), String::new()),
     });
     gathered(parts).into_iter().map(|((text, line), who)| if line.is_some() { text.to_string() } else { format!("Told {}: {text}", some(&who, 3)) }).collect()
