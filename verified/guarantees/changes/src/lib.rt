@@ -1,0 +1,134 @@
+//! Guarantee 11: what State says was changed adds up. From State's `src/changes.rs`: how the record of
+//! a change goes on with one more edit (`folded`), and what an agent is told of one export (`told`),
+//! with all they call, character for character (`src/changes_test.rs` checks it).
+
+#![targets("x86_64-linux")]
+
+use std::collections::BTreeSet;
+
+
+/// A line of a file's API, and the export it is about (`subject`).
+#[derive(Clone, Copy)]
+pub struct Line<'a> {
+    pub text: &'a str,
+    pub about: &'a str,
+}
+
+/// The texts of `lines`, to look one up.
+#[total]
+pub fn texts<'a>(lines: &[Line<'a>]) -> BTreeSet<&'a str>
+    ensures { specs.SetOf (λ s. s.now) result (specs.Texts lines.now) }
+{
+    let mut all = BTreeSet::new();
+    for l in lines {
+        all.insert(l.text);
+    }
+    all
+}
+
+/// Whether `line` is one of `lines`.
+#[total]
+pub fn is_in(lines: &[String], line: &str) -> bool
+    ensures { (result ≡ true) ↔ specs.In line.now lines.now }
+{
+    for l in lines {
+        if l.as_str() == line {
+            return true;
+        }
+    }
+    false
+}
+
+/// What a change has taken out of a file's API and what it has put in, after one more edit of its
+/// author, which took out `gone`, put in `new` and left the file with `exports` (None: the log does
+/// not say). It is the difference between the file before the first edit and after this one. Where
+/// others changed the file in between, no line that is there counts as taken out, none that is not
+/// as put in, and what the author did to an export whose new line someone else took out is theirs.
+#[total]
+pub fn folded<'a>(removed: &[Line<'a>], added: &[Line<'a>], gone: &[Line<'a>], new: &[Line<'a>], exports: Option<&[String]>) -> (Vec<&'a str>, Vec<&'a str>)
+    ensures { specs.Folded (λ s. s.now) (λ e. e.now) removed.now added.now gone.now new.now exports result }
+{
+    let (was_removed, was_added) = (texts(removed), texts(added));
+    let (taken, mut back, mut lost, mut theirs) = (texts(gone), texts(new), texts(gone), BTreeSet::new());
+    if let Some(exports) = exports {
+        for l in removed {
+            if !back.contains(l.text) && is_in(exports, l.text) {
+                back.insert(l.text);
+            }
+        }
+        for l in added {
+            if !taken.contains(l.text) && !is_in(exports, l.text) {
+                lost.insert(l.text);
+                theirs.insert(l.about);
+            }
+        }
+    }
+    (side(removed, &back, &theirs, gone, &was_added), side(added, &lost, &BTreeSet::new(), new, &was_removed))
+}
+
+/// One side of a change after an edit, each line once: the lines of `was` that are not `over` and
+/// not about an export that is `theirs`, then those of the edit that do not undo the other side.
+#[total]
+pub fn side<'a>(was: &[Line<'a>], over: &BTreeSet<&'a str>, theirs: &BTreeSet<&'a str>, edit: &[Line<'a>], other: &BTreeSet<&'a str>) -> Vec<&'a str>
+    ensures { specs.Side (λ s. s.now) was.now over.now theirs.now edit.now other.now result }
+{
+    let (mut out, mut have) = (Vec::new(), BTreeSet::new());
+    for l in was {
+        if !over.contains(l.text) && !theirs.contains(l.about) && have.insert(l.text) {
+            out.push(l.text);
+        }
+    }
+    for l in edit {
+        if !other.contains(l.text) && have.insert(l.text) {
+            out.push(l.text);
+        }
+    }
+    out
+}
+
+/// Those of `lines` that `copy` has, or with `has` false those it has not.
+#[total]
+pub fn those<'a>(lines: &[&'a str], copy: &BTreeSet<String>, has: bool) -> Vec<&'a str>
+    ensures { specs.Those (λ s. s.now) lines.now copy.now has result }
+{
+    let mut out = Vec::new();
+    for l in lines {
+        if copy.contains(*l) == has {
+            out.push(*l);
+        }
+    }
+    out
+}
+
+/// What an agent is told of one export of a change that took out the lines `gone` and put in `new`,
+/// as (removed, added). `now`: the changed copy today; `mine`: the agent's own; `past`, `heard`: the
+/// lines its copy has moved on from, and those it heard of while they lasted; `has`, `there`:
+/// whether its copy, and the changed one, have the export at all.
+#[total]
+pub fn told<'a>(gone: &[&'a str], new: &[&'a str], now: Option<&BTreeSet<String>>, mine: Option<&BTreeSet<String>>, past: &BTreeSet<String>, heard: &BTreeSet<String>, has: bool, there: bool) -> (Vec<&'a str>, Vec<&'a str>)
+    ensures { specs.Told (λ s. s.now) (λ c. c.now) gone.now new.now now mine past.now heard.now has there result }
+{
+    if let Some(now) = now {
+        // taken back there, or changed again by someone else
+        if !those(new, now, false).is_empty() || !those(gone, now, true).is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+    }
+    let Some(mine) = mine else {
+        return (gone.to_vec(), new.to_vec());
+    };
+    // the copy had the new version, and has a later one
+    if !those(new, past, true).is_empty() && those(&those(new, past, false), mine, false).is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let lacks = those(new, mine, false);
+    let mut lost = those(gone, if has { mine } else { heard }, true);
+    if has && lost.is_empty() {
+        // it has another version of the export: the new one, or one the change did not touch
+        if (new.is_empty() && there) || (!new.is_empty() && lacks.is_empty()) {
+            return (Vec::new(), Vec::new());
+        }
+        lost = gone.to_vec();
+    }
+    (lost, lacks)
+}

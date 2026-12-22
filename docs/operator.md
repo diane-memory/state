@@ -7,7 +7,7 @@ You do not have to open the dashboard to run a project with several agents. Add 
 In any folder:
 
 ```bash
-claude mcp add --scope user state -- state mcp operator
+claude mcp add --scope user state-operator -- state mcp operator
 ```
 
 The daemon (`state serve`) must be running on the same machine, or the machine must be connected to a workspace. See [Connect machines](connect.md).
@@ -66,6 +66,18 @@ How it reaches the assistant depends on what the harness offers:
 A session that never looks over the agents is a worker like any other and gets none of this, even when it reads through the operator server (`state up` gives every session both).
 `state watch` prints the same news in a terminal; see [CLI](cli.md#state-watch---until---json---every-min).
 
+## Giving an agent at work another job
+
+A message (`state_tell`) reaches an agent beside the result of its last step. Agents are wary of orders that
+arrive there: one that cancels the task you gave them yourself is followed only about half the time. When
+it has to be done, ask your assistant to stop the agent and start it again with the new order:
+
+> Stop claude in shop-ui: the discount work is cancelled. It should remove src/legacy.js instead.
+
+It pauses the agent, waits until it has stopped, resumes it and wakes it with your words, which then arrive as
+a prompt. This works for Claude Code and Codex, whose CLI the daemon must find: `state up` tells it where
+your shell does. A wake that failed is told to your assistant and shown on the agent's page. If the agent's own window is open in front of you, type it there.
+
 ## What it can do
 
 | Tool | Use |
@@ -78,7 +90,7 @@ A session that never looks over the agents is a worker like any other and gets n
 | `state_file` | One file across agents and branches: who edits it, who depends on it, its API, versions per branch, history. |
 | `state_branch` | One branch: who works on it, whether it looks safe to merge and why not, commits, what it misses from the base, what is not committed. |
 | `state_pause`, `state_resume` | Stop an agent from editing (enforced where it has hooks), or let it continue. |
-| `state_freeze` | Freeze files or folders (a trailing `*`) so no agent edits them, with an optional `ttl_s`. |
+| `state_freeze` | Freeze files or folders (a trailing `*`) so no agent edits them, for 4 hours unless told otherwise (`ttl_s`, at most a day). |
 | `state_wake` | Start a quiet agent again with a message. Spends tokens. |
 | `state_watch` | Wait until something changes after a given version, up to 55 seconds, then report. Use it in a loop instead of polling. |
 
@@ -99,7 +111,7 @@ The worker tools also work: for example `state_tell` sends a directive to one ag
 
 When everyone involved has ended or been silent for six hours, an item that is not urgent joins a single line for its repository, "14 things left in shop by work that stopped". Ask for `all` to see them one by one.
 
-Each item lists the actions that resolve it, each as a method with exact parameters: for example mark a problem as handled, message or wake an agent, resume it, unlock files, put a task back, mark a note "still true" or "wrong", or put the item off for four hours. Your assistant can carry them out without guessing.
+Problems with one cause are one item: a change that may break twenty agents' files is told once, with the agents it reaches and the ids of the problems. The list ends with the tool calls that settle each kind of item: message an agent, mark problems as handled, wake or resume an agent, release a lock, put a task back, mark a note as still true or wrong. In the dashboard an item can also be put off for four hours.
 
 ## Supervisor mode
 

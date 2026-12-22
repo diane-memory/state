@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantee 10: another's words cannot pass for State's or the human's. Building it checks every
+# proof.
+rattle_library(
+    name = "words",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

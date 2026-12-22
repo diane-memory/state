@@ -12,7 +12,7 @@ This folder is its specification. State, in this repository, is one implementati
 | [`methods.md`](methods.md) | Every RPC method: parameters, result, errors, what it reads and which events it appends |
 | [`events.md`](events.md) | Every event kind: its fields and what folding it into the state does |
 | [`schemas/`](schemas/) | JSON Schemas (draft 2020-12): the event envelope and every body, and each method's params and result |
-| [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md) | The two questions left: workspace-wide reads (decided) and task ownership (in progress) |
+| [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md) | The question left: workspace-wide reads (decided) |
 
 ## Version
 
@@ -40,7 +40,7 @@ Versioning rules:
 
 In scope, and normative:
 
-- The event envelope, the 31 event kinds, ids, and the fold of events into the state.
+- The event envelope, the 33 event kinds, ids, and the fold of events into the state.
 - Identity: agent kinds, agent ids, sessions, session families, working directories, worktrees
   and edge prefixes (`<edge>:/path`).
 - Resources, patterns, serial resources, claims (locks), leases and freezes.

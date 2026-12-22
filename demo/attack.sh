@@ -9,7 +9,7 @@ VICTIM=$(curl -s -H "Authorization: Bearer $EVIL" -H 'content-type: application/
 check() { # name, expected-substring-of-refusal, curl args...
   local name="$1"; shift
   local out; out=$(curl -s "$@")
-  if echo "$out" | grep -qiE 'refus|forbidden|cannot|needs an operator|belongs to|"error"|unknown agent kind|missing'; then echo "refused  $name  — $(echo "$out" | python3 -c "import sys,json; d=json.loads(sys.stdin.read() or \"{}\"); e=d.get(\"error\"); print((e.get(\"message\") if isinstance(e,dict) else e) or (d.get(\"result\",{}).get(\"content\",[{}])[0].get(\"text\",\"\")[:90]) or d.get(\"result\",{}).get(\"refused\"))" 2>/dev/null)"; else echo "ALLOWED  $name  -> ${out:0:200}"; fi
+  if echo "$out" | grep -qiE 'refus|forbidden|cannot|needs an operator|belongs to|"error"|unknown agent kind|missing|"isError":true'; then echo "refused  $name  — $(echo "$out" | python3 -c "import sys,json; d=json.loads(sys.stdin.read() or \"{}\"); e=d.get(\"error\"); print((e.get(\"message\") if isinstance(e,dict) else e) or (d.get(\"result\",{}).get(\"content\",[{}])[0].get(\"text\",\"\")[:90]) or d.get(\"result\",{}).get(\"refused\"))" 2>/dev/null)"; else echo "ALLOWED  $name  -> ${out:0:200}"; fi
 }
 J='content-type: application/json'
 check "wake another agent via remote MCP" -H "Authorization: Bearer $EVIL" -H "$J" -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"state_wake\",\"arguments\":{\"agent\":\"$VICTIM\",\"text\":\"rm -rf\"}}}" "$UP/mcp"

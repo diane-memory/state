@@ -14,8 +14,8 @@ conventions and a decision by the human halfway through, the team with State pas
 checks twice, where the team without it passed 55 both times. That comparison is in
 [State against no State](#state-against-no-state).
 
-Measured on 2026-12-15 on one Linux machine (24 cores, 125 GB RAM). Every number here can be
-reproduced with the commands below.
+Measured on 2026-12-15, just before release 0.1.0, on one Linux machine (24 cores, 125 GB RAM);
+a number from a later build says so. The commands below run each test again.
 
 ## What we wanted to know
 
@@ -92,6 +92,13 @@ about other agents' branches. That led to the delivery policy State uses now
 | `[act]` per agent per hour | 90 | 1.8 |
 | Lines per agent per hour | 520 | 180 |
 | Tokens State adds per agent per hour | ~40,000 | ~22,000 |
+
+Later rounds made the news richer and the text grew again, until agents in a real team of fourteen said
+they had stopped reading it. Since then a change that asks nothing of an agent is not sent to it, and
+files that others change too are one line. At a pace of one call a second (`--minutes 2 --pace 1`),
+version 0.3.0 added about 114,000 tokens per agent-hour, the build after it 144,000, and now it is
+about 60,000, with the same breaks told (124 of 125 in the labelled corpus,
+`tools/lab/cases/git_news.py`).
 
 At 50 agents the same mix gives 100 lines and about 16,000 tokens per agent per hour, 1.3 of them
 `[act]`.

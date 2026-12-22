@@ -27,13 +27,17 @@ All the details below.
 ## What an agent sees
 
 ```
-[act] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth
-(not merged into yours): LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls
-/api/auth/login, which that file serves — update the call.
+[check] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth:
+LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls /api/auth/login, which that
+file serves: it has to match when claude/tenant-auth is merged into yours, not before. See it:
+`git show claude/tenant-auth:server/auth.ts`.
 ```
 
-It arrives in the agent's context on its next tool call (hooks) or in any MCP reply. When the
-agent's change actually matches the new contract, the problem closes by itself.
+It arrives in the agent's context with its next step on one of those files (hooks), else with its
+next prompt, `state_sync` or a digest every ten minutes, so it does not interrupt other work. News
+that asks for action now, such as the same change made in the agent's own copy, is marked `[act]`
+and comes with the very next tool call. When the agent's change actually matches the new contract,
+the problem closes by itself.
 
 ## Install
 
@@ -80,7 +84,7 @@ Agents without a machine of their own use the workspace's remote MCP endpoint
 | steps | what each agent is doing, its plan, what it did after it was told something |
 | decisions | who chose what and why; contradictions are caught |
 | locks | claimed and frozen files: edits and shell writes to them are refused at the agent's hook; leases free themselves when their owner stops |
-| dependencies | whose code calls whose API, across branches, repositories and machines |
+| dependencies | whose code uses whose API, across branches and machines |
 | notes | shared knowledge with provenance; goes stale when the code it describes changes, archived when nobody stands behind it |
 | history | one append-only log per workspace: replay any moment |
 
@@ -92,7 +96,7 @@ Agents without a machine of their own use the workspace's remote MCP endpoint
 | `state mcp operator` | your own assistant, acts as you | the above plus `state_attention`, `state_agent`, `state_file`, `state_watch`, `state_pause`, `state_resume`, `state_freeze`, `state_wake`, `state_search`, `state_branch` |
 | `state mcp supervisor` | an autonomous supervisor | the same, under its own name |
 
-`/llms.txt` on any State server describes the setup for agents. Full tool reference: [docs/mcp.md](docs/mcp.md).
+`/llms.txt` on a workspace server describes the setup for agents. Full tool reference: [docs/mcp.md](docs/mcp.md).
 
 ## Speed (Apple M-series, release build)
 
@@ -110,8 +114,10 @@ State uses [Rattle](https://github.com/anthropics/rattle), Anthropic's verifying
 its own features on its own source. Proved: two locks conflict exactly when some file is covered by
 both; an agent's token can't act as the human, use the human's controls or speak for another
 machine's agent; two sessions never both hold a lock that binds, through every step State takes on
-its lock table; and who is told of an API change follows a stated rule. A test fails if the
-proved functions ever drift from State's code. Details, limits and what stays trusted:
+its lock table; who is told of an API change follows a stated rule, and the record of an
+author's edits to a file adds up to what they changed in it; and what one agent writes can't pass
+for State's word or yours when another is shown it. A test fails if the proved
+functions ever drift from State's code. Details, limits and what stays trusted:
 [docs/guarantees.md](docs/guarantees.md) and [verified/](verified/).
 
 ## Demos and tests
@@ -124,7 +130,7 @@ demo/outbox_kill_test.sh  # an edge killed with SIGKILL loses nothing
 demo/attack.sh            # what a rogue agent token can do (everything is refused)
 ```
 
-Full documentation: [docs/](docs/index.md) — install, quickstart, connecting machines, agents, operator, dashboard, MCP and CLI reference, configuration, self-hosting, security, architecture. Any State server also serves it at `/docs`.
+Full documentation: [docs/](docs/index.md) — install, quickstart, connecting machines, agents, operator, dashboard, MCP and CLI reference, configuration, self-hosting, security, architecture. A workspace server also serves it at `/docs`.
 
 ## License
 

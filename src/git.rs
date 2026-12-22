@@ -1,15 +1,12 @@
-//! Artifacts: git repositories, worktrees, branches, commits and uncommitted changes. We shell out
-//! to the `git` binary (always present where agents run, no libgit2 build, identical semantics to
-//! what agents see). A scanner polls known worktrees and reacts to hook nudges; every file change
-//! it finds goes through the same `observe_write` path as hook-reported edits.
+//! The `git` binary (always present where agents run, no libgit2 build, identical semantics to what
+//! agents see) and what State reads beside it in a git directory: branches, the state of the files,
+//! how HEAD moved.
 
-use crate::engine::{Engine, READ_DEDUP, WRITE_DEDUP};
-use crate::index::{self, file_res, FileInfo};
+use crate::engine::Engine;
 use crate::model::*;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -28,70 +25,16 @@ pub struct GitInfo {
     pub origin: String,
 }
 
-/// `git@github.com:org/shop.git`, `https://user@github.com/org/shop` → `github.com/org/shop`
-pub fn normalize_remote(url: &str) -> String {
-    let mut u = url.trim().to_string();
-    for p in ["https://", "http://", "ssh://", "git://", "file://"] {
-        if let Some(r) = u.strip_prefix(p) {
-            u = r.to_string();
-        }
-    }
-    if let Some(i) = u.find('@') {
-        if !u[..i].contains('/') {
-            u = u[i + 1..].to_string();
-        }
-    }
-    // scp-like host:path
-    if let Some(i) = u.find(':') {
-        if !u[..i].contains('/') {
-            let rest = u[i + 1..].trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches('/').to_string();
-            u = format!("{}/{}", &u[..i], rest);
-        }
-    }
-    u.trim_end_matches('/').trim_end_matches(".git").to_lowercase()
+/// A git command in `dir` that takes no locks and prints file names as they are: git escapes
+/// names outside ASCII by default, and an escaped name is no file on disk.
+pub fn command(dir: &str) -> Command {
+    let mut c = Command::new("git");
+    c.arg("-C").arg(dir).args(["-c", "core.quotePath=false"]).env("GIT_OPTIONAL_LOCKS", "0");
+    c
 }
 
-/// The `url` of remote "origin" from a repository's config file (no git process needed).
-fn origin_url(common: &str) -> Option<String> {
-    let cfg = std::fs::read_to_string(Path::new(common).join("config")).ok()?;
-    let mut in_origin = false;
-    for line in cfg.lines() {
-        let l = line.trim();
-        if l.starts_with('[') {
-            in_origin = l.replace(' ', "") == "[remote\"origin\"]";
-        } else if in_origin {
-            if let Some((k, v)) = l.split_once('=') {
-                if k.trim() == "url" {
-                    return Some(v.trim().to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// A project's id is stable across machines and clone folder names: its name plus a short hash
-/// of where it lives (the origin URL, or the first commit when there is no remote). No slashes:
-/// file resources are "file:<project>/<path>".
-fn project_id(common: &str, dir_name: &str, cwd: &str) -> (String, String) {
-    let origin = origin_url(common).map(|u| normalize_remote(&u)).unwrap_or_default();
-    let (name, key) = if !origin.is_empty() {
-        (origin.rsplit('/').next().unwrap_or(dir_name).to_string(), origin.clone())
-    } else {
-        let root = git(cwd, &["rev-list", "--max-parents=0", "HEAD"]).and_then(|o| o.lines().last().map(|l| l.trim().to_string())).filter(|s| !s.is_empty());
-        (dir_name.to_string(), root.unwrap_or_else(|| common.to_string()))
-    };
-    let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' }).collect();
-    (format!("{name}~{}", &crate::index::hash_hex(key.as_bytes())[..6]), origin)
-}
-
-/// "shop~3fa2c1" → "shop"
-pub fn project_name(id: &str) -> &str {
-    id.split('~').next().unwrap_or(id)
-}
-
-fn git(dir: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_OPTIONAL_LOCKS", "0").output().ok()?;
+pub fn git(dir: &str, args: &[&str]) -> Option<String> {
+    let out = command(dir).args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -114,7 +57,7 @@ pub fn resolve(cwd: &str) -> Option<GitInfo> {
         repo_dir.file_name().map(|s| s.to_string_lossy().trim_end_matches(".git").to_string())
     }
     .unwrap_or_else(|| "repo".into());
-    let (repo, origin) = project_id(&common_abs, &repo, cwd);
+    let (repo, origin) = crate::project::project_id(&common_abs, &repo, cwd);
     let toplevel = std::fs::canonicalize(&toplevel).map(|p| p.to_string_lossy().to_string()).unwrap_or(toplevel);
     Some(GitInfo { root: toplevel.clone(), toplevel, repo, branch, common: common_abs, origin })
 }
@@ -151,296 +94,7 @@ pub fn rel_path(info: &GitInfo, path: &str, cwd: &str) -> Option<String> {
     abs.strip_prefix(&info.root).ok().map(|r| r.to_string_lossy().to_string()).filter(|r| !r.is_empty() && !r.starts_with(".git/"))
 }
 
-/// First sight of a worktree: index every tracked code file (bounded). Serialized by a lock so
-/// a concurrent observer never sees a half-built index. Returns contract changes that happened
-/// while nobody was watching (the persisted baseline disagrees with the files on disk).
-pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
-    if engine.index.read().unwrap().scanned.contains(&info.toplevel) {
-        return vec![];
-    }
-    let _guard = engine.scan_lock.lock().unwrap();
-    if engine.index.read().unwrap().scanned.contains(&info.toplevel) {
-        return vec![];
-    }
-    let t0 = std::time::Instant::now();
-    // The baseline is what is committed (HEAD): a file already modified when we first look must
-    // still count as changed, and an untracked file as new. `ls-files -s` gives each tracked
-    // file's blob id, so a version already analysed for another worktree is reused, not re-parsed.
-    if engine.remote || info.root.is_empty() {
-        return vec![];
-    }
-    let listing = git(&info.root, &["ls-files", "-s"]).unwrap_or_default();
-    let modified: HashSet<String> = git(&info.root, &["diff", "--name-only", "HEAD"]).unwrap_or_default().lines().map(|l| l.to_string()).collect();
-    let root = Path::new(&info.root);
-    let exists = |r: &str| root.join(r).is_file();
-    // tsconfig paths and workspace packages, read once for this scan
-    let js = index::JsConfigs::new(root);
-    let mut batch: Vec<(String, String, Arc<FileInfo>)> = Vec::new();
-    let mut fresh: Vec<(String, Arc<FileInfo>)> = Vec::new();
-    let mut todo: Vec<(String, String, String)> = Vec::new();
-    for line in listing.lines() {
-        let Some((meta, rel)) = line.split_once('\t') else { continue };
-        if !index::is_code(rel) {
-            continue;
-        }
-        if batch.len() >= 5000 {
-            break;
-        }
-        let blob = meta.split_whitespace().nth(1).unwrap_or("");
-        let res = file_res(&info.repo, rel);
-        let key = format!("{res}@{blob}");
-        let cached = engine.index.read().unwrap().blobs.get(&key).cloned();
-        match cached {
-            Some(a) => batch.push((rel.to_string(), res, a)),
-            None => todo.push((rel.to_string(), res, key)),
-        }
-    }
-    // parse what is new on every core; reading HEAD blobs stays serial (one git process each)
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
-    let chunk = todo.len().div_ceil(threads).max(1);
-    let parsed: Vec<(String, String, String, Arc<FileInfo>)> = std::thread::scope(|sc| {
-        let handles: Vec<_> = todo
-            .chunks(chunk)
-            .map(|part| {
-                let exists = &exists;
-                let js = &js;
-                let modified = &modified;
-                sc.spawn(move || {
-                    part.iter()
-                        .filter_map(|(rel, res, key)| {
-                            let content = if modified.contains(rel) { git(&info.root, &["show", &format!("HEAD:{rel}")]) } else { std::fs::read_to_string(root.join(rel)).ok() }?;
-                            Some((rel.clone(), res.clone(), key.clone(), Arc::new(index::analyze_with(rel, &content, exists, Some(js)))))
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-    });
-    for (rel, res, key, a) in parsed {
-        fresh.push((key, a.clone()));
-        batch.push((rel, res, a));
-    }
-    let baseline: HashMap<String, FileVer> = engine.read(|s| {
-        s.files.iter().filter_map(|(r, m)| m.get(&info.toplevel).filter(|f| !f.exports.is_empty()).map(|f| (r.clone(), f.clone()))).collect()
-    });
-    let agent = worktree_agent(engine, &info.toplevel);
-    let mut out = Vec::new();
-    {
-        let mut idx = engine.index.write().unwrap();
-        for (k, a) in fresh {
-            idx.blobs.insert(k, a);
-        }
-        for (_, res, fi) in batch {
-            if let Some(base) = baseline.get(&res) {
-                if base.contract != fi.contract && crate::index::comparable(&base.contract, &fi.contract) {
-                    let old: BTreeSet<String> = base.exports.iter().cloned().collect();
-                    out.push(contract_body(agent.as_deref(), &res, &info.toplevel, &old, &fi));
-                }
-            }
-            idx.put(res, &info.toplevel, fi);
-        }
-        idx.scanned.insert(info.toplevel.clone());
-        idx.scan_ms.insert(info.toplevel.clone(), t0.elapsed().as_millis());
-        engine.metrics.index_files.store(idx.file_count() as u64, Relaxed);
-    }
-    // an edge ships the new worktree's index to the cloud
-    if let Some(f) = engine.follower.lock().unwrap().clone() {
-        f.announce(info);
-    }
-    out
-}
-
-/// On an edge: what this machine sent but the replica may not show yet.
-fn overlay(engine: &Engine, agent: &str, action: &str, res: &str) -> Ms {
-    engine.follower.lock().unwrap().as_ref().map(|f| f.recent(agent, action, res)).unwrap_or(0)
-}
-
-/// The new export lines in the same form as the baseline: fingerprints when the baseline came
-/// back from a cloud this machine withholds its API from.
-fn aligned(old: &BTreeSet<String>, new: &BTreeSet<String>) -> BTreeSet<String> {
-    if old.iter().any(|l| l.starts_with("api#")) {
-        new.iter().map(|l| index::api_line(l)).collect()
-    } else {
-        new.clone()
-    }
-}
-
-fn contract_body(agent: Option<&str>, res: &str, wt: &str, old: &BTreeSet<String>, new: &FileInfo) -> Body {
-    let new = &FileInfo { exports: aligned(old, &new.exports), ..new.clone() };
-    Body::ContractChanged {
-        agent: agent.map(|a| a.to_string()),
-        resource: res.to_string(),
-        worktree: Some(wt.to_string()),
-        removed: old.difference(&new.exports).cloned().collect(),
-        added: new.exports.difference(old).cloned().collect(),
-        contract: new.contract.clone(),
-        exports: new.exports.iter().cloned().collect(),
-    }
-}
-
-fn analyze_any(root: &Path, rel: &str) -> Option<FileInfo> {
-    if index::is_code(rel) {
-        return index::analyze_path(root, rel);
-    }
-    let p = root.join(rel);
-    let meta = std::fs::metadata(&p).ok()?;
-    if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
-        return None;
-    }
-    let data = std::fs::read(&p).ok()?;
-    Some(FileInfo { hash: index::hash_hex(&data), ..Default::default() })
-}
-
-fn filever(f: &FileInfo) -> FileVer {
-    FileVer { hash: f.hash.clone(), contract: f.contract.clone(), exports: f.exports.iter().cloned().collect() }
-}
-
-/// A file may have changed in a worktree: re-index it and return the coordination events that
-/// change implies (a deduplicated touch, a contract change). The contract baseline is the
-/// persisted state (`State.files`), falling back to the index, so restarts and the order in which
-/// hooks and the scanner see a change do not matter.
-pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: &str, via: &str) -> Vec<Body> {
-    if engine.remote {
-        return vec![];
-    }
-    let mut out = index_worktree(engine, info);
-    let res = file_res(&info.repo, rel);
-    let root = Path::new(&info.root);
-    let new = analyze_any(root, rel);
-    let old_idx = {
-        let mut idx = engine.index.write().unwrap();
-        match &new {
-            Some(n) => idx.put(res.clone(), &info.toplevel, Arc::new(n.clone())),
-            None => idx.remove(&res, &info.toplevel),
-        }
-    };
-    let changed_on_disk = old_idx.as_ref().map(|o| Some(&o.hash) != new.as_ref().map(|n| &n.hash)).unwrap_or(new.is_some());
-    if changed_on_disk {
-        if let Some(f) = engine.follower.lock().unwrap().clone() {
-            f.index_delta(crate::edge::IndexDelta { wt: info.toplevel.clone(), repo: info.repo.clone(), rel: rel.to_string(), info: new.clone() });
-        }
-    }
-    let (base, recent, contested, shared) = engine.read(|s| {
-        let base = s.files.get(&res).and_then(|m| m.get(&info.toplevel)).cloned();
-        let recent = agent.and_then(|a| s.touches.get(&res).and_then(|m| m.get(a)).map(|t| t.last_write)).unwrap_or(0).max(overlay(engine, agent.unwrap_or(""), "write", &res));
-        let contested = s.conflicts.values().any(|c| c.status == "open" && c.resources.contains(&res));
-        // someone else has this file too: every write matters for whether the copies still match
-        let shared = s.touches.get(&res).map(|m| m.iter().any(|(o, t)| Some(o.as_str()) != agent && t.last_write > 0)).unwrap_or(false);
-        (base, recent, contested, shared)
-    });
-    // baseline: what the log last recorded for this worktree, else what the index had
-    let old_hash = base.as_ref().map(|b| b.hash.clone()).or_else(|| old_idx.as_ref().map(|o| o.hash.clone()));
-    let (old_contract, old_exports): (Option<String>, BTreeSet<String>) = match (&base, &old_idx) {
-        (Some(b), _) if b.contract.is_some() || !b.exports.is_empty() => (b.contract.clone(), b.exports.iter().cloned().collect()),
-        (_, Some(o)) => (o.contract.clone(), o.exports.clone()),
-        (Some(b), None) => (b.contract.clone(), BTreeSet::new()),
-        (None, None) => (None, BTreeSet::new()),
-    };
-    let existed = old_hash.is_some();
-    let unchanged = match (&old_hash, &new) {
-        (Some(h), Some(n)) => *h == n.hash,
-        (None, None) => true,
-        _ => false,
-    };
-    if unchanged {
-        return out;
-    }
-    let new_contract = new.as_ref().and_then(|n| n.contract.clone());
-    let contract_changed = existed && old_contract.is_some() && old_contract != new_contract && crate::index::comparable(&old_contract, &new_contract);
-    if via == "sync" {
-        // the new baseline, contract included, without a contract-change notice: whoever made
-        // the change was reported when they made it
-        if let Some(agent) = agent {
-            out.push(Body::Touched { agent: agent.to_string(), resource: res.clone(), action: if new.is_none() { "delete".into() } else { "write".into() }, worktree: Some(info.toplevel.clone()), file: new.as_ref().map(filever), via: via.into() });
-        }
-        out.extend(check_dependents(engine, info, rel, &res));
-        return out;
-    }
-    if let Some(agent) = agent {
-        if now_ms() - recent < WRITE_DEDUP && !contract_changed && new.is_some() && !contested && !shared && base.is_some() {
-            engine.metrics.coalesced.fetch_add(1, Relaxed);
-        } else {
-            out.push(Body::Touched {
-                agent: agent.to_string(),
-                resource: res.clone(),
-                action: if new.is_none() { "delete".into() } else { "write".into() },
-                worktree: Some(info.toplevel.clone()),
-                file: new.as_ref().map(filever),
-                via: via.into(),
-            });
-        }
-    }
-    out.extend(check_dependents(engine, info, rel, &res));
-    if contract_changed {
-        let n = new.unwrap_or_default();
-        let now_exports = aligned(&old_exports, &n.exports);
-        if old_exports.difference(&now_exports).next().is_some() || now_exports.difference(&old_exports).next().is_some() || new_contract.is_none() {
-            out.push(contract_body(agent, &res, &info.toplevel, &old_exports, &n));
-        }
-    }
-    out
-}
-
-/// This file is the dependent side of open dependency conflicts in this worktree: check its text
-/// against each contract change and log the verdict (only when it changed since the last check).
-fn check_dependents(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> Vec<Body> {
-    let open: Vec<(String, String, Vec<String>, Vec<String>, Option<String>)> = engine.read(|s| {
-        s.conflicts
-            .values()
-            .filter(|c| c.status == "open" && c.kind == "dependency" && c.resources.get(1).map(|r| r == res).unwrap_or(false))
-            .filter_map(|c| {
-                let agent = c.agents.get(1)?.clone();
-                // the dependent agent's copy is the one that matters
-                if s.agents.get(&agent).and_then(|a| a.worktree.as_deref()) != Some(info.toplevel.as_str()) {
-                    return None;
-                }
-                let cc = s.contract_changes.get(c.resources.first()?)?;
-                Some((c.id.clone(), agent, cc.removed.clone(), cc.added.clone(), c.check.clone()))
-            })
-            .collect()
-    });
-    if open.is_empty() {
-        return vec![];
-    }
-    let text = std::fs::read_to_string(Path::new(&info.root).join(rel)).unwrap_or_default();
-    let mut out = Vec::new();
-    for (id, agent, removed, added, last) in open {
-        let (must, must_not) = crate::reactor::contract_requirements(&removed, &added);
-        let (verdict, evidence) = crate::reactor::check_dependent(&text, &must, &must_not);
-        if last.as_deref() == Some(format!("{verdict}: {evidence}").as_str()) && verdict != "ok" {
-            continue;
-        }
-        out.push(Body::ConflictChecked { id, agent, verdict, evidence });
-    }
-    out
-}
-
-pub fn observe_read(engine: &Engine, agent: &str, info: &GitInfo, rel: &str) -> Vec<Body> {
-    let mut out = index_worktree(engine, info);
-    if engine.remote || !Path::new(&info.root).join(rel).is_file() {
-        return out;
-    }
-    let res = file_res(&info.repo, rel);
-    let recent = engine.read(|s| s.touches.get(&res).and_then(|m| m.get(agent)).map(|t| t.last_read.max(t.last_write)).unwrap_or(0)).max(overlay(engine, agent, "read", &res));
-    if now_ms() - recent < READ_DEDUP {
-        engine.metrics.coalesced.fetch_add(1, Relaxed);
-        return out;
-    }
-    let file = engine.index.read().unwrap().get(&res, &info.toplevel).map(filever);
-    out.push(Body::Touched { agent: agent.into(), resource: res, action: "read".into(), worktree: Some(info.toplevel.clone()), file, via: "hook".into() });
-    out
-}
-
-// ---------------------------------------------------------------- scanner
-
-struct WtScan {
-    info: GitInfo,
-    head: String,
-    dirty: BTreeSet<String>,
-}
-
-fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
+pub fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
     let mut branch = String::new();
     let mut files = Vec::new();
     for line in out.lines() {
@@ -452,11 +106,7 @@ fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
             continue;
         }
         let code = line[..2].trim().to_string();
-        let mut path = line[3..].to_string();
-        if let Some((_, to)) = path.split_once(" -> ") {
-            path = to.to_string();
-        }
-        let path = path.trim_matches('"').to_string();
+        let path = line[3..].trim_matches('"').to_string();
         files.push((path, if code.is_empty() { "M".into() } else { code }));
     }
     (branch, files)
@@ -478,83 +128,55 @@ pub fn base_branch(dir: &str) -> String {
     String::new()
 }
 
+/// How many commits `base` and HEAD have that the other has not.
+pub fn apart(root: &str, base: &str) -> (u32, u32) {
+    let counts = git(root, &["rev-list", "--left-right", "--count", &format!("{base}...HEAD")]).unwrap_or_default();
+    let mut counts = counts.split_whitespace().map(|n| n.parse().unwrap_or(0));
+    counts.next().zip(counts.next()).unwrap_or((0, 0))
+}
+
+/// Git is writing files (a checkout, a merge) and moves HEAD when it is done: until then its work
+/// looks like somebody's edits.
+pub fn git_writes(root: &str) -> bool {
+    let locked = || std::fs::metadata(git_dir(root)?.join("index.lock")).ok()?.modified().ok()?.elapsed().ok();
+    locked().is_some_and(|t| t.as_secs() < 30)
+}
+
 /// A rebase, merge or cherry-pick is in progress: what the files hold now is git's, half done.
-fn git_busy(root: &str) -> bool {
-    git(root, &["rev-parse", "--git-dir"]).map(|d| {
-        let d = Path::new(root).join(d.trim());
-        ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].iter().any(|f| d.join(f).exists())
-    }).unwrap_or(false)
+pub fn git_busy(root: &str) -> bool {
+    git_dir(root).map(|d| ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].iter().any(|f| d.join(f).exists())).unwrap_or(false)
 }
 
-/// One worktree's last trial merge: what it was tried on, and what came out.
-#[derive(Clone, Default)]
-pub struct TrialRun {
-    commits: String,
-    edits: u64,
-    at: Ms,
-    took: Ms,
-    pub branch: String,
-    /// files that collide; None = it could not be tried
-    pub files: Option<Vec<String>>,
+/// Of the merge or rebase in progress: the commit where the two sides parted, and the one whose work
+/// comes in. (What a cherry-pick brings is the work of whoever asked for it.)
+pub fn merged_in(root: &str) -> Option<(String, String)> {
+    let dir = git_dir(root)?;
+    let said = |f: &str| std::fs::read_to_string(dir.join(f)).ok().and_then(|t| t.lines().next().map(String::from));
+    let rebase = || ["rebase-merge", "rebase-apply"].iter().find_map(|d| Some((said(&format!("{d}/orig-head"))?, said(&format!("{d}/onto"))?)));
+    let (ours, theirs) = rebase().or_else(|| Some(("HEAD".to_string(), said("MERGE_HEAD")?)))?;
+    let base = git(root, &["merge-base", &ours, &theirs])?.trim().to_string();
+    Some((base, theirs))
 }
 
-#[cfg(test)]
-impl TrialRun {
-    pub fn forget_when(&mut self) {
-        self.at = 0;
+pub fn git_dir(root: &str) -> Option<std::path::PathBuf> {
+    let at = Path::new(root).join(".git");
+    if at.is_dir() {
+        return Some(at);
     }
+    // a linked worktree or a submodule: a file that says where
+    std::fs::read_to_string(at).ok()?.trim().strip_prefix("gitdir: ").map(|d| Path::new(root).join(d))
 }
 
-/// Tries to merge every worktree with work in it into its base, when either side moved since the
-/// last try. It writes nothing to the repository (see `trial`). A branch that starts to collide is
-/// told so the same minute, while it is one file and its agent still has the change in mind.
-/// New commits are tried at once; edits at most once a minute, and less often where a try is slow.
-pub fn try_merges(engine: &Engine) {
-    let wts = engine.read(|s| s.worktrees.values().filter(|w| !w.base.is_empty() && w.base != w.branch).map(|w| (w.path.clone(), w.branch.clone(), w.base.clone(), w.dirty.iter().map(|d| d.path.clone()).collect::<Vec<_>>())).collect::<Vec<_>>());
-    for (path, branch, base, dirty) in wts {
-        let root = engine.real(&path);
-        if !Path::new(&root).is_dir() {
-            continue;
-        }
-        let Some(commits) = git(&root, &["rev-parse", "--verify", &format!("{base}^{{commit}}")]).zip(git(&root, &["rev-parse", "--verify", "HEAD"])).map(|(b, h)| format!("{} {}", b.trim(), h.trim())) else { continue };
-        let edits = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            for f in &dirty {
-                let m = std::fs::symlink_metadata(Path::new(&root).join(f)).ok();
-                (f, m.as_ref().map(|m| m.len()), m.and_then(|m| m.modified().ok())).hash(&mut h);
-            }
-            h.finish()
-        };
-        let last = engine.trials.lock().unwrap().get(&path).cloned().unwrap_or_default();
-        let wait = if last.commits != commits || last.branch != branch { last.took * 20 } else if last.edits != edits { (last.took * 50).max(60_000) } else { continue };
-        let now = now_ms();
-        if now - last.at < wait || git_busy(&root) {
-            continue;
-        }
-        let (b, h) = commits.split_once(' ').unwrap_or_default();
-        let files = crate::trial::collisions(Path::new(&root), b, h, &dirty).ok();
-        let changed = files != last.files || branch != last.branch;
-        engine.trials.lock().unwrap().insert(path.clone(), TrialRun { commits, edits, at: now, took: now_ms() - now, branch, files });
-        if changed {
-            engine.request_scan(&path);
-        }
-    }
+/// The branch a rebase in progress is rewriting: git shows no branch until it is done.
+pub fn rebased_branch(root: &str) -> Option<String> {
+    let dir = git_dir(root)?;
+    let name = ["rebase-merge", "rebase-apply"].iter().find_map(|d| std::fs::read_to_string(dir.join(d).join("head-name")).ok())?;
+    name.trim().strip_prefix("refs/heads/").map(|b| b.to_string())
 }
 
-pub async fn run_trials(engine: Arc<Engine>) {
-    let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tick.tick().await;
-        let e = engine.clone();
-        let _ = tokio::task::spawn_blocking(move || try_merges(&e)).await;
-    }
-}
-
-fn numstat(dir: &str) -> HashMap<String, (i64, i64)> {
+pub fn numstat(dir: &str) -> HashMap<String, (i64, i64)> {
     let mut m = HashMap::new();
-    for line in git(dir, &["diff", "--numstat", "HEAD"]).unwrap_or_default().lines() {
+    for line in git(dir, &["diff", "--no-renames", "--numstat", "HEAD"]).unwrap_or_default().lines() {
         let p: Vec<&str> = line.splitn(3, '\t').collect();
         if p.len() == 3 {
             m.insert(p[2].to_string(), (p[0].parse().unwrap_or(0), p[1].parse().unwrap_or(0)));
@@ -563,239 +185,68 @@ fn numstat(dir: &str) -> HashMap<String, (i64, i64)> {
     m
 }
 
-/// Who a change found on disk belongs to: the main session working in that worktree right now.
-/// Nobody when no agent there is live: a change made from outside (a person, a script, another
-/// worktree's agent copying files) must not be blamed on an agent that has ended or moved on.
-fn worktree_agent(engine: &Engine, path: &str) -> Option<String> {
-    let now = now_ms();
-    engine.read(|s| {
-        // a change found on disk belongs to the main session working there, not to its subagents
-        let mut best: Option<&Agent> = None;
-        for a in s.agents.values() {
-            if a.worktree.as_deref() != Some(path) || a.status == "ended" || now - a.last_seen > 10 * 60_000 {
-                continue;
-            }
-            let better = match best {
-                None => true,
-                Some(b) => (b.is_subagent() && !a.is_subagent()) || (b.is_subagent() == a.is_subagent() && a.last_seen > b.last_seen),
-            };
-            if better {
-                best = Some(a);
-            }
-        }
-        best.map(|a| a.id.clone())
-    })
+/// One move of a worktree's HEAD, from its reflog.
+pub struct Move {
+    pub to: String,
+    pub at: Ms,
+    /// what git was asked for: "commit", "cherry-pick", "pull", "rebase", "merge", "checkout"…
+    pub verb: String,
+    /// this move made the commit it leads to; otherwise HEAD went to one that was there
+    pub made: bool,
 }
 
-/// In a checkout shared by several live sessions, a change found on disk belongs to the session
-/// whose own tool calls last wrote these files (within half an hour); when none did, to nobody
-/// rather than to a guess. None when the checkout is not shared: the caller keeps its usual pick.
-fn shared_writer(engine: &Engine, path: &str, res: &[String]) -> Option<Option<String>> {
-    let now = now_ms();
-    let (mains, all): (usize, Vec<String>) = engine.read(|s| {
-        let live: Vec<&Agent> = s.agents.values().filter(|a| a.worktree.as_deref() == Some(path) && a.status != "ended" && now - a.last_seen < 10 * 60_000).collect();
-        (live.iter().filter(|a| !a.is_subagent()).count(), live.iter().map(|a| a.id.clone()).collect())
-    });
-    if mains < 2 {
-        return None;
-    }
-    let last = |a: &str| -> Ms { engine.read(|s| res.iter().map(|r| s.touches.get(r).and_then(|m| m.get(a)).map(|t| t.last_write).unwrap_or(0)).max().unwrap_or(0)).max(res.iter().map(|r| overlay(engine, a, "write", r)).max().unwrap_or(0)) };
-    Some(all.into_iter().map(|a| (last(&a), a)).filter(|(t, _)| *t > now - 30 * 60_000).max().map(|(_, a)| a))
+/// When HEAD last moved in this worktree; None when git keeps no record of it.
+pub fn head_moved(root: &str) -> Option<Ms> {
+    let at = std::fs::metadata(git_dir(root)?.join("logs/HEAD")).ok()?.modified().ok()?;
+    Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as Ms)
 }
 
-/// For a commit: the live agent, else whoever last worked in the worktree.
-fn worktree_owner(engine: &Engine, path: &str) -> Option<String> {
-    worktree_agent(engine, path).or_else(|| engine.read(|s| s.worktrees.get(path).and_then(|w| w.agent.clone())))
-}
-
-fn scan_one(engine: &Engine, w: &mut WtScan) {
-    let t0 = std::time::Instant::now();
-    let dir = w.info.toplevel.clone();
-    let root = w.info.root.clone();
-    let Some(status) = git(&root, &["status", "--porcelain=v1", "-b", "--untracked-files=all"]) else { return };
-    let (branch, files) = parse_status(&status);
-    let head = git(&root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
-    let subject = if head.is_empty() { String::new() } else { git(&root, &["log", "-1", "--format=%s"]).unwrap_or_default().trim().to_string() };
-    let stats = numstat(&root);
-    let agent = worktree_agent(engine, &dir);
-    let base = base_branch(&root);
-    // the remote side: is this branch pushed, and how far apart is it from what is pushed
-    let upstream = git(&root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).map(|s| s.trim().to_string()).unwrap_or_default();
-    let (unpulled, unpushed) = if upstream.is_empty() {
-        (0, 0)
-    } else {
-        git(&root, &["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
-            .and_then(|o| {
-                let mut it = o.split_whitespace().map(|n| n.parse::<u32>().unwrap_or(0));
-                Some((it.next()?, it.next()?))
-            })
-            .unwrap_or((0, 0))
-    };
-    let (behind, ahead) = if base.is_empty() || base == branch {
-        (0, 0)
-    } else {
-        git(&root, &["rev-list", "--left-right", "--count", &format!("{base}...HEAD")])
-            .and_then(|o| {
-                let mut it = o.split_whitespace().map(|n| n.parse::<u32>().unwrap_or(0));
-                Some((it.next()?, it.next()?))
-            })
-            .unwrap_or((0, 0))
-    };
-    let mut bodies = Vec::new();
-
-    // file-level changes: anything dirty now, plus anything that was dirty and no longer is
-    let now_dirty: BTreeSet<String> = files.iter().map(|f| f.0.clone()).collect();
-    let mut check: BTreeSet<String> = now_dirty.clone();
-    check.extend(w.dirty.iter().cloned());
-    let mut agent_for_files = agent.clone();
-    if agent_for_files.is_none() {
-        agent_for_files = None;
-    }
-    // a file that was changed and now matches the commit again was committed, or replaced by a
-    // pull or a rebase: that moves the baseline, it is nobody's edit
-    let moved = !w.head.is_empty() && !head.is_empty() && w.head != head;
-    // a rebase, merge or cherry-pick in progress: git writes others' work into the files
-    let git_op = git_busy(&root);
-    if moved {
-        // files a pull or a rebase brought in: their new content is the new baseline, so the
-        // agent's next edit is measured against it, not against what others changed
-        if let Some(out) = git(&root, &["diff", "--name-only", &w.head, &head]) {
-            check.extend(out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
-        }
-    }
-    for rel in &check {
-        let who = shared_writer(engine, &dir, &[file_res(&w.info.repo, rel)]).unwrap_or_else(|| agent_for_files.clone());
-        // a file back in line with the commit (committed, pulled, checked out, stashed, reset)
-        // or written by git mid-rebase moved the baseline; nobody edited it
-        let via = if git_op || !now_dirty.contains(rel) { "sync" } else { "git" };
-        bodies.extend(observe_write(engine, who.as_deref(), &w.info, rel, via));
-    }
-
-    // commits since the last scan
-    if !w.head.is_empty() && !head.is_empty() && w.head != head {
-        let range = format!("{}..{}", w.head, head);
-        let log = git(&root, &["log", &range, "--format=%x1e%H%x1f%an%x1f%at%x1f%s", "--name-only", "-n", "50"]).unwrap_or_default();
-        let mut commits = Vec::new();
-        for rec in log.split('\u{1e}').filter(|r| !r.trim().is_empty()) {
-            let mut lines = rec.lines();
-            let head_line = lines.next().unwrap_or("");
-            let f: Vec<&str> = head_line.split('\u{1f}').collect();
-            if f.len() < 4 {
-                continue;
-            }
-            let files: Vec<String> = lines.map(|l| l.trim()).filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
-            let by = match shared_writer(engine, &dir, &files.iter().map(|f| file_res(&w.info.repo, f)).collect::<Vec<_>>()) {
-                Some(who) => who,
-                None => agent.clone().or_else(|| worktree_owner(engine, &dir)),
-            };
-            commits.push(CommitRec {
-                sha: f[0].to_string(),
-                repo: w.info.repo.clone(),
-                worktree: dir.clone(),
-                branch: branch.clone(),
-                subject: crate::secrets::redact(&f[3]),
-                author: f[1].to_string(),
-                ts: f[2].parse::<i64>().unwrap_or(0) * 1000,
-                files,
-                agent: by,
-            });
-        }
-        commits.reverse();
-        for c in commits {
-            bodies.push(Body::Commit { commit: c });
-        }
-    }
-
-    let dirty: Vec<DirtyFile> = files
-        .iter()
-        .map(|(p, st)| {
-            let (a, d) = stats.get(p).copied().unwrap_or((0, 0));
-            DirtyFile { path: p.clone(), status: st.clone(), add: a, del: d }
-        })
-        .collect();
-    let name = Path::new(&dir).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    // what the merge into the base would give (found by `try_merges`, beside this scan). Another
-    // branch in the same folder starts over.
-    let before = engine.read(|s| s.worktrees.get(&dir).filter(|o| o.branch == branch).and_then(|o| o.trial.clone()));
-    let tried = engine.trials.lock().unwrap().get(&dir).filter(|t| t.branch == branch).and_then(|t| t.files.clone());
-    let now = now_ms();
-    let trial = if base.is_empty() || base == branch {
-        None
-    } else {
-        match (tried, before) {
-            // the first look at this branch: a collision it already had is a fact, not news
-            (Some(files), None) => Some(Trial { files, since: 0 }),
-            (Some(files), Some(old)) => {
-                let since = if files.is_empty() { 0 } else if files.iter().all(|f| old.files.contains(f)) { old.since } else { now };
-                Some(Trial { files, since })
-            }
-            (None, before) => before,
-        }
-    };
-    let changed = engine.read(|s| match s.worktrees.get(&dir) {
-        Some(o) => o.head != head || o.branch != branch || o.dirty != dirty || (agent.is_some() && o.agent != agent) || o.ahead != ahead || o.behind != behind || o.base != base || o.upstream != upstream || o.unpushed != unpushed || o.unpulled != unpulled || o.trial != trial,
-        None => true,
-    });
-    if changed {
-        bodies.insert(0, Body::WorktreeState { wt: Worktree { path: dir.clone(), repo: w.info.repo.clone(), name, branch: branch.clone(), head: head.clone(), subject, dirty, agent: agent.clone(), updated: now, base: base.clone(), ahead, behind, origin: w.info.origin.clone(), upstream, unpushed, unpulled, trial } });
-    }
-    w.head = head;
-    w.dirty = now_dirty;
-    w.info.branch = branch;
-    if !bodies.is_empty() {
-        let _ = engine.commit("git", None, bodies);
-    }
-    engine.metrics.git_scans.fetch_add(1, Relaxed);
-    engine.metrics.git_scan_us.fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
-}
-
-fn discover(engine: &Engine, known: &mut HashMap<String, WtScan>) {
-    // every worktree an agent sits in, plus every worktree of their repositories
-    let (paths, commons): (Vec<String>, HashSet<String>) = engine.read(|s| {
-        let mut p: Vec<String> = s.agents.values().filter_map(|a| a.worktree.clone()).collect();
-        p.extend(s.worktrees.keys().cloned());
-        (p, HashSet::new())
-    });
-    let mut commons = commons;
-    for p in paths {
-        if known.contains_key(&p) {
-            commons.insert(known[&p].info.common.clone());
+/// How HEAD came from `old` to `new` in this worktree, the last move first. None when git keeps no
+/// record of it. `since`: `old` was last recorded then, and HEAD may have left it and come back
+/// more than once (a branch made, committed to and merged in one command).
+pub fn head_moves(root: &str, old: &str, new: &str, since: Ms) -> Option<Vec<Move>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(git_dir(root)?.join("logs/HEAD")).ok()?;
+    // the last moves are at the end
+    let start = f.metadata().ok()?.len().saturating_sub(256 * 1024);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut text = Vec::new();
+    f.read_to_end(&mut text).ok()?;
+    let (mut moves, mut found) = (Vec::new(), false);
+    for line in String::from_utf8_lossy(&text).lines().rev() {
+        let (head, said) = line.split_once('\t').unwrap_or((line, ""));
+        let mut ids = head.split(' ');
+        let (Some(from), Some(to)) = (ids.next(), ids.next().map(|t| t.to_string())) else { break };
+        // HEAD may have moved on since it was read
+        if moves.is_empty() && to != new {
             continue;
         }
-        if let Some(info) = engine.git_info(&engine.real(&p)) {
-            commons.insert(info.common.clone());
-            add_worktree(engine, known, info);
+        let Some(at) = head.rsplit(' ').nth(1).and_then(|t| t.parse::<i64>().ok()).map(|s| s * 1000) else { break };
+        if found && at < since {
+            break;
         }
+        let verb: String = said.chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
+        let made = matches!(verb.as_str(), "commit" | "cherry-pick" | "revert" | "am") || ["Merge made by", "(pick)", "(continue)", "(squash)", "(fixup)", "(reword)", "(edit)"].iter().any(|w| said.contains(w));
+        found |= from == old;
+        moves.push(Move { to, at, verb, made });
     }
-    for c in commons {
-        let Some(list) = git(&c, &["worktree", "list", "--porcelain"]) else { continue };
-        for line in list.lines() {
-            if let Some(p) = line.strip_prefix("worktree ") {
-                let p = std::fs::canonicalize(p).map(|x| x.to_string_lossy().to_string()).unwrap_or(p.to_string());
-                if !known.contains_key(&engine.ns(&p)) && Path::new(&p).exists() {
-                    if let Some(info) = engine.git_info(&p) {
-                        add_worktree(engine, known, info);
-                    }
-                }
-            }
-        }
-    }
+    found.then_some(moves)
 }
 
-fn add_worktree(engine: &Engine, known: &mut HashMap<String, WtScan>, info: GitInfo) {
-    let missed = index_worktree(engine, &info);
-    if !missed.is_empty() {
-        let _ = engine.commit("git", None, missed);
+/// When this file last changed: its inode's time, which a rename moves too; for a file that is
+/// gone, its folder's.
+pub fn changed_at(root: &str, rel: &str) -> Ms {
+    let p = Path::new(root).join(rel);
+    let Some(m) = p.ancestors().find_map(|p| std::fs::symlink_metadata(p).ok()) else { return 0 };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        m.ctime() * 1000 + m.ctime_nsec() / 1_000_000
     }
-    let head = engine.read(|s| s.worktrees.get(&info.toplevel).map(|w| w.head.clone())).unwrap_or_else(|| git(&info.root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default());
-    let dirty = engine.read(|s| s.worktrees.get(&info.toplevel).map(|w| w.dirty.iter().map(|d| d.path.clone()).collect()).unwrap_or_default());
-    known.insert(info.toplevel.clone(), WtScan { info, head, dirty });
+    #[cfg(not(unix))]
+    m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as Ms).unwrap_or(0)
 }
 
-/// The scanner is event-driven: file-system notifications (FSEvents / inotify) on every known
-/// worktree and its git directory mark that worktree dirty; a short debounce later only those
-/// worktrees are diffed. Hook nudges do the same. A slow tick (10 s) rediscovers worktrees and
-/// re-scans everything as a safety net, so a missed notification costs latency, not correctness.
 /// Opt-in (`STATE_GIT_FETCH=<seconds>`): fetch each project's remote now and then, so "behind
 /// origin/main" and "not pulled yet" reflect what teammates pushed. Only remote-tracking refs
 /// change (never the user's branches or files); the file watcher then rescans the worktrees.
@@ -818,142 +269,5 @@ pub async fn run_fetcher(engine: Arc<Engine>) {
             }
         })
         .await;
-    }
-}
-
-pub async fn run_scanner(engine: Arc<Engine>, mut rx: tokio::sync::mpsc::Receiver<String>) {
-    use notify::{RecursiveMode, Watcher};
-    let (fs_tx, mut fs_rx) = tokio::sync::mpsc::channel::<std::path::PathBuf>(4096);
-    let e_ev = engine.clone();
-    let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(ev) = res {
-            for p in ev.paths {
-                let s = p.to_string_lossy();
-                if s.contains("/node_modules/") || s.contains("/target/") || s.contains("/.git/objects/") || s.ends_with(".lock") {
-                    continue;
-                }
-                e_ev.metrics.fs_events.fetch_add(1, Relaxed);
-                let _ = fs_tx.try_send(p);
-            }
-        }
-    });
-    let mut watcher = match watcher {
-        Ok(w) => Some(w),
-        Err(e) => {
-            eprintln!("state: file watching unavailable ({e}); falling back to polling");
-            None
-        }
-    };
-    let mut watched: HashSet<String> = HashSet::new();
-    // watch path -> worktree it belongs to (worktree roots and their git dirs)
-    let mut roots: Vec<(String, String)> = Vec::new();
-    let mut known: HashMap<String, WtScan> = HashMap::new();
-    let poll_ms = if watcher.is_some() { 10_000 } else { 2_000 };
-    let mut tick = tokio::time::interval(std::time::Duration::from_millis(poll_ms));
-    loop {
-        let mut pending: HashSet<String> = HashSet::new();
-        let mut full = false;
-        tokio::select! {
-            _ = tick.tick() => full = true,
-            Some(w) = rx.recv() => { pending.insert(w); }
-            Some(p) = fs_rx.recv() => { if let Some(w) = owner(&roots, &p) { pending.insert(w); } }
-        }
-        // debounce: let a burst of writes (an editor save, a git commit) settle
-        if !full {
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-            while let Ok(w) = rx.try_recv() {
-                pending.insert(w);
-            }
-            while let Ok(p) = fs_rx.try_recv() {
-                if let Some(w) = owner(&roots, &p) {
-                    pending.insert(w);
-                }
-            }
-            if pending.is_empty() {
-                continue;
-            }
-        }
-        let e = engine.clone();
-        let mut k = std::mem::take(&mut known);
-        let res = tokio::task::spawn_blocking(move || {
-            if full || k.is_empty() {
-                discover(&e, &mut k);
-            }
-            for t in &pending {
-                if !k.contains_key(t) {
-                    if let Some(info) = e.git_info(&e.real(t)) {
-                        add_worktree(&e, &mut k, info);
-                    }
-                }
-            }
-            for (path, w) in k.iter_mut() {
-                if full || pending.contains(path) {
-                    scan_one(&e, w);
-                }
-            }
-            k
-        })
-        .await;
-        known = res.unwrap_or_default();
-        // start watching anything new
-        for (path, w) in &known {
-            if watched.insert(path.clone()) {
-                let real = w.info.root.clone();
-                let gitdir = git(&real, &["rev-parse", "--absolute-git-dir"]).map(|s| s.trim().to_string()).unwrap_or_default();
-                let gitdir = std::fs::canonicalize(&gitdir).map(|p| p.to_string_lossy().to_string()).unwrap_or(gitdir);
-                if let Some(wt) = watcher.as_mut() {
-                    let _ = wt.watch(Path::new(&real), RecursiveMode::Recursive);
-                    if !gitdir.is_empty() && !gitdir.starts_with(&format!("{real}/")) {
-                        let _ = wt.watch(Path::new(&gitdir), RecursiveMode::Recursive);
-                    }
-                }
-                roots.push((format!("{real}/"), path.clone()));
-                if !gitdir.is_empty() {
-                    roots.push((format!("{gitdir}/"), path.clone()));
-                }
-
-            }
-        }
-        // longest prefix wins (a linked worktree's git dir lives inside the main worktree's .git)
-        roots.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
-    }
-}
-
-fn owner(roots: &[(String, String)], p: &Path) -> Option<String> {
-    let s = p.to_string_lossy();
-    roots.iter().find(|(prefix, _)| s.starts_with(prefix.as_str()) || s == prefix.trim_end_matches('/')).map(|(_, w)| w.clone())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::normalize_remote as n;
-    #[test]
-    fn remotes_normalize_to_one_project() {
-        let want = "github.com/org/shop";
-        for u in ["git@github.com:org/shop.git", "https://github.com/org/shop.git", "https://user:tok@github.com/org/shop", "ssh://git@github.com/org/shop.git", "ssh://git@github.com:22/org/shop.git", "https://GitHub.com/Org/Shop/"] {
-            assert_eq!(n(u), want, "{u}");
-        }
-        assert_eq!(n("git@gitlab.example.com:team/sub/app.git"), "gitlab.example.com/team/sub/app");
-    }
-}
-
-/// The background scanner, run by hand: tests drive it between git operations.
-#[cfg(test)]
-pub(crate) struct TestScanner(HashMap<String, WtScan>);
-
-#[cfg(test)]
-impl TestScanner {
-    pub fn new() -> Self {
-        TestScanner(HashMap::new())
-    }
-
-    pub fn scan(&mut self, engine: &Engine, dir: &str) {
-        if !self.0.contains_key(dir) {
-            let info = engine.git_info(dir).expect("a worktree");
-            add_worktree(engine, &mut self.0, info);
-        }
-        for w in self.0.values_mut() {
-            scan_one(engine, w);
-        }
     }
 }

@@ -28,8 +28,52 @@ jobs:
         run: tools/check-proved.sh
       - name: a recording for every event shape
         run: cargo test --locked newest_recording -- --ignored
+  # many work with State on a Mac, where processes, file events and services are read another
+  # way; the release builds for it, and this is the only place that runs it there
+  macos:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+      - run: git config --global user.email ci@example.com && git config --global user.name ci
+      - run: cargo test --release --locked --no-fail-fast
+      - run: cargo build --release --locked --bin state --bin state-hook
+      # launchd takes the new daemon only when the old one is gone, and a dashboard holds that up
+      - name: an upgrade of the login service from the last release, with a dashboard open
+        run: |
+          mkdir old && curl -fsSL "https://github.com/${{ github.repository }}/releases/latest/download/state-darwin-arm64.tar.gz" | tar -xz -C old
+          trap 'cat ~/.state/daemon.log; target/release/state down' EXIT
+          old/state up && old/state version
+          curl -sN http://127.0.0.1:7777/v1/stream > /dev/null &
+          sleep 1
+          target/release/state up
+          target/release/state status | tee status.txt
+          grep -F "version $(target/release/state version | cut -d' ' -f2)" status.txt
+      - name: conformance (local)
+        env:
+          CONF_DIR: ${{ runner.temp }}/conformance
+        run: |
+          trap 'conformance/adapters/state.sh stop local' EXIT
+          conformance/adapters/state.sh start local
+          python3 conformance/run.py --url http://127.0.0.1:17901 \
+            --operator-key-file "$CONF_DIR/local/operator.token" \
+            --restart-cmd "conformance/adapters/state.sh restart local"
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -41,11 +85,19 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
       - run: git config --global user.email ci@example.com && git config --global user.name ci
-      - run: cargo test --release --locked
+      - name: tests, which leave nothing in the temporary folder
+        run: |
+          export TMPDIR=$RUNNER_TEMP/tests && mkdir "$TMPDIR"
+          cargo test --release --locked
+          left=$(ls -A "$TMPDIR") && [ -z "$left" ] || { echo "::error::left behind (tests make their folders with scratch::dir): $left"; exit 1; }
       # a warning, not a failure: proofs are rechecked before a release, not on every push
       - run: tools/check-proved.sh || echo "::warning::the Rattle proofs changed since verified/PROVED; run tools/prove.sh before the next release"
       # the protocol conformance suite (conformance/) against State's own server, both profiles
       - run: cargo build --release --locked --bin state
+      - name: docs/mcp.md is what the binary says
+        run: |
+          python3 tools/gen_mcp_docs.py target/release/state
+          git diff --exit-code docs/mcp.md || { echo "::error::run python3 tools/gen_mcp_docs.py and commit docs/mcp.md"; exit 1; }
       - name: conformance (local)
         env:
           CONF_DIR: ${{ runner.temp }}/conformance
@@ -66,3 +118,16 @@ jobs:
             --token-file "$CONF_DIR/cloud.admin" --other-token "$(cat "$CONF_DIR/cloud.other")" \
             --restart-cmd "conformance/adapters/state.sh restart cloud" \
             --json "$CONF_DIR/cloud.json"
+      # the same server on Postgres: another client, another storage path
+      - name: conformance (cloud on Postgres), and the Postgres tests
+        env:
+          CONF_DIR: ${{ runner.temp }}/conformance-pg
+          DATABASE_URL: postgres://postgres:ci@127.0.0.1:5432/postgres
+        run: |
+          trap 'conformance/adapters/state.sh stop cloud' EXIT
+          conformance/adapters/state.sh start cloud
+          python3 conformance/run.py --url http://127.0.0.1:17902/w/conf \
+            --token-file "$CONF_DIR/cloud.admin" --other-token "$(cat "$CONF_DIR/cloud.other")" \
+            --restart-cmd "conformance/adapters/state.sh restart cloud" \
+            --json "$CONF_DIR/cloud.json"
+          STATE_TEST_PG="$DATABASE_URL" cargo test --release --locked -- postgres history_and_snapshots sent_twice either_database

@@ -9,7 +9,7 @@
 //! pulled out of it.
 
 use crate::access::{decide, foreign, operator_only, Access, Refusal, OPERATOR_ONLY};
-use crate::cloud::TokenInfo;
+use crate::accounts::TokenInfo;
 use crate::model::Body;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -288,8 +288,7 @@ impl Rng {
 /// same bindings.
 #[test]
 fn authorize_decides_as_before() {
-    let tmp = std::env::temp_dir().join(format!("state-access-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir("access");
     let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
     let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
     let e = c.engine(&ws).unwrap();
@@ -372,15 +371,13 @@ fn authorize_decides_as_before() {
         }
     }
     assert!(allowed > 500 && refused > 500, "{allowed} allowed, {refused} refused");
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// A pause acts on exactly the agents `authorize` checked. An agent that appears
 /// between the check and the pause, and matches the same name, is not paused unchecked.
 #[test]
 fn a_pause_acts_on_the_agents_that_were_checked() {
-    let tmp = std::env::temp_dir().join(format!("state-access-pause-targets-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir("access-pause-targets");
     let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
     let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
     let e = c.engine(&ws).unwrap();
@@ -396,15 +393,13 @@ fn a_pause_acts_on_the_agents_that_were_checked() {
         assert!(r.is_err(), "{method} acted on an agent nobody checked: {r:?}");
         assert!(e.read(|s| s.agents[&id].paused.is_none()), "{method}");
     }
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// An agent with no machine belongs to the first token that used it, also after the server
 /// restarts: the binding is stored next to the tokens.
 #[test]
 fn an_agent_stays_its_tokens_across_a_restart() {
-    let tmp = std::env::temp_dir().join(format!("state-access-bindings-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir("access-bindings");
     let token = |ws: &str, name: &str| TokenInfo { workspace: ws.into(), name: name.into(), role: "agent".into(), owner: None, owner_name: None };
     let ws = {
         let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
@@ -422,7 +417,6 @@ fn an_agent_stays_its_tokens_across_a_restart() {
         assert!(r.is_err(), "after a restart another token speaks for {agent}");
         assert!(c.authorize(&e, &ws, &token(&ws, "ci"), "state.sync", &mut json!({"agent": agent})).is_ok());
     }
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// A binding to a token that was revoked is released, so a rotated machine's new
@@ -431,8 +425,7 @@ fn an_agent_stays_its_tokens_across_a_restart() {
 /// inherit its agents by name.
 #[test]
 fn a_revoked_tokens_agents_are_free_again() {
-    let tmp = std::env::temp_dir().join(format!("state-access-revoke-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir("access-revoke");
     let check = |c: &crate::cloud::Cloud, t: &str| c.accounts.lock().unwrap().check(t).unwrap();
     let (ws, b) = {
         let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
@@ -469,7 +462,6 @@ fn a_revoked_tokens_agents_are_free_again() {
     for agent in ["claude-remote", "codex-remote"] {
         assert!(c.authorize(&e, &ws, &io, "state.sync", &mut json!({"agent": agent})).is_err(), "{agent} left ci");
     }
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// A session family (a session and its subagents, which share locks, tasks and notices) belongs
@@ -477,8 +469,7 @@ fn a_revoked_tokens_agents_are_free_again() {
 /// `<their session>/x`, before or after a restart, and a revoked token's families are free again.
 #[test]
 fn a_session_family_belongs_to_one_token() {
-    let tmp = std::env::temp_dir().join(format!("state-access-family-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir("access-family");
     let ws = {
         let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
         let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
@@ -496,5 +487,4 @@ fn a_session_family_belongs_to_one_token() {
     let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
     assert!(c.bind_family(&ws, "bob", "claude", "s-alice/y").is_err(), "after a restart");
     assert!(c.bind_family(&ws, "alice", "claude", "s-alice/sub-2").is_ok());
-    let _ = std::fs::remove_dir_all(&tmp);
 }

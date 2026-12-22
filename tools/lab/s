@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""A session with State for an agent whose own CLI has no State hooks (a subagent, a script, a
+person at a terminal). Every step goes through the same hook binary and MCP server Claude Code
+would use, under a session id of its own, so to State it is one more independent agent.
+
+  s new AGENT_DIR --cwd FOLDER --url URL [--kind claude] [--no-state]   make the agent (prints how to use it)
+  s start  "goal"             start the session with its first prompt; prints State's briefing
+  s prompt "text"             a later prompt from the human
+  s sh     'command'          run a shell command ("-" reads it from stdin)
+  s read   PATH [START [COUNT]]
+  s write  PATH < content
+  s edit   PATH < json        {"old": "...", "new": "...", "all": false}, or a list of them
+  s tools                     State's MCP tools, with their parameters
+  s mcp    TOOL ['{"json": "arguments"}']
+  s end                       end the session
+
+The agent is named by $S_AGENT or by the folder `s` was copied to (`s new` copies it there).
+"""
+import json
+import os
+import pathlib
+import shutil
+import sys
+
+ME = pathlib.Path(__file__).resolve()
+
+
+def lab():
+    cfg = agent()
+    sys.path.insert(0, cfg["lab"])
+    import labkit
+    return labkit
+
+
+def folder():
+    return pathlib.Path(os.environ.get("S_AGENT", ME.parent))
+
+
+def agent():
+    try:
+        return json.loads((folder() / "agent.json").read_text())
+    except OSError:
+        sys.exit("no agent here: make one with `s new`, then use the copy of `s` in its folder")
+
+
+def session():
+    c, k = agent(), lab()
+    return k.Session(c["cwd"], c["url"], kind=c["kind"], session=c["session"], state=c["state"], hooks=c["hooks"], bin=c["bin"], log=folder() / "log.jsonl", shell_env=c.get("env"))
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"):
+        return print(__doc__)
+    cmd, a = a[0], a[1:]
+    if cmd == "new":
+        import argparse
+        import uuid
+        p = argparse.ArgumentParser(prog="s new")
+        p.add_argument("dir")
+        p.add_argument("--cwd", required=True)
+        p.add_argument("--url")
+        p.add_argument("--kind", default="claude")
+        p.add_argument("--bin", default=str(ME.parents[2] / "target/release"))
+        p.add_argument("--no-state", action="store_true")
+        p.add_argument("--no-hooks", action="store_true")
+        p.add_argument("--env", action="append", default=[], help="NAME=VALUE for the agent's shell")
+        o = p.parse_args(a)
+        d = pathlib.Path(o.dir).resolve()
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "agent.json").write_text(json.dumps({"cwd": str(pathlib.Path(o.cwd).resolve()), "url": o.url, "kind": o.kind, "session": str(uuid.uuid4()), "state": not o.no_state, "hooks": not o.no_hooks, "bin": o.bin, "lab": str(ME.parent), "env": dict(e.split("=", 1) for e in o.env)}, indent=1))
+        shutil.copy2(ME, d / "s")
+        return print(f"{d}/s start \"what you are asked to do\"")
+    s = session()
+    if cmd == "start":
+        print(s.start(a[0] if a else "") or "[session started]")
+    elif cmd == "prompt":
+        print(s.prompt(a[0]) or "[ok]")
+    elif cmd == "sh":
+        print(s.sh(sys.stdin.read() if a[0] == "-" else a[0]))
+    elif cmd == "read":
+        print(s.read(a[0], *(int(x) for x in a[1:3])))
+    elif cmd == "write":
+        print(s.write(a[0], sys.stdin.read()))
+    elif cmd == "edit":
+        e = json.load(sys.stdin)
+        for x in e if isinstance(e, list) else [e]:
+            print(s.edit(a[0], x["old"], x["new"], bool(x.get("all"))))
+    elif cmd == "tools":
+        for t in s.tools():
+            props = t["inputSchema"].get("properties", {})
+            print(f"{t['name']}: {t['description']}\n  " + "; ".join(f"{k}{'*' if k in t['inputSchema'].get('required', []) else ''}: {v.get('description') or v.get('type')}" for k, v in props.items()))
+    elif cmd == "mcp":
+        print(s.mcp(a[0], json.loads(a[1]) if len(a) > 1 else {}))
+    elif cmd == "end":
+        s.turn_end()
+        s.end()
+        print("[session ended]")
+    else:
+        sys.exit(__doc__)
+
+
+main()

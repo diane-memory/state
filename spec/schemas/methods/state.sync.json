@@ -18,6 +18,12 @@
     },
     "since": {
      "type": "integer"
+    },
+    "resources": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
     }
    }
   },

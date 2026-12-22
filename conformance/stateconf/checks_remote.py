@@ -1,7 +1,7 @@
 """Remote MCP and the edge protocol (cloud): protocol.md §8, §10."""
 import json
 
-from .core import check, expect, http
+from .core import Admin, check, expect, http
 
 
 def mcp(srv, token, body, kind="codex"):
@@ -58,6 +58,54 @@ def agents_are_told_decisions_are_the_humans(srv):
     expect(srv.snapshot()["state"]["decisions"][d]["status"] == "active", "the decision changed")
 
 
+@check("MCP-7", "MCP-8", profiles=("cloud",))
+def remote_mcp_takes_only_its_tools_and_their_parameters(srv):
+    t, _ = srv.token("mcp", "agent")
+    other = srv.agent()
+
+    def tool(name, args):
+        r = mcp(srv, t, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        res = (r.json or {}).get("result") or {}
+        return " ".join(c.get("text", "") for c in res.get("content", [])), res.get("isError"), r
+
+    before = srv.version()
+    text, error, r = tool("conflict.open", {"title": srv.uniq("fake")})
+    expect(error is True and "state_sync" in text, f"an RPC method name as a tool: {r!r}")
+    expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "conflict_opened"], "a method name ran as a tool")
+    text, error, r = tool("state_claim", {"colour": "red"})
+    expect(error is True and "resources" in text and "colour" in text, f"a claim of nothing: {r!r}")
+    res = srv.uniq("db:whose")
+    text, error, r = tool("state_claim", {"resources": [res], "agent": other.id, "by": "human"})
+    expect(not error and "agent" in text, f"an argument that is no parameter is not named: {r!r}")
+    held = [c["agent"] for c in srv.snapshot()["state"]["claims"].values() if c["resource"] == res]
+    expect(held and other.id not in held and "human" not in held, f"the claim went to {held}")
+    title = srv.uniq("Parser")
+    task = srv.ok("task.create", {"title": title}, other)["id"]
+    tool("state_task", {"action": "claim", "id": task, "note": "first the lexer"})
+    tool("state_task", {"action": "update", "id": task, "text": "lexer done", "status": ""})
+    t1 = srv.ok("task.get", {"id": task}, other)
+    expect(t1["title"] == title and [n["text"] for n in t1.get("notes", [])] == ["first the lexer", "lexer done"], f"words about a task are notes on it: {t1}")
+    tool("state_task", {"action": "release", "id": task, "status": "", "note": ""})
+    expect(srv.ok("task.get", {"id": task}, other)["status"] == "open", "an empty status kept a task from being given back")
+
+
+@check("MCP-9", profiles=("cloud",))
+def remote_mcp_answers_in_words(srv):
+    t, _ = srv.token("mcp", "agent")
+
+    def text(name, args):
+        r = mcp(srv, t, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        return ((r.json or {}).get("result") or {}).get("content", [{}])[0].get("text", "")
+
+    title = srv.uniq("Add retries")
+    calls = [("state_task", {"action": "create", "title": title}), ("state_claim", {"resources": [srv.uniq("db:words")]}), ("state_recall", {"query": title}), ("state_deps", {"resource": "src/none.ts"}), ("state_release", {})]
+    for name, args in calls:
+        got = text(name, args)
+        expect(got and not got.lstrip().startswith(("{", "[{")) and '":' not in got, f"{name} answers JSON: {got[:300]}")
+    raw = text("state_claim", {"resources": [srv.uniq("db:raw")], "format": "json"})
+    expect(json.loads(raw).get("granted") is True, f"format json: {raw[:300]}")
+
+
 def push(srv, token, batches):
     return http("POST", srv.url + "/v1/edge/push", {"batches": batches}, {"Authorization": f"Bearer {token}"})
 
@@ -104,3 +152,76 @@ def an_edge_speaks_only_for_its_machine(srv):
     expect(r.ok and r.result["refused"] == 1, f"an edge renewed another family's claim: {r!r}")
     r = push(srv, t, [{"seq": 4, "actor": "human", "bodies": [{"type": "wake_requested", "agent": me, "by": "human", "text": "go"}, {"type": "wake", "agent": me, "by": "human", "text": "go", "phase": "requested", "detail": ""}]}])
     expect(r.ok and r.result["refused"] == 2, f"an edge pushed a wake-up request: {r!r}")
+
+
+@check("EDGE-4", profiles=("cloud",))
+def an_unreadable_event_costs_only_itself(srv):
+    t, edge = srv.token("laptop", "agent")
+    me = srv.uniq("codex-edge")
+    before = srv.version()
+    r = push(srv, t, [
+        {"seq": 1, "actor": me, "bodies": [seen(edge, me, srv.uniq("s")), {"type": "from_the_future", "agent": me}]},
+        {"seq": 2, "actor": me, "bodies": [{"type": "intention", "agent": me, "text": "fix the build", "source": "declared"}]},
+    ])
+    expect(r.ok and r.result["refused"] == 1, f"a push with one unreadable event: {r!r}")
+    kinds = [e["body"]["type"] for e in srv.events_since(before) if e["actor"] == me]
+    expect(kinds[:2] == ["agent_seen", "intention"], f"what the log took: {kinds}")
+
+
+@check("EDGE-5", profiles=("cloud",))
+def a_machine_that_joins_again_keeps_its_name(srv):
+    def go_on(new, old):
+        return http("POST", srv.url + "/v1/edge/continue", {"token": old}, {"Authorization": f"Bearer {new}"})
+
+    old, edge = srv.token("laptop", "agent")
+    me, s = srv.uniq("codex-edge"), srv.uniq("s")
+    expect(push(srv, old, [{"seq": 1, "actor": me, "bodies": [seen(edge, me, s)]}]).ok, "the first push")
+    stranger, _ = srv.token("other", "agent")
+    r = go_on(stranger, old)
+    expect(r.status == 400, f"a token made for another name took this one: {r!r}")
+    made = srv.ok("token.create", {"name": edge, "role": "agent"}, Admin(srv))
+    expect(made["name"] == f"{edge}-2", f"the name a second token of {edge} got: {made['name']}")
+    new = made["token"]
+    r = go_on(new, old)
+    expect(r.ok and r.result["name"] == edge, f"the machine's name after it joined again: {r!r}")
+    r = push(srv, new, [{"seq": 2, "actor": me, "bodies": [{"type": "intention", "agent": me, "text": "go on", "source": "declared"}]}])
+    expect(r.ok and r.result["refused"] == 0, f"its agents are still its own: {r!r}")
+    expect(push(srv, old, []).status == 401, "the replaced token still works")
+
+
+@check("EDGE-6", profiles=("cloud",))
+def a_removed_worktree_leaves_the_state(srv):
+    t, edge = srv.token("laptop", "agent")
+    me, path, repo = srv.uniq("codex-edge"), f"{edge}:/home/dev/app", srv.uniq("app")
+    res = f"file:{repo}/src/a.ts"
+    tree = {"path": path, "repo": repo, "name": "app", "branch": "x", "head": "1" * 40, "subject": "", "dirty": [], "updated": 1, "base": "main", "ahead": 1}
+    ver = {"hash": "h1", "contract": "c1", "exports": ["export const a"]}
+    r = push(srv, t, [{"seq": 1, "actor": me, "bodies": [
+        seen(edge, me, srv.uniq("s")),
+        {"type": "worktree_state", "wt": tree},
+        {"type": "touched", "agent": me, "resource": res, "action": "write", "worktree": path, "file": ver, "via": "hook"},
+    ]}])
+    expect(r.ok and r.result["refused"] == 0, f"push: {r!r}")
+    state = srv.snapshot()["state"]
+    expect(path in state["worktrees"] and path in state["files"][res], "the worktree and its file are not in the state")
+    r = push(srv, t, [{"seq": 2, "actor": "git", "bodies": [{"type": "worktree_state", "wt": {**tree, "ahead": 0, "gone": True}}]}])
+    expect(r.ok and r.result["refused"] == 0 and path not in r.result["need_index"], f"push of a removed worktree: {r!r}")
+    state = srv.snapshot()["state"]
+    expect(path not in state["worktrees"], "a removed worktree is still in the state")
+    expect(res not in state["files"], f"its files are still in the state: {state['files'].get(res)}")
+    r = push(srv, t, [{"seq": 3, "actor": "git", "bodies": [{"type": "worktree_state", "wt": tree}]}])
+    expect(r.ok and "gone" not in srv.snapshot()["state"]["worktrees"][path], f"a worktree in the same place: {r!r}")
+
+
+@check("EDGE-7", profiles=("cloud",))
+def a_late_step_keeps_its_time(srv):
+    t, edge = srv.token("laptop", "agent")
+    me, before = srv.uniq("codex-edge"), srv.version()
+    last = srv.events_since(max(0, before - 1))[-1]["ts"]
+    r = push(srv, t, [{"seq": 1, "actor": me, "bodies": [seen(edge, me, srv.uniq("s"))]},
+                      {"seq": 2, "actor": me, "late_ms": 3_600_000, "bodies": [{"type": "intention", "agent": me, "text": "an hour ago", "source": "declared"}]}])
+    expect(r.ok, f"push: {r!r}")
+    ts = [e["ts"] for e in srv.events_since(before)]
+    expect(ts == sorted(ts) and ts[0] >= last, f"times run backwards: {last} {ts}")
+    late = next(e for e in srv.events_since(before) if e["body"]["type"] == "intention")
+    expect(late["ts"] == ts[0], f"a step from an hour ago is placed at {late['ts']}, the event before it at {ts[0]}")

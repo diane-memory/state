@@ -12,7 +12,7 @@
 ## Scale: what the load test showed
 
 `state bench scale <files> <worktrees> <agents> <ops>` — one repository, many worktrees, agents
-read and edit random files, 10% of edits change the API. Measured on 12.12.2026, 3000 files,
+read and edit random files, 10% of edits change the API. Measured on 2026-12-12 (before 0.1.0), 3000 files,
 30 worktrees, 100 agents, 6000 operations:
 
 | | before | after |
@@ -35,11 +35,10 @@ dependency map to the most important parts, a scanner built on `notify` (FSEvent
 
 0. **Incremental dashboard:** SSE with deltas instead of a repeated snapshot.
 
-1. **Codex hooks without a manual step.** Currently Codex requires a one-time approval of the new hooks in the TUI (`/hooks`).
-   `state install` should print this instruction. An alternative is to read Codex sessions
-   (`~/.codex/sessions/*.jsonl`) as a source of traces.
-2. **The tree-sitter index, further:** router mounting (`app.use('/api/auth', router)`), axios
-   `baseURL`, Go package imports, `tsconfig` `extends` that names an npm package. (Contracts,
+1. **Codex hooks without a manual step.** Codex wants the new hooks approved once in its TUI (`/hooks`).
+   An alternative is to read Codex sessions (`~/.codex/sessions/*.jsonl`) as a source of traces.
+2. **The tree-sitter index, further:** a route prefix that is no literal (`prefix=settings.API`),
+   `tsconfig` `extends` that names an npm package. (Contracts,
    imports and routes already come from tree-sitter for TypeScript/JavaScript, Python, Rust and
    Go; TypeScript `paths`, `baseUrl` and npm or pnpm workspace packages resolve.)
 3. **An inverted index for memory** (BM25 currently computes df on every query: 1.3 ms for 400 notes)
@@ -56,12 +55,13 @@ dependency map to the most important parts, a scanner built on `notify` (FSEvent
 9. **Volume:** retention and compression (zstd) for `traces.db`, splitting the log into epochs,
    incremental snapshots.
 
-## Known limitations of the prototype
+## Known limitations
 
 - A notification is considered delivered as soon as it is embedded in a hook response. There is no separate
   confirmed delivery (the agent actually read it). The MCP path confirms with an explicit `state_sync`.
-- An agent without hooks (Codex before approval) does not send `SessionEnd`, so its claims live until the TTL
-  (1 h by default), and the agent itself becomes idle after 15 min and ended after 3 h.
+- An agent without hooks (Codex before approval) does not send `SessionEnd`: it ends when it closes State's MCP
+  server. If it never does, its locks and tasks are free after the lease (15 min), and the agent itself becomes
+  idle after 15 min and ended after 3 h.
 - Reads through the shell are recognized heuristically (`cat`/`sed`/`head`/`rg`/`grep`, including inside `bash -lc`).
 - The daemon's response to a hook is limited to 1.5 s. If the daemon is unavailable, the hook silently does nothing. This is
   intentional, so that the agent never breaks because of the coordination layer.

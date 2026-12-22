@@ -7,6 +7,7 @@
 use crate::engine::Engine;
 use crate::model::now_ms;
 use crate::reactor::clip;
+use crate::secrets::redact;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -14,9 +15,20 @@ use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
+/// A turn that ended: whose it was, and the file its transcript is in.
 #[derive(Debug)]
-pub enum Job {
-    TurnEnded { agent: String, transcript: String, cwd: String },
+pub struct Job {
+    pub agent: String,
+    pub transcript: String,
+}
+
+/// What is known from the turns before.
+#[derive(Default)]
+struct Past {
+    /// transcript -> how far it was read
+    offsets: HashMap<String, u64>,
+    /// agent -> when a model last looked at its turn
+    asked: HashMap<String, i64>,
 }
 
 const MIN_GAP_MS: i64 = 90_000;
@@ -24,10 +36,6 @@ const MAX_DELTA: u64 = 48 * 1024;
 
 pub fn llm_mode() -> Option<String> {
     std::env::var("STATE_LLM").ok().filter(|m| m == "claude")
-}
-
-fn redact(s: &str) -> String {
-    crate::secrets::redact(s)
 }
 
 /// Text the harness wrote into the conversation, not the agent or the person: Claude Code's
@@ -49,8 +57,10 @@ fn transcript_delta(path: &str, offsets: &mut HashMap<String, u64>) -> (String, 
     if from >= len || f.seek(SeekFrom::Start(from)).is_err() {
         return Default::default();
     }
-    let mut buf = String::new();
-    let _ = f.read_to_string(&mut buf);
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf);
+    // (it may begin inside a letter, in a line that is cut and says nothing)
+    let buf = String::from_utf8_lossy(&buf);
     let mut out = Vec::new();
     let mut said = Vec::new();
     for line in buf.lines() {
@@ -93,25 +103,16 @@ fn tail(text: &str) -> &str {
     &text[start..]
 }
 
+/// The decisions and the notes that a text marks as such.
 fn markers(text: &str) -> (Vec<String>, Vec<String>) {
-    let mut d = Vec::new();
-    let mut k = Vec::new();
+    let (mut decisions, mut notes) = (Vec::new(), Vec::new());
     for line in text.lines() {
         let l = line.trim().trim_start_matches(['-', '*', ' ']);
-        for (p, into) in [("Decision:", 0), ("Решение:", 0), ("Learned:", 1), ("Note:", 1), ("Вывод:", 1)] {
-            if let Some(rest) = l.strip_prefix(p) {
-                let rest = rest.trim().trim_matches('*').trim();
-                if rest.len() > 8 {
-                    if into == 0 {
-                        d.push(clip(rest, 160));
-                    } else {
-                        k.push(clip(rest, 300));
-                    }
-                }
-            }
-        }
+        let after = |marks: &[&str]| marks.iter().find_map(|m| l.strip_prefix(m)).map(|r| r.trim().trim_matches('*').trim()).filter(|r| r.len() > 8);
+        decisions.extend(after(&["Decision:", "Решение:"]).map(|d| clip(d, 160)));
+        notes.extend(after(&["Learned:", "Note:", "Вывод:"]).map(|n| clip(n, 300)));
     }
-    (d, k)
+    (decisions, notes)
 }
 
 fn llm(prompt: &str) -> Option<String> {
@@ -136,26 +137,23 @@ fn first_json(s: &str) -> Option<Value> {
     serde_json::from_str(&s[start..=end]).ok()
 }
 
-fn process(engine: &Arc<Engine>, job: Job, offsets: &mut HashMap<String, u64>, last_call: &mut HashMap<String, i64>) {
-    let Job::TurnEnded { agent, transcript, cwd } = job;
-    let (delta, said) = transcript_delta(&transcript, offsets);
+fn process(engine: &Arc<Engine>, job: Job, past: &mut Past) {
+    let (delta, said) = transcript_delta(&job.transcript, &mut past.offsets);
     if delta.len() < 200 {
         return;
     }
+    let agent = job.agent;
     let call = |m: &str, p: Value| crate::rpc::call(engine, m, &p);
-    let (ds, ks) = markers(&said);
-    for d in ds {
+    let (decisions, notes) = markers(&said);
+    for d in decisions {
         let _ = call("decision.record", json!({"agent": agent, "title": d, "rationale": "stated in the session", "evidence": ["transcript"]}));
     }
-    for k in ks {
-        let title = clip(&k, 80);
-        let _ = call("memory.remember", json!({"agent": agent, "title": title, "body": k, "note_kind": "fact"}));
-    }
-    if llm_mode().is_none() {
-        return;
+    for n in notes {
+        let title = clip(&n, 80);
+        let _ = call("memory.remember", json!({"agent": agent, "title": title, "body": n, "note_kind": "fact"}));
     }
     let now = now_ms();
-    if now - last_call.get(&agent).copied().unwrap_or(0) < MIN_GAP_MS {
+    if llm_mode().is_none() || now - past.asked.get(&agent).copied().unwrap_or(0) < MIN_GAP_MS {
         return;
     }
     // only turns that changed something are worth a model call
@@ -163,7 +161,26 @@ fn process(engine: &Arc<Engine>, job: Job, offsets: &mut HashMap<String, u64>, l
     if wrote == 0 && delta.len() < 4000 {
         return;
     }
-    last_call.insert(agent.clone(), now);
+    past.asked.insert(agent.clone(), now);
+    let Some(found) = extract(engine, &delta) else { return };
+    for d in found["decisions"].as_array().into_iter().flatten() {
+        let r = call(
+            "decision.record",
+            json!({"agent": agent, "title": d["title"], "rationale": d["rationale"], "topic": d["topic"], "choice": d["choice"], "scope": d["files"], "evidence": ["extracted from transcript"]}),
+        );
+        if let (Ok(r), Some(contra)) = (r, d["contradicts"].as_array()) {
+            for c in contra.iter().filter_map(|c| c.as_str()) {
+                let _ = call("conflict.open", json!({"agent": agent, "conflict_kind": "contradiction", "title": format!("{} may contradict {c}", r["id"].as_str().unwrap_or("?")), "detail": d["title"], "refs": [r["id"], c]}));
+            }
+        }
+    }
+    for k in found["knowledge"].as_array().into_iter().flatten() {
+        let _ = call("memory.remember", json!({"agent": agent, "title": k["title"], "body": k["body"], "keywords": k["keywords"], "anchors": k["files"], "note_kind": "fact"}));
+    }
+}
+
+/// What a model finds worth keeping in a turn: `{decisions: […], knowledge: […]}`.
+fn extract(engine: &Engine, delta: &str) -> Option<Value> {
     let existing = engine.read(|s| {
         s.decisions.values().filter(|d| d.status == "active").map(|d| format!("{} | {} | topic={}", d.id, d.title, d.topic.clone().unwrap_or_default())).collect::<Vec<_>>().join("\n")
     });
@@ -182,40 +199,18 @@ Transcript:\n{delta}"
     let out = llm(&prompt);
     engine.metrics.llm_calls.fetch_add(1, Relaxed);
     engine.metrics.llm_ms.fetch_add(t0.elapsed().as_millis() as u64, Relaxed);
-    let Some(v) = out.as_deref().and_then(first_json) else { return };
-    let _ = cwd;
-    for d in v["decisions"].as_array().cloned().unwrap_or_default() {
-        let r = call(
-            "decision.record",
-            json!({"agent": agent, "title": d["title"], "rationale": d["rationale"], "topic": d["topic"], "choice": d["choice"], "scope": d["files"], "evidence": ["extracted from transcript"]}),
-        );
-        if let (Ok(r), Some(contra)) = (r, d["contradicts"].as_array()) {
-            for c in contra.iter().filter_map(|c| c.as_str()) {
-                let _ = call("conflict.open", json!({"agent": agent, "conflict_kind": "contradiction", "title": format!("{} may contradict {c}", r["id"].as_str().unwrap_or("?")), "detail": d["title"], "refs": [r["id"], c]}));
-            }
-        }
-    }
-    for k in v["knowledge"].as_array().cloned().unwrap_or_default() {
-        let _ = call("memory.remember", json!({"agent": agent, "title": k["title"], "body": k["body"], "keywords": k["keywords"], "anchors": k["files"], "note_kind": "fact"}));
-    }
+    first_json(&out?)
 }
 
 pub async fn run(engine: Arc<Engine>, mut rx: tokio::sync::mpsc::Receiver<Job>) {
-    let mut offsets: HashMap<String, u64> = HashMap::new();
-    let mut last_call: HashMap<String, i64> = HashMap::new();
+    let mut past = Past::default();
     while let Some(job) = rx.recv().await {
         let e = engine.clone();
-        let (o, l) = (std::mem::take(&mut offsets), std::mem::take(&mut last_call));
-        let res = tokio::task::spawn_blocking(move || {
-            let (mut o, mut l) = (o, l);
-            process(&e, job, &mut o, &mut l);
-            (o, l)
-        })
-        .await;
-        if let Ok((o, l)) = res {
-            offsets = o;
-            last_call = l;
-        }
+        let done = tokio::task::spawn_blocking(move || {
+            process(&e, job, &mut past);
+            past
+        });
+        past = done.await.unwrap_or_default();
     }
 }
 
@@ -226,11 +221,22 @@ mod tests {
         let out = super::redact("use API_KEY=abc123 and sk-ABCDEFGHIJKLMNOPQRST then Password: hunter2");
         assert!(!out.contains("abc123") && !out.contains("hunter2") && !out.contains("sk-ABCD"), "{out}");
     }
+    /// Of a long transcript only the end is read, and that may begin inside a letter.
+    #[test]
+    fn a_long_transcript_is_read_from_the_middle_of_a_letter() {
+        let path = crate::scratch::dir("sem-long").join("t.jsonl");
+        let said = |t: &str| serde_json::json!({"message": {"role": "assistant", "content": t}}).to_string();
+        for shift in ["", "."] {
+            std::fs::write(&path, format!("{}\n{}\n", said(&"\u{44f}".repeat(super::MAX_DELTA as usize * 3)), said(&format!("Done.{shift}\nDecision: keep SQLite for edges")))).unwrap();
+            let (_, said) = super::transcript_delta(path.to_str().unwrap(), &mut Default::default());
+            assert_eq!(super::markers(&said).0, ["keep SQLite for edges"], "{shift}");
+        }
+    }
+
     #[test]
     fn harness_notes_never_become_notes() {
         use std::io::Write;
-        let dir = std::env::temp_dir().join(format!("state-sem-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::scratch::dir("sem");
         let path = dir.join("t.jsonl");
         let reminder = "<system-reminder>\nNote: /repo/Cargo.toml changed on disk since you last read it. That's usually deliberate.\n</system-reminder>";
         let lines = [

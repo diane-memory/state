@@ -8,7 +8,8 @@
 //! Run: `STATE_CASE=/path/to/runs cargo test two_step -- --ignored --nocapture`, where the folder
 //! holds `run-N/events.jsonl` (the recorded log, unzipped) and the run's code, `run-N/src/...` (`git archive run-N`).
 
-use crate::index::{analyze_path, file_res, Index};
+use crate::analyze::analyze_path;
+use crate::index::{file_res, Index};
 use crate::model::{Body, Event, State};
 use crate::reactor::agents_on;
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,7 +45,7 @@ pub(crate) fn files(root: &std::path::Path, rel: &str, out: &mut Vec<String>) {
             if name != "node_modules" && !name.starts_with('.') {
                 files(root, &r, out);
             }
-        } else if crate::index::is_code(&r) {
+        } else if crate::analyze::is_code(&r) {
             out.push(r);
         }
     }

@@ -13,6 +13,10 @@ use crate::store::{Log, StoreCfg};
 use serde_json::{json, Value};
 
 const MODEL: &str = include_str!("model.rs");
+const CONTRACTS: &str = include_str!("contracts.rs");
+const CHANGES: &str = include_str!("changes.rs");
+/// What a pure function has no use for.
+const IMPURE: &[&str] = &["now_ms(", "SystemTime", "Instant", "env::", "rand::", "thread_rng", "static ", "std::fs", "std::process", "std::net", "HashMap", "HashSet", "Mutex", "RefCell", "Cell<", "unsafe", "as_ptr"];
 
 /// The source of `State::apply`.
 fn apply_source() -> &'static str {
@@ -25,18 +29,25 @@ fn apply_source() -> &'static str {
 fn apply_reads_nothing_but_the_state_and_the_event() {
     let apply = apply_source();
     assert!(apply.len() > 5_000, "State::apply not found whole");
-    for word in ["now_ms(", "SystemTime", "Instant", "env::", "rand::", "thread_rng", "static ", "std::fs", "std::process", "std::net", "HashMap", "HashSet", "Mutex", "RefCell", "Cell<", "unsafe", "as_ptr"] {
+    for word in IMPURE {
         assert!(!apply.contains(word), "State::apply uses `{word}`");
+        // (the word itself is one it reads in the lines of an API)
+        assert!(!CONTRACTS.replace("\"unsafe\"", "").contains(word), "contracts.rs uses `{word}`");
+        assert!(!CHANGES.contains(word), "changes.rs uses `{word}`");
     }
     // apply calls no free function of another module (its own in model.rs, such as
     // `unacked_by_key`, are under the checks below), only methods of containers and constructors,
     // and the lock table's rules in `locktable.rs`, which Rattle proves total and pure (the table's
-    // own steps, `acquire`, `release`, `renew` and `wait`, are its methods)
-    let calls: Vec<&str> = apply.match_indices("crate::").map(|(i, _)| &apply[i..(i + 40).min(apply.len())]).filter(|c| !c.starts_with("crate::locktable::")).collect();
+    // own steps, `acquire`, `release`, `renew` and `wait`, are its methods), a task's `add_note` and
+    // `take`, and `contracts.rs` and `changes.rs`, functions of their arguments that call nothing
+    // outside themselves
+    assert!(!CONTRACTS.contains("crate::") && !CONTRACTS.replace("use super::", "").contains("super::"), "contracts.rs calls out");
+    assert!(!CHANGES.contains("crate::") && !CHANGES.replace("use super::", "").contains("super::"), "changes.rs calls out");
+    let calls: Vec<&str> = apply.match_indices("crate::").map(|(i, _)| &apply[i..(i + 40).min(apply.len())]).filter(|c| !c.starts_with("crate::locktable::") && !c.starts_with("crate::contracts::") && !c.starts_with("crate::changes::")).collect();
     assert!(calls.is_empty(), "State::apply calls out: {calls:?}");
     // the methods it calls are the standard library's, on containers, strings and options: a new
     // one is reviewed and added here
-    const STD: &[&str] = &["acquire", "release", "renew", "wait", "and_then", "any", "as_ref", "chars", "clear", "clone", "collect", "contains", "count", "entry", "filter", "find", "first", "get", "get_mut", "insert", "into", "is_empty", "is_none", "is_some", "iter", "iter_mut", "len", "map", "max", "or_default", "or_insert_with", "push", "push_front", "remove", "retain", "sort", "take", "truncate", "unwrap_or_default", "values"];
+    const STD: &[&str] = &["acquire", "release", "renew", "wait", "add_note", "holder", "and_then", "any", "as_deref", "as_ref", "chain", "chars", "clear", "clone", "collect", "contains", "count", "entry", "extend", "filter", "find", "first", "flatten", "get", "get_mut", "insert", "into", "into_iter", "is_empty", "is_none", "is_some", "iter", "iter_mut", "key", "last", "len", "map", "max", "or", "or_default", "or_insert_with", "push", "push_front", "remove", "retain", "sort", "take", "truncate", "unwrap_or_default", "values"];
     for (i, _) in apply.match_indices('.') {
         let name: String = apply[i + 1..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
         if !name.is_empty() && apply[i + 1 + name.len()..].starts_with('(') {
@@ -61,8 +72,7 @@ fn fold(events: &[crate::model::Event], from: State) -> State {
 
 #[test]
 fn every_way_of_rebuilding_the_state_gives_the_same_state() {
-    let dir = std::env::temp_dir().join(format!("state-replay-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("replay");
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let mut seed: u64 = 0x5851_f42d_4c95_7f2d;
     let mut rand = |n: u64| {
@@ -74,7 +84,7 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
     let mut agents = Vec::new();
     for (k, kind) in ["claude", "codex", "claude", "grok", "claude"].iter().enumerate() {
         let session = if k == 4 { "s0/sub1".to_string() } else { format!("s{k}") };
-        let id = crate::hooks::agent_id(kind, &session);
+        let id = crate::sessions::agent_id(kind, &session);
         let worktree = (k % 2 == 0).then(|| format!("/w/{k}"));
         engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.to_string(), name: kind.to_string(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: Some(format!("b{k}")) }]).unwrap();
         agents.push(id);
@@ -151,7 +161,6 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
     // a second engine opened on the same log
     let again = crate::engine::Engine::open(&dir).unwrap();
     assert!(again.read(state_json) == live, "a reopened engine differs");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An event the log holds but can no longer read (a damaged row, or one written before
@@ -159,8 +168,7 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
 /// it, and the count reaches the dashboard's metrics (and the health check, from the same field).
 #[test]
 fn a_skipped_event_is_counted_and_shown() {
-    let dir = std::env::temp_dir().join(format!("state-skipped-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("skipped");
     {
         let engine = crate::engine::Engine::open(&dir).unwrap();
         for k in 0..5 {
@@ -176,7 +184,6 @@ fn a_skipped_event_is_counted_and_shown() {
     assert_eq!(engine.skipped, 1, "the unreadable event is counted");
     assert_eq!(engine.read(|s| s.tasks.len()), 4, "and its effect is missing");
     assert_eq!(crate::view::metrics(&engine)["skipped_on_start"], 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The recorded logs in `testdata/replay`, one folder per vintage, named by the version of the
@@ -285,8 +292,7 @@ fn record_the_replay_log() {
     let out = root.join(env!("CARGO_PKG_VERSION"));
     assert!(!out.exists(), "{} is recorded already: bump the version in Cargo.toml first", out.display());
     use crate::model::{Anchor, CommitRec, Worktree};
-    let dir = std::env::temp_dir().join(format!("state-record-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("record");
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let mut seed: u64 = 0x0dd_b1a5_e5_ca1e;
     let mut rand = |n: u64| {
@@ -298,7 +304,7 @@ fn record_the_replay_log() {
     let mut agents = Vec::new();
     for (k, kind) in ["claude", "codex", "claude", "claude"].iter().enumerate() {
         let session = if k == 3 { "s0/sub1".to_string() } else { format!("s{k}") };
-        let id = crate::hooks::agent_id(kind, &session);
+        let id = crate::sessions::agent_id(kind, &session);
         let worktree = Some(format!("/w/{k}"));
         engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.to_string(), name: kind.to_string(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: Some(format!("b{k}")) }]).unwrap();
         agents.push(id);
@@ -342,15 +348,23 @@ fn record_the_replay_log() {
         )
     });
     let now = crate::model::now_ms();
-    let wt = Worktree { path: "/w/0".into(), repo: "/r".into(), name: "w0".into(), branch: "b0".into(), head: "abc123".into(), subject: "start".into(), updated: now, base: "main".into(), ..Default::default() };
+    let wt = Worktree { path: "/w/0".into(), repo: "/r".into(), name: "w0".into(), branch: "b0".into(), head: "abc123".into(), subject: "start".into(), updated: now, base: "main".into(), runs: vec![crate::model::Run { command: "npm test".into(), commit: "abc123".into(), error: "no such file".into(), by: a0.clone(), ts: now, ..Default::default() }], ..Default::default() };
+    // what is written only where there is something to say: a merge that was tried, a test that
+    // passes again, files not listed, and a copy that was removed
+    let mended = crate::model::Run { command: "npm test".into(), commit: "def456".into(), ok: true, open: true, by: a1.clone(), ts: now, mends: vec!["abc123".into()], ..Default::default() };
+    let trial = Some(crate::model::Trial { files: vec!["server/auth.ts".into()], since: now });
+    let wt1 = Worktree { path: "/w/1".into(), name: "w1".into(), branch: "b1".into(), head: "def456".into(), trial, store: "/r/.git".into(), more: 3, runs: vec![mended], ..wt.clone() };
     let bodies = vec![
         Body::ClaimRenewed { id: claim.0.clone(), agent: a0.clone(), expires: now + 900_000 },
         Body::ClaimBlocked { agent: a1.clone(), claim: claim.0.clone(), resource: claim.1.clone() },
-        Body::TaskChanged { id: task.clone(), status: Some("claimed".into()), assignee: Some(a1.clone()), note: None, by: a1.clone() },
+        Body::TaskChanged { id: task.clone(), status: Some("claimed".into()), assignee: Some(a1.clone()), note: None, edit: None, by: a1.clone() },
+        Body::TaskChanged { id: task.clone(), status: None, assignee: None, note: Some("the form is left".into()), edit: Some(crate::model::TaskEdit { title: Some("login with tenants".into()), detail: Some("both pages".into()), deps: Some(vec![]), resources: Some(vec![files[1].into()]) }), by: a1.clone() },
         Body::DecisionStatus { id: decision, status: "superseded".into(), by: Some("human".into()) },
         Body::MemoryConfirmed { id: memory.clone(), agent: a1.clone(), anchors: vec![Anchor { resource: files[0].into(), contract: None, hash: None }] },
         Body::MemoryStatus { id: memory, status: "stale".into(), reason: "the API changed".into(), anchors: None },
         Body::WorktreeState { wt },
+        Body::WorktreeState { wt: wt1.clone() },
+        Body::WorktreeState { wt: Worktree { gone: true, ..wt1 } },
         Body::Commit { commit: CommitRec { sha: "abc123".into(), repo: "/r".into(), worktree: "/w/0".into(), branch: "b0".into(), subject: "fix the login".into(), author: "dev".into(), ts: now, files: vec![files[0].into()], agent: Some(a0.clone()) } },
         Body::AgentOwner { agent: a0.clone(), owner: "u-1".into(), owner_name: "Dana".into() },
         Body::ConflictJoined { id: conflict.clone(), agent: agents[2].clone() },
@@ -362,11 +376,13 @@ fn record_the_replay_log() {
         Body::WakeRequested(crate::wakes::Request { agent: a1.clone(), by: crate::wakes::Operator::check("human").unwrap(), text: "go on".into() }),
         Body::Acked { agent: a0.clone(), ids: notes },
         Body::Note { from: "human".into(), to: Some(a0.clone()), text: "thanks".into() },
+        Body::Asked { agent: a0.clone(), text: "Add tenants to login.\nThe tenant comes first; keep logout as it is.".into() },
+        Body::Forgotten { before: now - 7 * 86_400_000 },
         Body::AgentState { agent: agents[3].clone(), status: "ended".into() },
         Body::ClaimReleased { id: claim.0, by: a0.clone(), reason: "done".into(), resource: claim.1 },
     ];
-    for b in bodies {
-        engine.commit("human", None, vec![b]).unwrap();
+    for (i, b) in bodies.into_iter().enumerate() {
+        engine.commit("human", Some(format!("step-{i}")), vec![b]).unwrap();
     }
     let mut log = Log::open_cfg(&dir, &StoreCfg::Sqlite).unwrap();
     let events = log.events_after(0, 1_000_000).unwrap();
@@ -378,5 +394,4 @@ fn record_the_replay_log() {
     std::fs::write(out.join("events.jsonl"), lines.join("\n") + "\n").unwrap();
     std::fs::write(out.join("state.json"), serde_json::to_string_pretty(&fold(&events, State::default())).unwrap() + "\n").unwrap();
     eprintln!("recorded {} events of {} kinds in {}", events.len(), kinds.len(), out.display());
-    let _ = std::fs::remove_dir_all(&dir);
 }

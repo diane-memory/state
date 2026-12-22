@@ -51,7 +51,7 @@ mod tests {
             let href = line.split('"').next().unwrap();
             assert!(super::FILES.iter().any(|(p, _, _)| *p == href), "{href} is linked but not served");
         }
-        for page in [crate::docs::TEMPLATE, crate::cloud::LANDING, crate::cloud::APP, crate::cloud::PRIVACY, crate::cloud::TERMS, crate::api::INDEX] {
+        for page in [crate::docs::TEMPLATE, crate::cloud_api::LANDING, crate::cloud_api::APP, crate::cloud_api::PRIVACY, crate::cloud_api::TERMS, crate::api::INDEX] {
             assert!(page.contains(HEAD), "a page lacks the icon links");
         }
     }

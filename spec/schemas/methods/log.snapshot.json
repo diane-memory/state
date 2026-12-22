@@ -62,12 +62,16 @@
     },
     "boot": {
      "type": "integer"
+    },
+    "now": {
+     "type": "integer"
     }
    },
    "required": [
     "state",
     "version",
-    "boot"
+    "boot",
+    "now"
    ]
   }
  }

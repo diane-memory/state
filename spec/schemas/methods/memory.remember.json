@@ -104,15 +104,11 @@
       },
       "merged": {
        "const": true
-      },
-      "similarity": {
-       "type": "number"
       }
      },
      "required": [
       "id",
-      "merged",
-      "similarity"
+      "merged"
      ]
     }
    ]

@@ -1,0 +1,424 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod History
+pub mod Lists
+pub mod Telling
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use
+    Bool, List, None, Some, [], false, inl, inr, refl, true, ℕ, ◌++◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+from std.Bool use beq, false≢true
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Clone use all_equal
+from Rattle.changes.types use Line
+from Rattle.changes.specs use
+    Ahead, Has, HasNew, In, Kept, Loses, SetOf, Stands, Texts, Theirs, Those
+from Rattle.changes.crate.proofs.Lists use
+    answer, assembled, carried, if_had, if_not, if_so, in_back, in_last, in_or_not, joined, kept_last,
+    known_already, map_append, members_inserted, members_same, set_inserted, text_last, theirs_last
+from Rattle.changes.crate.proofs.Telling use
+    has_all, has_none, has_one, has_text, is_none, lacks_one, moved_on, passed_over, picked, silent, tells
+from Rattle.changes.crate.needs use
+    folded-loop-l-in-Some-preserved-goal, folded-loop-l-preserved-goal, folded-returns-goal,
+    is_in-loop-l-preserved-goal, is_in-returns-goal, is_in-returns-then-eq-goal,
+    side-loop-l-2-init-goal, side-loop-l-2-preserved-goal, side-loop-l-preserved-goal, side-returns-goal,
+    texts-loop-l-preserved-goal, texts-returns-goal, those-loop-l-preserved-goal, those-returns-goal,
+    told-returns-goal, told-returns-then-is_empty-goal, told-returns-then-not-is_empty-goal
+
+pub ruleset default_tactic = (auto)
+
+said_yes : {x : Bool} {P : Type 0} → x ≡ true → P → ((x ≡ true) ↔ P)
+said_yes e p = (λ _. p, λ _. e)
+
+said_no : {x : Bool} {P : Type 0} → x ≡ false → (P → ⊥) → ((x ≡ true) ↔ P)
+said_no e n = (λ t. absurd (false≢true (sym e ∙ t)), λ p. absurd (n p))
+
+-- One more element was seen.
+seen : {A : Type 0} (done rest : List A) (x : A) → (done ++ (x ∷ [])) ++ rest ≡ done ++ (x ∷ rest)
+seen done rest x = append_assoc done (x ∷ []) rest
+
+pub texts-loop-l-preserved {𝓁} : texts-loop-l-preserved-goal {𝓁}
+texts-loop-l-preserved known =
+    let inv = known.loop-l.invariant in
+    let line = known.in-Some.field-0.now in
+    let next : known.loop-l.l-iterator ≡ line ∷ known.borrow-next.new = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+    ( inv.0 ++ (line ∷ [])
+    , seen inv.0 known.borrow-next.new line ∙ ap (λ r. inv.0 ++ r) (sym next) ∙ inv.1
+    , subst (λ ls. SetOf (λ s. s.now) known.borrow-insert.new ls) (sym (map_append (λ (l : Line). l.text.now) inv.0 (line ∷ [])))
+        (set_inserted (λ s. s.now) (λ l. record { now = l }) (λ l. refl) known.loop-l.all known.borrow-insert.new line.text (Texts inv.0) known.insert.ensures.value.1 inv.2) )
+
+-- None is left.
+seen_all : {A : Type 0} (done rest all : List A) → done ++ rest ≡ all → rest ≡ [] → done ≡ all
+seen_all done rest all e none = sym (append-nil done) ∙ ap (λ r. done ++ r) (sym none) ∙ e
+
+pub texts-returns {𝓁} : texts-returns-goal {𝓁}
+texts-returns known =
+    let inv = known.loop-l.invariant in
+    let left : known.loop-l.l-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+    subst (λ ls. SetOf (λ s. s.now) known.loop-l.all (Texts ls)) (seen_all inv.0 known.loop-l.l-iterator known.args.lines.now inv.1 left) inv.2
+
+pub is_in-loop-l-preserved {𝓁} : is_in-loop-l-preserved-goal {𝓁}
+is_in-loop-l-preserved known =
+    let inv = known.loop-l.invariant in
+    let line = known.in-Some.field-0.now in
+    let next : known.loop-l.l-iterator ≡ line ∷ known.borrow-next.new = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+    ( inv.0 ++ (line ∷ [])
+    , seen inv.0 known.borrow-next.new line ∙ ap (λ r. inv.0 ++ r) (sym next) ∙ inv.1
+    , λ i. elim (in_last known.args.line.now line inv.0 i) [
+        | inl before ↦ inv.2 before
+        | inr here ↦ false≢true (sym known.if-eq.is ∙ known.eq.ensures.value
+            ∙ (text_eq-eq known.as_str.result.now known.args.line.now).1 (known.as_str.ensures.value ∙ sym here))
+      ] )
+
+pub is_in-returns-then-eq {𝓁} : is_in-returns-then-eq-goal {𝓁}
+is_in-returns-then-eq known =
+    let inv = known.loop-l.invariant in
+    let line = known.in-Some.field-0.now in
+    let next : known.loop-l.l-iterator ≡ line ∷ known.borrow-next.new = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+    let same = (text_eq-eq known.as_str.result.now known.args.line.now).0 (sym known.eq.ensures.value ∙ known.if-eq.is) in
+    said_yes refl (subst (λ ls. In known.args.line.now ls) inv.1
+      (in_back known.args.line.now inv.0 known.loop-l.l-iterator
+        (subst (λ r. In known.args.line.now r) (sym next) (inl (sym same ∙ known.as_str.ensures.value)))))
+
+pub is_in-returns {𝓁} : is_in-returns-goal {𝓁}
+is_in-returns known =
+    let inv = known.loop-l.invariant in
+    let left : known.loop-l.l-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+    said_no refl (λ i. inv.2 (subst (λ ls. In known.args.line.now ls) (sym (seen_all inv.0 known.loop-l.l-iterator known.args.lines.now inv.1 left)) i))
+
+-- One more line of the change: it is kept, or it is over, about someone else's export, or there
+-- already.
+pub side-loop-l-preserved {𝓁} : side-loop-l-preserved-goal {𝓁}
+side-loop-l-preserved known =
+    let inv = known.loop-l.invariant in
+    let w = known.in-Some.field-0.now in
+    let over = known.args.over.now in
+    let theirs = known.args.theirs.now in
+    let old = known.loop-l.have in
+    let out = known.loop-l.out in
+    let next : known.loop-l.l-iterator ≡ w ∷ known.borrow-next.new = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+    let more = kept_last (λ s. s.now) (λ l. record { now = l }) (λ l. refl) over theirs inv.0 w in
+    ( inv.0 ++ (w ∷ [])
+    , seen inv.0 known.borrow-next.new w ∙ ap (λ r. inv.0 ++ r) (sym next) ∙ inv.1
+    , elim known.after-if-not-contains.branch [
+        | inl way ↦ rw (way.out-is, way.have-is, way.push.ensures.value)
+            (joined (λ s. s.now) (λ l. record { now = l }) (λ l. refl) old way.borrow-insert.new out w.text inv.2
+              (sym way.insert.ensures.value.0 ∙ way.if-insert.is) way.insert.ensures.value.1
+              (λ l. if_so (more l)
+                ( λ h. false≢true (sym way.if-not-contains.is ∙ known.contains.ensures.value ∙ h)
+                , λ h. false≢true (sym way.if-not-contains-then-not-contains.is ∙ way.contains-then-not-contains.ensures.value ∙ h) )))
+        | inr way ↦ elim way.not-then-not-contains.branch [
+            | inl w2 ↦ rw (way.out-is, way.have-is, w2.have-is)
+                (carried (λ s. s.now) (λ l. record { now = l }) (λ l. refl) old out inv.2
+                  (λ l. if_not (more l) (λ c. c.0 (sym known.contains.ensures.value ∙ w2.if-not-contains.is))))
+            | inr (inl w2) ↦ rw (way.out-is, way.have-is, w2.have-is)
+                (carried (λ s. s.now) (λ l. record { now = l }) (λ l. refl) old out inv.2
+                  (λ l. if_not (more l) (λ c. c.1 (sym w2.contains-then-not-contains.ensures.value ∙ w2.if-not-contains-then-not-contains.is))))
+            | inr (inr w2) ↦ rw (way.out-is, way.have-is, w2.have-is)
+                (known_already (λ s. s.now) (λ l. record { now = l }) (λ l. refl) old w2.borrow-insert.new out w.text inv.2
+                  (sym w2.insert.ensures.value.0 ∙ w2.if-insert.is) w2.insert.ensures.value.1
+                  (λ l. if_so (more l)
+                    ( λ h. false≢true (sym w2.if-not-contains.is ∙ known.contains.ensures.value ∙ h)
+                    , λ h. false≢true (sym w2.if-not-contains-then-not-contains.is ∙ w2.contains-then-not-contains.ensures.value ∙ h) )))
+          ]
+      ] )
+
+-- The lines of the change are done: none of the edit's yet.
+pub side-loop-l-2-init {𝓁} : side-loop-l-2-init-goal {𝓁}
+side-loop-l-2-init known =
+    let inv = known.loop-l.invariant in
+    let left : known.loop-l.l-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+    let all = seen_all inv.0 known.loop-l.l-iterator known.args.was.now inv.1 left in
+    ( []
+    , grind_qf only (known.into_iter-2.ensures.value)
+    , carried (λ s. s.now) (λ l. record { now = l }) (λ l. refl) known.loop-l.have known.loop-l.out inv.2
+        (λ l. ( λ h. elim h [ inl k ↦ subst (λ w. Kept (λ s. s.now) w known.args.over.now known.args.theirs.now l) (sym all) k | inr n ↦ absurd n.0 ]
+              , λ k. inl (subst (λ w. Kept (λ s. s.now) w known.args.over.now known.args.theirs.now l) all k) )) )
+
+-- One more line of the edit: it joins, or it undoes the other side, or it is there already.
+pub side-loop-l-2-preserved {𝓁} : side-loop-l-2-preserved-goal {𝓁}
+side-loop-l-2-preserved known =
+    let inv = known.loop-l-2.invariant in
+    let w = known.in-Some-next.field-0.now in
+    let old = known.loop-l-2.have in
+    let out = known.loop-l-2.out in
+    let next : known.loop-l-2.l-iterator ≡ w ∷ known.borrow-next-2.new = grind_qf only (known.next-2.ensures.value, known.in-Some-next.is) in
+    let more = text_last (Kept (λ s. s.now) known.args.was.now known.args.over.now known.args.theirs.now)
+        (λ l. Has (λ s. s.now) known.args.other.now l → ⊥) inv.0 w in
+    ( inv.0 ++ (w ∷ [])
+    , seen inv.0 known.borrow-next-2.new w ∙ ap (λ r. inv.0 ++ r) (sym next) ∙ inv.1
+    , elim known.after-if-not-contains-2.branch [
+        | inl way ↦ rw (way.out-is, way.have-is, way.push-then-insert.ensures.value)
+            (joined (λ s. s.now) (λ l. record { now = l }) (λ l. refl) old way.borrow-insert-then-not-contains.new out w.text inv.2
+              (sym way.insert-then-not-contains.ensures.value.0 ∙ way.if-insert-then-not-contains.is) way.insert-then-not-contains.ensures.value.1
+              (λ l. if_so (more l) (λ h. false≢true (sym way.if-not-contains-2.is ∙ known.contains-2.ensures.value ∙ h))))
+        | inr way ↦ elim way.not-then-not-contains-2.branch [
+            | inl w2 ↦ rw (way.out-is, way.have-is, w2.have-is)
+                (carried (λ s. s.now) (λ l. record { now = l }) (λ l. refl) old out inv.2
+                  (λ l. if_not (more l) (λ c. c (sym known.contains-2.ensures.value ∙ w2.if-not-contains-2.is))))
+            | inr w2 ↦ rw (way.out-is, way.have-is, w2.have-is)
+                (known_already (λ s. s.now) (λ l. record { now = l }) (λ l. refl) old w2.borrow-insert-then-not-contains.new out w.text inv.2
+                  (sym w2.insert-then-not-contains.ensures.value.0 ∙ w2.if-insert-then-not-contains.is) w2.insert-then-not-contains.ensures.value.1
+                  (λ l. if_so (more l) (λ h. false≢true (sym w2.if-not-contains-2.is ∙ known.contains-2.ensures.value ∙ h))))
+          ]
+      ] )
+
+-- The edit's lines are done too.
+pub side-returns {𝓁} : side-returns-goal {𝓁}
+side-returns known =
+    let inv = known.loop-l-2.invariant in
+    let left : known.loop-l-2.l-iterator ≡ [] = grind_qf only (known.next-2.ensures.value, known.in-None-next.is) in
+    let all = seen_all inv.0 known.loop-l-2.l-iterator known.args.edit.now inv.1 left in
+    ( inv.2.1
+    , λ l. subst (λ d. In l (map (λ s. s.now) known.loop-l-2.out)
+          ↔ (Kept (λ s. s.now) known.args.was.now known.args.over.now known.args.theirs.now l ⊎ (In l (Texts d) × (Has (λ s. s.now) known.args.other.now l → ⊥)))) all (inv.2.2 l) )
+
+-- One more line the change had taken out: the file has it, or it does not.
+pub folded-loop-l-preserved {𝓁} : folded-loop-l-preserved-goal {𝓁}
+folded-loop-l-preserved known =
+    let inv = known.loop-l.invariant in
+    let w = known.in-Some-next.field-0.now in
+    let e = known.in-Some.field-0.now in
+    let next : known.loop-l.l-iterator ≡ w ∷ known.borrow-next.new = grind_qf only (known.next.ensures.value, known.in-Some-next.is) in
+    let more = text_last (λ l. In l (Texts known.args.new.now)) (λ l. In l e) inv.0 w in
+    ( inv.0 ++ (w ∷ [])
+    , seen inv.0 known.borrow-next.new w ∙ ap (λ r. inv.0 ++ r) (sym next) ∙ inv.1
+    , elim known.after-if-not-contains.branch [
+        | inl way ↦ rw way.back-is
+            (members_inserted (λ s. s.now) (λ l. record { now = l }) (λ l. refl) known.loop-l.back way.borrow-insert.new w.text
+              inv.2 way.insert.ensures.value.1 (λ l. if_so (more l) (way.is_in.ensures.value.0 way.if-is_in.is)))
+        | inr way ↦ rw way.back-is
+            (members_same (λ s. s.now) (λ l. record { now = l }) (λ l. refl) known.loop-l.back inv.2
+              (λ l. elim way.not-then-not-contains.branch [
+                | inl w2 ↦ if_had {P = λ l. In l (Texts known.args.new.now) ⊎ (In l (Texts inv.0) × In l e)} (more l) ((inv.2.1 w.text.now).0 (sym known.contains.ensures.value ∙ w2.if-not-contains.is))
+                | inr w2 ↦ if_not (more l) (λ i. false≢true (sym w2.if-is_in.is ∙ w2.is_in.ensures.value.1 i))
+              ]))
+      ] )
+
+-- One more line the change had put in: the edit took it out, the file has it, or someone else took
+-- it out.
+pub folded-loop-l-in-Some-preserved {𝓁} : folded-loop-l-in-Some-preserved-goal {𝓁}
+folded-loop-l-in-Some-preserved known =
+    let inv = known.loop-l-in-Some.invariant in
+    let w = known.in-Some-next-2.field-0.now in
+    let e = known.in-Some.field-0 in
+    let gone = known.args.gone.now in
+    let next : known.loop-l-in-Some.l-iterator ≡ w ∷ known.borrow-next-in-Some.new = grind_qf only (known.next-in-Some.ensures.value, known.in-Some-next-2.is) in
+    let more = text_last (λ l. In l (Texts gone)) (λ l. In l e.now → ⊥) inv.0 w in
+    let whose = theirs_last (λ e. e.now) inv.0 gone e w in
+    let took = known.texts-3.ensures.value.1 w.text.now in
+    ( inv.0 ++ (w ∷ [])
+    , seen inv.0 known.borrow-next-in-Some.new w ∙ ap (λ r. inv.0 ++ r) (sym next) ∙ inv.1
+    , elim known.after-if-not-contains-in-Some.branch [
+        | inl way ↦ rw way.lost-is
+            (members_inserted (λ s. s.now) (λ l. record { now = l }) (λ l. refl) known.loop-l-in-Some.lost way.borrow-insert-then-not-is_in.new w.text
+              inv.2 way.insert-then-not-is_in.ensures.value.1
+              (λ l. if_so (more l) (λ i. false≢true (sym way.if-not-is_in.is ∙ way.is_in-then-not-contains.ensures.value.1 i))))
+        | inr way ↦ rw way.lost-is
+            (members_same (λ s. s.now) (λ l. record { now = l }) (λ l. refl) known.loop-l-in-Some.lost inv.2
+              (λ l. elim way.not-then-not-contains-in-Some.branch [
+                | inl w2 ↦ if_had {P = λ l. In l (Texts gone) ⊎ (In l (Texts inv.0) × (In l e.now → ⊥))} (more l) (inl (took.0 (sym known.contains-in-Some.ensures.value ∙ w2.if-not-contains-in-Some.is)))
+                | inr w2 ↦ if_not (more l) (λ n. n (w2.is_in-then-not-contains.ensures.value.0 w2.if-not-is_in.is))
+              ]))
+      ]
+    , elim known.after-if-not-contains-in-Some.branch [
+        | inl way ↦ rw way.theirs-is
+            (members_inserted (λ s. s.now) (λ l. record { now = l }) (λ l. refl) known.loop-l-in-Some.theirs way.borrow-insert-then-not-is_in-2.new w.about
+              inv.3 way.insert-then-not-is_in-2.ensures.value.1
+              (λ l. if_so (whose l)
+                ( λ i. false≢true (sym way.if-not-contains-in-Some.is ∙ known.contains-in-Some.ensures.value ∙ took.1 i)
+                , λ i. false≢true (sym way.if-not-is_in.is ∙ way.is_in-then-not-contains.ensures.value.1 i) )))
+        | inr way ↦ rw way.theirs-is
+            (members_same (λ s. s.now) (λ l. record { now = l }) (λ l. refl) known.loop-l-in-Some.theirs inv.3
+              (λ l. elim way.not-then-not-contains-in-Some.branch [
+                | inl w2 ↦ if_not (whose l) (λ n. n.0 (took.0 (sym known.contains-in-Some.ensures.value ∙ w2.if-not-contains-in-Some.is)))
+                | inr w2 ↦ if_not (whose l) (λ n. n.1 (w2.is_in-then-not-contains.ensures.value.0 w2.if-not-is_in.is))
+              ]))
+      ] )
+
+-- Both sides are put together from what the sets hold.
+pub folded-returns {𝓁} : folded-returns-goal {𝓁}
+folded-returns known =
+    let removed = known.args.removed.now in
+    let added = known.args.added.now in
+    let gone = known.args.gone.now in
+    let new = known.args.new.now in
+    let sets = known.after-match-exports in
+    let built = assembled (λ s. s.now) (λ e. e.now) removed added gone new known.args.exports
+        known.texts.result known.texts-2.result sets.back sets.lost sets.theirs known.new-2.result (known.side.result, known.side-2.result)
+        known.texts.ensures.value known.texts-2.ensures.value in
+    let empty : (l : List ℕ) → Has (λ s. s.now) known.new-2.result l → ⊥ = λ l h. grind_qf only (known.new-2.ensures.value, h) in
+    elim sets.branch [
+      | inl way ↦
+          let e = way.in-Some.field-0 in
+          let left : way.loop-l.l-iterator ≡ [] = grind_qf only (way.next.ensures.value, way.in-None-next.is) in
+          let left-2 : way.loop-l-in-Some.l-iterator ≡ [] = grind_qf only (way.next-in-Some.ensures.value, way.in-None-next-2.is) in
+          let all = seen_all way.loop-l.invariant.0 way.loop-l.l-iterator removed way.loop-l.invariant.1 left in
+          let all-2 = seen_all way.loop-l-in-Some.invariant.0 way.loop-l-in-Some.l-iterator added way.loop-l-in-Some.invariant.1 left-2 in
+          built
+            (λ l r. rw (way.in-Some.is, way.back-is)
+              ( let b = way.loop-l.invariant.2.1 l in
+                ( λ n. (λ i. n (b.1 (inl i)), λ i. n (b.1 (inr (subst (λ d. In l (Texts d)) (sym all) r, i))))
+                , λ n h. elim (b.0 h) [ inl i ↦ n.0 i | inr k ↦ n.1 k.1 ] ) ))
+            (λ l a. rw (way.in-Some.is, way.lost-is)
+              ( let b = way.loop-l-in-Some.invariant.2.1 l in
+                ( λ n. ( λ i. n (b.1 (inl i))
+                       , elim (in_or_not l e.now) [ inl i ↦ i | inr m ↦ absurd (n (b.1 (inr (subst (λ d. In l (Texts d)) (sym all-2) a, m)))) ] )
+                , λ n h. elim (b.0 h) [ inl i ↦ n.0 i | inr k ↦ k.1 n.1 ] ) ))
+            (λ l. rw (way.in-Some.is, way.theirs-is)
+              (subst (λ d. Has (λ s. s.now) way.loop-l-in-Some.theirs l ↔ Theirs (λ e. e.now) d gone (Some e) l) all-2 (way.loop-l-in-Some.invariant.3.1 l)))
+            empty known.side.ensures.value known.side-2.ensures.value
+      | inr way ↦
+          built
+            (λ l r. rw (way.in-None.is, way.back-is)
+              ( let b = known.texts-4.ensures.value.1 l in
+                (λ n. (λ i. n (b.1 i), tt), λ n h. n.0 (b.0 h)) ))
+            (λ l a. rw (way.in-None.is, way.lost-is)
+              ( let b = known.texts-5.ensures.value.1 l in
+                (λ n. (λ i. n (b.1 i), tt), λ n h. n.0 (b.0 h)) ))
+            (λ l. rw (way.in-None.is, way.theirs-is)
+              (λ h. absurd (grind_qf only (known.new.ensures.value, h)), λ t. absurd t.4))
+            empty known.side.ensures.value known.side-2.ensures.value
+    ]
+
+-- ---- What an agent is told
+
+equal_bools : (a b : Bool) → beq a b ≡ true → a ≡ b
+equal_bools true true e = refl
+equal_bools true false e = absurd (false≢true e)
+equal_bools false true e = absurd (false≢true e)
+equal_bools false false e = refl
+
+unequal_bools : (a b : Bool) → beq a b ≡ false → a ≡ b → ⊥
+unequal_bools true true e s = false≢true (sym e)
+unequal_bools true false e s = false≢true (sym s)
+unequal_bools false true e s = false≢true s
+unequal_bools false false e s = false≢true (sym e)
+
+-- One more line: the copy has it, as asked for, or not.
+pub those-loop-l-preserved {𝓁} : those-loop-l-preserved-goal {𝓁}
+those-loop-l-preserved known =
+    let inv = known.loop-l.invariant in
+    let w = known.in-Some.field-0.now in
+    let next : known.loop-l.l-iterator ≡ w ∷ known.borrow-next.new = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+    ( inv.0 ++ (w ∷ [])
+    , seen inv.0 known.borrow-next.new w ∙ ap (λ r. inv.0 ++ r) (sym next) ∙ inv.1
+    , elim known.if-contains-has.branch [
+        | inl way ↦ rw (way.out-is, way.push.ensures.value) 
+            (picked (λ s. s.now) inv.0 known.loop-l.out w known.args.copy.now known.args.has inv.2
+              (sym known.contains.ensures.value ∙ equal_bools known.contains.result known.args.has way.if-contains-has.is))
+        | inr way ↦ rw way.out-is
+            (passed_over (λ s. s.now) inv.0 known.loop-l.out w known.args.copy.now known.args.has inv.2
+              (λ e. unequal_bools known.contains.result known.args.has way.if-contains-has.is (known.contains.ensures.value ∙ e)))
+      ] )
+
+pub those-returns {𝓁} : those-returns-goal {𝓁}
+those-returns known =
+    let inv = known.loop-l.invariant in
+    let left : known.loop-l.l-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+    subst (λ d. Those (λ s. s.now) d known.args.copy.now known.args.has known.loop-l.out) (seen_all inv.0 known.loop-l.l-iterator known.args.lines.now inv.1 left) inv.2
+
+-- The changed copy lacks a new line, or has an old one.
+pub told-returns-then-not-is_empty {𝓁} : told-returns-then-not-is_empty-goal {𝓁}
+told-returns-then-not-is_empty known =
+    let gone = known.args.gone.now in
+    let new = known.args.new.now in
+    let now = known.in-Some.field-0 in
+    rw (known.in-Some.is, known.new.ensures.value, known.new-then-not-is_empty.ensures.value)
+      (silent (λ s. s.now) (λ c. c.now) gone new (Some now) known.args.mine known.args.past.now known.args.heard.now known.args.has known.args.there
+        (λ st. elim known.after-if-not-is_empty-in-Some.branch [
+          | inl way ↦
+              let k = lacks_one (λ s. s.now) new known.those.result now.now known.those.ensures.value (sym known.is_empty.ensures.value ∙ way.if-not-is_empty.is) in
+              k.2 (st.0 k.0 k.1)
+          | inr way ↦
+              let k = has_one (λ s. s.now) gone way.those-else-not-is_empty.result now.now way.those-else-not-is_empty.ensures.value
+                  (sym way.is_empty-else-not-is_empty.ensures.value ∙ way.if-not-is_empty-else-not-is_empty.is) in
+              st.1 k.0 k.1 k.2
+        ]))
+
+-- One of the new lines is a past one, and each of the others is in the agent's copy.
+pub told-returns-then-is_empty {𝓁} : told-returns-then-is_empty-goal {𝓁}
+told-returns-then-is_empty known =
+    let gone = known.args.gone.now in
+    let new = known.args.new.now in
+    let mine = known.in-Some-mine.field-0 in
+    let past = known.args.past.now in
+    let kept = known.those-then-not-is_empty.result in
+    let read : known.deref.result.now ≡ kept = grind_qf only (known.deref.ensures.value) in
+    let one = has_one (λ s. s.now) new known.those-2.result past known.those-2.ensures.value (sym known.is_empty-2.ensures.value ∙ known.if-not-is_empty-2.is) in
+    let others = has_all (λ s. s.now) known.deref.result.now known.those-then-not-is_empty-2.result mine.now known.those-then-not-is_empty-2.ensures.value
+        (sym known.is_empty-then-not-is_empty.ensures.value ∙ known.if-is_empty.is) in
+    rw (known.in-Some-mine.is, known.new-then-is_empty.ensures.value, known.new-then-is_empty-2.ensures.value)
+      (moved_on (λ s. s.now) (λ c. c.now) gone new known.args.now mine past known.args.heard.now known.args.has known.args.there
+        ( one
+        , λ l i. elim (answer (has_text l past)) [
+            | inl y ↦ inl y
+            | inr n ↦ inr (others l (subst (λ ls. In l (map (λ s. s.now) ls)) (sym read) ((known.those-then-not-is_empty.ensures.value l).1 (i, n))))
+          ] ))
+
+-- What the agent's copy lacks of the new lines, and which old ones it loses.
+pub told-returns {𝓁} : told-returns-goal {𝓁}
+told-returns known =
+    let gone = known.args.gone.now in
+    let new = known.args.new.now in
+    let mine = known.in-Some-mine.field-0 in
+    let past = known.args.past.now in
+    let heard = known.args.heard.now in
+    let there = known.args.there in
+    let lacks = known.those-lacks.result in
+    let st : Stands (λ c. c.now) (map (λ s. s.now) gone) (map (λ s. s.now) new) known.args.now = elim known.after-match-now.branch [
+          | inl way ↦ rw way.in-Some.is
+              ( has_all (λ s. s.now) new way.those.result way.in-Some.field-0.now way.those.ensures.value (sym way.is_empty.ensures.value ∙ way.if-not-is_empty.is)
+              , has_none (λ s. s.now) gone way.those-else-not-is_empty.result way.in-Some.field-0.now way.those-else-not-is_empty.ensures.value
+                  (sym way.is_empty-else-not-is_empty.ensures.value ∙ way.if-not-is_empty-else-not-is_empty.is) )
+          | inr way ↦ rw way.in-None.is tt
+        ] in
+    let not_ahead : Ahead (map (λ s. s.now) new) past mine.now → ⊥ = λ a. elim known.not-then-not-is_empty-2.branch [
+          | inl way ↦ has_none (λ s. s.now) new known.those-2.result past known.those-2.ensures.value (sym known.is_empty-2.ensures.value ∙ way.if-not-is_empty-2.is) a.0.0 a.0.1 a.0.2
+          | inr way ↦
+              let read : way.deref.result.now ≡ way.those-then-not-is_empty.result = grind_qf only (way.deref.ensures.value) in
+              let k = lacks_one (λ s. s.now) way.deref.result.now way.those-then-not-is_empty-2.result mine.now way.those-then-not-is_empty-2.ensures.value
+                  (sym way.is_empty-then-not-is_empty.ensures.value ∙ way.if-is_empty.is) in
+              let o = (way.those-then-not-is_empty.ensures.value k.0).0 (subst (λ ls. In k.0 (map (λ s. s.now) ls)) read k.1) in
+              elim (a.1 k.0 o.0) [ inl p ↦ false≢true (sym o.1 ∙ p) | inr m ↦ k.2 m ]
+        ] in
+    let its_own : known.args.has ≡ true → Those (λ s. s.now) gone mine.now true known.those-lost.result = λ e. elim known.if-has.branch [
+          | inl way ↦ subst (λ v. Those (λ s. s.now) gone v.now true known.those-lost.result) way.value-is known.those-lost.ensures.value
+          | inr way ↦ absurd (false≢true (sym way.if-has.is ∙ e))
+        ] in
+    let heard_of : known.args.has ≡ false → Those (λ s. s.now) gone heard true known.those-lost.result = λ e. elim known.if-has.branch [
+          | inl way ↦ absurd (false≢true (sym e ∙ way.if-has.is))
+          | inr way ↦ subst (λ v. Those (λ s. s.now) gone v.now true known.those-lost.result) way.value-is known.those-lost.ensures.value
+        ] in
+    let old : (l : List ℕ) → In l (map (λ s. s.now) known.after-if-has.lost)
+        ↔ (In l (map (λ s. s.now) gone) × Loses (map (λ s. s.now) gone) (map (λ s. s.now) new) mine.now heard known.args.has there l) =
+      λ l. elim known.after-if-has.branch [
+        | inl way ↦
+            let none_of_it = has_none (λ s. s.now) gone known.those-lost.result mine.now (its_own way.if-has-2.is)
+                (sym way.is_empty-then-has.ensures.value ∙ way.if-is_empty-then-has.is) in
+            let all : way.to_vec-lost.result ≡ gone = all_equal (λ x y e. e) gone way.to_vec-lost.result way.to_vec-lost.ensures.value in
+            let not_new : HasNew (map (λ s. s.now) new) mine.now there → ⊥ = λ h.
+                elim way.not-then-not-is_empty-then-is_empty.branch [
+                  | inl w2 ↦ elim way.not-then-is_empty.branch [
+                      | inl w3 ↦ false≢true (sym w3.if-is_empty-then-is_empty.is ∙ way.is_empty-then-is_empty.ensures.value ∙ sym way.is_empty-else-is_empty.ensures.value ∙ w2.if-not-is_empty-else-is_empty.is)
+                      | inr w3 ↦ false≢true (sym w3.if-there.is ∙ h.1 (is_none (λ s. s.now) new (sym way.is_empty-then-is_empty.ensures.value ∙ w3.if-is_empty-then-is_empty.is)))
+                    ]
+                  | inr w2 ↦
+                      let k = lacks_one (λ s. s.now) new lacks mine.now known.those-lacks.ensures.value (sym w2.is_empty-then-not-is_empty-2.ensures.value ∙ w2.if-is_empty-then-not-is_empty.is) in
+                      k.2 (h.0 k.0 k.1)
+                ] in
+            rw (way.lost-is, all, way.if-has-2.is) (λ i. (i, inr (none_of_it, not_new)), λ k. k.0)
+        | inr way ↦ elim way.not-then-has.branch [
+            | inl w2 ↦ rw (way.lost-is, w2.if-has-2.is) (heard_of w2.if-has-2.is l)
+            | inr w2 ↦
+                let picked_out = its_own w2.if-has-2.is in
+                let one = has_one (λ s. s.now) gone known.those-lost.result mine.now picked_out (sym w2.is_empty-then-has.ensures.value ∙ w2.if-is_empty-then-has.is) in
+                rw (way.lost-is, w2.if-has-2.is)
+                  ( λ i. let k = (picked_out l).0 i in (k.0, inl k.1)
+                  , λ k. elim k.1 [ inl y ↦ (picked_out l).1 (k.0, y) | inr w ↦ absurd (w.0 one.0 one.1 one.2) ] )
+          ]
+      ] in
+    rw known.in-Some-mine.is
+      (tells (λ s. s.now) (λ c. c.now) gone new known.args.now mine past heard known.args.has there known.after-if-has.lost lacks st not_ahead old known.those-lacks.ensures.value)

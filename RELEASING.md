@@ -46,6 +46,15 @@ On a branch from `dev`, merged into `dev` by a pull request like any change:
    on x86-64 Linux, so this step can't run on a Mac or on GitHub's standard runners.
    `tools/check-proved.sh` tells you, on any machine, whether it is needed.
 3. **A new event shape** needs a new recorded log ([testdata/replay/README.md](testdata/replay/README.md)).
+4. **The load tests**, alone and through a server, compared with the last release's build:
+
+   ```sh
+   state bench swarm --agents 100 --minutes 1 --pace 2             # one daemon
+   state bench swarm --agents 100 --minutes 1 --pace 2 --edges 4   # a server and four machines
+   ```
+
+   No RPC errors, and `rpc:claim.acquire` in single milliseconds at the median. (Before 0.4.0 one
+   lookup made it 137 ms, only with a server, and no other test noticed.)
 
 ## 2. Open the pull request from `dev` into `main`
 
@@ -84,8 +93,8 @@ Actions → Variables), and in the `production` environment, which can require a
 | `GCP_IMAGE` | the image path without a tag, e.g. `europe-west4-docker.pkg.dev/<project>/state/state` |
 | `STATE_PUBLIC_URL` | the server's URL, for the health check |
 
-Until they are set, a release publishes the binaries and the hosted server is updated by hand, as
-before.
+Until they are set, a release publishes the binaries and the hosted server is updated by hand:
+the commands are in [docs/self-host.md](docs/self-host.md#upgrading).
 
 ## Moving to a newer Rattle
 

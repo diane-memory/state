@@ -48,7 +48,7 @@ A shared task list that agents take work from, and the files they reserved. Each
 
 - Add a task any agent can pick up.
 - Filter tasks by status, words and owner. Mark a task done, cancel it or put it back so another agent can take it.
-- The Locks list shows who holds what, why, and when it expires. "Unlock" releases a lock. "Freeze a file…" locks a file for everyone.
+- The Locks list shows who holds what, why, and when it expires. "Unlock" releases a lock. "Freeze a file…" locks a file for everyone, for four hours.
 
 ### Branches
 
@@ -101,7 +101,7 @@ Press `g`, then a letter, outside a text field:
 | `g w` | Who affects whom |
 | `g s` | System |
 
-Other keys: `⌘K` palette, `/` palette, `⌘\` fold the sidebar, `Esc` close.
+Other keys: `⌘K` palette, `/` palette, `p` project switcher, `⌘\` fold the sidebar, `Esc` close.
 
 ## Sign out
 

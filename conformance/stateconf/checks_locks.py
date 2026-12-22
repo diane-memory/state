@@ -95,6 +95,10 @@ def a_session_family_shares_its_claims(srv):
     expect(sub.claim(res)["granted"], "a subagent was kept out by its parent's claim")
     other = srv.agent()
     expect(other.claim(res)["granted"] is False, "another family got in beside a family's claims")
+    theirs = srv.agent(parent=other, sub=srv.uniq("sub"))
+    theirs.claim(res)
+    waits = [w for c in claims_on(srv, [res]) for w in c.get("waiters", {})]
+    expect(theirs.id in waits, f"a subagent's wait is not its own: {waits}")
     mine = [c["id"] for c in claims_on(srv, [res]) if c["agent"] == a.id]
     before = srv.version()
     r = a.claim(res)
@@ -102,7 +106,7 @@ def a_session_family_shares_its_claims(srv):
     evs = [e["body"] for e in srv.events_since(before) if e["body"]["type"] in ("claim_released", "claim_acquired")]
     expect([(b["type"], b.get("id"), b.get("reason")) for b in evs[:-1]] == [("claim_released", i, "renewed") for i in mine] and evs[-1]["type"] == "claim_acquired", f"a second claim by the same agent on {res}: {evs}")
     held = claims_on(srv, [res])
-    expect(sorted(c["agent"] for c in held) == sorted([a.id, sub.id]), f"claims on {res}: {held}")
+    expect([c["agent"] for c in held] == [a.id], f"a family holds one claim, its session's, on {res}: {held}")
 
 
 @check("LOCK-1", "M-CLAIM-1")
@@ -128,6 +132,19 @@ def code_files_inform_and_serial_files_bind(srv):
         expect(a.claim(res)["granted"], f"claim {path}")
         r = b.claim(res)
         expect(r["granted"] is False, f"{path} is serial but was granted twice: {r}")
+
+
+@check("RES-5")
+def a_migration_number_is_one_resource(srv):
+    a, b = srv.agent(), srv.agent()
+    m = f"file:{srv.uniq('repo')}/db/migrations/"
+    expect(a.claim(m + "0004")["granted"], "claim a number")
+    for name in ["0004_cents.sql", "0004-cents.js", "0004.sql", "0004", "0004*", "0004_init/migration.sql"]:
+        expect(b.claim(m + name)["granted"] is False, f"{name} was granted beside 0004")
+    for name in ["0005_cents.sql", "00045_x.sql", "2024-01-02_a.sql", "2024-01-02_b.sql"]:
+        expect(b.claim(m + name)["granted"], f"{name} was refused beside 0004")
+    expect(a.claim(m + "2024-01-02_c.sql")["granted"], "a date alone was taken for a number")
+    expect(srv.ok("claim.release", {"resources": [m + "0004_cents.sql"]}, a)["released"] == 1, "the number was not released by the file's name")
 
 
 @check("M-CLAIM-4", "M-CLAIM-5")

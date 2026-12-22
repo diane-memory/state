@@ -124,9 +124,10 @@ impl std::ops::Deref for LockTable {
     }
 }
 
-/// A claim of the table, as the check sees it, with its holder's session family.
+/// A claim of the table, as the check sees it, with its holder's session family. The check
+/// compares a migration by its number (`model::lock_key`).
 pub fn held<'a>(c: &'a Claim, family: &'a str) -> Held<'a> {
-    Held { family, resource: &c.resource, mode: &c.mode, serial: crate::model::serial(&c.resource), operator: crate::reactor::is_operator(&c.agent), expires: c.expires }
+    Held { family, resource: crate::model::lock_key(&c.resource), mode: &c.mode, serial: crate::model::serial(&c.resource), operator: crate::reactor::is_operator(&c.agent), expires: c.expires }
 }
 
 impl LockTable {

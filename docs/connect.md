@@ -38,7 +38,7 @@ One `state` binary works in three roles:
 
 ### Speed
 
-Measured on an M-series machine with everything on one host and Postgres 17.
+Measured before release 0.1.0 on an M-series machine with everything on one host and Postgres 17.
 
 | | |
 |---|---|
@@ -159,15 +159,18 @@ for the tools agents get.
 
 A project is a git repository. Its id is the same on all machines and does not depend on the
 folder name: `<name>~<hash>`, where the hash is taken from the normalized `origin`
-(`git@github.com:org/shop.git` and `https://github.com/org/shop` → `github.com/org/shop`), and
-without a remote, from the first commit. Two different `app` repositories from different
+(`git@github.com:org/shop.git` and `https://github.com/org/shop` → `github.com/org/shop`; ssh host
+aliases, git's `insteadOf`, `www.` and `ssh.github.com:443` are seen through, but a full domain name stays what
+it is, whatever address or mirror one machine reaches it by; a single remote with
+another name counts as `origin`), and without a remote, from the first commit. `state up` prints the id
+and the remote it stands for, to compare two machines. A fork is a project of its own. Two different `app` repositories from different
 organizations will not merge, and clones of one repository in different folders will match. The
 same id decides which workspace a repository's agents coordinate in (see
 [One machine, several workspaces](#one-machine-several-workspaces)).
 
-A workspace is a team and its projects. Links between projects are kept: if the frontend in one
-repository calls `/api/auth/login` and the backend from another repository serves it, a change to
-the backend API reaches the frontend agent. Completely unrelated projects are better kept in
+A workspace is a team and its projects. Which code uses which is read within one repository: that a
+frontend in one calls a backend in another, State does not see by itself. An agent can say it with
+`state_link`, and then hears of the backend file's changes. Completely unrelated projects are better kept in
 different workspaces; they also coexist in one, and the dashboard gets a project switcher.
 
 ### Git: local and on GitHub
@@ -193,6 +196,17 @@ not commit, push or pull and does not touch branches.
   into main" and open PRs are visible without a fetch on the machines, and a link between an
   agent's branch and a PR.
 
+**Joining again.** A machine that joins with a new token (the old one was lost, revoked or expired)
+keeps its name when the new token was made for the same name and person: `state join` shows the
+server the old token, which stops working. Its open sessions, their locks and what waits in the
+outbox stay its own. Without the old token (after `state logout`, or on another machine) the server
+gives it a name of its own ("laptop-2"), and a session that goes on there is an agent of its own.
+
+**Cut off.** After 40 s without the server (it is down, the line is dead, the token was revoked) the
+machine works from its copy: pauses, freezes and locks it knew still hold, also after a restart. Agents
+are told, at their next prompt or step and in `state_sync` and `state_overview`, that what the others do
+is unknown for now, and `state status` shows it. What they do waits in the outbox, up to 20,000 steps.
+
 ## Edge reliability
 
 Everything the edge sends to the cloud first goes into an on-disk outbox (SQLite in its data
@@ -201,4 +215,5 @@ from it only after the cloud confirms. The cloud confirms only what it has alrea
 its log. After a crash or restart the edge first resends the remainder, and batch numbers are not
 reused (they are idempotency keys in the cloud). This is checked by `demo/outbox_kill_test.sh`:
 the cloud is down, the edge accepts hooks, the edge is killed with SIGKILL, and after it comes
-back every step arrived exactly once. Hook latency did not change: 0.13 ms p50.
+back every step arrived exactly once. When the cloud cannot store a step or another server is taking over,
+it says so (503) and the edge keeps the step and sends it again.

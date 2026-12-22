@@ -114,8 +114,27 @@ works on any VM.
 Build or pull the new image and replace the container, keeping the volume (or the same
 `DATABASE_URL`). On a stop signal the server saves snapshots of the open workspaces, then exits;
 the container uses `tini` so that signal arrives. If two instances overlap during the swap, the
-epoch fence stops the old writer instead of forking the log. On the single VM: build the image,
-change the `state-image` metadata, restart the VM.
+epoch fence stops the old writer instead of forking the log. With Compose:
+`docker compose up -d --build`.
+
+On the single VM, from any machine with Docker and `gcloud`, in a checkout of the release
+(`--platform` matters on a Mac: the VM runs x86-64):
+
+```bash
+IMAGE=europe-west4-docker.pkg.dev/PROJECT/state/state:v0.4.0
+mkdir -p dist && docker build --platform linux/amd64 -t "$IMAGE" . && docker push "$IMAGE"
+gcloud compute instances add-metadata INSTANCE --zone ZONE --project PROJECT --metadata state-image="$IMAGE"
+gcloud compute instances reset INSTANCE --zone ZONE --project PROJECT
+```
+
+The old container answers until the new image is there. `release` in the health answer says which version runs:
+
+```bash
+curl -s https://state.example.com/healthz
+```
+
+Machines may be upgraded before or after the server. What sessions that ended more than 7 days ago
+left behind leaves the working state (the log keeps it); `STATE_KEEP_DAYS` changes that.
 
 ## Backups
 

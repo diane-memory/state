@@ -399,7 +399,9 @@ fn real_looking(r: &mut Rand) -> String {
 #[test]
 fn redact_hides_at_least_what_the_regular_expressions_hid() {
     let mut r = Rand(0xd1ff_5ec2);
-    let n: usize = std::env::var("STATE_DIFF_N").ok().and_then(|v| v.parse().ok()).unwrap_or(60_000);
+    // (all of them take 15 s in a debug build; CI tests a release build)
+    let all = if cfg!(debug_assertions) { 10_000 } else { 60_000 };
+    let n: usize = std::env::var("STATE_DIFF_N").ok().and_then(|v| v.parse().ok()).unwrap_or(all);
     // per generator: inputs, inputs that differ, inputs where the scanner keeps a byte they hid
     let mut seen = std::collections::BTreeMap::<&str, (usize, usize, usize)>::new();
     let show = std::env::var("STATE_SHOW_DIFF").is_ok();
@@ -601,4 +603,28 @@ fn keys_after_letters_beyond_ascii_are_hidden() {
         assert!(old::old_redact(text).contains(key), "{text:?}");
         assert!(!redact(text).contains(key), "{text:?}");
     }
+}
+/// A signature keeps its types, also of fields called password; only a value written into it goes.
+#[test]
+fn a_key_in_a_signature_is_redacted_and_its_types_are_not() {
+    let same = ["export interface LoginRequest { email: string; password: string; token?: string; apiKey: ApiKey }", "pub fn login(password: &str, token: Option<String>) -> Result<Session>", "export type Mode = 'dark' | 'light'", "def f(sep=', ', mode=\"it's\")", "fn f<'a>(x: &'a str)"];
+    for s in same {
+        assert_eq!(crate::secrets::redact_signature(s), s);
+    }
+    let key = format!("sk_live_{}", "a1B2c3D4".repeat(4));
+    let gone = [
+        (format!("export function charge(n: number, key = '{key}')"), "export function charge(n: number, key = '[redacted]')"),
+        (format!("export type T = '{key}' | 'x'"), "export type T = '[redacted]' | 'x'"),
+        ("def f(a, password='hunter2-hunter2', b=1)".into(), "def f(a, password='[redacted]', b=1)"),
+        ("function f(q = 'it\\'s', password = 'hunter2-hunter2')".into(), "function f(q = 'it\\'s', password = '[redacted]')"),
+        ("def f(secret: str = \"abcdefgh1\")".into(), "def f(secret: str = \"[redacted]\")"),
+        ("answer GET /me: { id: 'u1', password: 'hunter2-hunter2' }".into(), "answer GET /me: { id: 'u1', password: '[redacted]' }"),
+        ("answer GET /me: {\"api_key\": \"hunter2-hunter2\", \"kind\": \"hunter2-hunter2\"}".into(), "answer GET /me: {\"api_key\": \"[redacted]\", \"kind\": \"hunter2-hunter2\"}"),
+    ];
+    for (s, want) in gone {
+        assert_eq!(crate::secrets::redact_signature(&s), want);
+    }
+    // a long answer is cut, maybe inside a key
+    let cut = crate::secrets::redact_signature(&format!("answer GET /me: {{ id: '1', key: '{}… #12ab", &key[..30]));
+    assert_eq!(cut, "answer GET /me: { id: '1', key: '[redacted]… #12ab");
 }

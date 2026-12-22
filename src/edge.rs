@@ -9,17 +9,18 @@
 //!   * the code index is shipped once per worktree as a manifest of content hashes; the cloud asks
 //!     only for the files it has not seen (shared across machines with the same files).
 //! The cloud runs the coordination logic for every machine and is the only place where claims are
-//! decided; the edge proxies those requests and waits for the answer.
+//! decided; the edge proxies those requests and waits for the answer. What it takes from an edge is
+//! in `intake.rs`.
 
 use crate::engine::Engine;
 use crate::git::GitInfo;
-use crate::index::FileInfo;
+use crate::analyze::FileInfo;
 use crate::model::*;
-use crate::push::Pushed;
+use crate::sync::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Condvar};
 use std::time::Duration;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -41,6 +42,12 @@ pub struct Batch {
     pub index: Vec<IndexDelta>,
     #[serde(default)]
     pub git: Vec<GitInfoAt>,
+    /// when it was queued, by this machine's clock
+    #[serde(default)]
+    pub at: Ms,
+    /// how long it waited, told to the cloud when it is sent: clocks differ, an age does not
+    #[serde(default)]
+    pub late_ms: Ms,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -49,7 +56,45 @@ pub struct GitInfoAt {
     pub info: GitInfo,
 }
 
+/// A wake-up asked longer ago than this is reported as failed, not run.
+pub const WAKE_WITHIN: Ms = 10 * 60_000;
+
+/// A link silent for this long is down.
+const CUT_OFF: Ms = 40_000;
+
+/// How long an agent's call waits for the cloud: less than its MCP server waits for this daemon
+/// (`mcp::CALL_MS`), so that the agent hears what happened from here.
+const CALL_WAIT: Duration = Duration::from_secs(4);
+
+/// Calls that add something: asked twice, they would do it twice. The others set how something stands
+/// (a lock, a pause): asked again they are decided again, since the first answer may no longer be true.
+const ADDS: &[&str] = &["task.create", "task.update", "decision.record", "memory.remember", "note.send", "agent.wake"];
+
+/// How a call that got no answer in time is reported.
+const NO_ANSWER: &str = "No answer from the team's State server";
+
+/// How one is reported that did not reach the cloud, or that something on the way (a gateway) or
+/// the server itself failed on.
+const UNREACHABLE: &str = "The team's State server cannot be reached right now";
+
 const OUTBOX_MAX: usize = 20_000;
+
+/// Most batches in one push.
+const PUSH_MAX: usize = 500;
+
+/// Whether the cloud will never take a request it answered with `e` (`Follower::post`'s error):
+/// one it cannot read, or one too big. Anything else (storage that did not confirm, another server
+/// taking over, a proxy's own error) may pass later, so the work waits.
+fn never_taken(e: &str) -> bool {
+    match e.split_once(": ") {
+        Some(("413" | "422", _)) => true,
+        Some(("400", body)) => serde_json::from_str::<Value>(body).map(|v| v["error"].as_str().unwrap_or("").starts_with(UNREADABLE)).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// How the cloud's refusal of a push it cannot read starts.
+pub const UNREADABLE: &str = "bad batches";
 
 enum StoreOp {
     Put(Batch),
@@ -86,9 +131,24 @@ fn outbox_writer(mut db: rusqlite::Connection, rx: std::sync::mpsc::Receiver<Sto
     }
 }
 
+/// The wait between two tries, longer each time.
+struct Pause(Duration);
+
+impl Pause {
+    fn new() -> Pause {
+        Pause(Duration::from_millis(200))
+    }
+
+    fn sleep(&mut self) {
+        std::thread::sleep(self.0);
+        self.0 = (self.0 * 2).min(Duration::from_secs(5));
+    }
+}
+
 pub struct Follower {
     pub upstream: String,
-    pub token: String,
+    /// replaced when the machine joins again while this daemon runs (`renew_token`)
+    token: Mutex<String>,
     /// one pooled client: connections (and TLS sessions) are reused across batches
     http: ureq::Agent,
     pub name: String,
@@ -107,14 +167,18 @@ pub struct Follower {
     pub delivered: Mutex<HashSet<String>>,
     /// (kind, cwd) → agent id this edge registered, until the replica has it
     pub local_agents: Mutex<HashMap<(String, String), String>>,
+    /// calls the cloud did not answer: (method and parameters) → (their `call_id`, when)
+    unanswered: Mutex<HashMap<String, (String, Ms)>>,
     pub connected: AtomicBool,
     pub sent: AtomicU64,
     pub dropped: AtomicU64,
-    pub replica_lag_ms: AtomicU64,
-}
-
-fn http() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(60)).max_idle_connections_per_host(4).build()
+    /// when the cloud last answered the downlink (0: not since this daemon started)
+    heard: AtomicI64,
+    started: Ms,
+    /// wake-ups up to this event have been seen to
+    woke: AtomicU64,
+    /// the cloud's last answer was that this machine's token doesn't work
+    token_refused: AtomicBool,
 }
 
 impl Follower {
@@ -122,8 +186,8 @@ impl Follower {
         // batch numbers only need to grow: start from the clock so a restart never reuses one
         Arc::new(Follower {
             upstream: upstream.trim_end_matches('/').to_string(),
-            token: token.to_string(),
-            http: http(),
+            token: Mutex::new(token.to_string()),
+            http: ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).max_idle_connections_per_host(4).build(),
             name: name.to_string(),
             out: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
@@ -136,20 +200,62 @@ impl Follower {
             recent_touch: Mutex::new(HashMap::new()),
             delivered: Mutex::new(HashSet::new()),
             local_agents: Mutex::new(HashMap::new()),
+            unanswered: Mutex::new(HashMap::new()),
             connected: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
-            replica_lag_ms: AtomicU64::new(0),
+            heard: AtomicI64::new(0),
+            started: now_ms(),
+            woke: AtomicU64::new(0),
+            token_refused: AtomicBool::new(false),
         })
     }
 
+    /// One request with this machine's token. A refused token may have been replaced meanwhile
+    /// (`state join` again): then once more with the new one.
+    fn send(&self, path: &str, body: &Value, wait: Duration) -> Result<ureq::Response, Box<ureq::Error>> {
+        let go = || {
+            let token = self.token.lock().unwrap().clone();
+            self.http.post(&format!("{}{path}", self.upstream)).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").timeout(wait).send_json(body)
+        };
+        let r = match go() {
+            Err(ureq::Error::Status(401, _)) if self.renew_token() => go(),
+            r => r,
+        };
+        if matches!(&r, Ok(_) | Err(ureq::Error::Status(..))) {
+            self.token_refused.store(matches!(&r, Err(ureq::Error::Status(401, _))), Relaxed);
+        }
+        r.map_err(Box::new)
+    }
+
+    /// What an agent has to know when this machine is cut off from the team: what it sees of the
+    /// others is old. None while the link is up (an idle one answers every 25 s).
+    pub fn cut_off(&self) -> Option<String> {
+        if self.token_refused.load(Relaxed) {
+            return Some("The team's State server no longer accepts this machine's token (revoked or expired): the team doesn't see this work, and what the others do is unknown here. Tell your human: `state join` with a new link brings the machine back, with everything it did meanwhile.".into());
+        }
+        let heard = self.heard.load(Relaxed);
+        let away = now_ms() - if heard > 0 { heard } else { self.started };
+        (away > CUT_OFF).then(|| {
+            let min = (away / 60_000).max(1);
+            let since = if heard > 0 { format!("for {min} min") } else { format!("since State started here {min} min ago") };
+            format!("This machine has had no contact with the team's State server {since}: locks, changes and messages of the others after that are unknown here. What you do is recorded and reaches them when the server answers again.")
+        })
+    }
+
+    /// Take the token the config has for this workspace now, if it is another one for the same name.
+    fn renew_token(&self) -> bool {
+        let Some(c) = crate::hub::Config::load_checked().ok().and_then(|c| c.workspaces.get(&self.upstream).cloned()) else { return false };
+        let mut t = self.token.lock().unwrap();
+        let new = c.name == self.name && c.token != *t;
+        if new {
+            *t = c.token;
+        }
+        new
+    }
+
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
-        let r = self
-            .http
-            .post(&format!("{}{}", self.upstream, path))
-            .set("Authorization", &format!("Bearer {}", self.token))
-            .set("X-State", "1")
-            .send_json(body.clone());
+        let r = self.send(path, body, Duration::from_secs(60)).map_err(|e| *e);
         match r {
             Ok(resp) => resp.into_json::<Value>().map_err(|e| e.to_string()),
             Err(ureq::Error::Status(code, resp)) => Err(format!("{code}: {}", resp.into_string().unwrap_or_default())),
@@ -157,10 +263,34 @@ impl Follower {
         }
     }
 
-    /// A call the cloud decides. When the cloud cannot be reached the agent is told what that
-    /// means for it, not shown a socket error; the cloud's own refusals come through as they are.
-    pub fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
-        let r = self.http.post(&format!("{}/v1/rpc", self.upstream)).set("Authorization", &format!("Bearer {}", self.token)).set("X-State", "1").send_json(json!({"method": method, "params": params}));
+    /// A call the cloud decides, for an agent that waits. One that gets no answer in `CALL_WAIT` may
+    /// have gone through all the same: asked again, one of `ADDS` goes with the same `call_id`, and
+    /// the cloud gives the first answer instead of doing it twice (spec RPC-8).
+    pub fn decide(&self, method: &str, mut params: Value) -> Result<Value, String> {
+        if !ADDS.contains(&method) {
+            return self.rpc(method, params, CALL_WAIT);
+        }
+        let what = format!("{method} {params}");
+        let now = now_ms();
+        let id = {
+            let mut open = self.unanswered.lock().unwrap();
+            open.retain(|_, (_, at)| now - *at < 10 * 60_000);
+            open.entry(what.clone()).or_insert_with(|| (crate::accounts::new_token()[3..19].to_string(), now)).0.clone()
+        };
+        params["call_id"] = json!(id);
+        let r = self.rpc(method, params, CALL_WAIT);
+        let open = matches!(&r, Err(e) if e.starts_with(NO_ANSWER) || e.starts_with(UNREACHABLE) || crate::errors::code(axum::http::StatusCode::BAD_REQUEST, e) == "unavailable");
+        if !open {
+            self.unanswered.lock().unwrap().remove(&what);
+        }
+        r
+    }
+
+    /// One call to the cloud. When it cannot be reached the agent is told what that means for it,
+    /// not shown a socket error; the cloud's own refusals come through as they are.
+    pub fn rpc(&self, method: &str, params: Value, wait: Duration) -> Result<Value, String> {
+        let asked = std::time::Instant::now();
+        let r = self.send("/v1/rpc", &json!({"method": method, "params": params}), wait).map_err(|e| *e);
         let v = match r {
             Ok(resp) => resp.into_json::<Value>().map_err(|e| e.to_string())?,
             Err(ureq::Error::Status(code, resp)) => {
@@ -169,6 +299,11 @@ impl Follower {
                     Some(e) if code < 500 => return Err(e),
                     _ => return Err(unreachable_text(&format!("it answered {code}"))),
                 }
+            }
+            // connected, and then nothing: it may be done
+            Err(ureq::Error::Transport(t)) if t.kind() == ureq::ErrorKind::Io => {
+                let how = if asked.elapsed() >= wait { format!("in {} s", wait.as_secs()) } else { "(the connection broke)".into() };
+                return Err(format!("{NO_ANSWER} {how}, so this may or may not have gone through. Ask for the same thing again in a moment: it is not done twice, and you get the answer. Meanwhile go on with work that needs no lock: what you do is recorded on this machine."));
             }
             Err(e) => return Err(unreachable_text(&e.to_string())),
         };
@@ -183,7 +318,7 @@ impl Follower {
     pub fn enqueue(&self, actor: &str, idem: Option<String>, mut bodies: Vec<Body>) {
         let mut index = std::mem::take(&mut *self.pending_index.lock().unwrap());
         // what this machine keeps to itself never enters the outbox
-        let w = withhold();
+        let w = crate::withhold::withhold();
         if w.any() {
             bodies.iter_mut().for_each(|b| w.body(b));
             for d in &mut index {
@@ -210,7 +345,7 @@ impl Follower {
                 }
             }
         }
-        let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: actor.to_string(), idem, bodies, index, git };
+        let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: actor.to_string(), idem, bodies, index, git, at: now, late_ms: 0 };
         let store = self.store.lock().unwrap().clone();
         if let Some(tx) = &store {
             let _ = tx.send(StoreOp::Put(batch.clone()));
@@ -224,7 +359,9 @@ impl Follower {
                     let _ = tx.send(StoreOp::Del(vec![shed.seq]));
                 }
             }
-            self.dropped.fetch_add(1, Relaxed);
+            if self.dropped.fetch_add(1, Relaxed) % 1000 == 0 {
+                eprintln!("state edge: {OUTBOX_MAX} steps wait for the cloud, no more fit: the least important (reads, folder states), then the oldest, are dropped");
+            }
         }
         q.push_back(batch);
         self.cv.notify_one();
@@ -259,6 +396,15 @@ impl Follower {
         Ok(n)
     }
 
+    /// Wait until the cloud has everything queued so far, `wait` at most: a call that follows on what
+    /// was queued must not arrive before it.
+    pub fn settle(&self, wait: Duration) {
+        let (top, until) = (self.next_seq.load(Relaxed), std::time::Instant::now() + wait);
+        while self.out.lock().unwrap().front().map(|b| b.seq < top).unwrap_or(false) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     pub fn queued(&self) -> usize {
         self.out.lock().unwrap().len()
     }
@@ -276,6 +422,12 @@ impl Follower {
             self.announce.lock().unwrap().push_back(info.clone());
             self.cv.notify_one();
         }
+    }
+
+    /// A worktree is gone; one in the same place later is announced again.
+    pub fn forget(&self, wt: &str) {
+        self.announced.lock().unwrap().remove(wt);
+        self.announce.lock().unwrap().retain(|i| i.toplevel != wt);
     }
 
     /// The overlay's view of the last time `agent` did `action` on `res` (0 if none).
@@ -307,7 +459,8 @@ impl Follower {
 
     /// Uplink: ship queued steps (and index manifests) in batches, oldest first.
     pub fn uplink(self: Arc<Self>, engine: Arc<Engine>) {
-        let mut backoff = 200u64;
+        let mut pause = Pause::new();
+        let mut most = PUSH_MAX;
         loop {
             {
                 let q = self.out.lock().unwrap();
@@ -316,96 +469,164 @@ impl Follower {
                 }
             }
             // index manifests go first: the cloud needs them to see dependencies
-            let wts: Vec<GitInfo> = self.announce.lock().unwrap().drain(..).collect();
-            for info in wts {
+            let new: Vec<GitInfo> = self.announce.lock().unwrap().drain(..).collect();
+            for info in new {
                 if let Err(e) = self.sync_index(&engine, &info) {
-                    eprintln!("state edge: index sync for {} failed: {e}", info.toplevel);
+                    if self.connected.swap(false, Relaxed) {
+                        eprintln!("state edge: index sync for {} failed, trying again until it works: {e}", info.toplevel);
+                    }
                     self.announce.lock().unwrap().push_back(info);
-                    self.connected.store(false, Relaxed);
-                    std::thread::sleep(Duration::from_millis(backoff));
-                    backoff = (backoff * 2).min(5_000);
+                    pause.sleep();
                 }
             }
             // let a burst of hook events coalesce into one request
             std::thread::sleep(Duration::from_millis(4));
-            // up to ~2 MB per request (the cloud refuses bodies over its limit)
-            let batches: Vec<Batch> = {
-                let q = self.out.lock().unwrap();
-                let mut out = Vec::new();
-                let mut bytes = 0usize;
-                for b in q.iter().take(500) {
-                    let n = serde_json::to_vec(b).map(|v| v.len()).unwrap_or(0);
-                    if !out.is_empty() && bytes + n > 2_000_000 {
-                        break;
-                    }
-                    bytes += n;
-                    out.push(b.clone());
-                }
-                out
-            };
+            let batches = self.next_push(most);
             if batches.is_empty() {
                 continue;
             }
-            let sent: HashSet<u64> = batches.iter().map(|b| b.seq).collect();
-            let forget = |me: &Self| {
-                me.out.lock().unwrap().retain(|b| !sent.contains(&b.seq));
-                if let Some(tx) = me.store.lock().unwrap().as_ref() {
-                    let _ = tx.send(StoreOp::Del(sent.iter().copied().collect()));
-                }
-            };
             match self.post("/v1/edge/push", &json!({"batches": batches})) {
-                // a request the cloud will never take (malformed, too big): drop it, keep going
-                Err(e) if e.starts_with("400") || e.starts_with("413") || e.starts_with("422") => {
-                    eprintln!("state edge: the cloud refused {} batch(es), dropping them: {}", batches.len(), e.chars().take(200).collect::<String>());
-                    self.dropped.fetch_add(batches.len() as u64, Relaxed);
-                    forget(&self);
-                }
                 Ok(r) => {
-                    let n = batches.len();
-                    forget(&self);
-                    self.sent.fetch_add(n as u64, Relaxed);
+                    self.leave_outbox(&batches);
+                    most = (most * 2).min(PUSH_MAX);
+                    pause = Pause::new();
                     self.connected.store(true, Relaxed);
-                    backoff = 200;
-                    // the cloud lost a worktree's index (restart): send it again
-                    for wt in r["result"]["need_index"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
-                        self.announced.lock().unwrap().remove(wt);
-                        if let Some(info) = engine.git_info(&engine.real(wt)) {
-                            self.announce(&info);
-                        }
-                    }
+                    self.sent.fetch_add(batches.len() as u64, Relaxed);
+                    self.pushed(&engine, &r["result"]);
+                }
+                // a request the cloud will never take: send less at a time until the one batch it
+                // is about stands alone, and drop only that one
+                Err(e) if never_taken(&e) && batches.len() > 1 => most = batches.len() / 2,
+                Err(e) if never_taken(&e) => {
+                    eprintln!("state edge: the cloud can't take a step of {}, dropping it: {}", batches[0].actor, e.chars().take(200).collect::<String>());
+                    self.dropped.fetch_add(1, Relaxed);
+                    self.leave_outbox(&batches);
                 }
                 Err(e) => {
                     if self.connected.swap(false, Relaxed) {
                         eprintln!("state edge: cloud unreachable ({e}); queueing locally");
                     }
-                    std::thread::sleep(Duration::from_millis(backoff));
-                    backoff = (backoff * 2).min(5_000);
+                    pause.sleep();
                 }
+            }
+        }
+    }
+
+    /// The oldest batches that wait, `most` of them and up to ~2 MB (the cloud refuses bodies over
+    /// its limit), each with how long it waited.
+    fn next_push(&self, most: usize) -> Vec<Batch> {
+        let q = self.out.lock().unwrap();
+        let mut out = Vec::new();
+        let mut bytes = 0usize;
+        for b in q.iter().take(most) {
+            bytes += serde_json::to_vec(b).map(|v| v.len()).unwrap_or(0);
+            if !out.is_empty() && bytes > 2_000_000 {
+                break;
+            }
+            out.push(Batch { late_ms: if b.at > 0 { (now_ms() - b.at).max(0) } else { 0 }, ..b.clone() });
+        }
+        out
+    }
+
+    fn leave_outbox(&self, batches: &[Batch]) {
+        let done: HashSet<u64> = batches.iter().map(|b| b.seq).collect();
+        self.out.lock().unwrap().retain(|b| !done.contains(&b.seq));
+        if let Some(tx) = self.store.lock().unwrap().as_ref() {
+            let _ = tx.send(StoreOp::Del(done.into_iter().collect()));
+        }
+    }
+
+    /// What the cloud said to a push it took.
+    fn pushed(&self, engine: &Engine, said: &Value) {
+        if let Some(k) = said["refused"].as_u64().filter(|k| *k > 0) {
+            eprintln!("state edge: the cloud refused {k} event(s): they are about agents or folders it does not count as this machine's (\"{}\"), or it is older than this State, or failed on them (its log says where)", self.name);
+        }
+        // the cloud lost a worktree's index (restart): send it again
+        for wt in said["need_index"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+            self.announced.lock().unwrap().remove(wt);
+            if let Some(info) = engine.git_info(&engine.real(wt)) {
+                self.announce(&info);
             }
         }
     }
 
     /// Downlink: keep the replica current (snapshot once, then every event after it).
     pub fn downlink(self: Arc<Self>, engine: Arc<Engine>, rt: tokio::runtime::Handle) {
-        'resync: loop {
-            loop {
-                match self.rpc("log.snapshot", json!({})) {
-                    Ok(v) => {
-                        if let Ok(s) = serde_json::from_value::<State>(v["state"].clone()) {
-                            // a lock table State's proved steps could not have built is not taken:
-                            // the replica then folds the cloud's log from its start
-                            engine.replace_state(s.loaded(now_ms()).unwrap_or_else(|| {
-                                eprintln!("state edge: the cloud's snapshot holds a lock table State's steps could not have built; following its log from the start");
-                                State::default()
-                            }));
-                            break;
-                        }
-                    }
-                    Err(e) => eprintln!("state edge: waiting for the cloud ({e})"),
+        loop {
+            let mut said = false;
+            while let Err(e) = self.start_over(&engine) {
+                // once, not every 2 s for a night without the server
+                if !said {
+                    eprintln!("state edge: waiting for the cloud ({e})");
+                    said = true;
                 }
                 std::thread::sleep(Duration::from_secs(2));
             }
+            self.missed_wakes(&engine, &rt);
             self.follow(&engine, &rt);
+        }
+    }
+
+    /// Take the cloud's snapshot for the replica.
+    fn start_over(&self, engine: &Engine) -> Result<(), String> {
+        let v = self.rpc("log.snapshot", json!({}), Duration::from_secs(60))?;
+        let state: State = serde_json::from_value(v["state"].clone()).map_err(|e| format!("this State cannot read its snapshot: {e}"))?;
+        // a lock table State's proved steps could not have built is not taken: the replica then
+        // folds the cloud's log from its start
+        engine.replace_state(state.loaded(now_ms()).unwrap_or_else(|| {
+            eprintln!("state edge: the cloud's snapshot holds a lock table State's steps could not have built; following its log from the start");
+            State::default()
+        }));
+        self.answered(engine, &v);
+        engine.snapshot_now();
+        Ok(())
+    }
+
+    /// The link is up; leases run by the server's clock, whatever this machine's says.
+    fn answered(&self, engine: &Engine, v: &Value) {
+        self.heard.store(now_ms(), Relaxed);
+        if let Some(theirs) = v["now"].as_i64() {
+            engine.clock.store(theirs - now_ms(), Relaxed);
+        }
+    }
+
+    /// The wake-ups asked while this machine did not listen: a snapshot holds no requests, so the
+    /// last events are read once after it.
+    fn missed_wakes(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
+        let since = engine.version().saturating_sub(2_000);
+        if let Ok(v) = self.rpc("log.after", json!({"since": since, "limit": 2_000}), Duration::from_secs(60)) {
+            let events: Vec<Event> = v["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+            self.run_wakes(engine, rt, &events);
+        }
+    }
+
+    /// Wake-ups asked of this machine's agents run here, each once, only on a person's (or a
+    /// supervisor's) word, and only soon after it: a CLI that starts by itself a day later, on a
+    /// message that is no longer true, is not what they asked for.
+    fn run_wakes(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, events: &[Event]) {
+        let prefix = crate::identities::machine(&self.name);
+        for (i, ev) in events.iter().enumerate() {
+            if self.woke.fetch_max(ev.seq, Relaxed) >= ev.seq {
+                continue;
+            }
+            for (agent, text, by) in wakes_to_start(engine, &prefix, std::slice::from_ref(ev)) {
+                // this machine answered it before it restarted
+                if events[i..].iter().any(|e| matches!(&e.body, Body::Wake { agent: a, .. } if *a == agent)) {
+                    continue;
+                }
+                let late = engine.now() - ev.ts;
+                let eng = engine.clone();
+                rt.spawn_blocking(move || {
+                    let r = if late > WAKE_WITHIN {
+                        Err(format!("its machine was not connected when you asked, {} min ago. Ask again if it still matters", late / 60_000))
+                    } else {
+                        crate::wake::wake(&eng, &agent, &text, &by).map(|_| ())
+                    };
+                    if let Err(why) = r {
+                        let _ = eng.commit(&agent, None, vec![Body::Wake { agent: agent.clone(), by: by.as_str().into(), text, phase: "failed".into(), detail: why }]);
+                    }
+                });
+            }
         }
     }
 
@@ -413,15 +634,19 @@ impl Follower {
     /// cloud restart, an event this version cannot read); then the caller starts over.
     fn follow(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
         let mut boot: Option<i64> = None;
+        let (mut saved, mut saved_at) = (engine.version(), now_ms());
         loop {
+            // the copy a restart without the cloud works from: pauses, freezes and locks still hold
+            if engine.version() != saved && now_ms() - saved_at > 60_000 {
+                engine.snapshot_now();
+                (saved, saved_at) = (engine.version(), now_ms());
+            }
             let since = engine.version();
-            let v = match self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000})) {
-                Ok(v) => v,
-                Err(_) => {
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
+            let Ok(v) = self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000}), Duration::from_secs(35)) else {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
             };
+            self.answered(engine, &v);
             let raw = v["events"].as_array().cloned().unwrap_or_default();
             let events: Vec<Event> = raw.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
             let cloud_boot = v["boot"].as_i64();
@@ -432,99 +657,20 @@ impl Follower {
                 eprintln!("state edge: replica out of line with the cloud ({}); taking a fresh snapshot", if gap { "gap" } else { "cloud restarted" });
                 return;
             }
-            if let Some(last) = events.last() {
-                self.replica_lag_ms.store((now_ms() - last.ts).max(0) as u64, Relaxed);
-            }
-            // wake-ups asked of this machine's agents run here, only on a person's (or a
-            // supervisor's) word
-            for (agent, text, by) in wakes_to_start(&engine, &crate::identities::machine(&self.name), &events) {
-                let eng = engine.clone();
-                rt.spawn(async move {
-                    let _ = tokio::task::spawn_blocking(move || crate::wake::wake(&eng, &agent, &text, &by)).await;
-                });
-            }
+            self.run_wakes(engine, rt, &events);
             engine.apply_remote(events);
-            // the replica now has what we sent: retire overlay entries older than its view
-            let cutoff = now_ms() - 120_000;
-            self.recent_touch.lock().unwrap().retain(|_, t| *t > cutoff);
-            let acked: HashSet<String> = engine.read(|s| s.notifications.values().filter(|n| n.acked).map(|n| n.id.clone()).collect());
-            self.delivered.lock().unwrap().retain(|id| !acked.contains(id));
-        }
-    }
-}
-
-// ---------------------------------------------------------------- what stays on this machine
-
-/// What this machine keeps out of the cloud (`STATE_WITHHOLD`, comma-separated, or `all`):
-/// - `goals`: the line taken from each prompt (and from a TASK.md it points to);
-/// - `plans`: the text of plan items (their count and status still go);
-/// - `commits`: commit subjects and authors (sha, branch, files and times still go);
-/// - `api`: export signatures, sent as fingerprints: other machines still learn *that* an API
-///   changed and who depends on it, not what it says.
-/// Paths, branches and the import graph always go: coordination is about them.
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Withhold {
-    pub goals: bool,
-    pub plans: bool,
-    pub commits: bool,
-    pub api: bool,
-}
-
-pub fn withhold() -> Withhold {
-    static W: std::sync::OnceLock<Withhold> = std::sync::OnceLock::new();
-    *W.get_or_init(|| Withhold::parse(&std::env::var("STATE_WITHHOLD").unwrap_or_default()))
-}
-
-impl Withhold {
-    pub fn parse(v: &str) -> Withhold {
-        let has = |k: &str| v.split([',', ' ']).any(|x| x.trim().eq_ignore_ascii_case(k) || x.trim().eq_ignore_ascii_case("all"));
-        Withhold { goals: has("goals"), plans: has("plans"), commits: has("commits"), api: has("api") }
-    }
-
-    pub fn any(&self) -> bool {
-        self.goals || self.plans || self.commits || self.api
-    }
-
-    pub fn body(&self, b: &mut Body) {
-        match b {
-            Body::Intention { text, source, plan, .. } => {
-                if self.goals && source == "prompt" && !text.is_empty() {
-                    *text = "(goal kept on its machine)".into();
-                }
-                if self.plans {
-                    for (i, p) in plan.iter_mut().enumerate() {
-                        p.text = format!("step {}", i + 1);
-                    }
-                }
-            }
-            Body::Commit { commit } if self.commits => {
-                commit.subject.clear();
-                commit.author.clear();
-            }
-            Body::WorktreeState { wt } if self.commits => wt.subject.clear(),
-            Body::Touched { file: Some(f), .. } if self.api => f.exports = f.exports.iter().map(|l| crate::index::api_line(l)).collect(),
-            Body::ContractChanged { removed, added, exports, .. } if self.api => {
-                for v in [removed, added, exports] {
-                    *v = v.iter().map(|l| crate::index::api_line(l)).collect();
-                }
-            }
-            _ => {}
+            self.retire_overlays(engine);
         }
     }
 
-    pub fn file(&self, f: &mut FileInfo) {
-        if self.api {
-            f.exports = f.exports.iter().map(|l| crate::index::api_line(l)).collect();
-        }
+    /// The replica now has what we sent: forget the overlay entries older than its view.
+    fn retire_overlays(&self, engine: &Engine) {
+        let cutoff = now_ms() - 120_000;
+        self.recent_touch.lock().unwrap().retain(|_, t| *t > cutoff);
+        let mut acked = self.delivered.lock().unwrap().clone();
+        engine.read(|s| acked.retain(|id| s.notifications.get(id).is_some_and(|n| n.acked)));
+        self.delivered.lock().unwrap().retain(|id| !acked.contains(id));
     }
-}
-
-// ---------------------------------------------------------------- cloud side
-
-/// An edge speaks only for its machine: agents whose working directory is on it, worktrees
-/// under its prefix. `fresh` holds agents this push itself introduces.
-fn speaks_for(engine: &Engine, prefix: &str, fresh: &HashSet<String>, agent: &str) -> bool {
-    fresh.contains(agent) || engine.read(|s| s.agents.get(agent).map(|a| crate::push::on(prefix, &a.cwd)).unwrap_or(false))
 }
 
 /// The wake-ups among `events` that the edge whose paths start with `prefix` carries out, as
@@ -544,163 +690,8 @@ pub(crate) fn wakes_to_start(engine: &Engine, prefix: &str, events: &[Event]) ->
         .collect()
 }
 
-/// May the edge push `b`? This gathers what State knows about the event (where its agent works,
-/// whose claim it renews, whose conflict it checks) and asks `push::admits`, the proved rule. An
-/// agent an admitted `agent_seen` introduces counts as this machine's for the rest of the push.
-pub(crate) fn admitted(engine: &Engine, prefix: &str, fresh: &mut HashSet<String>, b: &Body) -> bool {
-    let (agent, phase, cwd, worktree): (Option<&str>, &str, &str, Option<&str>) = match b {
-        Body::AgentSeen { agent, cwd, worktree, .. } => (Some(agent), "", cwd, worktree.as_deref()),
-        Body::AgentState { agent, .. } | Body::Intention { agent, .. } | Body::Acked { agent, .. } | Body::ClaimBlocked { agent, .. } | Body::ClaimRenewed { agent, .. } | Body::ConflictChecked { agent, .. } => (Some(agent), "", "", None),
-        Body::Wake { agent, phase, .. } => (Some(agent), phase, "", None),
-        Body::Touched { agent, worktree, .. } => (Some(agent), "", "", worktree.as_deref()),
-        Body::ContractChanged { agent, worktree, .. } => (agent.as_deref(), "", "", worktree.as_deref()),
-        Body::WorktreeState { wt } => (wt.agent.as_deref(), "", "", Some(wt.path.as_str())),
-        Body::Commit { commit } => (commit.agent.as_deref(), "", "", Some(commit.worktree.as_str())),
-        _ => (None, "", "", None),
-    };
-    let ok = engine.read(|s| {
-        let own_claim = match b {
-            Body::ClaimRenewed { id, agent, .. } => s.claims.get(id).map(|c| s.same_family(&c.agent, agent)).unwrap_or(false),
-            _ => false,
-        };
-        let dependent = match b {
-            Body::ConflictChecked { id, agent, .. } => s.conflicts.get(id).map(|c| c.agents.get(1) == Some(agent)).unwrap_or(false),
-            _ => false,
-        };
-        let p = Pushed {
-            kind: b.kind(),
-            phase,
-            agent,
-            home: agent.and_then(|a| s.agents.get(a)).map(|a| a.cwd.as_str()),
-            fresh: agent.map(|a| fresh.contains(a)).unwrap_or(false),
-            cwd,
-            worktree,
-            reserved: matches!(b, Body::AgentSeen { .. }) && agent.map(crate::identities::reserved).unwrap_or(false),
-            own_claim,
-            dependent,
-        };
-        crate::push::admits(&p, prefix)
-    });
-    if let (true, Body::AgentSeen { agent, .. }) = (ok, b) {
-        fresh.insert(agent.clone());
-    }
-    ok
-}
-
-/// Apply batches pushed by an edge: their git facts and index changes first (so the reactor
-/// sees new dependencies), then their events. Each batch is idempotent by (edge, batch seq).
-pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
-    let batches: Vec<Batch> = serde_json::from_value(body["batches"].clone()).map_err(|e| format!("bad batches: {e}"))?;
-    let mut need_index: HashSet<String> = HashSet::new();
-    let prefix = crate::identities::machine(edge);
-    let mut fresh: HashSet<String> = HashSet::new();
-    let mut refused = 0usize;
-    let mut seen: Vec<String> = Vec::new();
-    for b in batches {
-        for g in &b.git {
-            if crate::push::on(&prefix, &g.info.toplevel) {
-                engine.remote_git.lock().unwrap().insert(g.cwd.clone(), GitInfo { root: String::new(), ..g.info.clone() });
-            }
-        }
-        if !b.index.is_empty() {
-            let mut idx = engine.index.write().unwrap();
-            for d in b.index {
-                if !crate::push::on(&prefix, &d.wt) {
-                    continue;
-                }
-                let res = crate::index::file_res(&d.repo, &d.rel);
-                match d.info {
-                    Some(f) => {
-                        idx.put(res, &d.wt, Arc::new(f));
-                    }
-                    None => {
-                        idx.remove(&res, &d.wt);
-                    }
-                }
-                if !idx.scanned.contains(&d.wt) {
-                    need_index.insert(d.wt.clone());
-                }
-            }
-        }
-        // an edge speaks only for its own machine
-        let n = b.bodies.len();
-        let bodies: Vec<Body> = b.bodies.into_iter().filter(|x| admitted(engine, &prefix, &mut fresh, x)).collect();
-        refused += n - bodies.len();
-        for b in &bodies {
-            if let Body::AgentSeen { agent, .. } = b {
-                seen.push(agent.clone());
-            }
-        }
-        let actor = if b.actor == "git" || speaks_for(engine, &prefix, &fresh, &b.actor) { b.actor.clone() } else { format!("{edge} (edge)") };
-        for body in &bodies {
-            if let Body::Touched { worktree: Some(w), .. } | Body::WorktreeState { wt: Worktree { path: w, .. } } = body {
-                if !engine.index.read().unwrap().scanned.contains(w) {
-                    need_index.insert(w.clone());
-                }
-            }
-        }
-        if !bodies.is_empty() {
-            engine.commit(&actor, Some(format!("edge:{edge}:{}", b.seq)), bodies)?;
-        }
-    }
-    // acknowledge only what the log holds: the edge drops acknowledged batches
-    if !engine.wait_durable(engine.version(), 5_000) {
-        return Err("storage did not confirm in time; retry".into());
-    }
-    if refused > 0 {
-        eprintln!("state: refused {refused} event(s) from edge {edge} about agents or worktrees that are not on it");
-    }
-    Ok(json!({"need_index": need_index.into_iter().collect::<Vec<_>>(), "refused": refused, "seen": seen}))
-}
-
-/// Which files of a worktree's manifest the cloud does not know yet (by content hash).
-pub fn manifest(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
-    let wt = body["wt"].as_str().unwrap_or("");
-    let repo = body["repo"].as_str().unwrap_or("");
-    if !crate::push::describes(&crate::identities::machine(edge), wt, repo) {
-        return Err("an edge may only describe its own worktrees".into());
-    }
-    let mut missing = Vec::new();
-    let mut idx = engine.index.write().unwrap();
-    for e in body["entries"].as_array().into_iter().flatten() {
-        let (Some(rel), Some(hash)) = (e[0].as_str(), e[1].as_str()) else { continue };
-        let res = crate::index::file_res(repo, rel);
-        // an edge's claims about content only ever stand for that edge
-        let key = format!("{edge}|{res}#{hash}");
-        match idx.blobs.get(&key).cloned() {
-            Some(f) => {
-                idx.put(res, wt, f);
-            }
-            None => missing.push(rel.to_string()),
-        }
-    }
-    Ok(json!({"missing": missing}))
-}
-
-pub fn files(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
-    let wt = body["wt"].as_str().unwrap_or("").to_string();
-    let repo = body["repo"].as_str().unwrap_or("");
-    if !crate::push::describes(&crate::identities::machine(edge), &wt, repo) {
-        return Err("an edge may only describe its own worktrees".into());
-    }
-    let mut idx = engine.index.write().unwrap();
-    for f in body["files"].as_array().into_iter().flatten() {
-        let Some(rel) = f["rel"].as_str() else { continue };
-        let Ok(info) = serde_json::from_value::<FileInfo>(f["info"].clone()) else { continue };
-        let res = crate::index::file_res(repo, rel);
-        let a = Arc::new(info);
-        idx.blobs.insert(format!("{edge}|{res}#{}", a.hash), a.clone());
-        idx.put(res, &wt, a);
-    }
-    if body["done"] == json!(true) {
-        idx.scanned.insert(wt);
-    }
-    engine.metrics.index_files.store(idx.file_count() as u64, Relaxed);
-    Ok(json!({"ok": true}))
-}
-
 /// What an agent is told when something only the cloud decides (a lock, a task, a decision)
 /// cannot be decided now.
 pub fn unreachable_text(why: &str) -> String {
-    format!("The team's State server cannot be reached right now ({why}), so locks, tasks and decisions are unavailable for the moment. What you do is still recorded on this machine and reaches the team when the connection is back. Go on with work that needs no lock, and try again in a minute.")
+    format!("{UNREACHABLE} ({why}), so locks, tasks and decisions are unavailable for the moment. What you do is still recorded on this machine and reaches the team when the connection is back. Go on with work that needs no lock, and try again in a minute.")
 }

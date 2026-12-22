@@ -1,7 +1,7 @@
 //! Who may change a task: a claimed task is held by one agent at a time, and a task is done at
-//! most once. `rpc`'s `task.update` gathers what State knows about the task and the caller into an
+//! most once. `backlog`'s `task.update` gathers what State knows about the task and the caller into an
 //! `Asked` and asks `allows`, in the same step that records the change, so two agents can't both
-//! get one through. `task.claim` takes only an open task. These functions are proved in Rattle
+//! get one through. `task.claim` takes only a task nobody holds. These functions are proved in Rattle
 //! (`verified/guarantees/tasks`); `src/tasks_test.rs` checks that the copy there is this one,
 //! character for character.
 

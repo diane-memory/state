@@ -14,9 +14,11 @@
 
 use crate::engine::{short, Engine};
 use crate::model::{now_ms, Body, Event, Ms, Seq, State};
-use crate::reactor::{clip, is_operator};
+use crate::reactor::{because, clip, is_operator};
+use crate::replies::plural;
+use crate::words::quote_to;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// The tools a session calls to look over the other agents: one that calls them is the human's
@@ -44,7 +46,7 @@ pub struct Seat {
 /// (`STATE_FEED_MIN`, default 10). What piled up goes out when the person next writes; what an
 /// agent wrote to them goes out at once.
 pub fn every_ms() -> Ms {
-    std::env::var("STATE_FEED_MIN").ok().and_then(|v| v.parse::<f64>().ok()).map(|m| (m * 60_000.0) as Ms).unwrap_or(10 * 60_000)
+    (crate::settings::number("STATE_FEED_MIN", 10.0) * 60_000.0) as Ms
 }
 
 /// One seat per folder: the hooks of a session and the MCP server it started share it.
@@ -91,183 +93,278 @@ pub enum Level {
     Message,
 }
 
+type Line = (Level, String);
+
 /// What happened in `events`, as lines for a person, most telling first. `me` is the operator's
 /// own session: what it did itself it knows.
-pub fn summarize(s: &State, events: &[Arc<Event>], me: Option<&str>) -> Vec<(Level, String)> {
-    let who = |a: &str| s.agent_label(a);
-    let mine = |a: &str| me == Some(a) || is_operator(a);
-    let worker = |a: &str| !mine(a) && s.agents.get(a).map(|x| !x.is_subagent()).unwrap_or(true);
-    let mut out: Vec<(Level, String)> = Vec::new();
-    // who State told about an API change: the notices that name its file, after it
-    let told_about = |res: &str, after: Seq| -> Vec<String> {
-        let mut v: Vec<String> = Vec::new();
-        for e in events.iter().filter(|e| e.seq >= after) {
-            if let Body::Notified { n } = &e.body {
-                if n.kind == "contract_changed" && n.refs.first().map(|r| r == res).unwrap_or(false) {
-                    let l = who(&n.agent);
-                    if !v.contains(&l) {
-                        v.push(l);
+pub fn summarize(s: &State, events: &[Arc<Event>], me: Option<&str>) -> Vec<Line> {
+    let mut told: HashMap<&str, Vec<(Seq, &str)>> = HashMap::new();
+    for e in events {
+        match &e.body {
+            Body::Notified { n } if n.kind == "contract_changed" => told.entry(n.refs.first().map_or("", |r| r)).or_default().push((e.seq, &n.agent)),
+            _ => {}
+        }
+    }
+    let mut news = News { s, events, me, told, said: vec![], done: vec![], ended: vec![], started: 0, commits: BTreeMap::new(), waits: vec![], problems: vec![], apis: vec![] };
+    for e in events {
+        news.read(e);
+    }
+    let mut out: Vec<Line> = news.tasks_done().into_iter().collect();
+    out.append(&mut news.said);
+    out.extend(news.api_changes());
+    out.extend(news.new_problems());
+    out.extend(news.lock_waits());
+    out.extend(news.agents_gone());
+    out.extend(news.counts());
+    out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+/// What `summarize` gathers. Some events are a line each (`said`); of the others many make one.
+struct News<'a> {
+    s: &'a State,
+    events: &'a [Arc<Event>],
+    me: Option<&'a str>,
+    /// file -> the notices that its API changed: when, and to whom
+    told: HashMap<&'a str, Vec<(Seq, &'a str)>>,
+    said: Vec<Line>,
+    done: Vec<String>,
+    ended: Vec<String>,
+    started: usize,
+    commits: BTreeMap<String, usize>,
+    waits: Vec<Wait>,
+    /// what State saw between agents: (kind, first file)
+    problems: Vec<(&'static str, String)>,
+    /// API changes others use
+    apis: Vec<ApiChange>,
+}
+
+/// An agent that was refused a locked file.
+struct Wait {
+    agent: String,
+    file: String,
+    holder: Option<String>,
+    got_it: bool,
+}
+
+struct ApiChange {
+    by: String,
+    file: String,
+    diff: String,
+    /// who State told about it
+    told: Vec<String>,
+}
+
+impl News<'_> {
+    fn who(&self, agent: &str) -> String {
+        self.s.agent_label(agent)
+    }
+
+    fn mine(&self, agent: &str) -> bool {
+        self.me == Some(agent) || is_operator(agent)
+    }
+
+    fn worker(&self, agent: &str) -> bool {
+        !self.mine(agent) && self.s.agents.get(agent).is_none_or(|a| !a.is_subagent())
+    }
+
+    fn say(&mut self, line: String) {
+        self.said.push((Level::Fyi, line));
+    }
+
+    fn read(&mut self, e: &Event) {
+        let s = self.s;
+        match &e.body {
+            Body::TaskChanged { id, status: Some(status), by, assignee, note, .. } if !self.mine(by) => {
+                let task = s.tasks.get(id);
+                let title = task.map(|t| t.title.as_str()).unwrap_or(id);
+                match status.as_str() {
+                    "done" => {
+                        let doer = assignee.as_deref().or(task.and_then(|t| t.assignee.as_deref())).unwrap_or(by);
+                        self.done.push(format!("{} ({})", quote_to(title, 60), self.who(doer)));
                     }
+                    "blocked" => {
+                        let why = note.as_deref().filter(|n| !n.is_empty()).map(|n| format!(": {}", quote_to(n, 100))).unwrap_or_default();
+                        self.say(format!("Task {} is blocked{why}", quote_to(title, 80)));
+                    }
+                    "cancelled" => self.say(format!("{} cancelled task {}", self.who(by), quote_to(title, 80))),
+                    _ => {}
                 }
             }
+            Body::AgentSeen { agent, .. } if self.worker(agent) && s.agents.get(agent).is_some_and(|a| a.first_seen >= e.ts - 1000) => self.started += 1,
+            Body::AgentState { agent, status } if status == "ended" && self.worker(agent) => {
+                let who = self.who(agent);
+                add(&mut self.ended, who);
+            }
+            Body::Commit { commit } => {
+                let by = commit.agent.as_ref().unwrap_or(&commit.author);
+                if !self.mine(by) {
+                    *self.commits.entry(by.clone()).or_default() += 1;
+                }
+            }
+            Body::ContractChanged { agent, resource, removed, added, .. } if agent.as_deref().is_none_or(|a| !self.mine(a)) => {
+                // an API change matters here when someone else depends on it
+                let told = self.told_about(resource, e.seq);
+                if !told.is_empty() {
+                    let by = agent.as_deref().map(|a| self.who(a)).unwrap_or("someone".into());
+                    let diff = clip(&crate::api_diff::summarize_diff(removed, added), 90);
+                    self.apis.push(ApiChange { by, file: short(resource), diff, told });
+                }
+            }
+            Body::ClaimBlocked { agent, claim, resource } if !self.mine(agent) => {
+                if self.wait(agent, resource).is_none() {
+                    let holder = self.holder_of(claim).map(|h| self.who(&h));
+                    self.waits.push(Wait { agent: self.who(agent), file: short(resource), holder, got_it: false });
+                }
+            }
+            Body::ClaimAcquired { claim } => self.got(&claim.agent, &claim.resource),
+            Body::Touched { agent, resource, action, .. } if action != "read" => self.got(agent, resource),
+            Body::ConflictOpened { conflict } => self.problems.push((problem_kind(&conflict.kind), conflict.resources.first().map(|r| short(r)).unwrap_or_default())),
+            Body::ConflictResolved { id, by, note } if !is_operator(by) => {
+                let title = self.title_of(id);
+                let how = if by == "system" || by == "state" { String::new() } else { format!(" by {}", self.who(by)) };
+                let why = if note.is_empty() { String::new() } else { format!(" ({})", quote_to(note, 90)) };
+                self.say(format!("Settled between the agents: {}{how}{why}", clip(&title, 110)));
+            }
+            Body::DecisionRecorded { decision } if !self.mine(&decision.by) => self.say(format!("{} decided: {}", self.who(&decision.by), quote_to(&decision.title, 110))),
+            Body::Wake { agent, phase, text, detail, .. } if phase == "finished" => {
+                let how = if detail.is_empty() { String::new() } else { format!(" ({detail})") };
+                self.say(format!("{} reported after waking up{how}: {}", self.who(agent), quote_to(text, 200)));
+            }
+            Body::Wake { agent, phase, detail, .. } if phase == "failed" => {
+                let why = if detail.is_empty() { String::new() } else { format!(": {detail}") };
+                self.say(format!("Waking {} failed{why}", self.who(agent)));
+            }
+            Body::AgentControl { agent, paused, by, reason } if !is_operator(by) => {
+                let did = if *paused { "paused" } else { "resumed" };
+                self.say(format!("{} {did} {}{}", self.who(by), self.who(agent), because(reason)));
+            }
+            Body::Note { from, to: Some(to), text } if is_operator(to) && !is_operator(from) => {
+                let line = format!("{} writes to you: {}", self.who(from), quote_to(text, 600));
+                self.said.push((Level::Message, line));
+            }
+            _ => {}
         }
-        v
-    };
-    let mut done: Vec<String> = Vec::new();
-    let mut ended: Vec<String> = Vec::new();
-    let mut started = 0usize;
-    let mut commits: BTreeMap<String, usize> = BTreeMap::new();
-    // (agent, resource) -> (holder, got it afterwards)
-    let mut waits: Vec<((String, String), (Option<String>, bool))> = Vec::new();
-    let mut opened: HashMap<String, String> = HashMap::new();
-    // problems State saw between agents: (kind, first file)
-    let mut problems: Vec<(String, String)> = Vec::new();
-    // API changes others use: (author, file, what changed, who State told)
-    let mut apis: Vec<(String, String, String, Vec<String>)> = Vec::new();
-    let holder_of = |claim: &str| -> Option<String> {
-        s.claims.get(claim).map(|c| c.agent.clone()).or_else(|| events.iter().find_map(|e| match &e.body {
+    }
+
+    /// Who State told about a change of `resource`, in the order they were told.
+    fn told_about(&self, resource: &str, after: Seq) -> Vec<String> {
+        let mut agents: Vec<&str> = Vec::new();
+        for (_, agent) in self.told.get(resource).into_iter().flatten().filter(|(seq, _)| *seq >= after) {
+            if !agents.contains(agent) {
+                agents.push(agent);
+            }
+        }
+        let mut told = Vec::new();
+        agents.into_iter().for_each(|a| add(&mut told, self.who(a)));
+        told
+    }
+
+    fn holder_of(&self, claim: &str) -> Option<String> {
+        let held = self.s.claims.get(claim).map(|c| c.agent.clone());
+        held.or_else(|| self.events.iter().find_map(|e| match &e.body {
             Body::ClaimAcquired { claim: c } if c.id == claim => Some(c.agent.clone()),
             Body::ClaimReleased { id, by, .. } if id == claim && by != "system" => Some(by.clone()),
             _ => None,
         }))
-    };
-    for e in events {
-        match &e.body {
-            Body::TaskChanged { id, status: Some(st), by, assignee, note } => {
-                let title = s.tasks.get(id).map(|t| t.title.clone()).unwrap_or_else(|| id.clone());
-                let a = assignee.clone().or_else(|| s.tasks.get(id).and_then(|t| t.assignee.clone())).unwrap_or_else(|| by.clone());
-                if mine(by) {
-                    continue;
-                }
-                match st.as_str() {
-                    "done" => done.push(format!("\"{}\" ({})", clip(&title, 60), who(&a))),
-                    "blocked" => out.push((Level::Fyi, format!("Task \"{}\" is blocked{}", clip(&title, 80), note.as_deref().filter(|n| !n.is_empty()).map(|n| format!(": {}", clip(n, 100))).unwrap_or_default()))),
-                    "cancelled" => out.push((Level::Fyi, format!("{} cancelled task \"{}\"", who(by), clip(&title, 80)))),
-                    _ => {}
-                }
-            }
-            Body::AgentSeen { agent, .. } if worker(agent) && s.agents.get(agent).map(|a| a.first_seen >= e.ts - 1000).unwrap_or(false) => started += 1,
-            Body::AgentState { agent, status } if status == "ended" && worker(agent) => {
-                let l = who(agent);
-                if !ended.contains(&l) {
-                    ended.push(l);
-                }
-            }
-            Body::Commit { commit } => {
-                let a = commit.agent.clone().unwrap_or_else(|| commit.author.clone());
-                if !mine(&a) {
-                    *commits.entry(a).or_default() += 1;
-                }
-            }
-            Body::ContractChanged { agent, resource, removed, added, .. } => {
-                // an API change matters here when someone else depends on it
-                let t = told_about(resource, e.seq);
-                if !t.is_empty() && agent.as_deref().map(|a| !mine(a)).unwrap_or(true) {
-                    apis.push((agent.as_deref().map(who).unwrap_or("someone".into()), short(resource), clip(&crate::reactor::summarize_diff(removed, added), 90), t));
-                }
-            }
-            Body::ClaimBlocked { agent, claim, resource } if !mine(agent) => {
-                let k = (who(agent), short(resource));
-                if !waits.iter().any(|(x, _)| *x == k) {
-                    waits.push((k, (holder_of(claim).map(|h| who(&h)), false)));
-                }
-            }
-            Body::ClaimAcquired { claim } => {
-                let k = (who(&claim.agent), short(&claim.resource));
-                if let Some((_, w)) = waits.iter_mut().find(|(x, _)| *x == k) {
-                    w.1 = true;
-                }
-            }
-            Body::Touched { agent, resource, action, .. } if action != "read" => {
-                let k = (who(agent), short(resource));
-                if let Some((_, w)) = waits.iter_mut().find(|(x, _)| *x == k) {
-                    w.1 = true;
-                }
-            }
-            Body::ConflictOpened { conflict } => {
-                opened.insert(conflict.id.clone(), conflict.title.clone());
-                problems.push((conflict.kind.clone(), conflict.resources.first().map(|r| short(r)).unwrap_or_default()));
-            }
-            Body::ConflictResolved { id, by, note } => {
-                if is_operator(by) {
-                    continue;
-                }
-                let title = s.conflicts.get(id).map(|c| c.title.clone()).or_else(|| opened.get(id).cloned()).unwrap_or_else(|| id.clone());
-                let how = if by == "system" || by == "state" { String::new() } else { format!(" by {}", who(by)) };
-                out.push((Level::Fyi, format!("Settled between the agents: {}{how}{}", clip(&title, 110), if note.is_empty() { String::new() } else { format!(" ({})", clip(note, 90)) })));
-            }
-            Body::DecisionRecorded { decision } if !mine(&decision.by) => out.push((Level::Fyi, format!("{} decided: {}", who(&decision.by), clip(&decision.title, 110)))),
-            Body::Wake { agent, phase, text, detail, .. } if phase == "finished" => out.push((Level::Fyi, format!("{} reported after waking up{}: {}", who(agent), if detail.is_empty() { String::new() } else { format!(" ({detail})") }, clip(text, 200)))),
-            Body::Wake { agent, phase, detail, .. } if phase == "failed" => out.push((Level::Fyi, format!("Waking {} failed{}", who(agent), if detail.is_empty() { String::new() } else { format!(": {detail}") }))),
-            Body::AgentControl { agent, paused, by, reason } if !is_operator(by) => out.push((Level::Fyi, format!("{} {} {}{}", who(by), if *paused { "paused" } else { "resumed" }, who(agent), if reason.is_empty() { String::new() } else { format!(": {}", clip(reason, 90)) }))),
-            Body::Note { from, to: Some(to), text } if is_operator(to) && !is_operator(from) => out.push((Level::Message, format!("{} writes to you: {}", who(from), clip(text, 240)))),
-            _ => {}
+    }
+
+    /// A problem's title; one the state forgot already may have been opened among these events.
+    fn title_of(&self, conflict: &str) -> String {
+        let known = self.s.conflicts.get(conflict).map(|c| c.title.clone());
+        known.or_else(|| self.events.iter().find_map(|e| match &e.body {
+            Body::ConflictOpened { conflict: c } if c.id == conflict => Some(c.title.clone()),
+            _ => None,
+        })).unwrap_or_else(|| conflict.to_string())
+    }
+
+    fn wait(&mut self, agent: &str, resource: &str) -> Option<&mut Wait> {
+        if self.waits.is_empty() {
+            return None; // (most of the time: a label is not free)
+        }
+        let (agent, file) = (self.who(agent), short(resource));
+        self.waits.iter_mut().find(|w| w.agent == agent && w.file == file)
+    }
+
+    fn got(&mut self, agent: &str, resource: &str) {
+        if let Some(w) = self.wait(agent, resource) {
+            w.got_it = true;
         }
     }
-    if !done.is_empty() {
-        let n = done.len();
-        let more = if n > 4 { format!(" and {} more", n - 4) } else { String::new() };
-        done.truncate(4);
-        out.insert(0, (Level::Fyi, format!("{n} task{} done: {}{more}", if n == 1 { "" } else { "s" }, done.join(", "))));
+
+    fn tasks_done(&self) -> Option<Line> {
+        (!self.done.is_empty()).then(|| (Level::Fyi, format!("{} done: {}", plural(self.done.len(), "task"), first(&self.done, 4, ", "))))
     }
-    if apis.len() <= 2 {
-        for (by, file, diff, t) in &apis {
-            out.push((Level::Fyi, format!("{by} changed the public API of {file} ({diff}); State told {} who use{} it", few(t), if t.len() == 1 { "s" } else { "" })));
+
+    fn api_changes(&self) -> Vec<Line> {
+        if self.apis.len() <= 2 {
+            let line = |c: &ApiChange| format!("{} changed the public API of {} ({}); State told {} who use{} it", c.by, c.file, c.diff, first(&c.told, 3, ", "), if c.told.len() == 1 { "s" } else { "" });
+            return self.apis.iter().map(|c| (Level::Fyi, line(c))).collect();
         }
-    } else {
-        let mut told: Vec<String> = Vec::new();
-        for (_, _, _, t) in &apis {
-            for x in t {
-                if !told.contains(x) {
-                    told.push(x.clone());
-                }
+        let told: BTreeSet<&String> = self.apis.iter().flat_map(|c| &c.told).collect();
+        let files: Vec<String> = self.apis.iter().take(3).map(|c| format!("{} by {}", c.file, c.by)).collect();
+        let more = if self.apis.len() > 3 { ", …" } else { "" };
+        vec![(Level::Fyi, format!("{} public API changes ({}{more}); State told the {} agents that use them", self.apis.len(), files.join(", "), told.len()))]
+    }
+
+    fn new_problems(&self) -> Option<Line> {
+        // kind -> how many, and their files
+        let mut kinds: BTreeMap<&str, (usize, Vec<&str>)> = BTreeMap::new();
+        for (kind, file) in &self.problems {
+            let (n, files) = kinds.entry(kind).or_default();
+            *n += 1;
+            if !file.is_empty() && !files.contains(&file.as_str()) {
+                files.push(file);
             }
         }
-        let files: Vec<String> = apis.iter().take(3).map(|(by, f, _, _)| format!("{f} by {by}")).collect();
-        out.push((Level::Fyi, format!("{} public API changes ({}{}); State told the {} agents that use them", apis.len(), files.join(", "), if apis.len() > 3 { ", …" } else { "" }, told.len())));
+        let part = |(kind, (n, files)): (&&str, &(usize, Vec<&str>))| match files.len() {
+            0 => format!("{n} {kind}"),
+            1 | 2 => format!("{n} {kind} ({})", files.join(", ")),
+            _ => format!("{n} {kind} ({}, …)", files[..2].join(", ")),
+        };
+        let parts: Vec<String> = kinds.iter().map(part).collect();
+        (!parts.is_empty()).then(|| (Level::Fyi, format!("State saw {} between agents and told those involved: {}", plural(self.problems.len(), "new problem"), parts.join("; "))))
     }
-    if !problems.is_empty() {
-        let mut kinds: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for (k, f) in &problems {
-            let v = kinds.entry(problem_kind(k)).or_default();
-            if !f.is_empty() && !v.contains(&f.as_str()) {
-                v.push(f);
-            }
+
+    fn lock_waits(&self) -> Option<Line> {
+        let line = |w: &Wait| {
+            let holder = w.holder.as_ref().map(|h| format!(" (held by {h})")).unwrap_or_default();
+            format!("{} for {}{holder}{}", w.agent, w.file, if w.got_it { ", then got it" } else { ", still waiting" })
+        };
+        let waits: Vec<String> = self.waits.iter().map(line).collect();
+        (!waits.is_empty()).then(|| (Level::Fyi, format!("State held back an edit to a locked file {}: {}", plural(waits.len(), "time"), first(&waits, 3, "; "))))
+    }
+
+    fn agents_gone(&self) -> Option<Line> {
+        (!self.ended.is_empty()).then(|| (Level::Count, format!("{} finished: {}", plural(self.ended.len(), "agent"), first(&self.ended, 4, ", "))))
+    }
+
+    fn counts(&self) -> Option<Line> {
+        let commits: usize = self.commits.values().sum();
+        let mut counts = Vec::new();
+        if commits > 0 {
+            counts.push(format!("{} by {}", plural(commits, "commit"), plural(self.commits.len(), "agent")));
         }
-        let parts: Vec<String> = kinds.iter().map(|(k, files)| {
-            let n = problems.iter().filter(|(x, _)| problem_kind(x) == *k).count();
-            let shown: Vec<&str> = files.iter().take(2).copied().collect();
-            format!("{n} {k}{}", if shown.is_empty() { String::new() } else { format!(" ({}{})", shown.join(", "), if files.len() > 2 { ", …" } else { "" }) })
-        }).collect();
-        out.push((Level::Fyi, format!("State saw {} new problem{} between agents and told those involved: {}", problems.len(), if problems.len() == 1 { "" } else { "s" }, parts.join("; "))));
-    }
-    let waited: Vec<String> = waits.iter().map(|((a, r), (h, got))| format!("{a} for {r}{}{}", h.as_ref().map(|h| format!(" (held by {h})")).unwrap_or_default(), if *got { ", then got it" } else { ", still waiting" })).collect();
-    if !waited.is_empty() {
-        let n = waited.len();
-        let mut w = waited;
-        let more = if n > 3 { format!(" and {} more", n - 3) } else { String::new() };
-        w.truncate(3);
-        out.push((Level::Fyi, format!("State held back an edit to a locked file {n} time{}: {}{more}", if n == 1 { "" } else { "s" }, w.join("; "))));
-    }
-    if !ended.is_empty() {
-        let n = ended.len();
-        let more = if n > 4 { format!(" and {} more", n - 4) } else { String::new() };
-        ended.truncate(4);
-        out.push((Level::Count, format!("{n} agent{} finished: {}{more}", if n == 1 { "" } else { "s" }, ended.join(", "))));
-    }
-    let total: usize = commits.values().sum();
-    if total > 0 || started > 0 {
-        let mut bits = Vec::new();
-        if total > 0 {
-            bits.push(format!("{total} commit{} by {} agent{}", if total == 1 { "" } else { "s" }, commits.len(), if commits.len() == 1 { "" } else { "s" }));
+        if self.started > 0 {
+            counts.push(format!("{} started", plural(self.started, "agent")));
         }
-        if started > 0 {
-            bits.push(format!("{started} agent{} started", if started == 1 { "" } else { "s" }));
-        }
-        out.push((Level::Count, bits.join("; ")));
+        (!counts.is_empty()).then(|| (Level::Count, counts.join("; ")))
     }
-    out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    out
+}
+
+/// Add a name once.
+fn add(names: &mut Vec<String>, name: String) {
+    if !names.contains(&name) {
+        names.push(name);
+    }
+}
+
+/// "a, b, c and 2 more"
+fn first(items: &[String], max: usize, sep: &str) -> String {
+    if items.len() <= max {
+        return items.join(sep);
+    }
+    format!("{} and {} more", items[..max].join(sep), items.len() - max)
 }
 
 fn problem_kind(k: &str) -> &'static str {
@@ -279,14 +376,6 @@ fn problem_kind(k: &str) -> &'static str {
         "claim_violation" => "edit(s) to a locked file",
         "contradiction" => "decisions that disagree",
         _ => "other",
-    }
-}
-
-fn few(names: &[String]) -> String {
-    match names.len() {
-        0 => "nobody".into(),
-        1..=3 => names.join(", "),
-        n => format!("{} and {} more", names[..3].join(", "), n - 3),
     }
 }
 
@@ -305,7 +394,10 @@ pub fn take(engine: &Engine, key: &str, mode: Mode, me: Option<&str>, open: bool
     };
     let events = engine.history_after(seat.seq, 20_000);
     let last = events.last().map(|e| e.seq).unwrap_or(seat.seq);
-    let lines = engine.read(|s| summarize(s, &events, me));
+    // between two rounds of news only what an agent wrote to the person goes out: nothing else is
+    // worth reading the events for at each step
+    let wrote = |e: &Arc<Event>| matches!(&e.body, Body::Note { to: Some(to), .. } if is_operator(to));
+    let lines = if due || events.iter().any(wrote) { engine.read(|s| summarize(s, &events, me)) } else { vec![] };
     let messages: Vec<String> = lines.iter().filter(|(l, _)| *l == Level::Message).map(|(_, t)| t.clone()).collect();
     let notable = lines.iter().any(|(l, _)| *l == Level::Fyi);
     // an agent writing to the person goes out now, and takes the rest with it

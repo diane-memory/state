@@ -2,7 +2,9 @@
 
 `state` is one binary for every role: the local daemon, a server for many workspaces, an edge of a
 cloud workspace, the MCP server and the hook command. `state-hook` is a tiny separate binary that
-agents run on every tool call. Run `state` with no arguments for a short summary.
+agents run on every tool call. Run `state` with no arguments for a short summary, and
+`state help COMMAND` (or `state COMMAND --help`) for one command. A word or an option a command
+does not know stops it before it does anything.
 
 ## Starting
 
@@ -11,17 +13,32 @@ agents run on every tool call. Run `state` with no arguments for a short summary
 The one command to start: runs the daemon in the background (a login service on macOS and Linux;
 `--no-service` for a plain background process), wires every agent it finds on this machine
 globally (Claude Code and Codex: hooks + MCP `state`, plus `state-operator` for your own
-Claude Code or Codex; Antigravity and Grok Build: hooks + MCP), scans the repository in the current folder and prints what it
+Claude Code or Codex, unless `--no-operator`; Antigravity and Grok Build: hooks + MCP), scans the repository in the current folder and prints what it
 sees. With `URL` it first connects this machine to a workspace on that server (`state login`, or
 `state join` for a link with `#token=`) and shares the current repository with it; `--all` shares
 every repository. It prints where this repository goes and every workspace with its repositories.
 `--local` keeps the current repository on this machine. `--dry-run` shows the plan and changes
-nothing. Agent configs are only extended, and each file gets a `.before-state` copy the first time.
+nothing. Agent configs are only extended: everything else in them keeps its order and formatting,
+and each file gets a `.before-state` copy the first time. A file that is not plain JSON is left
+alone, and `state up` says that this agent has no hooks.
+
+If another program holds the port, it says so and changes nothing. `STATE_ADDR=127.0.0.1:7788 state
+up` picks another address and remembers it (`~/.state/addr`), so hooks, MCP servers and later
+commands find it. A daemon that runs on the old address moves: a data folder has one daemon. After an upgrade, `state up` restarts the daemon with the new build.
+
+### `state status`
+
+Is it working: whether the daemon runs and is this build, which agents are wired and what is
+missing, and which agents it has heard from, the last one and when. Exits with 1 when it does not run. A line `WATCHING` says that the system
+does not let the daemon watch all your worktrees, and which limit to raise (on Linux all your
+programs share `fs.inotify.max_user_instances` and `max_user_watches`, and editors take many).
 
 ### `state down [--unwire]`
 
-Stops the daemon and removes the login service. `--unwire` also removes State's hooks and MCP
-entries from the agents' configs (and only those).
+Stops the daemon and removes the login service. A daemon you started yourself with `state serve` is
+yours to stop: it says so and exits with 1, and so it does when this shell cannot reach the login
+service (sudo, cron). `--unwire` also removes State's hooks and MCP
+entries from the agents' configs (and only those), and says what it could not remove.
 
 ## Running
 
@@ -75,23 +92,25 @@ See [Connect machines](connect.md).
 
 Writes hooks and the MCP server into a repository (default: the current folder):
 `.claude/settings.json` (Claude Code hooks), `.mcp.json` (MCP server `state`), `.codex/hooks.json`
-(Codex hooks; approve them once in Codex with `/hooks`). Prints the commands to register your own
-agent as operator and Codex's MCP server.
+(Codex hooks; approve them once in Codex with `/hooks`). It adds State's entries and leaves the
+rest of each file as it is, with a `.before-state` copy the first time. A file it cannot read as
+plain JSON (a comment, a trailing comma) stays untouched: it says so and exits with 1. Prints the
+commands to register your own agent as operator and Codex's MCP server.
 
 ### `state mcp KIND`
 
-The MCP server over stdio. `KIND` names the agent: `claude`, `codex`, `cursor` or any other word for
+The MCP server over stdio. `KIND` names the agent: `claude`, `codex`, `grok` or any other word for
 a working agent; `operator` for your own assistant acting as you; `supervisor` for an autonomous
 supervisor with its own identity. See [MCP reference](mcp.md).
 
 ```bash
-claude mcp add --scope user state -- state mcp operator
+claude mcp add --scope user state-operator -- state mcp operator
 codex mcp add state -- state mcp codex
 ```
 
 ### `state hook KIND` and `state-hook KIND`
 
-The hook command for Claude Code (`claude`) and Codex (`codex`): reads the hook payload on stdin and
+The hook command, for `claude`, `codex`, `antigravity` and `grok`: reads the hook payload on stdin and
 prints what the agent should see. `state install` uses `state-hook`, which starts in about a
 millisecond; both talk to `$STATE_URL` (default `http://127.0.0.1:7777`). With an `https://` URL,
 `state-hook` hands over to `state hook`. A daemon that is down or slow never blocks the agent.
@@ -117,7 +136,7 @@ Lists the workspaces on this server.
 ### `state cloud tokens WORKSPACE`, `state cloud revoke WORKSPACE ID|NAME`
 
 Lists a workspace's tokens (id, name, role, created, last used, expiry; never the token itself)
-and revokes one by id or name, at once. A token unused for `STATE_TOKEN_IDLE_DAYS` (default 90)
+and revokes one by id or name; a running server stops taking it within a minute. A token unused for `STATE_TOKEN_IDLE_DAYS` (default 90)
 stops working by itself.
 
 ## Inspecting
@@ -142,7 +161,8 @@ included, and you get:
 The repository is only read: the trial's objects go to a temporary folder that is removed at the
 end. It does not fetch, so it says how old the last fetch is. Branches without a worktree count for
 30 days after their last commit; `--all` takes every one. A clean merge means git can combine the
-text, not that the tests pass. It needs git 2.38 or newer, and no running daemon.
+text, not that the tests pass. It works with git 2.31 or newer (before 2.38 each trial
+merge takes a little longer), and needs no running daemon.
 
 The daemon makes the same check by itself for every worktree against its base, whenever either of
 them moves. The agent on a branch that starts to collide is told the files, and the
@@ -155,7 +175,7 @@ What State did for the team over the last `DAYS` (default 7) and what it cost th
 the event log. From the 12-agent run in [State against no State](scale.md#state-against-no-state):
 
 ```
-Last 7 days, 12 agent-hours of work.
+Last 7 days: 12 agents, 12 agent-hours of work.
 
 What State caught
      579  API changes told to the agents that use them (312 acted on within 30 min)
@@ -168,7 +188,8 @@ What it cost the agents
     99.3  notes per agent-hour, 2.3 of them urgent
 ```
 
-A last line gives the share of what agents read that came from State's hooks, counted since the
+Only what happened is listed. An agent-hour is an hour of an agent's steps; breaks longer than 20
+minutes do not count. A last line gives the share of what agents read that came from State's hooks, counted since the
 daemon started.
 
 "Acted on" means the agent changed a file the news named within 30 minutes; it is a hint, not

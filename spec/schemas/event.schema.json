@@ -144,6 +144,41 @@
        "type": "null"
       }
      ]
+    },
+    "notes": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "by": {
+        "type": "string"
+       },
+       "ts": {
+        "type": "integer"
+       },
+       "text": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "by",
+       "ts",
+       "text"
+      ]
+     }
+    },
+    "left_by": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "taken": {
+     "type": "integer"
     }
    },
    "required": [
@@ -397,6 +432,45 @@
     "del"
    ]
   },
+  "Run": {
+   "type": "object",
+   "properties": {
+    "command": {
+     "type": "string"
+    },
+    "commit": {
+     "type": "string"
+    },
+    "ok": {
+     "type": "boolean"
+    },
+    "by": {
+     "type": "string"
+    },
+    "ts": {
+     "type": "integer"
+    },
+    "open": {
+     "type": "boolean"
+    },
+    "error": {
+     "type": "string"
+    },
+    "mends": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "command",
+    "commit",
+    "ok",
+    "by",
+    "ts"
+   ]
+  },
   "Trial": {
    "type": "object",
    "properties": {
@@ -484,6 +558,21 @@
        "type": "null"
       }
      ]
+    },
+    "store": {
+     "type": "string"
+    },
+    "more": {
+     "type": "integer"
+    },
+    "runs": {
+     "type": "array",
+     "items": {
+      "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Run"
+     }
+    },
+    "gone": {
+     "type": "boolean"
     }
    },
    "required": [
@@ -687,6 +776,16 @@
     },
     "key": {
      "type": "string"
+    },
+    "from": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "required": [
@@ -732,6 +831,9 @@
      "type": "string"
     },
     "status": {
+     "type": "string"
+    },
+    "id": {
      "type": "string"
     }
    },
@@ -853,6 +955,25 @@
     "agent",
     "text",
     "source"
+   ]
+  },
+  "body_asked": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "asked"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "agent",
+    "text"
    ]
   },
   "body_touched": {
@@ -1109,6 +1230,29 @@
        "type": "null"
       }
      ]
+    },
+    "edit": {
+     "type": "object",
+     "properties": {
+      "title": {
+       "type": "string"
+      },
+      "detail": {
+       "type": "string"
+      },
+      "deps": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "resources": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     }
     }
    },
    "required": [
@@ -1470,6 +1614,21 @@
     "by"
    ]
   },
+  "body_forgotten": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "forgotten"
+    },
+    "before": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "before"
+   ]
+  },
   "body_agent_control": {
    "type": "object",
    "properties": {
@@ -1575,6 +1734,9 @@
      "$ref": "#/$defs/body_intention"
     },
     {
+     "$ref": "#/$defs/body_asked"
+    },
+    {
      "$ref": "#/$defs/body_touched"
     },
     {
@@ -1645,6 +1807,9 @@
     },
     {
      "$ref": "#/$defs/body_snoozed"
+    },
+    {
+     "$ref": "#/$defs/body_forgotten"
     },
     {
      "$ref": "#/$defs/body_agent_control"

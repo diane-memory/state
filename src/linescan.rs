@@ -1,0 +1,237 @@
+//! The older scan of a file, line by line with regular expressions: `STATE_INDEX=regex` asks for it
+//! where the syntax trees do badly.
+
+use crate::analyze::{next_methods, next_route, norm_api, FileInfo};
+use crate::imports::Importer;
+use crate::index::hash_hex;
+use regex::Regex;
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::OnceLock;
+
+struct Rx {
+    js_import: Regex,
+    js_require: Regex,
+    py_from: Regex,
+    py_import: Regex,
+    route: Regex,
+    py_route: Regex,
+    used: Regex,
+    py_used: Regex,
+    ws: Regex,
+    rs_path: Regex,
+    rs_group: Regex,
+}
+
+fn rx() -> &'static Rx {
+    static R: OnceLock<Rx> = OnceLock::new();
+    R.get_or_init(|| Rx {
+        js_import: Regex::new(r#"(?m)(?:^|\s|;)(?:import|export)\s[^'";]*?from\s*['"]([^'"]+)['"]|(?:^|\s)import\s*\(?\s*['"]([^'"]+)['"]"#).unwrap(),
+        js_require: Regex::new(r#"require\(\s*['"]([^'"]+)['"]\s*\)"#).unwrap(),
+        py_from: Regex::new(r"(?m)^\s*from\s+(\.*)([\w\.]*)\s+import\s+([\w, \*]+)").unwrap(),
+        py_import: Regex::new(r"(?m)^\s*import\s+([\w\.]+)").unwrap(),
+        route: Regex::new(r#"\b(?:app|router|routes|server|r)\.(get|post|put|patch|delete)\(\s*['"`]([^'"`]+)['"`]"#).unwrap(),
+        py_route: Regex::new(r#"@(?:app|router|bp|api)\.(get|post|put|patch|delete|route)\(\s*['"]([^'"]+)['"]"#).unwrap(),
+        used: Regex::new(r#"(?:\bfetch|\b(?:axios|api|client|http|ky)\.(?:get|post|put|patch|delete))\(\s*['"`]([^'"`]+)['"`]"#).unwrap(),
+        py_used: Regex::new(r#"\b(?:requests|httpx|client|session)\.(?:get|post|put|patch|delete)\(\s*f?['"]([^'"]+)['"]"#).unwrap(),
+        ws: Regex::new(r"\s+").unwrap(),
+        rs_path: Regex::new(r"\b(crate|super|self)::((?:[a-z_][a-z0-9_]*::)*[A-Za-z_][A-Za-z0-9_]*)").unwrap(),
+        rs_group: Regex::new(r"\b(crate|super|self)::\{([^}]*)\}").unwrap(),
+    })
+}
+
+fn clean(line: &str) -> String {
+    let l = match line.find("//") {
+        Some(i) if !line[..i].contains("://") => &line[..i],
+        _ => line,
+    };
+    rx().ws.replace_all(l.trim(), " ").trim_end_matches([';', ',']).trim().to_string()
+}
+
+fn brace_delta(s: &str) -> i32 {
+    s.chars().fold(0, |d, c| match c {
+        '{' => d + 1,
+        '}' => d - 1,
+        _ => d,
+    })
+}
+
+/// Export surface of JS/TS: exported functions (signature only), types/interfaces/enums (whole
+/// block), constants (name only), classes (header only).
+fn js_exports(content: &str) -> BTreeSet<String> {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut out = BTreeSet::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim_start();
+        if !t.starts_with("export ") {
+            i += 1;
+            continue;
+        }
+        let starts = |what: &[&str]| what.iter().any(|p| t.starts_with(p));
+        let (line, read) = if starts(&["export interface ", "export type ", "export enum ", "export declare ", "export const enum "]) {
+            js_block(&lines[i..])
+        } else if starts(&["export class ", "export abstract class ", "export default class"]) {
+            (clean(t).split('{').next().unwrap_or("").trim().to_string(), 1)
+        } else if t.contains("function") || t.contains("=>") || (t.starts_with("export const ") && t.contains("= (")) || t.contains("= async") {
+            js_signature(&lines[i..])
+        } else {
+            // export const X = ... / export default ... / export { a, b }
+            let l = clean(t);
+            (l.split('=').next().unwrap_or(&l).trim().to_string(), 1)
+        };
+        out.insert(line);
+        i += read;
+    }
+    out
+}
+
+/// A type with its members on one line, and how many lines it took.
+fn js_block(lines: &[&str]) -> (String, usize) {
+    let mut acc = String::new();
+    let (mut read, mut depth) = (0, 0);
+    for line in lines.iter().take(81) {
+        let l = clean(line);
+        depth += brace_delta(&l);
+        if !acc.is_empty() && !l.is_empty() {
+            // keep member separators so field-level diffs stay readable
+            let joined = acc.ends_with(['{', '|', '&', '=', '(', '<']) || l.starts_with('}');
+            acc.push_str(if joined { " " } else { "; " });
+        }
+        acc.push_str(&l);
+        read += 1;
+        if depth <= 0 && (acc.contains('{') || acc.ends_with(';') || !line.trim_end().ends_with(['=', '|', '&', '<', ','])) {
+            break;
+        }
+    }
+    (rx().ws.replace_all(&acc, " ").to_string(), read)
+}
+
+/// A function up to where its body starts, and how many lines that took.
+fn js_signature(lines: &[&str]) -> (String, usize) {
+    let mut acc = String::new();
+    let mut read = 0;
+    for line in lines.iter().take(21) {
+        if !acc.is_empty() {
+            acc.push(' ');
+        }
+        acc.push_str(&clean(line));
+        read += 1;
+        if acc.contains("=>") || acc.contains(") {") || acc.ends_with('{') || acc.contains("): ") && acc.contains('{') {
+            break;
+        }
+    }
+    // cut at the arrow, or at the body brace that follows the parameter list
+    let close = acc.rfind(')').unwrap_or(0);
+    let end = acc.find("=>").or_else(|| acc[close..].find('{').map(|k| close + k)).unwrap_or(acc.len());
+    (rx().ws.replace_all(acc[..end].trim(), " ").to_string(), read)
+}
+
+fn py_exports(content: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let lines: Vec<&str> = content.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        if l.starts_with("def ") || l.starts_with("async def ") || l.starts_with("class ") {
+            let mut acc = String::new();
+            let mut j = i;
+            loop {
+                if !acc.is_empty() {
+                    acc.push(' ');
+                }
+                acc.push_str(lines[j].trim());
+                j += 1;
+                if acc.trim_end().ends_with(':') || j >= lines.len() || j - i > 15 {
+                    break;
+                }
+            }
+            if !acc.contains(" _") {
+                out.insert(rx().ws.replace_all(acc.trim_end_matches(':'), " ").to_string());
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn rs_exports(content: &str) -> BTreeSet<String> {
+    content
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| l.starts_with("pub fn ") || l.starts_with("pub async fn ") || l.starts_with("pub struct ") || l.starts_with("pub enum ") || l.starts_with("pub trait "))
+        .map(|l| clean(l.split('{').next().unwrap_or(l)))
+        .collect()
+}
+
+fn go_exports(content: &str) -> BTreeSet<String> {
+    content
+        .lines()
+        .filter(|l| {
+            l.starts_with("func ") && {
+                let rest = l.trim_start_matches("func ");
+                let rest = if rest.starts_with('(') { rest.split(") ").nth(1).unwrap_or("") } else { rest };
+                rest.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
+            }
+        })
+        .map(|l| clean(l.split('{').next().unwrap_or(l)))
+        .collect()
+}
+
+pub fn analyze_lines(at: Importer, content: &str) -> FileInfo {
+    let r = rx();
+    let ext = Path::new(at.rel).extension().and_then(|e| e.to_str()).unwrap_or("");
+    let mut info = FileInfo { hash: hash_hex(content.as_bytes()), ..Default::default() };
+    let mut contract: BTreeSet<String> = BTreeSet::new();
+    let paths = |rx: &Regex| rx.captures_iter(content).filter_map(|c| norm_api(&c[1])).collect::<Vec<_>>();
+    let routes = |rx: &Regex| rx.captures_iter(content).filter_map(|c| Some((c[1].to_uppercase(), norm_api(&c[2])?))).collect::<Vec<_>>();
+    let mut serves = |info: &mut FileInfo, routes: Vec<(String, String)>| {
+        for (method, path) in routes {
+            contract.insert(format!("route {method} {path}"));
+            info.api_provided.insert(path);
+        }
+    };
+    match ext {
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" => {
+            let specs = r.js_import.captures_iter(content).chain(r.js_require.captures_iter(content)).filter_map(|c| c.get(1).or_else(|| c.get(2)));
+            info.imports.extend(specs.filter_map(|spec| at.js(spec.as_str())));
+            serves(&mut info, routes(&r.route));
+            if let Some(p) = next_route(at.rel) {
+                serves(&mut info, next_methods(content).map(|m| (m, p.clone())).collect());
+                info.api_provided.insert(p);
+            }
+            info.api_used.extend(paths(&r.used).into_iter().filter(|p| !info.api_provided.contains(p)));
+            contract.extend(js_exports(content));
+        }
+        "py" => {
+            for c in r.py_from.captures_iter(content) {
+                let names: Vec<&str> = c[3].split(',').map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
+                info.imports.extend(at.python(&c[1], &c[2], &names).into_iter().map(|x| x.0));
+            }
+            for c in r.py_import.captures_iter(content) {
+                info.imports.extend(at.python("", &c[1], &[]).into_iter().map(|x| x.0));
+            }
+            serves(&mut info, routes(&r.py_route));
+            info.api_used.extend(paths(&r.py_used));
+            contract.extend(py_exports(content));
+        }
+        "rs" => {
+            if let Some(root) = at.crate_root() {
+                let find = |base: &str, path: &str| {
+                    let path: Vec<String> = std::iter::once(base).chain(path.split("::").map(|x| x.trim())).filter(|x| !x.is_empty() && !x.starts_with('{')).map(String::from).collect();
+                    at.rust(&root, &path).map(|x| x.0)
+                };
+                info.imports.extend(r.rs_path.captures_iter(content).filter_map(|c| find(&c[1], &c[2])));
+                for c in r.rs_group.captures_iter(content) {
+                    info.imports.extend(c[2].split(',').filter_map(|item| find(&c[1], item)));
+                }
+            }
+            contract.extend(rs_exports(content));
+        }
+        "go" => contract.extend(go_exports(content)),
+        _ => {}
+    }
+    info.surface(at.rel, contract, "")
+}

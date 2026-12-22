@@ -1,0 +1,215 @@
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, true, ℕ, ⊤, ◌↔◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from std.List use map
+from Rattle.std.specs.Collections.BTree use BTreeMap, IsValid, has
+from Rattle.core.specs.Traits.Cmp use text_cmp
+from Rattle.changes.types use Line
+
+-- `l` is one of `ls`.
+abbrev pub In : {A : Type 0} → A → List A → Type 0
+In l [] = ⊥
+In l (x ∷ xs) = (l ≡ x) ⊎ In l xs
+
+-- No line of the list comes twice.
+abbrev pub Distinct : {A : Type 0} → List A → Type 0
+Distinct [] = ⊤
+Distinct (x ∷ xs) = (In x xs → ⊥) × Distinct xs
+
+abbrev pub Texts : List Line → List (List ℕ)
+Texts lines = map (λ (l : Line). l.text.now) lines
+
+-- The set holds `l`.
+abbrev pub Has : {S : Type 0} → (S → List ℕ) → BTreeMap S ⊤ → List ℕ → Type 0
+Has f set l = has (λ k. text_cmp l (f k)) set ≡ true
+
+-- The set holds the texts of which `P` holds, and no other; and those that are in `ls`.
+abbrev pub Members : {S : Type 0} → (S → List ℕ) → BTreeMap S ⊤ → (List ℕ → Type 0) → Type 0
+Members f set P = IsValid (λ x y. text_cmp (f x) (f y)) set × ((l : List ℕ) → Has f set l ↔ P l)
+
+abbrev pub SetOf : {S : Type 0} → (S → List ℕ) → BTreeMap S ⊤ → List (List ℕ) → Type 0
+SetOf f set ls = Members f set (λ l. In l ls)
+
+-- `out` has the texts of which `P` holds, none twice, and `have` is `out` as a set.
+abbrev pub Holds : {S : Type 0} → (S → List ℕ) → (List ℕ → Type 0) → BTreeMap S ⊤ → List S → Type 0
+Holds f P have out = SetOf f have (map f out) × Distinct (map f out) × ((l : List ℕ) → In l (map f out) ↔ P l)
+
+-- `side`: a line of the change that is not over, about an export that is not someone else's.
+abbrev pub Kept : {S : Type 0} → (S → List ℕ) → List Line → BTreeMap S ⊤ → BTreeMap S ⊤ → List ℕ → Type 0
+Kept f was over theirs l =
+    (w : Line) × In w was × (w.text.now ≡ l) × (Has f over l → ⊥) × (Has f theirs w.about.now → ⊥)
+
+abbrev pub Side : {S : Type 0} → (S → List ℕ) → List Line → BTreeMap S ⊤ → BTreeMap S ⊤ → List Line → BTreeMap S ⊤ → List S → Type 0
+Side f was over theirs edit other out = Distinct (map f out)
+    × ((l : List ℕ) → In l (map f out) ↔ (Kept f was over theirs l ⊎ (In l (Texts edit) × (Has f other l → ⊥))))
+
+-- What the log says of a line after the edit: that the file has it, or that it does not. An old log
+-- (`None`) says nothing, and the change is taken to be as it was.
+abbrev pub There : {E : Type 0} → (E → List (List ℕ)) → Option E → List ℕ → Type 0
+There g None l = ⊤
+There g (Some e) l = In l (g e)
+
+abbrev pub Away : {E : Type 0} → (E → List (List ℕ)) → Option E → List ℕ → Type 0
+Away g None l = ⊤
+Away g (Some e) l = In l (g e) → ⊥
+
+abbrev pub Missing : {E : Type 0} → (E → List (List ℕ)) → Option E → List ℕ → Type 0
+Missing g None l = ⊥
+Missing g (Some e) l = In l (g e) → ⊥
+
+-- An export that is someone else's now: the file has lost a line about it that the change put in,
+-- and not by this edit.
+abbrev pub Theirs : {E : Type 0} → (E → List (List ℕ)) → List Line → List Line → Option E → List ℕ → Type 0
+Theirs g added gone exports about = (a : Line) × In a added × (a.about.now ≡ about) × (In a.text.now (Texts gone) → ⊥) × Missing g exports a.text.now
+
+-- The lines a change has taken out, after an edit that took out `gone` and put in `new`: those it
+-- had, but not what the edit put back, what the file has, or what is about an export that is
+-- someone else's now; and those the edit took out, but not what the change itself had put in.
+abbrev pub TakenOut : {E : Type 0} → (E → List (List ℕ)) → (removed added gone new : List Line) → Option E → List ℕ → Type 0
+TakenOut g removed added gone new exports l =
+    ((r : Line) × In r removed × (r.text.now ≡ l) × (In l (Texts new) → ⊥) × Away g exports l × (Theirs g added gone exports r.about.now → ⊥))
+    ⊎ (In l (Texts gone) × (In l (Texts added) → ⊥))
+
+-- The lines it has put in: those it had, but not what the edit took out or what the file does not
+-- have; and those the edit put in, but not what the change itself had taken out.
+abbrev pub PutIn : {E : Type 0} → (E → List (List ℕ)) → (removed added gone new : List Line) → Option E → List ℕ → Type 0
+PutIn g removed added gone new exports l =
+    (In l (Texts added) × (In l (Texts gone) → ⊥) × There g exports l)
+    ⊎ (In l (Texts new) × (In l (Texts removed) → ⊥))
+
+abbrev pub Folded : {S E : Type 0} → (S → List ℕ) → (E → List (List ℕ)) → (removed added gone new : List Line) → Option E → List S × List S → Type 0
+Folded f g removed added gone new exports out =
+    (Distinct (map f out.0) × Distinct (map f out.1))
+    × ((l : List ℕ) → In l (map f out.0) ↔ TakenOut g removed added gone new exports l)
+    × ((l : List ℕ) → In l (map f out.1) ↔ PutIn g removed added gone new exports l)
+
+-- ---- A whole change: many edits of one author to one file, in one copy
+
+-- An edit: the lines of the file's API before and after it, and what the log says of it.
+pub record Edit : Type 0 where
+  pub before : List (List ℕ)
+  pub after : List (List ℕ)
+  pub gone : List (List ℕ)
+  pub new : List (List ℕ)
+  pub exports : Option (List (List ℕ))
+
+-- A record of a change.
+pub record Record : Type 0 where
+  pub removed : List (List ℕ)
+  pub added : List (List ℕ)
+
+-- The lines as `folded` takes them, each with the export it is about; `name` is State's `subject`.
+abbrev pub lines : (List ℕ → List ℕ) → List (List ℕ) → List Line
+lines name ls = map (λ (l : List ℕ). record { text = record { now = l }; about = record { now = name l } }) ls
+
+-- `r` is the record `p` after the edit `e`, as `folded` gives it.
+abbrev pub Step : (List ℕ → List ℕ) → Record → Edit → Record → Type 0
+Step name p e r =
+    Folded (λ (l : List ℕ). l) (λ (ls : List (List ℕ)). ls) (lines name p.removed) (lines name p.added) (lines name e.gone) (lines name e.new) e.exports (r.removed, r.added)
+
+-- `r` is the record of the edits, the last one first: it began with nothing.
+abbrev pub Folds : (List ℕ → List ℕ) → List Edit → Record → Type 0
+Folds name [] r = (r.removed ≡ []) × (r.added ≡ [])
+Folds name (e ∷ earlier) r = (p : Record) × Folds name earlier p × Step name p e r
+
+abbrev pub Same : List (List ℕ) → List (List ℕ) → Type 0
+Same xs ys = (l : List ℕ) → In l xs ↔ In l ys
+
+-- What the log says of the file after an edit is so; an old log says nothing.
+abbrev pub Says : Option (List (List ℕ)) → List (List ℕ) → Type 0
+Says None after = ⊤
+Says (Some e) after = Same e after
+
+-- The edit was reported in full: it took out what was there before and is not after it, and put in
+-- what is there after and was not before.
+abbrev pub Reported : Edit → Type 0
+Reported e = ((l : List ℕ) → In l e.gone ↔ (In l e.before × (In l e.after → ⊥)))
+    × ((l : List ℕ) → In l e.new ↔ (In l e.after × (In l e.before → ⊥)))
+    × Says e.exports e.after
+
+abbrev pub AllReported : List Edit → Type 0
+AllReported [] = ⊤
+AllReported (e ∷ earlier) = Reported e × AllReported earlier
+
+-- Nobody else changed the file: the first edit found it as `first`, each one found it as the one
+-- before had left it, and the last one left it as `last`.
+abbrev pub Alone : List (List ℕ) → List Edit → List (List ℕ) → Type 0
+Alone first [] last = Same first last
+Alone first (e ∷ earlier) last = Same e.after last × Alone first earlier e.before
+
+-- What was reported of the edit is so, though it may not be all it did: the file does not have what
+-- it took out, it has what it put in, and the log says what is in the file after it.
+abbrev pub Known : Option (List (List ℕ)) → List (List ℕ) → Type 0
+Known None after = ⊥
+Known (Some e) after = Same e after
+
+abbrev pub So : Edit → Type 0
+So e = ((l : List ℕ) → In l e.gone → In l e.after → ⊥)
+    × ((l : List ℕ) → In l e.new → In l e.after)
+    × Known e.exports e.after
+
+abbrev pub AllSo : List Edit → Type 0
+AllSo [] = ⊤
+AllSo (e ∷ earlier) = So e × AllSo earlier
+
+-- One of the edits took the line out, and it was not there after that edit or any later one.
+-- `PutBy`: one of them put it in, and it was there after that edit and every later one.
+abbrev pub TakenBy : List ℕ → List Edit → Type 0
+TakenBy l [] = ⊥
+TakenBy l (e ∷ earlier) = (In l e.after → ⊥) × (In l e.gone ⊎ TakenBy l earlier)
+
+abbrev pub PutBy : List ℕ → List Edit → Type 0
+PutBy l [] = ⊥
+PutBy l (e ∷ earlier) = In l e.after × (In l e.new ⊎ PutBy l earlier)
+
+-- Someone else took out what the change had put in about this export.
+abbrev pub Overtaken : (List ℕ → List ℕ) → Record → Edit → List ℕ → Type 0
+Overtaken name p e l = (a : List ℕ) × In a p.added × (name a ≡ name l) × (In a e.gone → ⊥) × (In a e.after → ⊥)
+
+-- ---- What an agent is told
+
+-- A copy of the file, given as the set of its lines, has the line.
+abbrev pub Copy : Type 0
+Copy = BTreeMap (List ℕ) ⊤
+
+abbrev pub InCopy : List ℕ → Copy → Type 0
+InCopy l copy = has (text_cmp l) copy ≡ true
+
+-- `those`: the lines that the copy has, or with `yes` false those it has not.
+abbrev pub Those : {S : Type 0} → (S → List ℕ) → List S → Copy → Bool → List S → Type 0
+Those f from copy is out = (l : List ℕ) → In l (map f out) ↔ (In l (map f from) × (has (text_cmp l) copy ≡ is))
+
+-- The change is as it was in the changed copy today: that has every new line and none of the old
+-- ones. (`None`: State does not know that copy.)
+abbrev pub Stands : {X : Type 0} → (X → Copy) → (gone new : List (List ℕ)) → Option X → Type 0
+Stands c gone new None = ⊤
+Stands c gone new (Some now) = ((l : List ℕ) → In l new → InCopy l (c now)) × ((l : List ℕ) → In l gone → InCopy l (c now) → ⊥)
+
+-- The agent's copy has had the new version and has a later one: one of the new lines is among the
+-- `past` ones, and each of them is, or is in the copy.
+abbrev pub Ahead : (new : List (List ℕ)) → (past mine : Copy) → Type 0
+Ahead new past mine = ((l : List ℕ) × In l new × InCopy l past) × ((l : List ℕ) → In l new → InCopy l past ⊎ InCopy l mine)
+
+-- The agent's copy has the export as it is now: all its new lines, and if there are none the
+-- export is still there in another form.
+abbrev pub HasNew : (new : List (List ℕ)) → (mine : Copy) → Bool → Type 0
+HasNew new mine there = ((l : List ℕ) → In l new → InCopy l mine) × (new ≡ [] → there ≡ true)
+
+-- An old line that the agent loses: its copy has the export, and that line of it, or none of the
+-- old ones and not what is there now; or its copy has no such export, and it heard of that line.
+abbrev pub Loses : (gone new : List (List ℕ)) → (mine heard : Copy) → (has there : Bool) → List ℕ → Type 0
+Loses gone new mine heard true there l =
+    InCopy l mine ⊎ (((k : List ℕ) → In k gone → InCopy k mine → ⊥) × (HasNew new mine there → ⊥))
+Loses gone new mine heard false there l = InCopy l heard
+
+-- `told`, of an agent whose copy State does not know or that works in the changed one (`None`), and
+-- of one with a copy of its own.
+abbrev pub Told : {S X : Type 0} → (S → List ℕ) → (X → Copy) → (gone new : List S) → (now mine : Option X) → (past heard : Copy) → (has there : Bool) → List S × List S → Type 0
+Told f c gone new now None past heard has there out =
+    ((l : List ℕ) → In l (map f out.0) ↔ (Stands c (map f gone) (map f new) now × In l (map f gone)))
+    × ((l : List ℕ) → In l (map f out.1) ↔ (Stands c (map f gone) (map f new) now × In l (map f new)))
+Told f c gone new now (Some mine) past heard has there out =
+    ((l : List ℕ) → In l (map f out.0)
+        ↔ (Stands c (map f gone) (map f new) now × (Ahead (map f new) past (c mine) → ⊥)
+            × In l (map f gone) × Loses (map f gone) (map f new) (c mine) heard has there l))
+    × ((l : List ℕ) → In l (map f out.1)
+        ↔ (Stands c (map f gone) (map f new) now × (Ahead (map f new) past (c mine) → ⊥)
+            × In l (map f new) × (InCopy l (c mine) → ⊥)))
