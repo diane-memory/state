@@ -822,6 +822,12 @@ fn locks_block_other_sessions_but_not_their_own_subagents() {
         let read = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": command}));
         assert!(!read.contains("\"deny\""), "{command}: {read}");
     }
+    // (a text that shows a patch is no patch)
+    let patch = "*** Begin Patch\n*** Update File: server/migrations/0002_tenant.sql\n*** End Patch";
+    let applied = pre(&f, "codex", "s-codex", &f.u, "apply_patch", json!({"input": patch}));
+    assert!(applied.contains("\"deny\""), "{applied}");
+    let shown = pre(&f, "codex", "s-codex", &f.u, "Write", json!({"file_path": format!("{}/notes.md", f.u), "content": patch}));
+    assert!(!shown.contains("\"deny\""), "{shown}");
     let other = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/web/src/main.tsx", f.u)}));
     assert!(!other.contains("\"deny\""), "{other}");
     // the holder's own subagent works under its parent's lock

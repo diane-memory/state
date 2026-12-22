@@ -526,43 +526,28 @@ fn is_edit_tool(tool: &str) -> bool {
     matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "apply_patch" | "write_file" | "edit_file" | "create_file")
 }
 
-/// Paths a tool call touched: (path, is_write).
+/// The files a tool call names: (path, whether it writes it).
 fn tool_paths(tool: &str, input: &Value) -> Vec<(String, bool)> {
-    let mut out = Vec::new();
-    let write_tool = is_edit_tool(tool);
-    for key in ["file_path", "notebook_path", "path", "filePath"] {
-        if let Some(p) = input.get(key).and_then(|v| v.as_str()) {
-            if matches!(tool, "Glob" | "Grep" | "LS") {
-                continue; // a search root, not a file
-            }
-            out.push((p.to_string(), write_tool));
-        }
+    if matches!(tool, "Glob" | "Grep" | "LS") {
+        return vec![]; // (`path` is where the search begins, not a file)
     }
-    // Codex apply_patch (input may be a string or {input|patch|command})
-    let mut texts: Vec<String> = Vec::new();
-    collect_strings(input, &mut texts, 0);
-    for t in texts {
-        if t.contains("*** Begin Patch") {
-            for line in t.lines() {
-                for (pfx, w) in [("*** Update File: ", true), ("*** Add File: ", true), ("*** Delete File: ", true), ("*** Move to: ", true)] {
-                    if let Some(p) = line.strip_prefix(pfx) {
-                        out.push((p.trim().to_string(), w));
-                    }
-                }
-            }
-        }
+    let named: Vec<&str> = ["file_path", "notebook_path", "path", "filePath"].iter().filter_map(|k| input[*k].as_str()).collect();
+    if !named.is_empty() {
+        return named.into_iter().map(|p| (p.to_string(), is_edit_tool(tool))).collect();
     }
-    out
+    // Codex's apply_patch: the input is the patch, or holds it (as `input`, `patch` or `command`)
+    const CHANGES: &[&str] = &["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "];
+    let mut texts = Vec::new();
+    collect_texts(input, &mut texts, 0);
+    let patches = texts.into_iter().filter(|t| t.contains("*** Begin Patch"));
+    patches.flat_map(str::lines).filter_map(|l| CHANGES.iter().find_map(|c| l.strip_prefix(c))).map(|p| (p.trim().to_string(), true)).collect()
 }
 
-fn collect_strings(v: &Value, out: &mut Vec<String>, depth: usize) {
-    if depth > 4 {
-        return;
-    }
+fn collect_texts<'a>(v: &'a Value, out: &mut Vec<&'a str>, depth: usize) {
     match v {
-        Value::String(s) => out.push(s.clone()),
-        Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out, depth + 1)),
-        Value::Object(o) => o.values().for_each(|x| collect_strings(x, out, depth + 1)),
+        Value::String(s) => out.push(s),
+        Value::Array(a) if depth < 4 => a.iter().for_each(|x| collect_texts(x, out, depth + 1)),
+        Value::Object(o) if depth < 4 => o.values().for_each(|x| collect_texts(x, out, depth + 1)),
         _ => {}
     }
 }
