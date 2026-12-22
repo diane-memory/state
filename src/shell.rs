@@ -223,7 +223,9 @@ fn files_changed(words: &[String]) -> Vec<&str> {
                 let kept: Vec<&str> = (0..args.len()).filter(|i| *i == 0 || !gives(args[i - 1])).map(|i| args[i]).collect();
                 paths(&kept)
             } else {
-                paths(&args).into_iter().skip(1).collect()
+                // (whatever is in it: `s/x$/y/`)
+                let script = args.iter().position(|a| !a.is_empty() && !a.starts_with('-'));
+                script.map(|at| paths(&args[at + 1..])).unwrap_or_default()
             }
         }
         "perl" if args.iter().any(|a| a.starts_with("-i") || a.starts_with('-') && !a.starts_with("--") && a.contains('i') && a.contains('p')) => {
@@ -301,6 +303,7 @@ mod tests {
         // from the folder it goes to, and whatever a quoted word holds
         assert_eq!(w("cd web && rm a.ts && cd /srv && rm b.ts"), vec!["/srv/b.ts", "web/a.ts"]);
         assert_eq!(w("sed -i 's/Vec<u8>/Bytes/' a.rs"), vec!["a.rs"]);
+        assert_eq!(w("sed -i 's/1 -> \"$1\"/2/' a.ts b.ts; sed -i '' 's/x$/y/' c.ts"), vec!["a.ts", "b.ts", "c.ts"]);
         // a folder gone to in brackets, or by a shell of its own, is left with them
         assert_eq!(w("(cd web && npm run build) && rm a.ts"), vec!["a.ts"]);
         assert_eq!(w("cd srv; (cd web; rm a.ts); V=$(cd db && pwd); rm b.ts"), vec!["srv/b.ts", "srv/web/a.ts"]);
