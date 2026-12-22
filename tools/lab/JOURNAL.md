@@ -150,7 +150,8 @@ Build of wave 3 (7f62502; the second contracts run with State and the ones witho
 | 6 researchers, no code | score 36 | 36 and 53 | 54 (one run) |
 
 - **Where it helps:** many agents, many tasks that touch each other, a decision midway. Two runs per
-  arm: the direction is clear, the size is not. The runs without State met the cap on the whole team
+  arm are few, but they agree with the ones of 2026-12-15 (64 with State, 55 without, docs/scale.md);
+  how much it helps is not settled. The runs without State met the cap on the whole team
   (one and two agents were stopped), because they spent more. With State one run took 11 minutes, the
   other three 3 to 4: agents wait for each other.
 - **Where it does not:** one small job. After the six branches were merged, one agent repaired the
@@ -170,7 +171,7 @@ Build of wave 3 (7f62502; the second contracts run with State and the ones witho
 
 - **Asked:** can a client that sends nonsense stop State, or make it lose something?
 - **Ran:** `cases/fuzz.py`, no model: every method and hook with wrong, huge, empty and foreign
-  parameters from eight threads, about 700,000 calls over 25 seeds; then the log is folded again.
+  parameters from eight threads, about a million calls over 24 seeds; then the log is folded again.
 - **Got:** no crash, no step slower than a hook may wait, the same state after a restart. One error:
   `digest` with parameters that are no object broke the call (500). Two conformance checks turned out
   to fail on a server that an earlier run had used.
