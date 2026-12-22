@@ -8,50 +8,22 @@ mod process;
 #[allow(dead_code)] // `state up`'s half
 #[path = "../address.rs"]
 mod address;
+#[path = "../fallback.rs"]
+mod fallback;
 #[path = "../loopback.rs"]
 mod loopback;
 
 use std::io::{Read, Write};
 
-/// The value of a top-level string field, found without a JSON parser (`"key": "value"`).
-fn field<'a>(body: &'a str, key: &str) -> &'a str {
-    let pat = format!("\"{key}\"");
-    let Some(i) = body.find(&pat) else { return "" };
-    let rest = body[i + pat.len()..].trim_start();
-    let Some(rest) = rest.strip_prefix(':') else { return "" };
-    let rest = rest.trim_start();
-    let Some(rest) = rest.strip_prefix('"') else { return "" };
-    rest.split('"').next().unwrap_or("")
-}
-
-/// Antigravity and Grok Build treat a missing answer to a permission hook as a refusal: when
-/// State cannot answer, say "allow" (and nothing else) so the agent is never stopped by State
-/// being down. Claude Code and Codex need no answer at all.
-fn fallback(kind: &str, body: &[u8]) -> &'static str {
-    let b = String::from_utf8_lossy(body);
-    match kind {
-        "antigravity" => match field(&b, "hookEventName") {
-            "PreToolUse" => "{\"decision\":\"allow\"}",
-            _ => "{}",
-        },
-        "grok" | "cursor" => match field(&b, "hook_event_name") {
-            "preToolUse" | "beforeShellExecution" | "beforeMCPExecution" | "beforeReadFile" => "{\"permission\":\"allow\"}",
-            "beforeSubmitPrompt" => "{\"continue\":true}",
-            _ => "{}",
-        },
-        _ => "",
-    }
-}
-
 fn main() {
     let kind = std::env::args().nth(1).unwrap_or_else(|| "claude".into());
     let mut body = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut body);
-    let fb = fallback(&kind, &body);
+    let fallback = fallback::answer_to(&kind, &body);
     let out = if std::env::var("STATE_DISABLE").is_ok_and(|v| v == "1") || body.is_empty() { None } else { run(&kind, body) };
     match out {
         Some(o) if !o.trim().is_empty() => print!("{o}"),
-        _ => print!("{fb}"),
+        _ => print!("{fallback}"),
     }
 }
 

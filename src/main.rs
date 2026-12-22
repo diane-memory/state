@@ -65,6 +65,7 @@ mod digest;
 mod edge;
 mod engine;
 mod errors;
+mod fallback;
 mod families;
 mod feed;
 mod git;
@@ -415,19 +416,16 @@ fn bench(args: &[String]) {
     }
 }
 
-/// Hook client: never blocks or breaks the agent. Daemon down or slow => silent no-op.
+/// Hook client, for where `state-hook` is not: never blocks or breaks the agent. With the daemon
+/// down or slow the agent goes on.
 fn hook(kind: &str) {
-    if std::env::var("STATE_DISABLE").is_ok_and(|v| v == "1") {
-        return;
-    }
-    let mut buf = Vec::new();
-    if std::io::stdin().read_to_end(&mut buf).is_err() || buf.is_empty() {
-        return;
-    }
-    if let Some(out) = client::post(&format!("/v1/hook/{kind}"), &buf, 1500) {
-        if !out.trim().is_empty() {
-            print!("{out}");
-        }
+    let mut payload = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut payload);
+    let ask = !payload.is_empty() && !std::env::var("STATE_DISABLE").is_ok_and(|v| v == "1");
+    let answer = ask.then(|| client::post(&format!("/v1/hook/{kind}"), &payload, 1500)).flatten();
+    match answer {
+        Some(answer) if !answer.trim().is_empty() => print!("{answer}"),
+        _ => print!("{}", fallback::answer_to(kind, &payload)),
     }
 }
 

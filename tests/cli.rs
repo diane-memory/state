@@ -268,6 +268,34 @@ fn a_reader_that_leaves_early_breaks_nothing() {
 }
 
 #[test]
+fn a_hook_lets_the_agent_go_on_when_no_daemon_answers() {
+    // Grok Build refuses a tool call whose hook says nothing, and Antigravity may
+    let h = Home::new("nobody");
+    let hook = |bin: &str, args: &[&str], payload: &str, off: bool| {
+        use std::io::Write;
+        let mut c = Command::new(bin);
+        c.args(args).env_clear().env("HOME", &h.dir).env("STATE_ADDR", format!("127.0.0.1:{}", h.port)).envs(off.then_some(("STATE_DISABLE", "1")));
+        let mut child = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let _ = child.stdin.take().unwrap().write_all(payload.as_bytes());
+        said(child.wait_with_output().unwrap()).1
+    };
+    for (kind, payload, answer) in [
+        ("grok", r#"{"hook_event_name": "preToolUse"}"#, r#"{"permission":"allow"}"#),
+        ("grok", r#"{"hook_event_name":"beforeSubmitPrompt"}"#, r#"{"continue":true}"#),
+        ("cursor", r#"{"hook_event_name":"stop"}"#, "{}"),
+        ("grok", "not JSON", r#"{"continue":true,"permission":"allow"}"#),
+        ("antigravity", r#"{"hookEventName": "PreToolUse"}"#, r#"{"decision":"allow"}"#),
+        ("antigravity", r#"{"hookEventName": "Stop"}"#, "{}"),
+        ("claude", r#"{"hook_event_name": "PreToolUse"}"#, ""),
+    ] {
+        for off in [false, true] {
+            assert_eq!(hook(env!("CARGO_BIN_EXE_state-hook"), &[kind], payload, off), answer, "state-hook {kind} {payload}");
+            assert_eq!(hook(env!("CARGO_BIN_EXE_state"), &["hook", kind], payload, off), answer, "state hook {kind} {payload}");
+        }
+    }
+}
+
+#[test]
 fn up_says_which_agent_stays_deaf() {
     let h = Home::new("deaf");
     let odd = "{\n  // mine\n  \"model\": \"x\"\n}\n";

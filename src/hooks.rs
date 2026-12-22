@@ -5,7 +5,7 @@
 
 use crate::briefing::briefing;
 use crate::delivery::{deliver, deliver_for, quiet_ms};
-use crate::dialects::{antigravity, foreign_default, grok};
+use crate::dialects::{antigravity, grok};
 use crate::engine::{short, Engine, TraceRow};
 use crate::git::{self, GitInfo};
 use crate::goals::{goal_from_file, mentioned_resources, plan_items, plan_step, prompt_goal, prompt_lines};
@@ -29,7 +29,7 @@ pub fn handle(engine: &Arc<Engine>, kind: &str, raw: &[u8]) -> String {
             if std::env::var("STATE_DEBUG").is_ok() {
                 eprintln!("hook {kind}: unreadable payload ({e}): {}", String::from_utf8_lossy(&raw[..raw.len().min(300)]));
             }
-            return foreign_default(kind, "");
+            return crate::fallback::answer(kind, "").into();
         }
     };
     if kind != "claude" && kind != "codex" {
