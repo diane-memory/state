@@ -624,3 +624,34 @@ fn a_call_a_gateway_failed_on_is_done_once() {
     ask().unwrap();
     assert_eq!(e.read(|s| s.tasks.len()), 1);
 }
+
+/// On a connected machine the log has an edit only after the cloud had it: the answer to that very edit still brings
+/// the news of who else changes the file.
+#[test]
+fn an_edit_on_a_connected_machine_brings_who_else_changes_the_file() {
+    let (url, c) = cloud("else");
+    let ((a, _), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "desk"));
+    let here = repo(tmp("else-a"));
+    let there = tmp("else-b").join("clone").to_string_lossy().to_string();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["-C", &here, "remote", "add", "origin", "https://git.example/team/shop.git"]);
+    git(&["clone", "-q", &here, &there]);
+    git(&["-C", &there, "remote", "set-url", "origin", "https://git.example/team/shop.git"]);
+    git(&["-C", &there, "checkout", "-qb", "sale"]);
+    hook_of(&a, "ana", &here, "SessionStart", json!({}));
+    hook_of(&b, "ben", &there, "SessionStart", json!({}));
+    let edit = |e: &Arc<Engine>, who: &str, at: &str, n: usize| {
+        let p = PathBuf::from(at).join("price.ts");
+        std::fs::write(&p, format!("export const price = 1;\n// {who} {n}\n")).unwrap();
+        hook_of(e, who, at, "PostToolUse", json!({"tool_name": "Edit", "tool_input": {"file_path": p.to_string_lossy()}, "tool_response": {}}))
+    };
+    edit(&a, "ana", &here, 1);
+    until("the desk to have the edit", || b.read(|s| s.touches.values().any(|t| t.values().any(|t| t.last_write > 0))));
+    edit(&b, "ben", &there, 1);
+    let me = crate::hooks::agent_id("claude", "ana");
+    until("the news", || a.read(|s| !s.pending_for(&me).is_empty()));
+    crate::model::TEST_NOW.with(|t| t.set(Some(crate::model::now_ms() + 60_000)));
+    let said = edit(&a, "ana", &here, 2);
+    crate::model::TEST_NOW.with(|t| t.set(None));
+    assert!(said.contains("also changed price.ts"), "{said} {:?}", a.read(|s| s.pending_for(&me).iter().map(|n| n.text.clone()).collect::<Vec<_>>()));
+}

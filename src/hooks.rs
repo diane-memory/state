@@ -646,12 +646,14 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
     let fresh = |n: &Notification| n.key.is_empty() || !recent.contains(&n.key) && !(n.severity == "info" && recent.contains(&format!("~{}", n.key)));
     // (a task given to it, or a note on its task, is a message to it)
     let urgent = |n: &Notification| (n.severity == "high" || n.kind == "task" && n.severity == "warn") && fresh(n);
+    // (a connected machine has its own edit in the log only once the cloud had it)
+    let wrote: Vec<&String> = focus.into_iter().flatten().filter(|r| crate::observe::overlay(engine, agent, "write", r) >= now - 30_000).collect();
     let choose = |st: &State, delivered: &std::collections::HashSet<String>| {
         // (an [fyi] about a file does not use up its heads-up for a [check])
         let heard = |n: &Notification, r: &String| recent.contains(&format!("@{r}")) || n.severity == "info" && recent.contains(&format!("~{r}"));
         // (that others change a file in copies of their own is for the next pull or the merge: it goes
         // with an edit of that file at the most)
-        let edited = |n: &Notification| n.refs.first().and_then(|r| st.touches.get(r)?.get(agent)).is_some_and(|t| t.last_write >= now - 30_000);
+        let edited = |n: &Notification| n.refs.first().is_some_and(|r| wrote.contains(&r) || st.touches.get(r).and_then(|t| t.get(agent)).is_some_and(|t| t.last_write >= now - 30_000));
         let later = |n: &Notification| crate::overlap::apart(st, agent, n).is_some() && (n.severity == "info" || !edited(n));
         let about_focus = |n: &Notification| !later(n) && focus.map(|f| n.refs.iter().any(|r| f.contains(r))).unwrap_or(true) && fresh(n) && !n.refs.iter().any(|r| heard(n, r));
         let pending: Vec<&Notification> = st.pending_for(agent).into_iter().filter(|n| !delivered.contains(&n.id)).filter(|n| due || urgent(n) || about_focus(n)).collect();
