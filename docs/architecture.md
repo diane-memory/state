@@ -83,7 +83,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each |
 | a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |
 | write to a file that another agent in the **same worktree** read | notification "changed since you read it", once until it reads the file again (another branch's edit does not change the reader's copy; Claude Code notices by itself and is not told) |
-| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that read, claim, plan or edit the file itself (an edit only from another copy), never the author's own session or subagents, except those working in another worktree; the news is what the author changed, over all its edits (`changes.rs`), less what the recipient's copy already has, and is withdrawn when it is no longer true; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for, and an `[fyi]` without a conflict when it only adds to the API or changes nothing the dependent file names (`contracts.rs`); `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
+| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that claim, plan or edit the file itself (an edit only from another copy) or read it in the same copy, never the author's own session or subagents, except those working in another worktree; the news is what the author changed, over all its edits (`changes.rs`), less what the recipient's copy already has, and is withdrawn when it is no longer true; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for. A change that only adds to the API, or changes nothing the dependent file names (`contracts.rs`), is told to nobody until a file comes to use it; `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
 | note stored | an `[fyi]` to the agents that work on what it is anchored to; one anchored to nothing is named, with the others, in the answer to a team-mate's next `state_*` call |
@@ -145,7 +145,13 @@ enters an agent's context, because with many agents most news is about someone e
   writes (or the code that depends on it) goes out with that step: an API change on another
   branch arrives when the agent opens the code that calls it.
 - **Everything else** waits for a digest: at the next prompt, on `state_sync`, or after
-  `STATE_QUIET_MIN` minutes (default 10), at most a few lines at a time.
+  `STATE_QUIET_MIN` minutes (default 10), at most a few lines at a time. The answer to a `state_*`
+  call brings what a step on the files it names would bring; to an agent without hooks, everything.
+- **What asks nothing** of the agent is not sent: the log, `state_file` and the dashboard have it.
+
+Files that others change too, in copies of their own, are one line that names the files, each at most
+once per quiet period: they matter at the merge or the next pull, and git says the rest. In one shared
+folder an edit can take another's away, so there each is said in full, at once.
 
 Repeated news about one subject coalesces (a later notice replaces an undelivered earlier one),
 and lists of agents are cut to "A, B, C and 4 more". Measured with 100 simulated agents, this

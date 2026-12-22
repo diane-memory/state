@@ -640,7 +640,9 @@ agent news, or, for `PreToolUse`,
   operator's words: a message, a decision, and what an operator does to the agent, its task, lock
   or problem; the answer sets them apart from the rest); then by severity; within one
   severity the server's own news, newest first, before messages (`directive`), oldest first. An
-  answer carries as many as fit in 10,000 characters; the rest stay pending.
+  answer carries as many as fit in 10,000 characters; the rest stay pending. A limit on their number
+  MUST NOT count the operator's words and those of severity `high`. Several about files that others
+  change too in copies of their own MAY be one line that names the files.
 
 - **[HOOK-12]** `PostToolUseFailure` is how Claude Code reports a call that failed (`error` says
   why). It MUST NOT be recorded as an edit or a read, and its answer names it as `hookEventName`.

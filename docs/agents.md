@@ -109,7 +109,7 @@ Create tokens on the server with `state cloud token <workspace> <name> agent`. S
 
 ### Hooks
 
-State adds news to the agent's context as `additionalContext`. At most 6 items come with a prompt, 4 with a tool call and 5 with the session briefing. If more are waiting, the last line says `… N more: call state_sync`. Delivered items are marked as read, so each shows up once.
+State adds news to the agent's context as `additionalContext`. At most 6 items come with a prompt, 4 with a tool call and 5 with the session briefing, besides `[act]` items and your own messages, which never wait. If more are waiting, the last line says how many of each kind: `… and 3 [check], 9 [fyi] more: call state_sync`. Delivered items are marked as read, so each shows up once.
 
 ### Any MCP reply
 
@@ -150,7 +150,7 @@ Each item of news starts with a tag for its severity:
 | `[check]` | Verify something. |
 | `[fyi]` | For your information. |
 
-Items arrive under the line `[state] News that affects you`.
+Items arrive under a line that begins with `[state] News`.
 
 ## How pause, freeze and locks are enforced
 

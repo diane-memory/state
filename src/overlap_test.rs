@@ -404,6 +404,39 @@ fn many_files_changed_in_copies_of_one_branch_are_one_line() {
     assert!(s.engine.read(|st| st.pending_for(&me).is_empty()), "all of it is delivered");
 }
 
+/// Files that others change on other branches matter at the merge: one line names them, each once per
+/// quiet period, however many agents come to change them.
+#[test]
+fn files_changed_on_other_branches_are_one_line_and_once() {
+    let s = shop("merges");
+    let dir = s.dir("shop");
+    git(&dir, &["worktree", "add", "-q", "../w3", "-b", "w3"]);
+    for (sid, w) in [("ana", "w1"), ("ben", "w2"), ("cleo", "w3")] {
+        s.start(sid, w);
+    }
+    s.edit("ana", "w1", "src/list.js", "// ana");
+    s.edit("ana", "w1", "src/more.js", "// ana");
+    s.edit("ben", "w2", "src/list.js", "// ben");
+    s.edit("ben", "w2", "src/more.js", "// ben");
+    crate::model::TEST_NOW.with(|t| t.set(Some(crate::model::now_ms() + 60_000)));
+    let read = s.hook("ana", "w1", "PostToolUse", json!({"tool_name": "Read", "tool_input": {"file_path": s.tmp.join("w1/src/more.js").to_string_lossy()}, "tool_response": {}}));
+    crate::model::TEST_NOW.with(|t| t.set(None));
+    assert!(!read.contains("more.js"), "it is nothing for a step that only reads: {read}");
+    let said = s.hook("ana", "w1", "UserPromptSubmit", json!({"prompt": "go on"}));
+    assert_eq!(said.matches("\n[check]").count(), 1, "{said}");
+    assert!(said.contains("on other branches: src/list.js (") && said.contains("src/more.js ("), "{said}");
+    // one more who changes it is told of the others; to them that is nothing new
+    let cleo = s.edit("cleo", "w3", "src/list.js", "// cleo");
+    assert!(cleo.contains("also changed src/list.js on another branch"), "{cleo}");
+    assert!(s.pending("ana").is_empty() && s.pending("ben").iter().all(|t| !t.contains("cleo")), "{:?} {:?}", s.pending("ana"), s.pending("ben"));
+    // a change of its API waits for the next quiet period, as one line too
+    std::fs::write(s.tmp.join("w2/src/list.js"), "export const lists = [];\n").unwrap();
+    s.hook("ben", "w2", "PostToolUse", json!({"tool_name": "Edit", "tool_input": {"file_path": s.tmp.join("w2/src/list.js").to_string_lossy()}, "tool_response": {}}));
+    assert_eq!(s.pending("ana").len(), 1, "{:?}", s.pending("ana"));
+    let said = s.hook("ana", "w1", "UserPromptSubmit", json!({"prompt": "go on"}));
+    assert!(!said.contains("list.js"), "{said}");
+}
+
 #[test]
 fn what_state_cannot_tell_is_no_news() {
     use crate::model::{Body, Conflict};

@@ -737,14 +737,16 @@ fn quieter_coordination_and_mcp_sessions_that_end() {
     hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "UserPromptSubmit", "prompt": "Do the task described in TASK.md in this folder."}));
     let goal = e.read(|s| s.agents.get(&claude).and_then(|a| a.intention.as_ref().map(|i| i.text.clone()))).unwrap();
     assert_eq!(goal, "Add tenants to the login API (from TASK.md)");
-    // codex only read the file: claude is told nothing, codex hears what is coming, in plain English
+    // codex only read the file: neither is told of the other
     hook(e, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r1", "tool_input": {"file_path": format!("{}/server/auth.ts", f.u)}}));
     crate::rpc::call(e, "intent.set", &json!({"agent": claude, "text": "change the login request", "resources": ["server/auth.ts"]})).unwrap();
     let told = |a: &str| e.read(|s| s.notifications.values().filter(|n| n.agent == a && n.kind == "intention").map(|n| n.text.clone()).collect::<Vec<_>>());
     assert!(told(&claude).is_empty(), "a reader is no reason to coordinate: {:?}", told(&claude));
-    let heard = told(&codex);
-    assert!(heard.iter().any(|t| t.contains("(you read it)")), "{heard:?}");
-    assert!(!heard.iter().any(|t| t.contains("you edits")), "{heard:?}");
+    assert!(told(&codex).is_empty(), "{:?}", told(&codex));
+    // it plans to change it too: each hears of the other's plan, in plain English
+    crate::rpc::call(e, "intent.set", &json!({"agent": codex, "text": "rename a field", "resources": ["server/auth.ts"]})).unwrap();
+    assert!(told(&codex).iter().any(|t| t.contains("plan to change it")), "{:?}", told(&codex));
+    assert!(told(&claude).iter().any(|t| t.contains("is about to work on server/auth.ts (you plan to change it)")), "{:?}", told(&claude));
     // an MCP-only agent ends when its MCP server closes
     let mcp = crate::rpc::caller(e, &json!({"kind": "gemini", "cwd": f.u})).unwrap();
     assert_eq!(e.read(|s| s.agents.get(&mcp).map(|a| a.status.clone())).as_deref(), Some("active"));
@@ -993,6 +995,11 @@ fn news_is_urgent_once_and_otherwise_waits_for_the_step_it_concerns() {
 }
 
 #[test]
+    // what asks for something now is not counted against the rest, which says how much of it waits
+    let many = |kind: &str, sev: &str| (0..6).map(|i| n(kind, sev, &format!("file:r/{kind}{i}.ts"), &format!("{kind}{i}"))).collect::<Vec<_>>();
+    f.engine.commit("test", None, [many("lock_free", "info"), many("check", "warn"), many("deadlock", "high")].concat()).unwrap();
+    let out = crate::hooks::deliver(&f.engine, &a, 5);
+    assert!((0..6).all(|i| out.contains(&format!("deadlock{i}.ts"))) && out.contains("… and 1 [check], 6 [fyi] more: call state_sync"), "{out}");
 fn an_agent_speaks_as_itself_not_as_the_human() {
     let f = fixture("tell");
     for (kind, sid, cwd) in [("claude", "s-a", f.a.clone()), ("codex", "s-codex", f.u.clone())] {
@@ -1958,7 +1965,7 @@ fn the_humans_word_comes_first_whatever_the_others_send() {
     let at = |t: &str| first.find(t);
     assert!(at("[state] From your human").is_some() && at("STOP") > at("[state] From your human") && at("STOP") < at("[state] News"), "{first}");
     // the others' messages come in the order they were sent
-    assert!(at("ping 0.").is_some() && at("ping 0.") < at("ping 1.") && at("ping 29.").is_none(), "{first}");
+    assert!(at("ping 0.").is_some() && at("ping 0.") < at("ping 1.") && at("ping 28.") < at("ping 29."), "{first}");
 }
 
 /// The other news says that words in quotes are another agent's: what the human does to an agent's

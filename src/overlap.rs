@@ -106,7 +106,7 @@ pub fn overlap_news<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: 
     // (what one of them is doing says more than its name; of several, the names are enough)
     let names = |who: &[&str]| match who {
         [one] => format!("{}{}", s.agent_label(one), purpose(s, one)),
-        _ => few(&who.iter().map(|o| s.agent_label(o)).collect::<Vec<_>>()),
+        _ => some(&who.iter().map(|o| s.agent_label(o)).collect()),
     };
     let file = short(resource);
     let mut said = Vec::new();
@@ -119,24 +119,49 @@ pub fn overlap_news<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: 
         said.push(format!("{} also changed {file} in their copy of {}, not pushed yet. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", names(&away), name(&agent_branch(s, to).unwrap_or_default(), 100)));
     } else if !away.is_empty() {
         severity = "warn";
-        said.push(format!("{} also changed {file} on another branch. Git combines changes to different lines; the same lines will conflict in the merge, so agree who changes those.", names(&away)));
+        said.push(format!("{} also changed {file} on another branch: changes to the same lines conflict in the merge.", names(&away)));
     }
     (severity, said.join(" "))
 }
 
-/// Several overlaps between copies of one branch, as one line: the files and who else changes them.
-pub fn copies_line(s: &State, agent: &str, news: &[&Notification]) -> String {
-    let mut files: Vec<String> = news
-        .iter()
-        .filter_map(|n| {
-            let others = s.open_conflict_by_key(n.key.strip_prefix("c:")?).map(|c| c.agents.iter().filter(|a| *a != agent).map(|a| s.agent_label(a)).collect::<Vec<_>>()).unwrap_or_default();
-            Some(format!("{}{}", short(n.refs.first()?), if others.is_empty() { String::new() } else { format!(" ({})", few(&others)) }))
-        })
-        .collect();
-    let more = files.len().saturating_sub(10);
-    files.truncate(10);
-    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-    format!("Others also changed files you changed, in their copies of {}, not pushed yet: {}{more}. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", agent_branch(s, agent).map(|b| name(&b, 100)).unwrap_or("your branch".into()), files.join(", "))
+/// The file this news is about, who else changes it, and whether its API: what `copies_line` says of
+/// it. Only of a file that `agent` works on and others change in copies of their own, so something
+/// for the merge or the next pull. (In one folder an edit can take another's away, and a break in
+/// what the agent's code uses is about that code: both are said in full.)
+pub fn apart<'a>(s: &'a State, agent: &str, n: &'a Notification) -> Option<(&'a String, Vec<&'a String>, bool)> {
+    let res = n.refs.first()?;
+    let others: Vec<&String> = match n.kind.as_str() {
+        "overlap" => s.open_conflict_by_key(n.key.strip_prefix("c:")?)?.agents.iter().filter(|a| *a != agent).collect(),
+        "contract_changed" if n.refs.get(1) == Some(res) => s.changes_of(res).find(|c| c.key(res) == n.key)?.agent.iter().collect(),
+        _ => return None,
+    };
+    let elsewhere = !others.is_empty() && others.iter().all(|o| !one_folder(s, agent, o, res));
+    elsewhere.then_some((res, others, n.kind == "contract_changed"))
+}
+
+/// "A", "A, B", "A and 4 more": whom to ask first; State knows the rest.
+fn some(who: &BTreeSet<String>) -> String {
+    let first: Vec<&str> = who.iter().map(String::as_str).take(if who.len() > 2 { 1 } else { 2 }).collect();
+    if who.len() > 2 { format!("{} and {} more", first[0], who.len() - 1) } else { first.join(", ") }
+}
+
+/// Such news as one line: the files, and who else changes them. `pull`: the others' copies are of
+/// the agent's own branch.
+pub fn copies_line(s: &State, agent: &str, pull: bool, news: &[&Notification]) -> String {
+    let mut files: BTreeMap<&String, (BTreeSet<String>, bool)> = BTreeMap::new();
+    for (res, others, api) in news.iter().filter_map(|n| apart(s, agent, n)) {
+        let f = files.entry(res).or_default();
+        f.0.extend(others.iter().map(|o| s.agent_label(o)));
+        f.1 |= api;
+    }
+    let mut said: Vec<String> = files.into_iter().map(|(res, (who, api))| format!("{} ({}{})", short(res), some(&who), if api { "; its API too" } else { "" })).collect();
+    let more = said.len().saturating_sub(10);
+    said.truncate(10);
+    let files = format!("{}{}", said.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() });
+    match pull {
+        true => format!("Also changed in others' copies of {}, not pushed yet: {files}. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", agent_branch(s, agent).map(|b| name(&b, 100)).unwrap_or("your branch".into())),
+        false => format!("Also changed on other branches: {files}. Changes to the same lines conflict in the merge."),
+    }
 }
 
 /// "40 s ago", "12 min ago", "3 h ago".

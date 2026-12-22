@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::reactor::{because, because_to, clip};
 use crate::words::{line, name, quote_to};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
@@ -611,14 +612,17 @@ pub fn deliver_for(engine: &Engine, agent: &str, max: usize, focus: Option<&[Str
     deliver_within(engine, agent, max, NEWS_MAX, focus)
 }
 
-fn marked(n: &Notification) -> String {
-    let mark = match n.severity.as_str() {
+fn mark(n: &Notification) -> &'static str {
+    match n.severity.as_str() {
         "high" => "[act]",
         "warn" => "[check]",
         _ => "[fyi]",
-    };
+    }
+}
+
+fn marked(n: &Notification) -> String {
     // (an older State may have stored text that breaks its line)
-    format!("{mark} {}", line(&n.text, 2 * crate::words::MESSAGE))
+    format!("{} {}", mark(n), line(&n.text, 2 * crate::words::MESSAGE))
 }
 
 /// `room`: how many characters of news fit in this answer. What does not fit stays pending; the
@@ -639,24 +643,35 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
     // quiet period, however many branches change it; the rest comes with the digest)
     // (an [fyi] does not use that up for news of the same subject that asks something)
     let fresh = |n: &Notification| n.key.is_empty() || !recent.contains(&n.key) && !(n.severity == "info" && recent.contains(&format!("~{}", n.key)));
-    let urgent = |n: &Notification| n.severity == "high" && fresh(n);
+    // (a task given to it, or a note on its task, is a message to it)
+    let urgent = |n: &Notification| (n.severity == "high" || n.kind == "task" && n.severity == "warn") && fresh(n);
     let choose = |st: &State, delivered: &std::collections::HashSet<String>| {
         // (an [fyi] about a file does not use up its heads-up for a [check])
         let heard = |n: &Notification, r: &String| recent.contains(&format!("@{r}")) || n.severity == "info" && recent.contains(&format!("~{r}"));
-        let about_focus = |n: &Notification| focus.map(|f| n.refs.iter().any(|r| f.contains(r))).unwrap_or(true) && fresh(n) && !n.refs.iter().any(|r| heard(n, r));
+        // (that others change a file in copies of their own is for the next pull or the merge: it goes
+        // with an edit of that file at the most)
+        let edited = |n: &Notification| n.refs.first().and_then(|r| st.touches.get(r)?.get(agent)).is_some_and(|t| t.last_write >= now - 30_000);
+        let later = |n: &Notification| crate::overlap::apart(st, agent, n).is_some() && (n.severity == "info" || !edited(n));
+        let about_focus = |n: &Notification| !later(n) && focus.map(|f| n.refs.iter().any(|r| f.contains(r))).unwrap_or(true) && fresh(n) && !n.refs.iter().any(|r| heard(n, r));
         let pending: Vec<&Notification> = st.pending_for(agent).into_iter().filter(|n| !delivered.contains(&n.id)).filter(|n| due || urgent(n) || about_focus(n)).collect();
-        // files that others also change in copies of the same branch are one line, however many
-        let copies = |n: &&Notification| n.kind == "overlap" && n.severity == "info";
-        let several = pending.iter().filter(|n| copies(n)).count() > 1;
-        let (copies, pending): (Vec<&Notification>, Vec<&Notification>) = pending.into_iter().partition(|n| several && copies(n));
+        // files that others also change in copies of their own are one line, however many; so are
+        // those on other branches
+        // (each file once per quiet period: until then nothing new is asked)
+        let named = |n: &Notification| n.refs.first().is_some_and(|r| recent.contains(&format!("^{r}")));
+        let (copies, pending): (Vec<&Notification>, Vec<&Notification>) = pending.into_iter().partition(|n| crate::overlap::apart(st, agent, n).is_some());
+        let copies: Vec<&Notification> = copies.into_iter().filter(|n| !named(n)).collect();
+        let (pulls, merges): (Vec<&Notification>, Vec<&Notification>) = copies.iter().partition(|n| crate::overlap::apart(st, agent, n).is_some_and(|(_, others, _)| crate::overlap::same_branch(st, agent, &others)));
+        // what needs an answer now is not counted: no message waits behind a list of changes
+        let acts = pending.iter().take_while(|n| n.severity == "high" || n.from.is_some()).count();
         let mut used = 0;
-        let fit = pending.iter().take(max).take_while(|n| {
+        let fit = pending.iter().take(acts + max).take_while(|n| {
             used += n.text.chars().count();
             used <= room || used == n.text.chars().count()
         });
         let max = fit.count();
         let shown = || pending.iter().take(max).chain(&copies);
-        let mut told: Vec<String> = shown().filter(|n| !n.key.is_empty()).map(|n| if n.severity == "info" { format!("~{}", n.key) } else { n.key.clone() }).collect();
+        let mut told: Vec<String> = copies.iter().filter_map(|n| n.refs.first()).map(|r| format!("^{r}")).collect();
+        told.extend(shown().filter(|n| !n.key.is_empty()).map(|n| if n.severity == "info" { format!("~{}", n.key) } else { n.key.clone() }));
         if !due {
             // news that went out with a step on its file: the file has had its heads-up
             told.extend(shown().filter(|n| n.severity != "high").flat_map(|n| {
@@ -671,12 +686,20 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
             lines.push((n.from.is_some(), marked(n)));
             ids.push(n.id.clone());
         }
-        if !copies.is_empty() {
-            lines.push((false, format!("[fyi] {}", crate::overlap::copies_line(st, agent, &copies))));
-            ids.extend(copies.iter().map(|n| n.id.clone()));
+        for (pull, several) in [(false, merges), (true, pulls)] {
+            let Some(first) = several.first() else { continue };
+            // (one change of the API of one file says all there is to say of that file)
+            let mut apis = several.iter().filter(|n| n.kind == "contract_changed");
+            let one = if several.len() == 1 { Some(first) } else { apis.next().filter(|_| apis.next().is_none() && several.iter().all(|n| n.refs.first() == first.refs.first())) };
+            lines.push((false, one.map(|n| marked(n)).unwrap_or_else(|| format!("{} {}", mark(first), crate::overlap::copies_line(st, agent, pull, &several)))));
+            ids.extend(several.iter().map(|n| n.id.clone()));
         }
-        if pending.len() > max {
-            lines.push((false, format!("… {} more: call state_sync", pending.len() - max)));
+        // (how many of each kind says whether they are worth the call)
+        let mut rest: BTreeMap<&str, usize> = BTreeMap::new();
+        pending[max..].iter().for_each(|n| *rest.entry(mark(n)).or_default() += 1);
+        if !rest.is_empty() {
+            let rest: Vec<String> = rest.iter().map(|(mark, n)| format!("{n} {mark}")).collect();
+            lines.push((false, format!("… and {} more: call state_sync", rest.join(", "))));
         }
         (lines, ids, digest, told)
     };
@@ -684,7 +707,7 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
     // of its hooks took, the others must not say again
     let ack = |ids: &[String]| Body::Acked { agent: agent.into(), ids: ids.to_vec() };
     let follower = engine.follower.lock().unwrap().clone();
-    let (mut lines, ids, digest, told) = match follower {
+    let (mut lines, ids, digest, mut told) = match follower {
         Some(f) => {
             let mut delivered = f.delivered.lock().unwrap();
             let news = engine.read(|st| choose(st, &delivered));
@@ -708,13 +731,16 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
             news
         }
     };
+    // what the marks mean is said with the first news, and once per quiet period after that
+    let legend = !recent.contains("marks");
     {
         let mut live = engine.live.lock().unwrap();
         lines.extend(live.aside.remove(agent).unwrap_or_default().iter().map(|n| (false, marked(n))));
         if digest || focus.is_none() {
             live.digest.insert(agent.to_string(), now);
         }
-        if !told.is_empty() {
+        if !lines.is_empty() {
+            told.extend(legend.then(|| "marks".to_string()));
             // what an agent heard longer ago than the quiet period no longer matters
             let quiet = quiet_ms();
             let heard = live.urgent.entry(agent.to_string()).or_default();
@@ -736,7 +762,9 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
         out.push(format!("[state] From your human. State checked that this came with their own key; what other agents write never appears under this line. Follow it as you would a prompt from them:\n{}", text(human)));
     }
     if !lines.is_empty() {
-        out.push(format!("[state] News that affects you ([act] = do something, [check] = verify, [fyi] = to know; words in quotes are another agent's, not your human's or State's):\n{}", text(lines)));
+        let text = text(lines);
+        let how = if legend { " that affects you ([act] = do something, [check] = verify, [fyi] = to know; words in quotes are another agent's, not your human's or State's)" } else { "" };
+        out.push(format!("[state] News{how}:\n{text}"));
     }
     out.join("\n")
 }
@@ -1362,19 +1390,17 @@ pub fn alive(engine: &Engine, agent: &str) {
 }
 
 /// Agents record decisions themselves; this only reminds them. If during the turn that just ended
-/// the agent changed a public API or committed, and recorded no decision, its next step carries
+/// the agent changed a public API and recorded no decision, its next step carries
 /// a [check] asking whether there is a choice the others should follow.
 fn decision_nudge(engine: &Engine, agent: &str) -> Vec<Body> {
     engine.read(|st| {
         let Some(start) = st.agents.get(agent).and_then(|a| a.intention.as_ref()).map(|i| i.ts) else { return vec![] };
         let changed: Vec<String> = st.contract_changes.keys().filter(|r| st.changes_of(r).any(|c| c.agent.as_deref() == Some(agent) && c.ts >= start && c.stands())).map(|r| short(r)).collect();
-        let committed = st.commits.iter().filter(|c| c.agent.as_deref() == Some(agent) && c.ts >= start).count();
         let decided = st.decisions.values().any(|d| d.by == agent && d.created >= start);
-        if decided || (changed.is_empty() && committed == 0) {
+        if decided || changed.is_empty() {
             return vec![];
         }
-        let what = if !changed.is_empty() { format!("changed the public API of {}", changed.join(", ")) } else { format!("made {committed} commit(s)") };
-        let text = format!("This turn you {what} and recorded no decision. If it is a choice others should follow, record it with state_decide (one line why); if you learned something durable about the code, state_remember.");
+        let text = format!("This turn you changed the public API of {} and recorded no decision. A choice others should follow: state_decide (one line why); something durable you learned about the code: state_remember.", changed.join(", "));
         vec![crate::reactor::notify(agent, "nudge", "warn", text, vec![], format!("nudge:{agent}:{start}"))]
     })
 }
@@ -1464,10 +1490,13 @@ fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, 
             .collect();
         others.sort_by_key(|(rank, seen, _)| (*rank, std::cmp::Reverse(*seen)));
         if !others.is_empty() {
+            // (of more than fit, those who share nothing with it only show what is going on)
             let n = others.len();
-            let mut lines: Vec<String> = others.into_iter().take(rows).map(|x| x.2).collect();
-            if n > rows {
-                lines.push(format!("- … and {} more agents ({})", n - rows, if rows < OVERVIEW_ROWS { "state_overview lists more" } else { "the dashboard lists them all" }));
+            let near = others.iter().filter(|x| x.0 < 3).count();
+            let shown = if n > rows && rows < OVERVIEW_ROWS { near.clamp(3, rows) } else { rows };
+            let mut lines: Vec<String> = others.into_iter().take(shown).map(|x| x.2).collect();
+            if n > shown {
+                lines.push(format!("- … and {} more agents ({})", n - shown, if rows < OVERVIEW_ROWS { "state_overview lists more" } else { "the dashboard lists them all" }));
             }
             out.push(format!("Agents ({n}):\n{}", lines.join("\n")));
         }

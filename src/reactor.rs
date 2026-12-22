@@ -294,7 +294,9 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         Some(c) => {
                             out.push(Body::ConflictJoined { id: c.id.clone(), agent: agent.clone() });
                             out.push(tell(agent, &others));
-                            out.extend(c.agents.iter().filter(|o| live(s, o)).map(|o| tell(o, &[agent])));
+                            // (that one more changes it in a copy of its own is nothing new to those
+                            // who know that others do; in one folder each edit is)
+                            out.extend(c.agents.iter().filter(|o| live(s, o) && one_folder(s, agent, o, resource)).map(|o| tell(o, &[agent])));
                         }
                         None => {
                             let agents: Vec<String> = std::iter::once(agent).chain(others.iter().copied()).cloned().collect();
@@ -495,7 +497,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             }
             if let Some(by) = agent {
                 if !told.is_empty() {
-                    out.push(notify(by, "impact", "info", format!("Your change to {} affects {} — they will be told.", short(resource), few(&told)), vec![resource.clone()], format!("impact:{resource}")));
+                    out.push(notify(by, "impact", "info", format!("Your change to {} affects {}: they will be told.", short(resource), few(&told)), vec![resource.clone()], format!("impact:{resource}")));
                 }
             }
             // knowledge anchored to the old contract is now an outdated assumption
@@ -555,7 +557,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
                 if !locks && !crate::model::locks(o) {
                     if !same_family(s, &o.agent, &claim.agent) && told.insert(o.agent.clone()) {
-                        let text = format!("{me} works on {} too{}. Git merges your changes: pull before you push.", short(&claim.resource), because(&claim.reason));
+                        let text = format!("{me} works on {} too{}.", short(&claim.resource), because(&claim.reason));
                         if !heard(&o.agent, &text) {
                             out.push(notify(&o.agent, "claimed", "info", text, vec![claim.id.clone()], format!("claimed:{}", claim.id)));
                         }
@@ -575,10 +577,12 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                         continue;
                     }
                     for (a, t) in ts {
-                        if *a != claim.agent && t.last_write >= ev.ts - OVERLAP_WINDOW && live(s, a) && told.insert(a.clone()) {
+                        // (who knows that others change the file learns nothing from a claim on code)
+                        let knows = || !locks && s.open_conflict_by_key(&format!("overlap:{res}")).is_some_and(|c| c.agents.contains(a));
+                        if *a != claim.agent && !knows() && t.last_write >= ev.ts - OVERLAP_WINDOW && live(s, a) && told.insert(a.clone()) {
                             let (severity, text) = match locks {
                                 true => ("warn", format!("{me} locked {}{}. You edited {} recently — coordinate before you continue.", short(&claim.resource), because(&claim.reason), short(res))),
-                                false => ("info", format!("{me} works on {}{}, which you edited recently. Git merges your changes: pull before you push.", short(res), because(&claim.reason))),
+                                false => ("info", format!("{me} works on {}{}, which you edited recently.", short(res), because(&claim.reason))),
                             };
                             if locks || !heard(a, &text) {
                                 out.push(notify(a, "claimed", severity, text, vec![claim.id.clone()], format!("claimed:{}", claim.id)));
@@ -588,7 +592,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             }
         }
-        Body::Intention { agent, text, resources, .. } if !resources.is_empty() && !text.is_empty() => {
+        Body::Intention { agent, text, resources, source, .. } if !resources.is_empty() && !text.is_empty() => {
             plan_arrival(s, idx, agent, resources, now, &mut out);
             let me = s.agent_label(agent);
             let mut told = BTreeSet::new();
@@ -600,20 +604,20 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 let claimed_it = format!("{claimed} it");
                 let mut on: [(&str, Vec<String>); 3] = [("editing it", vec![]), (&claimed_it, vec![]), ("plan to change it", vec![])];
                 for (other, how) in agents_on(s, r, now - OVERLAP_WINDOW, now) {
-                    if other == *agent || same_family(s, agent, &other) || private_file(s, r) {
+                    // (who only read it is no reason to hold back, and has none)
+                    if how == "read" || other == *agent || same_family(s, agent, &other) || private_file(s, r) {
                         continue;
                     }
                     let you = match how {
                         "edits" => "are editing",
                         "claims" => claimed,
-                        "read" => "read",
                         _ => "plan to change",
                     };
-                    if told.insert(other.clone()) {
+                    // (a prompt that names a file is no plan yet)
+                    if source == "declared" && told.insert(other.clone()) {
                         out.push(notify(&other, "intention", "info", format!("{me} is about to work on {} (you {you} it): {}", short(r), quote_to(text, 120)), vec![r.clone()], format!("intent:{agent}:{other}")));
                     }
-                    // someone who only read the file is no reason to hold back
-                    let slot = match how { "edits" => 0, "claims" => 1, "read" => continue, _ => 2 };
+                    let slot = match how { "edits" => 0, "claims" => 1, _ => 2 };
                     elsewhere |= !one_folder(s, agent, &other, r);
                     if !on[slot].1.contains(&s.agent_label(&other)) {
                         on[slot].1.push(s.agent_label(&other));
@@ -621,7 +625,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
                 let parts: Vec<String> = on.iter().filter(|(_, who)| !who.is_empty()).map(|(what, who)| format!("{} {what}", few(who))).collect();
                 if !parts.is_empty() {
-                    out.push(notify(agent, "intention", "info", format!("Others on {}: {}. {} tell them (state_tell) if you change something they rely on.", short(r), parts.join("; "), if elsewhere { "Pull before you push;" } else { "They work in this same folder:" }), vec![r.clone()], format!("intent-on:{agent}:{r}")));
+                    out.push(notify(agent, "intention", "info", format!("Others on {}: {}. {}", short(r), parts.join("; "), if elsewhere { "Pull before you push." } else { "They work in this same folder: tell them (state_tell) if you change something they rely on." }), vec![r.clone()], format!("intent-on:{agent}:{r}")));
                 }
             }
         }
