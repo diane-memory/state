@@ -226,7 +226,9 @@ impl Scanner {
             }
             Seen::Gone(p) => {
                 let below: Vec<PathBuf> = self.folders.range(p.clone()..).take_while(|f| f.starts_with(&p)).cloned().collect();
-                below.iter().for_each(|f| drop(self.folders.remove(f)));
+                for f in &below {
+                    self.folders.remove(f);
+                }
                 (p, false)
             }
             Seen::Folder(p) => (p, true),
