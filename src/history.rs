@@ -4,11 +4,12 @@
 use crate::callers::caller;
 use crate::engine::{short, Engine};
 use crate::model::*;
-use crate::reactor::{because, is_operator};
-use crate::rpc::R;
+use crate::reactor::{because, clip, is_operator, summarize_diff};
+use crate::replies::{rows, some};
+use crate::rpc::{about, dashboard_url, one_agent, ps, R};
 use crate::words::{line, name, quote, quote_to};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 pub fn describe(s: &State, ev: &Event) -> String {
@@ -33,7 +34,7 @@ pub fn describe(s: &State, ev: &Event) -> String {
             }
         }
         Body::Touched { agent, resource, action, .. } => format!("{} {} {}", who(agent), match action.as_str() { "read" => "read", "delete" => "deleted", _ => "edited" }, short(resource)),
-        Body::ContractChanged { agent, resource, removed, added, .. } => format!("{} changed the public API of {}: {}", agent.as_deref().map(who).unwrap_or("someone".into()), short(resource), crate::reactor::summarize_diff(removed, added)),
+        Body::ContractChanged { agent, resource, removed, added, .. } => format!("{} changed the public API of {}: {}", agent.as_deref().map(who).unwrap_or("someone".into()), short(resource), summarize_diff(removed, added)),
         Body::ClaimAcquired { claim } => format!("{} {} {}{}", who(&claim.agent), if locks(claim) { "locked" } else { "works on" }, short(&claim.resource), because(&claim.reason)),
         Body::ClaimRenewed { agent, .. } => format!("{} is still working: it keeps what it holds", who(agent)),
         Body::ClaimBlocked { agent, resource, .. } => format!("{} waits for {}", who(agent), short(resource)),
@@ -119,19 +120,6 @@ fn event_repo(e: &Event) -> Option<String> {
     find(&serde_json::to_value(&e.body).ok()?)
 }
 
-/// Lines of what happened, with the same news to several agents told once: "Told a, b and 27 more: …".
-pub fn told_once(lines: &[String]) -> Vec<String> {
-    let mut out: Vec<(Vec<String>, &str)> = Vec::new();
-    for l in lines {
-        let (who, text) = l.strip_prefix("Told ").and_then(|t| t.split_once(": ")).unwrap_or(("", l));
-        match out.iter_mut().find(|o| !who.is_empty() && !o.0.is_empty() && o.1 == text) {
-            Some(o) => o.0.push(who.to_string()),
-            None => out.push((if who.is_empty() { vec![] } else { vec![who.to_string()] }, text)),
-        }
-    }
-    out.into_iter().map(|(who, text)| if who.is_empty() { text.to_string() } else { format!("Told {}: {text}", crate::replies::some(&who, 3)) }).collect()
-}
-
 /// Is this event relevant to `agent`? Significant kinds only; raw traces never appear here.
 fn relevant(s: &State, ev: &Event, agent: &str) -> bool {
     let r = match &ev.body {
@@ -188,4 +176,83 @@ pub fn events(engine: &Arc<Engine>, p: &Value) -> R {
             })
             .collect::<Vec<_>>())
     }))
+}
+
+/// An event and everything that followed from it.
+struct Story {
+    ts: Ms,
+    head: String,
+    then: Vec<String>,
+    /// it, or something in it, is what was looked for
+    hit: bool,
+}
+
+impl Story {
+    fn text(&self) -> String {
+        let secs = self.ts / 1000;
+        let head = format!("- {:02}:{:02} UTC {}", (secs / 3600) % 24, (secs / 60) % 60, self.head);
+        if self.then.is_empty() {
+            return head;
+        }
+        let then = told_once(&self.then).iter().map(|l| clip(l, 200)).collect();
+        format!("{head}\n    → {}", rows(then, 3).join("\n    → "))
+    }
+}
+
+/// The Activity page as text: the stories that match a query, a type, an agent and a period, the
+/// newest first.
+pub fn search(engine: &Engine, p: &Value) -> R {
+    let since = now_ms() - match ps(p, "period").unwrap_or("today") { "hour" => 3600_000, "week" => 7 * 86_400_000, _ => 86_400_000 };
+    let kinds: Option<&[&str]> = match ps(p, "type").unwrap_or("all") {
+        "problems" => Some(&["conflict_opened", "conflict_resolved", "conflict_joined"]),
+        "api" => Some(&["contract_changed"]),
+        "decisions" | "knowledge" => Some(&["decision_recorded", "decision_status", "memory_stored", "memory_status"]),
+        "commits" => Some(&["commit"]),
+        "messages" => Some(&["note", "notified", "wake", "agent_control"]),
+        "tasks" | "work" => Some(&["task_created", "task_changed", "claim_acquired", "claim_released"]),
+        "files" => Some(&["touched"]),
+        _ => None,
+    };
+    let agent = about(p).map(|a| one_agent(engine, a)).transpose()?;
+    let query = ps(p, "query").unwrap_or("").to_lowercase();
+    let events = engine.history_before(u64::MAX / 2, 20_000);
+    let shown = |e: &Event| e.ts >= since && !matches!(e.body, Body::Acked { .. } | Body::Asked { .. } | Body::Snoozed { .. } | Body::Forgotten { .. } | Body::WorktreeState { .. });
+    let lines: Vec<String> = engine.survey(|s| {
+        let mut stories: Vec<Story> = Vec::new();
+        // the story of each event that began one
+        let mut of: HashMap<Seq, usize> = HashMap::new();
+        for e in events.iter().rev().filter(|e| shown(e)) {
+            let text = describe(s, e);
+            let hit = kinds.is_none_or(|k| k.contains(&e.body.kind())) && (agent.is_none() || event_agent(e) == agent) && (query.is_empty() || text.to_lowercase().contains(&query));
+            match of.get(&e.cause.unwrap_or(e.seq)) {
+                Some(&i) => {
+                    stories[i].then.push(text);
+                    stories[i].hit |= hit;
+                }
+                None => {
+                    of.insert(e.cause.unwrap_or(e.seq), stories.len());
+                    stories.push(Story { ts: e.ts, head: text, then: vec![], hit });
+                }
+            }
+        }
+        stories.iter().rev().filter(|x| x.hit).map(Story::text).collect()
+    });
+    if lines.is_empty() {
+        return Ok(json!({"text": "Nothing matches."}));
+    }
+    let found = format!("{} matching stor{} (newest first):", lines.len(), if lines.len() == 1 { "y" } else { "ies" });
+    Ok(json!({"text": format!("{found}\n{}\nOpen in the dashboard: {}/#activity", rows(lines, 20).join("\n"), dashboard_url())}))
+}
+
+/// Lines of what happened, with the same news to several agents told once: "Told a, b and 27 more: …".
+fn told_once(lines: &[String]) -> Vec<String> {
+    let mut out: Vec<(Vec<String>, &str)> = Vec::new();
+    for l in lines {
+        let (who, text) = l.strip_prefix("Told ").and_then(|t| t.split_once(": ")).unwrap_or(("", l));
+        match out.iter_mut().find(|o| !who.is_empty() && !o.0.is_empty() && o.1 == text) {
+            Some(o) => o.0.push(who.to_string()),
+            None => out.push((if who.is_empty() { vec![] } else { vec![who.to_string()] }, text)),
+        }
+    }
+    out.into_iter().map(|(who, text)| if who.is_empty() { text.to_string() } else { format!("Told {}: {text}", some(&who, 3)) }).collect()
 }

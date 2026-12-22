@@ -9,10 +9,10 @@ use serde_json::Value;
 /// Rows of a list before the rest is counted.
 const ROWS: usize = 10;
 
-fn str<'a>(v: &'a Value, k: &str) -> &'a str {
+pub(crate) fn str<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
-fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
+pub(crate) fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v[k].as_array().map(|a| a.as_slice()).unwrap_or(&[])
 }
 fn strs(v: &Value, k: &str) -> Vec<String> {

@@ -3,14 +3,15 @@
 //! writer: checks and the append happen under one lock via `commit_if`.
 
 pub use crate::callers::caller;
+use crate::branches;
 use crate::claims;
-use crate::engine::{bare, Engine};
+use crate::engine::Engine;
 use crate::history;
 use crate::hooks;
 use crate::index::{file_res, Dependent};
 use crate::knowledge::{self, anchor_now};
 use crate::model::*;
-use crate::words::{line, name, quote, quote_to};
+use crate::words::{line, quote, quote_to};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering::Relaxed;
@@ -34,7 +35,7 @@ pub(crate) fn list(p: &Value, k: &str) -> Vec<String> {
 
 /// The agent a view is asked about: `about` when it is given (MCP: there `agent` is the caller),
 /// `""` for all of them, else `agent`.
-fn about(p: &Value) -> Option<&str> {
+pub(crate) fn about(p: &Value) -> Option<&str> {
     ps(p, if p.get("about").is_some() { "about" } else { "agent" })
 }
 
@@ -140,19 +141,6 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     f.decide(method, q)
 }
 
-/// What git says in a worktree of the shared state. A failure is the caller's to hear: an empty
-/// answer would read as "nothing on this branch".
-fn branch_git(engine: &Engine, wt: &str, args: &[&str]) -> Result<String, String> {
-    if !engine.here(wt) {
-        return Err(format!("{wt} is on another machine: ask there, or use state_branch"));
-    }
-    let o = crate::git::command(&engine.real(wt)).args(args).output().map_err(|e| format!("cannot run git: {e}"))?;
-    if !o.status.success() {
-        return Err(format!("git {} in {wt}: {}", args[0], String::from_utf8_lossy(&o.stderr).trim()));
-    }
-    Ok(String::from_utf8_lossy(&o.stdout).to_string())
-}
-
 pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     let mut clean = p.clone();
     // (what a hook reports is redacted where it is read, as when it comes over HTTP)
@@ -199,48 +187,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             engine.wait_durable(engine.version(), 3_000);
             Ok(engine.survey(|s| json!({"state": s, "version": s.version, "boot": engine.started, "now": now_ms()})))
         }
-        // `state up`: index every worktree of the repository here and show what State sees
         "debug.hooks" => Ok(json!(engine.live.lock().unwrap().shapes.iter().cloned().collect::<Vec<_>>())),
-        "repo.scan" => {
-            let cwd = req(p, "cwd")?;
-            let info = engine.git_info(cwd).ok_or("not a git repository")?;
-            let list = std::process::Command::new("git").arg("-C").arg(&info.root).args(["worktree", "list", "--porcelain"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-            let mut paths: Vec<String> = list.lines().filter_map(|l| l.strip_prefix("worktree ")).map(|s| s.to_string()).collect();
-            if paths.is_empty() {
-                paths.push(info.root.clone());
-            }
-            let mut wts = Vec::new();
-            for path in paths {
-                if let Some(i) = engine.git_info(&path) {
-                    let bodies = crate::git::index_worktree(engine, &i);
-                    if !bodies.is_empty() {
-                        let _ = engine.commit("git", None, bodies);
-                    }
-                    // on the dashboard's Branches page before any agent comes
-                    engine.request_scan(&i.toplevel);
-                    wts.push(json!({"branch": i.branch, "path": i.toplevel}));
-                }
-            }
-            let idx = engine.index.read().unwrap();
-            let prefix = format!("file:{}/", info.repo);
-            let files: Vec<&String> = idx.files.keys().filter(|r| r.starts_with(&prefix)).collect();
-            let (mut links, mut examples, mut imports) = (0usize, Vec::new(), Vec::new());
-            for r in &files {
-                for d in idx.dependencies(r) {
-                    links += 1;
-                    if let Some(api) = d.via.strip_prefix("calls ") {
-                        if examples.len() < 3 && d.resource.starts_with("file:") {
-                            examples.push(json!([bare(r), api, bare(&d.resource)]));
-                        }
-                    } else if imports.len() < 3 && d.resource.starts_with("file:") {
-                        imports.push(json!([bare(r), "imports", bare(&d.resource)]));
-                    }
-                }
-            }
-            // HTTP calls across files say the most; imports fill in when there are none
-            examples.extend(imports.into_iter().take(3usize.saturating_sub(examples.len())));
-            Ok(json!({"project": crate::git::project_name(&info.repo), "worktrees": wts, "files": files.len(), "links": links, "examples": examples}))
-        }
+        "repo.scan" => branches::scan(engine, p),
         "log.after" => {
             let since = p.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
             let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(2000).min(10_000) as usize;
@@ -491,98 +439,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             engine.commit(&actor, None, bodies)?;
             Ok(json!({"ok": true, "text": format!("Sent to {to}.")}))
         }
-        "events.search" => {
-            // the Activity page as text: stories that match a query, a type, an agent and a period
-            let period = ps(p, "period").unwrap_or("today");
-            let since = now_ms() - match period { "hour" => 3600_000, "week" => 7 * 86_400_000, _ => 86_400_000 };
-            let kinds: Option<Vec<&str>> = match ps(p, "type").unwrap_or("all") {
-                "problems" => Some(vec!["conflict_opened", "conflict_resolved", "conflict_joined"]),
-                "api" => Some(vec!["contract_changed"]),
-                "decisions" | "knowledge" => Some(vec!["decision_recorded", "decision_status", "memory_stored", "memory_status"]),
-                "commits" => Some(vec!["commit"]),
-                "messages" => Some(vec!["note", "notified", "wake", "agent_control"]),
-                "tasks" | "work" => Some(vec!["task_created", "task_changed", "claim_acquired", "claim_released"]),
-                "files" => Some(vec!["touched"]),
-                _ => None,
-            };
-            let agent = about(p).map(|a| one_agent(engine, a)).transpose()?;
-            let q = ps(p, "query").unwrap_or("").to_lowercase();
-            let evs = engine.history_before(u64::MAX / 2, 20_000);
-            let lines = engine.survey(|s| {
-                // group into stories: an event and everything that followed from it
-                let mut stories: Vec<(Seq, Ms, String, Vec<String>, bool)> = Vec::new();
-                let mut at: std::collections::HashMap<Seq, usize> = Default::default();
-                for e in evs.iter().rev().filter(|e| e.ts >= since && !matches!(e.body, Body::Acked { .. } | Body::Asked { .. } | Body::Snoozed { .. } | Body::Forgotten { .. } | Body::WorktreeState { .. })) {
-                    let text = history::describe(s, e);
-                    let hit = kinds.as_ref().map(|k| k.contains(&e.body.kind())).unwrap_or(true)
-                        && agent.as_ref().map(|a| history::event_agent(e).as_deref() == Some(a.as_str())).unwrap_or(true)
-                        && (q.is_empty() || text.to_lowercase().contains(&q));
-                    let root = e.cause.unwrap_or(e.seq);
-                    match at.get(&root) {
-                        Some(&i) => {
-                            stories[i].3.push(text);
-                            stories[i].4 |= hit;
-                        }
-                        None => {
-                            at.insert(root, stories.len());
-                            stories.push((root, e.ts, text, vec![], hit));
-                        }
-                    }
-                }
-                stories.into_iter().rev().filter(|x| x.4).map(|(_, ts, head, kids, _)| {
-                    let hhmm = { let secs = ts / 1000; format!("{:02}:{:02} UTC", (secs / 3600) % 24, (secs / 60) % 60) };
-                    if kids.is_empty() { format!("- {hhmm} {head}") } else { format!("- {hhmm} {head}\n    → {}", crate::replies::rows(history::told_once(&kids).iter().map(|k| crate::reactor::clip(k, 200)).collect(), 3).join("\n    → ")) }
-                }).collect::<Vec<_>>()
-            });
-            let url = format!("{}/#activity", dashboard_url());
-            Ok(json!({"text": if lines.is_empty() { "Nothing matches.".to_string() } else { format!("{} matching stor{} (newest first):\n{}\nOpen in the dashboard: {url}", lines.len(), if lines.len() == 1 { "y" } else { "ies" }, crate::replies::rows(lines, 20).join("\n")) }}))
-        }
-        "branch.report" => {
-            // one branch, for an operator: verdict, commits ahead/behind, what is not committed
-            let wt = match (ps(p, "branch"), about(p)) {
-                (Some(b), _) => engine.read(|s| s.worktrees.values().find(|w| w.branch == b || w.name == b || w.path == b).map(|w| w.path.clone())),
-                (None, Some(a)) => resolve_agents(engine, a).into_iter().next().and_then(|id| engine.read(|s| s.agents.get(&id).and_then(|x| x.worktree.clone()))),
-                _ => None,
-            }
-            .ok_or("name a branch (or an agent) that state knows")?;
-            let log = if engine.remote || !engine.here(&wt) {
-                // no git here (a server, or another machine's folder): what the edge reported is enough for the verdict
-                let w = engine.read(|s| s.worktrees.get(&wt).cloned()).ok_or("unknown worktree")?;
-                json!({"worktree": w, "base": w.base, "ahead": [], "behind": []})
-            } else {
-                call(engine, "branch.log", &json!({"worktree": wt}))?
-            };
-            let w = &log["worktree"];
-            let open: Vec<String> = engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && w["agent"].as_str().map(|a| c.agents.iter().any(|x| x == a)).unwrap_or(false)).map(|c| c.title.clone()).collect());
-            let dirty: Vec<String> = w["dirty"].as_array().map(|d| d.iter().filter_map(|x| x["path"].as_str().map(|s| name(s, 200))).collect()).unwrap_or_default();
-            let behind = w["behind"].as_u64().unwrap_or(0);
-            let mut why = Vec::new();
-            if !dirty.is_empty() { why.push(format!("{} uncommitted file(s): {}", dirty.len(), dirty.join(", "))); }
-            let trial = w["trial"]["files"].as_array().map(|f| f.iter().filter_map(|x| x.as_str().map(|s| name(s, 200))).collect::<Vec<_>>());
-            let base = name(log["base"].as_str().unwrap_or("base"), 100);
-            match &trial {
-                Some(f) if !f.is_empty() => why.push(format!("collides with {base} on {}", f.join(", "))),
-                // tried, and git can merge it: being behind is no reason to wait
-                Some(_) => {}
-                None if behind > 0 => why.push(format!("{behind} commit(s) behind {base}")),
-                None => {}
-            }
-            let titles: Vec<&str> = open.iter().map(String::as_str).collect();
-            why.extend(crate::replies::rows(crate::replies::by_cause(&titles).into_iter().map(|(_, t)| format!("open problem: {t}")).collect(), 6));
-            let commits = |k: &str| log[k].as_array().map(|a| a.iter().map(|c| format!("  {} {}", &c["sha"].as_str().unwrap_or("")[..7.min(c["sha"].as_str().unwrap_or("").len())], quote(c["subject"].as_str().unwrap_or("")))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-            let agent = w["agent"].as_str().map(|a| engine.read(|s| s.agent_label(a))).unwrap_or("nobody".into());
-            let text = format!(
-                "Branch {} (folder {}, agent {}) — {}\n{} commit(s) ahead of {}, {} behind.{}{}{}\nOpen in the dashboard: {}/#branch/{}",
-                name(w["branch"].as_str().unwrap_or(""), 100), name(w["name"].as_str().unwrap_or(""), 100), agent,
-                if why.is_empty() { "looks safe to merge".to_string() } else { format!("check before merging: {}", why.join("; ")) },
-                w["ahead"], base, behind,
-                if log["ahead"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { format!("\nIts commits:\n{}", commits("ahead")) } else { String::new() },
-                if log["behind"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { format!("\nMissing from it:\n{}", commits("behind")) } else { String::new() },
-                if dirty.is_empty() { String::new() } else { format!("\nNot committed: {}", dirty.join(", ")) },
-                dashboard_url(), urlenc(&wt)
-            );
-            Ok(json!({"text": text}))
-        }
+        "events.search" => history::search(engine, p),
+        "branch.report" => branches::report(engine, p),
         "digest" => {
             let mut q = p.clone();
             q["agent"] = json!(about(p).map(|a| one_agent(engine, a)).transpose()?);
@@ -600,26 +458,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         }
         // never run git on a cloud server: the paths come from edges
         "branch.diff" | "branch.log" if engine.remote => Err("this needs the machine the branch is on (ask its edge, or use state_branch)".into()),
-        "branch.log" => {
-            let wt = req(p, "worktree")?.to_string();
-            let w = engine.read(|s| s.worktrees.get(&wt).cloned()).ok_or("unknown worktree")?;
-            let base = if w.base.is_empty() { "HEAD".to_string() } else { w.base.clone() };
-            let run = |args: &[&str]| branch_git(engine, &wt, args);
-            let parse = |out: String| -> Vec<Value> {
-                out.split('\u{1e}').filter(|r| !r.trim().is_empty()).filter_map(|rec| {
-                    let mut lines = rec.lines();
-                    let f: Vec<&str> = lines.next()?.split('\u{1f}').collect();
-                    if f.len() < 4 { return None; }
-                    let files: Vec<&str> = lines.map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
-                    Some(json!({"sha": f[0], "author": f[1], "ts": f[2].parse::<i64>().unwrap_or(0) * 1000, "subject": f[3], "files": files}))
-                }).collect()
-            };
-            let fmt = "--format=%x1e%H%x1f%an%x1f%at%x1f%s";
-            let ahead = parse(run(&["log", &format!("{base}..HEAD"), fmt, "--name-only", "-n", "100"])?);
-            let upstream = parse(run(&["log", &format!("HEAD..{base}"), fmt, "--name-only", "-n", "30"])?);
-            let shared = parse(run(&["log", &base, fmt, "-n", "5"])?);
-            Ok(json!({"worktree": w, "base": base, "ahead": ahead, "behind": upstream, "base_recent": shared}))
-        }
+        "branch.log" => branches::log(engine, req(p, "worktree")?),
         "state.report" => {
             if ps(p, "format") == Some("json") {
                 let mut snap = crate::view::snapshot(engine);
@@ -704,29 +543,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             engine.commit(&by, None, vec![Body::Snoozed { id: req(p, "id")?.to_string(), until: now_ms() + (hours * 3600_000.0) as Ms, by: by.clone() }])?;
             Ok(json!({"ok": true}))
         }
-        "branch.diff" => {
-            // what a worktree holds that is not committed: stat, untracked files and the patch
-            let wt = match ps(p, "worktree") {
-                Some(w) => w.to_string(),
-                None => {
-                    let id = req(p, "agent")?;
-                    engine.read(|s| s.agents.get(id).and_then(|a| a.worktree.clone())).ok_or("that agent has no worktree")?
-                }
-            };
-            if !engine.read(|s| s.worktrees.contains_key(&wt)) {
-                return Err("unknown worktree".into());
-            }
-            let run = |args: &[&str]| branch_git(engine, &wt, args);
-            let mut patch = run(&["diff", "HEAD", "--no-color"])?;
-            let truncated = patch.len() > 120_000;
-            if truncated {
-                let cut = (0..=120_000).rev().find(|i| patch.is_char_boundary(*i)).unwrap_or(0);
-                patch.truncate(cut);
-            }
-            let untracked: Vec<String> = run(&["ls-files", "--others", "--exclude-standard"])?.lines().map(|l| l.to_string()).collect();
-            let w = engine.read(|s| s.worktrees.get(&wt).cloned());
-            Ok(json!({"worktree": wt, "branch": w.as_ref().map(|w| w.branch.clone()), "name": w.as_ref().map(|w| w.name.clone()), "agent": w.and_then(|w| w.agent), "stat": run(&["diff", "HEAD", "--stat", "--no-color"])?, "patch": patch, "truncated": truncated, "untracked": untracked}))
-        }
+        "branch.diff" => branches::diff(engine, p),
         "lock.freeze" => {
             // a human (or supervisor) lock: agents with hooks are blocked from editing it
             // (held as "human", whichever assistant asked: the human's any session may release it)
@@ -785,7 +602,7 @@ pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
 }
 
 /// The agent that a question is about: by id, by the name of one at work, or of one that ended.
-fn one_agent(engine: &Engine, q: &str) -> Result<String, String> {
+pub(crate) fn one_agent(engine: &Engine, q: &str) -> Result<String, String> {
     let ended = |s: &State| s.agents.values().filter(|a| a.id == q || spoken(&s.agent_label(&a.id)).contains(&spoken(q))).max_by_key(|a| a.last_seen).map(|a| a.id.clone());
     resolve_agents(engine, q).into_iter().next().or_else(|| engine.read(ended)).ok_or_else(|| format!("no agent matches '{q}'. Working now: {}", working(engine)))
 }
@@ -807,10 +624,6 @@ fn report(engine: &Arc<Engine>) -> String {
 /// Where the dashboard lives, for links in answers to operators.
 pub fn dashboard_url() -> String {
     std::env::var("STATE_PUBLIC_URL").unwrap_or_else(|_| format!("http://{}", std::env::var("STATE_ADDR").unwrap_or_else(|_| "127.0.0.1:7777".into())))
-}
-
-pub fn urlenc(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// Who is intervening: the dashboard sends `by` ("human"), an assistant sends its kind+cwd and

@@ -27,6 +27,7 @@ mod args;
 mod auth;
 mod backlog;
 mod bench;
+mod branches;
 mod brand;
 mod broken;
 mod callers;
