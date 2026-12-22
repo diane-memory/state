@@ -95,12 +95,12 @@ const EXAMPLES: &[(&str, &str)] = &[
 /// What the caller meant, or how to say it. `offered` is the tools this caller has, `all` every
 /// tool there is.
 pub fn read(offered: &Value, all: &Value, name: &str, args: &Value) -> Result<Call, String> {
-    let list = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str().map(str::to_string)).collect() };
-    if !list(offered).iter().any(|t| t == name) {
-        return Err(if list(all).iter().any(|t| t == name) {
+    if find(offered, name).is_none() {
+        return Err(if find(all, name).is_some() {
             format!("{name} is a tool of the human's assistant (`state mcp operator`), not of a working agent. To reach the human: state_tell to=\"human\".")
         } else {
-            format!("there is no tool {name}. The tools are: {}.", list(offered).join(", "))
+            let names: Vec<&str> = offered.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
+            format!("there is no tool {name}. The tools are: {}.", names.join(", "))
         });
     }
     let mut o: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
@@ -119,34 +119,30 @@ pub fn read(offered: &Value, all: &Value, name: &str, args: &Value) -> Result<Ca
     if tool == "state_resolve" && o.get("id").and_then(|i| i.as_str().or_else(|| i[0].as_str())).is_some_and(|i| i.starts_with('x')) {
         o.remove("status");
     }
-    // a note or a decision without a title takes its first sentence
-    let says = match tool.as_str() {
-        "state_remember" => "body",
-        "state_decide" => "rationale",
-        _ => "",
-    };
-    if let (false, Some(t)) = (o.contains_key("title"), o.get(says).and_then(|t| t.as_str())) {
-        let first = t.split(". ").next().unwrap_or(t).lines().next().unwrap_or(t).trim().trim_end_matches('.');
-        o.insert("title".into(), json!(crate::reactor::clip(first, 100)));
+    if !o.contains_key("title") {
+        o.extend(first_sentence(&tool, &o).map(|title| ("title".into(), json!(title))));
     }
 
-    let schema = offered.as_array().into_iter().flatten().find(|t| t["name"] == tool.as_str()).map(|t| t["inputSchema"].clone()).unwrap_or_default();
-    let props = schema["properties"].as_object().cloned().unwrap_or_default();
+    let schema = find(offered, &tool).map(|t| &t["inputSchema"]).unwrap_or(&Value::Null);
     let unlisted = UNLISTED.iter().find(|(t, _)| *t == tool).map(|x| x.1).unwrap_or(&[]);
     let mut unused = Vec::new();
     let mut out = Map::new();
     for (k, v) in o {
-        match props.get(&k) {
-            Some(p) => {
-                out.insert(k.clone(), fit(&tool, &k, p, v)?);
-            }
-            None if unlisted.contains(&k.as_str()) => {
-                out.insert(k, v);
-            }
-            None => unused.push(k),
+        if let Some(p) = schema["properties"].get(&k) {
+            let v = fit(&tool, &k, p, v)?;
+            out.insert(k, v);
+        } else if unlisted.contains(&k.as_str()) {
+            out.insert(k, v);
+        } else {
+            unused.push(k);
         }
     }
-    let empty = |k: &str| out.get(k).map(|v| v.as_str().map(|s| s.trim().is_empty()).unwrap_or(false) || v.as_array().map(|a| a.is_empty()).unwrap_or(false)).unwrap_or(true);
+    let empty = |k: &str| match out.get(k) {
+        None => true,
+        Some(Value::String(s)) => s.trim().is_empty(),
+        Some(Value::Array(a)) => a.is_empty(),
+        Some(_) => false,
+    };
     let missing: Vec<&str> = schema["required"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).filter(|k| empty(k)).collect();
     if !missing.is_empty() {
         let got = if unused.is_empty() { String::new() } else { format!(" (it does not take {})", unused.join(", ")) };
@@ -157,6 +153,22 @@ pub fn read(offered: &Value, all: &Value, name: &str, args: &Value) -> Result<Ca
         return Err(format!("state_release does not take {}, and without ids or resources it would release all you hold: nothing was released. For example: state_release {{\"resources\":[\"package-lock.json\"]}}", crate::words::line(&unused.join(", "), 200)));
     }
     Ok(Call { tool, args: Value::Object(out), unused, json })
+}
+
+fn find<'a>(tools: &'a Value, name: &str) -> Option<&'a Value> {
+    tools.as_array().into_iter().flatten().find(|t| t["name"] == name)
+}
+
+/// The title of a note or a decision that came without one.
+fn first_sentence(tool: &str, o: &Map<String, Value>) -> Option<String> {
+    let text = match tool {
+        "state_remember" => o.get("body"),
+        "state_decide" => o.get("rationale"),
+        _ => None,
+    }?;
+    let text = text.as_str()?;
+    let first = text.split(". ").next().unwrap_or(text).lines().next().unwrap_or(text).trim().trim_end_matches('.');
+    Some(crate::reactor::clip(first, 100))
 }
 
 fn example(tool: &str) -> String {
