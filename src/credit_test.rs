@@ -209,6 +209,26 @@ fn an_edit_committed_in_the_same_command_is_an_edit() {
     assert_eq!(l.api("api.js").iter().filter(|a| **a == Some(id("b"))).count(), 1, "{:?}", l.api("api.js"));
 }
 
+/// What others made of a file is read with the repository's own import paths, like the file on disk:
+/// else a router that was there all along would look like one that whoever pulls it has mounted.
+#[test]
+fn a_pull_and_a_commit_in_one_command_mount_no_router() {
+    let mut l = lab("mount", &["a", "b"]);
+    l.start("a", "a");
+    l.start("b", "b");
+    let app = "import express from 'express';\nimport users from '~/users';\nconst app = express();\napp.use('/api/users', users);\nexport const one = 1;\n";
+    for (file, text) in [("tsconfig.json", r#"{ "compilerOptions": { "paths": { "~/*": ["./src/*"] } } }"#), ("src/users.ts", "import { Router } from 'express';\nconst r = Router();\nr.get('/', h);\nexport default r;\n"), ("src/app.ts", app)] {
+        std::fs::write(Path::new(&l.dir("a")).join(file), text).unwrap();
+    }
+    l.sh("a", "a", "git add -A && git commit -qm 'App' && git push -q");
+    l.sh("b", "b", "git pull -q");
+    l.sh("a", "a", "echo 'export const two = 2;' >> src/app.ts && git commit -qam 'Two' && git push -q");
+    let before = l.api("app.ts").len();
+    l.sh("b", "b", "git pull -q && echo '// a remark' >> src/app.ts && git commit -qam 'Remark'");
+    assert_eq!(l.writers("app.ts").len(), 2, "b has edited it");
+    assert_eq!(l.api("app.ts").len(), before, "and changed nothing of what it offers");
+}
+
 #[test]
 fn work_that_was_there_before_the_session_is_not_its_own() {
     let mut l = lab("before", &["w"]);

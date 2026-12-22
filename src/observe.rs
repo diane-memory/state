@@ -217,7 +217,7 @@ pub fn analyze_text(root: &Path, rel: &str, text: &str) -> FileInfo {
     if !index::is_code(rel) {
         return FileInfo { hash: index::hash_hex(text.as_bytes()), ..Default::default() };
     }
-    index::analyze(rel, text, &|r| root.join(r).is_file(), None)
+    index::analyze(rel, text, &|r| root.join(r).is_file(), Some(&index::Configs::new(root)))
 }
 
 fn analyze_any(root: &Path, rel: &str) -> Option<FileInfo> {
