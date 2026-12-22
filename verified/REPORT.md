@@ -106,7 +106,7 @@ trusted. The proofs are in [`guarantees/`](guarantees); `bazel build //isolation
 | 4 | Deterministic replay | **Tested only** | `apply` checked for clock, environment, randomness and hash order; a 3,000-event workload rebuilt five ways, each equal to the live state |
 
 Every refactor of product code only pulls out a pure function and leaves behavior as it was
-(`access::decide`, `locktable::blocks` with `rpc::claim_bodies`, `routing::tells` and
+(`access::decide`, `locktable::blocks` with `claims::claim_bodies`, `routing::tells` and
 `offered_for_the_file`); the first is checked against a verbatim copy of the old code. Deliberately
 broken versions were refused by Rattle in every crate: 5 for isolation, 5 for the lock table, 4 for
 routing; and the tests fail on wrong statements and on a clock read planted in `apply`.
@@ -193,7 +193,7 @@ Measured along the way, without new agent runs:
   conflict for an open one by key, which every touch and change also makes. With an index of open
   conflicts by key: 0.31 s, and the whole live run 4.5 s instead of 12.0 s, with the same events.
   On the recorded case runs the reactor takes 21 to 76 ms per run, before and after.
-- **Tokens.** Whether a token works is one function, `cloud::token_works`, used by the token check
+- **Tokens.** Whether a token works is one function, `accounts::token_works`, used by the token check
   and by the bindings, tested on every boundary.
 
 ## Fifth round: five more of State's rules
@@ -201,7 +201,7 @@ Measured along the way, without new agent runs:
 On 2026-12-20 five more rules, each a decision State makes, were made pure functions where they
 weren't, and proved or tested, one commit each, on branch `rattle/more`:
 
-- **What an edge may push** (guarantee 5, 6398004). `push::admits`, over what `edge::admitted`
+- **What an edge may push** (guarantee 5, 6398004). `push::admits`, over what `intake::admitted`
   gathers from State, replaces `allowed_from_edge` and `body_ok` and admits exactly what they did
   (compared on 20,000 random events). Proved equal to the rule kind by kind, with two theorems: an
   admitted event names no other machine's agent or worktree, and it is one of twelve kinds of fact,
@@ -341,11 +341,11 @@ writes the receipt `verified/PROVED`.
 |---|---|---|
 | 2 | every step of the table, a table read from a snapshot included | that a claim's id carries the log position of the event that made it; the clocks a snapshot is checked at |
 | 3 | from the session family keys and the claims in the lock table to who is told | the import graph; which agents are asked and their touch times, plans and status |
-| 5 | (unchanged) | what `edge::admitted` gathers, but whose claim a renewal is, now the proved family keys |
+| 5 | (unchanged) | what `intake::admitted` gathers, but whose claim a renewal is, now the proved family keys |
 | 6 | from the text's characters to every byte of every secret hidden | Rattle's contracts for `char_indices`, `is_whitespace` and `len_utf8`; `from_utf8_lossy` in `redact` |
 | 9 | (unchanged) | what `edge::wakes_to_start` gathers; where `agent.wake` sits |
 
-**What stays tested, and why.** What `edge::admitted` and `edge::wakes_to_start` gather is a
+**What stays tested, and why.** What `intake::admitted` and `edge::wakes_to_start` gather is a
 match over the 31 kinds of `Body`, a serde type, read through `Engine::read`, a closure over a
 mutex: a verbatim copy can't be made in Rattle, and a rewritten one leaves the same gathering
 trusted. Where `agent.wake` sits is a fact about which code calls what, not a statement about a
@@ -393,7 +393,7 @@ On 2026-12-21 three small pieces that stayed tested were proved, in the new crat
 Rattle refuses 13 broken versions (11 of the identities, 2 of `describes`); the tests catch 7
 broken versions of the glue (the old prefix in `push` and in `manifest`, git facts or index entries
 let through, token names unchecked, the old rule on the local daemon, the old `edge_of` in the
-cloud), the git facts and index entries only after a test of `edge::push` itself was added: the
+cloud), the git facts and index entries only after a test of `intake::push` itself was added: the
 first run let both through. The conformance suite checks the new reserved ids on both profiles
 and an `agent_seen` at `<edge>:beside:/…`.
 
@@ -405,7 +405,7 @@ writes the receipt `verified/PROVED`.
 | | Proved | Tested |
 |---|---|---|
 | 1 | who is reserved; which machine an agent is on; that a token's name is a machine's | the glue in `authorize`; letters of other scripts that look like Latin ones are not covered |
-| 5 | the machine's prefix, and that it is `edge_of`'s machine; git facts, index entries, `manifest` and `files` | what `edge::admitted` gathers from State |
+| 5 | the machine's prefix, and that it is `edge_of`'s machine; git facts, index entries, `manifest` and `files` | what `intake::admitted` gathers from State |
 
 **Where the plan was off.**
 

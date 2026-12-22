@@ -75,7 +75,7 @@ property test: Rattle has no regular expressions), tasks, deadlocks and wake. Wh
   which only a proved check makes. Where `agent.wake` sits stays a test over the source: it is a
   fact about which code calls what, which a theorem about a function's inputs and outputs doesn't
   state, and the `Operator` type already holds what matters.
-- **Edge pushes and wake:** what `edge::admitted` and `edge::wakes_to_start` gather from State
+- **Edge pushes and wake:** what `intake::admitted` and `edge::wakes_to_start` gather from State
   stays tested (looked at in the seventh round): it is a match over the 31 kinds of `Body`, a serde
   type, read through `Engine::read`, a closure over a mutex. Rattle has `BTreeMap` with contracts
   at the pinned commit, but not these types, so no verbatim copy can be made, and a rewritten one

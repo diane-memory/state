@@ -135,7 +135,7 @@ And `src/identities_test.rs`:
 
 - The glue in `authorize`: which agent a call speaks as (the one it names, else `<kind>-<token>`),
   that agent's machine (from its working directory), the bindings (kept in `state_bindings`, a
-  dead token's released; whether a token works is one rule, `cloud::token_works`, that both the
+  dead token's released; whether a token works is one rule, `accounts::token_works`, that both the
   token check and the bindings apply, tested on every boundary in `a_token_works_by_one_rule` and
   `check_and_token_is_dead_agree`), which
   agents a pause or wake reaches (`rpc::resolve_agents`, plus the id itself) and their owners; and
@@ -167,9 +167,9 @@ read back holds nothing until then, and `load` lets it in only if `loads` says t
 could have built it, its claims in the order they joined (the log position in their ids) at the
 time it is read; `State::loaded` asks it wherever State reads a snapshot (the store on start, an
 edge from the cloud), and when it says no, State folds its log from the start instead.
-`claim.acquire` (`rpc::claim_bodies`) asks `admits` first, to
+`claim.acquire` (`claims::claim_bodies`) asks `admits` first, to
 answer the caller and to append all of a call's claims or none, and a session's activity renews
-its lease only if `renews` says so (`hooks::renewals`). The proof is in
+its lease only if `renews` says so (`sessions::renewals`). The proof is in
 [`guarantees/locktable`](guarantees/locktable).
 
 **What Rattle sees.** The functions above, copied character for character, with `Held` as State
@@ -284,8 +284,8 @@ tells the live sessions whose current work builds on it, once, and tells no one 
 "builds on it" means is narrower than it sounds; the statement below is exact, and its scope says
 where it differs from the everyday reading.
 
-**Where.** The reactor's `ContractChanged` arm (`src/reactor.rs`) gathers the files that depend on
-the changed one (from the index, declared `depends_on`/`uses` edges, and the APIs it serves). For
+**Where.** `api_news::changed` (`src/api_news.rs`), the reaction to a `ContractChanged` event,
+gathers the files that depend on the changed one (from the index, declared `depends_on`/`uses` edges, and the APIs it serves). For
 every agent on each file and on the changed file itself, `agents_on` asks
 [`routing.rs`](../src/routing.rs) how the agent's work links it there: `holds` (a live claim of the
 agent's in the lock table covering the file), `plans` (a stated plan that overlaps it) and `link` (the strongest link, by the
@@ -489,13 +489,13 @@ another machine into the log: not its agents, not its worktrees. And an edge rep
 it can't pause, direct, snooze, decide, lock or send notes, which need an operator token through
 the normal API, and a wake it reports is one someone else requested.
 
-**Where.** `edge::push` (`src/edge.rs`) takes each event of a pushed batch, gathers what State
+**Where.** `intake::push` (`src/intake.rs`) takes each event of a pushed batch, gathers what State
 knows about it into a `Pushed` (the agent it speaks for, where State has that agent working,
 whether this push introduced it, the worktree it names, whose claim it renews, whose conflict it
 checks) and asks [`push::admits`](../src/push.rs), which decides. `on` (is a path on this
 machine) and `speaks` (is the agent this machine's) are its parts. The git facts and index
-entries of a push are kept only for worktrees `on` the machine, and `edge::manifest` and
-`edge::files` describe a worktree only when `push::describes` says so. The machine's prefix is
+entries of a push are kept only for worktrees `on` the machine, and `intake::manifest` and
+`intake::files` describe a worktree only when `push::describes` says so. The machine's prefix is
 `identities::machine(edge)`, `<edge>:/` (since the eighth round; `<edge>:` before, finding 24). The
 proof is in [`guarantees/pushing`](guarantees/pushing), and the prefix's in
 [`guarantees/identities`](guarantees/identities).
@@ -542,15 +542,15 @@ not checked.
 **Tested** (`src/push_test.rs`):
 
 - `rattle_copy_is_verbatim`: the five functions and `Pushed` are State's.
-- `an_edge_keeps_only_its_own_worktrees`: `edge::push` keeps the git facts and index entries of its
+- `an_edge_keeps_only_its_own_worktrees`: `intake::push` keeps the git facts and index entries of its
   own machine's worktrees and drops another machine's, `<edge>:beside:/…` included, and `manifest`
   and `files` refuse them.
 - `an_edge_pushes_only_its_own_machines_facts`: 20,000 random events of fifteen kinds, in pushes of
   up to eight, from one machine of a workspace with agents on two machines and one State doesn't
-  place: `edge::admitted` gives the same answer as the code it replaced, and exactly what the
+  place: `intake::admitted` gives the same answer as the code it replaced, and exactly what the
   statement says, written in the test from the rule rather than from the code.
 
-**What stays trusted.** What `edge::admitted` gathers: which agent, worktree and phase each kind
+**What stays trusted.** What `intake::admitted` gathers: which agent, worktree and phase each kind
 of event names, where State has the agent working, whose claim and conflict it is; and that every
 event of a push goes through it. The tests cover them. Whose claim it is compares session family
 keys, proved since the seventh round (guarantee 3). The rest stays tested because a verbatim copy
@@ -561,7 +561,7 @@ but not these types, and a rewritten copy would leave the same gathering trusted
 **What it doesn't cover.** An edge can still push untrue facts about its own machine (a touch that
 didn't happen, a commit with another subject): the token is the machine's, and the guarantee is
 that it speaks only for the machine. Which worktree a git fact or an index entry is about is read
-from it (`toplevel`, `wt`) in `edge::push`, as an event's agent is in `edge::admitted`.
+from it (`toplevel`, `wt`) in `intake::push`, as an event's agent is in `intake::admitted`.
 
 ## 6. Secrets never enter the log
 
@@ -577,7 +577,8 @@ f4fb33b, a4db6e6): a parameter that names a folder, a file, a branch, another re
 if it holds a key of a known format, so a name that merely looks random stays, or a lock on
 `20261222120000_AddTenantToTheLoginForm.sql` would bind nothing. What a hook reports through the method
 `hook` is redacted where it is read, as over HTTP. The hooks call `redact` on each command, prompt,
-plan item and error they keep (`src/hooks.rs`), and `git` on commit subjects. Since the sixth
+plan item and error they keep (`src/hooks.rs`, `src/goals.rs`), and the scan of a worktree
+(`src/scan.rs`) on commit subjects. Since the sixth
 round `redact` is a scanner over bytes, with no regular expressions: `reading` turns the text into
 the bytes the formats look at, `covered` marks the bytes of every secret, `hidden` maps the marks
 back onto the text's characters, and `assemble` writes the text with each run of marked bytes
@@ -738,7 +739,7 @@ the lease). Meanwhile no other agent can take it, give it away, or end it: only 
 created the task, the human or the supervisor can; anyone may add a note. And a task is done once: two agents that finish the same task at the same moment
 can't both get "done" recorded, and a done task isn't reopened.
 
-**Where.** `task.update` (`src/rpc.rs`) gathers what State knows about the task and the caller
+**Where.** `task.update` (`src/backlog.rs`) gathers what State knows about the task and the caller
 into an `Asked` (the task's status, whether an agent holds it and whether that is the caller's
 session family, whether the caller is of the task's creator's session family, whether the caller
 is the human or the supervisor, whether the tasks it waits on

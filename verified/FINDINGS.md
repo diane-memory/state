@@ -227,7 +227,7 @@ Whether a token works (not revoked, not expired, used within the idle limit) was
 in the SQL of the token check and in the SQL that decides whether a token's binding of an agent
 still holds. They agreed, but nothing kept them agreeing.
 
-*Fix.* One function, `cloud::token_works`, used by both and tested on every boundary (b54243c).
+*Fix.* One function, `accounts::token_works`, used by both and tested on every boundary (b54243c).
 
 ### 16. Agents racing to finish one task get it recorded as done twice
 
@@ -380,7 +380,7 @@ the machine `a:b`.
 
 *Fix.* An edge's prefix is now `<edge>:/`, made by `identities::machine`, and every check of the
 edge's paths goes through the proved `push::on` and the new `push::describes` (`manifest` and
-`files`), where `edge::push` had its own `starts_with` for git facts and index entries. A token's
+`files`), where `intake::push` had its own `starts_with` for git facts and index entries. A token's
 name must be a machine's: not empty, no `/` (`identities::is_machine`). Rattle proves that, for
 such a name `e`, a path starts with `<e>:/` exactly when `edge_of` names `e`, and that no path
 names two machines (`under_machine`, `edge_unique`), so guarantees 1 and 5 read "this machine"
