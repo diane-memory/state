@@ -173,8 +173,19 @@ struct Stats {
     lines: Vec<[u64; 3]>,
     chars: Vec<u64>,
     chars_by: BTreeMap<String, u64>,
+    /// characters of context by how a line begins
+    chars_of: BTreeMap<String, u64>,
     calls: Vec<u64>,
     samples: Vec<String>,
+}
+
+/// What the text is made of: news by its mark, the rest by its first words.
+fn sort_lines(of: &mut BTreeMap<String, u64>, text: &str) {
+    for l in text.lines() {
+        let words = if l.trim_start().starts_with("[state]") { 3 } else if l.trim_start().starts_with('[') { 1 } else { 2 };
+        let start: Vec<String> = l.split_whitespace().take(words).map(|w| w.chars().filter(|c| !c.is_ascii_digit()).collect()).collect();
+        *of.entry(start.join(" ")).or_insert(0) += l.chars().count() as u64 + 1;
+    }
 }
 
 fn record(st: &Mutex<Stats>, agent: usize, kind: &str, us: u64, out: Option<&str>) {
@@ -194,6 +205,7 @@ fn record(st: &Mutex<Stats>, agent: usize, kind: &str, us: u64, out: Option<&str
     if let Some(c) = ctx {
         s.chars[agent] += c.chars().count() as u64;
         *s.chars_by.entry(kind.to_string()).or_insert(0) += c.chars().count() as u64;
+        sort_lines(&mut s.chars_of, &c);
         for l in c.lines() {
             let l = l.trim_start();
             let i = if l.starts_with("[act]") {
@@ -280,6 +292,7 @@ impl Agent {
             let text = if method == "state.sync" { r.to_string() } else { r["notes"].as_str().unwrap_or("").to_string() };
             s.chars[self.i] += text.chars().count() as u64;
             *s.chars_by.entry(format!("rpc:{method}")).or_insert(0) += text.chars().count() as u64;
+            sort_lines(&mut s.chars_of, r["text"].as_str().filter(|_| method == "state.sync").unwrap_or(&text));
         }
         out.map(|v| v["result"].clone())
     }
@@ -703,6 +716,9 @@ pub fn run(args: &[String]) {
     by.sort_by_key(|x| std::cmp::Reverse(x.1));
     let total_chars: u64 = by.iter().map(|x| x.1).sum::<u64>().max(1);
     println!("  where it comes from: {}", by.iter().take(6).map(|(k, v)| format!("{k} {:.0}%", *v as f64 * 100.0 / total_chars as f64)).collect::<Vec<_>>().join(", "));
+    let mut of: Vec<(&String, &u64)> = s.chars_of.iter().collect();
+    of.sort_by_key(|x| std::cmp::Reverse(x.1));
+    println!("  what it says: {}", of.iter().take(12).map(|(k, v)| format!("{k:?} {:.0}%", **v as f64 * 100.0 / total_chars as f64)).collect::<Vec<_>>().join(", "));
     println!("edits refused by locks: {}; claims granted {}, refused {}", s.denied_edits, s.granted_claims, s.denied_claims);
     if events > 0 {
         println!("log: {events} events; notifications by kind {kinds:?}; by severity {sev:?}; conflicts opened {conflicts:?}");
