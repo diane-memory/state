@@ -154,7 +154,10 @@ fn branch_git(engine: &Engine, wt: &str, args: &[&str]) -> Result<String, String
 
 pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     let mut clean = p.clone();
-    crate::secrets::redact_json(&mut clean);
+    // (what a hook reports is redacted where it is read, as when it comes over HTTP)
+    if method != "hook" {
+        crate::secrets::redact_json(&mut clean);
+    }
     let p = &clean;
     if FORWARD.contains(&method) {
         let f = engine.follower.lock().unwrap().clone();

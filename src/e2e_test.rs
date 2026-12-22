@@ -1800,6 +1800,9 @@ fn a_call_from_a_folder_with_a_long_name_is_its_sessions() {
     hook(e, "claude", "s-later", &f.u, json!({"hook_event_name": "SessionStart"}));
     crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["db:test"]})).unwrap();
     assert_eq!(e.read(|s| s.claims.values().map(|c| c.agent.clone()).collect::<Vec<_>>()), [crate::hooks::agent_id("claude", "s-claude")]);
+    // also a session whose hooks come as calls
+    crate::rpc::call(e, "hook", &json!({"kind": "gemini", "payload": {"hook_event_name": "SessionStart", "session_id": "s-gemini", "cwd": f.a}})).unwrap();
+    assert_eq!(crate::rpc::caller(e, &json!({"kind": "gemini", "cwd": f.a})).unwrap(), crate::hooks::agent_id("gemini", "s-gemini"));
 }
 
 /// So does a migration, as many tools name them; a key in a name is still hidden.

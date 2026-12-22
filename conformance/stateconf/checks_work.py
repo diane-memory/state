@@ -554,6 +554,12 @@ def the_caller_is_found_by_kind_and_folder(srv):
     a, _later = srv.agent("codex", cwd=cwd), srv.agent("codex", cwd="/elsewhere")
     r = srv.ok("agent.whoami", {"kind": "codex", "cwd": cwd})
     expect(r["agent"] == a.id, f"a call from {cwd} was taken for {r}, not {a.id}")
+    # also for a session whose hooks come as calls
+    session = srv.uniq("sess")
+    srv.ok("hook", {"kind": "gemini", "payload": {"hook_event_name": "SessionStart", "session_id": session, "cwd": cwd}})
+    r = srv.ok("agent.whoami", {"kind": "gemini", "cwd": cwd})["agent"]
+    got = srv.snapshot()["state"]["agents"][r]
+    expect(got["session"] == session, f"a call from {cwd} was taken for {got}")
 
 
 @check("RPC-7", profiles=("local",))
