@@ -417,9 +417,11 @@ Params: `since`. Result `{version, since, changes: [string], total}`: one line p
 whose cause has a line of its own is left out.
 
 ### `state.sync` — caller
-Params: `since` (optional). Delivers the caller's pending notifications (and acknowledges them,
+Params: `since`, `resources` (optional). Delivers the caller's pending notifications (and acknowledges them,
 [HOOK-9]), names the new notes of others that are anchored to nothing, and summarizes changes since
-`since`. Result `{version, agent, text}`. Appends `acked`.
+`since`. With `resources` (it may be empty) the news goes with another answer: an agent whose hooks
+the server sees gets what a step on those files would bring, any other all. Result
+`{version, agent, text}`. Appends `acked`.
 
 ### `events`
 Params: `before`, `limit` (default 100, max 5000), `since_ms`. Result: array of `{seq, ts, actor,

@@ -346,8 +346,9 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
             }
         }
     } else if !["state_sync", "state_overview", "state_report"].contains(&tool.as_str()) {
-        // workers get fresh news on every reply
-        if let Ok(s) = call("state.sync", ident(json!({})), CALL_MS) {
+        // workers get fresh news on every reply: what a step on the files it names would bring
+        let step = json!({"resources": p.get("resources").filter(|r| r.is_array()).cloned().unwrap_or(json!([]))});
+        if let Ok(s) = call("state.sync", ident(step), CALL_MS) {
             let t = s["text"].as_str().unwrap_or("");
             if !t.is_empty() && !t.starts_with("No new changes") {
                 text.push_str("\n\n");

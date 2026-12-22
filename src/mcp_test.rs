@@ -245,3 +245,32 @@ fn a_text_that_many_tasks_share_is_shown_once() {
     let t = claude(&f, "state_task", json!({"action": "list"}));
     assert!(t.contains("Part 2") && t.matches("no TODO is left").count() == 1, "{t}");
 }
+
+/// Every call brought all that waited, ten long lines at a time, until nobody read them. Now the
+/// answer brings what a step on the files it names would, and state_sync the rest.
+#[test]
+fn an_answer_brings_the_news_of_a_step() {
+    use crate::model::{now_ms, Body, Notification};
+    let f = fixture("mcp-step");
+    let told = |agent: &str, kind: &str, severity: &str, path: &str| {
+        let res = crate::rpc::resolve_res(&f.engine, agent, path);
+        let n = Notification { id: String::new(), agent: agent.into(), kind: kind.into(), severity: severity.into(), text: format!("{kind} on {path}."), refs: vec![res], created: now_ms(), acked: false, key: format!("{kind}:{path}"), from: None };
+        f.engine.commit("test", None, vec![Body::Notified { n }]).unwrap();
+    };
+    codex(&f, "state_sync", json!({}));
+    let me = f.engine.read(|s| s.agents.values().find(|a| a.kind == "codex").unwrap().id.clone());
+    told(&me, "decision", "info", "server/auth.ts");
+    told(&me, "check", "warn", "web/src/main.tsx");
+    told(&me, "lock_lost", "high", "package-lock.json");
+    let t = codex(&f, "state_recall", json!({"query": "login"}));
+    assert!(t.contains("lock_lost on") && !t.contains("check on") && !t.contains("decision on"), "{t}");
+    let t = codex(&f, "state_intend", json!({"text": "restyle", "resources": ["web/src/main.tsx"]}));
+    assert!(t.contains("check on") && !t.contains("decision on"), "{t}");
+    assert!(codex(&f, "state_sync", json!({})).contains("decision on"));
+    // an agent without hooks has no step or prompt to hear the rest at
+    let gemini = |tool: &str| call(&f, "gemini", &f.u, tool, json!({"query": "login"})).0;
+    gemini("state_sync");
+    let me = f.engine.read(|s| s.agents.values().find(|a| a.kind == "gemini").unwrap().id.clone());
+    told(&me, "decision", "info", "server/auth.ts");
+    assert!(gemini("state_recall").contains("decision on"));
+}

@@ -1089,7 +1089,11 @@ fn sync(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
     hooks::alive(engine, &agent);
     let since = p.get("since").and_then(|v| v.as_u64());
-    let notes = hooks::deliver(engine, &agent, 10);
+    // `resources`: news that goes with another answer. An agent with hooks gets what a step on these
+    // files brings, the rest comes as its digest; one without hooks has no other step to get it on
+    let hooked = engine.read(|s| s.agents.get(&agent).is_some_and(|a| !a.session.starts_with("mcp")));
+    let step = p.get("resources").filter(|_| hooked).map(|_| res_list(engine, &agent, p, "resources"));
+    let notes = hooks::deliver_for(engine, &agent, if step.is_some() { 4 } else { 10 }, step.as_deref());
     let mut text: Vec<String> = engine.cut_off().map(|c| format!("[state] {c}")).into_iter().collect();
     if !notes.is_empty() {
         text.push(notes);

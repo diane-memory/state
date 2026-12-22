@@ -261,7 +261,7 @@ METHODS = {
         obj({"events": arr(EV), "version": I, "boot": I, "now": I}),
     ]}, caller=True),
     "state.changes": m(None, {"since": I}, obj({"version": I, "since": I, "changes": arr(), "total": I}), caller=True),
-    "state.sync": m(None, {"since": I}, obj({"version": I, "agent": S, "text": S}), caller=True),
+    "state.sync": m(None, {"since": I, "resources": arr()}, obj({"version": I, "agent": S, "text": S}), caller=True),
     "events": m(None, {"before": I, "limit": I, "since_ms": I},
                 arr(obj({"seq": I, "ts": I, "actor": S, "kind": S, "text": S}, {"agent": opt(S), "repo": opt(S), "cause": opt(I)}))),
     "hook": m({"kind": S}, {"payload": ANY}, obj({"reply": S})),

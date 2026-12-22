@@ -103,7 +103,7 @@ Create tokens on the server with `state cloud token <workspace> <name> agent`. S
 | Way | When it applies |
 |---|---|
 | Hooks | The agent runs with hooks (Claude Code, Codex). News is added to its context on session start, on each prompt and after or before tool calls. |
-| Any MCP reply | The agent has no hooks, or ignores them. Every reply from a `state_*` tool carries fresh news, except `state_sync`, `state_overview` and `state_report`, which return it themselves. |
+| Any MCP reply | The agent has no hooks, or ignores them. Every reply from a `state_*` tool carries fresh news (for an agent with hooks, only what is urgent or about the files the call names), except `state_sync`, `state_overview` and `state_report`, which return it themselves. |
 | Channels | Claude Code only, opt-in. News is pushed into the running session without waiting for a tool call. |
 | Wake | The agent is quiet or finished. A human or supervisor starts it again with a message. |
 
