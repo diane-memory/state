@@ -118,10 +118,7 @@ fn admit(c: &Cloud, ws: &str, token: &str) -> Result<(Arc<Engine>, TokenInfo), R
 
 async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, headers: HeaderMap, Json(mut body): Json<Value>) -> Answer {
     let (e, info) = gate(&c, &ws, &headers)?;
-    // (JSON of another shape names no method, and is told so)
-    if !body.is_object() {
-        body = json!({});
-    }
+    crate::api::shape(&mut body).map_err(refuse(StatusCode::BAD_REQUEST))?;
     let method = body["method"].as_str().unwrap_or("").to_string();
     // who is looking: the dashboard's "Mine" filter
     if method == "whoami" {

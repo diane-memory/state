@@ -315,7 +315,8 @@ starting with `-`.
 ### 5.2 Requests and responses
 
 - **[HTTP-1]** An RPC request is a POST with a JSON body `{"method": <string>, "params": <object>}`
-  and `Content-Type: application/json`. `params` MAY be omitted; it is then `{}`.
+  and `Content-Type: application/json`. `params` MAY be omitted or null; it is then `{}`. Of any
+  other type it MUST be refused with 400.
 - **[HTTP-2]** *(local)* An RPC request MUST carry the header `X-State` (any value); without it the
   server MUST answer 403 and do nothing. *(cloud)* A request authenticated by a cookie MUST carry
   `X-State`; one authenticated by a bearer token need not. A web page cannot set this header on a

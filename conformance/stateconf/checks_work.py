@@ -534,7 +534,8 @@ def secrets_never_reach_the_log(srv):
     raw = json.dumps(srv.events_since(before))
     expect(secret not in raw, "a token reached the log")
     # a name that only looks random is no secret: under another one, a lock would bind nothing
-    name = f"db/migrations/20261222120000_AddTenantToTheLoginForm{srv.uniq('')}.sql"
+    # (its folder is its own: a run before this one may hold the same number, RES-5)
+    name = f"db/{srv.uniq('m')}/migrations/20261222120000_AddTenantToTheLoginForm{srv.uniq('')}.sql"
     srv.ok("claim.acquire", {"resources": [name]}, a)
     expect(any(c["resource"].endswith(name) for c in srv.snapshot()["state"]["claims"].values()), f"no claim on {name}")
 

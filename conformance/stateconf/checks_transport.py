@@ -19,6 +19,17 @@ def envelope_of_a_successful_call(srv):
     expect(r.status == 200 and r.json.get("ok") is True and "result" in r.json, f"{r!r}")
 
 
+@check("HTTP-1", "HTTP-3")
+def params_are_an_object(srv):
+    """Params of another type are refused, in every method, and break nothing; null is none."""
+    for method in ("digest", "state.overview", "state.wait", "task.list", "log.after"):
+        for params in ([], [1], "text", 7, True):
+            r = srv.post_rpc({"method": method, "params": params}, srv.reader().headers())
+            expect(r.status == 400 and r.json and r.json.get("ok") is False and isinstance(r.json.get("error"), str), f"{method} with params {params!r}: {r!r}")
+    r = srv.post_rpc({"method": "log.after", "params": None}, srv.reader().headers())
+    expect(r.status == 200, f"params null: {r!r}")
+
+
 @check("HTTP-2", "HTTP-5", profiles=("local",))
 def rpc_needs_the_x_state_header(srv):
     before = srv.version()

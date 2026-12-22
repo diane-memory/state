@@ -373,7 +373,7 @@ def sessions_in_one_folder_hear_whose_unfinished_edits_are_there(srv):
         B.hook("PostToolUseFailure", tool_name="Edit", tool_use_id="f1", tool_input=inp, error="String to replace not found")
         expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "touched" and e["body"]["agent"] == B.id], "a failed edit was recorded as an edit")
         A.hook("PostToolUse", tool_name="Edit", tool_use_id="e1", tool_input=inp)
-        expect(wait_for(lambda: any(d["path"] == "web/src/main.tsx" for w in srv.snapshot()["state"]["worktrees"].values() for d in w["dirty"]), 20), "the changed file never showed in the worktree")
+        expect(wait_for(lambda: any(d["path"] == "web/src/main.tsx" for w in srv.snapshot()["state"]["worktrees"].values() if w["path"] == repo.wt["a"] for d in w["dirty"]), 20), "the changed file never showed in the worktree")
         r = B.hook("PostToolUseFailure", tool_name="Bash", tool_use_id="t1", tool_input={"command": "npm test"}, error="Exit code 1")
         expect(answer(r).get("hookEventName") == "PostToolUseFailure" and "web/src/main.tsx" in answer(r)["additionalContext"], f"a failed test in a shared folder: {r!r}")
         r = B.hook("PreToolUse", tool_name="Bash", tool_use_id="g1", tool_input={"command": "git add -A && git commit -m x"})

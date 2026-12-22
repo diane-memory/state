@@ -200,10 +200,29 @@ async fn end_session(headers: HeaderMap) -> Response {
     ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true, "operator": false}))).into_response()
 }
 
+/// A call is an object, and so are its parameters; none, or null as some clients send, are an
+/// empty one. (JSON of another shape names no method, and is told so.)
+pub fn shape(body: &mut Value) -> Result<(), String> {
+    if !body.is_object() {
+        *body = json!({});
+    }
+    match &mut body["params"] {
+        Value::Object(_) => Ok(()),
+        p @ Value::Null => {
+            *p = json!({});
+            Ok(())
+        }
+        _ => Err("params must be an object".into()),
+    }
+}
+
 /// The RPC dispatcher shared by the local daemon and every cloud workspace.
 pub async fn rpc_body(e: St, mut body: Value) -> Response {
+    if let Err(m) = shape(&mut body) {
+        return crate::errors::answer(StatusCode::BAD_REQUEST, m);
+    }
     let method = body["method"].as_str().unwrap_or("").to_string();
-    let params = body.get_mut("params").map(Value::take).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let params = body["params"].take();
     match method.as_str() {
         "state.wait" => wait(e, params).await,
         "state.snapshot" => {
@@ -428,9 +447,9 @@ mod shape_test {
         let e = crate::engine::Engine::open(&crate::scratch::dir("shape")).unwrap();
         // (something happened: state.wait answers at once)
         e.commit("claude-1", None, vec![crate::model::Body::Note { from: "claude-1".into(), to: None, text: "hello".into() }]).unwrap();
-        for body in [json!([1]), json!(1), json!(null), json!({"method": "state.wait", "params": [1]})] {
+        for body in [json!([1]), json!(1), json!(null), json!({"method": "state.wait", "params": [1]}), json!({"method": "digest", "params": "x"})] {
             let answer = tokio::spawn(super::rpc_body(e.clone(), body.clone())).await;
-            assert!(answer.is_ok(), "{body}");
+            assert_eq!(answer.unwrap().status(), 400, "{body}");
         }
     }
 
@@ -446,7 +465,7 @@ mod shape_test {
             Err(e) => panic!("{path} {body}: {e}"),
         };
         tokio::task::spawn_blocking(move || {
-            for (path, body) in [("rpc", json!([1])), ("rpc", json!("x")), ("edge/push", json!([1])), ("edge/push", json!({"batches": 1})), ("edge/files", json!([]))] {
+            for (path, body) in [("rpc", json!([1])), ("rpc", json!("x")), ("rpc", json!({"method": "digest", "params": [1]})), ("edge/push", json!([1])), ("edge/push", json!({"batches": 1})), ("edge/files", json!([]))] {
                 assert_eq!(ask(path, body.clone()), 400, "{path} {body}");
             }
             assert_eq!(ask("edge/push", json!({"batches": [1, {"bodies": 2}]})), 200);
