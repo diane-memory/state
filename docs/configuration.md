@@ -7,8 +7,8 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 ## Environment variables
 
 The login service that `state up` installs does not see your shell's variables: `STATE_LOCKS=warn
-state up` changes nothing in it (only `STATE_DIR` and `STATE_ADDR` are remembered). To give the
-daemon one:
+state up` changes nothing in it, and says so (only `STATE_DIR` and `STATE_ADDR` are remembered). To
+give the daemon one:
 
 - Linux: `systemctl --user edit state.service`, add `[Service]` and `Environment=STATE_LOCKS=warn`,
   then `systemctl --user restart state.service`. A later `state up` keeps it.

@@ -22,6 +22,11 @@ struct Opts {
     all: bool,
 }
 
+/// What a person sets for the daemon (docs/configuration.md), and may think set when it is not.
+const SETTINGS: &[&str] = &[
+    "STATE_WITHHOLD", "STATE_LOCKS", "STATE_SERIAL", "STATE_LEASE_S", "STATE_QUIET_MIN", "STATE_KEEP_DAYS", "STATE_FEED_MIN", "STATE_TASK_NUDGE_MIN", "STATE_GIT_FETCH", "STATE_LLM", "STATE_INDEX", "STATE_WAKE_CLAUDE_MODEL", "STATE_WAKE_CLAUDE_TOOLS", "STATE_WAKE_CODEX_MODEL",
+];
+
 fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
@@ -553,6 +558,10 @@ pub fn up(args: &[String]) {
 
     println!("{}", if o.dry { "State would be up:" } else { "State is up." });
     line("daemon", &format!("http://{}  {daemon}", address::call()));
+    let unseen: Vec<&str> = SETTINGS.iter().copied().filter(|v| daemon.contains("at login") && std::env::var_os(v).is_some()).collect();
+    if !unseen.is_empty() {
+        line("NOT SET", &format!("{}: a login service does not see this shell's variables. How to give it one: https://github.com/one-state/state/blob/main/docs/configuration.md#environment-variables", unseen.join(", ")));
+    }
     line("this repo", &match (&cloud, &here) {
         // another machine sees the same work only under the same name
         (Some(u), _) => format!("shared with {u} as {}", at.as_ref().map(|i| if i.origin.is_empty() { format!("{} (no remote: known by its first commit)", i.repo) } else { format!("{} ({})", i.repo, i.origin) }).unwrap_or("-".into())),

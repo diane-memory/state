@@ -305,9 +305,12 @@ fn the_service_gets_the_address_and_the_folder() {
     assert!(data.join("state.db").exists() && !h.dir.join(".state/state.db").exists());
     let pid = health(&h)["pid"].clone();
     assert!(run(&["up"]).0 == 0 && health(&h)["pid"] == pid, "a second time restarts nothing");
+    // a setting it does not get is not left to be believed in: what was to stay here would go out
+    let (_, out, _) = said(h.cmd(&["up"]).env("STATE_DIR", "my data").env("STATE_WITHHOLD", "all").output().unwrap());
+    assert!(out.contains("NOT SET") && out.contains("STATE_WITHHOLD: a login service does not see"), "{out}");
     // without the service: the service goes, one daemon stays
     let (rc, out, err) = run(&["up", "--no-service"]);
-    assert!(rc == 0 && health(&h)["started_by"] == "up" && h.read(unit).is_empty(), "{out}{err}");
+    assert!(rc == 0 && health(&h)["started_by"] == "up" && h.read(unit).is_empty() && !out.contains("NOT SET"), "{out}{err}");
     let (rc, out, _) = run(&["down"]);
     assert!(rc == 0 && health(&h).is_null(), "{out}");
 }
