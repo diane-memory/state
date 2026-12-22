@@ -168,9 +168,9 @@ organizations will not merge, and clones of one repository in different folders 
 same id decides which workspace a repository's agents coordinate in (see
 [One machine, several workspaces](#one-machine-several-workspaces)).
 
-A workspace is a team and its projects. Links between projects are kept: if the frontend in one
-repository calls `/api/auth/login` and the backend from another repository serves it, a change to
-the backend API reaches the frontend agent. Completely unrelated projects are better kept in
+A workspace is a team and its projects. Which code uses which is read within one repository: that a
+frontend in one calls a backend in another, State does not see by itself. An agent can say it with
+`state_link`, and then hears of the backend file's changes. Completely unrelated projects are better kept in
 different workspaces; they also coexist in one, and the dashboard gets a project switcher.
 
 ### Git: local and on GitHub

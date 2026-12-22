@@ -868,8 +868,8 @@ copy or in one without that export: its code may use it. A change that was stash
   when the file it names is there, also when it was written first. A Go file depends directly on the
   files of a package it imports, and of its own, that declare a name it takes or a type such a name
   leads to (a parameter, a result, a field), and on no other file of the package.
-- **[G-ROUTE-10]** Lines of the export surface about an HTTP route are news for the files that call
-  that route, the other lines for the files that import `res`: a change MUST link only the
+- **[G-ROUTE-10]** Lines of the export surface about an HTTP route are news for the files of the
+  same repository that call that route, the other lines for the files that import `res`: a change MUST link only the
   dependents its removed and added lines are about. A file that calls a route the change removed
   is linked although nobody serves the route any more. The route of a router that another file mounts
   is called by its whole path: a caller of `/api/users/list` depends on the file that serves

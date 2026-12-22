@@ -28,8 +28,8 @@ All the details below.
 
 ```
 [check] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth:
-LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls /api/auth/login, which that
-file serves: it has to match when claude/tenant-auth is merged into yours, not before. See it:
+LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx imports that file: it has to match
+when claude/tenant-auth is merged into yours, not before. See it:
 `git show claude/tenant-auth:server/auth.ts`.
 ```
 
@@ -84,7 +84,7 @@ Agents without a machine of their own use the workspace's remote MCP endpoint
 | steps | what each agent is doing, its plan, what it did after it was told something |
 | decisions | who chose what and why; contradictions are caught |
 | locks | claimed and frozen files: edits and shell writes to them are refused at the agent's hook; leases free themselves when their owner stops |
-| dependencies | whose code calls whose API, across branches, repositories and machines |
+| dependencies | whose code uses whose API, across branches and machines |
 | notes | shared knowledge with provenance; goes stale when the code it describes changes, archived when nobody stands behind it |
 | history | one append-only log per workspace: replay any moment |
 
