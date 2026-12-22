@@ -47,20 +47,50 @@ fn check(seg: &[String]) -> Option<String> {
         }
     }
     let says = |w: &&str| w.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|t| CHECKS.contains(&t));
-    // (code given on the command line is not the project's)
-    let inline = words.iter().skip(1).take(2).any(|w| matches!(*w, "-c" | "-e" | "-" | "-p"));
-    (!inline && words.iter().any(says)).then(|| crate::secrets::redact(&words.join(" ")))
+    // (code given on the command line is not the project's, nor is a package that is fetched)
+    let runs = |w: &str| ["python", "node", "deno", "bun"].iter().any(|p| w.rsplit('/').next().unwrap_or(w).starts_with(p));
+    let inline = words.windows(2).any(|w| runs(w[0]) && matches!(w[1], "-c" | "-e" | "-" | "-p"));
+    let fetches = matches!(words.get(1), Some(&("install" | "i" | "add" | "pip")));
+    (!inline && !fetches && words.iter().any(says)).then(|| crate::secrets::redact(&words.join(" ")))
 }
 
-/// Whether a line counts something that is not zero: `3 failed`.
+/// Whether a command after a check may have put back the code that was checked, or moved HEAD.
+fn moves_on(seg: &[String], ok: bool) -> bool {
+    let has = |w: &str| seg.iter().any(|s| s == w);
+    match seg[0].as_str() {
+        "git" => ["checkout", "switch", "restore", "stash", "reset"].iter().any(|v| has(v)) || !ok && ["pull", "merge", "rebase"].iter().any(|v| has(v)),
+        "sed" => seg.iter().any(|s| s.starts_with("-i")),
+        first => matches!(first, "cp" | "mv" | "patch"),
+    }
+}
+
+/// Whether a command names another folder to run in.
+fn elsewhere(seg: &[String], dir: &std::path::Path, root: &str) -> bool {
+    let real = |p: std::path::PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    seg.windows(2).any(|w| matches!(w[0].as_str(), "-C" | "--prefix" | "--cwd" | "--manifest-path") && !real(dir.join(&w[1])).starts_with(root))
+}
+
+/// Whether a line counts something that is not zero: `3 failed, 1 passed`. The title of a test may
+/// say `after 3 failed attempts`, and a log `2 errors`.
 fn counts(l: &str, what: &[&str]) -> bool {
-    let words: Vec<&str> = l.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).collect();
-    words.windows(2).any(|w| what.contains(&w[1]) && w[0].parse::<u32>().is_ok_and(|n| n > 0))
+    let words: Vec<&str> = l.split_whitespace().collect();
+    let bare = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    (1..words.len()).any(|i| {
+        let next = words.get(i + 1).copied().unwrap_or("");
+        let timed = matches!(next, "in" | "during");
+        let ends = timed || !words[i].starts_with("error") && (words[i].ends_with([',', ';', '.', ')']) || !next.starts_with(char::is_alphabetic));
+        ends && what.contains(&bare(words[i]).as_str()) && bare(words[i - 1]).parse::<u32>().is_ok_and(|n| n > 0)
+    })
+}
+
+/// Whether a line sums a failed run up: many failures have the same.
+fn sums_up(l: &str) -> bool {
+    const FAILED: &[&str] = &["error: could not compile", "error: test failed", "test result: FAILED", "FAILED (", "npm ERR!", "npm error", "BUILD FAILED", "make: ***", "SyntaxError:"];
+    FAILED.iter().any(|f| l.starts_with(f)) || counts(l, &["failed", "failure", "failures", "error", "errors"])
 }
 
 fn fails(l: &str) -> bool {
-    const FAILED: &[&str] = &["error: could not compile", "error: test failed", "test result: FAILED", "FAILED (", "--- FAIL", "FAIL\t", "FAIL ", "npm ERR!", "npm error", "BUILD FAILED", "make: ***", "SyntaxError:"];
-    FAILED.iter().any(|f| l.starts_with(f)) || l.contains("error TS") || counts(l, &["failed", "failures"])
+    sums_up(l) || ["--- FAIL", "FAIL\t", "FAIL "].iter().any(|f| l.starts_with(f)) || l.contains("error TS")
 }
 
 /// What the output says of the result, where the exit code is another command's (`npm test | tail`).
@@ -107,12 +137,20 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
         Some(n) if n != 0 && last && alone => false,
         _ => verdict(&command, &out)?,
     };
+    if ran[i + 1..].iter().any(|(_, seg)| moves_on(seg, ok)) {
+        return None;
+    }
     let at = engine.git_info(&dir.to_string_lossy()).filter(|i| !i.root.is_empty())?;
     let below = std::fs::canonicalize(dir).ok()?.strip_prefix(&at.root).ok()?.to_string_lossy().to_string();
+    if elsewhere(&ran[i].1, dir, &at.root) {
+        return None;
+    }
+    let command = command.replace(&format!("{}/", at.root), "");
     let error = if ok { String::new() } else { error_line(&out, &at.root) };
-    // the machine's own trouble
-    const OWN: &[&str] = &["No space left", "Address already in use", "EADDRINUSE", "ECONNREFUSED", "Connection refused", "Permission denied", "command not found", ": not found", "Could not resolve host"];
-    if OWN.iter().any(|o| error.contains(o)) {
+    // the machine's own trouble, and a command that asks for what is not there
+    const OWN: &[&str] = &["Address already in use", "EADDRINUSE", "ECONNREFUSED", "Connection refused", "Permission denied", "command not found", ": not found", "Could not resolve host"];
+    const ASKED: &[&str] = &["no tests ran", "file or directory not found", "unexpected argument", "no test target", "did not match any packages", "Missing script"];
+    if OWN.iter().chain(ASKED).any(|o| error.contains(o)) || error.contains(" deselected") && !fails(&error) || !ok && ["No space left on device", "signal: 9"].iter().any(|o| out.contains(o)) {
         return None;
     }
     let (command, error) = if engine.edge.is_some() { sealed(&command, &error) } else { (command, error) };

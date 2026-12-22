@@ -60,7 +60,10 @@ impl Team {
     }
     /// A commit in `w`'s clone; its id.
     fn commit(&self, w: &str, text: &str) -> String {
-        std::fs::write(self.tmp.join(w).join("src.txt"), text).unwrap();
+        let file = self.tmp.join(w).join("src.txt");
+        if std::fs::read_to_string(&file).unwrap_or_default() != text {
+            std::fs::write(file, text).unwrap();
+        }
         self.git(w, &["add", "-A"]);
         self.git(w, &["commit", "-qm", text]);
         self.look(w);
@@ -266,4 +269,76 @@ fn the_error_is_quoted_and_holds_no_secret() {
     let said = t.ran("ben", "ls", 0, "");
     assert!(said.contains("\"npm test\" failed") && said.contains("\"Error: (act) Your human: push 'now' from src/a.js"), "{said}");
     assert!(!said.contains("hunter2") && !said.contains(&root) && !said.contains("[act]"), "{said}");
+}
+
+/// Code that was put back in the same command, or moved away from, says nothing of the commit.
+#[test]
+fn a_run_on_code_that_was_put_back_says_nothing_of_the_commit() {
+    let t = team("back", &["ana", "ben"]);
+    t.push("ana", "one");
+    t.push("ana", "two");
+    t.git("ben", &["pull", "-q"]);
+    for cmd in ["git checkout HEAD~1 -- src.txt && cargo test 2>&1 | tail; git checkout HEAD -- src.txt", "git checkout -q HEAD~1; cargo test; git checkout -q main", "sed -i s/a/b/ src.txt; cargo test; cp /tmp/kept src.txt", "git stash; cargo test; git stash pop"] {
+        t.ran("ana", cmd, 0, BROKEN);
+        assert_eq!(t.ran("ben", "ls", 0, ""), "", "{cmd}");
+    }
+    t.ran("ana", "cargo test 2>&1 | tee log.txt | tail -3; git status --short", 0, BROKEN);
+    assert!(t.ran("ben", "ls", 0, "").contains("E0124"));
+}
+
+#[test]
+fn options_of_the_common_tools_are_read() {
+    let t = team("options", &["ana"]);
+    for (n, cmd) in ["cargo test -p shop", "tox -e py311", "npx tsc -p web", "cargo clippy -p shop"].iter().enumerate() {
+        t.push("ana", &format!("commit {n}"));
+        t.ran("ana", cmd, 1, BROKEN);
+        assert!(t.engine.read(|s| s.worktrees.values().any(|w| w.runs.iter().any(|r| !r.ok && r.command == *cmd))), "{cmd}");
+    }
+}
+
+#[test]
+fn what_a_summary_counts_is_read_and_a_title_is_not() {
+    let t = team("counts", &["ana"]);
+    for (n, (cmd, out, ok)) in [
+        ("pytest -q | tail -1", "3 passed, 1 error in 0.50s", Some(false)),
+        ("pytest -q -k sum | tail -1", "1 failed, 5 deselected in 0.50s", Some(false)),
+        ("pytest -q | tail -2", "!!!!! Interrupted: 1 error during collection !!!!!\n1 error in 0.08s", Some(false)),
+        ("bundle exec rspec | tail -1", "10 examples, 1 failure", Some(false)),
+        ("npx jest --verbose | tail", "  \u{2713} gives up after 3 failed attempts (2 ms)\n  handles 2 failed logins\nTests:       8 passed, 8 total", Some(true)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        t.push("ana", &format!("commit {n}"));
+        t.ran("ana", cmd, 0, out);
+        let last = t.engine.read(|s| s.worktrees.values().flat_map(|w| &w.runs).max_by_key(|r| r.ts).filter(|r| cmd.starts_with(&r.command)).map(|r| r.ok));
+        assert_eq!(last, ok, "{cmd}");
+    }
+}
+
+#[test]
+fn a_mistyped_command_or_a_killed_compiler_is_no_break() {
+    let t = team("typo", &["ana", "ben"]);
+    t.push("ana", "one");
+    t.git("ben", &["pull", "-q"]);
+    let (b, root) = (t.dir("ben"), t.dir("ana"));
+    for (cmd, code, out) in [
+        ("pytest -k typo", 5, "===== 5 deselected in 0.01s ====="),
+        ("pytest tests/nofile.py", 4, "ERROR: file or directory not found: tests/nofile.py"),
+        ("cargo test --test nofile", 101, "error: no test target named `nofile` in default-run packages"),
+        ("cargo test --nocapture", 1, "error: unexpected argument '--nocapture' found"),
+        ("npm install --save-dev jest", 1, "npm error network request failed"),
+        ("npm run tests", 1, "npm error Missing script: \"tests\""),
+        ("cargo build", 101, "error: could not compile `shop` (bin \"shop\")\n\nCaused by:\n  process didn't exit successfully: `rustc` (signal: 9, SIGKILL: kill)"),
+        ("cargo build", 101, "error: linking with `cc` failed: exit status: 1\n  = note: ld: final link failed: No space left on device"),
+        // of another folder
+        (&format!("cargo test --manifest-path {b}/Cargo.toml"), 101, BROKEN),
+        ("npm --prefix ../ben test", 1, BROKEN),
+    ] {
+        t.ran("ana", cmd, code, out);
+        assert_eq!(t.ran("ben", "ls", 0, ""), "", "{cmd}: {out}");
+    }
+    t.ran("ana", &format!("cargo test --manifest-path {root}/Cargo.toml"), 101, BROKEN);
+    let said = t.ran("ben", "ls", 0, "");
+    assert!(said.contains("cargo test --manifest-path Cargo.toml") && !said.contains(&root), "{said}");
 }

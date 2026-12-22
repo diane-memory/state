@@ -686,7 +686,8 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
   A session hears of one break once, and that the command passed again once more, only if its own
   run had failed, too. A server MUST NOT tell of a failure when the same command passed at the same
   commit, before or after, nor when the exit status is a signal's, a timeout's or a missing
-  program's. What an edge appends of such a run MUST NOT hold the command's arguments or its error,
+  program's, nor when the command ran on other code than the commit's: in another folder, or before
+  the same command line put files back or moved HEAD. What an edge appends of such a run MUST NOT hold the command's arguments or its error,
   only fingerprints of them.
 
 ## 10. Edges
