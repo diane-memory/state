@@ -1,7 +1,7 @@
 //! What a cloud workspace takes from an edge (`edge.rs`): the steps it queued, and the index of its
 //! worktrees. An edge speaks only for its own machine; `push.rs` has the rule.
 
-use crate::edge::{Batch, UNREADABLE};
+use crate::edge::{Batch, IndexDelta, UNREADABLE};
 use crate::engine::Engine;
 use crate::git::GitInfo;
 use crate::index::FileInfo;
@@ -81,71 +81,47 @@ fn read_batch(v: &Value, refused: &mut usize) -> Option<Batch> {
 /// sees new dependencies), then their events. Each batch is idempotent by (edge, batch seq).
 pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
     let batches = body["batches"].as_array().ok_or(format!("{UNREADABLE}: a list is needed"))?;
-    let mut need_index: HashSet<String> = HashSet::new();
     let prefix = crate::identities::machine(edge);
+    // worktrees whose index this server lacks: the edge sends it again
+    let mut need_index: HashSet<String> = HashSet::new();
     let mut fresh: HashSet<String> = HashSet::new();
     let mut refused = 0usize;
     let mut seen: Vec<String> = Vec::new();
     for b in batches {
-        let Some(b) = read_batch(b, &mut refused) else { continue };
-        for g in &b.git {
-            if crate::push::on(&prefix, &g.info.toplevel) {
-                engine.remote_git.lock().unwrap().insert(g.cwd.clone(), GitInfo { root: String::new(), ..g.info.clone() });
-            }
+        let Some(Batch { seq, actor, bodies, index, git, late_ms, .. }) = read_batch(b, &mut refused) else { continue };
+        for g in git.into_iter().filter(|g| crate::push::on(&prefix, &g.info.toplevel)) {
+            engine.remote_git.lock().unwrap().insert(g.cwd, GitInfo { root: String::new(), ..g.info });
         }
-        if !b.index.is_empty() {
-            let mut idx = engine.index.write().unwrap();
-            for d in b.index {
-                if !crate::push::on(&prefix, &d.wt) {
-                    continue;
-                }
-                let res = crate::index::file_res(&d.repo, &d.rel);
-                match d.info {
-                    Some(f) => {
-                        idx.put(res, &d.wt, Arc::new(f));
-                    }
-                    None => {
-                        idx.remove(&res, &d.wt);
-                    }
-                }
-                if !idx.scanned.contains(&d.wt) {
-                    need_index.insert(d.wt.clone());
-                }
-            }
-        }
-        // an edge speaks only for its own machine
-        let n = b.bodies.len();
-        let bodies: Vec<Body> = b.bodies.into_iter().filter(|x| admitted(engine, &prefix, &mut fresh, x)).collect();
-        refused += n - bodies.len();
-        for b in &bodies {
-            if let Body::AgentSeen { agent, .. } = b {
-                seen.push(agent.clone());
-            }
-        }
-        let actor = if b.actor == "git" || speaks_for(engine, &prefix, &fresh, &b.actor) { b.actor.clone() } else { format!("{edge} (edge)") };
+        take_index(engine, index.into_iter().filter(|d| crate::push::on(&prefix, &d.wt)).collect(), &mut need_index);
+        let sent = bodies.len();
+        let bodies: Vec<Body> = bodies.into_iter().filter(|x| admitted(engine, &prefix, &mut fresh, x)).collect();
+        refused += sent - bodies.len();
         let mut gone: Vec<String> = Vec::new();
         for body in &bodies {
-            if let Body::WorktreeState { wt: Worktree { path, gone: true, .. } } = body {
-                gone.push(path.clone());
-            } else if let Body::Touched { worktree: Some(w), .. } | Body::WorktreeState { wt: Worktree { path: w, .. } } = body {
-                if !engine.index.read().unwrap().scanned.contains(w) {
+            match body {
+                Body::AgentSeen { agent, .. } => seen.push(agent.clone()),
+                Body::WorktreeState { wt: Worktree { path, gone: true, .. } } => gone.push(path.clone()),
+                Body::Touched { worktree: Some(w), .. } | Body::WorktreeState { wt: Worktree { path: w, .. } } if !engine.index.read().unwrap().scanned.contains(w) => {
                     need_index.insert(w.clone());
                 }
+                _ => {}
             }
         }
-        if !bodies.is_empty() {
-            // the usual trip is not "late": those steps keep the server's time
-            let late = if b.late_ms > 5_000 { b.late_ms } else { 0 };
-            let n = bodies.len();
-            match engine.commit_late(&actor, Some(format!("edge:{edge}:{}", b.seq)), bodies, late) {
-                // it would fail each time it is sent, and hold up all that the machine did after it
-                Err(e) if e == crate::engine::BROKEN => {
-                    refused += n;
-                    continue;
-                }
-                r => r?,
-            };
+        if bodies.is_empty() {
+            continue;
         }
+        let actor = if actor == "git" || speaks_for(engine, &prefix, &fresh, &actor) { actor } else { format!("{edge} (edge)") };
+        // the usual trip is not "late": those steps keep the server's time
+        let late = if late_ms > 5_000 { late_ms } else { 0 };
+        let taken = bodies.len();
+        match engine.commit_late(&actor, Some(format!("edge:{edge}:{seq}")), bodies, late) {
+            // it would fail each time it is sent, and hold up all that the machine did after it
+            Err(e) if e == crate::engine::BROKEN => {
+                refused += taken;
+                continue;
+            }
+            r => r?,
+        };
         for wt in gone {
             engine.forget_worktree(&wt);
             need_index.remove(&wt);
@@ -159,6 +135,25 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
         eprintln!("state: refused {refused} event(s) from edge {edge} about agents or worktrees that are not on it");
     }
     Ok(json!({"need_index": need_index.into_iter().collect::<Vec<_>>(), "refused": refused, "seen": seen}))
+}
+
+/// The files of a machine's worktrees that changed. `need`: the worktrees they are in that this
+/// server has no index of.
+fn take_index(engine: &Engine, changed: Vec<IndexDelta>, need: &mut HashSet<String>) {
+    if changed.is_empty() {
+        return;
+    }
+    let mut idx = engine.index.write().unwrap();
+    for d in changed {
+        let res = crate::index::file_res(&d.repo, &d.rel);
+        match d.info {
+            Some(f) => idx.put(res, &d.wt, Arc::new(f)),
+            None => idx.remove(&res, &d.wt),
+        };
+        if !idx.scanned.contains(&d.wt) {
+            need.insert(d.wt);
+        }
+    }
 }
 
 /// Which files of a worktree's manifest the cloud does not know yet (by content hash).

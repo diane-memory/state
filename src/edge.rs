@@ -131,6 +131,20 @@ fn outbox_writer(mut db: rusqlite::Connection, rx: std::sync::mpsc::Receiver<Sto
     }
 }
 
+/// The wait between two tries, longer each time.
+struct Pause(Duration);
+
+impl Pause {
+    fn new() -> Pause {
+        Pause(Duration::from_millis(200))
+    }
+
+    fn sleep(&mut self) {
+        std::thread::sleep(self.0);
+        self.0 = (self.0 * 2).min(Duration::from_secs(5));
+    }
+}
+
 pub struct Follower {
     pub upstream: String,
     /// replaced when the machine joins again while this daemon runs (`renew_token`)
@@ -167,17 +181,13 @@ pub struct Follower {
     token_refused: AtomicBool,
 }
 
-fn http() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).max_idle_connections_per_host(4).build()
-}
-
 impl Follower {
     pub fn new(upstream: &str, token: &str, name: &str) -> Arc<Follower> {
         // batch numbers only need to grow: start from the clock so a restart never reuses one
         Arc::new(Follower {
             upstream: upstream.trim_end_matches('/').to_string(),
             token: Mutex::new(token.to_string()),
-            http: http(),
+            http: ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).max_idle_connections_per_host(4).build(),
             name: name.to_string(),
             out: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
@@ -449,7 +459,7 @@ impl Follower {
 
     /// Uplink: ship queued steps (and index manifests) in batches, oldest first.
     pub fn uplink(self: Arc<Self>, engine: Arc<Engine>) {
-        let mut backoff = 200u64;
+        let mut pause = Pause::new();
         let mut most = PUSH_MAX;
         loop {
             {
@@ -459,78 +469,83 @@ impl Follower {
                 }
             }
             // index manifests go first: the cloud needs them to see dependencies
-            let wts: Vec<GitInfo> = self.announce.lock().unwrap().drain(..).collect();
-            for info in wts {
+            let new: Vec<GitInfo> = self.announce.lock().unwrap().drain(..).collect();
+            for info in new {
                 if let Err(e) = self.sync_index(&engine, &info) {
                     if self.connected.swap(false, Relaxed) {
                         eprintln!("state edge: index sync for {} failed, trying again until it works: {e}", info.toplevel);
                     }
                     self.announce.lock().unwrap().push_back(info);
-                    std::thread::sleep(Duration::from_millis(backoff));
-                    backoff = (backoff * 2).min(5_000);
+                    pause.sleep();
                 }
             }
             // let a burst of hook events coalesce into one request
             std::thread::sleep(Duration::from_millis(4));
-            // up to ~2 MB per request (the cloud refuses bodies over its limit)
-            let batches: Vec<Batch> = {
-                let q = self.out.lock().unwrap();
-                let mut out = Vec::new();
-                let mut bytes = 0usize;
-                for b in q.iter().take(most) {
-                    let n = serde_json::to_vec(b).map(|v| v.len()).unwrap_or(0);
-                    if !out.is_empty() && bytes + n > 2_000_000 {
-                        break;
-                    }
-                    bytes += n;
-                    out.push(Batch { late_ms: if b.at > 0 { (now_ms() - b.at).max(0) } else { 0 }, ..b.clone() });
-                }
-                out
-            };
+            let batches = self.next_push(most);
             if batches.is_empty() {
                 continue;
             }
-            let sent: HashSet<u64> = batches.iter().map(|b| b.seq).collect();
-            let forget = |me: &Self| {
-                me.out.lock().unwrap().retain(|b| !sent.contains(&b.seq));
-                if let Some(tx) = me.store.lock().unwrap().as_ref() {
-                    let _ = tx.send(StoreOp::Del(sent.iter().copied().collect()));
-                }
-            };
             match self.post("/v1/edge/push", &json!({"batches": batches})) {
+                Ok(r) => {
+                    self.leave_outbox(&batches);
+                    most = (most * 2).min(PUSH_MAX);
+                    pause = Pause::new();
+                    self.connected.store(true, Relaxed);
+                    self.sent.fetch_add(batches.len() as u64, Relaxed);
+                    self.pushed(&engine, &r["result"]);
+                }
                 // a request the cloud will never take: send less at a time until the one batch it
                 // is about stands alone, and drop only that one
                 Err(e) if never_taken(&e) && batches.len() > 1 => most = batches.len() / 2,
                 Err(e) if never_taken(&e) => {
                     eprintln!("state edge: the cloud can't take a step of {}, dropping it: {}", batches[0].actor, e.chars().take(200).collect::<String>());
                     self.dropped.fetch_add(1, Relaxed);
-                    forget(&self);
-                }
-                Ok(r) => {
-                    let n = batches.len();
-                    forget(&self);
-                    most = (most * 2).min(PUSH_MAX);
-                    self.sent.fetch_add(n as u64, Relaxed);
-                    if let Some(k) = r["result"]["refused"].as_u64().filter(|k| *k > 0) {
-                        eprintln!("state edge: the cloud refused {k} event(s): they are about agents or folders it does not count as this machine's (\"{}\"), or it is older than this State, or failed on them (its log says where)", self.name);
-                    }
-                    self.connected.store(true, Relaxed);
-                    backoff = 200;
-                    // the cloud lost a worktree's index (restart): send it again
-                    for wt in r["result"]["need_index"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
-                        self.announced.lock().unwrap().remove(wt);
-                        if let Some(info) = engine.git_info(&engine.real(wt)) {
-                            self.announce(&info);
-                        }
-                    }
+                    self.leave_outbox(&batches);
                 }
                 Err(e) => {
                     if self.connected.swap(false, Relaxed) {
                         eprintln!("state edge: cloud unreachable ({e}); queueing locally");
                     }
-                    std::thread::sleep(Duration::from_millis(backoff));
-                    backoff = (backoff * 2).min(5_000);
+                    pause.sleep();
                 }
+            }
+        }
+    }
+
+    /// The oldest batches that wait, `most` of them and up to ~2 MB (the cloud refuses bodies over
+    /// its limit), each with how long it waited.
+    fn next_push(&self, most: usize) -> Vec<Batch> {
+        let q = self.out.lock().unwrap();
+        let mut out = Vec::new();
+        let mut bytes = 0usize;
+        for b in q.iter().take(most) {
+            bytes += serde_json::to_vec(b).map(|v| v.len()).unwrap_or(0);
+            if !out.is_empty() && bytes > 2_000_000 {
+                break;
+            }
+            out.push(Batch { late_ms: if b.at > 0 { (now_ms() - b.at).max(0) } else { 0 }, ..b.clone() });
+        }
+        out
+    }
+
+    fn leave_outbox(&self, batches: &[Batch]) {
+        let done: HashSet<u64> = batches.iter().map(|b| b.seq).collect();
+        self.out.lock().unwrap().retain(|b| !done.contains(&b.seq));
+        if let Some(tx) = self.store.lock().unwrap().as_ref() {
+            let _ = tx.send(StoreOp::Del(done.into_iter().collect()));
+        }
+    }
+
+    /// What the cloud said to a push it took.
+    fn pushed(&self, engine: &Engine, said: &Value) {
+        if let Some(k) = said["refused"].as_u64().filter(|k| *k > 0) {
+            eprintln!("state edge: the cloud refused {k} event(s): they are about agents or folders it does not count as this machine's (\"{}\"), or it is older than this State, or failed on them (its log says where)", self.name);
+        }
+        // the cloud lost a worktree's index (restart): send it again
+        for wt in said["need_index"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+            self.announced.lock().unwrap().remove(wt);
+            if let Some(info) = engine.git_info(&engine.real(wt)) {
+                self.announce(&info);
             }
         }
     }
@@ -539,35 +554,39 @@ impl Follower {
     pub fn downlink(self: Arc<Self>, engine: Arc<Engine>, rt: tokio::runtime::Handle) {
         loop {
             let mut said = false;
-            loop {
-                match self.rpc("log.snapshot", json!({}), Duration::from_secs(60)) {
-                    Ok(v) => {
-                        if let Ok(s) = serde_json::from_value::<State>(v["state"].clone()) {
-                            // a lock table State's proved steps could not have built is not taken:
-                            // the replica then folds the cloud's log from its start
-                            engine.replace_state(s.loaded(now_ms()).unwrap_or_else(|| {
-                                eprintln!("state edge: the cloud's snapshot holds a lock table State's steps could not have built; following its log from the start");
-                                State::default()
-                            }));
-                            self.heard.store(now_ms(), Relaxed);
-                            if let Some(theirs) = v["now"].as_i64() {
-                                engine.clock.store(theirs - now_ms(), Relaxed);
-                            }
-                            engine.snapshot_now();
-                            self.missed_wakes(&engine, &rt);
-                            break;
-                        }
-                    }
-                    // once, not every 2 s for a night without the server
-                    Err(e) if !said => {
-                        eprintln!("state edge: waiting for the cloud ({e})");
-                        said = true;
-                    }
-                    Err(_) => {}
+            while let Err(e) = self.start_over(&engine) {
+                // once, not every 2 s for a night without the server
+                if !said {
+                    eprintln!("state edge: waiting for the cloud ({e})");
+                    said = true;
                 }
                 std::thread::sleep(Duration::from_secs(2));
             }
+            self.missed_wakes(&engine, &rt);
             self.follow(&engine, &rt);
+        }
+    }
+
+    /// Take the cloud's snapshot for the replica.
+    fn start_over(&self, engine: &Engine) -> Result<(), String> {
+        let v = self.rpc("log.snapshot", json!({}), Duration::from_secs(60))?;
+        let state: State = serde_json::from_value(v["state"].clone()).map_err(|e| format!("this State cannot read its snapshot: {e}"))?;
+        // a lock table State's proved steps could not have built is not taken: the replica then
+        // folds the cloud's log from its start
+        engine.replace_state(state.loaded(now_ms()).unwrap_or_else(|| {
+            eprintln!("state edge: the cloud's snapshot holds a lock table State's steps could not have built; following its log from the start");
+            State::default()
+        }));
+        self.answered(engine, &v);
+        engine.snapshot_now();
+        Ok(())
+    }
+
+    /// The link is up; leases run by the server's clock, whatever this machine's says.
+    fn answered(&self, engine: &Engine, v: &Value) {
+        self.heard.store(now_ms(), Relaxed);
+        if let Some(theirs) = v["now"].as_i64() {
+            engine.clock.store(theirs - now_ms(), Relaxed);
         }
     }
 
@@ -623,18 +642,11 @@ impl Follower {
                 (saved, saved_at) = (engine.version(), now_ms());
             }
             let since = engine.version();
-            let v = match self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000}), Duration::from_secs(35)) {
-                Ok(v) => v,
-                Err(_) => {
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
+            let Ok(v) = self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000}), Duration::from_secs(35)) else {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
             };
-            self.heard.store(now_ms(), Relaxed);
-            // leases run by the server's clock, whatever this machine's says
-            if let Some(theirs) = v["now"].as_i64() {
-                engine.clock.store(theirs - now_ms(), Relaxed);
-            }
+            self.answered(engine, &v);
             let raw = v["events"].as_array().cloned().unwrap_or_default();
             let events: Vec<Event> = raw.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
             let cloud_boot = v["boot"].as_i64();
@@ -647,12 +659,17 @@ impl Follower {
             }
             self.run_wakes(engine, rt, &events);
             engine.apply_remote(events);
-            // the replica now has what we sent: retire overlay entries older than its view
-            let cutoff = now_ms() - 120_000;
-            self.recent_touch.lock().unwrap().retain(|_, t| *t > cutoff);
-            let acked: HashSet<String> = engine.read(|s| s.notifications.values().filter(|n| n.acked).map(|n| n.id.clone()).collect());
-            self.delivered.lock().unwrap().retain(|id| !acked.contains(id));
+            self.retire_overlays(engine);
         }
+    }
+
+    /// The replica now has what we sent: forget the overlay entries older than its view.
+    fn retire_overlays(&self, engine: &Engine) {
+        let cutoff = now_ms() - 120_000;
+        self.recent_touch.lock().unwrap().retain(|_, t| *t > cutoff);
+        let mut known = self.delivered.lock().unwrap().clone();
+        engine.read(|s| known.retain(|id| s.notifications.get(id).is_some_and(|n| n.acked)));
+        self.delivered.lock().unwrap().retain(|id| !known.contains(id));
     }
 }
 
