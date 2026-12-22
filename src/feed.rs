@@ -18,7 +18,7 @@ use crate::reactor::{because, clip, is_operator};
 use crate::replies::plural;
 use crate::words::quote_to;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// The tools a session calls to look over the other agents: one that calls them is the human's
@@ -98,7 +98,14 @@ type Line = (Level, String);
 /// What happened in `events`, as lines for a person, most telling first. `me` is the operator's
 /// own session: what it did itself it knows.
 pub fn summarize(s: &State, events: &[Arc<Event>], me: Option<&str>) -> Vec<Line> {
-    let mut news = News { s, events, me, said: vec![], done: vec![], ended: vec![], started: 0, commits: BTreeMap::new(), waits: vec![], problems: vec![], apis: vec![] };
+    let mut told: HashMap<&str, Vec<(Seq, &str)>> = HashMap::new();
+    for e in events {
+        match &e.body {
+            Body::Notified { n } if n.kind == "contract_changed" => told.entry(n.refs.first().map_or("", |r| r)).or_default().push((e.seq, &n.agent)),
+            _ => {}
+        }
+    }
+    let mut news = News { s, events, me, told, said: vec![], done: vec![], ended: vec![], started: 0, commits: BTreeMap::new(), waits: vec![], problems: vec![], apis: vec![] };
     for e in events {
         news.read(e);
     }
@@ -118,6 +125,8 @@ struct News<'a> {
     s: &'a State,
     events: &'a [Arc<Event>],
     me: Option<&'a str>,
+    /// file -> the notices that its API changed: when, and to whom
+    told: HashMap<&'a str, Vec<(Seq, &'a str)>>,
     said: Vec<Line>,
     done: Vec<String>,
     ended: Vec<String>,
@@ -238,15 +247,16 @@ impl News<'_> {
         }
     }
 
-    /// Who State told about a change of `resource`: the notices that name its file, after it.
+    /// Who State told about a change of `resource`, in the order they were told.
     fn told_about(&self, resource: &str, after: Seq) -> Vec<String> {
-        let mut told = Vec::new();
-        for e in self.events.iter().filter(|e| e.seq >= after) {
-            match &e.body {
-                Body::Notified { n } if n.kind == "contract_changed" && n.refs.first().is_some_and(|r| r == resource) => add(&mut told, self.who(&n.agent)),
-                _ => {}
+        let mut agents: Vec<&str> = Vec::new();
+        for (_, agent) in self.told.get(resource).into_iter().flatten().filter(|(seq, _)| *seq >= after) {
+            if !agents.contains(agent) {
+                agents.push(agent);
             }
         }
+        let mut told = Vec::new();
+        agents.into_iter().for_each(|a| add(&mut told, self.who(a)));
         told
     }
 
@@ -384,7 +394,10 @@ pub fn take(engine: &Engine, key: &str, mode: Mode, me: Option<&str>, open: bool
     };
     let events = engine.history_after(seat.seq, 20_000);
     let last = events.last().map(|e| e.seq).unwrap_or(seat.seq);
-    let lines = engine.read(|s| summarize(s, &events, me));
+    // between two rounds of news only what an agent wrote to the person goes out: nothing else is
+    // worth reading the events for at each step
+    let wrote = |e: &Arc<Event>| matches!(&e.body, Body::Note { to: Some(to), .. } if is_operator(to));
+    let lines = if due || events.iter().any(wrote) { engine.read(|s| summarize(s, &events, me)) } else { vec![] };
     let messages: Vec<String> = lines.iter().filter(|(l, _)| *l == Level::Message).map(|(_, t)| t.clone()).collect();
     let notable = lines.iter().any(|(l, _)| *l == Level::Fyi);
     // an agent writing to the person goes out now, and takes the rest with it
