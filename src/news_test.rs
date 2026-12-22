@@ -981,3 +981,39 @@ fn whoever_settles_a_conflict_did_not_make_the_other_side() {
         assert_eq!(changes(&f, before), [(Some(id("ab")), vec!["export function login(a)".to_string()], vec![])], "{how}");
     }
 }
+
+/// Whoever plans to change, claims or edits the changed file itself is told, also when a file of its own depends on
+/// it and uses nothing of what changed.
+#[test]
+fn a_file_that_uses_nothing_of_a_change_does_not_hide_the_changed_file() {
+    for how in ["claims", "edits", "plans"] {
+        let f = shop(&format!("both-links-{how}"));
+        let mut scan = crate::scan::TestScanner::new();
+        scan.scan(&f.engine, &f.a);
+        scan.scan(&f.engine, &f.u);
+        edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+        let res = crate::params::resolve_res(&f.engine, &id("ua"), "src/api.ts");
+        match how {
+            "edits" => { edit(&f, "ua", &f.u, "src/api.ts", &format!("{BASE}// mine\n")); }
+            "claims" => { crate::rpc::call(&f.engine, "claim.acquire", &json!({"agent": id("ua"), "resources": [res], "reason": "x"})).unwrap(); }
+            _ => { f.engine.commit(&id("ua"), None, vec![crate::model::Body::Intention { agent: id("ua"), text: "rework the api".into(), resources: vec![res], source: "declared".into(), plan: vec![] }]).unwrap(); }
+        }
+        edit(&f, "ab", &f.a, "src/api.ts", "export function login(a) {}\nexport function list(page) {}\n");
+        let n = told(&f, "ua");
+        assert!(n.len() == 1 && n[0].1.contains("list(page)"), "{how}: {n:?}");
+    }
+}
+
+/// Whoever edits the file in another copy and heard of an export that came and went there never had it.
+#[test]
+fn an_export_that_came_and_went_elsewhere_is_no_loss_to_another_copy() {
+    let f = shop("came-and-went");
+    edit(&f, "ua", &f.u, "src/api.ts", &format!("{BASE}// mine\n"));
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a) {}\nexport function all() {}\n");
+    assert_eq!((told(&f, "ua").len(), problems(&f)), (1, 1));
+    prompt(&f, "ua", &f.u);
+    edit(&f, "ab", &f.a, "src/api.ts", BASE);
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].1.contains("was taken back"), "{n:?}");
+    assert_eq!(problems(&f), 0);
+}

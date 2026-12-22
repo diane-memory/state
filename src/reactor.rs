@@ -464,15 +464,16 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 // of the files that depend on it, the strongest link that uses what changed, if any
                 let mut through = through;
                 through.sort_by_key(|(d, _, how)| rank(d, how));
-                let asks = if through.len() > 1 {
+                let own = (!file_how.is_empty() && crate::routing::offered_for_the_file(file_how, same) && !keeps(s, &a, resource, file_how, same)).then_some((resource, &itself, file_how));
+                let asks = if through.len() + own.iter().len() > 1 {
                     let (removed, added) = news_to(s, idx, resource, cc, &a, cc.heard_up_to(&a));
                     crate::contracts::asks(&removed, &added, &cc.exports)
                 } else {
                     vec![]
                 };
                 let uses = |(d, via, _): &&(&String, &String, &str)| !asked_of(s, idx, resource, d, via, &a, asks.clone(), &cc.exports).is_empty();
-                let dep = through.iter().find(uses).or(through.first()).copied();
-                let own = (!file_how.is_empty() && crate::routing::offered_for_the_file(file_how, same) && !keeps(s, &a, resource, file_how, same)).then_some((resource, &itself, file_how));
+                // (one that uses nothing of it says nothing to whoever works on the changed file too)
+                let dep = through.iter().find(uses).or(through.first().filter(|_| own.is_none() || asks.is_empty())).copied();
                 if let Some((d, via, how)) = dep.into_iter().chain(own).min_by_key(|(d, _, how)| rank(d, how)) {
                     affected.insert(a, (d.clone(), via.clone(), how));
                 }
@@ -1042,6 +1043,12 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     let api = |l: &String| crate::contracts::route_path(l).and_then(crate::contracts::mount).is_none_or(|m| idx.is_router(res, m));
     removed.retain(api);
     added.retain(api);
+    // what whoever edits the file in another copy heard of and never had there is no loss to that copy
+    if dep == res && !same_copy {
+        let (same, hidden) = (crate::changes::subject, crate::analyze::withheld);
+        let mine = view_of(s, idx, res, recipient);
+        removed.retain(|l| hidden(l) || mine.as_ref().is_none_or(|m| m.iter().any(|x| hidden(x) || same(x) == same(l))));
+    }
     if removed.is_empty() && added.is_empty() {
         return; // the recipient has all of it, or nothing of it is left
     }
