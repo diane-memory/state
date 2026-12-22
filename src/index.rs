@@ -69,7 +69,7 @@ fn repo_of(res: &str) -> &str {
 }
 
 /// The path inside the repository of a `file:` resource.
-fn path_of(res: &str) -> &str {
+pub fn path_of(res: &str) -> &str {
     res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|x| x.1).unwrap_or(res)
 }
 

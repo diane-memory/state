@@ -3,6 +3,7 @@
 //! copies of one branch are pulled together; branches are merged. Pure functions of the state.
 
 use crate::engine::short;
+use crate::index::{file_res, path_of};
 use crate::model::*;
 use crate::words::{name, quote_to};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,7 +47,7 @@ fn committed(s: &State, place: &str, path: &str) -> Ms {
 /// than what the last scan found counts: the scan comes after the hook that reported the edit.
 pub fn unsettled(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
     let Some(w) = folder(s, agent, resource).and_then(|w| s.worktrees.get(w)) else { return !folder_gone(s, agent, resource, now) };
-    let rel = resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p).unwrap_or(resource);
+    let rel = path_of(resource);
     let edited = s.touches.get(resource).and_then(|t| t.get(agent)).map(|t| t.last_write).unwrap_or(0);
     (w.dirty.iter().any(|d| d.path == rel) || edited >= w.updated && now - edited < SCAN_LAG) && edited >= committed(s, &w.path, rel)
 }
@@ -178,8 +179,8 @@ pub fn ago(ms: Ms) -> String {
 pub fn taken_out(s: &State, by: &str, resource: &str, place: &str, removed: &[String], exports: &[String]) -> Vec<(String, Vec<String>, Ms)> {
     use crate::changes::subject;
     let still: BTreeSet<&str> = exports.iter().map(|l| subject(l)).collect();
-    let path = resource.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|(_, p)| p.to_string()).unwrap_or_default();
-    let committed = committed(s, place, &path);
+    let path = path_of(resource);
+    let committed = committed(s, place, path);
     let mut out = Vec::new();
     for cc in s.changes_of(resource).filter(|c| c.worktree.as_deref() == Some(place) && c.ts >= committed) {
         let Some(who) = cc.agent.as_ref().filter(|a| *a != by) else { continue };
@@ -207,7 +208,7 @@ pub fn taken_out(s: &State, by: &str, resource: &str, place: &str, removed: &[St
 pub fn unfinished_by_others(s: &State, agent: &str, place: &str, now: Ms) -> Vec<(String, String, Ms, bool)> {
     let Some(w) = s.worktrees.get(place) else { return vec![] };
     // what git says is changed, and the edits of the last seconds, which the scan has not seen yet
-    let files = crate::index::file_res(&w.repo, "");
+    let files = file_res(&w.repo, "");
     let mut paths: BTreeSet<&str> = w.dirty.iter().map(|d| d.path.as_str()).collect();
     let recent = |t: &Touch| t.last_write >= w.updated && now - t.last_write < SCAN_LAG && t.worktree.as_deref() == Some(place);
     paths.extend(s.touches.range(files.clone()..).take_while(|(r, _)| r.starts_with(&files)).filter(|(_, ts)| ts.values().any(recent)).map(|(r, _)| &r[files.len()..]));
