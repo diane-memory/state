@@ -512,6 +512,7 @@ def a_change_reaches_the_code_that_uses_it(srv):
         "lib/user.ts": "export function loadUser(id: string) {}\n",
         "lib/order.ts": "export function loadOrder(id: string) {}\n",
         "lib/index.ts": "export * from './user';\nexport { loadOrder as order } from './order';\n",
+        "lib/all.ts": "export * from './index';\n",
         "server/routes.ts": "app.get('/api/users/:id', h);\napp.get('/api/orders', h);\n",
         "server/orders.ts": "app.get('/api/list', (req, res) => {\n  res.json([]);\n});\n",
     }
@@ -520,6 +521,7 @@ def a_change_reaches_the_code_that_uses_it(srv):
         A = repo.agent("claude", "a")
         users = {
             "takes loadUser": "import { loadUser } from '../../lib';\n",
+            "takes loadUser from afar": "import { loadUser } from '../../lib/all';\nloadUser('1');\n",
             "takes order": "import { order } from '../../lib';\n",
             "calls a user": "fetch('/api/users/' + id);\n",
             "calls orders": "fetch('/api/orders');\n",
@@ -539,11 +541,21 @@ def a_change_reaches_the_code_that_uses_it(srv):
             return sorted(who.get(n["agent"], n["agent"]) for n in contract_notes(srv, before, path))
 
         got = told("lib/user.ts", "id: string", "id: string, tenant: string")
-        expect(got == ["takes loadUser"], f"told of a function used through a barrel: {got}")
+        expect(got == ["takes loadUser", "takes loadUser from afar"], f"told of a function used through a barrel, and through two: {got}")
         got = told("lib/order.ts", "id: string", "id: string, tenant: string")
         expect(got == ["takes order"], f"told of a function a barrel renames: {got}")
         got = told("server/routes.ts", "/api/users/", "/api/people/")
         expect(got == ["calls a user"], f"told of a renamed route: {got}")
+
+        # an import written before the file it names
+        files["lib/late.ts"] = "export function late(id: string) {}\n"
+        P = repo.agent("codex", "a")
+        who[P.id] = "takes late"
+        repo.write("a", "web/src/late.ts", "import { late } from '../../lib/late';\nlate('1');\n")
+        P.hook("PostToolUse", tool_name="Write", tool_use_id="p1", tool_input={"file_path": repo.path("a", "web/src/late.ts")})
+        told("lib/late.ts", "", "")
+        got = told("lib/late.ts", "id: string", "id: string, tenant: string")
+        expect(got == ["takes late"], f"told of a function imported before it was written: {got}")
 
         # what a route answers is news for its callers, to look at: no alarm and no problem
         before = srv.version()
