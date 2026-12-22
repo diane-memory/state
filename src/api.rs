@@ -72,7 +72,7 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: HeaderMap, Json(body): Json<Val
     let ws = header_text(&headers, "x-state-workspace").map(|s| s.to_string());
     let kind = body["params"]["kind"].as_str().map(|s| s.to_string());
     let hub2 = hub.clone();
-    let e = tokio::task::spawn_blocking(move || hub2.pick_for(ws.as_deref(), cwd.as_deref(), kind.as_deref())).await.unwrap_or_else(|_| hub.local.clone());
+    let e = tokio::task::spawn_blocking(move || hub2.pick(ws.as_deref(), cwd.as_deref(), kind.as_deref())).await.unwrap_or_else(|_| hub.local.clone());
     // who is looking: on an edge, this machine's agents (and their owner) are "mine"
     if body.get("method").and_then(|m| m.as_str()) == Some("whoami") {
         let machine = hub.spaces.iter().find(|s| Arc::ptr_eq(&s.engine, &e)).map(|s| s.machine.clone());
@@ -305,7 +305,7 @@ async fn stream(AxState(hub): AxState<Hb>, axum::extract::Query(q): axum::extrac
     if from_browser(&headers) && !is_operator(&hub, &headers) {
         return signed_out();
     }
-    sse(hub.pick(q.get("ws").map(|s| s.as_str()), None)).into_response()
+    sse(hub.pick(q.get("ws").map(|s| s.as_str()), None, None)).into_response()
 }
 
 pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {

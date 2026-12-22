@@ -195,7 +195,7 @@ impl Hub {
                 return e.clone();
             }
         }
-        let e = self.for_cwd(&payload_cwd(raw));
+        let e = self.for_cwd(folders(&v).next().unwrap_or(""));
         if !session.is_empty() {
             let mut m = self.sessions.lock().unwrap();
             if m.len() > 10_000 {
@@ -226,11 +226,8 @@ impl Hub {
 
     /// The engine a dashboard or CLI request means: by workspace key, else by folder, else the
     /// default workspace (a machine that shares everything), else this machine.
-    pub fn pick(&self, ws: Option<&str>, cwd: Option<&str>) -> Arc<Engine> {
-        self.pick_for(ws, cwd, None)
-    }
-
-    pub fn pick_for(&self, ws: Option<&str>, cwd: Option<&str>, kind: Option<&str>) -> Arc<Engine> {
+    /// `kind`: of the agent whose MCP server asks (`for_mcp`).
+    pub fn pick(&self, ws: Option<&str>, cwd: Option<&str>, kind: Option<&str>) -> Arc<Engine> {
         match ws.filter(|k| !k.is_empty()) {
             Some("local") => return self.local.clone(),
             Some(k) => {
@@ -262,10 +259,11 @@ impl Hub {
     }
 }
 
-/// The working folder named in a hook payload, whatever the agent's format.
-pub fn payload_cwd(raw: &[u8]) -> String {
-    let Ok(v) = serde_json::from_slice::<Value>(raw) else { return String::new() };
-    v["cwd"].as_str().filter(|c| !c.is_empty()).or_else(|| v["workspacePaths"][0].as_str()).or_else(|| v["workspace_roots"][0].as_str()).unwrap_or("").to_string()
+/// The working folders a hook payload names, whatever the agent's format; the first is the one it
+/// works in.
+pub fn folders(payload: &Value) -> impl Iterator<Item = &str> {
+    let fields = [&payload["cwd"], &payload["workspacePaths"][0], &payload["workspace_roots"][0]];
+    fields.into_iter().filter_map(|v| v.as_str()).filter(|f| !f.is_empty())
 }
 
 #[cfg(test)]
@@ -296,10 +294,11 @@ mod tests {
 
     #[test]
     fn hook_payloads_name_their_folder() {
-        assert_eq!(payload_cwd(br#"{"cwd":"/a"}"#), "/a");
-        assert_eq!(payload_cwd(br#"{"workspacePaths":["/b"]}"#), "/b");
-        assert_eq!(payload_cwd(br#"{"workspace_roots":["/c"]}"#), "/c");
-        assert_eq!(payload_cwd(b"nope"), "");
+        let folder = |payload: Value| folders(&payload).next().unwrap_or("").to_string();
+        assert_eq!(folder(json!({"cwd": "/a"})), "/a");
+        assert_eq!(folder(json!({"workspacePaths": ["/b"]})), "/b");
+        assert_eq!(folder(json!({"workspace_roots": ["/c"]})), "/c");
+        assert_eq!(folder(json!("nope")), "");
     }
 
     /// A clone made through a host alias is the same project as everyone's, and a config that

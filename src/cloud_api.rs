@@ -190,12 +190,10 @@ async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>,
     Ok(([(header::CONTENT_TYPE, "application/json")], out.await.unwrap_or_default()).into_response())
 }
 
-/// The machine a hook payload's working directory names, if it is on an edge: every field a
-/// supported agent kind takes its working directory from.
+/// The machine a hook payload's working directory names, if it is on an edge.
 fn payload_edge(body: &[u8]) -> Option<String> {
     let v: Value = serde_json::from_slice(body).ok()?;
-    let folders = [&v["cwd"], &v["workspacePaths"][0], &v["workspace_roots"][0]];
-    let machine = folders.into_iter().filter_map(|x| x.as_str()).find_map(edge_of)?;
+    let machine = crate::hub::folders(&v).find_map(edge_of)?;
     Some(machine.to_string())
 }
 
