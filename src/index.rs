@@ -1396,8 +1396,10 @@ impl Index {
         self.scan_ms.remove(wt);
     }
 
+    /// The versions of a file the worktrees hold (most hold the same one, which counts once in a row).
     fn any_version(&self, res: &str) -> impl Iterator<Item = &FileInfo> {
-        self.files.get(res).into_iter().flat_map(|m| m.values().map(|a| a.as_ref()))
+        let mut last = std::ptr::null();
+        self.files.get(res).into_iter().flat_map(|m| m.values()).filter(move |a| std::mem::replace(&mut last, Arc::as_ptr(a)) != Arc::as_ptr(a)).map(|a| a.as_ref())
     }
 
     /// The names a file offers in any worktree, as far as its surface tells.
@@ -1453,22 +1455,31 @@ impl Index {
     /// Files that take one of `names` of `res` from a file that hands them on (a barrel, an
     /// `__init__.py`, `pub use`), however many such files are in between.
     fn through(&self, res: &str, names: BTreeSet<String>, out: &mut BTreeSet<Dependent>) {
-        // file -> the names it is known to offer: one that two files hand on comes in two parts
-        let mut offered: HashMap<String, BTreeSet<String>> = HashMap::new();
-        let mut todo = vec![(res.to_string(), names)];
-        while let Some((file, names)) = todo.pop() {
-            let path = path_of(&file);
-            for r in self.importers.get(&file).into_iter().flat_map(|m| m.keys()).filter(|r| *r != res) {
-                if file != res && self.any_version(r).filter_map(|f| f.uses.get(path)).flatten().any(|n| n == "*" || names.contains(n)) {
+        for (file, names) in self.offered(res, names).iter().filter(|(f, _)| *f != res) {
+            let path = path_of(file);
+            for r in self.importers.get(file).into_iter().flat_map(|m| m.keys()).filter(|r| *r != res) {
+                if self.any_version(r).filter_map(|f| f.uses.get(path)).flatten().any(|n| n == "*" || names.contains(n)) {
                     out.insert(Dependent { resource: r.clone(), via: format!("imports through {path}") });
-                }
-                let on = self.any_version(r).filter_map(|f| f.passes.get(path)).flat_map(|p| handed_on(p, &names));
-                let on = unseen(&mut offered, r, on);
-                if !on.is_empty() {
-                    todo.push((r.clone(), on));
                 }
             }
         }
+    }
+
+    /// Every file that offers one of `names` of `res`, itself first, and under which names.
+    fn offered(&self, res: &str, names: BTreeSet<String>) -> HashMap<String, BTreeSet<String>> {
+        let mut out = HashMap::from([(res.to_string(), names.clone())]);
+        let mut todo = vec![(res.to_string(), names)];
+        while let Some((file, names)) = todo.pop() {
+            for r in self.importers.get(&file).into_iter().flat_map(|m| m.keys()).filter(|r| *r != res) {
+                let on: Vec<String> = self.any_version(r).filter_map(|f| f.passes.get(path_of(&file))).flat_map(|p| handed_on(p, &names)).collect();
+                // (two files may each hand on a part, so one that is known may get more)
+                let new = if on.is_empty() { BTreeSet::new() } else { unseen(&mut out, r, on) };
+                if !new.is_empty() {
+                    todo.push((r.clone(), new));
+                }
+            }
+        }
+        out
     }
 
     /// Where `names` of the file `path` come from: that file and every one it takes them from to
@@ -1478,12 +1489,16 @@ impl Index {
         let mut todo = vec![(path.to_string(), names)];
         while let Some((path, names)) = todo.pop() {
             let names = unseen(&mut out, &path, names);
-            if names.is_empty() {
-                continue;
-            }
-            let copies = self.files.get(&file_res(repo, &path)).into_iter().flatten().filter(|(w, _)| wt.is_none_or(|wt| *w == wt));
-            for (from, passes) in copies.flat_map(|(_, f)| &f.passes) {
-                todo.push((from.clone(), taken_from(passes, &names)));
+            let file = file_res(repo, &path);
+            let copies: Vec<&FileInfo> = match wt {
+                Some(wt) => self.get(&file, wt).into_iter().collect(),
+                None => self.any_version(&file).collect(),
+            };
+            for (from, passes) in copies.into_iter().flat_map(|f| &f.passes) {
+                let taken = taken_from(passes, &names);
+                if !taken.is_empty() {
+                    todo.push((from.clone(), taken));
+                }
             }
         }
         out
@@ -1507,28 +1522,21 @@ impl Index {
     /// writes it: `load`, `load(`, `User{`, `impl User`. A name that `file`, the text's own,
     /// imports from elsewhere is not that of `res`, unless the text reaches into something for it.
     pub fn uses_name(&self, res: &str, file: Option<&FileInfo>, n: &str, has: &dyn Fn(&str) -> bool) -> bool {
-        let (repo, path) = (repo_of(res), path_of(res));
         let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
         let name = n.trim_start_matches("impl ").trim_end_matches(|c| !word(c));
-        let (mut from_here, mut elsewhere) = (false, false);
-        for (p, names) in file.into_iter().flat_map(|f| &f.uses) {
-            // (`from x import *` takes whatever x hands on)
-            let all = names.contains("*").then(|| self.any_version(&file_res(repo, p)).flat_map(|f| f.passes.values().flat_map(|m| m.keys())));
-            for here in names.iter().chain(all.into_iter().flatten()).filter(|h| *h != "*") {
-                let used = has(&n.replacen(name, here, 1));
-                if here != name && !used {
-                    continue;
-                }
-                if !self.sources(repo, p, [here.clone()].into(), None).get(path).is_some_and(|there| there.contains(name)) {
-                    elsewhere |= here == name;
-                } else if used {
-                    return true;
-                } else {
-                    from_here = true;
-                }
-            }
+        let uses = || file.into_iter().flat_map(|f| &f.uses);
+        let named = uses().any(|(p, names)| p != path_of(res) && names.contains(name));
+        if !named && has(n) {
+            return true;
         }
-        if elsewhere && !from_here { has(&format!(".{name}")) } else { has(n) }
+        let offered = self.offered(res, [name.to_string()].into());
+        let of = |p: &str| offered.get(&file_res(repo_of(res), p));
+        let from_here = uses().any(|(p, names)| names.contains(name) && of(p).is_some_and(|o| o.contains(name)));
+        if named && !from_here && has(&format!(".{name}")) || (from_here || !named) && has(n) {
+            return true;
+        }
+        let mut others = uses().filter_map(|(p, names)| Some((names, of(p)?))).flat_map(|(names, o)| o.iter().filter(move |a| *a != name && (names.contains("*") || names.contains(*a))));
+        others.any(|a| has(&n.replacen(name, a, 1)))
     }
 
     /// What `res` depends on (union over worktrees).
