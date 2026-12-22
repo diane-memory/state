@@ -48,7 +48,7 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
     // (a session that goes on after a pause or a compaction knows what it was doing)
     let began = me.intention.as_ref().map(|i| i.ts).unwrap_or(0);
     let mut before: Vec<&Agent> = st.agents.values().filter(|a| a.id != me.id && !a.is_subagent() && a.status == "ended" && same_place(a) && a.last_seen > began.max(now - OLD) && a.intention.is_some()).collect();
-    before.sort_by_key(|a| std::cmp::Reverse(a.last_seen));
+    before.sort_by_key(|a| std::cmp::Reverse((a.last_seen, a.first_seen)));
     // one that only looked around is not the one to follow (a lead may leave the edits to its subagents)
     let worked = |a: &&&Agent| {
         let its = |id: &str| st.same_family(id, &a.id);
