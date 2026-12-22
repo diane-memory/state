@@ -286,25 +286,29 @@ pub fn recall(engine: &Arc<Engine>, p: &Value) -> R {
     Ok(answer)
 }
 
+/// Orders notes as they were written: ids count up in base 36.
+fn nth(m: &Memory) -> (usize, &str) {
+    (m.id.len(), &m.id)
+}
+
 /// The notes that name no file or id and that the others wrote since `agent` last asked: nothing
 /// it does would lead it to them, so a call to State says that they are there, in one line. (A note
 /// about something is news to those who work on that: `reactor.rs`.)
 pub fn news(engine: &Engine, agent: &str) -> Option<String> {
     let (upto, shown): (_, Vec<String>) = knows(engine, agent, |k| (k.upto.clone(), k.full.keys().cloned().collect()));
-    let nth = |m: &Memory| (m.id.len(), m.id.clone());
     let (new, latest) = engine.read(|s| {
         let since = s.agents.get(agent).map(|a| a.first_seen).unwrap_or(Ms::MAX);
         let mut new: Vec<&Memory> = s
             .memories
             .values()
-            .filter(|m| upto.as_ref().map(|u| nth(m) > *u).unwrap_or(m.created > since) && m.live() && m.anchors.is_empty() && !shown.contains(&m.id))
+            .filter(|m| upto.as_ref().map_or(m.created > since, |(len, id)| nth(m) > (*len, id.as_str())) && m.live() && m.anchors.is_empty() && !shown.contains(&m.id))
             .filter(|m| m.provenance.first().is_some_and(|by| !s.same_family(by, agent) && s.agents.get(agent).is_some_and(|a| crate::reactor::together(s, by, a))))
             .collect();
         new.sort_by_key(|m| std::cmp::Reverse(nth(m)));
         let titles: Vec<String> = new.iter().take(3).map(|m| format!("{} ({}, {})", quote(&m.title), m.id, s.agent_label(&m.provenance[0]))).collect();
         let more = if new.len() > 3 { format!(" and {} more", new.len() - 3) } else { String::new() };
         let text = (!new.is_empty()).then(|| format!("[state] New notes by others: {}{more}. state_recall with an id has the text.", titles.join("; ")));
-        (text, s.memories.values().map(nth).max())
+        (text, s.memories.values().map(nth).max().map(|(len, id)| (len, id.to_string())))
     });
     knows(engine, agent, |k| k.upto = k.upto.take().max(latest));
     new
