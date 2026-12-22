@@ -1,6 +1,6 @@
-//! Deterministic code index: content hash, contract (export surface + HTTP routes), imports and
-//! API usage for each file in each worktree. It is a derived cache (rebuildable from git), so it
-//! lives outside the event log. It answers "who depends on this resource?" in microseconds.
+//! The code index: what each file in each worktree says (`analyze.rs`), and from that who depends on
+//! whom. It is a derived cache (rebuildable from git), so it lives outside the event log. It answers
+//! "who depends on this resource?" in microseconds.
 
 use crate::analyze::{exported_name, withheld};
 use crate::contracts::{mount, route_path, type_of, Ask};
@@ -40,18 +40,18 @@ pub struct Index {
     pub blobs: HashMap<String, Arc<FileInfo>>,
     pub scanned: HashSet<String>,
     pub scan_ms: BTreeMap<String, u128>,
-    /// reverse maps, maintained on every put/remove so impact queries never scan the whole index.
-    /// The counts are per (source, worktree) occurrence, so a source disappears only when no
-    /// worktree's version of it still has the edge.
-    importers: HashMap<String, HashMap<String, u32>>,
-    api_users: HashMap<String, HashMap<String, u32>>,
-    api_providers: HashMap<String, HashMap<String, u32>>,
+    // reverse maps, maintained on every put/remove so impact queries never scan the whole index
+    /// a file -> who imports it
+    importers: Links,
+    /// a route -> who calls it, and who serves it
+    api_users: Links,
+    api_providers: Links,
     /// a name that some file imports and no file has -> those files
-    waiting: HashMap<String, HashMap<String, u32>>,
+    waiting: Links,
     /// repository -> its files that mount routers
-    mounting: HashMap<String, HashMap<String, u32>>,
+    mounting: Links,
     /// a Go package (`package_of`) -> its files
-    packages: HashMap<String, HashMap<String, u32>>,
+    packages: Links,
 }
 
 /// The start of a link of `Index::type_between`; the file in between follows.
@@ -100,18 +100,26 @@ pub fn same_repo(a: &str, b: &str) -> bool {
     repo_of(a) == repo_of(b)
 }
 
-fn bump(map: &mut HashMap<String, HashMap<String, u32>>, key: String, src: &str, up: bool) {
-    let m = map.entry(key.clone()).or_default();
-    let c = m.entry(src.to_string()).or_insert(0);
-    if up {
-        *c += 1;
-    } else {
-        *c = c.saturating_sub(1);
-        if *c == 0 {
-            m.remove(src);
+/// A key -> the files that name it, each with how many of its versions do (one per worktree): a
+/// file disappears only when no worktree's version of it still has the link.
+#[derive(Default)]
+struct Links(HashMap<String, HashMap<String, u32>>);
+
+impl Links {
+    /// The files that name this key.
+    fn of(&self, key: &str) -> impl Iterator<Item = &String> {
+        self.0.get(key).into_iter().flat_map(|m| m.keys())
+    }
+
+    fn count(&mut self, key: String, file: &str, up: bool) {
+        let files = self.0.entry(key.clone()).or_default();
+        let n = files.entry(file.to_string()).or_insert(0);
+        *n = if up { *n + 1 } else { n.saturating_sub(1) };
+        if *n == 0 {
+            files.remove(file);
         }
-        if m.is_empty() {
-            map.remove(&key);
+        if files.is_empty() {
+            self.0.remove(&key);
         }
     }
 }
@@ -124,22 +132,22 @@ impl Index {
     fn account(&mut self, res: &str, info: &FileInfo, up: bool) {
         let repo = repo_of(res).to_string();
         for i in &info.imports {
-            bump(&mut self.importers, file_res(&repo, i), res, up);
+            self.importers.count(file_res(&repo, i), res, up);
         }
         for api in &info.api_used {
-            bump(&mut self.api_users, api.clone(), res, up);
+            self.api_users.count(api.clone(), res, up);
         }
         for api in &info.api_provided {
-            bump(&mut self.api_providers, api.clone(), res, up);
+            self.api_providers.count(api.clone(), res, up);
         }
         for name in &info.missing {
-            bump(&mut self.waiting, format!("{repo}/{name}"), res, up);
+            self.waiting.count(format!("{repo}/{name}"), res, up);
         }
         if info.exports.iter().any(|l| l.starts_with("route MOUNT ")) {
-            bump(&mut self.mounting, repo.clone(), res, up);
+            self.mounting.count(repo.clone(), res, up);
         }
         if let Some(p) = package_of(path_of(res)) {
-            bump(&mut self.packages, file_res(&repo, &p), res, up);
+            self.packages.count(file_res(&repo, &p), res, up);
         }
     }
 
@@ -163,7 +171,7 @@ impl Index {
     /// The files of a worktree that import something by the name of `res` which was no file.
     pub fn waiting_for(&self, res: &str, wt: &str) -> Vec<String> {
         let name = module_name(path_of(res));
-        let by = self.waiting.get(&format!("{}/{name}", repo_of(res))).into_iter().flat_map(|m| m.keys());
+        let by = self.waiting.of(&format!("{}/{name}", repo_of(res)));
         by.filter(|r| self.get(r, wt).is_some_and(|f| f.missing.contains(name))).map(|r| path_of(r).to_string()).collect()
     }
 
@@ -193,7 +201,7 @@ impl Index {
     /// The names of a Go package that `names` lead to by the types in their declarations, or, with
     /// `back`, those that lead to them: `New` gives a `Store`, whose `Get` gives a `User`.
     fn led_to(&self, package: &str, mut names: BTreeSet<String>, back: bool) -> BTreeSet<String> {
-        let files = self.packages.get(package).into_iter().flat_map(|m| m.keys());
+        let files = self.packages.of(package);
         let lines = files.flat_map(|r| self.any_version(r)).flat_map(|f| &f.exports);
         let lines: Vec<(&str, &String)> = lines.filter_map(|l| Some((exported_name(l)?, l))).collect();
         // (also an unexported type: `func New() *store`)
@@ -229,7 +237,7 @@ impl Index {
     pub fn dependents_of_change(&self, res: &str, removed: &[String], added: &[String]) -> BTreeSet<Dependent> {
         let mut out = BTreeSet::new();
         if let Some(api) = res.strip_prefix("api:") {
-            for r in self.api_users.get(api).into_iter().flat_map(|m| m.keys()) {
+            for r in self.api_users.of(api) {
                 out.insert(Dependent { resource: r.clone(), via: format!("calls {api}") });
             }
             return out;
@@ -237,7 +245,7 @@ impl Index {
         let repo = repo_of(res);
         let lines = || removed.iter().chain(added);
         if self.concerns(res, "imports", lines()) {
-            for r in self.importers.get(res).into_iter().flat_map(|m| m.keys()) {
+            for r in self.importers.of(res) {
                 if r != res {
                     out.insert(Dependent { resource: r.clone(), via: "imports".into() });
                 }
@@ -255,20 +263,25 @@ impl Index {
             self.through(res, names, &mut out);
             let types: BTreeSet<String> = removed.iter().filter_map(|l| type_of(l)).map(String::from).collect();
             let types = if types.is_empty() { HashMap::new() } else { self.offered(res, types) };
-            let between: BTreeSet<&String> = types.keys().filter_map(|f| self.importers.get(f)).flat_map(|m| m.keys()).filter(|m| *m != res).collect();
+            let between: BTreeSet<&String> = types.keys().flat_map(|f| self.importers.of(f)).filter(|m| *m != res).collect();
             let linked: BTreeSet<String> = out.iter().map(|d| d.resource.clone()).collect();
-            for r in between.into_iter().filter_map(|m| self.importers.get(m)).flat_map(|m| m.keys()).filter(|r| *r != res && !linked.contains(*r)) {
+            for r in between.into_iter().flat_map(|m| self.importers.of(m)).filter(|r| *r != res && !linked.contains(*r)) {
                 out.extend(self.type_between(r, &types).map(|via| Dependent { resource: r.clone(), via }));
             }
         }
         let mut routes: BTreeSet<&str> = removed.iter().filter_map(|l| route_path(l)).collect();
         routes.extend(self.any_version(res).flat_map(|f| f.exports.iter().filter_map(|l| route_path(l)).chain(f.api_provided.iter().map(|p| p.as_str()))));
         routes.retain(|p| lines().next().is_none() || lines().any(|l| withheld(l) || route_path(l) == Some(p)));
+        if routes.is_empty() {
+            return out;
+        }
         let at = self.mounted_at(res);
         let (mounts, routes): (Vec<&str>, Vec<&str>) = routes.into_iter().partition(|p| mount(p).is_some());
         let paths: HashSet<String> = routes.iter().flat_map(|p| at.iter().map(move |q| join_route(q, p))).collect();
-        for (api, users) in self.api_users.iter().filter(|(api, _)| paths.contains(*api) || mounts.iter().any(|p| self.serves(res, &at, p, api))) {
-            for r in users.keys().filter(|r| *r != res && repo_of(r) == repo) {
+        // (a router further down has routes of its own: any path below it may be one)
+        let below = self.api_users.0.keys().filter(|api| mounts.iter().any(|p| self.serves(res, &at, p, api)));
+        for api in paths.iter().chain(below) {
+            for r in self.api_users.of(api).filter(|r| *r != res && repo_of(r) == repo) {
                 out.insert(Dependent { resource: r.clone(), via: format!("calls {api}") });
             }
         }
@@ -296,7 +309,7 @@ impl Index {
 
     /// The files that mount routers in the repository of `res`: each with what it mounts (`mount`).
     fn mounts(&self, res: &str) -> Vec<(&str, (&str, &str, &str))> {
-        let by = self.mounting.get(repo_of(res)).into_iter().flat_map(|m| m.keys());
+        let by = self.mounting.of(repo_of(res));
         by.flat_map(|r| self.any_version(r).flat_map(|f| &f.exports).filter_map(|l| Some((r.as_str(), mount(route_path(l)?)?)))).collect()
     }
 
@@ -390,7 +403,7 @@ impl Index {
     fn through(&self, res: &str, names: BTreeSet<String>, out: &mut BTreeSet<Dependent>) {
         for (file, names) in self.offered(res, names).iter().filter(|(f, _)| *f != res) {
             let path = path_of(file);
-            for r in self.importers.get(file).into_iter().flat_map(|m| m.keys()).filter(|r| *r != res) {
+            for r in self.importers.of(file).filter(|r| *r != res) {
                 if self.any_version(r).filter_map(|f| f.uses.get(path)).flatten().any(|n| n == "*" || names.contains(n)) {
                     out.insert(Dependent { resource: r.clone(), via: format!("imports through {path}") });
                 }
@@ -405,7 +418,7 @@ impl Index {
         out.extend(package_of(path_of(res)).map(|p| (file_res(repo_of(res), &p), names.clone())));
         let mut todo = vec![(res.to_string(), names)];
         while let Some((file, names)) = todo.pop() {
-            for r in self.importers.get(&file).into_iter().flat_map(|m| m.keys()).filter(|r| *r != res) {
+            for r in self.importers.of(&file).filter(|r| *r != res) {
                 let on: Vec<String> = self.any_version(r).filter_map(|f| f.passes.get(path_of(&file))).flat_map(|p| handed_on(p, &names)).collect();
                 // (two files may each hand on a part, so one that is known may get more)
                 let new = if on.is_empty() { BTreeSet::new() } else { unseen(&mut out, r, on) };
@@ -425,10 +438,11 @@ impl Index {
         while let Some((path, names)) = todo.pop() {
             let names = unseen(&mut out, &path, names);
             let file = file_res(repo, &path);
-            if let Some(files) = self.packages.get(&file).filter(|_| !names.is_empty()) {
+            let mut package = self.packages.of(&file).peekable();
+            if package.peek().is_some() && !names.is_empty() {
                 let names = self.led_to(&file, names, false);
                 let has = |r: &&String| names.contains("*") || self.defines(r).iter().any(|n| names.contains(*n));
-                todo.extend(files.keys().filter(has).map(|r| (path_of(r).to_string(), names.clone())));
+                todo.extend(package.filter(has).map(|r| (path_of(r).to_string(), names.clone())));
                 continue;
             }
             let copies: Vec<&FileInfo> = match wt {
@@ -508,7 +522,7 @@ impl Index {
             let mounted: BTreeSet<String> = if f.api_used.is_empty() { BTreeSet::new() } else { self.mounts(res).into_iter().flat_map(|(_, m)| self.router_files(res, m)).collect() };
             let mounted: Vec<(&String, BTreeSet<String>)> = mounted.iter().map(|r| (r, self.mounted_at(r))).collect();
             for api in &f.api_used {
-                let mut providers: BTreeSet<&String> = self.api_providers.get(api).into_iter().flat_map(|m| m.keys()).filter(|r| repo_of(r) == repo).collect();
+                let mut providers: BTreeSet<&String> = self.api_providers.of(api).filter(|r| repo_of(r) == repo).collect();
                 providers.extend(mounted.iter().filter(|(r, at)| self.any_version(r).any(|v| v.api_provided.iter().any(|p| self.serves(r, at, p, api)))).map(|(r, _)| *r));
                 if providers.is_empty() {
                     out.insert(Dependent { resource: api_res(api), via: "calls".into() });
