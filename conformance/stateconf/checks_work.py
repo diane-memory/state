@@ -535,7 +535,7 @@ def secrets_never_reach_the_log(srv):
     expect(secret not in raw, "a token reached the log")
 
 
-@check("RPC-2", profiles=("local",))
+@check("RPC-2", "RPC-4", profiles=("local",))
 def the_caller_is_found_by_kind_and_folder(srv):
     cwd = f"/conformance/{srv.uniq('folder')}"
     a = srv.agent("codex", cwd=cwd)
@@ -545,6 +545,11 @@ def the_caller_is_found_by_kind_and_folder(srv):
     expect(r["agent"] == a.id, f"kind and cwd resolved to {r}, not the top-level session {a.id}")
     r = srv.ok("agent.whoami", {"agent": a.id, "kind": "claude", "cwd": "/elsewhere"})
     expect(r["agent"] == a.id, f"an explicit agent did not win: {r}")
+    # a folder named after a ticket reads like a key (RPC-4), and is still the caller's
+    cwd = f"/conformance/{srv.uniq('PROJ-1234-add-a-tenant-to-the-login-form')}"
+    a, _later = srv.agent("codex", cwd=cwd), srv.agent("codex", cwd="/elsewhere")
+    r = srv.ok("agent.whoami", {"kind": "codex", "cwd": cwd})
+    expect(r["agent"] == a.id, f"a call from {cwd} was taken for {r}, not {a.id}")
 
 
 @check("RPC-7", profiles=("local",))

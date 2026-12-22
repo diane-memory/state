@@ -470,7 +470,8 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   string; empty items are dropped.
 - **[RPC-4]** A server MUST redact secrets (API keys, tokens, passwords in recognizable form) in
   parameters before they reach the log, and in the lines of a file's export surface (a default
-  value such as `key = 'sk_live_…'`; types stay).
+  value such as `key = 'sk_live_…'`; types stay). `params.cwd` stays as it is: it says who calls
+  (RPC-2), and a folder such as `PROJ-1234-add-a-tenant-to-the-login-form` can look like a key.
 - **[RPC-5]** A successful call's `result` MUST validate against `$defs.result` of the method's
   schema in [`schemas/methods/`](schemas/methods/). The suite validates every result it receives.
 - **[RPC-8]** A call that changes state may carry `params.call_id`, a random string of the client's

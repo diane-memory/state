@@ -1765,6 +1765,17 @@ fn clients_without_hooks_in_one_folder_are_separate_agents() {
     }
 }
 
+/// A folder named after a ticket reads like a key to the secret scanner (32 characters, capitals and
+/// digits). It still says who calls.
+#[test]
+fn a_call_from_a_folder_with_a_long_name_is_its_sessions() {
+    let f = fixture("PROJ-1234-add-a-tenant-to-the-login-form");
+    let e = &f.engine;
+    hook(e, "claude", "s-later", &f.u, json!({"hook_event_name": "SessionStart"}));
+    crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["db:test"]})).unwrap();
+    assert_eq!(e.read(|s| s.claims.values().map(|c| c.agent.clone()).collect::<Vec<_>>()), [crate::hooks::agent_id("claude", "s-claude")]);
+}
+
 /// An export added to a file asks nothing of the code that imports it: its author's neighbour gets
 /// an [fyi], no problem is opened. When the same author then breaks the API, everybody hears of it.
 #[test]
