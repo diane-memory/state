@@ -157,6 +157,13 @@ impl Index {
         }
     }
 
+    /// This version of a file, or the same one that a worktree holds already: `any_version` goes over
+    /// each once. (On one machine they are shared from the start; a cloud gets one from each worktree.)
+    pub fn one_copy(&self, res: &str, info: FileInfo) -> Arc<FileInfo> {
+        let same = |a: &&Arc<FileInfo>| a.hash == info.hash && ***a == info;
+        self.files.get(res).into_iter().flat_map(|m| m.values()).find(same).cloned().unwrap_or_else(|| Arc::new(info))
+    }
+
     pub fn put(&mut self, res: String, wt: &str, info: Arc<FileInfo>) -> Option<Arc<FileInfo>> {
         self.account(&res, &info, true);
         let old = self.files.entry(res.clone()).or_default().insert(wt.to_string(), info);
@@ -332,7 +339,9 @@ impl Index {
             let mut own = f.uses.iter().filter_map(|(p, names)| Some((names, types.get(&file_res(repo_of(res), p))?)));
             own.any(|(names, types)| names.intersection(types).any(|t| crate::contracts::words(line).any(|w| w == t)))
         };
-        let mut from = self.any_version(res).flat_map(|f| &f.uses);
+        // (whether the change asks something of it shows in its text alone, which a cloud has of no file:
+        // there this was the slowest thing a change of an API did, and told nobody)
+        let mut from = self.any_version(res).filter(|f| !f.names.is_empty()).flat_map(|f| &f.uses);
         from.find(|(m, taken)| {
             let by = |l: &&String| exported_name(l).is_some_and(|n| taken.contains(n) || taken.contains("*"));
             self.any_version(&file_res(repo_of(res), m)).any(|f| f.exports.iter().filter(by).any(|l| takes(f, l)))

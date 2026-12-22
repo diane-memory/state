@@ -10,7 +10,6 @@ use crate::push::Pushed;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::Arc;
 
 /// An edge speaks only for its machine: agents whose working directory is on it, worktrees
 /// under its prefix. `fresh` holds agents this push itself introduces.
@@ -147,7 +146,10 @@ fn take_index(engine: &Engine, changed: Vec<IndexDelta>, need: &mut HashSet<Stri
     for d in changed {
         let res = crate::index::file_res(&d.repo, &d.rel);
         match d.info {
-            Some(f) => idx.put(res, &d.wt, Arc::new(f)),
+            Some(f) => {
+                let f = idx.one_copy(&res, f);
+                idx.put(res, &d.wt, f)
+            }
             None => idx.remove(&res, &d.wt),
         };
         if !idx.scanned.contains(&d.wt) {
@@ -191,7 +193,7 @@ pub fn files(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String>
         let Some(rel) = f["rel"].as_str() else { continue };
         let Ok(info) = serde_json::from_value::<FileInfo>(f["info"].clone()) else { continue };
         let res = crate::index::file_res(repo, rel);
-        let a = Arc::new(info);
+        let a = idx.one_copy(&res, info);
         idx.blobs.insert(format!("{edge}|{res}#{}", a.hash), a.clone());
         idx.put(res, &wt, a);
     }

@@ -255,6 +255,12 @@ Build of wave 3 (7f62502; the second contracts run with State and the ones witho
   machine the scanner looked just then and told the neighbours "[act] everything was removed". Never seen
   in 1,440 runs under load on a fast disk; a writer that waits 0.1 s shows it every time.
 
+- **And the load test with a server and four machines**, not run since wave 2: a claim took 137 ms at the
+  median, against 2 in 0.3.0, and up to 1.5 s. A lookup added that night went over every pair of versions
+  that 100 worktrees hold, for each change of a type, with everybody waiting; on one machine the versions
+  are shared and nobody noticed. Found by bisection over the night's builds; 2.4 ms now, and the server
+  needs 80 MB instead of 141. RELEASING.md asks for this run.
+
 ## Stories worth a field study
 
 | Story | What it shows | Still missing |

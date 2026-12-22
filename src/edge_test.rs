@@ -385,6 +385,28 @@ fn an_edge_knows_a_new_session_at_once_and_a_killed_one() {
     until("the team to hear that it is over", || team.read(|s| s.agents[&agent].status == "ended"));
 }
 
+/// The same version of a file in many worktrees is one in the cloud too, whichever machine sent it:
+/// what a change touches is looked up version by version, with everybody waiting.
+#[test]
+fn a_version_that_many_worktrees_hold_is_kept_once() {
+    let (url, c) = cloud("one-copy");
+    let here: Vec<_> = ["laptop", "desk"].iter().map(|m| (edge(&url, &c, m).0, repo(tmp(&format!("one-copy-{m}"))))).collect();
+    for (e, shop) in &here {
+        assert!(std::process::Command::new("git").args(["-C", shop, "remote", "add", "origin", "https://git.example/team/shop.git"]).status().unwrap().success());
+        hook(e, shop, "SessionStart", json!({}));
+        std::fs::write(PathBuf::from(shop).join("tax.ts"), "export const tax = 2;\n").unwrap();
+        hook(e, shop, "PostToolUse", json!({"tool_name": "Write", "tool_use_id": "w", "tool_input": {"file_path": format!("{shop}/tax.ts")}}));
+    }
+    let team = c.engine("team").unwrap();
+    // (one comes with the worktree's manifest, the other as a change)
+    for file in ["price.ts", "tax.ts"] {
+        let copies = || team.index.read().unwrap().files.iter().filter(|(r, _)| r.ends_with(file)).flat_map(|(_, m)| m.values().cloned()).collect::<Vec<_>>();
+        until("both machines' files", || copies().len() == 2);
+        let both = copies();
+        assert!(Arc::ptr_eq(&both[0], &both[1]), "{file}: {both:?}");
+    }
+}
+
 /// A session is briefed before the cloud knows it, and hears then too when it no longer works alone.
 #[test]
 fn a_lone_session_on_an_edge_hears_when_others_come() {
