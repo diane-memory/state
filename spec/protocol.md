@@ -835,8 +835,8 @@ copy or in one without that export: its code may use it. A change that was stash
   that the edited file uses already is told as `info`: its later versions are news then.
 - **[G-ROUTE-4]** A change **asks nothing** when code that worked with the old API works with the
   new one as it is: exports, routes and members were only added, a type gained only optional
-  fields, a function takes all it took (its new parameters are optional or have a default), or a type is
-  written with or without the path of its module (`serde_json::Value`, `Value`). A
+  fields, a function takes all it took (its new parameters are optional or have a default), or, in Rust,
+  a type is written with or without the path of its module (`serde_json::Value`, `Value`). A
   member that whoever builds or implements a type must now give (a field of a struct whose fields
   are all public, a field of a record without a default, a function of a trait or an abstract
   method without a body, an argument of a constructor) asks something, and so does everything

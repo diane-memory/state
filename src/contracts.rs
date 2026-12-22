@@ -202,7 +202,7 @@ fn pieces(mut s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     while let Some(c) = s.chars().next() {
         let mut end = named(s).0.len().max(c.len_utf8());
-        while let Some(more) = s[end..].strip_prefix("::").or(s[end..].strip_prefix('.')).filter(|r| word(c) && r.starts_with(char::is_alphabetic)) {
+        while let Some(more) = s[end..].strip_prefix("::").filter(|r| word(c) && r.starts_with(char::is_alphabetic)) {
             end = s.len() - more.len() + named(more).0.len();
         }
         out.push(&s[..end]);
@@ -212,9 +212,11 @@ fn pieces(mut s: &str) -> Vec<&str> {
 }
 
 /// Whether two types are written the same, or one with the path in front of a name that the other
-/// has imported: `serde_json::Value`, `Value`. (Of `Error` and `Result` every other module has its own.)
+/// has imported: `serde_json::Value`, `Value`. (Of `Error` and `Result` every other module has its own.
+/// And a dot says less: `time.Duration` and `Duration` are two types in Go, `React.MouseEvent` and
+/// `MouseEvent` in TypeScript, `'user.created'` and `'created'` two texts.)
 fn same_type(old: &str, new: &str) -> bool {
-    let longer = |a: &str, b: &str| a.strip_suffix(b).is_some_and(|path| path.ends_with([':', '.'])) && !matches!(b, "Error" | "Result");
+    let longer = |a: &str, b: &str| a.strip_suffix(b).is_some_and(|path| path.ends_with("::")) && !matches!(b, "Error" | "Result");
     let (o, n) = (pieces(old), pieces(new));
     old == new || o.len() == n.len() && o.iter().zip(&n).all(|(o, n)| o == n || longer(o, n) || longer(n, o))
 }
