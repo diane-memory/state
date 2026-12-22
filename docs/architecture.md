@@ -70,6 +70,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `goals.rs` | a session's goal, from its prompt, and its plan, from its own task list |
 | `delivery.rs`, `briefing.rs` | which news goes out with a step and which waits for the digest; what a session hears when it starts |
 | `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process (or to the subagent whose hook announced the call), and ends a session whose process is gone. The table is `processes.json` beside the log |
+| `company.rs` | who else works where an agent does: one that works alone is asked for nothing that only others need, and hears when they come |
 | `handover.rs` | what the last session in a folder leaves to the next (goal, the human's words, plan, task, uncommitted files), and what a subagent hears when it starts |
 | `steps.rs` | whose work a change on disk is: when each session's commands ran, and what fits a file or a commit made then |
 | `under.rs` | what a pull, a merge or a checkout replaced under the other sessions of a shared folder |

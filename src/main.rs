@@ -53,6 +53,7 @@ mod claims;
 mod client;
 mod cloud;
 mod cloud_api;
+mod company;
 mod connect;
 mod contracts;
 mod credit;
@@ -132,6 +133,8 @@ mod words;
 mod scratch;
 #[cfg(test)]
 mod credit_test;
+#[cfg(test)]
+mod company_test;
 #[cfg(test)]
 mod contracts_test;
 #[cfg(test)]

@@ -35,6 +35,7 @@ pub fn deliver_for(engine: &Engine, agent: &str, max: usize, focus: Option<&[Str
 pub fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: Option<&[String]>) -> String {
     let to = Listener::at_step(engine, agent, focus);
     let mut news = take(engine, &to, max, room);
+    news.lines.extend(crate::company::arrived(engine, agent).map(|text| (false, format!("[fyi] {text}"))));
     // what the marks mean is said with the first news, and once per quiet period after that
     let legend = !to.heard.contains(&Told::Marks);
     {

@@ -1478,7 +1478,7 @@ fn an_agent_alone_hears_so_and_seconds_are_not_hours() {
     let e = Engine::open(&f._tmp.join("alone")).unwrap();
     let start = json!({"hook_event_name": "SessionStart"});
     let brief = hook(&e, "claude", "s-one", &f.a, start.clone());
-    assert!(brief.contains("No other agent works now") && !brief.contains("work in parallel"), "{brief}");
+    assert!(brief.contains("No other agent works here now") && !brief.contains("work in parallel"), "{brief}");
     let brief = hook(&e, "codex", "s-two", &f.u, start);
     assert!(brief.contains("Other agents work in parallel"), "{brief}");
     for n in 0..2 {
@@ -1861,7 +1861,7 @@ fn an_added_export_is_no_work_and_a_break_after_it_is_heard() {
     for who in [near.as_str(), codex_id().as_str()] {
         assert!(news(who).is_empty(), "{:?}", news(who));
     }
-    assert!(!reply.contains("affects"), "nobody has to act on it: {reply}");
+    assert!(!reply.contains("Your change"), "nobody has to act on it: {reply}");
     let open = |k: &str| f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == k).count());
     assert_eq!(open("dependency"), 0);
     // now the type they use gains a required field

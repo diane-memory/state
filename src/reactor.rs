@@ -146,10 +146,7 @@ pub fn together(s: &State, by: &str, a: &Agent) -> bool {
     if is_operator(by) {
         return true;
     }
-    let by = s.agents.get(by);
-    let (repo, cwd) = (by.and_then(|b| b.repo.as_ref()), by.map(|b| b.cwd.as_str()).unwrap_or(""));
-    let inside = |a: &str, b: &str| std::path::Path::new(a).starts_with(b);
-    a.repo.as_ref() == repo && (repo.is_some() || inside(&a.cwd, cwd) || inside(cwd, &a.cwd))
+    s.agents.get(by).map_or(a.repo.is_none(), |by| crate::company::beside(by, a))
 }
 
 /// The same for two authors. Whoever State does not know, or no longer, counts as one of them.

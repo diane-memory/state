@@ -303,7 +303,11 @@ impl Step<'_> {
     }
 
     fn session_ends(&self, mut bodies: Vec<Body>) -> String {
-        self.engine.live.lock().unwrap().plans.remove(&self.agent);
+        {
+            let mut live = self.engine.live.lock().unwrap();
+            live.plans.remove(&self.agent);
+            live.alone.remove(&self.agent);
+        }
         bodies.push(self.turns("ended"));
         self.record(bodies);
         String::new()
@@ -627,7 +631,8 @@ fn decision_nudge(engine: &Engine, agent: &str) -> Vec<Body> {
         let Some(start) = st.agents.get(agent).and_then(|a| a.intention.as_ref()).map(|i| i.ts) else { return vec![] };
         let changed: Vec<String> = st.contract_changes.keys().filter(|r| st.changes_of(r).any(|c| c.agent.as_deref() == Some(agent) && c.ts >= start && c.stands())).map(|r| short(r)).collect();
         let decided = st.decisions.values().any(|d| d.by == agent && d.created >= start);
-        if decided || changed.is_empty() {
+        // (one that works alone was told at its start what to leave for those that come later)
+        if decided || changed.is_empty() || crate::company::is_alone(st, agent) {
             return vec![];
         }
         let text = format!("This turn you changed the public API of {} and recorded no decision. A choice others should follow: state_decide (one line why); something durable you learned about the code: state_remember.", changed.join(", "));

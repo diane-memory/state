@@ -17,6 +17,7 @@ const BRIEFING_MAX: usize = 6_000;
 /// Session-start briefing: the smallest picture of the shared environment an agent needs.
 pub fn briefing(engine: &Engine, agent: &str, met: Option<&Agent>) -> String {
     let body = briefing_for(engine, agent, met, 8, BRIEFING_MAX);
+    crate::company::briefed(engine, agent, met);
     let pending = deliver_within(engine, agent, 5, 3_500, None);
     if pending.is_empty() {
         body
@@ -103,6 +104,14 @@ impl<'a> Picture<'a> {
         id != self.agent && !self.s.same_family(id, self.agent)
     }
 
+    /// Whether nobody else works where this agent does.
+    fn alone(&self) -> bool {
+        match self.me {
+            Some(me) => crate::company::others(self.s, me).next().is_none(),
+            None => self.s.active_agents().next().is_none(),
+        }
+    }
+
     /// The files this agent said it will work on.
     fn my_files(&self) -> &'a [String] {
         self.me.and_then(|a| a.intention.as_ref()).map(|i| i.resources.as_slice()).unwrap_or_default()
@@ -115,10 +124,13 @@ impl<'a> Picture<'a> {
     }
 
     fn who_you_are(&mut self) {
-        let alone = !self.s.active_agents().any(|a| self.is_other(&a.id));
-        let company = if alone { "No other agent works now; those that come later find what you leave through the state_* tools" } else { "Other agents work in parallel; coordinate through the state_* tools" };
         let name = self.me.filter(|_| !self.s.agents.contains_key(self.agent)).map(|m| m.name.clone()).unwrap_or_else(|| self.s.agent_label(self.agent));
-        self.parts.push(format!("[state] Shared workspace v{} — you are {name} ({}). {company} (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", self.s.version, self.agent));
+        let how = if self.alone() {
+            "No other agent works here now, so there is nothing to sync, announce or lock; you will hear when that changes. For those that come later, leave what the code does not show (MCP server \"state\"): a choice they should follow → state_decide (one line why); a durable fact → state_remember."
+        } else {
+            "Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push."
+        };
+        self.parts.push(format!("[state] Shared workspace v{} — you are {name} ({}). {how}", self.s.version, self.agent));
     }
 
     /// The decisions in force, the newest first: the human's, and those of agents.
@@ -138,7 +150,7 @@ impl<'a> Picture<'a> {
     fn others(&mut self) {
         let (me, s, now) = (self.me, self.s, self.now);
         let (folder, branch) = (me.and_then(|a| a.worktree.as_ref()), me.and_then(|a| a.branch.as_ref()));
-        let mut others = self.ours("agent", s.active_agents().filter(|a| self.is_other(&a.id)).collect::<Vec<_>>().into_iter(), |_, a| me.is_none_or(|me| a.repo == me.repo));
+        let mut others = self.ours("agent", s.active_agents().filter(|a| self.is_other(&a.id)).collect::<Vec<_>>().into_iter(), |_, a| me.is_none_or(|me| crate::company::beside(me, a)));
         let shares_a_file = |a: &Agent| a.intention.as_ref().is_some_and(|i| i.resources.iter().any(|r| self.my_files().contains(r)));
         let distance = |a: &Agent| match a {
             a if folder.is_some() && a.worktree.as_ref() == folder => 0,
@@ -182,9 +194,20 @@ impl<'a> Picture<'a> {
     fn conflicts(&mut self) {
         let mut open = self.ours("open conflict", self.s.conflicts.values().filter(|c| c.status == "open"), |p, c| p.is_here(&c.resources, &c.agents.iter().collect::<Vec<_>>()));
         open.sort_by_key(|c| (!c.agents.iter().any(|a| a == self.agent), Reverse(c.created)));
+        // one that starts alone needs only those of its own folder: the rest is between sessions
+        // that are over, on branches it may never touch
+        let folder = self.me.and_then(|a| a.worktree.as_ref());
+        let mine = |c: &Conflict| c.agents.iter().any(|a| !self.is_other(a) || folder.is_some() && self.s.agents.get(a).is_some_and(|a| a.worktree.as_ref() == folder));
+        let all = open.len();
+        if self.rows < OVERVIEW_ROWS && self.alone() {
+            open.retain(|c| mine(c));
+        }
         let titles: Vec<&str> = open.iter().map(|c| c.title.as_str()).collect();
-        let causes = by_cause(&titles).into_iter().map(|(at, text)| format!("- {} {text}", open[at[0]].id)).collect();
-        self.section("Open conflicts", rows(causes, 5));
+        let mut causes = rows(by_cause(&titles).into_iter().map(|(at, text)| format!("- {} {text}", open[at[0]].id)).collect(), 5);
+        if all > open.len() {
+            causes.push(format!("- {} between sessions that are over (state_overview lists them)", all - open.len()));
+        }
+        self.section("Open conflicts", causes);
     }
 
     fn tasks(&mut self) {

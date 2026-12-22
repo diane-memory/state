@@ -139,6 +139,7 @@ fn answer(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
         return Ok(t.to_string());
     }
     Ok(match tool {
+        "state_intend" if v["alone"] == true => "Recorded. No other agent works here now; one that comes will see it.".into(),
         "state_intend" => "Recorded: the others see that you are on this.".into(),
         "state_claim" => claim(args, v),
         "state_freeze" => format!("Frozen: {}, for {}. To end it sooner: state_release ids={} others=true reason=…", strs(args, "resources").join(", "), minutes((v["expires_in_s"].as_i64().unwrap_or(0) / 60).max(1)), strs(v, "claims").join(",")),
