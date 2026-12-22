@@ -177,10 +177,15 @@ pub struct Live {
 
 impl Live {
     pub fn record_latency(&mut self, us: u64) {
-        self.latencies_us.push_back(us);
-        if self.latencies_us.len() > 4096 {
-            self.latencies_us.pop_front();
-        }
+        sample(&mut self.latencies_us, us);
+    }
+}
+
+/// Add a time to the last ones, which `percentile` reads.
+fn sample(times: &mut VecDeque<u64>, us: u64) {
+    times.push_back(us);
+    if times.len() > 4096 {
+        times.pop_front();
     }
 }
 
@@ -506,11 +511,11 @@ impl Engine {
     fn step(&self, actor: &str, idem: Option<String>, late: Ms, decide: impl FnOnce(&State) -> Vec<Body>) -> Result<Committed, String> {
         let idx = self.index.read().unwrap();
         let mut g = self.inner.lock().unwrap();
-        if self.persister.as_ref().map(|p| p.fenced.load(Relaxed)).unwrap_or(false) {
+        if self.persister.as_ref().is_some_and(|p| p.fenced.load(Relaxed)) {
             return Err("this workspace is now served by another server".into());
         }
         if let Some(k) = &idem {
-            let seen = g.idems.contains(k) || (self.persister.is_none() && g.log.seq_for_idem(k).map_err(|e| e.to_string())?.is_some());
+            let seen = g.idems.contains(k) || (self.persister.is_none() && g.log.seq_for_idem(k)?.is_some());
             if seen {
                 return Ok(Committed { events: vec![], duplicate: true });
             }
@@ -551,115 +556,117 @@ impl Engine {
     fn commit_locked(&self, g: &mut Inner, idx: &Index, actor: &str, idem: Option<String>, late: Ms, bodies: Vec<Body>) -> Result<Vec<Event>, String> {
         let bodies = with_staged(bodies);
         let t0 = std::time::Instant::now();
-        let Inner { state, log, since_snapshot, recent, idems, .. } = g;
-        let mut fresh: Vec<Arc<Event>> = Vec::new();
-        // how many reactions each event of the step may still set off, directly or through others:
-        // that stops a chain that feeds itself, and one event's many never use up the next one's
-        let mut budget = vec![REACTIONS_MAX; bodies.len()];
-        // (body, derived, cause, which event of the step it is or follows from)
-        let mut queue: VecDeque<(Body, bool, Option<Seq>, usize)> = bodies.into_iter().enumerate().map(|(i, b)| (b, false, None, i)).collect();
-        let mut last_touch: Option<(String, Seq)> = None;
-        let mut out = Vec::new();
-        let mut first = true;
         // a late step keeps its own time, but the log's times never run backwards
         let now = now_ms();
-        let ts = if late > 0 { recent.back().map(|e| (now - late).max(e.ts).min(now)).unwrap_or(now) } else { now };
-        while let Some((mut body, derived, mut cause, origin)) = queue.pop_front() {
-            let seq = state.version + 1;
-            assign_ids(&mut body, seq);
-            // a contract change follows from the edit just before it in the same step
-            if let Body::ContractChanged { resource, .. } = &body {
-                if let Some((r, s0)) = &last_touch {
-                    if r == resource && cause.is_none() {
-                        cause = Some(*s0);
-                    }
-                }
-            }
-            if let Body::Touched { resource, .. } = &body {
-                last_touch = Some((resource.clone(), seq));
-            }
-            let ev = Event {
-                seq,
-                ts,
-                v: SCHEMA_VERSION,
-                actor: if derived { "reactor".into() } else { actor.to_string() },
-                idem: if first { idem.clone() } else { None },
-                cause,
-                body,
-            };
-            first = false;
-            #[cfg(test)]
-            BREAK.with(|b| assert!(b.get() != Some("apply") || out.is_empty(), "a bug while a step is applied"));
-            state.apply(&ev);
-            if derived {
-                self.metrics.derived.fetch_add(1, Relaxed);
-            }
-            match &ev.body {
-                Body::Notified { .. } => {
-                    self.metrics.notifications.fetch_add(1, Relaxed);
-                }
-                Body::ConflictOpened { .. } => {
-                    self.metrics.conflicts.fetch_add(1, Relaxed);
-                }
-                _ => {}
-            }
-            let root = ev.cause.unwrap_or(ev.seq);
-            // a bug in what should follow from an event costs its news, not the event: the
-            // reactor only reads the state
-            let news = catch_unwind(AssertUnwindSafe(|| {
-                #[cfg(test)]
-                BREAK.with(|b| assert!(b.get() != Some("react"), "a bug in the reactor"));
-                crate::reactor::react(state, idx, &ev)
-            }));
-            if news.is_err() {
-                self.metrics.failed_reactions.fetch_add(1, Relaxed);
-            }
-            let news = news.unwrap_or_default();
-            if budget[origin] > 0 {
-                budget[origin] = budget[origin].saturating_sub(news.len());
-                queue.extend(news.into_iter().map(|b| (b, true, Some(root), origin)));
-            } else if !news.is_empty() {
-                self.metrics.reactions_cut.fetch_add(1, Relaxed);
-            }
-            fresh.push(Arc::new(ev.clone()));
-            out.push(ev);
-        }
+        let ts = if late > 0 { g.recent.back().map(|e| (now - late).max(e.ts).min(now)).unwrap_or(now) } else { now };
+        let events = self.fold(&mut g.state, idx, actor, idem, ts, bodies);
         // the whole step (the change and everything the reactor derived from it) lands atomically:
         // synchronously in a local file, or write-behind (one group commit) for a remote log
         match &self.persister {
-            Some(p) => p.submit(out.clone()),
+            Some(p) => p.submit(events.clone()),
             None => {
-                self.metrics.event_bytes.fetch_add(log.append(&out)? as u64, Relaxed);
+                self.metrics.event_bytes.fetch_add(g.log.append(&events)? as u64, Relaxed);
             }
         }
-        if let Some(k) = out.first().and_then(|e| e.idem.clone()) {
-            idems.insert(k);
-            if idems.len() > 50_000 {
-                idems.clear();
+        self.remember(g, &events);
+        let kinds: BTreeSet<&str> = events.iter().map(|e| e.body.kind()).collect();
+        let _ = self.bus.send(json!({"v": g.state.version, "kinds": kinds}).to_string());
+        let us = t0.elapsed().as_micros() as u64;
+        if let Some(mut live) = self.live.try_lock() {
+            sample(&mut live.commit_us, us);
+        }
+        Ok(events)
+    }
+
+    /// Make events of a step's bodies and fold them into the state, one by one, each followed by
+    /// what the reactor derives from it.
+    fn fold(&self, state: &mut State, idx: &Index, actor: &str, mut idem: Option<String>, ts: Ms, bodies: Vec<Body>) -> Vec<Event> {
+        struct Next {
+            body: Body,
+            derived: bool,
+            cause: Option<Seq>,
+            /// which of the step's bodies it is, or follows from
+            origin: usize,
+        }
+        // how many reactions each body of the step may still set off: that stops a chain that feeds
+        // itself, and one event's many never use up the next one's
+        let mut budget = vec![REACTIONS_MAX; bodies.len()];
+        let mut queue: VecDeque<Next> = bodies.into_iter().enumerate().map(|(origin, body)| Next { body, derived: false, cause: None, origin }).collect();
+        let mut last_touch: Option<(String, Seq)> = None;
+        let mut out: Vec<Event> = Vec::new();
+        while let Some(Next { mut body, derived, mut cause, origin }) = queue.pop_front() {
+            let seq = state.version + 1;
+            assign_ids(&mut body, seq);
+            match &body {
+                Body::Touched { resource, .. } => last_touch = Some((resource.clone(), seq)),
+                // a contract change follows from the edit just before it in the same step
+                Body::ContractChanged { resource, .. } if cause.is_none() => cause = last_touch.as_ref().filter(|(r, _)| r == resource).map(|(_, touch)| *touch),
+                _ => {}
+            }
+            let actor = if derived { "reactor" } else { actor };
+            let ev = Event { seq, ts, v: SCHEMA_VERSION, actor: actor.to_string(), idem: idem.take(), cause, body };
+            #[cfg(test)]
+            BREAK.with(|b| assert!(b.get() != Some("apply") || out.is_empty(), "a bug while a step is applied"));
+            state.apply(&ev);
+            self.count(&ev, derived);
+            let news = self.react(state, idx, &ev);
+            if budget[origin] > 0 {
+                budget[origin] = budget[origin].saturating_sub(news.len());
+                let root = ev.cause.unwrap_or(ev.seq);
+                queue.extend(news.into_iter().map(|body| Next { body, derived: true, cause: Some(root), origin }));
+            } else if !news.is_empty() {
+                self.metrics.reactions_cut.fetch_add(1, Relaxed);
+            }
+            out.push(ev);
+        }
+        out
+    }
+
+    /// What follows from an event. A bug there costs its news, not the event: the reactor only
+    /// reads the state.
+    fn react(&self, state: &State, idx: &Index, ev: &Event) -> Vec<Body> {
+        let news = catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(test)]
+            BREAK.with(|b| assert!(b.get() != Some("react"), "a bug in the reactor"));
+            crate::reactor::react(state, idx, ev)
+        }));
+        news.unwrap_or_else(|_| {
+            self.metrics.failed_reactions.fetch_add(1, Relaxed);
+            vec![]
+        })
+    }
+
+    fn count(&self, ev: &Event, derived: bool) {
+        if derived {
+            self.metrics.derived.fetch_add(1, Relaxed);
+        }
+        match &ev.body {
+            Body::Notified { .. } => self.metrics.notifications.fetch_add(1, Relaxed),
+            Body::ConflictOpened { .. } => self.metrics.conflicts.fetch_add(1, Relaxed),
+            _ => return,
+        };
+    }
+
+    /// Keep a recorded step at hand: its events, its idempotency key, and how far the last snapshot
+    /// is behind.
+    fn remember(&self, g: &mut Inner, events: &[Event]) {
+        if let Some(k) = events.first().and_then(|e| e.idem.clone()) {
+            g.idems.insert(k);
+            if g.idems.len() > 50_000 {
+                g.idems.clear();
             }
         }
-        self.metrics.events.fetch_add(out.len() as u64, Relaxed);
-        recent.extend(fresh);
+        self.metrics.events.fetch_add(events.len() as u64, Relaxed);
+        g.recent.extend(events.iter().cloned().map(Arc::new));
         // (what a database that is behind has not taken yet is to be had here only)
         let logged = |seq: Seq| self.persister.as_ref().is_none_or(|p| seq <= p.durable());
-        while recent.len() > RECENT_MAX && logged(recent[0].seq) {
-            recent.pop_front();
+        while g.recent.len() > RECENT_MAX && logged(g.recent[0].seq) {
+            g.recent.pop_front();
         }
-        *since_snapshot += out.len();
-        let version = state.version;
+        g.since_snapshot += events.len();
         if g.snapshot_due() {
             let _ = self.snapshot_tx.try_send(());
         }
-        let kinds: BTreeSet<&str> = out.iter().map(|e| e.body.kind()).collect();
-        let _ = self.bus.send(json!({"v": version, "kinds": kinds}).to_string());
-        let us = t0.elapsed().as_micros() as u64;
-        if let Some(mut live) = self.live.try_lock() {
-            live.commit_us.push_back(us);
-            if live.commit_us.len() > 4096 {
-                live.commit_us.pop_front();
-            }
-        }
-        Ok(out)
     }
 
     /// Newest-first events with seq < `before`, from memory when it covers them.
