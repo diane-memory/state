@@ -1,7 +1,7 @@
 //! What `contracts.rs` says of real changes: every case goes through `syntax::facts`, so the rules
 //! are tested on the lines State really writes.
 
-use crate::contracts::{asks, asks_nothing, can_check, check, concerning, names, Ask, Uses, What};
+use crate::contracts::{asks, asks_nothing, can_check, check, concerning, names, of_type_between, Ask, Uses, What};
 use std::collections::BTreeSet;
 
 type Lines = Vec<String>;
@@ -285,4 +285,28 @@ fn a_long_file_is_checked_in_one_pass() {
     let start = std::time::Instant::now();
     assert_eq!(verdict(&more, &text, true).0, "ok");
     assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+}
+
+/// A file that has the changed type only through `save` and `current` of a file in between.
+#[test]
+fn a_type_from_a_file_in_between_asks_only_what_the_text_shows() {
+    let between: Lines = ["export function current(): User", "export function save(user: User): void", "export function rename(id: string, name: string): void"].map(String::from).into();
+    let old = "export interface User { id: string; name: string; nick?: string }";
+    let (renamed, required, optional) = (old.replace("name:", "full:"), old.replace(" }", "; mail: string }"), old.replace(" }", "; mail?: string }"));
+    let concerned = |new: &str, text: &str| {
+        let (removed, added, now) = diff("ts", old, new);
+        let mut has = BTreeSet::new();
+        names(text, &mut |n| {
+            has.insert(n.to_string());
+        });
+        !of_type_between(asks(&removed, &added, &now), &now, &between.iter().collect::<Vec<_>>(), &|n| has.contains(n)).is_empty()
+    };
+    assert!(concerned(&renamed, "show(current().name)"));
+    assert!(!concerned(&renamed, "const name = 1; show(current())"));
+    assert!(concerned(&required, "save({ id: '1', name })"));
+    assert!(!concerned(&optional, "save({ id: '1', name })"));
+    // it hands on what it has, reads one, calls something that takes none, or leaves out a field
+    for text in ["save(current())", "const u = current(); show(u.id, u.name)", "rename(id, name)", "save({ id: '1', ...rest })"] {
+        assert!(!concerned(&required, text), "{text}");
+    }
 }

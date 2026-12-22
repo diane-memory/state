@@ -467,7 +467,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 } else {
                     vec![]
                 };
-                let uses = |(d, via, _): &&(&String, &String, &str)| !asked_of(s, idx, resource, d, via, &a, asks.clone()).is_empty();
+                let uses = |(d, via, _): &&(&String, &String, &str)| !asked_of(s, idx, resource, d, via, &a, asks.clone(), &cc.exports).is_empty();
                 let dep = through.iter().find(uses).or(through.first()).copied();
                 let own = (!file_how.is_empty() && crate::routing::offered_for_the_file(file_how, same)).then_some((resource, &itself, file_how));
                 if let Some((d, via, how)) = dep.into_iter().chain(own).min_by_key(|(d, _, how)| rank(d, how)) {
@@ -1042,7 +1042,11 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     // but no work
     let all = crate::contracts::asks(&removed, &added, &cc.exports);
     let additive = all.is_empty();
-    let asks = if dep == res { all } else { asked_of(s, idx, res, dep, via, recipient, all) };
+    let asks = if dep == res { all } else { asked_of(s, idx, res, dep, via, recipient, all, &cc.exports) };
+    let between = via.strip_prefix(crate::index::TYPE_BETWEEN);
+    if between.is_some() && asks.is_empty() {
+        return; // (it does not depend on the file: only what it uses of the type counts)
+    }
     // how a handler makes its answer is read off its code: a reason to look, not a break for sure
     let answers = !(removed.is_empty() && added.is_empty()) && removed.iter().chain(&added).all(|l| l.starts_with("answer "));
     let harmless = asks.is_empty() && !(additive && answers && heard.is_some());
@@ -1083,6 +1087,8 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
             format!("{whose} calls {}, which that file serves", name(api, 200))
         } else if let Some(api) = via.strip_prefix("serves ") {
             format!("You plan to work on {}, which that file serves", name(api, 200))
+        } else if let Some(m) = between {
+            format!("{whose} has that type from {}", name(m, 200))
         } else if via.starts_with("imports through ") && via.ends_with('/') {
             // a Go package: another file of it, or one that imports it
             let folder = |r: &str| r.rfind('/').map(|i| r[..i].to_string());
@@ -1143,7 +1149,8 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     out.push(notify(recipient, "contract_changed", severity, text, vec![res.to_string(), dep.to_string()], key));
     // a problem is opened where State will see it solved: in the text of the dependent file, or, for
     // the file itself, when the change comes to the other copy
-    let ends = if dep == res { !same_copy } else { crate::contracts::can_check(&asks) };
+    // (a file that never imported the type shows no end)
+    let ends = if dep == res { !same_copy } else if between.is_some() { false } else { crate::contracts::can_check(&asks) };
     if !harmless && ends && (how == "edits" || how == "claims" || how == "plans to change") {
         let key = format!("dep:{res}:{recipient}");
         if s.open_conflict_by_key(&key).is_none() {
@@ -1163,10 +1170,17 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
 }
 
 /// What of `asks`, by a change of `res`, is asked of the file `dep`, as `recipient` has it. In doubt
-/// (a file this machine does not have the text of) all.
-fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: Vec<crate::contracts::Ask>) -> Vec<crate::contracts::Ask> {
+/// (a file this machine does not have the text of) all. `now`: the surface of `res`.
+#[allow(clippy::too_many_arguments)]
+fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: Vec<crate::contracts::Ask>, now: &[String]) -> Vec<crate::contracts::Ask> {
     let wt = s.agents.get(recipient).and_then(|a| a.worktree.clone()).unwrap_or_default();
     let Some(f) = idx.get(dep, &wt) else { return asks };
+    if let Some(m) = via.strip_prefix(crate::index::TYPE_BETWEEN) {
+        let between = res.split_once('/').and_then(|(repo, _)| idx.get(&format!("{repo}/{m}"), &wt));
+        // (`view::snapshot`: a name it takes from a file is no member of the type)
+        let taken = |n: &str| n.strip_prefix('.').is_some_and(|n| f.uses.values().any(|u| u.contains(n)));
+        return crate::contracts::of_type_between(asks, now, &between.iter().flat_map(|f| &f.exports).collect::<Vec<_>>(), &|n| f.has(n) && !taken(n));
+    }
     let imports = via.starts_with("imports") || f.imports.iter().any(|i| res.split_once('/').is_some_and(|(_, p)| p == i));
     crate::contracts::concerning(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), imports })
 }
@@ -1268,7 +1282,7 @@ fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, taken: Vec
         if let Some(c) = s.open_conflict_by_key(&format!("dep:{res}:{a}")).filter(|c| c.agents.first() == cc.agent.as_ref()) {
             let dep = c.resources.get(1).unwrap_or(&c.resources[0]);
             let asks = crate::contracts::asks(&left.0, &left.1, now);
-            let asks = if dep == res { asks } else { asked_of(s, idx, res, dep, "imports", a, asks) };
+            let asks = if dep == res { asks } else { asked_of(s, idx, res, dep, "imports", a, asks, now) };
             // a file nobody has edited there since fits what is there again
             let place = s.agents.get(a).and_then(|a| a.worktree.as_ref());
             let adapted = s.touches.get(dep).is_some_and(|t| t.values().any(|t| t.last_write > c.created && t.worktree.as_ref() == place));

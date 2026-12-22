@@ -6,7 +6,7 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use crate::contracts::{mount, route_path};
+use crate::contracts::{mount, route_path, type_of};
 use crate::sync::Mutex;
 use crate::syntax::join_route;
 use std::sync::{Arc, OnceLock};
@@ -1311,6 +1311,9 @@ pub struct Index {
     packages: HashMap<String, HashMap<String, u32>>,
 }
 
+/// The start of a link of `Index::type_between`; the file in between follows.
+pub const TYPE_BETWEEN: &str = "imports a type through ";
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Dependent {
     pub resource: String,
@@ -1518,6 +1521,13 @@ impl Index {
                 names = self.led_to(&file_res(repo, &p), names, true);
             }
             self.through(res, names, &mut out);
+            let types: BTreeSet<String> = removed.iter().filter_map(|l| type_of(l)).map(String::from).collect();
+            let types = if types.is_empty() { HashMap::new() } else { self.offered(res, types) };
+            let between: BTreeSet<&String> = types.keys().filter_map(|f| self.importers.get(f)).flat_map(|m| m.keys()).filter(|m| *m != res).collect();
+            let linked: BTreeSet<String> = out.iter().map(|d| d.resource.clone()).collect();
+            for r in between.into_iter().filter_map(|m| self.importers.get(m)).flat_map(|m| m.keys()).filter(|r| *r != res && !linked.contains(*r)) {
+                out.extend(self.type_between(r, &types).map(|via| Dependent { resource: r.clone(), via }));
+            }
         }
         let mut routes: BTreeSet<&str> = removed.iter().filter_map(|l| route_path(l)).collect();
         routes.extend(self.any_version(res).flat_map(|f| f.exports.iter().filter_map(|l| route_path(l)).chain(f.api_provided.iter().map(|p| p.as_str()))));
@@ -1604,6 +1614,21 @@ impl Index {
     pub fn calls(&self, file: &FileInfo, res: &str, p: &str) -> bool {
         let at = self.mounted_at(res);
         file.api_used.iter().any(|api| self.serves(res, &at, p, api))
+    }
+
+    /// How `res` has one of `types` (`offered`) without importing it: by a name it takes from a file
+    /// that does, whose declaration names the type (`current(): User`). That says who may have one;
+    /// what a change of the type asks of it is for `contracts::of_type_between`.
+    fn type_between(&self, res: &str, types: &HashMap<String, BTreeSet<String>>) -> Option<String> {
+        let takes = |f: &FileInfo, line: &str| {
+            let mut own = f.uses.iter().filter_map(|(p, names)| Some((names, types.get(&file_res(repo_of(res), p))?)));
+            own.any(|(names, types)| names.intersection(types).any(|t| crate::contracts::words(line).any(|w| w == t)))
+        };
+        let mut from = self.any_version(res).flat_map(|f| &f.uses);
+        from.find(|(m, taken)| {
+            let by = |l: &&String| exported_name(l).is_some_and(|n| taken.contains(n) || taken.contains("*"));
+            self.any_version(&file_res(repo_of(res), m)).any(|f| f.exports.iter().filter(by).any(|l| takes(f, l)))
+        }).map(|(m, _)| format!("{TYPE_BETWEEN}{m}"))
     }
 
     /// Files that take one of `names` of `res` from a file that hands them on (a barrel, an
@@ -1750,6 +1775,11 @@ impl Index {
             if res != changed && removed.iter().filter_map(|l| exported_name(l)).any(took) {
                 return Some(format!("imports through {p}"));
             }
+        }
+        let types: BTreeSet<String> = removed.iter().filter_map(|l| type_of(l)).map(String::from).collect();
+        let direct = || self.any_version(res).any(|f| f.imports.contains(path_of(changed)));
+        if let Some(via) = (!types.is_empty() && same_repo(res, changed) && !direct()).then(|| self.type_between(res, &self.offered(changed, types))).flatten() {
+            return Some(via);
         }
         let mut routes = removed.iter().filter_map(|l| route_path(l)).peekable();
         routes.peek()?;

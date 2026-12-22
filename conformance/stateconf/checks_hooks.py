@@ -539,9 +539,11 @@ def whoever_uses_a_version_in_between_hears_that_it_went(srv):
         repo.close()
 
 
-@check("G-ROUTE-9", "G-ROUTE-10", profiles=("local",), needs=("shared_fs",))
+@check("G-ROUTE-9", "G-ROUTE-10", "G-ROUTE-11", profiles=("local",), needs=("shared_fs",))
 def a_change_reaches_the_code_that_uses_it(srv):
     files = {
+        "lib/person.ts": "export interface Person {\n  id: string;\n  name: string;\n}\n",
+        "lib/session.ts": "import type { Person } from './person';\nexport function current(): Person {}\nexport function save(p: Person) {}\n",
         "lib/user.ts": "export function loadUser(id: string) {}\n",
         "lib/order.ts": "export function loadOrder(id: string) {}\n",
         "lib/index.ts": "export * from './user';\nexport { loadOrder as order } from './order';\n",
@@ -568,6 +570,9 @@ def a_change_reaches_the_code_that_uses_it(srv):
             "calls the list": "fetch('/api/list');\n",
             "calls the items": "fetch('/api/items/all');\n",
             "calls the carts": "fetch('/api/carts/all');\n",
+            "reads a name": "import { current } from '../../lib/session';\nshow(current().name);\n",
+            "has a person": "import { current } from '../../lib/session';\nlog(current());\n",
+            "writes a person": "import { save } from '../../lib/session';\nsave({ id: '1', name: 'x' });\n",
             "takes a Go user": 'package web\n\nimport "example.com/shop/pkg/user"\n\nvar n = user.Get().Name\n',
             "takes a Go size": 'package web\n\nimport "example.com/shop/pkg/user"\n\nvar s = user.Size()\n',
             "takes a Go user in its package": "package user\n\nvar who = Get().Name\n",
@@ -598,6 +603,12 @@ def a_change_reaches_the_code_that_uses_it(srv):
         expect(got == ["calls the items"], f"told of a renamed route of a mounted router: {got}")
         got = told("server/app.ts", "/api/items", "/v2/items")
         expect(got == ["calls the items"], f"told of a router mounted elsewhere: {got}")
+
+        # a type that comes by way of another file: who names what changed, nobody else
+        got = told("lib/person.ts", "id: string;", "id: string;\n  mail: string;")
+        expect(got == ["writes a person"], f"told of a field that is required now, two files away: {got}")
+        got = told("lib/person.ts", "  name: string;\n", "  full: string;\n")
+        expect("reads a name" in got and "has a person" not in got, f"told of a renamed field, two files away: {got}")
 
         # a Go package is all its files: who uses what one of them declares, by its types too
         got = told("pkg/user/user.go", "Name string", "Full string")

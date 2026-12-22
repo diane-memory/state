@@ -724,6 +724,36 @@ fn a_break_behind_several_barrels_is_told_and_stays_open() {
     assert_eq!(problems(&f), 0);
 }
 
+/// `current().name`: the reader never imported the type whose field was renamed.
+#[test]
+fn a_field_two_files_away_is_news_for_who_reads_it() {
+    let f = shop("far-field");
+    let user = |field: &str| format!("export interface User {{\n  id: string;\n  {field}: string;\n}}\nexport function load() {{}}\n");
+    let text = [("user", user("name")), ("session", "import { User } from './user';\nexport function current(): User {}\n".into()), ("page", "import { current } from './session';\nshow(current().name);\n".into()), ("log", "import { current } from './session';\nlog(current());\n".into())];
+    for (sid, wt) in [("ab", &f.a), ("ua", &f.u)] {
+        for (rel, text) in &text[..3] {
+            edit(&f, sid, wt, &format!("src/{rel}.ts"), text);
+        }
+    }
+    commit(&f.u, "session");
+    hook(&f.engine, "claude", "uo", &f.u, json!({"hook_event_name": "SessionStart"}));
+    edit(&f, "uo", &f.u, "src/log.ts", &text[3].1);
+    let near = format!("{}// near\n", text[2].1);
+    edit(&f, "near", &f.a, "src/page.ts", &near);
+    let before = told(&f, "uo").len();
+    edit(&f, "ab", &f.a, "src/user.ts", &user("full"));
+    // the same folder: the break is there
+    let n = news(&f, "near");
+    assert!(n.len() == 1 && n[0].0 == "high" && n[0].1.contains("Your src/page.ts has that type from src/session.ts"), "{n:?}");
+    // another copy, and later: only what the page uses is news
+    edit(&f, "ab", &f.a, "src/user.ts", &user("full").replace("load()", "load(id)"));
+    read(&f, "late", &f.u, "src/page.ts");
+    let n = told(&f, "late");
+    assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("src/page.ts, which you read, has that type from src/session.ts"), "{n:?}");
+    assert_eq!(told(&f, "uo").len(), before, "it reads nothing of a user");
+    assert_eq!(problems(&f), 0, "nothing in such a file shows an end");
+}
+
 /// The path a caller uses is written in two files: the router's, and the one that mounts it.
 #[test]
 fn a_break_of_a_mounted_route_stays_open_until_its_caller_is_adapted() {

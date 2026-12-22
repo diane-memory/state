@@ -81,7 +81,8 @@ of who read or edited what and when, is tested, and so is the whole routing in 1
 workspaces against that exact statement.
 
 It reaches direct dependents only: a session on a file that imports a file that imports the
-changed one is not told. A file that only hands names on (an `index.ts` barrel, an `__init__.py`,
+changed one is not told, unless its text shows that the change breaks it: it reads a field of a
+type it gets from the file between (`current().name`) and that field was renamed. A file that only hands names on (an `index.ts` barrel, an `__init__.py`,
 `pub use`) is looked through: whoever takes the changed file's names from it is told. A Go file
 counts as a direct dependent of the files in its package, or in one it imports, that declare what
 it uses. If the change alters the middle file's API, that is a change of its own

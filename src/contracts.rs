@@ -39,7 +39,7 @@ fn word(c: char) -> bool {
 }
 
 /// The words of a piece of a line.
-fn words(s: &str) -> impl Iterator<Item = &str> {
+pub fn words(s: &str) -> impl Iterator<Item = &str> {
     s.split(|c| !word(c)).filter(|w| !w.is_empty())
 }
 
@@ -259,6 +259,12 @@ fn call(old: &Line, new: &Line) -> Option<What> {
     }
     let more = after.get(before.len()..).unwrap_or_default();
     (after.len() < before.len() || more.iter().any(|p| !part(p).optional)).then(|| arity(&after))
+}
+
+/// The type a line is about: it declares it, or a member of it.
+pub fn type_of(line: &str) -> Option<&str> {
+    let l = parse(line);
+    l.owner.map(|(_, t)| t).or(l.is_type().then_some(l.name)).filter(|_| route_path(line).is_none())
 }
 
 /// Whether two lines are about the same thing: the old and the new version of it.
@@ -523,6 +529,28 @@ impl Uses<'_> {
 /// What of `asks` is asked of this very file, as far as the names in it show.
 pub fn concerning(mut asks: Vec<Ask>, uses: &Uses) -> Vec<Ask> {
     asks.retain(|a| uses.concerned(a));
+    asks
+}
+
+/// What of `asks` is asked of a file that has the changed type only from the file `between`, whose
+/// surface names it: `now` is the surface of the changed file, `has` the names of the text (`names`).
+/// Nothing in such a file says which type it handles, so only what shows counts: it reaches for a
+/// member that changed (`current().name`), or it writes the type out for a function that takes one
+/// (`save({ id: 1, name })`), all its other required fields by name, and one more is required now.
+pub fn of_type_between(mut asks: Vec<Ask>, now: &[String], between: &[&String], has: &dyn Fn(&str) -> bool) -> Vec<Ask> {
+    let writes = |t: &str, field: &str| {
+        let takes = |l: &&&String| bracket(parse(l).rest, '(').is_some_and(|(_, params, _)| words(params).any(|w| w == t));
+        let called = between.iter().filter(takes).any(|l| has(&format!("{}(", parse(l).name)));
+        let fields = now.iter().filter_map(|l| shape(l)).find(|s| s.0 == t).map(|s| s.2).unwrap_or_default();
+        let mut others = fields.into_iter().map(part).filter(|p| !p.optional && p.name != field).peekable();
+        called && others.peek().is_some() && others.all(|p| has(p.name) && !has(&format!(".{}", p.name)))
+    };
+    asks.retain(|a| match (&a.what, a.users.as_slice()) {
+        (What::Give(field), [t, ..]) => writes(t, field),
+        // (one of that name in the file between is as likely the one that is meant)
+        (_, [member]) => has(&format!(".{member}")) && !between.iter().any(|l| parse(l).name == member),
+        _ => false,
+    });
     asks
 }
 

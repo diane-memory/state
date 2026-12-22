@@ -864,6 +864,13 @@ copy or in one without that export: its code may use it. A change that was stash
   (`route MOUNT /api/users/** = <name> from <file>`), and on no other router. When only what a route answers changed, as
   far as the code of its handler shows it, the callers of the route MUST be told, nobody else is,
   and it MUST NOT be sent as `high` nor open a `dependency` conflict.
+- **[G-ROUTE-11]** A file that takes a name from a file in between whose declaration names a type
+  of `res` (`current(): User`, with `User` imported from `res`) has that type without importing
+  `res`. An agent on it is told of a change of the type only when the text of the file shows that
+  it breaks: it reaches for a member that is gone or changed (`current().name`), or it writes the
+  type out for a function in between that takes one, naming every other required field, and one more
+  is required now. Of anything else in the change it MUST NOT be told, and the news MUST NOT open a
+  `dependency` conflict.
 - No other indirect dependent counts: an agent on a file that imports a file that imports `res`
   is not told, unless that middle file's own export surface changes.
 

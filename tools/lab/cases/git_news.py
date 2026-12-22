@@ -451,6 +451,22 @@ case("fastapi-router-of-module", "mounted routes", FASTD, sub("api/routers/users
 case("fastapi-other-router", "mounted routes", FASTD, sub("api/routers/items.py", ('"/{item_id}"', '"/by-id/{item_id}"')), dep="web/user.ts", want="no")
 case("flask-blueprint", "mounted routes", {"app/__init__.py": 'from flask import Flask\n\n\ndef create_app():\n    app = Flask(__name__)\n    from . import users\n    app.register_blueprint(users.bp, url_prefix="/api/users")\n    return app\n', "app/users.py": 'from flask import Blueprint\n\nbp = Blueprint("users", __name__)\n\n\n@bp.route("/list")\ndef list_users():\n    return []\n', "web/user.ts": MOUNT["web/user.ts"], "src/other.ts": OTHER}, sub("app/users.py", ('"/list"', '"/all"')), dep="web/user.ts", says="/all")
 
+# ---------------------------------------------------------------- a type from a file in between
+
+FAR = {**TS, "src/session.ts": 'import type { User } from "./user";\nimport { loadUser } from "./user";\n\nexport function current(): User {\n  return loadUser("1");\n}\n\nexport function save(user: User): void {}\n\nexport function version(): string {\n  return "1";\n}\n', "src/page.ts": 'import { current } from "./session";\n\nexport const title = (): string => current().name;\n', "src/form.ts": 'import { save } from "./session";\n\nexport const add = (name: string): void => save({ id: "1", name });\n', "src/about.ts": 'import { version } from "./session";\n\nexport const about = (app: { name: string }): string => app.name + version();\n', "src/logout.ts": 'import { current } from "./session";\n\nexport const known = (): boolean => current() !== undefined;\n'}
+RENAMED, REQUIRED = sub(U, ("  name: string;", "  fullName: string;")), sub(U, ("  nick?: string;", "  nick?: string;\n  email: string;"))
+case("far-field-renamed", "type in between", FAR, RENAMED, says="has that type from src/session.ts", why="current().name, and page.ts never imports User")
+case("far-field-renamed-same-folder", "type in between", FAR, RENAMED, folder=True, level="act", says="fullName")
+case("far-field-renamed-late-reader", "type in between", FAR, lambda x: (RENAMED(x), x.settle(), x.b.read("src/page.ts")), link="none", says="fullName")
+case("far-field-required", "type in between", FAR, REQUIRED, dep="src/form.ts", says="email", why="save({ id, name }) lacks a field now")
+case("far-field-required-of-a-reader", "type in between", FAR, REQUIRED, want="no", why="B only reads a User")
+case("far-field-optional", "type in between", FAR, sub(U, ("  nick?: string;", "  nick?: string;\n  email?: string;")), dep="src/form.ts", want="no")
+case("far-other-field", "type in between", FAR, sub(U, ("  nick?: string;", "  handle?: string;")), want="no", why="B reads name")
+case("far-name-of-something-else", "type in between", FAR, RENAMED, dep="src/about.ts", want="no", why="app.name, and nothing of session.ts that gives a User")
+case("far-not-looked-into", "type in between", FAR, RENAMED, dep="src/logout.ts", want="no", why="B has a User and reads nothing of it")
+case("far-function-changed", "type in between", FAR, sub(U, SIG), want="no", why="session.ts calls loadUser, B does not")
+case("far-py-field", "type in between", {**{"app/__init__.py": "", "app/models.py": 'from dataclasses import dataclass\n\n\n@dataclass\nclass User:\n    id: str\n    name: str\n'}, "app/session.py": 'from .models import User\n\n\ndef current() -> User:\n    return User("1", "x")\n', "app/page.py": "from .session import current\n\n\ndef title() -> str:\n    return current().name\n", "src/other.ts": OTHER}, sub("app/models.py", ("    name: str", "    full_name: str")), dep="app/page.py", says="full_name")
+
 # ---------------------------------------------------------------- Python
 
 MODELS = 'from dataclasses import dataclass\n\nLIMIT = 10\n\n\n@dataclass\nclass User:\n    id: str\n    name: str\n\n\ndef load_user(id: str) -> User:\n    return User(id, "x")\n\n\ndef _secret(a):\n    return a\n'
