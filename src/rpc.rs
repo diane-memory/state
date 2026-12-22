@@ -350,7 +350,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let agent = caller(engine, p)?;
             let edge = Edge {
                 from: resolve_res(engine, &agent, req(p, "from")?),
-                rel: a_word(ps(p, "rel").unwrap_or("depends_on"), "rel")?,
+                rel: if method == "edge.add" { a_word(ps(p, "rel").unwrap_or("depends_on"), "rel")? } else { ps(p, "rel").unwrap_or("depends_on").to_string() },
                 to: resolve_res(engine, &agent, req(p, "to")?),
                 by: agent.clone(),
             };

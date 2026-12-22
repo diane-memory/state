@@ -289,7 +289,9 @@ Errors: bad status; unknown note.
 Params: `from`, `to` (resources, required), `rel` (default `depends_on`). Result `{ok: true}`.
 Appends `edge_set`.
 - **[M-EDGE-1]** After `edge.add` the state's edges hold `{from, rel, to, by: caller}`; after
-  `edge.remove`, none with that `from`, `rel`, `to`.
+  `edge.remove`, none with that `from`, `rel`, `to`. A server MAY refuse to add a `rel` that is not
+  a short word (State: at most 40 ASCII letters, digits, `_ - . : /`, and at most 4 words joined by
+  `_`), since it is shown as the server's own word ([HOOK-10](protocol.md#93-answers)).
 
 ### `deps.of` — caller
 Params: `resource` (required). Result `{resource, depends_on: [{resource, via}], dependents:
@@ -346,7 +348,8 @@ Params: `id` (required), `note`. Result `{ok: true}`, or `{ok: true, already: tr
 not open. Appends `conflict_resolved`. Errors: unknown conflict.
 - **[M-CONF-2]** Afterwards the conflict's status is `resolved`, with `resolved_by` the caller.
 - **[M-CONF-3]** The conflict's kind is `conflict_kind` when given, else the deprecated `kind`,
-  else `issue`. A server MUST accept both names in 0.1.
+  else `issue`. A server MUST accept both names in 0.1. It MAY refuse a kind that is not a short
+  word (as for `rel` in M-EDGE-1), and a `severity` other than `info`, `warn` and `high`.
 
 ## 9. Interventions (operator)
 

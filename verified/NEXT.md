@@ -83,11 +83,11 @@ property test: Rattle has no regular expressions), tasks, deadlocks and wake. Wh
   (`identities::machine`, `<edge>:/`), proved to agree with `edge_of` (finding 24), and the check
   on git facts, index entries, `manifest` and `files` (`push::on`, `push::describes`).
 
-- **Another's words** (guarantee 10): done in the ninth round for `quote_to` and `line`. Left, and staying
+- **Another's words** (guarantee 10): done in the ninth round for `quote_to`, `line` and `name`. Left, and staying
   tested: that every place where State shows another's words calls them. A type would hold it, as
   `Operator` does for a wake: a field another agent wrote could be a `Said`, which only `words.rs`
-  can turn into text. That touches every caller and every event type; worth it if a new place is
-  ever found without a quote. Not covered: characters that look like State's brackets, letters or
+  can turn into text. That touches every caller and every event type. The review of that same
+  round found such places (finding 28), so this is the next step worth taking here. Not covered: characters that look like State's brackets, letters or
   quotes.
 
 ## 5. From guarantees to a standard (first version done)
