@@ -79,7 +79,7 @@ fn differs(engine: &Engine, mine: &Worktree, other: &Worktree, res: &str) -> boo
     if other.dirty.iter().any(|d| d.path == rel) {
         return false;
     }
-    let Some(theirs) = version(engine, &other.path, res) else { return changed(engine, other, rel) };
+    let Some(theirs) = committed(engine, other, rel).unwrap_or_else(|| version(engine, &other.path, res)) else { return changed(engine, other, rel) };
     let root = engine.real(&mine.path);
     let base = |with: &str| git(&root, &["merge-base", "HEAD", with]).map(|b| b.trim().to_string());
     let started = (!engine.remote).then(|| base(&other.head).or_else(|| base("@{upstream}"))).flatten();
@@ -104,6 +104,15 @@ fn changed(engine: &Engine, other: &Worktree, rel: &str) -> bool {
         let on_file = |c: &CommitRec| c.worktree == other.path && now_ms() - c.ts < LATELY && c.files.iter().any(|f| f == rel);
         !told || s.commits.iter().any(on_file)
     })
+}
+
+/// The version in the commit that is there to pull, when the copy is on this machine (None: it is not;
+/// Some(None): the commit has no such file). Not the one on the disk: its agent may be writing the
+/// next one this moment, and the scan does not know yet.
+fn committed(engine: &Engine, other: &Worktree, rel: &str) -> Option<Option<String>> {
+    let dir = engine.real(&other.path);
+    let here = !engine.remote && Path::new(&dir).is_dir();
+    here.then(|| git(&dir, &["show", &format!("{}:{rel}", other.head)]).map(|t| hash_hex(t.as_bytes())))
 }
 
 /// The version of a file in a copy: read there when it is on this machine, else as its machine

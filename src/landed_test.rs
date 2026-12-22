@@ -139,6 +139,23 @@ fn a_wait_ends_on_an_answer_and_when_nobody_is_left() {
     assert!(said.contains("nobody is left"), "{said}");
 }
 
+/// The file is being written, and the last look into the folder was before: it is not there to pull.
+#[test]
+fn a_file_that_is_only_written_does_not_end_the_wait() {
+    let t = team("written");
+    commit(&t.ben, "src/other.ts", "export const other = 1;\n", "something else");
+    push(&t.ben);
+    t.look();
+    std::fs::write(Path::new(&t.ben).join("src/day.ts"), "export const day = 6;\n").unwrap();
+    let me = crate::sessions::agent_id("claude", "s-ana");
+    let file = t.e.read(|s| format!("file:{}/src/day.ts", s.agents[&me].repo.clone().unwrap()));
+    assert!(crate::landed::landed(&t.e, &me, &[file.clone()], None).news.is_empty());
+    commit(&t.ben, "src/day.ts", "export const day = 6;\n", "days start at six");
+    push(&t.ben);
+    t.look();
+    assert_eq!(crate::landed::landed(&t.e, &me, &[file], None).news.len(), 1);
+}
+
 /// Worktrees of one repository: a commit is there without a push. What was on their branches before
 /// is no news.
 #[test]
