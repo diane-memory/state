@@ -554,6 +554,8 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
         let routes = asks.iter().flat_map(|a| &a.users).filter(|u| u.starts_with('/')).chain(mine.iter().flat_map(|m| &m.api_provided));
         let linked = imported || file.as_ref().is_none_or(|f| routes.into_iter().any(|p| idx.calls(f, changed, p)));
         let asks = match &file {
+            // (a caller of its routes was asked only what its text showed then, and may be adapted now)
+            Some(f) if !imported && linked => idx.asked_of_caller(changed, f, idx.without_replaced(changed, f, asks, &cc.exports), &cc.exports, &|_| true),
             Some(f) => idx.without_replaced(changed, f, asks, &cc.exports),
             None => asks,
         };

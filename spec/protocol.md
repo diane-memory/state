@@ -876,7 +876,8 @@ copy or in one without that export: its code may use it. A change that was stash
   files of a package it imports, and of its own, that declare a name it takes or a type such a name
   leads to (a parameter, a result, a field), and on no other file of the package.
 - **[G-ROUTE-10]** Lines of the export surface about an HTTP route are news for the files of the
-  same repository that call that route, the other lines for the files that import `res`: a change MUST link only the
+  same repository that call that route, the other lines for the files that import `res` (but for a type
+  that a route speaks, G-ROUTE-13): a change MUST link only the
   dependents its removed and added lines are about. A file that calls a route the change removed
   is linked although nobody serves the route any more. The route of a router that another file mounts
   is called by its whole path: a caller of `/api/users/list` depends on the file that serves
@@ -904,6 +905,16 @@ copy or in one without that export: its code may use it. A change that was stash
   what the recipient's copy has already. (Proved in Rattle, guarantee 11: `verified/guarantees/changes`,
   theorems `adds_up`, `never_there`, `nothing_false` and `whose_it_is` for the record, `so_today` and
   `of_your_copy` for the news.)
+- **[G-ROUTE-13]** A type of `res` is part of a route that `res` serves when the route's handler names
+  it for what it takes from a request (`const l: LoginRequest = req.body`, a parameter that the
+  framework fills from the body, the parameter of a function of `res` that is handed the body) or for
+  what it sends back (its declared result, or that of a function whose result it sends). A file that
+  calls the route and does not import `res` MUST be told of a change of such a type when its text shows
+  that it breaks: it names every other required field of a type the route takes and one more is
+  required now, or a field of it that is gone or changed; or it reaches for such a field of a type the
+  route sends back (`session.token`). It MUST NOT be told of any other change of a type: of a field
+  that may be left out, of a type of another route, of one the handler uses for itself, or when the
+  server cannot tie the type to the route or does not know the names of the caller's text.
 - No other indirect dependent counts: an agent on a file that imports a file that imports `res`
   is not told, unless that middle file's own export surface changes.
 

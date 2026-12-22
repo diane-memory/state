@@ -1213,6 +1213,12 @@ fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: 
     let Some(f) = file else { return asks };
     let asks = idx.without_replaced(res, f, asks, now);
     let imports = via.starts_with("imports") || f.imports.iter().any(|i| res.split_once('/').is_some_and(|(_, p)| p == i));
+    if via.starts_with("calls ") && !imports {
+        // (the text of a file on another machine shows nothing)
+        let has = |n: &str| !f.names.is_empty() && f.has(n);
+        let given = |a: &crate::contracts::Ask| matches!(&a.what, crate::contracts::What::Give(n) if has(n));
+        return idx.asked_of_caller(res, f, asks, now, &has).into_iter().filter(|a| !given(a)).collect();
+    }
     crate::contracts::concerning(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), takes: &|n| idx.takes(res, f, n), imports })
 }
 

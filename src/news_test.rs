@@ -1068,6 +1068,60 @@ fn an_edit_that_begins_to_use_what_is_gone_hears_so() {
     assert!(said.contains("[act]") && said.contains("removed `func Put(id string) int`"), "{said}");
 }
 
+/// The form that sends what a route takes, and the page that shows what one answers, import nothing of
+/// the server: they hear of the types its handlers name, when their text shows that it matters.
+#[test]
+fn the_callers_of_a_route_hear_that_the_type_it_speaks_changed() {
+    const AUTH: &str = "export interface LoginRequest {\n  email: string;\n  password: string;\n}\nexport interface Session {\n  token: string;\n  until: number;\n}\nexport interface Audit {\n  email: string;\n  at: number;\n}\nexport async function login(req: LoginRequest): Promise<Session> {\n  audit({ email: req.email, at: 1 });\n  return open(req);\n}\napp.post('/api/auth/login', async (req, res) => res.json(await login(req.body)));\napp.get('/api/audit', async (req, res) => {\n  const all: Audit[] = await list();\n  res.json(all);\n});\n";
+    let form = "export const send = (email: string, password: string) =>\n  fetch('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }).then((r) => r.json()).then((s) => keep(s.token));\n";
+    let f = shop("route-types");
+    std::fs::write(Path::new(&f.a).join("src/auth.ts"), AUTH).unwrap();
+    commit(&f.a, "auth");
+    sh(Path::new(&f.u), &["merge", "-q", "a"]);
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ua", &f.u, "src/form.ts", form);
+    let mut n = 0;
+    let mut heard = |old: &str, new: &str| {
+        n += 1;
+        let who = format!("author{n}");
+        edit(&f, &who, &f.a, "src/auth.ts", &AUTH.replace(old, new));
+        let got = news(&f, "ua").into_iter().map(|(s, t)| format!("[{s}] {t}")).collect::<Vec<_>>().join("\n");
+        edit(&f, &who, &f.a, "src/auth.ts", AUTH);
+        assert_eq!(problems(&f), 0, "{old} -> {new}");
+        got
+    };
+    let said = heard("  password: string;", "  password: string;\n  tenantId: string;");
+    assert!(said.starts_with("[warn] ") && said.contains("LoginRequest gained `tenantId: string`. Your src/form.ts calls /api/auth/login, which that file serves: it has to match when a is merged into yours, not before."), "{said}");
+    for (old, new, says) in [("  password: string;", "  secret: string;", "lost `password: string`"), ("  token: string;", "  jwt: string;", "lost `token: string`")] {
+        let said = heard(old, new);
+        assert!(said.contains(says), "{said}");
+    }
+    // an optional field, one of the answer the form does not read, and types of other routes or of none
+    for (old, new) in [("  password: string;", "  password: string;\n  otp?: string;"), ("  password: string;", "  password?: string;"), ("  until: number;", "  until: number;\n  scope: string;"), ("  until: number;", "  expires: number;"), ("  at: number;", "  at: number;\n  by: string;"), ("interface Audit {\n  email: string;", "interface Audit {\n  mail: string;")] {
+        assert_eq!(heard(old, new), "", "{new}");
+    }
+}
+
+/// The problem closes when the form sends the new field.
+#[test]
+fn a_form_adapted_to_what_the_route_takes_closes_the_problem() {
+    let f = shop("route-types-close");
+    let auth = |more: &str| format!("export interface Login {{ email: string; password: string{more} }}\nexport interface Other {{ a: string }}\napp.post('/api/login', (req, res) => {{\n  const login: Login = req.body;\n  res.json({{ ok: true }});\n}});\n");
+    let form = |more: &str| format!("export const send = (form) => fetch('/api/login', {{ method: 'POST', body: JSON.stringify({{ email: form.email, password: form.password{more} }}) }});\n");
+    edit(&f, "ab", &f.a, "src/auth.ts", &auth(""));
+    edit(&f, "near", &f.a, "src/form.ts", &form(""));
+    edit(&f, "ab", &f.a, "src/auth.ts", &auth("; tenantId: string").replace("a: string", "b: string"));
+    let n = news(&f, "near");
+    assert!(n.len() == 1 && n[0].0 == "high" && n[0].1.ends_with("Your src/form.ts calls /api/login, which that file serves — update the call."), "{n:?}");
+    assert_eq!(problems(&f), 1);
+    edit(&f, "near", &f.a, "src/form.ts", &format!("{}// not yet\n", form("")));
+    assert_eq!(problems(&f), 1);
+    edit(&f, "near", &f.a, "src/form.ts", &form(", tenantId: form.tenant"));
+    assert_eq!(problems(&f), 0);
+}
+
 /// A function moved to another file and its user followed: git brings both, and nothing is left to do.
 #[test]
 fn a_name_taken_from_another_file_now_is_not_still_used() {

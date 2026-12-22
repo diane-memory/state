@@ -420,6 +420,59 @@ case("http-answer", "routes", ANSWER, sub("server/app.ts", PAGED), dep="web/orde
 case("http-answer-same-folder", "routes", ANSWER, sub("server/app.ts", PAGED), dep="web/orders.ts", folder=True, says="count", why="the route answers {items, count}, no list any more")
 case("http-answer-of-another-route", "routes", ANSWER, sub("server/app.ts", PAGED), dep="web/login.ts", want="no")
 case("http-handler-refactored", "routes", ANSWER, sub("server/app.ts", ("  const orders = await list(req.query.user);\n", "  const user = req.query.user;\n  const orders = await list(user);\n")), dep="web/orders.ts", want="no", why="it answers what it did")
+# a form that sends what a route takes imports nothing of the server; what the route's handler names is its API too
+FORM = {"server/auth.ts": """import express from "express";
+export const app = express();
+
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface Session {
+  token: string;
+  until: number;
+}
+
+export interface Lockout {
+  email: string;
+  tries: number;
+}
+
+export async function login(req: LoginRequest): Promise<Session> {
+  return { token: req.email, until: 0 };
+}
+
+app.post("/api/auth/login", async (req, res) => {
+  const seen: Lockout = await tries(req.ip);
+  res.json(await login(req.body));
+});
+""", "web/src/LoginForm.tsx": """export function LoginForm({ email, password }) {
+  const send = async () => {
+    const r = await fetch("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+    localStorage.token = (await r.json()).token;
+  };
+  return <button onClick={send}>Sign in</button>;
+}
+""", "src/other.ts": OTHER}
+A, LF = "server/auth.ts", "web/src/LoginForm.tsx"
+TENANT = ("  password: string;", "  password: string;\n  tenantId: string;")
+case("http-type-field-added", "route types", FORM, sub(A, TENANT), dep=LF, says="tenantId", why="the form does not send it")
+case("http-type-field-added-same-folder", "route types", FORM, sub(A, TENANT), dep=LF, folder=True, level="act", says="tenantId")
+case("http-type-field-added-late-reader", "route types", FORM, lambda x: (sub(A, TENANT)(x), x.settle(), x.b.read(LF)), dep=LF, link="none", says="tenantId")
+case("http-type-field-renamed", "route types", FORM, sub(A, ("  password: string;", "  secret: string;"), ("until: 0", "until: 1")), dep=LF, says="secret")
+case("http-type-answer-field-renamed", "route types", FORM, sub(A, ("  token: string;", "  jwt: string;"), ("{ token:", "{ jwt:")), dep=LF, says="jwt", why="the form reads .token")
+case("http-type-optional-field", "route types", FORM, sub(A, ("  password: string;", "  password: string;\n  otp?: string;")), dep=LF, want="no")
+case("http-type-answer-field-added", "route types", FORM, sub(A, ("  until: number;", "  until: number;\n  scope: string;"), ("until: 0", 'until: 0, scope: ""')), dep=LF, want="no", why="more in the answer")
+case("http-type-answer-field-not-read", "route types", FORM, sub(A, ("  until: number;", "  expires: number;"), ("until: 0", "expires: 0")), dep=LF, want="no", why="the form reads .token only")
+case("http-type-of-the-handlers-own", "route types", FORM, sub(A, ("  tries: number;", "  tries: number;\n  since: number;")), dep=LF, want="no", why="the handler names it, and neither takes nor sends it")
+case("http-type-of-another-file-part", "route types", {**FORM, A: FORM[A] + "\nexport interface Reset {\n  email: string;\n}\n"}, sub(A, ("export interface Reset {\n  email: string;", "export interface Reset {\n  email: string;\n  code: string;")), dep=LF, want="no", why="no route names it")
+case("http-type-caller-sends-it-already", "route types", {**FORM, LF: FORM[LF].replace("{ email, password }", "{ email, password, tenantId }")}, sub(A, TENANT), dep=LF, want="no")
+case("http-type-of-another-route", "route types", {**FORM, LF: FORM[LF].replace("/api/auth/login", "/api/auth/reset"), A: FORM[A] + 'app.post("/api/auth/reset", (req, res) => res.json({}));\n'}, sub(A, TENANT), dep=LF, want="no")
+PYFORM = {"api/auth.py": "from fastapi import Depends, FastAPI\nfrom pydantic import BaseModel\n\napp = FastAPI()\n\n\nclass LoginRequest(BaseModel):\n    email: str\n    password: str\n\n\nclass User(BaseModel):\n    email: str\n    password: str\n\n\n@app.post(\"/api/auth/login\")\nasync def login(req: LoginRequest, me: User = Depends(current)):\n    return {}\n", "web/src/LoginForm.tsx": FORM[LF], "src/other.ts": OTHER}
+case("fastapi-type-field-added", "route types", PYFORM, sub("api/auth.py", ("class LoginRequest(BaseModel):\n    email: str", "class LoginRequest(BaseModel):\n    tenant_id: str\n    email: str")), dep=LF, says="tenant_id")
+case("fastapi-type-field-with-default", "route types", PYFORM, sub("api/auth.py", ("class LoginRequest(BaseModel):\n    email: str", "class LoginRequest(BaseModel):\n    otp: str = \"\"\n    email: str")), dep=LF, want="no")
+case("fastapi-type-of-a-dependency", "route types", PYFORM, sub("api/auth.py", ("class User(BaseModel):\n    email: str", "class User(BaseModel):\n    age: int\n    email: str")), dep=LF, want="no", why="Depends gives it, not the caller")
 MOUNT = {"server/app.ts": 'import express from "express";\nimport users from "./users";\nconst app = express();\napp.use("/api/users", users);\nexport default app;\n', "server/users.ts": 'import { Router } from "express";\nconst router = Router();\nrouter.get("/list", (req, res) => res.json([]));\nexport default router;\n', "web/user.ts": 'export async function users(): Promise<Response> {\n  return fetch("/api/users/list");\n}\n', "src/other.ts": OTHER}
 case("http-mounted-router", "mounted routes", MOUNT, sub("server/users.ts", ("/list", "/all")), dep="web/user.ts", says="/all")
 case("http-mount-moved", "mounted routes", MOUNT, sub("server/app.ts", ("/api/users", "/api/v2/users")), dep="web/user.ts", says="v2")

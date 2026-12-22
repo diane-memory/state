@@ -4,7 +4,7 @@
 
 use crate::imports::{module_name, Configs, Importer};
 use crate::index::{fnv64, hash_hex};
-use crate::syntax::{join_route, Facts, Import, Module, Mount};
+use crate::syntax::{join_route, Facts, Import, Module, Mount, Speaks};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -69,6 +69,10 @@ pub struct FileInfo {
     /// imported path -> the names this file takes from it (`*`: any of them)
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub uses: BTreeMap<String, BTreeSet<String>>,
+    /// a route it serves -> the types its handler names. Not sent anywhere: what a change of a type
+    /// asks of a caller shows in the caller's text only.
+    #[serde(skip)]
+    pub speaks: BTreeMap<String, Speaks>,
     /// re-exports: imported path -> name offered here -> its name there (`*` -> `*`: every name;
     /// name -> `*`: the module itself)
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -270,6 +274,14 @@ fn from_syntax(at: Importer, content: &str, fx: Facts) -> FileInfo {
         info.api_provided.insert(p);
     }
     contract.extend(fx.answers.iter().filter(|(_, p, _)| !p.is_empty()).filter_map(|(m, p, sends)| Some(answer(m, &norm_route(p)?, sends))));
+    for (p, types) in fx.speaks {
+        let path = if p.is_empty() { next_route(at.rel) } else { norm_route(&p) };
+        let all = path.map(|p| info.speaks.entry(p).or_default());
+        all.into_iter().for_each(|all| {
+            all.takes.extend(types.takes.iter().cloned());
+            all.gives.extend(types.gives.iter().cloned());
+        });
+    }
     if let Some(p) = next_route(at.rel) {
         contract.extend(fx.answers.iter().filter(|(_, p, _)| p.is_empty()).map(|(m, _, sends)| answer(m, &p, sends)));
         let methods: Vec<String> = contract.iter().flat_map(|line| next_methods(line)).collect();

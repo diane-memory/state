@@ -28,8 +28,8 @@ All the details below.
 
 ```
 [check] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth:
-LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx imports that file: it has to match
-when claude/tenant-auth is merged into yours, not before. See it:
+LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls /api/auth/login, which that
+file serves: it has to match when claude/tenant-auth is merged into yours, not before. See it:
 `git show claude/tenant-auth:server/auth.ts`.
 ```
 

@@ -68,6 +68,7 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
     }
     for (name, d) in at.decls.iter().filter(|(n, _)| HTTP.contains(&n.to_ascii_lowercase().as_str()) && n.chars().all(|c| c.is_ascii_uppercase())) {
         f.answers.extend(js_answer(*d, at).map(|a| (name.clone(), String::new(), a)));
+        f.speaks.push((String::new(), js_speaks(*d, at)));
     }
     for n in named(root) {
         match n.kind() {
@@ -102,6 +103,7 @@ fn controller_routes(class: Node, prefix: &str, at: &Scope, f: &mut Facts) {
             }
             let path = join_route(&format!("/{}", prefix.trim_start_matches('/')), &arg.unwrap_or_default());
             f.answers.extend(js_answer(m, at).map(|a| (name.to_uppercase(), path.clone(), a)));
+            f.speaks.push((path.clone(), js_speaks(m, at)));
             f.routes.push((name.to_uppercase(), path));
         }
     }
@@ -218,11 +220,9 @@ fn js_sent<'t>(call: Node<'t>, b: &[u8]) -> Option<Node<'t>> {
     args.first().copied().filter(|_| !error)
 }
 
-/// What a request handler sends back, else what it returns. A local name stands for the value it was
-/// given; errors are left out.
-fn js_answer(h: Node, at: &Scope) -> Option<String> {
-    let b = at.b;
-    let h = js_handler(h, at)?;
+/// What a handler sends back, else what it returns, and the values it gave to local names. Errors are
+/// left out.
+fn js_sends<'t>(h: Node<'t>, b: &'t [u8]) -> Option<(Vec<Node<'t>>, HashMap<&'t str, Node<'t>>)> {
     let body = field(h, "body")?;
     let mut values: HashMap<&str, Node> = HashMap::new();
     let (mut sent, mut returned): (Vec<Node>, Vec<Node>) = (vec![], vec![]);
@@ -248,6 +248,16 @@ fn js_answer(h: Node, at: &Scope) -> Option<String> {
         }
         _ => {}
     });
+    if sent.is_empty() {
+        sent = returned.into_iter().filter(|r| !text(*r, b).starts_with("res.")).collect();
+    }
+    Some((sent, values))
+}
+
+/// What a request handler answers. A local name stands for the value it was given.
+fn js_answer(h: Node, at: &Scope) -> Option<String> {
+    let b = at.b;
+    let (sent, values) = js_sends(js_handler(h, at)?, b)?;
     let show = |n: &Node| -> String {
         let mut n = *n;
         for _ in 0..3 {
@@ -262,10 +272,137 @@ fn js_answer(h: Node, at: &Scope) -> Option<String> {
         }
         whole(n, b)
     };
-    if sent.is_empty() {
-        sent = returned.into_iter().filter(|r| !text(*r, b).starts_with("res.")).collect();
-    }
     one_answer(sent.iter().map(show).collect())
+}
+
+/// The names of the types in a type as it is written. (Of `Partial<User>` and its like a field of
+/// `User` may be left out.)
+fn js_types(n: Node, b: &[u8]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut todo = vec![n];
+    while let Some(n) = todo.pop() {
+        match n.kind() {
+            "type_identifier" if text(n, b) == "Promise" => {}
+            "type_identifier" => {
+                out.insert(text(n, b).to_string());
+            }
+            "generic_type" if field(n, "name").is_some_and(|x| matches!(text(x, b), "Partial" | "Pick" | "Omit" | "Record")) => {}
+            _ => todo.extend(named(n)),
+        }
+    }
+    out
+}
+
+/// What an expression is about, without `await`, brackets and `as T`; and the types it is said to have.
+fn js_bare<'t>(mut n: Node<'t>, b: &[u8], types: &mut BTreeSet<String>) -> Node<'t> {
+    while matches!(n.kind(), "await_expression" | "parenthesized_expression" | "as_expression" | "satisfies_expression" | "non_null_expression") {
+        let parts = named(n);
+        types.extend(parts.iter().skip(1).flat_map(|t| js_types(*t, b)));
+        let Some(inner) = parts.first() else { break };
+        n = *inner;
+    }
+    n
+}
+
+/// Whether an expression reads the body or the query of a request: `req.body`, `await c.req.json()`,
+/// or a name in `from`, which holds one.
+fn js_received(mut n: Node, b: &[u8], params: &BTreeSet<&str>, from: &BTreeSet<&str>) -> bool {
+    let mut read = false;
+    loop {
+        // (the grammar takes `await f<T>()` for a call of `await f`)
+        n = js_bare(n, b, &mut BTreeSet::new());
+        n = match n.kind() {
+            "identifier" => return from.contains(text(n, b)) || params.contains(text(n, b)) && (read || matches!(text(n, b), "body" | "query")),
+            "shorthand_property_identifier" => return from.contains(text(n, b)),
+            "member_expression" => {
+                read |= field(n, "property").is_some_and(|p| matches!(text(p, b), "body" | "json" | "valid" | "query"));
+                let Some(o) = field(n, "object") else { return false };
+                o
+            }
+            "call_expression" => match field(n, "function") {
+                Some(f) => f,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+}
+
+fn js_parameters(f: Node) -> Vec<Node> {
+    field(f, "parameters").map(named).unwrap_or_default().into_iter().filter(|p| !is_comment(p.kind())).collect()
+}
+
+/// The function of this file that a call calls.
+fn js_called<'t>(call: Node<'t>, at: &Scope<'t>) -> Option<Node<'t>> {
+    field(call, "function").filter(|f| f.kind() == "identifier").and_then(|f| js_handler(f, at))
+}
+
+/// The types a handler takes from a request and sends back, as far as its text ties them to either:
+/// written at its parameters or its result, at what it reads from the request or sends, or in the
+/// signature of a function of this file that it hands the one to, or sends the result of.
+fn js_speaks(h: Node, at: &Scope) -> Speaks {
+    let b = at.b;
+    let mut out = Speaks::default();
+    let Some(h) = js_handler(h, at) else { return out };
+    let mut params: BTreeSet<&str> = field(h, "parameter").map(|p| text(p, b)).into_iter().collect();
+    for p in js_parameters(h) {
+        each(field(p, "pattern").unwrap_or(p), |n| {
+            if matches!(n.kind(), "identifier" | "shorthand_property_identifier_pattern") {
+                params.insert(text(n, b));
+            }
+        });
+        let Some(t) = field(p, "type") else { continue };
+        // NestJS: `@Body() order: NewOrder`
+        if decorators_of(p).into_iter().filter_map(|d| decorator_call(d, b)).any(|(name, _)| matches!(name.as_str(), "Body" | "Query")) {
+            out.takes.extend(js_types(t, b));
+        }
+        let Some(g) = named(t).into_iter().find(|t| t.kind() == "generic_type") else { continue };
+        let of = field(g, "name").map(|n| text(n, b)).unwrap_or("");
+        for (i, a) in field(g, "type_arguments").map(named).unwrap_or_default().into_iter().enumerate() {
+            // (Express: `Request<the path's parameters, the answer, the body>`)
+            let gives = of.contains("Response") || of.contains("Reply") || of == "Request" && i == 1;
+            if gives { &mut out.gives } else { &mut out.takes }.extend(js_types(a, b));
+        }
+    }
+    out.gives.extend(field(h, "return_type").map(|t| js_types(t, b)).unwrap_or_default());
+    let Some(body) = field(h, "body") else { return out };
+    let mut from: BTreeSet<&str> = BTreeSet::new();
+    let mut said: HashMap<&str, BTreeSet<String>> = HashMap::new();
+    each(body, |n| match n.kind() {
+        "variable_declarator" => {
+            let (Some(name), Some(value)) = (field(n, "name"), field(n, "value")) else { return };
+            let types = field(n, "type").map(|t| js_types(t, b)).unwrap_or_default();
+            if js_received(value, b, &params, &from) {
+                from.insert(text(name, b));
+                out.takes.extend(types);
+            } else {
+                said.insert(text(name, b), types);
+            }
+        }
+        "as_expression" | "satisfies_expression" if js_received(n, b, &params, &from) => {
+            js_bare(n, b, &mut out.takes);
+        }
+        "call_expression" => {
+            // `c.req.json<Login>()`
+            if let Some(t) = field(n, "type_arguments").filter(|_| js_received(n, b, &params, &from)) {
+                out.takes.extend(js_types(t, b));
+            }
+            let args = field(n, "arguments").map(named).unwrap_or_default();
+            let taken = js_called(n, at).map(js_parameters).unwrap_or_default().into_iter().zip(args).filter(|(_, a)| js_received(*a, b, &params, &from));
+            out.takes.extend(taken.filter_map(|(p, _)| field(p, "type")).flat_map(|t| js_types(t, b)));
+        }
+        _ => {}
+    });
+    let (sent, values) = js_sends(h, b).unwrap_or_default();
+    for s in sent {
+        let mut n = js_bare(s, b, &mut out.gives);
+        if n.kind() == "identifier" {
+            out.gives.extend(said.remove(text(n, b)).unwrap_or_default());
+            n = values.get(text(n, b)).map(|v| js_bare(*v, b, &mut out.gives)).unwrap_or(n);
+        }
+        out.gives.extend(js_called(n, at).and_then(|f| field(f, "return_type")).map(|t| js_types(t, b)).unwrap_or_default());
+    }
+    out
 }
 
 fn decorators_of(n: Node) -> Vec<Node> {
@@ -385,6 +522,7 @@ fn js_call(n: Node, at: &Scope, f: &mut Facts) {
                 // the last argument handles the request, what stands before it is middleware
                 let handler = field(n, "arguments").and_then(|a| named(a).into_iter().rfind(|x| !is_comment(x.kind())));
                 f.answers.extend(handler.and_then(|h| js_answer(h, at)).map(|a| (method.clone(), path.clone(), a)));
+                f.speaks.extend(handler.map(|h| (path.clone(), js_speaks(h, at))));
                 f.routes.push((method, path));
             }
         }

@@ -313,17 +313,19 @@ pub struct Ask {
     pub what: What,
     /// they are exports, which a file has to import; else members, which any object may have
     pub exports: bool,
+    /// the type it is about: the changed one, or whose member changed
+    pub of: Option<String>,
 }
 
 impl Ask {
     /// Something asked of whoever has one of these names, wherever from.
     fn of(users: Vec<String>, what: What) -> Ask {
-        Ask { users, what, exports: false }
+        Ask { users, what, exports: false, of: None }
     }
 
     /// No longer to use this export.
     fn dropped(export: &str) -> Ask {
-        Ask { users: vec![export.to_string()], what: What::Drop(export.to_string()), exports: true }
+        Ask { users: vec![export.to_string()], what: What::Drop(export.to_string()), exports: true, of: None }
     }
 
     /// The path (`mount`) of a router that is not mounted there any more.
@@ -433,6 +435,12 @@ fn lines(of: &[String]) -> Vec<Line<'_>> {
     of.iter().filter(|l| route_path(l).is_none()).map(|l| parse(l)).collect()
 }
 
+/// Notes the type that `asks` are about, which the change of `line` made.
+fn about(asks: &mut [Ask], line: &Line) {
+    let of = line.owner.map(|(_, t)| t).or(line.is_type().then_some(line.name));
+    asks.iter_mut().for_each(|a| a.of = of.map(String::from));
+}
+
 /// What the change of a file's API asks of code that worked with the old one; `now` is all of the
 /// new one. Nothing: exports, routes and members were only added, and what was there takes all it
 /// took.
@@ -448,6 +456,7 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     let moved = |n: &str| new.iter().any(|a| a.name == n && a.kind == ["export"] && a.rest.is_empty() || a.name == "use" && handed_on(a.rest).contains(&n));
     for old in gone.iter().filter(|o| o.owner.is_some() || o.unnamed || !moved(o.name)) {
         let mut same = new.iter().filter(|a| a.same_thing(old));
+        let before = out.len();
         match (same.next(), same.next()) {
             // `pub use model::{A, B}`: what it no longer re-exports
             _ if old.name == "use" => {
@@ -463,12 +472,14 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
             _ if old.unnamed => out.push(Ask::of(vec![], What::Fit)),
             _ => out.push(Ask { exports: old.owner.is_none(), ..Ask::dropped(old.name) }),
         }
+        about(&mut out[before..], old);
     }
     // a member of a type that was there before, which whoever builds or implements it must give
     for a in new.iter().filter(|a| !gone.iter().any(|g| g.same_thing(a))) {
         let Some((of, t)) = a.owner.filter(|(_, t)| !whole(&new, t)) else { continue };
         let of_t = |known: &dyn Fn(&Line) -> bool| all.iter().any(|l| (l.name == t || l.owner.is_some_and(|(_, o)| o == t)) && known(l));
         let give = What::Give(a.name.to_string());
+        let before = out.len();
         let user = match of {
             "struct" if !of_t(&|l| l.is_type() && l.rest.ends_with(MORE)) => format!("{t}{{"),
             "trait" if !a.rest.ends_with(MORE) && (a.callable() || !a.rest.contains(" = ")) => format!("impl {t}"),
@@ -477,17 +488,20 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
                 What::Call(0, _) => continue,
                 call => {
                     out.extend(to_build(t, &all, call));
+                    about(&mut out[before..], a);
                     continue;
                 }
             },
             // the field of a Python record
             "class" if a.record && !a.rest.ends_with(DEFAULT) && !a.rest.contains("NotRequired") && !of_t(&|l| l.constructor()) => {
                 out.extend(to_build(t, &all, give));
+                about(&mut out[before..], a);
                 continue;
             }
             _ => continue,
         };
         out.push(Ask::of(vec![user], give));
+        about(&mut out[before..], a);
     }
     // an overload, or a member that another type has too: that a text names it says nothing
     let fields = all.iter().filter(|l| l.is_type()).filter_map(|l| bracket(l.rest, '{')).flat_map(|(_, f, _)| split(f, &[';', ','])).map(|f| part(f).name);
@@ -609,6 +623,33 @@ pub fn of_type_between(mut asks: Vec<Ask>, now: &[String], between: &[&String], 
         _ => false,
     });
     asks
+}
+
+/// The fields of a type, wherever its surface has them, and whether each may be left out.
+fn fields_of(t: &str, now: &[String]) -> Vec<(String, bool)> {
+    let written = now.iter().filter_map(|l| shape(l)).filter(|s| s.0 == t).flat_map(|s| s.2).map(|f| (part(f).name.to_string(), part(f).optional));
+    let own = now.iter().map(|l| parse(l)).filter(|l| l.owner.is_some_and(|(_, o)| o == t) && !l.callable());
+    written.chain(own.map(|l| (l.name.to_string(), l.rest.starts_with('?') || l.rest.ends_with(DEFAULT) || l.rest.contains("NotRequired")))).collect()
+}
+
+/// Whether a change of a type is asked of a file that calls a route which `takes` that type, or `gives`
+/// it, as far as its text shows, which `has` names. Such a file imports nothing: of a type the route
+/// takes, it gives every other required field by name and one more is required now, or it names a field
+/// that is gone or changed; of one the route sends back, it reaches for such a field (`user.name`).
+pub fn of_route(a: &Ask, takes: bool, gives: bool, now: &[String], has: &dyn Fn(&str) -> bool) -> bool {
+    let Some(t) = &a.of else { return false };
+    match (&a.what, a.users.as_slice()) {
+        (What::Give(new), _) if takes => {
+            let mut others = fields_of(t, now).into_iter().filter(|(f, optional)| !optional && f != new).peekable();
+            others.peek().is_some() && others.all(|(f, _)| has(&f))
+        }
+        (What::Drop(_) | What::Fit, [f]) if f.chars().all(word) && f != t => {
+            // (one that may be left out now is still welcome)
+            let welcome = a.what == What::Fit && fields_of(t, now).contains(&(f.clone(), true));
+            takes && !welcome && has(f) || gives && has(&format!(".{f}"))
+        }
+        _ => false,
+    }
 }
 
 /// Whether a file's text can show that it was adapted.

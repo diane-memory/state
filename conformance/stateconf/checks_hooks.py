@@ -663,6 +663,65 @@ def a_change_reaches_the_code_that_uses_it(srv):
         repo.close()
 
 
+@check("G-ROUTE-13", "G-ROUTE-8", profiles=("local",), needs=("shared_fs",))
+def the_callers_of_a_route_hear_of_the_types_it_speaks(srv):
+    auth = """export interface LoginRequest {
+  email: string;
+  password: string;
+}
+export interface Session {
+  token: string;
+  until: number;
+}
+export interface Audit {
+  email: string;
+}
+export function login(req: LoginRequest): Session {}
+app.post('/api/login', (req, res) => {
+  const seen: Audit = last(req.ip);
+  res.json(login(req.body));
+});
+"""
+    form = "fetch('/api/login', { method: 'POST', body: JSON.stringify({ email, password%s }) }).then((s) => keep(s.token));\n"
+    repo = Repo(srv, ["a", "u"], {"server/api.ts": auth, "web/src/form.ts": form % ""})
+    try:
+        A = repo.agent("claude", "a")
+        B = repo.agent("codex", "u")
+
+        def send(more, use):
+            repo.write("u", "web/src/form.ts", form % more + f"// {use}\n")
+            B.hook("PostToolUse", tool_name="Edit", tool_use_id=use, tool_input={"file_path": repo.path("u", "web/src/form.ts")})
+
+        def change(old, new, use):
+            before = srv.version()
+            repo.write("a", "server/api.ts", auth.replace(old, new))
+            A.hook("PostToolUse", tool_name="Edit", tool_use_id=use, tool_input={"file_path": repo.path("a", "server/api.ts")})
+            return [n["text"] for n in contract_notes(srv, before, "server/api.ts") if n["agent"] == B.id]
+
+        send("", "b1")
+        silent = [
+            ("  password: string;", "  password: string;\n  otp?: string;", "a field that may be left out"),
+            ("  until: number;", "  until: number;\n  scope: string;", "one more field of the answer"),
+            ("  until: number;", "  expires: number;", "a field of the answer that the form does not read"),
+            ("export interface Audit {\n", "export interface Audit {\n  at: number;\n", "a type the handler uses for itself"),
+        ]
+        for i, (old, new, what) in enumerate(silent):
+            got = change(old, new, f"s{i}")
+            expect(not got, f"told of {what}: {got}")
+        change("", "", "s")
+        got = change("  token: string;", "  jwt: string;", "a1")
+        expect(len(got) == 1 and "token" in got[0], f"news of a field of the answer that the form reads: {got}")
+        change("", "", "a2")
+        before = srv.version()
+        got = change("  password: string;", "  password: string;\n  tenantId: string;", "a3")
+        expect(len(got) == 1 and "tenantId" in got[0] and "/api/login" in got[0], f"news of a field that the route requires now: {got}")
+        send(", tenantId", "b2")
+        kinds = [e["body"]["type"] for e in srv.events_since(before)]
+        expect("conflict_opened" in kinds and "conflict_resolved" in kinds, f"the form sends the field now, and the problem did not close: {kinds}")
+    finally:
+        repo.close()
+
+
 @check("LOCK-6", "HOOK-7", "M-FREEZE-1", profiles=("local",), needs=("shared_fs",))
 def a_binding_claim_refuses_edits(srv):
     repo = Repo(srv, ["a", "u"])

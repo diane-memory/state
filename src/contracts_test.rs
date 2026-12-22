@@ -260,7 +260,7 @@ fn a_file_that_was_adapted_is_told_from_one_that_was_not() {
     assert_eq!(verdict(&rs, "o.total_cents", true).0, "ok");
     // a variant that changed is not one that went
     let variant = asked("rs", "pub enum Body { A { id: String }, B(u8), C }", "pub enum Body { A { id: String, #[serde(default)] at: u64 }, #[serde(rename = \"b\")] B(u8) }");
-    assert_eq!(variant, [Ask { users: vec!["Body".into()], what: What::Fit, exports: false }, Ask { users: vec!["C".into()], what: What::Drop("C".into()), exports: false }]);
+    assert_eq!(variant.into_iter().map(|a| (a.users, a.what)).collect::<Vec<_>>(), [(vec!["Body".to_string()], What::Fit), (vec!["C".into()], What::Drop("C".into()))]);
     // a parameter more: calls are counted
     let more = asked("ts", "export function send(to: string): void {}", "export function send(to: string, body: string): void {}");
     assert!(can_check(&more));

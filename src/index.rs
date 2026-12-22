@@ -5,7 +5,7 @@
 use crate::analyze::{exported_name, withheld, FileInfo};
 use crate::contracts::{mount, route_path, type_of, Ask};
 use crate::imports::{module_name, package_of};
-use crate::syntax::join_route;
+use crate::syntax::{join_route, Speaks};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -273,6 +273,10 @@ impl Index {
         let mut routes: BTreeSet<&str> = removed.iter().filter_map(|l| route_path(l)).collect();
         routes.extend(self.any_version(res).flat_map(|f| f.exports.iter().filter_map(|l| route_path(l)).chain(f.api_provided.iter().map(|p| p.as_str()))));
         routes.retain(|p| lines().next().is_none() || lines().any(|l| withheld(l) || route_path(l) == Some(p)));
+        // (a type that a route's handler names is as much its API)
+        let types: BTreeSet<&str> = lines().filter_map(|l| type_of(l)).collect();
+        let speaks = self.any_version(res).filter(|_| !types.is_empty()).flat_map(|f| &f.speaks);
+        routes.extend(speaks.filter(|(_, s)| types.iter().any(|t| s.takes.contains(*t) || s.gives.contains(*t))).map(|(p, _)| p.as_str()));
         if routes.is_empty() {
             return out;
         }
@@ -300,7 +304,8 @@ impl Index {
             // a machine that withholds its API sends fingerprints: any line may be the one
             Some(api) => {
                 let at = self.mounted_at(res);
-                lines.any(|l| withheld(l) || route_path(l).is_some_and(|p| self.serves(res, &at, p, api)))
+                let types = self.spoken(res, |p| self.serves(res, &at, p, api));
+                lines.any(|l| withheld(l) || route_path(l).is_some_and(|p| self.serves(res, &at, p, api)) || type_of(l).is_some_and(|t| types.takes.contains(t) || types.gives.contains(t)))
             }
             None if via.starts_with("imports") => lines.any(|l| route_path(l).is_none()),
             // to who works on the file itself, another answer is another body of a function
@@ -376,6 +381,31 @@ impl Index {
             called.peek().is_none() || called.any(|api| !there(api))
         });
         asks
+    }
+
+    /// The types that the handlers of these routes of `res` name.
+    fn spoken(&self, res: &str, of: impl Fn(&str) -> bool) -> Speaks {
+        let mut all = Speaks::default();
+        for (_, s) in self.any_version(res).flat_map(|f| &f.speaks).filter(|(p, _)| of(p)) {
+            all.takes.extend(s.takes.iter().cloned());
+            all.gives.extend(s.gives.iter().cloned());
+        }
+        all
+    }
+
+    /// Of `asks`, by a change that left `res` with the surface `now`, what is asked of `file`, which
+    /// calls routes of `res` and does not import it: about those routes, and the types their handlers
+    /// name. `has`: the names of its text (`contracts::names`).
+    pub fn asked_of_caller(&self, res: &str, file: &FileInfo, asks: Vec<Ask>, now: &[String], has: &dyn Fn(&str) -> bool) -> Vec<Ask> {
+        let at = self.mounted_at(res);
+        let calls = |p: &str| file.api_used.iter().any(|api| self.serves(res, &at, p, api));
+        let types = self.spoken(res, calls);
+        let hidden = now.iter().any(|l| withheld(l));
+        asks.into_iter().filter(|a| match a.users.first() {
+            Some(p) if p.starts_with('/') => calls(p),
+            Some(u) if !withheld(u) => a.of.as_ref().is_some_and(|t| crate::contracts::of_route(a, types.takes.contains(t), types.gives.contains(t), now, has)),
+            _ => hidden,
+        }).collect()
     }
 
     /// Whether `file` calls the route `p` of `res`.

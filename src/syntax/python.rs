@@ -274,6 +274,37 @@ fn py_answer(def: Node, b: &[u8]) -> Option<String> {
     one_answer(returned.iter().filter(|n| !error(n)).map(answer).collect())
 }
 
+/// The types that the handler `def`, decorated with the route `call`, takes from a request and sends
+/// back: its parameters (not what `Depends` gives it), `Login(**request.json)`, its result,
+/// `response_model=User`, `return User(…)`.
+fn py_speaks(call: Node, def: Node, b: &[u8]) -> Speaks {
+    let types = |n: Node| {
+        let mut out = BTreeSet::new();
+        each(n, |x| {
+            if x.kind() == "identifier" {
+                out.insert(text(x, b).to_string());
+            }
+        });
+        out
+    };
+    let mut out = Speaks::default();
+    for p in field(def, "parameters").map(named).unwrap_or_default() {
+        let given = ["Depends(", "Security("].iter().any(|d| text(p, b).contains(d));
+        out.takes.extend(field(p, "type").filter(|_| !given).map(types).unwrap_or_default());
+    }
+    out.gives.extend(field(def, "return_type").map(types).unwrap_or_default());
+    let model = field(call, "arguments").map(named).unwrap_or_default().into_iter().find(|a| field(*a, "name").is_some_and(|n| text(n, b) == "response_model"));
+    out.gives.extend(model.and_then(|m| field(m, "value")).map(types).unwrap_or_default());
+    // `Login(…)`, `Login.model_validate(…)`
+    let class = |call: Node| field(call, "function").map(|f| text(f, b).split('.').next().unwrap_or("").to_string()).filter(|c| c.starts_with(|c: char| c.is_ascii_uppercase()));
+    each(field(def, "body").unwrap_or(def), |n| match n.kind() {
+        "call" if field(n, "arguments").is_some_and(|a| text(a, b).contains("request.")) => out.takes.extend(class(n)),
+        "return_statement" => out.gives.extend(named(n).first().filter(|v| v.kind() == "call").and_then(|v| class(*v))),
+        _ => {}
+    });
+    out
+}
+
 fn py_route(d: Node, def: Node, b: &[u8], prefixes: &BTreeMap<String, String>, f: &mut Facts) {
     let Some(call) = named(d).into_iter().find(|x| x.kind() == "call") else { return };
     let Some(func) = field(call, "function").filter(|x| x.kind() == "attribute") else { return };
@@ -295,6 +326,7 @@ fn py_route(d: Node, def: Node, b: &[u8], prefixes: &BTreeMap<String, String>, f
         _ => return,
     };
     let answer = py_answer(def, b);
+    f.speaks.push((full.clone(), py_speaks(call, def, b)));
     for m in methods {
         f.answers.extend(answer.clone().map(|a| (m.clone(), full.clone(), a)));
         f.routes.push((m, full.clone()));

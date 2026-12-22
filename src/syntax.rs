@@ -29,6 +29,8 @@ pub struct Facts {
     /// (METHOD, raw path, what its handler sends back, as written in the code); the path is empty
     /// for a function named after a method (`export function GET`), whose path is its file's
     pub answers: Vec<(String, String, String)>,
+    /// (raw path, the types its handler names); the path is empty as in `answers`
+    pub speaks: Vec<(String, Speaks)>,
     /// raw URLs or paths this file calls
     pub api_used: Vec<String>,
     /// the same through a client made in another file: (index in `imports`, its name there, path)
@@ -44,6 +46,14 @@ pub struct Facts {
     /// Rust: what a first path segment stands for here: `mod user;` → self::user, a `use`d name
     /// → its path
     pub local: BTreeMap<String, Vec<String>>,
+}
+
+/// The types a route's handler names: of what it takes from a request, and of what it sends back.
+/// A type it names for anything else is no business of the callers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Speaks {
+    pub takes: BTreeSet<String>,
+    pub gives: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -382,6 +392,32 @@ mod tests {
 
     pub fn ex(ext: &str, src: &str) -> Vec<String> {
         facts(ext, src).unwrap().exports.into_iter().collect()
+    }
+
+    #[test]
+    fn what_types_a_route_speaks() {
+        let speaks = |ext: &str, src: &str| {
+            let all = facts(ext, src).unwrap().speaks;
+            let of = |s: &BTreeSet<String>| s.iter().map(String::as_str).collect::<Vec<_>>().join(" ");
+            all.iter().map(|(p, s)| format!("{p} {} -> {}", of(&s.takes), of(&s.gives))).collect::<Vec<_>>().join(", ")
+        };
+        let post = |body: &str| speaks("ts", &format!("app.post('/x', async (req, res) => {{ {body} }});\nasync function login(l: Login, now: Clock): Promise<Token> {{}}"));
+        for body in ["const l: Login = req.body; res.json(1)", "save(req.body as Login)", "const { email, pw } = req.body as Login;", "login(req.body)", "const b = req.body; login(b)", "const b = await req.json() as Login"] {
+            assert_eq!(post(body).split(" ->").next(), Some("/x Login"), "{body}");
+        }
+        for body in ["res.json(await login(x))", "const t = await login(x); res.json(t)", "const t: Token = make(); res.json(t)", "res.json(make() as Token)", "res.json({ ok: 1 } satisfies Token)"] {
+            assert_eq!(post(body), "/x  -> Token", "{body}");
+        }
+        // what it names for its own use, or while it answers an error
+        for body in ["const u: User = await users.find(req.user.id); res.json({ ok: true })", "const u: User = load(req.params.id)", "return res.status(400).json({ no: 1 } as Problem)", "const l: Partial<Login> = req.body"] {
+            assert_eq!(post(body), "/x  -> ", "{body}");
+        }
+        assert_eq!(speaks("ts", "app.post('/x', (req: Request<Path, Token, Login>, res: Response<Token>) => {});"), "/x Login Path -> Token");
+        assert_eq!(speaks("ts", "app.post('/x', login);\nasync function login(c: Context): Promise<Token> { const l = await c.req.json<Login>(); }"), "/x Login -> Token");
+        assert_eq!(speaks("ts", "@Controller('orders')\nexport class O {\n  @Post() add(@Body() o: NewOrder, @Me() me: User): Order {}\n}"), "/orders NewOrder -> Order");
+        assert_eq!(speaks("ts", "export async function POST(req: Request) { const l: Login = await req.json(); return Response.json(l) }"), " Login -> ");
+        assert_eq!(speaks("py", "@app.post('/x', response_model=Token)\ndef x(l: Login, me: User = Depends(me)) -> dict:\n    pass\n"), "/x Login -> Token dict");
+        assert_eq!(speaks("py", "@app.route('/x', methods=['POST'])\ndef x():\n    l = Login(**request.get_json())\n    u = User(1)\n    return Token(u)\n"), "/x Login -> Token");
     }
 
     #[test]
