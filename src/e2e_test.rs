@@ -334,6 +334,33 @@ fn postgres_second_server_fences_the_first() {
     crate::rpc::call(&b, "task.create", &json!({"agent": "human", "title": "new owner"})).unwrap();
 }
 
+/// Two servers that start at the same moment on an empty database both come up.
+#[test]
+fn postgres_is_set_up_by_several_servers_at_once() {
+    let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
+    for round in 0..5 {
+        let empty = format!("start_{}_{round}", crate::model::now_ms());
+        let mut db = crate::store::pg_connect(&url).unwrap();
+        db.batch_execute(&format!("CREATE SCHEMA {empty}")).unwrap();
+        let url = format!("{url}{}options=-csearch_path%3D{empty}", if url.contains('?') { '&' } else { '?' });
+        let at_once = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            let start = |ws: String| {
+                at_once.wait();
+                crate::cloud::Accounts::open(Path::new(""), Some(&url)).map(|_| ())?;
+                let cfg = crate::store::StoreCfg::Postgres { url: url.clone(), workspace: ws.clone() };
+                crate::persist::acquire_epoch(&url, &ws)?;
+                crate::store::Log::open_cfg(Path::new(""), &cfg).map(|_| ())
+            };
+            let all: Vec<_> = (0..4).map(|i| s.spawn(move || start(format!("ws{i}")))).collect();
+            for t in all {
+                assert_eq!(t.join().unwrap(), Ok(()));
+            }
+        });
+        db.batch_execute(&format!("DROP SCHEMA {empty} CASCADE")).unwrap();
+    }
+}
+
 #[test]
 fn wrong_notes_are_archived_and_leave_search() {
     let f = fixture("archive");

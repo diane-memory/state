@@ -188,9 +188,17 @@ pub struct SqliteLog {
 }
 
 fn tune(conn: &Connection) -> rusqlite::Result<()> {
+    // another process may be opening the same new file: SQLite waits for it, but not in this step
+    let mut tries = 0;
+    while let Err(e) = conn.execute_batch("PRAGMA journal_mode=WAL") {
+        tries += 1;
+        if tries > 400 || e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) {
+            return Err(e);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     conn.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA synchronous=NORMAL;
+        "PRAGMA synchronous=NORMAL;
          PRAGMA temp_store=MEMORY;
          PRAGMA cache_size=-4000;
          PRAGMA busy_timeout=2000;",
@@ -199,29 +207,36 @@ fn tune(conn: &Connection) -> rusqlite::Result<()> {
 
 impl SqliteLog {
     pub fn open(dir: &Path) -> rusqlite::Result<SqliteLog> {
-        let conn = Connection::open(dir.join("state.db"))?;
+        let mut conn = Connection::open(dir.join("state.db"))?;
         tune(&conn)?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS events(
-                seq INTEGER PRIMARY KEY,
-                ts INTEGER NOT NULL,
-                v INTEGER NOT NULL,
-                actor TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                idem TEXT UNIQUE,
-                body TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS events_kind ON events(kind, seq);
-             CREATE TABLE IF NOT EXISTS snapshots(
-                seq INTEGER PRIMARY KEY,
-                ts INTEGER NOT NULL,
-                data BLOB NOT NULL
-             );",
-        )?;
-        // v1 logs had no cause column
-        let has_cause: bool = conn.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name='cause'")?.exists([])?;
-        if !has_cause {
-            conn.execute_batch("ALTER TABLE events ADD COLUMN cause INTEGER; CREATE INDEX IF NOT EXISTS events_cause ON events(cause);")?;
+        // (the last thing made below)
+        let whole = |c: &Connection| c.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name='cause'")?.exists([]);
+        if !whole(&conn)? {
+            // one process at a time looks at what is there and adds what is missing
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if !whole(&tx)? {
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS events(
+                        seq INTEGER PRIMARY KEY,
+                        ts INTEGER NOT NULL,
+                        v INTEGER NOT NULL,
+                        actor TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        idem TEXT UNIQUE,
+                        body TEXT NOT NULL
+                     );
+                     CREATE INDEX IF NOT EXISTS events_kind ON events(kind, seq);
+                     CREATE TABLE IF NOT EXISTS snapshots(
+                        seq INTEGER PRIMARY KEY,
+                        ts INTEGER NOT NULL,
+                        data BLOB NOT NULL
+                     );
+                     -- (v1 logs had no such column)
+                     ALTER TABLE events ADD COLUMN cause INTEGER;
+                     CREATE INDEX events_cause ON events(cause);",
+                )?;
+            }
+            tx.commit()?;
         }
         Ok(SqliteLog { conn })
     }
@@ -298,10 +313,17 @@ pub fn pg_connect(url: &str) -> Res<postgres::Client> {
     postgres::Client::connect(url, tls).map_err(e)
 }
 
+/// Create what is missing. `CREATE … IF NOT EXISTS` fails when two servers start on an empty database
+/// at the same moment and both find nothing, so one waits for the other (the batch is one
+/// transaction, and the lock ends with it).
+pub fn pg_create(client: &mut postgres::Client, sql: &str) -> Res<()> {
+    client.batch_execute(&format!("SELECT pg_advisory_xact_lock(7823659);\n{sql}")).map_err(e)
+}
+
 pub fn pg_schema(client: &mut postgres::Client) -> Res<()> {
-    client
-        .batch_execute(
-            "CREATE TABLE IF NOT EXISTS state_events(
+    pg_create(
+        client,
+        "CREATE TABLE IF NOT EXISTS state_events(
                 ws TEXT NOT NULL,
                 seq BIGINT NOT NULL,
                 ts BIGINT NOT NULL,
@@ -321,8 +343,7 @@ pub fn pg_schema(client: &mut postgres::Client) -> Res<()> {
                 data BYTEA NOT NULL,
                 PRIMARY KEY (ws, seq)
              );",
-        )
-        .map_err(e)
+    )
 }
 
 impl PgLog {

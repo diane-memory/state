@@ -186,7 +186,7 @@ fn flush(client: &mut postgres::Client, ws: &str, epoch: i64, batch: &[Event]) -
 /// Claim the workspace for this process: bump and return its epoch.
 pub fn acquire_epoch(url: &str, ws: &str) -> Result<i64, String> {
     let mut c = crate::store::pg_connect(url)?;
-    c.batch_execute("CREATE TABLE IF NOT EXISTS state_ws(ws TEXT PRIMARY KEY, epoch BIGINT NOT NULL)").map_err(|e| e.to_string())?;
+    crate::store::pg_create(&mut c, "CREATE TABLE IF NOT EXISTS state_ws(ws TEXT PRIMARY KEY, epoch BIGINT NOT NULL)")?;
     let row = c
         .query_one("INSERT INTO state_ws(ws, epoch) VALUES($1, 1) ON CONFLICT (ws) DO UPDATE SET epoch = state_ws.epoch + 1 RETURNING epoch", &[&ws])
         .map_err(|e| e.to_string())?;

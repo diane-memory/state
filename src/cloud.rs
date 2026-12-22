@@ -93,7 +93,8 @@ impl Accounts {
         let db = match db_url {
             Some(url) => {
                 let mut c = crate::store::pg_connect(url)?;
-                c.batch_execute(
+                crate::store::pg_create(
+                    &mut c,
                     "CREATE TABLE IF NOT EXISTS state_workspaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, created BIGINT NOT NULL);
                      CREATE TABLE IF NOT EXISTS state_tokens(hash TEXT PRIMARY KEY, ws TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, created BIGINT NOT NULL);
                      CREATE TABLE IF NOT EXISTS state_users(uid TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, created BIGINT NOT NULL);
@@ -101,8 +102,7 @@ impl Accounts {
                      CREATE TABLE IF NOT EXISTS state_sessions(hash TEXT PRIMARY KEY, uid TEXT NOT NULL, created BIGINT NOT NULL);
                      CREATE TABLE IF NOT EXISTS state_devices(code TEXT PRIMARY KEY, user_code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created BIGINT NOT NULL, ws TEXT, token TEXT);
                      CREATE TABLE IF NOT EXISTS state_bindings(ws TEXT NOT NULL, agent TEXT NOT NULL, token TEXT NOT NULL, created BIGINT NOT NULL, PRIMARY KEY(ws, agent));",
-                )
-                .map_err(|e| e.to_string())?;
+                )?;
                 crate::store::pg_schema(&mut c)?;
                 Db::Pg(c)
             }

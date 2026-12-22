@@ -18,6 +18,30 @@ impl Dir {
     }
 }
 
+/// Two processes may open one data folder at the same moment, when it is new or from an old version.
+#[test]
+fn a_log_opened_by_several_at_once_is_made_once() {
+    for old in [false, true] {
+        for _ in 0..20 {
+            let d = Dir::new("together");
+            if old {
+                rusqlite::Connection::open(d.0.join("state.db")).unwrap().execute_batch("CREATE TABLE events(seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, v INTEGER NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, idem TEXT UNIQUE, body TEXT NOT NULL);").unwrap();
+            }
+            let at_once = std::sync::Barrier::new(6);
+            std::thread::scope(|s| {
+                let open = || {
+                    at_once.wait();
+                    crate::store::Log::open(&d.0).map(|_| ())
+                };
+                let all: Vec<_> = (0..6).map(|_| s.spawn(open)).collect();
+                for t in all {
+                    assert_eq!(t.join().unwrap(), Ok(()), "a log from an old version: {old}");
+                }
+            });
+        }
+    }
+}
+
 fn seen(i: usize) -> Body {
     let w = format!("/w{i}");
     Body::AgentSeen { agent: format!("claude-{i}"), kind: "claude".into(), name: format!("claude · w{i}"), session: format!("s{i}"), cwd: w.clone(), repo: Some("shop~1".into()), worktree: Some(w), branch: Some(format!("b{i}")) }
