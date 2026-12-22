@@ -39,7 +39,7 @@ pub fn folder_gone(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
 
 /// When the file was last committed in the folder `place`: an edit made there before is in that
 /// commit (git dates it to the second), whoever changes the file next. 0: not that State knows.
-fn committed(s: &State, place: &str, path: &str) -> Ms {
+pub fn committed(s: &State, place: &str, path: &str) -> Ms {
     s.commits.iter().filter(|c| c.worktree == place && c.files.iter().any(|f| f == path)).map(|c| c.ts + 1000).max().unwrap_or(0)
 }
 

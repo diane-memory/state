@@ -75,6 +75,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `steps.rs` | whose work a change on disk is: when each session's commands ran, and what fits a file or a commit made then |
 | `under.rs` | what a pull, a merge or a checkout replaced under the other sessions of a shared folder |
 | `overlap.rs` | several agents changing one file: whose copy still has an open change, and what that means in one folder, on one branch, on several |
+| `remains.rs` | what a finished session left changed in a file, for whoever is about to change it |
 | `broken.rs` | which commit does not build or pass its tests, from runs in folders with nothing uncommitted: who is told, who is on it, where it passed again |
 | `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
