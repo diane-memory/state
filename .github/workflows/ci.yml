@@ -48,11 +48,19 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
       - run: git config --global user.email ci@example.com && git config --global user.name ci
-      - run: cargo test --release --locked
+      - name: tests, which leave nothing in the temporary folder
+        run: |
+          export TMPDIR=$RUNNER_TEMP/tests && mkdir "$TMPDIR"
+          cargo test --release --locked
+          left=$(ls -A "$TMPDIR") && [ -z "$left" ] || { echo "::error::left behind (tests make their folders with scratch::dir): $left"; exit 1; }
       # a warning, not a failure: proofs are rechecked before a release, not on every push
       - run: tools/check-proved.sh || echo "::warning::the Rattle proofs changed since verified/PROVED; run tools/prove.sh before the next release"
       # the protocol conformance suite (conformance/) against State's own server, both profiles
       - run: cargo build --release --locked --bin state
+      - name: docs/mcp.md is what the binary says
+        run: |
+          python3 tools/gen_mcp_docs.py target/release/state
+          git diff --exit-code docs/mcp.md || { echo "::error::run python3 tools/gen_mcp_docs.py and commit docs/mcp.md"; exit 1; }
       - name: conformance (local)
         env:
           CONF_DIR: ${{ runner.temp }}/conformance
