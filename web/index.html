@@ -1147,7 +1147,7 @@ function affects() {
   <h2>Agents that depend on each other <span class="n">${shown.length}</span><span class="act">${hidden || showHandled ? `<button class="btn" id="toggle-handled">${showHandled ? "Hide handled" : `Show ${hidden} handled`}</button>` : ""}</span></h2>
   ${shown.length ? shown.map(g => { const [s, c] = stateOf(g); return `<div class="flow">
       <div class="line"><span class="title">${esc(g.l.b)}</span><span class="muted">${g.reasons.map(esc).join("; ")}</span>${tag(s, c)}</div>
-      <div class="why">${esc(g.l.a)} ${g.l.how_a === "claims" ? "locked" : "is changing"} <span class="mono">${esc(g.l.r)}</span>${g.l.change ? ` — <span style="color:var(--orange)">public API: ${esc(g.l.change.diff)}</span>` : ""}</div>
+      <div class="why">${esc(g.l.a)} ${g.l.how_a === "claims" ? "locked" : "is changing"} <span class="mono">${esc(g.l.r)}</span></div>${g.l.change ? `<div class="clamp" style="color:var(--orange)">public API: ${esc(g.l.change.diff)}</div>` : ""}
     </div>`; }).join("") : `<div class="empty">Nobody is in anybody's way.</div>`}
   <h2>Files being changed now <span class="n">${files.length}${im.total_files > im.files.length ? ` of ${im.total_files}` : ""}</span></h2>
   ${im.files.length ? `<div class="toolbar list-tools"><span class="seg"><button class="${!affAll ? "on" : ""}" data-aff-all="0">Shared <span class="faint">${risky.length}</span></button><button class="${affAll ? "on" : ""}" data-aff-all="1">All <span class="faint">${all.length}</span></button></span><input id="aff-q" class="search-in" placeholder="Filter files or agents" value="${esc(affQ)}" autocomplete="off"></div>` : ""}
