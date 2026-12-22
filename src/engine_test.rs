@@ -227,6 +227,24 @@ fn spans(d: &Dir, cfg: StoreCfg) {
     assert_eq!((again.replayed, json(&again)), (0, json(&e)));
 }
 
+/// However many keyed steps there were, the last ones are known when they come again: on Postgres
+/// memory alone knows them.
+#[test]
+fn a_step_sent_twice_counts_once_after_any_number_of_steps() {
+    let twice = |d: &Dir, cfg: &StoreCfg| {
+        let e = Engine::open_cfg(&d.0, cfg, false).unwrap();
+        e.inner.lock().unwrap().idems.extend((0..50_000).map(|i| format!("old-{i}")));
+        let send = || e.commit("claude-1", Some("the step".into()), vec![seen(1)]).unwrap().duplicate;
+        assert!(!send());
+        assert!(e.inner.lock().unwrap().idems.contains("the step"));
+        assert!(send() && e.version() == 1);
+    };
+    twice(&Dir::new("twice"), &StoreCfg::Sqlite);
+    if let Ok(url) = std::env::var("STATE_TEST_PG") {
+        twice(&Dir::new("twice-pg"), &StoreCfg::Postgres { url, workspace: format!("twice-{}", now_ms()) });
+    }
+}
+
 /// A database that is behind by more than memory holds: nothing is forgotten before it is written.
 #[test]
 fn postgres_history_has_no_gap_while_the_log_is_behind() {

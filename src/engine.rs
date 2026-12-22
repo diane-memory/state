@@ -11,7 +11,7 @@ use crate::store::Log;
 pub use crate::traces::TraceRow;
 use crate::traces::TraceDb;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use crate::sync::{Mutex, RwLock};
@@ -207,7 +207,7 @@ pub struct Inner {
     /// the most recent events, so history views never touch SQLite or re-parse JSON
     pub recent: VecDeque<Arc<Event>>,
     /// idempotency keys of recent steps: checked in memory, never with a database round trip
-    pub idems: std::collections::HashSet<String>,
+    pub idems: HashSet<String>,
 }
 
 impl Inner {
@@ -217,6 +217,12 @@ impl Inner {
 }
 
 const RECENT_MAX: usize = 20_000;
+/// At this many idempotency keys, those of events no longer in `recent` are forgotten.
+const IDEMS_MAX: usize = 50_000;
+
+fn idems(recent: &VecDeque<Arc<Event>>) -> HashSet<String> {
+    recent.iter().filter_map(|e| e.idem.clone()).collect()
+}
 
 pub struct Engine {
     pub inner: Mutex<Inner>,
@@ -355,7 +361,7 @@ impl Engine {
             inner: Mutex::new({
                 let mut recent: VecDeque<Arc<Event>> = log.events_before(u64::MAX / 2, RECENT_MAX).unwrap_or_default().into_iter().map(Arc::new).collect();
                 recent.make_contiguous().reverse();
-                let idems = recent.iter().filter_map(|e| e.idem.clone()).collect();
+                let idems = idems(&recent);
                 Inner { state, log, since_snapshot: replayed, snapshot_bytes: 0, recent, idems }
             }),
             copy: Mutex::new((None, 0)),
@@ -654,18 +660,16 @@ impl Engine {
     /// Keep a recorded step at hand: its events, its idempotency key, and how far the last snapshot
     /// is behind.
     fn remember(&self, g: &mut Inner, events: &[Event]) {
-        if let Some(k) = events.first().and_then(|e| e.idem.clone()) {
-            g.idems.insert(k);
-            if g.idems.len() > 50_000 {
-                g.idems.clear();
-            }
-        }
         self.metrics.events.fetch_add(events.len() as u64, Relaxed);
         g.recent.extend(events.iter().cloned().map(Arc::new));
         // (what a database that is behind has not taken yet is to be had here only)
         let logged = |seq: Seq| self.persister.as_ref().is_none_or(|p| seq <= p.durable());
         while g.recent.len() > RECENT_MAX && logged(g.recent[0].seq) {
             g.recent.pop_front();
+        }
+        g.idems.extend(events.iter().filter_map(|e| e.idem.clone()));
+        if g.idems.len() > IDEMS_MAX.max(2 * g.recent.len()) {
+            g.idems = idems(&g.recent);
         }
         g.since_snapshot += events.len();
         if g.snapshot_due() {
