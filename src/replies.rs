@@ -461,15 +461,6 @@ pub fn attention(items: &[Value], all: bool, url: &str) -> String {
     if items.is_empty() {
         return "Nothing needs attention.".into();
     }
-    // the id a call takes: of the problem, note or task, or the claims to release
-    let id = |i: &Value| -> String {
-        let claims: Vec<String> = arr(i, "actions").iter().filter(|a| a["method"] == "claim.release").flat_map(|a| strs(&a["params"], "ids")).collect();
-        match str(i, "id").split_once(':') {
-            _ if !claims.is_empty() => claims.join(","),
-            Some(("problem" | "note" | "blocked" | "task", id)) => id.to_string(),
-            _ => String::new(),
-        }
-    };
     let mut out = vec![match items.len() {
         1 => "One thing needs attention:".to_string(),
         n => format!("{n} things need attention, most urgent first:"),
@@ -478,34 +469,21 @@ pub fn attention(items: &[Value], all: bool, url: &str) -> String {
     let mut said = Vec::new();
     let mut hidden = false;
     for (kind, list) in gathered(items.iter().map(|i| (str(i, "kind"), i))) {
-        let ids: Vec<String> = list.iter().map(|i| id(i)).collect();
+        let ids: Vec<String> = list.iter().map(|i| to_act_on(i)).collect();
         let lines: Vec<String> = if list.iter().any(|i| str(i, "id").starts_with("problem:")) {
             let ps: Vec<(&str, &str, &str)> = list.iter().zip(&ids).map(|(i, id)| (id.as_str(), str(i, "title"), str(i, "detail"))).collect();
             problems(&ps, &mut said)
         } else {
-            list.iter().zip(&ids).map(|(i, id)| {
-                let detail = match str(i, "detail") {
-                    "" => String::new(),
-                    d => format!(" — {}", crate::reactor::clip(d, 300)),
-                };
-                format!("{}{detail}{}", str(i, "title"), if id.is_empty() { String::new() } else { format!(" ({id})") })
-            }).collect()
+            let detail = |i: &Value| given(str(i, "detail"), |d| format!(" — {}", crate::reactor::clip(d, 300)));
+            list.iter().zip(&ids).map(|(i, id)| format!("{}{}{}", str(i, "title"), detail(i), given(id, |id| format!(" ({id})")))).collect()
         };
         let max = if all { usize::MAX - 1 } else if list[0]["severity"] == "info" { 5 } else { 8 };
         hidden |= lines.len() > max.saturating_add(1);
         out.push(format!("[{}] {kind}{}:", str(list[0], "severity"), if list.len() > 1 { format!(" ({})", list.len()) } else { String::new() }));
         out.extend(rows(lines.into_iter().map(|l| format!("- {l}")).collect(), max));
-        let quiet = list.iter().any(|i| arr(i, "actions").iter().any(|a| a["method"] == "agent.wake"));
-        for (applies, act) in [
-            (list.iter().any(|i| str(i, "id").starts_with("problem:")), "a problem (x…): state_tell one of its agents, or state_resolve id=x1,x2 note=… once it is handled"),
-            (list.iter().any(|i| str(i, "id").starts_with("note:")), "a note (m…): state_resolve id=m1 status=active if it is still true, status=invalid if not"),
-            (list.iter().any(|i| ["blocked:", "task:"].iter().any(|p| str(i, "id").starts_with(p))), "a task (t…): state_task action=update id=t1 status=open or cancelled"),
-            (list.iter().any(|i| str(i, "id").starts_with("locks:")), "a claim (c…): state_release ids=c1 others=true reason=…"),
-            (list.iter().any(|i| str(i, "id").starts_with("paused:")), "a paused agent: state_resume id=<agent>"),
-            (quiet, "a quiet agent: state_wake id=<agent> text=<what to do> (starts it again, spends tokens)"),
-        ] {
-            if applies && !how.contains(&act) {
-                how.push(act);
+        for call in that_settle(&list) {
+            if !how.contains(&call) {
+                how.push(call);
             }
         }
     }
@@ -518,6 +496,34 @@ pub fn attention(items: &[Value], all: bool, url: &str) -> String {
     }
     out.push(format!("Dashboard: {url}/#home"));
     out.join("\n")
+}
+
+/// The id a call takes: of the problem, note or task, or the claims to release.
+fn to_act_on(item: &Value) -> String {
+    let claims: Vec<String> = arr(item, "actions").iter().filter(|a| a["method"] == "claim.release").flat_map(|a| strs(&a["params"], "ids")).collect();
+    match str(item, "id").split_once(':') {
+        _ if !claims.is_empty() => claims.join(","),
+        Some(("problem" | "note" | "blocked" | "task", id)) => id.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The calls that settle items of one kind.
+fn that_settle(list: &[&Value]) -> Vec<&'static str> {
+    let any = |what: &str| list.iter().any(|i| str(i, "id").split(':').next() == Some(what));
+    let quiet = list.iter().any(|i| arr(i, "actions").iter().any(|a| a["method"] == "agent.wake"));
+    [
+        (any("problem"), "a problem (x…): state_tell one of its agents, or state_resolve id=x1,x2 note=… once it is handled"),
+        (any("note"), "a note (m…): state_resolve id=m1 status=active if it is still true, status=invalid if not"),
+        (any("blocked") || any("task"), "a task (t…): state_task action=update id=t1 status=open or cancelled"),
+        (any("locks"), "a claim (c…): state_release ids=c1 others=true reason=…"),
+        (any("paused"), "a paused agent: state_resume id=<agent>"),
+        (quiet, "a quiet agent: state_wake id=<agent> text=<what to do> (starts it again, spends tokens)"),
+    ]
+    .into_iter()
+    .filter(|(applies, _)| *applies)
+    .map(|(_, call)| call)
+    .collect()
 }
 
 /// The whole project, from the dashboard's snapshot.
