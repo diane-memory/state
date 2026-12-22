@@ -644,7 +644,9 @@ agent news, or, for `PreToolUse`,
   severity the server's own news, newest first, before messages (`directive`), oldest first. An
   answer carries as many as fit in 10,000 characters; the rest stay pending. A limit on their number
   MUST NOT count the operator's words and those of severity `high`. Several about files that others
-  change too in copies of their own MAY be one line that names the files.
+  change too in copies of their own MAY be one line that names the files. What a server holds back
+  from the steps because the agent heard of that file lately MUST still come with the next prompt and
+  with `state.sync` (without `resources`), which MUST NOT say that nothing is new while news waits.
 
 - **[HOOK-12]** `PostToolUseFailure` is how Claude Code reports a call that failed (`error` says
   why). It MUST NOT be recorded as an edit or a read, and its answer names it as `hookEventName`.

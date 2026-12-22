@@ -429,12 +429,14 @@ fn files_changed_on_other_branches_are_one_line_and_once() {
     let cleo = s.edit("cleo", "w3", "src/list.js", "// cleo");
     assert!(cleo.contains("also changed src/list.js on another branch"), "{cleo}");
     assert!(s.pending("ana").is_empty() && s.pending("ben").iter().all(|t| !t.contains("cleo")), "{:?} {:?}", s.pending("ana"), s.pending("ben"));
-    // a change of its API waits for the next quiet period, as one line too
+    // a change of its API waits for the next quiet period or prompt, as one line too
     std::fs::write(s.tmp.join("w2/src/list.js"), "export const lists = [];\n").unwrap();
     s.hook("ben", "w2", "PostToolUse", json!({"tool_name": "Edit", "tool_input": {"file_path": s.tmp.join("w2/src/list.js").to_string_lossy()}, "tool_response": {}}));
     assert_eq!(s.pending("ana").len(), 1, "{:?}", s.pending("ana"));
-    let said = s.hook("ana", "w1", "UserPromptSubmit", json!({"prompt": "go on"}));
+    let said = s.edit("ana", "w1", "src/list.js", "// ana again");
     assert!(!said.contains("list.js"), "{said}");
+    let said = crate::rpc::call(&s.engine, "state.sync", &json!({"agent": crate::hooks::agent_id("codex", "ana")})).unwrap();
+    assert!(said["text"].as_str().unwrap().contains("removed `export const list`"), "{said}");
 }
 
 #[test]

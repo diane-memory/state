@@ -657,8 +657,8 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
         let pending: Vec<&Notification> = st.pending_for(agent).into_iter().filter(|n| !delivered.contains(&n.id)).filter(|n| due || urgent(n) || about_focus(n)).collect();
         // files that others also change in copies of their own are one line, however many; so are
         // those on other branches
-        // (each file once per quiet period: until then nothing new is asked)
-        let named = |n: &Notification| n.refs.first().is_some_and(|r| recent.contains(&format!("^{r}")));
+        // (each file once per quiet period with the steps; a prompt and state_sync bring all of it)
+        let named = |n: &Notification| focus.is_some() && n.refs.first().is_some_and(|r| recent.contains(&format!("^{r}")));
         let (copies, pending): (Vec<&Notification>, Vec<&Notification>) = pending.into_iter().partition(|n| crate::overlap::apart(st, agent, n).is_some());
         let copies: Vec<&Notification> = copies.into_iter().filter(|n| !named(n)).collect();
         let (pulls, merges): (Vec<&Notification>, Vec<&Notification>) = copies.iter().partition(|n| crate::overlap::apart(st, agent, n).is_some_and(|(_, others, _)| crate::overlap::same_branch(st, agent, &others)));
