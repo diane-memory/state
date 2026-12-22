@@ -66,18 +66,25 @@ pub fn redact_signature(code: &str) -> String {
     out
 }
 
-/// Every string in a JSON value, redacted in place.
-pub fn redact_json(v: &mut serde_json::Value) {
-    match v {
-        serde_json::Value::String(s) => {
-            let r = redact(s);
-            if r != *s {
-                *s = r;
-            }
+/// The parameters of a call that name a folder, a file, a branch or another resource.
+const NAMES: &[&str] = &["cwd", "resources", "resource", "anchors", "scope", "from", "to", "worktree", "branch"];
+
+/// The parameters of a call, redacted in place. A name that only looks random stays: hooks report
+/// files and folders as they are, and `migrations/20261222120000_AddTenantToTheLoginForm.sql` under
+/// another name than its own was a lock on nothing.
+pub fn redact_json(p: &mut serde_json::Value) {
+    fn all(v: &mut serde_json::Value, name: bool) {
+        match v {
+            serde_json::Value::String(s) if name && !formats(&reading(s).0).contains(&true) => {}
+            serde_json::Value::String(s) => *s = redact(s),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|v| all(v, name)),
+            serde_json::Value::Object(o) => o.values_mut().for_each(|v| all(v, name)),
+            _ => {}
         }
-        serde_json::Value::Array(a) => a.iter_mut().for_each(redact_json),
-        serde_json::Value::Object(o) => o.values_mut().for_each(redact_json),
-        _ => {}
+    }
+    match p {
+        serde_json::Value::Object(o) => o.iter_mut().for_each(|(k, v)| all(v, NAMES.contains(&k.as_str()))),
+        v => all(v, false),
     }
 }
 

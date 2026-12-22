@@ -155,11 +155,6 @@ fn branch_git(engine: &Engine, wt: &str, args: &[&str]) -> Result<String, String
 pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     let mut clean = p.clone();
     crate::secrets::redact_json(&mut clean);
-    // where the call comes from says whose it is, as a hook names it: `PROJ-1234-add-a-tenant-to-the-login`
-    // reads like a key, and the call went to another agent
-    if let Some(cwd) = p.get("cwd") {
-        clean["cwd"] = cwd.clone();
-    }
     let p = &clean;
     if FORWARD.contains(&method) {
         let f = engine.follower.lock().unwrap().clone();

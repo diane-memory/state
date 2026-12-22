@@ -1802,6 +1802,18 @@ fn a_call_from_a_folder_with_a_long_name_is_its_sessions() {
     assert_eq!(e.read(|s| s.claims.values().map(|c| c.agent.clone()).collect::<Vec<_>>()), [crate::hooks::agent_id("claude", "s-claude")]);
 }
 
+/// So does a migration, as many tools name them; a key in a name is still hidden.
+#[test]
+fn a_lock_on_a_file_with_a_long_name_binds() {
+    let f = fixture("long-name");
+    let file = "db/migrations/20261222120000_AddTenantToTheLoginForm.sql";
+    let r = crate::rpc::call(&f.engine, "claim.acquire", &json!({"agent": codex_id(), "resources": [file, "db:ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4"]})).unwrap();
+    assert_eq!(r["advisory"], json!(null), "{r}");
+    let out = hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": format!("{}/{file}", f.a)}}));
+    assert!(out.contains("deny") && out.contains("is locked by"), "{out}");
+    f.engine.read(|s| assert!(s.claims.values().any(|c| c.resource == "db:[redacted]") && s.claims.len() == 2));
+}
+
 /// An export added to a file asks nothing of the code that imports it: its author's neighbour gets
 /// an [fyi], no problem is opened. When the same author then breaks the API, everybody hears of it.
 #[test]
