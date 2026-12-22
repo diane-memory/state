@@ -467,7 +467,7 @@ async fn connect_machine(AxState(c): AxState<St>, headers: HeaderMap, Json(body)
     let r = tokio::task::block_in_place(|| {
         let mut acc = c.accounts.lock().unwrap();
         match acc.role_of(&ws, &p.uid).as_deref() {
-            Some("admin") | Some("operator") => acc.create_token_for(&ws, &machine, "operator", Some(&p.uid)),
+            Some("admin") | Some("operator") => acc.create_token_for(&ws, &machine, "operator", &p.uid),
             _ => Err("you are not an operator of this workspace".into()),
         }
     });
@@ -523,7 +523,7 @@ async fn device_approve(AxState(c): AxState<St>, headers: HeaderMap, Json(body):
             Some("admin") | Some("operator") => {}
             _ => return Err("you are not an operator of this workspace".to_string()),
         }
-        let token = acc.create_token_for(&ws, &name, "operator", Some(&p.uid))?;
+        let token = acc.create_token_for(&ws, &name, "operator", &p.uid)?;
         if acc.device_approve(&code, &ws, &token) {
             Ok(name)
         } else {

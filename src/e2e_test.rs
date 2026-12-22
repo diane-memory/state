@@ -649,8 +649,8 @@ fn in_a_shared_workspace_agents_belong_to_people_and_only_owners_stop_them() {
         acc.upsert_user(&person(uid, name)).unwrap();
         acc.add_member(&ws, uid, "operator").unwrap();
     }
-    let artem = acc.create_token_for(&ws, "artem-mac", "operator", Some("u-artem")).unwrap();
-    let dana = acc.create_token_for(&ws, "dana-mac", "operator", Some("u-dana")).unwrap();
+    let artem = acc.create_token_for(&ws, "artem-mac", "operator", "u-artem").unwrap();
+    let dana = acc.create_token_for(&ws, "dana-mac", "operator", "u-dana").unwrap();
     let (artem, dana, admin) = (acc.check(&artem).unwrap(), acc.check(&dana).unwrap(), acc.check(&admin).unwrap());
     drop(acc);
     assert_eq!(artem.owner_name.as_deref(), Some("Artem"));
