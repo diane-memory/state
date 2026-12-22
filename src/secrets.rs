@@ -66,8 +66,9 @@ pub fn redact_signature(code: &str) -> String {
     out
 }
 
-/// The parameters of a call that name a folder, a file, a branch or another resource.
-const NAMES: &[&str] = &["cwd", "resources", "resource", "anchors", "scope", "from", "to", "worktree", "branch"];
+/// The parameters of a call that name a folder, a file, a branch or another resource, or an agent,
+/// which goes by its folder's name.
+const NAMES: &[&str] = &["cwd", "resources", "resource", "anchors", "scope", "from", "to", "worktree", "branch", "id", "agent", "agents", "about", "assignee", "as"];
 
 /// The parameters of a call, redacted in place. A name that only looks random stays: hooks report
 /// files and folders as they are, and `migrations/20261222120000_AddTenantToTheLoginForm.sql` under

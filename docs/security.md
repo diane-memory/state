@@ -57,7 +57,9 @@ It replaces with `[redacted]`:
   private key blocks;
 - `NAME=value`, `name: value` and `--flag value` pairs whose name says password, secret, token,
   key, credentials or auth;
-- long random-looking words (32 or more characters mixing upper case, lower case and digits).
+- long random-looking words (32 or more characters mixing upper case, lower case and digits),
+  except where a tool's parameter names a folder, file, branch, resource or agent: a lock on
+  `20261222120000_AddTenantToTheLoginForm.sql` binds under that name only.
 
 Paths, ids, UUIDs and git hashes pass unchanged. That every key of these formats is replaced is
 proved in Rattle ([guarantees](guarantees.md#secrets-stay-out)). A redactor cannot know every

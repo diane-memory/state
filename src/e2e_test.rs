@@ -1817,6 +1817,24 @@ fn a_lock_on_a_file_with_a_long_name_binds() {
     f.engine.read(|s| assert!(s.claims.values().any(|c| c.resource == "db:[redacted]") && s.claims.len() == 2));
 }
 
+/// An agent goes by its folder's name, and is found by it when that name is long.
+#[test]
+fn an_agent_in_a_folder_with_a_long_name_is_found_by_its_name() {
+    let f = fixture("called");
+    let long = f._tmp.join("PROJ-1234-add-a-tenant-to-the-login-form");
+    sh(Path::new(&f.a), &["worktree", "add", "-q", long.to_str().unwrap(), "-b", "long"]);
+    hook(&f.engine, "claude", "s-long", long.to_str().unwrap(), json!({"hook_event_name": "SessionStart"}));
+    let id = crate::hooks::agent_id("claude", "s-long");
+    let name = f.engine.read(|s| s.agent_label(&id));
+    let call = |m: &str, p: serde_json::Value| crate::rpc::call(&f.engine, m, &p).unwrap_or_else(|e| panic!("{m}: {e}"));
+    let task = call("task.create", json!({"agent": codex_id(), "title": "the form", "assignee": name}))["id"].as_str().unwrap().to_string();
+    assert_eq!(f.engine.read(|s| s.tasks[&task].assignee.clone()), Some(id.clone()));
+    call("view.agent", json!({"id": name}));
+    call("digest", json!({"agent": name}));
+    call("agent.control", json!({"by": "human", "id": name, "paused": true}));
+    assert!(f.engine.read(|s| s.agents[&id].paused.is_some()));
+}
+
 /// An export added to a file asks nothing of the code that imports it: its author's neighbour gets
 /// an [fyi], no problem is opened. When the same author then breaks the API, everybody hears of it.
 #[test]
