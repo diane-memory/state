@@ -228,16 +228,16 @@ pub fn scale(files: usize, worktrees: usize, agents: usize, ops: usize) {
     println!("  -> {} events, {n} notifications, {c} conflicts", engine.version());
     {
         let t = Instant::now();
-        let a = crate::view::attention(&engine);
+        let a = crate::attention::attention(&engine);
         println!("  attention: {} items in {:?}", a.len(), t.elapsed());
         let t = Instant::now();
-        let im = engine.survey(|s| crate::view::impact(&engine.index, s, &crate::view::display_labels(s)));
+        let im = engine.survey(|s| crate::impact::impact(&engine.index, s, &crate::view::display_labels(s)));
         println!("  impact: {} links, {} files in {:?}", im["links"].as_array().map(|x| x.len()).unwrap_or(0), im["files"].as_array().map(|x| x.len()).unwrap_or(0), t.elapsed());
     }
     let rss = || std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().unwrap_or(0) / 1024).unwrap_or(0);
     println!("  memory now: {} MB", rss());
     for (name, f) in [
-        ("digest (24 h)", Box::new(|| { crate::view::digest(&engine, &json!({"period": "today"})); }) as Box<dyn Fn()>),
+        ("digest (24 h)", Box::new(|| { crate::digest::digest(&engine, &json!({"period": "today"})); }) as Box<dyn Fn()>),
         ("agent page", Box::new(|| { crate::view::agent_view(&engine, &crate::hooks::agent_id("claude", "s0")); })),
         ("events (3000)", Box::new(|| { crate::rpc::call(&engine, "events", &json!({"limit": 3000})).unwrap(); })),
     ] {

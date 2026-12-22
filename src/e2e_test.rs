@@ -230,7 +230,7 @@ fn pause_is_enforced_and_operators_do_not_steal_messages() {
     assert!(edit.contains("\"deny\"") && edit.contains("review"), "{edit}");
     let read = hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.u)}}));
     assert!(!read.contains("\"deny\""), "{read}");
-    assert!(crate::view::attention(&f.engine).iter().any(|a| a["kind"] == "Paused"));
+    assert!(crate::attention::attention(&f.engine).iter().any(|a| a["kind"] == "Paused"));
     crate::rpc::call(&f.engine, "agent.control", &json!({"by": "human", "id": codex, "paused": false})).unwrap();
     let edit = hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.u)}}));
     assert!(!edit.contains("\"deny\""), "{edit}");
@@ -277,15 +277,15 @@ fn leftovers_of_stopped_work_are_one_line() {
         std::fs::write(format!("{wt}/web/src/main.tsx"), format!("export const App = \"{sid}\";\n")).unwrap();
         hook(&f.engine, kind, sid, wt, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{wt}/web/src/main.tsx")}, "tool_response": {}}));
     }
-    let before = crate::view::attention(&f.engine);
+    let before = crate::attention::attention(&f.engine);
     assert!(before.iter().all(|a| a["items"].is_null()), "work in progress is not folded: {before:?}");
     for (kind, sid, wt) in [("claude", "s-claude", &f.a), ("codex", "s-codex", &f.u)] {
         hook(&f.engine, kind, sid, wt, json!({"hook_event_name": "SessionEnd"}));
     }
     let note = |n: &str| crate::model::Body::MemoryStored { memory: serde_json::from_value(json!({"id": n, "title": n, "body": n, "status": "stale", "provenance": [f.engine.read(|s| s.agents.keys().next().unwrap().clone())], "confirmations": 0, "importance": 3, "created": 1, "updated": 1, "fingerprint": n})).unwrap() };
     f.engine.commit("test", None, vec![note("m-one"), note("m-two")]).unwrap();
-    let items = crate::view::attention_items(&f.engine).len();
-    let q = crate::view::attention(&f.engine);
+    let items = crate::attention::attention_items(&f.engine).len();
+    let q = crate::attention::attention(&f.engine);
     assert!(items >= 2 && q.len() == 1 && q[0]["items"].as_array().unwrap().len() == items, "{q:?}");
     assert!(q[0]["title"].as_str().unwrap().contains("left in shop by work that stopped"), "{q:?}");
     let text = |p| crate::rpc::call(&f.engine, "attention", &p).unwrap()["text"].as_str().unwrap().to_string();
@@ -1489,7 +1489,7 @@ fn an_agent_alone_hears_so_and_seconds_are_not_hours() {
     for n in 0..2 {
         hook(&e, "claude", "s-one", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": format!("r{n}"), "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}));
     }
-    let v = crate::view::value(&e, 1.0);
+    let v = crate::digest::value(&e, 1.0);
     assert!(v["agents"] == 1 && v["agent_hours"] == 0.0, "{v}");
 }
 

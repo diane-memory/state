@@ -680,7 +680,7 @@ fn the_map_shows_the_change_that_stands() {
     edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
     edit(&f, "ua", &f.u, "src/api.ts", &format!("{BASE}export function extra() {{}}\n"));
     edit(&f, "ua", &f.u, "src/api.ts", BASE);
-    let map = f.engine.read(|s| crate::view::impact(&f.engine.index, s, &Default::default())).to_string();
+    let map = f.engine.read(|s| crate::impact::impact(&f.engine.index, s, &Default::default())).to_string();
     assert!(map.contains("is now `export function login(a, b)`"), "{map}");
 }
 

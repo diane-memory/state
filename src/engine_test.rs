@@ -281,7 +281,7 @@ fn the_page_leaves_out_what_is_long_over() {
     assert_eq!(snap["labels"]["claude-1"], "claude · w1");
 
     let left = (0..150).map(|i| serde_json::json!({"id": format!("problem:x{i}"), "kind": "Problem", "severity": "info", "dormant": true, "repo": "shop~1", "since": i})).collect();
-    let folded = crate::view::fold_leftovers(left);
+    let folded = crate::attention::fold_leftovers(left);
     assert_eq!(folded.len(), 1);
     assert_eq!(folded[0]["title"], "150 things left in shop by work that stopped");
     assert_eq!((folded[0]["items"].as_array().unwrap().len(), folded[0]["items"][0]["since"].as_i64()), (100, Some(149)));
@@ -427,7 +427,7 @@ fn a_log_of_weeks_takes() {
         ms("lock  what waits for an agent", &|| { e.read(|s| s.pending_for(&me).len()); });
         ms("lock  a step", &|| drop(e.commit(&me, None, vec![Body::Note { from: me.clone(), to: Some(me.clone()), text: "x".into() }])));
         ms("      the dashboard", &|| drop(crate::view::snapshot(&e)));
-        ms("      the queue", &|| drop(crate::view::attention(&e)));
+        ms("      the queue", &|| drop(crate::attention::attention(&e)));
         ms("lock  a tick", &|| e.tick());
         ms("      a snapshot saved", &|| e.snapshot_now());
     }

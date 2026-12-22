@@ -204,7 +204,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "state.report" => report(engine, p),
         "state.snapshot" => Ok(view::snapshot(engine)),
         "state.graph" => Ok(engine.survey(|s| view::graph(&engine.index, s))),
-        "state.value" => Ok(view::value(engine, p["days"].as_f64().unwrap_or(7.0))),
+        "state.value" => Ok(crate::digest::value(engine, p["days"].as_f64().unwrap_or(7.0))),
         "attention" => attention(engine, p),
         "attention.snooze" => snooze(engine, p),
         "digest" => digest(engine, p),
@@ -323,7 +323,7 @@ fn wait(engine: &Arc<Engine>, p: &Value) -> R {
         std::thread::sleep(Duration::from_millis(100));
     }
     let c = history::changes(engine, p)?;
-    Ok(json!({"version": engine.durable_seq(), "changes": c["changes"], "total": c["total"], "attention": view::attention(engine).len()}))
+    Ok(json!({"version": engine.durable_seq(), "changes": c["changes"], "total": c["total"], "attention": crate::attention::attention(engine).len()}))
 }
 
 /// What an operator seat has not heard yet (feed.rs): `mode` "all" when its human just wrote,
@@ -505,14 +505,14 @@ fn digest(engine: &Engine, p: &Value) -> R {
         let me = caller(engine, p)?;
         q["repo"] = json!(engine.read(|s| s.agents.get(&me).and_then(|a| a.repo.clone())));
     }
-    let d = view::digest(engine, &q);
+    let d = crate::digest::digest(engine, &q);
     Ok(if ps(p, "format") == Some("text") { json!({"text": d["text"]}) } else { d })
 }
 
 fn attention(engine: &Engine, p: &Value) -> R {
     // `all`: what work that stopped left behind item by item, not one line per repository
     let all = p["all"] == true;
-    let items = if all { view::attention_items(engine) } else { view::attention(engine) };
+    let items = if all { crate::attention::attention_items(engine) } else { crate::attention::attention(engine) };
     if ps(p, "format") == Some("text") {
         return Ok(json!({"text": crate::replies::attention(&items, all, &dashboard_url()), "count": items.len()}));
     }

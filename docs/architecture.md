@@ -82,7 +82,10 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `up.rs`, `daemon.rs`, `localauth.rs` | `state up`, `down` and `status`: the login service and the agents' configs; the human's key |
 | `feed.rs`, `wake.rs` | what the human's own assistant hears about the others; starting a quiet agent's CLI again |
 | `semantic.rs` | slow path: `Decision:` / `Learned:` markers (not in a repository shared with a team); optionally `STATE_LLM=claude`, one Haiku call via `claude -p` per turn, with secret redaction |
-| `view.rs`, `web/index.html` | dashboard snapshot, graph, metrics; a no-build SPA embedded in the binary |
+| `view.rs`, `web/index.html` | dashboard snapshot, graph, metrics, the pages of an agent and a file; a no-build SPA embedded in the binary |
+| `attention.rs` | the queue of what a human or a supervisor should look at, each item with the calls that resolve it |
+| `impact.rs` | the impact map: where one agent's work meets another's, a sheet per file in flight |
+| `digest.rs` | what was done in a period, per agent, and what State did for the team |
 | `swarm.rs` | `state bench swarm`: many simulated agents against a real daemon, for latency and context-load measurements (see [100 agents at once](scale.md)) |
 | `chaos.rs` | `state bench chaos`: kills the daemon, cuts edges off the cloud and makes an agent vanish while simulated agents work, and checks what survives |
 

@@ -227,7 +227,7 @@ pub async fn rpc_body(e: St, body: Value) -> Response {
             e2.wait_durable(e2.version(), 2_000);
             let version = e2.durable_seq();
             let changes = crate::rpc::call(&e2, "state.changes", &params)?;
-            let attention = crate::view::attention(&e2);
+            let attention = crate::attention::attention(&e2);
             Ok::<Value, String>(json!({"version": version, "changes": changes["changes"], "total": changes["total"], "attention": attention.len()}))
         })
         .await;
