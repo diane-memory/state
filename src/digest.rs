@@ -3,164 +3,155 @@
 
 use crate::engine::{short, Engine};
 use crate::model::*;
+use crate::replies::plural;
 use crate::view::display_labels;
+use crate::words::quote;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering::Relaxed;
+
+/// The activity of an agent over the period is drawn as this many bars.
+const BUCKETS: usize = 24;
+
+/// What one agent did.
+#[derive(Default)]
+struct Work {
+    files: BTreeSet<String>,
+    api: Vec<String>,
+    decisions: Vec<String>,
+    notes: Vec<String>,
+    commits: Vec<String>,
+    tasks_done: Vec<String>,
+    tasks_taken: Vec<String>,
+    problems_caused: usize,
+    problems_got: usize,
+    closed: usize,
+    told: usize,
+    first: Ms,
+    last: Ms,
+    buckets: Vec<u32>,
+}
+
+impl Work {
+    fn add(&mut self, s: &State, who: &str, e: &Event) {
+        match &e.body {
+            Body::Touched { resource, action, via, .. } if action != "read" && via != "sync" => {
+                self.files.insert(short(resource));
+            }
+            Body::ContractChanged { resource, removed, added, .. } => self.api.push(format!("{}: {}", short(resource), crate::reactor::summarize_diff(removed, added))),
+            Body::DecisionRecorded { decision } => self.decisions.push(decision.title.clone()),
+            Body::MemoryStored { memory } => self.notes.push(memory.title.clone()),
+            Body::Commit { commit } => self.commits.push(commit.subject.clone()),
+            Body::TaskChanged { id, status: Some(status), .. } => {
+                let title = s.tasks.get(id).map(|t| t.title.clone()).unwrap_or(id.clone());
+                match status.as_str() {
+                    "done" => self.tasks_done.push(title),
+                    "claimed" => self.tasks_taken.push(title),
+                    _ => {}
+                }
+            }
+            Body::ConflictResolved { by, .. } if by == who => self.closed += 1,
+            Body::Notified { .. } => self.told += 1,
+            _ => {}
+        }
+    }
+
+    /// What it finished, in a few words each.
+    fn results(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.files.is_empty() {
+            let some: Vec<&str> = self.files.iter().take(3).map(String::as_str).collect();
+            out.push(format!("changed {} ({})", plural(self.files.len(), "file"), some.join(", ")));
+        }
+        out.extend(self.api.iter().take(2).map(|x| format!("changed the public API of {}", crate::reactor::clip(x, 140))));
+        for (did, what, max) in [("decided", &self.decisions, 2), ("noted", &self.notes, 2), ("committed", &self.commits, 3), ("finished", &self.tasks_done, 3)] {
+            out.extend(what.iter().take(max).map(|x| format!("{did} {}", quote(x))));
+        }
+        out
+    }
+
+    fn problems(&self) -> Option<String> {
+        let closed = if self.closed > 0 { format!(" (closed {} itself)", self.closed) } else { String::new() };
+        (self.problems_got > 0).then(|| format!("ran into {}{closed}", plural(self.problems_got, "problem")))
+    }
+}
 
 /// What happened in a period, per agent, in a form a person (or an agent asked "what was done
 /// today?") can read in ten seconds. Deterministic: counted from the log, no model involved.
 pub fn digest(engine: &Engine, p: &Value) -> Value {
     let now = now_ms();
-    let period = p.get("period").and_then(|v| v.as_str()).unwrap_or("today");
-    let since = p.get("since_ms").and_then(|v| v.as_i64()).unwrap_or_else(|| match period {
-        "hour" => now - 3600_000,
-        "day" => now - 86_400_000,
-        "week" => now - 7 * 86_400_000,
-        _ => {
-            // local midnight is the client's business; "today" here means the last 24 h capped at 12 h before now when the log is younger
-            now - 86_400_000
-        }
-    });
-    let only = p.get("agent").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let repo = p.get("repo").and_then(|v| v.as_str());
-    let all = engine.history_before(u64::MAX / 2, 50_000);
-    let evs: Vec<&Event> = all.iter().take_while(|e| e.ts >= since).map(|e| e.as_ref()).collect();
-    const BUCKETS: usize = 24;
-    let span = ((now - since).max(60_000)) as f64;
+    let period = p["period"].as_str().unwrap_or("today");
+    // ("today" is the last 24 hours: local midnight is the client's business)
+    let (length, what) = match period {
+        "hour" => (3600_000, "In the last hour"),
+        "week" => (7 * 86_400_000, "In the last 7 days"),
+        _ => (86_400_000, "In the last 24 hours"),
+    };
+    let since = p["since_ms"].as_i64().unwrap_or(now - length);
+    let (only, repo) = (p["agent"].as_str(), p["repo"].as_str());
+    let events = engine.history_before(u64::MAX / 2, 50_000);
     engine.survey(|s| {
-        let labels = display_labels(s);
-        #[derive(Default)]
-        struct A {
-            files: BTreeSet<String>,
-            api: Vec<String>,
-            decisions: Vec<String>,
-            notes: Vec<String>,
-            commits: Vec<String>,
-            tasks_done: Vec<String>,
-            tasks_taken: Vec<String>,
-            problems_caused: usize,
-            problems_got: usize,
-            closed: usize,
-            told: usize,
-            first: Ms,
-            last: Ms,
-            buckets: Vec<u32>,
-        }
-        let mut per: BTreeMap<String, A> = BTreeMap::new();
-        let mut totals: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut per: BTreeMap<String, Work> = BTreeMap::new();
         let mut elsewhere = BTreeSet::new();
-        for e in &evs {
+        for e in events.iter().take_while(|e| e.ts >= since) {
             let Some(who) = crate::history::event_agent(e) else { continue };
-            if !s.agents.contains_key(&who) || only.as_ref().map(|o| *o != who).unwrap_or(false) {
-                continue;
-            }
-            if repo.is_some() && s.agents[&who].repo.as_deref().is_some_and(|r| Some(r) != repo) {
+            let Some(agent) = s.agents.get(&who).filter(|_| only.is_none_or(|o| o == who)) else { continue };
+            if repo.is_some() && agent.repo.is_some() && agent.repo.as_deref() != repo {
                 elsewhere.insert(who);
                 continue;
             }
-            let a = per.entry(who.clone()).or_insert_with(|| A { buckets: vec![0; BUCKETS], first: e.ts, ..Default::default() });
-            a.first = a.first.min(e.ts);
-            a.last = a.last.max(e.ts);
-            let b = (((e.ts - since) as f64 / span) * BUCKETS as f64).floor().clamp(0.0, (BUCKETS - 1) as f64) as usize;
+            let w = per.entry(who.clone()).or_insert_with(|| Work { buckets: vec![0; BUCKETS], first: e.ts, ..Default::default() });
+            w.first = w.first.min(e.ts);
+            w.last = w.last.max(e.ts);
             if !matches!(e.body, Body::Notified { .. }) {
-                a.buckets[b] += 1;
+                w.buckets[bucket(e.ts, since, now)] += 1;
             }
-            match &e.body {
-                Body::Touched { resource, action, via, .. } if action != "read" && via != "sync" => {
-                    a.files.insert(short(resource));
-                }
-                Body::ContractChanged { resource, removed, added, .. } => {
-                    a.api.push(format!("{}: {}", short(resource), crate::reactor::summarize_diff(removed, added)));
-                    *totals.entry("api").or_default() += 1;
-                }
-                Body::DecisionRecorded { decision } => {
-                    a.decisions.push(decision.title.clone());
-                    *totals.entry("decisions").or_default() += 1;
-                }
-                Body::MemoryStored { memory } => a.notes.push(memory.title.clone()),
-                Body::Commit { commit } => {
-                    a.commits.push(commit.subject.clone());
-                    *totals.entry("commits").or_default() += 1;
-                }
-                Body::TaskChanged { id, status: Some(st), .. } => {
-                    let t = s.tasks.get(id).map(|t| t.title.clone()).unwrap_or(id.clone());
-                    if st == "done" {
-                        a.tasks_done.push(t);
-                        *totals.entry("tasks_done").or_default() += 1;
-                    } else if st == "claimed" {
-                        a.tasks_taken.push(t);
-                    }
-                }
-                Body::ConflictResolved { by, .. } if *by == who => a.closed += 1,
-                Body::Notified { .. } => a.told += 1,
-                _ => {}
-            }
+            w.add(s, &who, e);
         }
-        for c in s.conflicts.values().filter(|c| c.created >= since && repo.map(|r| s.concerns(r, &c.resources, &c.agents)).unwrap_or(true)) {
-            *totals.entry("problems").or_default() += 1;
-            if c.status != "open" {
-                *totals.entry("problems_handled").or_default() += 1;
-            }
+        let problems: Vec<&Conflict> = s.conflicts.values().filter(|c| c.created >= since && repo.is_none_or(|r| s.concerns(r, &c.resources, &c.agents))).collect();
+        for c in &problems {
             for (i, x) in c.agents.iter().enumerate() {
-                if let Some(a) = per.get_mut(x) {
-                    if i == 0 { a.problems_caused += 1 } else { a.problems_got += 1 }
+                if let Some(w) = per.get_mut(x) {
+                    if i == 0 { w.problems_caused += 1 } else { w.problems_got += 1 }
                 }
             }
         }
-        // the text has a line for each agent that did something of its own; the rest is counted
-        let mut rows: Vec<(Ms, Value, Option<String>)> = per
-            .into_iter()
-            .map(|(id, a)| {
-                let label = labels.get(&id).cloned().unwrap_or(id.clone());
-                let mut parts = Vec::new();
-                if !a.files.is_empty() {
-                    parts.push(format!("changed {} file{} ({})", a.files.len(), if a.files.len() == 1 { "" } else { "s" }, a.files.iter().take(3).cloned().collect::<Vec<_>>().join(", ")));
-                }
-                for x in a.api.iter().take(2) {
-                    parts.push(format!("changed the public API of {}", crate::reactor::clip(x, 140)));
-                }
-                for x in a.decisions.iter().take(2) {
-                    parts.push(format!("decided {}", crate::words::quote(x)));
-                }
-                for x in a.notes.iter().take(2) {
-                    parts.push(format!("noted {}", crate::words::quote(x)));
-                }
-                for x in a.commits.iter().take(3) {
-                    parts.push(format!("committed {}", crate::words::quote(x)));
-                }
-                for x in a.tasks_done.iter().take(3) {
-                    parts.push(format!("finished {}", crate::words::quote(x)));
-                }
-                let own = !parts.is_empty() || only.is_some();
-                if a.problems_got > 0 {
-                    parts.push(format!("ran into {} problem{}{}", a.problems_got, if a.problems_got == 1 { "" } else { "s" }, if a.closed > 0 { format!(" (closed {} itself)", a.closed) } else { String::new() }));
-                }
-                let line = if parts.is_empty() { "no significant changes".to_string() } else { parts.join("; ") };
-                let status = s.agents.get(&id).map(|x| if x.paused.is_some() { "paused".to_string() } else { x.status.clone() }).unwrap_or_default();
-                let v = json!({
-                    "agent": id, "label": label, "status": status, "summary": line,
-                    "files": a.files.len(), "api": a.api, "decisions": a.decisions, "notes": a.notes, "commits": a.commits,
-                    "tasks_done": a.tasks_done, "tasks_taken": a.tasks_taken, "problems_caused": a.problems_caused, "problems_got": a.problems_got,
-                    "closed": a.closed, "told": a.told, "first": a.first, "last": a.last, "buckets": a.buckets,
-                });
-                (a.last, v, own.then(|| format!("- {label}: {line}")))
-            })
-            .collect();
-        rows.sort_by_key(|r| std::cmp::Reverse(r.0));
-        let t = |k: &str| *totals.get(k).unwrap_or(&0);
-        let what = match period { "hour" => "In the last hour", "week" => "In the last 7 days", _ => "In the last 24 hours" };
-        let mut head = vec![format!("{} agent{} active", rows.len(), if rows.len() == 1 { "" } else { "s" })];
-        for (n, w) in [(t("commits"), "commit"), (t("api"), "API change"), (t("decisions"), "decision"), (t("tasks_done"), "finished task")] {
+
+        let sum = |n: fn(&Work) -> usize| per.values().map(n).sum::<usize>();
+        let mut head = vec![format!("{} active", plural(per.len(), "agent"))];
+        for (n, w) in [(sum(|w| w.commits.len()), "commit"), (sum(|w| w.api.len()), "API change"), (sum(|w| w.decisions.len()), "decision"), (sum(|w| w.tasks_done.len()), "finished task")] {
             if n > 0 {
-                head.push(format!("{n} {w}{}", if n == 1 { "" } else { "s" }));
+                head.push(plural(n, w));
             }
         }
-        if t("problems") > 0 {
-            head.push(format!("{} problem{} ({} handled)", t("problems"), if t("problems") == 1 { "" } else { "s" }, t("problems_handled")));
+        if !problems.is_empty() {
+            head.push(format!("{} ({} handled)", plural(problems.len(), "problem"), problems.iter().filter(|c| c.status != "open").count()));
         }
-        let lines: Vec<String> = rows.iter().filter_map(|r| r.2.clone()).collect();
-        let idle = rows.len() - lines.len();
+
+        // the text has a line for each agent that did something of its own; the rest is counted
+        let labels = display_labels(s);
+        let mut works: Vec<(String, Work)> = per.into_iter().collect();
+        works.sort_by_key(|(_, w)| std::cmp::Reverse(w.last));
+        let (mut agents, mut lines, mut idle) = (Vec::new(), Vec::new(), 0);
+        for (id, w) in works {
+            let label = labels.get(&id).cloned().unwrap_or(id.clone());
+            let mut parts = w.results();
+            let own = !parts.is_empty() || only.is_some();
+            parts.extend(w.problems());
+            let summary = if parts.is_empty() { "no significant changes".to_string() } else { parts.join("; ") };
+            if own {
+                lines.push(format!("- {label}: {summary}"));
+            } else {
+                idle += 1;
+            }
+            let status = s.agents.get(&id).map(|a| if a.paused.is_some() { "paused" } else { a.status.as_str() }).unwrap_or("");
+            agents.push(json!({
+                "agent": id, "label": label, "status": status, "summary": summary,
+                "files": w.files.len(), "api": w.api, "decisions": w.decisions, "notes": w.notes, "commits": w.commits,
+                "tasks_done": w.tasks_done, "tasks_taken": w.tasks_taken, "problems_caused": w.problems_caused, "problems_got": w.problems_got,
+                "closed": w.closed, "told": w.told, "first": w.first, "last": w.last, "buckets": w.buckets,
+            }));
+        }
         let mut lines = crate::replies::rows(lines, 15);
         if idle > 0 {
             lines.push(format!("- {idle} more changed, decided and finished nothing in this time"));
@@ -169,8 +160,14 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
             lines.push(format!("- {} more in other repositories of this workspace", elsewhere.len()));
         }
         let text = format!("{what}: {}.\n{}", head.join(", "), lines.join("\n"));
-        json!({"since": since, "now": now, "period": period, "headline": head.join(" · "), "agents": rows.into_iter().map(|r| r.1).collect::<Vec<_>>(), "text": text, "buckets": BUCKETS})
+        json!({"since": since, "now": now, "period": period, "headline": head.join(" · "), "agents": agents, "text": text, "buckets": BUCKETS})
     })
+}
+
+/// Which bar of the period a time falls into.
+fn bucket(ts: Ms, since: Ms, now: Ms) -> usize {
+    let span = (now - since).max(60_000) as f64;
+    (((ts - since) as f64 / span) * BUCKETS as f64).floor().clamp(0.0, (BUCKETS - 1) as f64) as usize
 }
 
 /// What State did for the team over the last `days`, and what it cost them in attention: the
