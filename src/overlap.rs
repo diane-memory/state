@@ -52,22 +52,25 @@ pub fn unsettled(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
     (w.dirty.iter().any(|d| d.path == rel) || edited >= w.updated && now - edited < SCAN_LAG) && edited >= committed(s, &w.path, rel)
 }
 
-/// Whether an agent's copy still holds a change to this file that the others do not have yet:
-/// the file is changed in its folder, or committed and not merged or pushed. A change already
-/// pushed or merged is everyone's on their next pull, not a second copy to reconcile.
-pub fn carries(s: &State, agent: &str, resource: &str, now: Ms) -> bool {
-    unsettled(s, agent, resource, now) || folder(s, agent, resource).and_then(|w| s.worktrees.get(w)).map(|w| w.ahead > 0 || w.unpushed > 0).unwrap_or(false)
+/// Whether an agent's copy still holds a change to this file that the others do not have yet: the
+/// file is changed in its folder, or committed and not merged or, where all are on `one_branch`,
+/// not pushed. A change already pushed or merged is everyone's on their next pull, not a second copy
+/// to reconcile.
+pub fn carries(s: &State, agent: &str, resource: &str, now: Ms, one_branch: bool) -> bool {
+    let away = |w: &Worktree| w.unpushed > 0 || w.ahead > 0 && !(one_branch && !w.upstream.is_empty());
+    unsettled(s, agent, resource, now) || folder(s, agent, resource).and_then(|w| s.worktrees.get(w)).is_some_and(away)
 }
 
 /// Whether an open overlap still stands: two folders carry a change to the file, or two sessions
 /// at work in one folder have it changed and not committed.
 pub fn overlap_stands(s: &State, c: &Conflict, now: Ms) -> bool {
     let Some(res) = c.resources.first() else { return true };
+    let one_branch = c.agents.first().is_some_and(|a| same_branch(s, a, &c.agents));
     let mut carrying = BTreeSet::new();
     let mut editing: BTreeMap<&String, usize> = BTreeMap::new();
     for a in c.agents.iter().filter_map(|a| s.agents.get(a)) {
         let Some(w) = folder(s, &a.id, res) else { continue };
-        if carries(s, &a.id, res, now) {
+        if carries(s, &a.id, res, now, one_branch) {
             carrying.insert(w);
         }
         if a.status == "active" && a.last_seen > now - 15 * 60_000 && unsettled(s, &a.id, res, now) {

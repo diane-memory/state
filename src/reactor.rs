@@ -339,7 +339,7 @@ fn overlapping(s: &State, now: Ms, agent: &String, resource: &String, file: Opti
     let mine = folder(s, agent, resource);
     let others: Vec<&String> = s.touches.get(resource).into_iter().flatten().filter(|(o, t)| {
         let recent = *o != agent && t.last_write >= now - OVERLAP_WINDOW && live(s, o);
-        let there = || if one_folder(s, agent, o, resource) { unsettled(s, o, resource, now) } else { carries(s, o, resource, now) };
+        let there = || if one_folder(s, agent, o, resource) { unsettled(s, o, resource, now) } else { carries(s, o, resource, now, same_branch(s, agent, &[o])) };
         recent && !one_party(s, agent, mine, o, folder(s, o, resource)) && !same_text(o) && there()
     }).map(|(o, _)| o).collect();
     if others.is_empty() {

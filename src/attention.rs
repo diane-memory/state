@@ -83,7 +83,8 @@ struct Item {
 
 pub fn items_in(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -> Vec<Value> {
     let desk = Desk::new(engine, s, labels);
-    let mut out: Vec<Item> = s.conflicts.values().filter(|c| c.status == "open").map(|c| desk.problem(c)).collect();
+    // (one that is only to know, as a file that copies of one branch change, asks nothing of anybody)
+    let mut out: Vec<Item> = s.conflicts.values().filter(|c| c.status == "open" && c.severity != "info").map(|c| desk.problem(c)).collect();
     for a in s.agents.values() {
         out.extend(desk.paused(a));
         out.extend(desk.unread(a));

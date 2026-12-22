@@ -470,3 +470,40 @@ fn whoever_shares_a_folder_hears_of_a_change_on_another_branch() {
     let n = s.pending("ana");
     assert!(n.iter().any(|t| t.contains("on another branch")), "{n:?}");
 }
+
+/// Everybody pushes to one long branch that is far ahead of main. A file that two copies changed is to
+/// know while one of them has not pushed, never something for the human, and over once both have.
+#[test]
+fn copies_of_one_branch_are_done_when_both_have_pushed() {
+    let t = crate::broken_test::team("one-branch", &["ana", "ben"]);
+    t.git("ana", &["checkout", "-q", "-b", "wave"]);
+    t.commit("ana", "wave");
+    t.git("ana", &["push", "-q", "-u", "origin", "wave"]);
+    t.git("ben", &["fetch", "-q"]);
+    t.git("ben", &["checkout", "-q", "wave"]);
+    let edit = |w: &str, text: &str| {
+        let file = format!("{}/lib.rs", t.dir(w));
+        std::fs::write(&file, text).unwrap();
+        t.hook(w, "PostToolUse", serde_json::json!({"tool_name": "Write", "tool_use_id": w, "tool_input": {"file_path": file, "content": ""}, "tool_response": {}}));
+        t.look(w);
+    };
+    let open = || {
+        t.engine.tick_at(crate::model::now_ms() + 60_000);
+        t.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "overlap").count())
+    };
+    let send = |w: &str| {
+        t.git(w, &["add", "-A"]);
+        t.git(w, &["commit", "-qm", &format!("lib of {w}")]);
+        t.git(w, &["pull", "-q", "--rebase", "-X", "theirs"]);
+        t.git(w, &["push", "-q"]);
+        t.look(w);
+    };
+    edit("ana", "pub fn a() {}\n");
+    edit("ben", "pub fn b() {}\n");
+    assert_eq!(open(), 1);
+    assert!(crate::attention::all_items(&t.engine).iter().all(|i| i["kind"] != "Same file on several branches"), "nothing for the human to do");
+    send("ana");
+    assert_eq!(open(), 0, "only ben still has a change of his own");
+    send("ben");
+    assert_eq!(open(), 0);
+}
