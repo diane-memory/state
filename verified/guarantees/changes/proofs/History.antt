@@ -1,0 +1,288 @@
+-- What a record says after any number of edits: exactly what changed since the first of them if
+-- nobody else touched the file, and nothing that is not so if others did.
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌, map
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Option use Option, none, some
+from RattleGenerated.Prelude use ⊤
+from Rattle.changes.types use Line
+from Rattle.changes.specs use
+    AllReported, AllSo, Alone, Away, Distinct, Edit, Folded, Folds, In, Known, Missing, Overtaken, PutBy, PutIn, Record, Reported, Same, Says,
+    So, Step, TakenBy, TakenOut, Texts, Theirs, There, lines
+from Rattle.changes.crate.proofs.Lists use in_map, in_or_not, of_map, same_text
+
+-- The texts of the lines are the lines.
+texts_lines : (name : List ℕ → List ℕ) (ls : List (List ℕ)) → Texts (lines name ls) ≡ ls
+texts_lines name [] = refl
+texts_lines name (l ∷ ls) = ap (λ r. l ∷ r) (texts_lines name ls)
+
+same_list : (ls : List (List ℕ)) → map (λ (l : List ℕ). l) ls ≡ ls
+same_list [] = refl
+same_list (l ∷ ls) = ap (λ r. l ∷ r) (same_list ls)
+
+-- What the contract of `folded` promises of lines made with `subject`, which is how
+-- `ContractChange::after` makes them, is the step the theorems below are about.
+pub exports_as : {E : Type 0} → (E → List (List ℕ)) → Option E → Option (List (List ℕ))
+exports_as g none = none
+exports_as g (some e) = some (g e)
+
+pub as_promised : {S E : Type 0} (f : S → List ℕ) (g : E → List (List ℕ)) (name : List ℕ → List ℕ)
+    (p : Record) (before after gone new : List (List ℕ)) (exports : Option E) (out : List S × List S)
+    → Folded f g (lines name p.removed) (lines name p.added) (lines name gone) (lines name new) exports out
+    → Step name p (record { before = before; after = after; gone = gone; new = new; exports = exports_as g exports })
+        (record { removed = map f out.0; added = map f out.1 })
+unfolding exports_as
+as_promised f g name p before after gone new none out h =
+    ( (subst Distinct (sym (same_list (map f out.0))) h.0.0, subst Distinct (sym (same_list (map f out.1))) h.0.1)
+    , λ l. subst (λ ls. In l ls ↔ TakenOut g (lines name p.removed) (lines name p.added) (lines name gone) (lines name new) none l) (sym (same_list (map f out.0))) (h.1 l)
+    , λ l. subst (λ ls. In l ls ↔ PutIn g (lines name p.removed) (lines name p.added) (lines name gone) (lines name new) none l) (sym (same_list (map f out.1))) (h.2 l) )
+as_promised f g name p before after gone new (some exports) out h =
+    ( (subst Distinct (sym (same_list (map f out.0))) h.0.0, subst Distinct (sym (same_list (map f out.1))) h.0.1)
+    , λ l. subst (λ ls. In l ls ↔ TakenOut g (lines name p.removed) (lines name p.added) (lines name gone) (lines name new) (some exports) l) (sym (same_list (map f out.0))) (h.1 l)
+    , λ l. subst (λ ls. In l ls ↔ PutIn g (lines name p.removed) (lines name p.added) (lines name gone) (lines name new) (some exports) l) (sym (same_list (map f out.1))) (h.2 l) )
+
+-- ---- One step, on plain lists of lines
+
+is_line : (name : List ℕ → List ℕ) (l : List ℕ) (ls : List (List ℕ)) → In l (Texts (lines name ls)) → In l ls
+is_line name l ls i = subst (λ z. In l z) (texts_lines name ls) i
+
+as_line : (name : List ℕ → List ℕ) (l : List ℕ) (ls : List (List ℕ)) → In l ls → In l (Texts (lines name ls))
+as_line name l ls i = subst (λ z. In l z) (sym (texts_lines name ls)) i
+
+-- Someone else's export, said of the lines themselves.
+overtaken : (name : List ℕ → List ℕ) (p : Record) (e : Edit) (l : List ℕ)
+    → Theirs (λ (ls : List (List ℕ)). ls) (lines name p.added) (lines name e.gone) e.exports (name l)
+    → (a : List ℕ) × In a p.added × (name a ≡ name l) × (In a e.gone → ⊥) × Missing (λ (ls : List (List ℕ)). ls) e.exports a
+overtaken name p e l t =
+    let a = of_map (λ (l : List ℕ). record { text = record { now = l }; about = record { now = name l } }) t.0 p.added t.1 in
+    ( a.0, a.1
+    , ap (λ (z : Line). z.about.now) a.2 ∙ t.2
+    , λ i. t.3 (subst (λ (z : Line). In z.text.now (Texts (lines name e.gone))) a.2 (as_line name a.0 e.gone i))
+    , subst (λ (z : Line). Missing (λ (ls : List (List ℕ)). ls) e.exports z.text.now) (sym a.2) t.4 )
+
+pub taken : (name : List ℕ → List ℕ) (p : Record) (e : Edit) (r : Record) → Step name p e r → (l : List ℕ) → In l r.removed
+    → (In l p.removed × (In l e.new → ⊥) × Away (λ (ls : List (List ℕ)). ls) e.exports l) ⊎ (In l e.gone × (In l p.added → ⊥))
+taken name p e r s l i = elim ((s.1 l).0 (subst (λ z. In l z) (sym (same_list r.removed)) i)) [
+    | inl k ↦ inl
+        ( is_line name l p.removed (subst (λ z. In z (Texts (lines name p.removed))) k.2 (in_map (λ (z : Line). z.text.now) k.0 (lines name p.removed) k.1))
+        , λ n. k.3 (as_line name l e.new n), k.4 )
+    | inr k ↦ inr (is_line name l e.gone k.0, λ a. k.1 (as_line name l p.added a))
+  ]
+
+pub taken_too : (name : List ℕ → List ℕ) (p : Record) (e : Edit) (r : Record) → Step name p e r → (l : List ℕ)
+    → (In l p.removed × (In l e.new → ⊥) × Away (λ (ls : List (List ℕ)). ls) e.exports l
+        × (Theirs (λ (ls : List (List ℕ)). ls) (lines name p.added) (lines name e.gone) e.exports (name l) → ⊥)) ⊎ (In l e.gone × (In l p.added → ⊥))
+    → In l r.removed
+taken_too name p e r s l h = subst (λ z. In l z) (same_list r.removed) ((s.1 l).1 (elim h [
+    | inl k ↦ inl
+        ( record { text = record { now = l }; about = record { now = name l } }
+        , in_map (λ (l : List ℕ). record { text = record { now = l }; about = record { now = name l } }) l p.removed k.0
+        , refl, λ n. k.1 (is_line name l e.new n), k.2, k.3 )
+    | inr k ↦ inr (as_line name l e.gone k.0, λ a. k.1 (is_line name l p.added a))
+  ]))
+
+pub put : (name : List ℕ → List ℕ) (p : Record) (e : Edit) (r : Record) → Step name p e r → (l : List ℕ)
+    → In l r.added ↔ ((In l p.added × (In l e.gone → ⊥) × There (λ (ls : List (List ℕ)). ls) e.exports l) ⊎ (In l e.new × (In l p.removed → ⊥)))
+put name p e r s l =
+    ( λ i. elim ((s.2 l).0 (subst (λ z. In l z) (sym (same_list r.added)) i)) [
+        | inl k ↦ inl (is_line name l p.added k.0, λ g. k.1 (as_line name l e.gone g), k.2)
+        | inr k ↦ inr (is_line name l e.new k.0, λ a. k.1 (as_line name l p.removed a))
+      ]
+    , λ h. subst (λ z. In l z) (same_list r.added) ((s.2 l).1 (elim h [
+        | inl k ↦ inl (as_line name l p.added k.0, λ g. k.1 (is_line name l e.gone g), k.2)
+        | inr k ↦ inr (as_line name l e.new k.0, λ a. k.1 (is_line name l p.removed a))
+      ])) )
+
+-- No line is told twice on one side.
+pub once : (name : List ℕ → List ℕ) (es : List Edit) (r : Record) → Folds name es r → Distinct r.removed × Distinct r.added
+once name [] r h = (subst Distinct (sym h.0) tt, subst Distinct (sym h.1) tt)
+once name (e ∷ earlier) r h = (subst Distinct (same_list r.removed) h.2.0.0, subst Distinct (same_list r.added) h.2.0.1)
+
+-- ---- What the log says of the file after an edit
+
+is_away : (l : List ℕ) (exports : Option (List (List ℕ))) (after : List (List ℕ)) → Says exports after → (In l after → ⊥)
+    → Away (λ (ls : List (List ℕ)). ls) exports l
+is_away l none after says n = tt
+is_away l (some e) after says n = λ i. n ((says l).0 i)
+
+is_there : (l : List ℕ) (exports : Option (List (List ℕ))) (after : List (List ℕ)) → Says exports after → In l after
+    → There (λ (ls : List (List ℕ)). ls) exports l
+is_there l none after says a = tt
+is_there l (some e) after says a = (says l).1 a
+
+not_missing : (l : List ℕ) (exports : Option (List (List ℕ))) (after : List (List ℕ)) → Says exports after → In l after
+    → Missing (λ (ls : List (List ℕ)). ls) exports l → ⊥
+not_missing l none after says a m = m
+not_missing l (some e) after says a m = m ((says l).1 a)
+
+says_too : (exports : Option (List (List ℕ))) (after : List (List ℕ)) → Known exports after → Says exports after
+says_too none after k = tt
+says_too (some e) after k = k
+
+away_from : (l : List ℕ) (exports : Option (List (List ℕ))) (after : List (List ℕ)) → Known exports after
+    → Away (λ (ls : List (List ℕ)). ls) exports l → In l after → ⊥
+away_from l none after says w a = says
+away_from l (some e) after says w a = w ((says l).1 a)
+
+there_in : (l : List ℕ) (exports : Option (List (List ℕ))) (after : List (List ℕ)) → Known exports after
+    → There (λ (ls : List (List ℕ)). ls) exports l → In l after
+there_in l none after says t = absurd says
+there_in l (some e) after says t = (says l).0 t
+
+-- ---- Nobody else changed the file
+
+-- One edit more: from the difference between `first` and what the edit found to that between
+-- `first` and what it left.
+one_more : (name : List ℕ → List ℕ) (first : List (List ℕ)) (p : Record) (e : Edit) (r : Record)
+    → Reported e → Step name p e r
+    → ((l : List ℕ) → In l p.removed ↔ (In l first × (In l e.before → ⊥)))
+    → ((l : List ℕ) → In l p.added ↔ (In l e.before × (In l first → ⊥)))
+    → ((l : List ℕ) → In l r.removed ↔ (In l first × (In l e.after → ⊥)))
+      × ((l : List ℕ) → In l r.added ↔ (In l e.after × (In l first → ⊥)))
+one_more name first p e r told s out into =
+    ( λ l.
+        ( λ i. elim (taken name p e r s l i) [
+            | inl k ↦
+                let o = (out l).0 k.0 in
+                (o.0, λ a. k.1 ((told.1 l).1 (a, o.1)))
+            | inr k ↦
+                let g = (told.0 l).0 k.0 in
+                (elim (in_or_not l first) [ inl f ↦ f | inr n ↦ absurd (k.1 ((into l).1 (g.0, n))) ], g.1)
+          ]
+        , λ h. taken_too name p e r s l (elim (in_or_not l e.before) [
+            | inl b ↦ inr ((told.0 l).1 (b, h.1), λ a. ((into l).0 a).1 h.0)
+            | inr n ↦ inl
+                ( (out l).1 (h.0, n), λ w. h.1 ((told.1 l).0 w).0, is_away l e.exports e.after told.2 h.1
+                , λ t. let o = overtaken name p e l t in
+                    elim (in_or_not o.0 e.after) [
+                      | inl a ↦ not_missing o.0 e.exports e.after told.2 a o.4
+                      | inr m ↦ o.3 ((told.0 o.0).1 (((into o.0).0 o.1).0, m))
+                    ] )
+          ]) )
+    , λ l.
+        ( λ i. elim ((put name p e r s l).0 i) [
+            | inl k ↦
+                let o = (into l).0 k.0 in
+                (elim (in_or_not l e.after) [ inl a ↦ a | inr m ↦ absurd (k.1 ((told.0 l).1 (o.0, m))) ], o.1)
+            | inr k ↦
+                let n = (told.1 l).0 k.0 in
+                (n.0, λ f. k.1 ((out l).1 (f, n.1)))
+          ]
+        , λ h. (put name p e r s l).1 (elim (in_or_not l e.before) [
+            | inl b ↦ inl ((into l).1 (b, h.1), λ g. ((told.0 l).0 g).1 h.0, is_there l e.exports e.after told.2 h.0)
+            | inr n ↦ inr ((told.1 l).1 (h.0, n), λ o. h.1 ((out l).0 o).0)
+          ]) ) )
+
+-- The record is exactly what changed: it calls removed what `first` has and `last` does not, and
+-- added what `last` has and `first` does not.
+pub adds_up : (name : List ℕ → List ℕ) (first last : List (List ℕ)) (es : List Edit) (r : Record)
+    → AllReported es → Alone first es last → Folds name es r
+    → ((l : List ℕ) → In l r.removed ↔ (In l first × (In l last → ⊥)))
+      × ((l : List ℕ) → In l r.added ↔ (In l last × (In l first → ⊥)))
+adds_up name first last [] r told alone h =
+    ( λ l. ( λ i. absurd (subst (λ z. In l z) h.0 i), λ k. absurd (k.1 ((alone l).0 k.0)) )
+    , λ l. ( λ i. absurd (subst (λ z. In l z) h.1 i), λ k. absurd (k.1 ((alone l).1 k.0)) ) )
+adds_up name first last (e ∷ earlier) r told alone h =
+    let before = adds_up name first e.before earlier h.0 told.1 alone.1 h.1 in
+    let now = one_more name first h.0 e r told.0 h.2 before.0 before.1 in
+    ( λ l. ( λ i. (((now.0 l).0 i).0, λ a. ((now.0 l).0 i).1 ((alone.0 l).1 a)), λ k. (now.0 l).1 (k.0, λ a. k.1 ((alone.0 l).0 a)) )
+    , λ l. ( λ i. ((alone.0 l).0 ((now.1 l).0 i).0, ((now.1 l).0 i).1), λ k. (now.1 l).1 ((alone.0 l).1 k.0, k.1) ) )
+
+-- So a line that was never there, or that is there again, is not told as removed; one that was
+-- there before, or that is gone again, not as added; and none as both.
+pub never_there : (name : List ℕ → List ℕ) (first last : List (List ℕ)) (es : List Edit) (r : Record)
+    → AllReported es → Alone first es last → Folds name es r
+    → (l : List ℕ) → (In l first → ⊥) ⊎ In l last → In l r.removed → ⊥
+never_there name first last es r told alone h l why i =
+    let k = ((adds_up name first last es r told alone h).0 l).0 i in
+    elim why [ inl n ↦ n k.0 | inr b ↦ k.1 b ]
+
+-- ---- Others changed it in between
+
+-- No line that is in the file after the last edit is told as removed, and none that is not in it
+-- as added; so none is told as both.
+pub nothing_false : (name : List ℕ → List ℕ) (e : Edit) (earlier : List Edit) (r : Record)
+    → So e → Folds name (e ∷ earlier) r
+    → ((l : List ℕ) → In l r.removed → In l e.after → ⊥) × ((l : List ℕ) → In l r.added → In l e.after)
+nothing_false name e earlier r so h =
+    ( λ l i a. elim (taken name h.0 e r h.2 l i) [
+        | inl k ↦ away_from l e.exports e.after so.2 k.2 a
+        | inr k ↦ so.0 l k.0 a
+      ]
+    , λ l i. elim ((put name h.0 e r h.2 l).0 i) [
+        | inl k ↦ there_in l e.exports e.after so.2 k.2
+        | inr k ↦ so.1 l k.0
+      ] )
+
+pub not_both : (name : List ℕ → List ℕ) (e : Edit) (earlier : List Edit) (r : Record)
+    → So e → Folds name (e ∷ earlier) r → (l : List ℕ) → In l r.removed → In l r.added → ⊥
+not_both name e earlier r so h l i a =
+    let n = nothing_false name e earlier r so h in n.0 l i (n.1 l a)
+
+-- A line told as removed was taken out by an edit of this author, and is in no version it left
+-- since; one told as added was put in by one, and is in every version it left since.
+pub whose_it_is : (name : List ℕ → List ℕ) (es : List Edit) (r : Record)
+    → AllSo es → Folds name es r
+    → ((l : List ℕ) → In l r.removed → TakenBy l es) × ((l : List ℕ) → In l r.added → PutBy l es)
+whose_it_is name [] r so h = (λ l i. absurd (subst (λ z. In l z) h.0 i), λ l i. absurd (subst (λ z. In l z) h.1 i))
+whose_it_is name (e ∷ earlier) r so h =
+    let before = whose_it_is name earlier h.0 so.1 h.1 in
+    let now = nothing_false name e earlier r so.0 h in
+    ( λ l i. (now.0 l i, elim (taken name h.0 e r h.2 l i) [ inl k ↦ inr (before.0 l k.0) | inr k ↦ inl k.0 ])
+    , λ l i. (now.1 l i, elim ((put name h.0 e r h.2 l).0 i) [ inl k ↦ inr (before.1 l k.0) | inr k ↦ inl k.0 ]) )
+
+-- Whether someone else took out a line of `ls` about the same export as `l`.
+search : (name : List ℕ → List ℕ) (e : Edit) (l : List ℕ) (ls : List (List ℕ))
+    → ((a : List ℕ) × In a ls × (name a ≡ name l) × (In a e.gone → ⊥) × (In a e.after → ⊥))
+      ⊎ ((a : List ℕ) → In a ls → name a ≡ name l → (In a e.gone → ⊥) → In a e.after)
+search name e l [] = inr (λ a i. absurd i)
+search name e l (x ∷ xs) = elim (search name e l xs) [
+    | inl f ↦ inl (f.0, inr f.1, f.2, f.3, f.4)
+    | inr none_later ↦ elim (in_or_not x e.after) [
+        | inl a ↦ inr (λ z i same kept. elim i [ inl is ↦ subst (λ w. In w e.after) (sym is) a | inr later ↦ none_later z later same kept ])
+        | inr m ↦ elim (in_or_not x e.gone) [
+            | inl g ↦ inr (λ z i same kept. elim i [ inl is ↦ absurd (kept (subst (λ w. In w e.gone) (sym is) g)) | inr later ↦ none_later z later same kept ])
+            | inr k ↦ elim (same_text (name x) (name l)) [
+                | inl same ↦ inl (x, inl refl, same, k, m)
+                | inr other ↦ inr (λ z i same kept. elim i [ inl is ↦ absurd (other (sym (ap name is) ∙ same)) | inr later ↦ none_later z later same kept ])
+              ]
+          ]
+      ]
+  ]
+
+-- What the author took out stays told as removed, unless the file has it again, the change itself
+-- had put it in, or someone else took out what the change had put in about the same export; and
+-- what it put in stays told as added, unless the file lost it or the change itself had taken it out.
+pub nothing_lost : (name : List ℕ → List ℕ) (p : Record) (e : Edit) (r : Record)
+    → So e → Step name p e r → (l : List ℕ)
+    → (In l p.removed ⊎ In l e.gone → In l r.removed ⊎ In l e.after ⊎ In l p.added ⊎ Overtaken name p e l)
+      × (In l p.added ⊎ In l e.new → In l r.added ⊎ (In l e.after → ⊥) ⊎ In l p.removed)
+nothing_lost name p e r so s l =
+    ( λ h. elim h [
+        | inr g ↦ elim (in_or_not l p.added) [
+            | inl a ↦ inr (inr (inl a))
+            | inr n ↦ inl (taken_too name p e r s l (inr (g, n)))
+          ]
+        | inl was ↦ elim (in_or_not l e.after) [
+            | inl a ↦ inr (inl a)
+            | inr m ↦ elim (search name e l p.added) [
+                | inl f ↦ inr (inr (inr f))
+                | inr none_did ↦ inl (taken_too name p e r s l (inl
+                    ( was, λ n. m (so.1 l n), is_away l e.exports e.after (says_too e.exports e.after so.2) m
+                    , λ t. let o = overtaken name p e l t in
+                        not_missing o.0 e.exports e.after (says_too e.exports e.after so.2) (none_did o.0 o.1 o.2 o.3) o.4 )))
+              ]
+          ]
+      ]
+    , λ h. elim (in_or_not l e.after) [
+        | inr m ↦ inr (inl m)
+        | inl a ↦ elim h [
+            | inl was ↦ inl ((put name p e r s l).1 (inl (was, λ g. so.0 l g a, is_there l e.exports e.after (says_too e.exports e.after so.2) a)))
+            | inr n ↦ elim (in_or_not l p.removed) [
+                | inl o ↦ inr (inr o)
+                | inr k ↦ inl ((put name p e r s l).1 (inr (n, k)))
+              ]
+          ]
+      ] )

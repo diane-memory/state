@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, Some, ◌++◌, ◌↔◌, ◌≡◌, ◌⊎◌, ℕ
+from std.List use map
+from Rattle.changes.types use Line
+from Rattle.changes.crate.given use folded-given, is_in-given, side-given, texts-given, those-given
+from Rattle.changes.specs use Has, Holds, In, Kept, Members, SetOf, Texts, Theirs, Those
+
+-- In each loop `done` are the lines it has seen, and its iterator has the rest.
+
+-- The set holds what was seen.
+abbrev pub texts {𝓁} : texts-given {𝓁, _}
+texts = record {
+  loop-l = λ st. (done : List Line) × (done ++ st.l-iterator ≡ st.lines.now) × SetOf (λ s. s.now) st.all (Texts done);
+}
+
+-- None of those seen is the line.
+abbrev pub is_in {𝓁} : is_in-given {𝓁, _}
+is_in = record {
+  loop-l = λ st. (done : List (List ℕ)) × (done ++ st.l-iterator ≡ st.lines.now) × (In st.line.now done → ⊥);
+}
+
+-- `out` has the lines to keep of those seen, none twice, and `have` is `out` as a set; then those
+-- of the edit too.
+abbrev pub side {𝓁} : side-given {𝓁, _}
+side = record {
+  loop-l = λ st. (done : List Line) × (done ++ st.l-iterator ≡ st.was.now)
+      × Holds (λ s. s.now) (Kept (λ s. s.now) done st.over.now st.theirs.now) st.have st.out;
+  loop-l-2 = λ st. (done : List Line) × (done ++ st.l-iterator ≡ st.edit.now)
+      × Holds (λ s. s.now) (λ l. Kept (λ s. s.now) st.was.now st.over.now st.theirs.now l ⊎ (In l (Texts done) × (Has (λ s. s.now) st.other.now l → ⊥))) st.have st.out;
+}
+
+-- `back` has the lines the edit put in, and of the change's lines seen those the file has; `lost`
+-- those the edit took out, and of those seen the ones it does not have, and `theirs` is what the
+-- ones it does not have and the edit did not take out are about.
+abbrev pub folded {𝓁} : folded-given {𝓁, _}
+folded = record {
+  loop-l = λ st. (done : List Line) × (done ++ st.l-iterator ≡ st.removed.now)
+      × Members (λ s. s.now) st.back (λ l. In l (Texts st.new.now) ⊎ (In l (Texts done) × In l st.exports.now));
+  loop-l-in-Some = λ st. (done : List Line) × (done ++ st.l-iterator ≡ st.added.now)
+      × Members (λ s. s.now) st.lost (λ l. In l (Texts st.gone.now) ⊎ (In l (Texts done) × (In l st.exports.now → ⊥)))
+      × Members (λ s. s.now) st.theirs (Theirs (λ e. e.now) done st.gone.now (Some st.exports));
+}
+
+-- Of those seen, `out` has the ones asked for.
+abbrev pub those {𝓁} : those-given {𝓁, _}
+those = record {
+  loop-l = λ st. (done : List _) × (done ++ st.l-iterator ≡ st.lines.now) × Those (λ s. s.now) done st.copy.now st.has st.out;
+}

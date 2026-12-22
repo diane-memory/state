@@ -887,6 +887,16 @@ copy or in one without that export: its code may use it. A change that was stash
   is required now. Of anything else in the change it MUST NOT be told, nor of any of it by a server
   that does not know which names the text has (the text is on another machine), and the news MUST NOT open a
   `dependency` conflict.
+- **[G-ROUTE-12]** A change adds up. When nobody else changed the file in between, a server MUST
+  call removed exactly the lines of the export surface that the file had before the author's first
+  edit and does not have after the last, and added exactly those it has after the last and did not have before
+  the first: a line that was never there, or that is there again, is not removed. When others did,
+  it MUST NOT call removed a line that the file has after the last edit, nor added one that it does not
+  have, nor either one that no edit of this author took out or put in. News of an export MUST NOT call
+  removed what the changed copy has, as far as the server knows it, nor added what it does not have or
+  what the recipient's copy has already. (Proved in Rattle, guarantee 11: `verified/guarantees/changes`,
+  theorems `adds_up`, `never_there`, `nothing_false` and `whose_it_is` for the record, `so_today` and
+  `of_your_copy` for the news.)
 - No other indirect dependent counts: an agent on a file that imports a file that imports `res`
   is not told, unless that middle file's own export surface changes.
 

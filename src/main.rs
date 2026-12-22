@@ -150,6 +150,8 @@ mod secrets_test;
 #[cfg(test)]
 mod words_test;
 #[cfg(test)]
+mod changes_test;
+#[cfg(test)]
 mod backlog_test;
 #[cfg(test)]
 mod tasks_test;

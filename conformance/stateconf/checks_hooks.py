@@ -487,7 +487,7 @@ def work_belongs_to_who_did_it(srv):
         repo.close()
 
 
-@check("G-ROUTE-5", "G-ROUTE-6", "G-ROUTE-7", profiles=("local",), needs=("shared_fs",))
+@check("G-ROUTE-5", "G-ROUTE-6", "G-ROUTE-7", "G-ROUTE-12", profiles=("local",), needs=("shared_fs",))
 def news_is_what_the_author_changed_while_it_is_true(srv):
     repo = Repo(srv, ["a", "u"])
     try:

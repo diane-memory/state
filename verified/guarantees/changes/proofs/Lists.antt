@@ -1,0 +1,284 @@
+-- Membership in lists of lines, and in the sets the code looks lines up in.
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌++◌, ◌∷◌, map
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Bool use Bool, true, false, false≢true, cond, not
+from std.Option use Option, none, some
+from RattleGenerated.Prelude use ⊤
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsTotalOrder, Less, Ordering, is_eq, text_cmp, text_eq
+from Rattle.core.specs.Lemmas.Traits.Cmp use text_total, total_on
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.std.specs.Collections.BTree use Alters, BTreeMap, IsValid, has, lookup, altered
+from Rattle.std.specs.Lemmas.Ordered use lookup-inserted
+from Rattle.changes.types use Line
+from Rattle.changes.specs use
+    Away, Distinct, Folded, Has, Holds, In, Kept, Members, Missing, PutIn, SetOf, Side, TakenOut, Texts, Theirs, There
+
+-- A test's answer is true or false, and the equation says which.
+pub answer : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+answer true = inl refl
+answer false = inr refl
+
+-- Equal texts are found equal.
+pub same_text : (a b : List ℕ) → (a ≡ b) ⊎ (a ≡ b → ⊥)
+same_text a b = elim (answer (text_eq a b)) [
+    | inl t ↦ inl ((text_eq-eq a b).0 t)
+    | inr f ↦ inr (λ e. false≢true (sym f ∙ (text_eq-eq a b).1 e))
+  ]
+
+-- A text is in a list or is not.
+pub in_or_not : (l : List ℕ) (ls : List (List ℕ)) → In l ls ⊎ (In l ls → ⊥)
+in_or_not l [] = inr (λ f. f)
+in_or_not l (x ∷ xs) = elim (same_text l x) [
+    | inl e ↦ inl (inl e)
+    | inr n ↦ elim (in_or_not l xs) [
+        | inl i ↦ inl (inr i)
+        | inr m ↦ inr (λ h. elim h [ inl e ↦ n e | inr i ↦ m i ])
+      ]
+  ]
+
+pub in_front : {A : Type 0} (l : A) (xs ys : List A) → In l xs → In l (xs ++ ys)
+in_front l [] ys i = absurd i
+in_front l (x ∷ xs) ys i = elim i [ inl e ↦ inl e | inr r ↦ inr (in_front l xs ys r) ]
+
+pub in_back : {A : Type 0} (l : A) (xs ys : List A) → In l ys → In l (xs ++ ys)
+in_back l [] ys i = i
+in_back l (x ∷ xs) ys i = inr (in_back l xs ys i)
+
+pub in_either : {A : Type 0} (l : A) (xs ys : List A) → In l (xs ++ ys) → In l xs ⊎ In l ys
+in_either l [] ys i = inr i
+in_either l (x ∷ xs) ys i = elim i [
+    | inl e ↦ inl (inl e)
+    | inr r ↦ elim (in_either l xs ys r) [ inl a ↦ inl (inr a) | inr b ↦ inr b ]
+  ]
+
+pub in_last : {A : Type 0} (l x : A) (xs : List A) → In l (xs ++ (x ∷ [])) → In l xs ⊎ (l ≡ x)
+in_last l x xs i = elim (in_either l xs (x ∷ []) i) [ inl a ↦ inl a | inr b ↦ inr (elim b [ inl e ↦ e | inr n ↦ absurd n ]) ]
+
+-- The image of a member is a member of the image, and the other way round.
+pub in_map : {A B : Type 0} (f : A → B) (x : A) (xs : List A) → In x xs → In (f x) (map f xs)
+in_map f x [] i = absurd i
+in_map f x (y ∷ ys) i = elim i [ inl e ↦ inl (ap f e) | inr r ↦ inr (in_map f x ys r) ]
+
+pub of_map : {A B : Type 0} (f : A → B) (l : B) (xs : List A) → In l (map f xs) → (x : A) × In x xs × (f x ≡ l)
+of_map f l [] i = absurd i
+of_map f l (y ∷ ys) i = elim i [
+    | inl e ↦ (y, inl refl, sym e)
+    | inr r ↦ let k = of_map f l ys r in (k.0, inr k.1, k.2)
+  ]
+
+pub map_append : {A B : Type 0} (f : A → B) (xs ys : List A) → map f (xs ++ ys) ≡ map f xs ++ map f ys
+map_append f [] ys = refl
+map_append f (x ∷ xs) ys = ap (λ r. f x ∷ r) (map_append f xs ys)
+
+-- A line that is not there yet may follow the others: still none comes twice.
+pub distinct_last : {A : Type 0} (x : A) (xs : List A) → Distinct xs → (In x xs → ⊥) → Distinct (xs ++ (x ∷ []))
+distinct_last x [] d n = (λ f. f, tt)
+distinct_last x (y ∷ ys) d n =
+    ( λ i. elim (in_last y x ys i) [ inl a ↦ d.0 a | inr e ↦ n (inl (sym e)) ]
+    , distinct_last x ys d.1 (λ i. n (inr i)) )
+
+-- One more line `w` was seen, after what `P` holds of: its text joins if `C` holds of it.
+pub text_last : (P C : List ℕ → Type 0) (done : List Line) (w : Line) (l : List ℕ)
+    → (P l ⊎ (In l (Texts (done ++ (w ∷ []))) × C l))
+      ↔ ((P l ⊎ (In l (Texts done) × C l)) ⊎ ((l ≡ w.text.now) × C w.text.now))
+text_last P C done w l =
+    let same : Texts (done ++ (w ∷ [])) ≡ Texts done ++ (w.text.now ∷ []) = map_append (λ (z : Line). z.text.now) done (w ∷ []) in
+    ( λ h. elim h [
+        | inl p ↦ inl (inl p)
+        | inr k ↦ elim (in_last l w.text.now (Texts done) (subst (λ ls. In l ls) same k.0)) [
+            | inl o ↦ inl (inr (o, k.1))
+            | inr e ↦ inr (e, subst C e k.1)
+          ]
+      ]
+    , λ h. elim h [
+        | inl o ↦ elim o [ inl p ↦ inl p | inr k ↦ inr (subst (λ ls. In l ls) (sym same) (in_front l (Texts done) (w.text.now ∷ []) k.0), k.1) ]
+        | inr k ↦ inr
+            ( subst (λ ls. In l ls) (sym same) (in_back l (Texts done) (w.text.now ∷ []) (inl k.0))
+            , subst C (sym k.0) k.1 )
+      ] )
+
+-- The same of the exports that are someone else's.
+pub theirs_last : {E : Type 0} (g : E → List (List ℕ)) (done gone : List Line) (e : E) (w : Line) (l : List ℕ)
+    → Theirs g (done ++ (w ∷ [])) gone (some e) l
+      ↔ (Theirs g done gone (some e) l ⊎ ((l ≡ w.about.now) × ((In w.text.now (Texts gone) → ⊥) × (In w.text.now (g e) → ⊥))))
+theirs_last g done gone e w l =
+    ( λ t. elim (in_last t.0 w done t.1) [
+        | inl o ↦ inl (t.0, o, t.2, t.3, t.4)
+        | inr is ↦ inr
+            ( sym t.2 ∙ ap (λ (z : Line). z.about.now) is
+            , ( subst (λ (z : Line). In z.text.now (Texts gone) → ⊥) is t.3, subst (λ (z : Line). In z.text.now (g e) → ⊥) is t.4 ) )
+      ]
+    , λ h. elim h [
+        | inl t ↦ (t.0, in_front t.0 done (w ∷ []) t.1, t.2, t.3, t.4)
+        | inr t ↦ (w, in_back w done (w ∷ []) (inl refl), sym t.0, t.1.0, t.1.1)
+      ] )
+
+-- ---- Sets of texts. `S` is a text as the code holds it, `f` its bytes, `mk` a text of these bytes.
+
+mod _ {S : Type 0} (f : S → List ℕ) (mk : List ℕ → S) (is : (l : List ℕ) → f (mk l) ≡ l) where
+  order : IsTotalOrder (λ (x y : S). text_cmp (f x) (f y))
+  order = total_on f text_total
+
+  -- What a look-up finds after `x` went in.
+  found : (old new : BTreeMap S ⊤) (x : S)
+      → Alters (λ x y. text_cmp (f x) (f y)) old new (λ k. text_cmp (f x) (f k)) (some (x, tt)) (some tt)
+      → (l : List ℕ)
+      → lookup (λ k. text_cmp l (f k)) new ≡ cond (text_eq l (f x)) (some tt) (lookup (λ k. text_cmp l (f k)) old)
+  found old new x a l =
+      let at : lookup (λ k. text_cmp (f (mk l)) (f k)) (altered (λ k. text_cmp (f x) (f k)) (some (x, tt)) (some tt) old)
+          ≡ cond (text_eq (f (mk l)) (f x)) (some tt) (lookup (λ k. text_cmp (f (mk l)) (f k)) old)
+        = lookup-inserted order x tt (mk l) old a.0.0.ascends in
+      ap (lookup (λ k. text_cmp l (f k))) a.1
+      ∙ subst (λ z. lookup (λ k. text_cmp z (f k)) (altered (λ k. text_cmp (f x) (f k)) (some (x, tt)) (some tt) old)
+          ≡ cond (text_eq z (f x)) (some tt) (lookup (λ k. text_cmp z (f k)) old)) (is l) at
+
+  -- After `x` went in, the set holds `x` and what it held.
+  pub has_inserted : (old new : BTreeMap S ⊤) (x : S)
+      → Alters (λ x y. text_cmp (f x) (f y)) old new (λ k. text_cmp (f x) (f k)) (some (x, tt)) (some tt)
+      → (l : List ℕ) → Has f new l ↔ (Has f old l ⊎ (l ≡ f x))
+  has_inserted old new x a l =
+      let at = found old new x a l in
+      elim (answer (text_eq l (f x))) [
+        | inl t ↦ (λ _. inr ((text_eq-eq l (f x)).0 t), λ _. grind_qf only (at, t))
+        | inr n ↦
+            ( λ h. inl (grind_qf only (at, n, h))
+            , λ h. elim h [
+                | inl o ↦ grind_qf only (at, n, o)
+                | inr e ↦ absurd (false≢true (sym n ∙ (text_eq-eq l (f x)).1 e)) ] )
+      ]
+
+  pub members_same : {P Q : List ℕ → Type 0} (set : BTreeMap S ⊤)
+      → Members f set P → ((l : List ℕ) → Q l ↔ P l) → Members f set Q
+  members_same set m q = (m.0, λ l. (λ h. (q l).1 ((m.1 l).0 h), λ k. (m.1 l).1 ((q l).0 k)))
+
+  -- The set holds the texts of which `P` holds, and `x` went in.
+  pub members_inserted : {P Q : List ℕ → Type 0} (old new : BTreeMap S ⊤) (x : S)
+      → Members f old P
+      → Alters (λ x y. text_cmp (f x) (f y)) old new (λ k. text_cmp (f x) (f k)) (some (x, tt)) (some tt)
+      → ((l : List ℕ) → Q l ↔ (P l ⊎ (l ≡ f x))) → Members f new Q
+  members_inserted old new x m a q =
+      ( a.0.1
+      , λ l. let h = has_inserted old new x a l in
+          ( λ n. (q l).1 (elim (h.0 n) [ inl o ↦ inl ((m.1 l).0 o) | inr e ↦ inr e ])
+          , λ k. h.1 (elim ((q l).0 k) [ inl o ↦ inl ((m.1 l).1 o) | inr e ↦ inr e ]) ) )
+
+  -- A set of the texts `ls`, and `x` went in.
+  pub set_inserted : (old new : BTreeMap S ⊤) (x : S) (ls : List (List ℕ))
+      → Alters (λ x y. text_cmp (f x) (f y)) old new (λ k. text_cmp (f x) (f k)) (some (x, tt)) (some tt)
+      → SetOf f old ls → SetOf f new (ls ++ (f x ∷ []))
+  set_inserted old new x ls a s =
+      members_inserted old new x s a (λ l.
+        ( λ i. in_last l (f x) ls i
+        , λ h. elim h [ inl o ↦ in_front l ls (f x ∷ []) o | inr e ↦ in_back l ls (f x ∷ []) (inl e) ] ))
+
+  pub carried : {P Q : List ℕ → Type 0} (have : BTreeMap S ⊤) (out : List S)
+      → Holds f P have out → ((l : List ℕ) → Q l ↔ P l) → Holds f Q have out
+  carried have out h q = (h.0, h.1, λ l. (λ i. (q l).1 ((h.2 l).0 i), λ k. (h.2 l).1 ((q l).0 k)))
+
+  -- `x` was not there: it follows the others.
+  pub joined : {P Q : List ℕ → Type 0} (old new : BTreeMap S ⊤) (out : List S) (x : S)
+      → Holds f P old out → not (has (λ k. text_cmp (f x) (f k)) old) ≡ true
+      → Alters (λ x y. text_cmp (f x) (f y)) old new (λ k. text_cmp (f x) (f k)) (some (x, tt)) (some tt)
+      → ((l : List ℕ) → Q l ↔ (P l ⊎ (l ≡ f x))) → Holds f Q new (out ++ (x ∷ []))
+  joined {Q = Q} old new out x h fresh a q =
+      let same : map f (out ++ (x ∷ [])) ≡ map f out ++ (f x ∷ []) = map_append f out (x ∷ []) in
+      let absent : In (f x) (map f out) → ⊥ = λ i. false≢true (sym (ap not ((h.0.1 (f x)).1 i)) ∙ fresh) in
+      ( subst (λ ls. SetOf f new ls) (sym same) (set_inserted old new x (map f out) a h.0)
+      , subst Distinct (sym same) (distinct_last (f x) (map f out) h.1 absent)
+      , λ l. subst (λ ls. In l ls ↔ Q l) (sym same)
+          ( λ i. (q l).1 (elim (in_last l (f x) (map f out) i) [ inl o ↦ inl ((h.2 l).0 o) | inr e ↦ inr e ])
+          , λ k. elim ((q l).0 k) [ inl o ↦ in_front l (map f out) (f x ∷ []) ((h.2 l).1 o) | inr e ↦ in_back l (map f out) (f x ∷ []) (inl e) ] ) )
+
+  -- `x` was there: it is not told twice.
+  pub known_already : {P Q : List ℕ → Type 0} (old new : BTreeMap S ⊤) (out : List S) (x : S)
+      → Holds f P old out → not (has (λ k. text_cmp (f x) (f k)) old) ≡ false
+      → Alters (λ x y. text_cmp (f x) (f y)) old new (λ k. text_cmp (f x) (f k)) (some (x, tt)) (some tt)
+      → ((l : List ℕ) → Q l ↔ (P l ⊎ (l ≡ f x))) → Holds f Q new out
+  known_already {P = P} old new out x h there a q =
+      let here : Has f old (f x) = grind_qf only (there) in
+      let p : P (f x) = (h.2 (f x)).0 ((h.0.1 (f x)).0 here) in
+      carried new out
+        ( ( a.0.1
+          , λ l. let ins = has_inserted old new x a l in
+              ( λ n. elim (ins.0 n) [ inl o ↦ (h.0.1 l).0 o | inr e ↦ subst (λ z. In z (map f out)) (sym e) ((h.0.1 (f x)).0 here) ]
+              , λ i. ins.1 (inl ((h.0.1 l).1 i)) ) )
+        , h.1, h.2 )
+        (λ l. (λ k. elim ((q l).0 k) [ inl o ↦ o | inr e ↦ subst P (sym e) p ], λ o. (q l).1 (inl o)))
+
+  -- A line is neither over nor about an export that is someone else's.
+  abbrev pub Free : (over theirs : BTreeMap S ⊤) → Line → Type 0
+  Free over theirs w = (Has f over w.text.now → ⊥) × (Has f theirs w.about.now → ⊥)
+
+  -- One more line `w` of the change was seen: it is kept unless it is over or someone else's.
+  pub kept_last : (over theirs : BTreeMap S ⊤) (done : List Line) (w : Line) (l : List ℕ)
+      → Kept f (done ++ (w ∷ [])) over theirs l
+        ↔ (Kept f done over theirs l ⊎ ((l ≡ w.text.now) × Free over theirs w))
+  kept_last over theirs done w l =
+      ( λ k. elim (in_last k.0 w done k.1) [
+          | inl o ↦ inl (k.0, o, k.2, k.3, k.4)
+          | inr e ↦
+              let text : l ≡ w.text.now = sym k.2 ∙ ap (λ (z : Line). z.text.now) e in
+              inr (text, (subst (λ z. Has f over z → ⊥) text k.3, subst (λ (z : Line). Has f theirs z.about.now → ⊥) e k.4))
+        ]
+      , λ h. elim h [
+          | inl k ↦ (k.0, in_front k.0 done (w ∷ []) k.1, k.2, k.3, k.4)
+          | inr k ↦ (w, in_back w done (w ∷ []) (inl refl), sym k.0, subst (λ z. Has f over z → ⊥) (sym k.0) k.1.0, k.1.1)
+        ] )
+
+-- What to add to `P` when a condition `C` on the new line holds, and when it does not.
+pub if_so : {P : Type 0} {Q E C : Type 0} → Q ↔ (P ⊎ (E × C)) → C → Q ↔ (P ⊎ E)
+if_so q c = (λ k. elim (q.0 k) [ inl p ↦ inl p | inr e ↦ inr e.0 ], λ h. q.1 (elim h [ inl p ↦ inl p | inr e ↦ inr (e, c) ]))
+
+pub if_not : {P : Type 0} {Q E C : Type 0} → Q ↔ (P ⊎ (E × C)) → (C → ⊥) → Q ↔ P
+if_not q n = (λ k. elim (q.0 k) [ inl p ↦ p | inr e ↦ absurd (n e.1) ], λ p. q.1 (inl p))
+
+-- And when the line is one of those `P` holds of.
+pub if_had : {P : List ℕ → Type 0} {Q C : Type 0} {l t : List ℕ} → Q ↔ (P l ⊎ ((l ≡ t) × C)) → P t → Q ↔ P l
+if_had {P = P} q p = (λ k. elim (q.0 k) [ inl o ↦ o | inr e ↦ subst P (sym e.0) p ], λ o. q.1 (inl o))
+
+-- ---- The two sides together
+
+-- With what the sets hold, the two sides are the record after the edit.
+pub assembled : {S E : Type 0} (f : S → List ℕ) (g : E → List (List ℕ)) (removed added gone new : List Line) (exports : Option E)
+    (was_removed was_added back lost theirs empty : BTreeMap S ⊤) (out : List S × List S)
+    → SetOf f was_removed (Texts removed) → SetOf f was_added (Texts added)
+    → ((l : List ℕ) → In l (Texts removed) → (Has f back l → ⊥) ↔ ((In l (Texts new) → ⊥) × Away g exports l))
+    → ((l : List ℕ) → In l (Texts added) → (Has f lost l → ⊥) ↔ ((In l (Texts gone) → ⊥) × There g exports l))
+    → ((l : List ℕ) → Has f theirs l ↔ Theirs g added gone exports l)
+    → ((l : List ℕ) → Has f empty l → ⊥)
+    → Side f removed back theirs gone was_added out.0
+    → Side f added lost empty new was_removed out.1
+    → Folded f g removed added gone new exports out
+assembled f g removed added gone new exports was_removed was_added back lost theirs empty out wr wa hb hl ht hn one two =
+    ( (one.0, two.0)
+    , λ l.
+        ( λ i. elim ((one.1 l).0 i) [
+            | inl k ↦
+                let b = (hb l (subst (λ z. In z (Texts removed)) k.2 (in_map (λ (z : Line). z.text.now) k.0 removed k.1))).0 k.3 in
+                inl (k.0, k.1, k.2, b.0, b.1, λ t. k.4 ((ht k.0.about.now).1 t))
+            | inr k ↦ inr (k.0, λ a. k.1 ((wa.1 l).1 a))
+          ]
+        , λ t. (one.1 l).1 (elim t [
+            | inl k ↦ inl
+                ( k.0, k.1, k.2
+                , (hb l (subst (λ z. In z (Texts removed)) k.2 (in_map (λ (z : Line). z.text.now) k.0 removed k.1))).1 (k.3, k.4)
+                , λ h. k.5 ((ht k.0.about.now).0 h) )
+            | inr k ↦ inr (k.0, λ h. k.1 ((wa.1 l).0 h))
+          ]) )
+    , λ l.
+        ( λ i. elim ((two.1 l).0 i) [
+            | inl k ↦
+                let there = subst (λ z. In z (Texts added)) k.2 (in_map (λ (z : Line). z.text.now) k.0 added k.1) in
+                let b = (hl l there).0 k.3 in
+                inl (there, b.0, b.1)
+            | inr k ↦ inr (k.0, λ a. k.1 ((wr.1 l).1 a))
+          ]
+        , λ t. (two.1 l).1 (elim t [
+            | inl k ↦
+                let w = of_map (λ (z : Line). z.text.now) l added k.0 in
+                inl (w.0, w.1, w.2, (hl l k.0).1 (k.1, k.2), λ h. hn w.0.about.now h)
+            | inr k ↦ inr (k.0, λ h. k.1 ((wr.1 l).0 h))
+          ]) ) )
