@@ -1,7 +1,7 @@
 //! What a line of shell does, as far as it can be seen without running it: the commands in it, the
 //! folder each runs in, the files they read and write.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One command of a line: `CI=1 npm test`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -10,6 +10,8 @@ pub struct Command {
     pub words: Vec<String>,
     /// the files its output goes to
     pub into: Vec<String>,
+    /// the folder it runs in, seen from where the line begins (`cd web && npm test`)
+    pub dir: PathBuf,
 }
 
 impl Command {
@@ -38,6 +40,11 @@ struct Reader {
     word: Option<String>,
     /// the next word is a redirection's: whether the output goes to that file
     redirects: Option<bool>,
+    /// the folder it has gone to, and the one before (`cd -`)
+    dir: PathBuf,
+    left: PathBuf,
+    /// the folders outside the brackets it is in: a `cd` between brackets ends with them
+    outside: Vec<PathBuf>,
 }
 
 impl Reader {
@@ -57,10 +64,25 @@ impl Reader {
     fn end_command(&mut self) {
         self.end_word();
         self.redirects = None;
-        let command = std::mem::take(&mut self.command);
-        if command != Command::default() {
+        let command = Command { dir: self.dir.clone(), ..std::mem::take(&mut self.command) };
+        if command.program() == "cd" {
+            let to = match command.words[1..].iter().find(|w| *w == "-" || !w.starts_with('-')).map(String::as_str) {
+                Some("-") => self.left.clone(),
+                to => self.dir.join(at_home(to.unwrap_or("~"))),
+            };
+            self.left = std::mem::replace(&mut self.dir, to);
+        }
+        if !command.words.is_empty() || !command.into.is_empty() {
             self.done.push(command);
         }
+    }
+}
+
+/// `~/shop` as the folder it is.
+fn at_home(path: &str) -> PathBuf {
+    match path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/')) {
+        Some(rest) => PathBuf::from(format!("{}{rest}", std::env::var("HOME").unwrap_or("~".into()))),
+        None => path.into(),
     }
 }
 
@@ -89,7 +111,17 @@ pub fn commands(line: &str) -> Vec<Command> {
                 r.end_word();
                 r.word().push('&');
             }
-            ';' | '\n' | '|' | '&' | '(' | ')' => r.end_command(),
+            ';' | '\n' | '|' | '&' => r.end_command(),
+            '(' => {
+                r.end_command();
+                r.outside.push(r.dir.clone());
+            }
+            ')' => {
+                r.end_command();
+                if let Some(dir) = r.outside.pop() {
+                    r.dir = dir;
+                }
+            }
             '>' | '<' => {
                 // `2>f`, `&>f`: what is redirected is no word of the command
                 if r.word.as_ref().is_some_and(|w| w.chars().all(|d| d.is_ascii_digit() || d == '&')) {
@@ -111,14 +143,20 @@ pub fn commands(line: &str) -> Vec<Command> {
     for c in r.done {
         match c.words.as_slice() {
             [_, how, inner, ..] if matches!(c.program(), "bash" | "sh" | "zsh") && how.starts_with('-') && how.contains('c') && inner != line => {
-                // (the file is named from the folder of the line, not from where `inner` goes)
-                out.extend((!c.into.is_empty()).then(|| Command { words: vec![], into: c.into.clone() }));
-                out.extend(commands(inner));
+                // (its output's file is named from the folder it is in, not from where `inner` goes)
+                out.extend((!c.into.is_empty()).then(|| Command { words: vec![], ..c.clone() }));
+                out.extend(commands(inner).into_iter().map(|i| Command { dir: c.dir.join(&i.dir), ..i }));
             }
             _ => out.push(c),
         }
     }
     out
+}
+
+/// A word as a line of shell has it: quoted, when it would be read as something else.
+pub fn quoted(word: &str) -> String {
+    let plain = !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || "-_./=:,@%+".contains(c));
+    if plain { word.into() } else { format!("'{}'", word.replace('\'', "'\\''")) }
 }
 
 /// The text without its here-documents, whose lines are data, not commands.
@@ -146,16 +184,8 @@ pub fn without_heredocs(cmd: &str) -> String {
 
 /// The commands of a text, each with the folder it runs in (`cd ../shop && npm test`).
 pub fn commands_in(text: &str, cwd: &str) -> Vec<(PathBuf, Command)> {
-    let mut dir = PathBuf::from(cwd);
-    let mut out = Vec::new();
-    for c in commands(&without_heredocs(text)) {
-        if c.program() == "cd" {
-            dir = dir.join(c.words.get(1).map(String::as_str).unwrap_or("~"));
-        } else {
-            out.push((dir.clone(), c));
-        }
-    }
-    out
+    let all = commands(&without_heredocs(text)).into_iter().filter(|c| c.program() != "cd");
+    all.map(|c| (Path::new(cwd).join(&c.dir).components().collect(), c)).collect()
 }
 
 /// Files a text of shell visibly writes: redirections, `tee`, in-place editors, `mv`/`cp`/`rm`/
@@ -271,6 +301,11 @@ mod tests {
         // from the folder it goes to, and whatever a quoted word holds
         assert_eq!(w("cd web && rm a.ts && cd /srv && rm b.ts"), vec!["/srv/b.ts", "web/a.ts"]);
         assert_eq!(w("sed -i 's/Vec<u8>/Bytes/' a.rs"), vec!["a.rs"]);
+        // a folder gone to in brackets, or by a shell of its own, is left with them
+        assert_eq!(w("(cd web && npm run build) && rm a.ts"), vec!["a.ts"]);
+        assert_eq!(w("cd srv; (cd web; rm a.ts); V=$(cd db && pwd); rm b.ts"), vec!["srv/b.ts", "srv/web/a.ts"]);
+        assert_eq!(w("bash -c 'cd web && rm a.ts' && rm b.ts"), vec!["b.ts", "web/a.ts"]);
+        assert_eq!(w("cd web && npm test; cd - && rm a.ts; cd -- db; rm b.sql"), vec!["a.ts", "db/b.sql"]);
         assert!(w("grep '>' a.ts; git commit -m 'a -> b' c.ts").is_empty());
     }
 

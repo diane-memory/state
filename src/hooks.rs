@@ -555,7 +555,8 @@ fn collect_texts<'a>(v: &'a Value, out: &mut Vec<&'a str>, depth: usize) {
 fn shell_command(input: &Value) -> Option<String> {
     match input.get("command").or_else(|| input.get("cmd")) {
         Some(Value::String(s)) => Some(s.clone()),
-        Some(Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" ")),
+        // (`["bash", "-lc", "cd web && ls"]`: each is one word)
+        Some(Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str()).map(shell::quoted).collect::<Vec<_>>().join(" ")),
         _ => None,
     }
 }

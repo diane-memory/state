@@ -814,7 +814,8 @@ fn locks_block_other_sessions_but_not_their_own_subagents() {
     let shell = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "sed -i 's/a/b/' server/migrations/0002_tenant.sql"}));
     assert!(shell.contains("\"deny\""), "{shell}");
     // (wherever it goes to do it, and whatever is between the quotes)
-    for command in ["cd server/migrations && sed -i 's/a/b/' 0002_tenant.sql", "sed -i 's/<a>/<b>/' server/migrations/0002_tenant.sql"] {
+    let there = "rm server/migrations/0002_tenant.sql";
+    for command in [json!("cd server/migrations && sed -i 's/a/b/' 0002_tenant.sql"), json!("sed -i 's/<a>/<b>/' server/migrations/0002_tenant.sql"), json!(format!("(cd web && ls) && {there}")), json!(["bash", "-lc", there])] {
         let shell = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": command}));
         assert!(shell.contains("\"deny\""), "{command}: {shell}");
     }

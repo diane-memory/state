@@ -747,7 +747,7 @@ def a_binding_claim_refuses_edits(srv):
         expect(denied(r), f"another family's write to a claimed migration was allowed: {r!r}")
         blocked = [e["body"] for e in srv.events_since(before) if e["body"]["type"] == "claim_blocked"]
         expect(blocked and blocked[0]["agent"] == B.id, f"no claim_blocked for the refused edit: {blocked}")
-        for cmd in [f"echo '-- x' > {mig}", "cd db/migrations && rm 0002_tenant.sql", f"sed -i 's/<a>/<b>/' {mig}"]:
+        for cmd in [f"echo '-- x' > {mig}", "cd db/migrations && rm 0002_tenant.sql", f"(cd web && ls); rm {mig}", f"sed -i 's/<a>/<b>/' {mig}"]:
             r = B.hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd})
             expect(denied(r), f"a shell command wrote to a claimed migration: {cmd}: {r!r}")
         for cmd in [f"grep '>' {mig}", f"cd web && touch {mig}"]:
