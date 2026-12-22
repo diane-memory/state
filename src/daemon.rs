@@ -4,7 +4,7 @@
 use crate::address;
 use serde_json::{json, Value};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -140,10 +140,9 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
     env.extend(std::env::var("STATE_DIR").ok().map(|d| ("STATE_DIR", std::fs::canonicalize(&d).map(|p| p.to_string_lossy().to_string()).unwrap_or(d))));
     let was_service = now.as_ref().is_some_and(|h| h.started_by() == "service");
     if let Some(f) = service_file().filter(|_| service) {
-        match start_service(&f, &env, &log, now.is_some(), was_service, restart) {
-            Ok(Some(said)) => return wait(None, &log, said),
-            Ok(None) => {}
-            Err(e) => return Err(e),
+        let start = if cfg!(target_os = "macos") { launchd } else { systemd };
+        if let Some(said) = start(&f, &env, &log, now.is_some(), was_service, restart)? {
+            return wait(None, &log, said);
         }
     }
     // no service manager, or none wanted: a detached process
@@ -168,22 +167,21 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
 /// In a shell without the user's session (sudo, cron) `systemctl --user` answers nobody.
 pub const OUT_OF_REACH: &str = "it runs as a login service, which this shell cannot reach: try from your own login session";
 
-/// `Ok(None)`: this machine has no service manager for a user. `running`: a daemon of this folder
-/// is there; `as_service`: it is the service.
-fn start_service(f: &PathBuf, env: &[(&str, String)], log: &std::path::Path, running: bool, as_service: bool, restart: bool) -> Result<Option<&'static str>, String> {
-    let es = exe().to_string_lossy().to_string();
+/// Writes the service's file: what it said before.
+fn write_service(f: &Path, text: &str) -> Result<Option<String>, String> {
     let was = std::fs::read_to_string(f).ok();
-    let write = |text: &str| -> Result<bool, String> {
-        std::fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
-        std::fs::write(f, text).map_err(|e| e.to_string())?;
-        Ok(was.as_deref() != Some(text))
-    };
-    if cfg!(target_os = "macos") {
-        let x = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        let vars: String = env.iter().map(|(k, v)| format!("<key>{k}</key><string>{}</string>", x(v))).collect();
-        let log = x(&log.to_string_lossy());
-        let changed = write(&format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
+    std::fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(f, text).map_err(|e| e.to_string())?;
+    Ok(was)
+}
+
+/// macOS. `running`: a daemon of this folder is there.
+fn launchd(f: &Path, env: &[(&str, String)], log: &Path, running: bool, _as_service: bool, restart: bool) -> Result<Option<&'static str>, String> {
+    let x = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let vars: String = env.iter().map(|(k, v)| format!("<key>{k}</key><string>{}</string>", x(v))).collect();
+    let log = x(&log.to_string_lossy());
+    let text = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>{LABEL}</string>
@@ -195,42 +193,50 @@ fn start_service(f: &PathBuf, env: &[(&str, String)], log: &std::path::Path, run
   <key>EnvironmentVariables</key><dict>{vars}</dict>
 </dict></plist>
 "#,
-            x(&es)
-        ))?;
-        let target = format!("gui/{}", uid());
-        if changed || !running {
-            stop_detached();
-            run(Command::new("launchctl").args(["bootout", &format!("{target}/{LABEL}")]));
-            if !run(Command::new("launchctl").args(["bootstrap", &target, &f.to_string_lossy()])) {
-                return Err("launchctl could not start the service (`state up --no-service` does without it)".into());
-            }
-        } else if restart {
-            run(Command::new("launchctl").args(["kickstart", "-k", &format!("{target}/{LABEL}")]));
+        x(&exe().to_string_lossy())
+    );
+    let changed = write_service(f, &text)?.as_ref() != Some(&text);
+    let target = format!("gui/{}", uid());
+    let ctl = |args: &[&str]| run(Command::new("launchctl").args(args));
+    if changed || !running {
+        stop_detached();
+        ctl(&["bootout", &format!("{target}/{LABEL}")]);
+        if !ctl(&["bootstrap", &target, &f.to_string_lossy()]) {
+            return Err("launchctl could not start the service (`state up --no-service` does without it)".into());
         }
-        return Ok(Some("runs in the background and starts at login (launchd)"));
+    } else if restart {
+        ctl(&["kickstart", "-k", &format!("{target}/{LABEL}")]);
     }
-    const SYSTEMD: &str = "runs in the background and starts at login (systemd)";
+    Ok(Some("runs in the background and starts at login (launchd)"))
+}
+
+/// Linux. `Ok(None)`: no service manager here for a user. `as_service`: the daemon that runs is the
+/// service.
+fn systemd(f: &Path, env: &[(&str, String)], _log: &Path, _running: bool, as_service: bool, restart: bool) -> Result<Option<&'static str>, String> {
+    const SAID: &str = "runs in the background and starts at login (systemd)";
     let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
     let vars: String = env.iter().map(|(k, v)| format!("Environment={}\n", q(&format!("{k}={v}")))).collect();
-    let changed = write(&format!("[Unit]\nDescription=State daemon\n\n[Service]\nExecStart={} serve\n{vars}Restart=always\n\n[Install]\nWantedBy=default.target\n", q(&es)))?;
+    let text = format!("[Unit]\nDescription=State daemon\n\n[Service]\nExecStart={} serve\n{vars}Restart=always\n\n[Install]\nWantedBy=default.target\n", q(&exe().to_string_lossy()));
+    let was = write_service(f, &text)?;
+    let changed = was.as_ref() != Some(&text);
     let ctl = |args: &[&str]| run(Command::new("systemctl").arg("--user").args(args));
     if ctl(&["daemon-reload"]) {
         stop_detached();
         ctl(&["enable", "state.service"]);
         if ctl(&[if restart || changed { "restart" } else { "start" }, "state.service"]) {
-            return Ok(Some(SYSTEMD));
+            return Ok(Some(SAID));
         }
         ctl(&["disable", "state.service"]);
     } else if let Some(was) = was.filter(|_| as_service) {
         let _ = std::fs::write(f, was);
-        return if restart { Err(OUT_OF_REACH.into()) } else { Ok(Some(SYSTEMD)) };
+        return if restart { Err(OUT_OF_REACH.into()) } else { Ok(Some(SAID)) };
     }
     let _ = std::fs::remove_file(f);
     Ok(None)
 }
 
 /// Until the daemon answers. A big log takes a moment to read; a process that ended will not answer.
-fn wait(mut child: Option<Child>, log: &std::path::Path, said: &str) -> Result<String, String> {
+fn wait(mut child: Option<Child>, log: &Path, said: &str) -> Result<String, String> {
     let (t0, mut told) = (Instant::now(), false);
     while t0.elapsed() < Duration::from_secs(20) {
         let ended = child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some());
