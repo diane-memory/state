@@ -227,6 +227,9 @@ Build of wave 3 (7f62502; the second contracts run with State and the ones witho
 - **Why only 3 of 6 followed the human's message:** the order cancelled the job their own prompt gave
   them, and it came beside the result of a Read. Those who refused said so: "it contradicts your
   request; if it is really from you, tell me". Not tried: orders that do not contradict the prompt.
+- **What works for that very order:** pause, wait until it has stopped, resume, wake with the order. Three
+  of three Haiku agents stopped after 5 to 6 s with nothing changed, and then did all of it: woken, an
+  agent gets the words as its prompt. Nothing had to be built; the operator's tools say it now.
 
 ## 2026-12-22: before 0.4.0, one machine at a time
 

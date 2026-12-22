@@ -66,6 +66,17 @@ How it reaches the assistant depends on what the harness offers:
 A session that never looks over the agents is a worker like any other and gets none of this, even when it reads through the operator server (`state up` gives every session both).
 `state watch` prints the same news in a terminal; see [CLI](cli.md#state-watch---until---json---every-min).
 
+## Giving an agent at work another job
+
+A message (`state_tell`) reaches an agent beside the result of its last step. Agents are wary of orders that
+arrive there: one that cancels the task you gave them yourself is followed only about half the time. When
+it has to be done, ask your assistant to stop the agent and start it again with the new order:
+
+> Stop claude in shop-ui: the discount work is cancelled. It should remove src/legacy.js instead.
+
+It pauses the agent, waits until it has stopped, resumes it and wakes it with your words, which then arrive as
+a prompt. This works for Claude Code and Codex. If the agent's own window is open in front of you, type it there.
+
 ## What it can do
 
 | Tool | Use |

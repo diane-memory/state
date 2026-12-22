@@ -66,7 +66,7 @@ fn operator_tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"resource": s("repo-relative path or id")}, "required": ["resource"]}},
         {"name": "state_watch", "description": "Wait (up to timeout_s, max 55) until something changes after version `since`, then return what changed and how many items need attention. Use in a loop to supervise without polling.",
          "inputSchema": {"type": "object", "properties": {"since": {"type": "integer"}, "timeout_s": {"type": "integer"}}, "required": ["since"]}},
-        {"name": "state_pause", "description": "Pause an agent: it is told to stop, and agents with hooks are blocked from editing until resumed. Give a reason.",
+        {"name": "state_pause", "description": "Pause an agent: it is told to stop, and agents with hooks are blocked from editing until resumed. Give a reason. To give an agent at work another job (Claude Code, Codex): pause it, wait until it has stopped, state_resume, then state_wake with the order, which reaches it as a prompt. A state_tell that contradicts its task may be ignored.",
          "inputSchema": {"type": "object", "properties": {"id": s("agent id or unique part of its name"), "reason": s("why")}, "required": ["id", "reason"]}},
         {"name": "state_resume", "description": "Resume a paused agent.",
          "inputSchema": {"type": "object", "properties": {"id": s("agent id or unique part of its name"), "reason": s("optional note")}, "required": ["id"]}},

@@ -217,7 +217,7 @@ Wait (up to timeout_s, max 55) until something changes after version `since`, th
 
 ### `state_pause`
 
-Pause an agent: it is told to stop, and agents with hooks are blocked from editing until resumed. Give a reason.
+Pause an agent: it is told to stop, and agents with hooks are blocked from editing until resumed. Give a reason. To give an agent at work another job (Claude Code, Codex): pause it, wait until it has stopped, state_resume, then state_wake with the order, which reaches it as a prompt. A state_tell that contradicts its task may be ignored.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
