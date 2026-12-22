@@ -97,7 +97,7 @@ Later rounds made the news richer and the text grew again, until agents in a rea
 they had stopped reading it. Since then a change that asks nothing of an agent is not sent to it, and
 files that others change too are one line. At a pace of one call a second (`--minutes 2 --pace 1`),
 version 0.3.0 added about 114,000 tokens per agent-hour, the build after it 144,000, and now it is
-about 57,000, with the same breaks told (120 of 121 in the labelled corpus,
+about 57,000, with the same breaks told (124 of 125 in the labelled corpus,
 `tools/lab/cases/git_news.py`).
 
 At 50 agents the same mix gives 100 lines and about 16,000 tokens per agent per hour, 1.3 of them
