@@ -428,6 +428,29 @@ fn a_link_after_an_option_is_still_the_link() {
     }
 }
 
+/// `state rpc` in the human's terminal is the human, in the folder they stand in: a path is a file
+/// of that project, and no agent appears that nobody started.
+#[test]
+fn a_freeze_from_the_terminal_is_the_humans_and_of_this_folder() {
+    let h = Home::new("freeze");
+    for repo in ["shop", "lib"] {
+        h.write(&format!("{repo}/src/a.ts"), "export const a = 1;\n");
+        for args in [&["init", "-q"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", repo]] {
+            assert!(Command::new("git").args(args).current_dir(h.dir.join(repo)).status().unwrap().success());
+        }
+    }
+    let up = said(h.cmd(&["up", "--no-service"]).current_dir(h.dir.join("shop")).output().unwrap());
+    assert_eq!(up.0, 0, "{up:?}");
+    let frozen = said(h.cmd(&["rpc", "lock.freeze", r#"{"resources": ["src/a.ts"], "reason": "release"}"#]).current_dir(h.dir.join("lib")).output().unwrap());
+    let seen: Value = serde_json::from_str(&h.run(&["rpc", "state.snapshot"]).1).unwrap();
+    h.run(&["down"]);
+    assert_eq!(frozen.0, 0, "{frozen:?}");
+    let lock = &seen["claims"][0];
+    assert!(lock["resource"].as_str().unwrap().starts_with("file:lib~"), "{lock}");
+    assert_eq!(lock["agent"], "human", "{lock}");
+    assert_eq!(seen["agents"], json!([]), "a human at a terminal is no agent");
+}
+
 /// `state up` puts the operator server into the user's settings, where an agent State woke finds
 /// it as well: it must not get the human's key.
 #[test]

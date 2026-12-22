@@ -347,7 +347,14 @@ fn main() {
                 }
                 Some(_) => {}
             }
-            let params: serde_json::Value = args.get(2).map(|p| serde_json::from_str(p).unwrap_or_else(|e| usage::stop("rpc", &format!("the parameters are not JSON ({e})")))).unwrap_or(serde_json::json!({}));
+            let mut params: serde_json::Value = args.get(2).map(|p| serde_json::from_str(p).unwrap_or_else(|e| usage::stop("rpc", &format!("the parameters are not JSON ({e})")))).unwrap_or(serde_json::json!({}));
+            // what only the human may do is asked for by the human, about the folder they stand in
+            if let Some(p) = params.as_object_mut().filter(|_| localauth::OPERATOR_ONLY.contains(&method.as_str())) {
+                p.entry("kind").or_insert("human".into());
+                if let Ok(here) = std::env::current_dir() {
+                    p.entry("cwd").or_insert(here.to_string_lossy().into());
+                }
+            }
             match client::rpc(&method, params) {
                 Ok(v) => {
                     if let Some(t) = v.get("text").and_then(|t| t.as_str()) {
