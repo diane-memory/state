@@ -112,8 +112,9 @@ pub fn problems(list: &[(&str, &str, &str)], said: &mut Vec<String>) -> Vec<Stri
                     more.push(format!(". Change: {c}"));
                 }
             }
-            // (next to a change that is spelled out, another problem's detail says it over again)
-            if let (true, Some(detail)) = (changes.is_empty(), details.first()) {
+            // a problem in other words, unless the changes say it all: "m.ts changed on branch red: …"
+            let told = |d: &str| d.split_once(": ").map_or(d, |x| x.1).split("; ").all(|part| changes.iter().any(|c| c.contains(part)));
+            if let Some(detail) = details.iter().find(|d| change(d).is_none() && !told(d)) {
                 more.push(format!(" — {detail}"));
             }
             if more.len() > 3 {
@@ -600,6 +601,13 @@ mod tests {
             let lines = super::problems(&list, &mut vec![]);
             assert_eq!(lines.len(), 1);
             assert_eq!(lines[0].matches("f() is now g()").count(), 1, "{lines:?}");
+        }
+        // it can say more: a problem is opened with what had changed by then
+        let more = ("x3", "a's change to m.ts may break d's m.ts", "m.ts changed on branch red: removed h(); f() is now g()");
+        for list in [[told, more], [more, told]] {
+            let lines = super::problems(&list, &mut vec![]);
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].contains("removed h()"), "{lines:?}");
         }
         assert_eq!(super::problems(&[seen], &mut vec![]), ["a's change to m.ts may break c's m.ts — m.ts changed on branch red: f() is now g() (x2)"]);
     }
