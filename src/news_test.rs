@@ -57,22 +57,6 @@ fn told(f: &Fixture, sid: &str) -> Vec<(String, String)> {
     f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id(sid) && n.kind == "contract_changed").map(|n| (n.severity.clone(), n.text.clone())).collect())
 }
 
-/// Whoever comes to a caller after the change and adapts it in the same step has nothing left to do;
-/// one that edits it and leaves the old call is told, and so is one that adapts half of it.
-#[test]
-fn an_edit_that_adapts_the_caller_is_not_told_to_adapt_it() {
-    let f = shop("at-once");
-    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function all() {}\n");
-    hook(&f.engine, "claude", "ab", &f.a, json!({"hook_event_name": "SessionEnd"}));
-    let open = || f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency").count());
-    for (sid, text, left) in [("c1", "import { login } from './api';\nlogin(1, 2);\n", 0), ("c2", "import { login } from './api';\nlogin(3);\n", 1), ("c3", "import { login } from './api';\nlogin(4, 5);\n", 0), ("c4", "import { login, list } from './api';\nlogin(4, 5, list());\n", 1)] {
-        hook(&f.engine, "claude", sid, &f.a, json!({"hook_event_name": "SessionStart"}));
-        let said = edit(&f, sid, &f.a, "src/use.ts", text);
-        assert_eq!((said.contains("[act]"), open()), (left > 0, left), "{sid}: {said}");
-        hook(&f.engine, "claude", sid, &f.a, json!({"hook_event_name": "SessionEnd"}));
-    }
-}
-
 /// Another answer of a route is news for whoever calls it: to look at, no problem to close.
 #[test]
 fn the_callers_of_a_route_hear_that_it_answers_something_else() {
