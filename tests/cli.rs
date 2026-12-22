@@ -232,7 +232,9 @@ fn up_works_from_every_shell_and_down_takes_it_all_back() {
     std::fs::create_dir_all(newer.parent().unwrap()).unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_state"), &newer).unwrap();
     let o = elsewhere(newer.to_str().unwrap(), &["up", "--no-service"]).output().unwrap();
-    assert!(o.status.success() && health(&h)["pid"].is_u64() && health(&h)["pid"] != pid, "{}", String::from_utf8_lossy(&o.stdout));
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && health(&h)["pid"].is_u64() && health(&h)["pid"] != pid, "{said}");
+    assert!(said.contains("restart the agents that are open now") && !out.contains("restart the agents"), "{said}");
     let (rc, out, _) = h.run(&["down", "--unwire"]);
     assert!(rc == 0 && out.contains("The daemon is stopped.") && health(&h).is_null(), "{out}");
     for (f, t) in mine {

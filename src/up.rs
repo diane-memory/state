@@ -525,6 +525,8 @@ pub fn up(args: &[String]) {
     let here = at.as_ref().map(|i| after.project(i));
     let cloud = if o.dry { o.url.clone() } else { after.workspace_for(here.as_deref()).map(|s| s.to_string()) };
 
+    let upgraded = running.as_ref().is_some_and(|h| !h.this_build());
+
     // 2. the daemon, on an address its hooks and MCP servers can find
     let daemon = if o.dry {
         match (&running, o.service) {
@@ -580,6 +582,10 @@ pub fn up(args: &[String]) {
         let deaf: Vec<&str> = wired.iter().filter(|w| !w.hears()).map(|w| w.name).collect();
         if deaf.len() < wired.len() {
             println!("Start your agents as usual; they share one state from their next step. Is it working: state status");
+            if upgraded {
+                // their MCP servers are processes of the old build, and may not say whose they are
+                println!("This is another build than before: restart the agents that are open now (claude --continue goes on where it was).");
+            }
         } else {
             println!("NO AGENT IS WIRED YET. Install one and run `state up` again, or connect any agent that speaks MCP: state mcp KIND");
         }
@@ -605,7 +611,7 @@ pub fn status() {
     line("daemon", &format!("http://{}{daemon}", address::call()));
     line("data", &crate::data_dir().display().to_string());
     let o = Opts { url: None, local: false, service: true, dry: true, operator: false, all: false };
-    say_wired(&wire_agents(&o, true), "NOT WIRED (state up adds it):");
+    say_wired(&wire_agents(&o, true), "NOT WIRED, or by an older version (state up puts it right):");
     if up {
         let v = crate::client::rpc("state.snapshot", json!({})).unwrap_or_default();
         let mut seen: Vec<(i64, String)> = v["agents"].as_array().into_iter().flatten().filter_map(|a| Some((a["last_seen"].as_i64()?, a["name"].as_str().or(a["id"].as_str())?.to_string()))).collect();
