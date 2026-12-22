@@ -20,6 +20,15 @@ fn asked(ext: &str, old: &str, new: &str) -> Vec<Ask> {
     asks(&removed, &added, &now)
 }
 
+/// An importer names an export, but of a module inside the file only the module: `git::deep::low()`.
+#[test]
+fn who_imports_a_module_inside_a_file_does_not_name_what_is_in_it() {
+    let exports = |old: &str, new: &str| asked("rs", old, new).into_iter().map(|a| (a.users.concat(), a.exports)).collect::<Vec<_>>();
+    assert_eq!(exports("pub fn low() {}", "pub fn lower() {}"), [("low".to_string(), true)]);
+    assert_eq!(exports("pub mod deep { pub fn low() {} }", "pub mod deep { pub fn lower() {} }"), [("low".to_string(), false)]);
+    assert_eq!(exports("pub mod deep { pub fn low() {} }", "pub mod deep { pub fn low(a: u8) {} }"), [("low".to_string(), false)]);
+}
+
 /// The verdict on a dependent file that imports the changed one (or only calls its routes).
 fn verdict(asks: &[Ask], text: &str, imports: bool) -> (String, String, bool) {
     let mut has = BTreeSet::new();

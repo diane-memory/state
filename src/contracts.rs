@@ -30,6 +30,8 @@ struct Line<'a> {
     /// importers give it a name of their own, or the line does not say which names it stands for
     /// (`export default …`, `export * from …`)
     unnamed: bool,
+    /// it is in a module inside the file (`inner::pub fn f`), and that module is what others import
+    inner: bool,
     /// a field of a Python class
     record: bool,
 }
@@ -56,9 +58,10 @@ fn named(s: &str) -> (&str, &str) {
 
 fn parse(line: &str) -> Line<'_> {
     let (mut l, mut owner, mut kind) = (line, None, Vec::new());
-    // a Rust module inside the file: `inner::pub fn f`
+    // `inner::pub fn f`, `a::b::pub struct S`
+    let mut inner = false;
     while let Some((_, rest)) = l.split_once("::").filter(|(m, _)| m.chars().all(word)) {
-        l = rest;
+        (l, inner) = (rest, true);
     }
     // `impl Engine: pub fn commit(…)`, `trait Store: fn get(…)`
     if let Some((of, m)) = l.split_once(": ") {
@@ -86,12 +89,17 @@ fn parse(line: &str) -> Line<'_> {
     let (name, rest) = named(l);
     let unnamed = whole || name.is_empty() || name == "default" || kind.contains(&"default") || line.starts_with("api#");
     let record = line.starts_with("class ") && rest.starts_with(':');
-    Line { owner, kind, name, rest, unnamed, record }
+    Line { owner, kind, name, rest, unnamed, inner, record }
 }
 
 impl Line<'_> {
     fn is_type(&self) -> bool {
         self.kind.iter().any(|k| TYPES.contains(k))
+    }
+
+    /// Whether who uses it has imported it by its name.
+    fn exported(&self) -> bool {
+        self.owner.is_none() && !self.inner
     }
 
     fn constructor(&self) -> bool {
@@ -313,7 +321,8 @@ pub struct Ask {
     /// Whom: a file with any of these among its `names`. None here: whoever uses the file.
     pub users: Vec<String>,
     pub what: What,
-    /// they are exports, which a file has to import; else members, which any object may have
+    /// they are exports, which a file has to import; else members, which any object may have, or in a
+    /// module inside the file, which is what importers name
     pub exports: bool,
     /// the type it is about: the changed one, or whose member changed
     pub of: Option<String>,
@@ -378,7 +387,7 @@ fn to_build(class: &str, now: &[Line], what: What) -> Vec<Ask> {
 fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
     let ask = |users: Vec<String>, what: What| vec![Ask::of(if old.unnamed { vec![] } else { users }, what)];
     // (whoever names an export has imported it; a member may be another type's)
-    let itself = |what: What| vec![Ask { exports: old.owner.is_none(), ..Ask::of(old.users(), what) }];
+    let itself = |what: What| vec![Ask { exports: old.exported(), ..Ask::of(old.users(), what) }];
     let (t, fits) = (old.name, new.as_open_as(old));
     if old.is_type() {
         let has = |k: &str| old.kind.contains(&k);
@@ -466,7 +475,7 @@ impl Change<'_> {
             _ if old.name == "impl" => vec![Ask::of(old.rest.rsplit(' ').take(1).map(|t| base(t).to_string()).collect(), What::Fit)],
             _ if old.constructor() => to_build(old.owner.unwrap_or_default().1, &self.all, What::Fit),
             _ if old.unnamed => vec![Ask::of(vec![], What::Fit)],
-            _ => vec![Ask { exports: old.owner.is_none(), ..Ask::dropped(old.name) }],
+            _ => vec![Ask { exports: old.exported(), ..Ask::dropped(old.name) }],
         }
     }
 

@@ -454,7 +454,9 @@ impl Index {
         let mut said = false;
         for (p, names) in &file.uses {
             let there = offered.get(&file_res(repo_of(res), p));
-            if there.is_some_and(|there| !names.is_disjoint(there)) {
+            // (`export { load } from './user'` takes it too)
+            let on = file.passes.get(p).into_iter().flat_map(|passes| passes.values());
+            if there.is_some_and(|there| names.iter().chain(on).any(|n| there.contains(n))) {
                 return Some(true);
             }
             if names.contains("*") && (there.is_some() || has_it(p)) || there.is_some() && names.is_empty() && !rust {
@@ -725,9 +727,10 @@ mod tests {
         assert_eq!(takes("src/all.rs", "held"), None);
         assert_eq!((takes("src/inner.rs", "held"), takes("src/inner.rs", "root")), (Some(true), None), "a glob may bring what store.rs imports");
         assert_eq!(takes("src/look.rs", "held"), None, "it does not import the file");
-        let idx = index_of("takes-ts", &[("user.ts", "export function load() {}\nexport function split() {}\n"), ("lib.ts", "export { load as get } from './user';\nexport { split } from './user';\n"), ("a.ts", "import { split } from './lib';\nget(split());\n"), ("b.ts", "import * as user from './user';\nrun(user);\n")]);
+        let idx = index_of("takes-ts", &[("user.ts", "export function load() {}\nexport function split() {}\n"), ("lib.ts", "export { load as get } from './user';\nexport { split } from './user';\n"), ("a.ts", "import { split } from './lib';\nget(split());\n"), ("b.ts", "import * as user from './user';\nrun(user);\n"), ("c.ts", "import { split } from './user';\nexport { load } from './user';\nsplit();\n")]);
         let takes = |rel: &str, n: &str| idx.takes("file:shop/user.ts", idx.get(&format!("file:shop/{rel}"), "/w").unwrap(), n);
         assert_eq!((takes("a.ts", "load"), takes("a.ts", "split"), takes("b.ts", "load")), (Some(false), Some(true), None));
+        assert_eq!(takes("c.ts", "load"), Some(true), "it hands `load` on, and imports something else for itself");
     }
 
     #[test]
