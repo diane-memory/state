@@ -594,6 +594,7 @@ fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let text = crate::briefing::briefing_sized(engine, &agent, crate::briefing::OVERVIEW_ROWS, 16_000);
     // the first line tells a new session how to work with State; whoever asks has read it
     let rest = text.split_once('\n').map(|x| x.1).unwrap_or("Nobody else is working here, and nothing is claimed, planned or decided yet.");
+    crate::company::says_alone(engine, &agent);
     let me = if agent.is_empty() { String::new() } else { format!("You are {} ({agent}).\n", engine.read(|s| s.agent_label(&agent))) };
     Ok(json!({"text": format!("{me}{rest}"), "version": engine.durable_seq()}))
 }

@@ -49,9 +49,14 @@ pub fn load(dir: &std::path::Path) -> HashMap<String, Bound> {
 
 /// Rarely: when a session starts, moves to another process or ends.
 fn save(engine: &Engine, table: &HashMap<String, Bound>) {
-    let tmp = engine.dir.join(format!("{TABLE}.tmp"));
-    if serde_json::to_vec(table).ok().and_then(|b| std::fs::write(&tmp, b).ok()).is_some() {
-        let _ = std::fs::rename(&tmp, engine.dir.join(TABLE));
+    keep(&engine.dir.join(TABLE), table);
+}
+
+/// Something small that outlives the daemon, written whole or not at all.
+pub fn keep(path: &std::path::Path, what: &impl serde::Serialize) {
+    let tmp = path.with_extension("json.tmp");
+    if serde_json::to_vec(what).ok().and_then(|b| std::fs::write(&tmp, b).ok()).is_some() {
+        let _ = std::fs::rename(&tmp, path);
     }
 }
 

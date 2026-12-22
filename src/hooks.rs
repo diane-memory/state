@@ -271,6 +271,7 @@ impl Step<'_> {
         }
         // a subagent handing its result back is done (Claude Code sends no SubagentStop for it)
         if self.is_sub && self.tool == "SubagentHandback" {
+            crate::company::briefed(engine, &self.agent, false);
             bodies.push(self.turns("ended"));
         }
         if std::env::var("STATE_DEBUG").is_ok() {
@@ -293,6 +294,7 @@ impl Step<'_> {
         } else if self.is_sub {
             // the subagent finished its job: it will not act again
             bodies.push(self.turns("ended"));
+            crate::company::briefed(self.engine, &self.agent, false);
         }
         self.record(bodies);
         let transcript = text(self.payload, "transcript_path");
@@ -303,11 +305,8 @@ impl Step<'_> {
     }
 
     fn session_ends(&self, mut bodies: Vec<Body>) -> String {
-        {
-            let mut live = self.engine.live.lock().unwrap();
-            live.plans.remove(&self.agent);
-            live.alone.remove(&self.agent);
-        }
+        self.engine.live.lock().unwrap().plans.remove(&self.agent);
+        crate::company::briefed(self.engine, &self.agent, false);
         bodies.push(self.turns("ended"));
         self.record(bodies);
         String::new()

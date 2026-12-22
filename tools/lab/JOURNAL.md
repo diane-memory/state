@@ -212,13 +212,18 @@ Build of wave 3 (7f62502; the second contracts run with State and the ones witho
 - **Now:** a session that starts alone in its repository hears just that, and hears in one line when
   another comes. Live, once: the second agent began after 7.8 s, the first said what it was changing
   4 s later, which none of the 12 lone ones did. The dollars of the three arms are within their spread.
-- **What it nearly broke:** four reviewers with skeptics found nine ways in which the first version was
-  wrong, all repaired. It hid from the session that merges finished branches that one breaks the
-  other (git merges them cleanly); it said "nothing to lock" above another repository's lock on the
-  shared database; a restart of the daemon lost the promise "you will hear when that changes".
-- **Found on the way, older:** an edit that brings a caller in line with a changed API was told, with
-  that very edit, "[act] update it to match". And the third session of a relay did not hear what the
-  first was asked when that was one line. Both repaired.
+- **What it nearly broke:** four reviewers with skeptics, then two more on the repairs. The first version
+  hid from the session that merges finished branches that one breaks the other (git merges them
+  cleanly); it said "nothing to lock" above another repository's lock on the shared database; a restart
+  of the daemon lost the promise "you will hear when that changes". Repaired, each with a test.
+- **Found on the way, older:** the third session of a relay did not hear what the first was asked when
+  that was one line. Repaired.
+- **Tried and taken back:** an edit that brings a caller in line with a changed API is told, with that
+  very edit, "[act] update it to match". The cure withdrew the line when the file matched, and the
+  second look found three ways in which an agent then never heard of a real break. A needless line is
+  better than a missing one.
+- **Known and left:** a session opened in the folder above some repositories edits files in one of them:
+  State does not put those edits down to it, and a session in that repository is told that it is alone.
 - **Why only 3 of 6 followed the human's message:** the order cancelled the job their own prompt gave
   them, and it came beside the result of a Read. Those who refused said so: "it contradicts your
   request; if it is really from you, tell me". Not tried: orders that do not contradict the prompt.

@@ -248,6 +248,9 @@ fn a_machine_whose_token_stopped_says_it_is_cut_off() {
     until("the refusal to be noticed", || f.cut_off().is_some());
     let text = sync();
     assert!(text.contains("no longer accepts this machine's token") && !text.contains("No new changes"), "{text}");
+    // who works there is not known
+    let brief = hook(&e, &here, "SessionStart", json!({}));
+    assert!(brief.contains("[state] Shared workspace") && !brief.contains("No other agent works"), "{brief}");
     let told = |event: &str| hook(&e, &here, event, json!({"prompt": "go on"})).contains("no longer accepts");
     assert_eq!((told("UserPromptSubmit"), told("UserPromptSubmit")), (true, false), "said once per quiet period");
     assert!(f.queued() > 0, "what it did waits");

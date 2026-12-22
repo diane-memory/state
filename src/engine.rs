@@ -371,7 +371,7 @@ impl Engine {
         let (traces_tx, traces_rx) = mpsc::sync_channel::<TraceRow>(20_000);
         let (snapshot_tx, snapshot_rx) = mpsc::sync_channel::<()>(1);
         let engine = Arc::new(Engine {
-            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: crate::company::first_ones(&state), ..Default::default() }),
+            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: if remote { HashSet::new() } else { crate::company::load(dir, &state) }, ..Default::default() }),
             inner: Mutex::new(Inner::new(log, state, replayed)),
             copy: Mutex::new((None, 0)),
             past: Mutex::new(None),

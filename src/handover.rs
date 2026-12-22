@@ -10,6 +10,9 @@ use crate::words::{name, quote_to};
 const RECENT: Ms = 24 * 3_600_000;
 const OLD: Ms = 7 * 24 * 3_600_000;
 
+/// A goal shorter than this may be no more than "continue the work in this repository".
+const SAYS_LITTLE: usize = 50;
+
 /// How much of a human's prompt is kept beyond the goal.
 const WORDS: usize = 700;
 
@@ -94,11 +97,11 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
         // told only to "go on", it went on with what an earlier session was asked: without those
         // words the third session undoes what the human wanted as a mistake
         out.push(format!("- the human asked this of {} {}, and has said nothing different here since: {}", st.agent_label(&a.id), ago(now - a.last_seen), words(a)));
-    } else if last.intention.as_ref().is_some_and(|i| i.source == "prompt" && i.text.chars().count() < 60) {
+    } else if last.intention.as_ref().is_some_and(|i| i.source == "prompt" && i.text.chars().count() < SAYS_LITTLE) {
         // the same where the job was one line, which the goal holds alone. ("Continue the work in this
         // repository" says nothing; whether a prompt does is not for State to tell, but it is short)
-        let earlier = before.iter().filter(|a| a.last_seen <= last.last_seen && worked(a)).filter_map(|a| Some((a, &a.intention.as_ref()?.text)));
-        out.extend(earlier.into_iter().find(|(_, job)| !job.is_empty() && **job != goal).map(|(a, job)| format!("- before it, {} was on: {}", st.agent_label(&a.id), quote_to(job, 240))));
+        let earlier = before.iter().filter(|a| a.last_seen <= last.last_seen && a.last_seen >= now - RECENT && worked(a)).filter_map(|a| Some((a, &a.intention.as_ref()?.text)));
+        out.extend(earlier.into_iter().find(|(_, job)| job.chars().count() >= SAYS_LITTLE).map(|(a, job)| format!("- before it, {} was on ({}): {}", st.agent_label(&a.id), ago(now - a.last_seen), quote_to(job, 240))));
     }
     if !plan.is_empty() {
         out.push(plan);
@@ -115,11 +118,8 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
 /// decided or hold. Short, since a session may start many.
 pub fn for_a_subagent(engine: &Engine, id: &str, met: Option<&Agent>) -> String {
     const ROWS: usize = 5;
-    // (its lead may wait for it all the while others come)
-    let alone = engine.read(|st| st.agents.get(id).or(met).is_some_and(|me| crate::company::others(st, me).next().is_none()));
-    crate::company::briefed(engine, id, alone);
-    engine.read(|st| {
-        let Some(me) = st.agents.get(id).or(met) else { return String::new() };
+    let (text, alone) = engine.read(|st| {
+        let Some(me) = st.agents.get(id).or(met) else { return (String::new(), false) };
         let here = |resources: &[String], agents: &[&String]| st.concerns(me.repo.as_deref().unwrap_or(""), resources, agents.iter().copied());
         let mut parts = Vec::new();
         let mut section = |title: &str, lines: Vec<String>| {
@@ -136,8 +136,11 @@ pub fn for_a_subagent(engine: &Engine, id: &str, met: Option<&Agent>) -> String 
         section("Other sessions at work", others.iter().map(|a| format!("- {}{}{}", st.agent_label(&a.id), if a.worktree.is_some() && a.worktree == me.worktree { " in this same folder" } else { "" }, a.intention.as_ref().filter(|i| !i.text.is_empty()).map(|i| format!(": {}", quote_to(&i.text, 100))).unwrap_or_default())).collect());
         section("Locked by others", st.claims.values().filter(|c| !st.same_family(&c.agent, id) && (!c.resource.starts_with("file:") || here(std::slice::from_ref(&c.resource), &[]))).map(|c| format!("- {} by {}", short_to(&c.resource, 160), st.agent_label(&c.agent))).collect());
         if parts.is_empty() {
-            return String::new();
+            return (String::new(), others.is_empty());
         }
-        format!("[state] You are {}. Several agents share this project through the state_* tools.\n{}", if st.agents.contains_key(id) { st.agent_label(id) } else { me.name.clone() }, parts.join("\n"))
-    })
+        (format!("[state] You are {}. Several agents share this project through the state_* tools.\n{}", if st.agents.contains_key(id) { st.agent_label(id) } else { me.name.clone() }, parts.join("\n")), others.is_empty())
+    });
+    // (its lead may wait for it all the while others come)
+    crate::company::briefed(engine, id, alone);
+    text
 }

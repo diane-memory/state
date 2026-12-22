@@ -295,7 +295,7 @@ fn the_third_of_a_relay_hears_what_the_first_was_on() {
     let e = &f.engine;
     hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "SessionEnd"}));
     let file = std::path::Path::new(&f.a).join("server/tax.ts");
-    for (sid, job) in [("one", "Add tenants to login and update every caller, page by page"), ("two", "Continue the work in this repository.")] {
+    for (sid, job) in [("one", "Add tenants to login and update every caller, page by page"), ("two", "Continue the work in this repository."), ("again", "Go on, please")] {
         begin(e, sid, &f.a, sid, job);
         std::fs::write(&file, format!("export const by = '{sid}';\n")).unwrap();
         step(e, sid, &f.a, sid, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": file}}));
@@ -303,7 +303,7 @@ fn the_third_of_a_relay_hears_what_the_first_was_on() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let (_, brief) = begin(e, "three", &f.a, "three", "Continue");
-    assert!(brief.contains("it was on: \\\"Continue the work in this repository.\\\"") && brief.contains("was on: \\\"Add tenants to login and update every caller, page by page\\\""), "{brief}");
+    assert!(brief.contains("it was on: \\\"Go on, please\\\"") && brief.contains("was on (just now): \\\"Add tenants to login and update every caller, page by page\\\"") && !brief.contains("Continue the work"), "{brief}");
 }
 
 /// A lead that had its subagents write did the work all the same: whoever only looked around after

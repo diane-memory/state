@@ -27,21 +27,31 @@ pub fn others<'a>(s: &'a State, me: &'a Agent) -> impl Iterator<Item = &'a Agent
 pub fn says_alone(engine: &Engine, agent: &str) -> bool {
     let alone = engine.cut_off().is_none() && engine.read(|s| s.agents.get(agent).is_some_and(|me| others(s, me).next().is_none()));
     if alone {
-        engine.live.lock().unwrap().alone.insert(agent.to_string());
+        briefed(engine, agent, true);
     }
     alone
 }
 
-/// A session was just told whether it works alone.
-pub fn briefed(engine: &Engine, agent: &str, alone: bool) {
+/// The agent was just told whether it works alone, or is gone. True: that is new.
+pub fn briefed(engine: &Engine, agent: &str, alone: bool) -> bool {
+    // (a session that was killed says no goodbye)
+    let told: Vec<String> = if alone { engine.live.lock().unwrap().alone.iter().cloned().collect() } else { vec![] };
+    let over = engine.read(|s| told.into_iter().filter(|a| s.agents.get(a).is_some_and(|a| a.status == "ended")).collect::<Vec<_>>());
     let mut live = engine.live.lock().unwrap();
-    if alone { live.alone.insert(agent.to_string()) } else { live.alone.remove(agent) };
+    live.alone.retain(|a| !over.contains(a));
+    let new = if alone { live.alone.insert(agent.to_string()) } else { live.alone.remove(agent) };
+    if new && !engine.remote {
+        crate::callers::keep(&engine.dir.join(TOLD), &live.alone);
+    }
+    new
 }
 
-/// Who may have been told that it works alone before the daemon stopped, which is not kept: who was
-/// there before the others.
-pub fn first_ones(s: &State) -> HashSet<String> {
-    s.active_agents().filter(|a| !a.is_subagent() && others(s, a).all(|o| o.first_seen > a.first_seen)).map(|a| a.id.clone()).collect()
+const TOLD: &str = "alone.json";
+
+/// Those who were told so before the daemon stopped and have not heard otherwise.
+pub fn load(dir: &Path, s: &State) -> HashSet<String> {
+    let told: HashSet<String> = std::fs::read(dir.join(TOLD)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    told.into_iter().filter(|a| s.agents.get(a).is_some_and(|a| a.status != "ended")).collect()
 }
 
 /// For an agent that was told it works alone, once: who works there too now, and what that asks of
@@ -53,9 +63,12 @@ pub fn arrived(engine: &Engine, agent: &str) -> Option<String> {
     let (first, more) = engine.read(|s| {
         let goal = |a: &'_ Agent| a.intention.as_ref().map(|i| i.text.clone()).filter(|t| !t.is_empty());
         let busy = |a: &Agent| a.writes > 0 || goal(a).is_some() || a.status == "active" && a.last_seen > a.first_seen || s.claims.values().any(|c| c.agent == a.id);
-        // (the lead stands for its subagents, those that are done included)
-        let at_work = |a: &&Agent| !a.is_subagent() && s.agents.values().any(|x| s.same_family(&x.id, &a.id) && busy(x));
-        let mut found: Vec<&Agent> = others(s, s.agents.get(agent)?).filter(at_work).collect();
+        let me = s.agents.get(agent)?;
+        // (the lead stands for its subagents, those that are done included; a subagent, which is soon
+        // done itself, needs to know of those that are at work right now)
+        let now = |a: &Agent| !me.is_subagent() || a.status == "active";
+        let at_work = |a: &&Agent| !a.is_subagent() && now(a) && s.agents.values().any(|x| s.same_family(&x.id, &a.id) && busy(x));
+        let mut found: Vec<&Agent> = others(s, me).filter(at_work).collect();
         found.sort_by_key(|a| std::cmp::Reverse((a.last_seen, &a.id)));
         let first = found.first()?;
         let on = first.branch.as_ref().map(|b| format!(" on {}", name(b, 100))).unwrap_or_default();
@@ -63,7 +76,7 @@ pub fn arrived(engine: &Engine, agent: &str) -> Option<String> {
         Some((format!("{}{on}{what}", s.agent_label(&first.id)), found.len() - 1))
     })?;
     // (of two steps at once, one says it)
-    if !engine.live.lock().unwrap().alone.remove(agent) {
+    if !briefed(engine, agent, false) {
         return None;
     }
     let work = if more == 0 { format!("{first} works") } else { format!("{first} and {more} more work") };

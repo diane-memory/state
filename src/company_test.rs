@@ -37,7 +37,7 @@ fn who_works_alone_is_asked_for_nothing_that_only_others_need() {
     let f = fixture("alone-quiet");
     let e = Engine::open(&f._tmp.join("alone")).unwrap();
     let brief = start(&e, "one", &f.a);
-    assert!(brief.contains(ALONE) && brief.contains("state_decide") && brief.contains("state_remember"), "{brief}");
+    assert!(brief.contains(ALONE) && ["state_decide", "state_remember", "other repositories use too", "state_claim"].iter().all(|w| brief.contains(w)), "{brief}");
     assert!(!["state_sync", "state_intend", "in parallel"].iter().any(|w| brief.contains(w)), "{brief}");
     prompt(&e, "one", &f.a, "Add tenants to login");
     assert!(call(&e, "one", "state_sync", "state.sync", json!({})).starts_with("No new changes affecting you: no other agent"));
@@ -154,6 +154,15 @@ fn the_subagents_of_a_lone_session_hear_that_another_came() {
     prompt(&e, "two", &f.u, "Rename the form");
     assert!(sub("PostToolUse").contains(CAME) && !sub("PostToolUse").contains(CAME));
     assert!(step(&e, "one", &f.a).contains(CAME));
+    // one that starts while the other waits for its human hears of it when that goes on
+    let sub = |event: &str| hook(&e, "claude", "one", &f.a, json!({"hook_event_name": event, "agent_id": "sub2", "agent_type": "coder", "tool_name": "Read", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}));
+    hook(&e, "claude", "two", &f.u, json!({"hook_event_name": "Stop"}));
+    assert!(!sub("SubagentStart").contains("claude · u") && !sub("PostToolUse").contains(CAME));
+    prompt(&e, "two", &f.u, "And the tests");
+    assert!(sub("PostToolUse").contains(CAME) && !sub("PostToolUse").contains(CAME));
+    // and one that starts while it works is told at once
+    let start = hook(&e, "claude", "one", &f.a, json!({"hook_event_name": "SubagentStart", "agent_id": "sub3", "agent_type": "coder"}));
+    assert!(start.contains("Other sessions at work"), "{start}");
 }
 
 /// "No other agent works here now" is said in an answer too, to agents that never had a briefing or
@@ -166,6 +175,10 @@ fn who_is_told_so_in_an_answer_hears_it_too() {
     assert!(!start(&e, "one", &f.a).contains(ALONE));
     end(&e, "zero", &f.u);
     let sync = || call(&e, "one", "state_sync", "state.sync", json!({}));
+    assert!(call(&e, "one", "state_overview", "state.overview", json!({})).contains("Nobody else is working here"));
+    prompt(&e, "aside", &f.u, "Look around");
+    assert!(step(&e, "one", &f.a).contains(CAME));
+    end(&e, "aside", &f.u);
     assert!(sync().contains("no other agent works here now"));
     prompt(&e, "two", &f.u, "Rename the form");
     // (asking for something else in between does not use it up)
@@ -194,6 +207,9 @@ fn who_works_alone_hears_of_others_after_a_restart_too() {
         prompt(&e, "two", &f.u, "Rename the form, please");
         assert!(step(&e, "one", &f.a).contains(CAME), "{name}");
         assert!(!step(&e, "one", &f.a).contains(CAME) && !step(&e, "two", &f.u).contains(CAME), "{name}");
+        drop(e);
+        let e = Engine::open(&dir).unwrap();
+        assert!(!step(&e, "one", &f.a).contains(CAME), "{name}: it knows");
     }
 }
 
