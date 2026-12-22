@@ -280,9 +280,7 @@ pub fn runs(engine: &Engine, at: &GitInfo, had: &[Run], head: &str, clean: bool,
                 continue;
             }
         }
-        // again as before is no news: the first time says since when
-        let again = |r: &Run| r.ok == run.ok && r.command == run.command && if r.ok { !run.open && r.commit == run.commit && r.open == run.open && r.mends == run.mends } else { same(r, &run) && engine.read(|s| mended(s, &at.repo, r).is_none()) };
-        if runs.iter().any(again) {
+        if runs.iter().any(|r| engine.read(|s| again(s, &at.repo, r, &run))) {
             continue;
         }
         runs.retain(|r| r.ts > run.ts - OVERLAP_WINDOW && !(r.ok && run.ok && r.command == run.command && (r.open || r.mends.is_empty())));
@@ -290,6 +288,14 @@ pub fn runs(engine: &Engine, at: &GitInfo, had: &[Run], head: &str, clean: bool,
         keep_last(&mut runs);
     }
     runs
+}
+
+/// Whether `run` went as `before` did, which is no news: the first time says since when.
+fn again(s: &State, repo: &str, before: &Run, run: &Run) -> bool {
+    if before.ok != run.ok || before.command != run.command {
+        return false;
+    }
+    if run.ok { !run.open && !before.open && before.commit == run.commit && before.mends == run.mends } else { same(before, run) && mended(s, repo, before).is_none() }
 }
 
 fn keep_last(runs: &mut Vec<Run>) {
@@ -376,6 +382,41 @@ pub fn also_on_it(s: &State, agent: &str, text: &str) -> Vec<String> {
     commits.into_iter().filter_map(|c| Some(format!("commit {}: {}", short(c), on_it(s, agent, c)?))).collect()
 }
 
+/// What an agent was told of a break already: "told" that it is there, "met" it itself, "passed".
+struct Heard<'a> {
+    engine: &'a Engine,
+    agent: &'a str,
+}
+
+impl Heard<'_> {
+    fn key(&self, what: &str, f: &Run) -> String {
+        format!("{}\u{1}{what}\u{1}{}\u{1}{}", self.agent, f.commit, program(&f.command))
+    }
+
+    fn was(&self, what: &str, f: &Run) -> bool {
+        self.engine.live.lock().unwrap().warned.contains_key(&self.key(what, f))
+    }
+
+    fn now(&self, what: &str, f: &Run) {
+        self.engine.live.lock().unwrap().warned.insert(self.key(what, f), now_ms());
+    }
+}
+
+/// A failed command as it may stand in a text. (What stayed on its machine is a fingerprint: `sealed`.)
+fn spoken(command: &str) -> String {
+    let words: Vec<&str> = command.split(' ').map(|w| if w.starts_with('#') { "…" } else { w }).collect();
+    quote_to(&words.join(" "), 100)
+}
+
+impl Broken {
+    /// "`cargo test` failed at commit 1a2b3c4, which you have, for ben 5 min ago, …"
+    fn told(&self) -> String {
+        let f = &self.run;
+        let error = if f.error.is_empty() || f.error.starts_with('#') { String::new() } else { format!(": {}", quote_to(&f.error, 160)) };
+        format!("{} failed at commit {}, which you have, for {} {}, with nothing uncommitted{error}.", spoken(&f.command), short(&f.commit), few(&self.by), ago(now_ms() - self.since))
+    }
+}
+
 /// What an agent whose folder is `at` has not heard yet of the broken commits its HEAD has: one
 /// line for a break, and one when it passed again if the agent met it itself. `ran`: the test or
 /// build that this step was.
@@ -387,28 +428,19 @@ pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -
         return None;
     }
     let all = engine.read(|s| seen_by(s, &at.repo, agent, now_ms(), &broken));
-    let key = |what: &str, f: &Run| format!("{agent}\u{1}{what}\u{1}{}\u{1}{}", f.commit, program(&f.command));
-    let was = |what: &str, f: &Run| engine.live.lock().unwrap().warned.contains_key(&key(what, f));
-    let now = |what: &str, f: &Run| {
-        engine.live.lock().unwrap().warned.insert(key(what, f), now_ms());
-    };
+    let heard = Heard { engine, agent };
     let failed = ran.filter(|o| !o.ok);
     let mut open: Vec<&Run> = Vec::new();
     let mut said = Vec::new();
     for b in &all {
         let f = &b.run;
-        // (what stayed on its machine: `sealed`)
-        let words: Vec<&str> = f.command.split(' ').map(|w| if w.starts_with('#') { "…" } else { w }).collect();
-        let (command, commit) = (quote_to(&words.join(" "), 100), short(&f.commit));
-        let error = if f.error.is_empty() || f.error.starts_with('#') { String::new() } else { format!(": {}", quote_to(&f.error, 160)) };
-        let failure = format!("{command} failed at commit {commit}, which you have, for {} {}, with nothing uncommitted{error}.", few(&b.by), ago(now_ms() - b.since));
         if let Some((there, passed)) = &b.passed {
             let again = failed.is_some_and(|o| !o.error.is_empty() && o.error == f.error);
-            let met = b.mine || was("met", f) || again;
-            if met && !was("passed", f) && have([there.as_str()].into()).is_empty() {
-                now("passed", f);
-                let known = b.mine || was("told", f);
-                said.push(if known { format!("{command}, which failed at commit {commit}, {passed}.") } else { format!("{failure} It {passed}.") });
+            let met = b.mine || heard.was("met", f) || again;
+            if met && !heard.was("passed", f) && have([there.as_str()].into()).is_empty() {
+                heard.now("passed", f);
+                let known = b.mine || heard.was("told", f);
+                said.push(if known { format!("{}, which failed at commit {}, {passed}.", spoken(&f.command), short(&f.commit)) } else { format!("{} It {passed}.", b.told()) });
             }
             continue;
         }
@@ -417,16 +449,16 @@ pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -
         if open.iter().any(|o| program(&o.command) == program(&f.command) && !apart(o, f)) {
             continue;
         }
-        if !b.mine && !was("told", f) {
+        if !b.mine && !heard.was("told", f) {
             if b.maybe.iter().any(|c| !reached(engine, &at.root, c, [f.commit.as_str()].into()).is_empty()) {
                 continue;
             }
-            now("told", f);
-            let nobody = || format!(" Nobody has said they are on it; naming {commit} in state_intend says that you are.");
-            said.push(format!("{failure}{}", if b.hand.is_empty() { nobody() } else { b.hand.clone() }));
+            heard.now("told", f);
+            let nobody = || format!(" Nobody has said they are on it; naming {} in state_intend says that you are.", short(&f.commit));
+            said.push(format!("{}{}", b.told(), if b.hand.is_empty() { nobody() } else { b.hand.clone() }));
         }
         if failed.is_some_and(|o| program(&o.command) == program(&f.command)) {
-            now("met", f);
+            heard.now("met", f);
         }
         open.push(f);
     }
