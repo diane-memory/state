@@ -64,11 +64,12 @@ fn js_exports(content: &str) -> BTreeSet<String> {
     let mut i = 0;
     while i < lines.len() {
         let t = lines[i].trim_start();
-        let starts = |what: &[&str]| what.iter().any(|p| t.starts_with(p));
-        let (line, read) = if !t.starts_with("export ") {
+        if !t.starts_with("export ") {
             i += 1;
             continue;
-        } else if starts(&["export interface ", "export type ", "export enum ", "export declare ", "export const enum "]) {
+        }
+        let starts = |what: &[&str]| what.iter().any(|p| t.starts_with(p));
+        let (line, read) = if starts(&["export interface ", "export type ", "export enum ", "export declare ", "export const enum "]) {
             js_block(&lines[i..])
         } else if starts(&["export class ", "export abstract class ", "export default class"]) {
             (clean(t).split('{').next().unwrap_or("").trim().to_string(), 1)
@@ -88,8 +89,8 @@ fn js_exports(content: &str) -> BTreeSet<String> {
 /// A type with its members on one line, and how many lines it took.
 fn js_block(lines: &[&str]) -> (String, usize) {
     let mut acc = String::new();
-    let mut depth = 0;
-    for (n, line) in lines.iter().enumerate() {
+    let (mut read, mut depth) = (0, 0);
+    for line in lines.iter().take(81) {
         let l = clean(line);
         depth += brace_delta(&l);
         if !acc.is_empty() && !l.is_empty() {
@@ -98,12 +99,12 @@ fn js_block(lines: &[&str]) -> (String, usize) {
             acc.push_str(if joined { " " } else { "; " });
         }
         acc.push_str(&l);
-        let done = depth <= 0 && (acc.contains('{') || acc.ends_with(';') || !line.trim_end().ends_with(['=', '|', '&', '<', ',']));
-        if done || n + 1 == lines.len() || n + 1 > 80 {
-            return (rx().ws.replace_all(&acc, " ").to_string(), n + 1);
+        read += 1;
+        if depth <= 0 && (acc.contains('{') || acc.ends_with(';') || !line.trim_end().ends_with(['=', '|', '&', '<', ','])) {
+            break;
         }
     }
-    (acc, lines.len())
+    (rx().ws.replace_all(&acc, " ").to_string(), read)
 }
 
 /// A function up to where its body starts, and how many lines that took.
