@@ -468,7 +468,7 @@ fn num(v: &str) -> i64 {
 
 /// The idle limit in days: `STATE_TOKEN_IDLE_DAYS`, default 90; 0 = none.
 fn idle_days() -> i64 {
-    std::env::var("STATE_TOKEN_IDLE_DAYS").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(90)
+    crate::settings::number("STATE_TOKEN_IDLE_DAYS", 90)
 }
 
 /// Whether a token works at `now`: not revoked, not past its expiry (0 = none), and used (or,
@@ -1413,7 +1413,7 @@ fn client_addr(headers: &HeaderMap) -> String {
 /// login) get 1 a second per address with bursts of 20. Pages and docs are not limited.
 async fn limit(AxState(c): AxState<St>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let h = req.headers();
-    let rate = std::env::var("STATE_RATE_PER_S").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(200.0);
+    let rate = crate::settings::number("STATE_RATE_PER_S", 200.0);
     let cred = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).map(|v| format!("t:{}", &hash(v)[..16])).or_else(|| cookie(h, SESSION).map(|v| format!("s:{}", &hash(&v)[..16])));
     let ok = match cred {
         Some(k) => c.spend(&k, rate, rate * 10.0),

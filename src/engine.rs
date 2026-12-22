@@ -5,6 +5,7 @@
 
 use crate::index::Index;
 use crate::model::*;
+use crate::settings::number;
 use crate::store::{Log, TraceDb};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -52,7 +53,7 @@ fn span(ms: Ms) -> String {
 
 /// How long a lock outlives its owner's last sign of life (`STATE_LEASE_S`, default 15 min).
 pub fn lease_ms() -> Ms {
-    std::env::var("STATE_LEASE_S").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(15 * 60).clamp(30, 24 * 3600) * 1000
+    number::<i64>("STATE_LEASE_S", 15 * 60).clamp(30, 24 * 3600) * 1000
 }
 
 /// `STATE_LOCKS=warn|block`; the older `STATE_STRICT=0|1` still works.
@@ -67,7 +68,7 @@ pub fn locks_block() -> bool {
 /// How long an agent holds a task before it is asked whether to split it (`STATE_TASK_NUDGE_MIN`,
 /// default 10).
 pub fn task_nudge_ms() -> Ms {
-    std::env::var("STATE_TASK_NUDGE_MIN").ok().and_then(|v| v.parse::<f64>().ok()).map(|m| (m * 60_000.0) as Ms).unwrap_or(10 * 60_000).max(60_000)
+    ((number("STATE_TASK_NUDGE_MIN", 10.0) * 60_000.0) as Ms).max(60_000)
 }
 
 pub const IDLE_AFTER: Ms = 15 * 60 * 1000;
@@ -85,7 +86,7 @@ const REACTIONS_MAX: usize = 500;
 /// read and changed, problems among them (`STATE_KEEP_DAYS`, default 7; 0 keeps all of it). The
 /// log always has everything.
 fn keep_ms() -> Ms {
-    std::env::var("STATE_KEEP_DAYS").ok().and_then(|v| v.parse::<f64>().ok()).map(|d| (d * 86_400_000.0) as Ms).unwrap_or(7 * 86_400_000)
+    (number("STATE_KEEP_DAYS", 7.0) * 86_400_000.0) as Ms
 }
 
 /// The second copy of the state (`survey`) is given up when nobody has looked at it for this long.
@@ -926,7 +927,7 @@ impl Engine {
             }
             // notes nobody stands behind any more leave the working set (they stay in the log and
             // can be restored): wrong ones after 14 days, outdated ones nobody re-confirmed after 30
-            let days = |var: &str, d: i64| std::env::var(var).ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(d) * 86_400_000;
+            let days = |var: &str, d: i64| number(var, d) * 86_400_000;
             let (invalid_after, stale_after) = (days("STATE_ARCHIVE_INVALID_DAYS", 14), days("STATE_ARCHIVE_STALE_DAYS", 30));
             for m in s.memories.values() {
                 let reason = match m.status.as_str() {

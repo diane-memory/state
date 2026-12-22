@@ -45,7 +45,7 @@ pub struct Seat {
 /// (`STATE_FEED_MIN`, default 10). What piled up goes out when the person next writes; what an
 /// agent wrote to them goes out at once.
 pub fn every_ms() -> Ms {
-    std::env::var("STATE_FEED_MIN").ok().and_then(|v| v.parse::<f64>().ok()).map(|m| (m * 60_000.0) as Ms).unwrap_or(10 * 60_000)
+    (crate::settings::number("STATE_FEED_MIN", 10.0) * 60_000.0) as Ms
 }
 
 /// One seat per folder: the hooks of a session and the MCP server it started share it.

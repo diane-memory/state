@@ -71,6 +71,7 @@ mod secrets;
 mod tasks;
 mod wakes;
 mod semantic;
+mod settings;
 mod steps;
 mod store;
 mod swarm;
