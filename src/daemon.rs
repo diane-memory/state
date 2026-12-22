@@ -77,7 +77,7 @@ pub fn look() -> Found {
 }
 
 pub fn look_at(url: &str) -> Found {
-    let addr = crate::client::split(url).0;
+    let addr = crate::loopback::split(url).0;
     let Some(at) = addr.to_socket_addrs().ok().and_then(|mut a| a.next()) else { return Found::Nothing };
     if TcpStream::connect_timeout(&at, Duration::from_millis(500)).is_err() {
         return Found::Nothing;

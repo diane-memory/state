@@ -57,6 +57,7 @@ mod housekeeping;
 mod hub;
 mod linescan;
 mod localauth;
+mod loopback;
 mod locktable;
 mod identities;
 mod imports;
