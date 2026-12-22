@@ -79,7 +79,9 @@ fn who_works_alone_hears_once_that_another_came() {
 fn company_is_who_works_in_the_same_repository() {
     let f = fixture("alone-who");
     let e = Engine::open(&f._tmp.join("alone")).unwrap();
-    let blog = f._tmp.join("blog").to_string_lossy().to_string();
+    // (as the agents name their folders, past the links that /tmp and /var are on a Mac)
+    let above = std::fs::canonicalize(&f._tmp).unwrap();
+    let blog = above.join("blog").to_string_lossy().to_string();
     std::fs::create_dir_all(&blog).unwrap();
     assert!(std::process::Command::new("git").args(["init", "-q", &blog]).status().unwrap().success());
     let alone = |sid: &str, cwd: &str| start(&e, sid, cwd).contains(ALONE);
@@ -95,7 +97,7 @@ fn company_is_who_works_in_the_same_repository() {
     end(&e, "one", &f.a);
     assert!(alone("two", &f.u));
     // from the folder above the repositories, those in them are at work there
-    let above = f._tmp.to_string_lossy().to_string();
+    let above = above.to_string_lossy().to_string();
     assert!(start(&e, "above", &above).contains("Other agents work in parallel"));
     assert!(alone("two", &f.u), "whether that one has to do with this repository is not known");
     end(&e, "two", &f.u);

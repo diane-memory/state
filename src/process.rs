@@ -62,20 +62,37 @@ pub fn birth(process: &str) -> Option<String> {
     if std::path::Path::new("/proc/self").exists() {
         return started(&std::fs::read_to_string(format!("/proc/{process}/stat")).ok()?);
     }
-    ps("lstart=", process).ok().filter(|s| !s.is_empty())
+    begun(&[process]).ok()?.remove(process)
 }
 
-/// Whether the process that was `born` then has ended. One that State cannot look at right now (no
-/// file handle is left, `ps` does not start) has not: its session would lose its task for nothing.
-pub fn over(process: &str, born: &str) -> bool {
-    if std::path::Path::new("/proc/self").exists() {
-        return match std::fs::read_to_string(format!("/proc/{process}/stat")) {
+/// Which of these processes, each with when it was `born`, have ended. One that State cannot look at
+/// right now (no file handle is left, `ps` does not start) has not: its session would lose its task
+/// for nothing.
+pub fn over(all: &[(&str, &str)]) -> Vec<bool> {
+    if all.is_empty() || std::path::Path::new("/proc/self").exists() {
+        let ended = |process: &str, born: &str| match std::fs::read_to_string(format!("/proc/{process}/stat")) {
             Ok(stat) => started(&stat).as_deref() != Some(born),
             // (3, ESRCH: it ended while it was read)
             Err(e) => e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(3),
         };
+        return all.iter().map(|(process, born)| ended(process, born)).collect();
     }
-    ps("lstart=", process).is_ok_and(|now| now != born)
+    match begun(&all.iter().map(|(process, _)| *process).collect::<Vec<_>>()) {
+        Ok(now) => all.iter().map(|(process, born)| now.get(*process).map(String::as_str) != Some(born)).collect(),
+        Err(_) => vec![false; all.len()],
+    }
+}
+
+/// When each of these processes started, from one `ps` (a hook waits for it), where there is no
+/// `/proc`. Not in it: those that ended, also when nobody has taken notice.
+fn begun(processes: &[&str]) -> std::io::Result<std::collections::HashMap<String, String>> {
+    let said = ps(&["pid=", "stat=", "lstart="], &processes.join(","))?;
+    let line = |l: &str| {
+        let mut words = l.split_whitespace();
+        let (pid, state) = (words.next()?, words.next()?);
+        (!state.starts_with('Z')).then(|| (pid.to_string(), words.collect::<Vec<_>>().join(" ")))
+    };
+    Ok(said.lines().filter_map(line).collect())
 }
 
 /// The start time in `/proc/<pid>/stat`. None for a process that ended and that its parent has not
@@ -86,10 +103,10 @@ fn started(stat: &str) -> Option<String> {
     words.nth(18).map(str::to_string)
 }
 
-/// Empty when there is no such process. (The same words in every locale and time zone: a start time
+/// Of several, by commas, or one; empty when there is none of them. (The same words in every locale and time zone: a start time
 /// is compared with one taken before a restart of the daemon, or a journey.)
-fn ps(what: &str, process: &str) -> std::io::Result<String> {
-    let out = std::process::Command::new("ps").args(["-o", what, "-p", process]).envs([("LC_ALL", "C"), ("TZ", "UTC0")]).stderr(std::process::Stdio::null()).output()?;
+fn ps(what: &[&str], process: &str) -> std::io::Result<String> {
+    let out = std::process::Command::new("ps").args(what.iter().flat_map(|w| ["-o", w])).args(["-p", process]).envs([("LC_ALL", "C"), ("TZ", "UTC0")]).stderr(std::process::Stdio::null()).output()?;
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -118,7 +135,7 @@ fn parent_of(pid: u32) -> Option<u32> {
     if std::path::Path::new("/proc/self").exists() {
         return stat(pid).map(|(_, up)| up);
     }
-    ps("ppid=", &pid.to_string()).ok()?.parse().ok()
+    ps(&["ppid="], &pid.to_string()).ok()?.parse().ok()
 }
 
 /// (command name, parent pid) from `/proc/<pid>/stat`: `pid (name) state ppid …`.
@@ -143,7 +160,11 @@ mod tests {
         assert_eq!((super::birth("999999999"), super::birth("a-name")), (None, None));
         assert_eq!(super::parent_of(me), Some(up));
         let born = born.unwrap();
-        assert!(!super::over(&me.to_string(), &born) && super::over(&me.to_string(), "1") && super::over("999999999", &born));
-        assert!(!super::over("1\0", &born), "what cannot be read proves nothing");
+        let me = me.to_string();
+        assert_eq!(super::over(&[(&me, &born), (&me, "1"), ("999999999", &born), (&me, &born)]), [false, true, true, false]);
+        assert_eq!(super::over(&[("1\0", &born)]), [false], "what cannot be read proves nothing");
+        // (what is done where there is no /proc, wherever this runs)
+        let now = super::begun(&[&me, "999999999"]).unwrap();
+        assert!(now.len() == 1 && now[&me].split(' ').count() == 5, "{now:?}");
     }
 }

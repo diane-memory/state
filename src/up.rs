@@ -23,7 +23,7 @@ struct Opts {
 
 /// What a person sets for the daemon (docs/configuration.md), and may think set when it is not.
 const SETTINGS: &[&str] = &[
-    "STATE_WITHHOLD", "STATE_LOCKS", "STATE_SERIAL", "STATE_LEASE_S", "STATE_QUIET_MIN", "STATE_KEEP_DAYS", "STATE_FEED_MIN", "STATE_TASK_NUDGE_MIN", "STATE_GIT_FETCH", "STATE_LLM", "STATE_INDEX", "STATE_WAKE_CLAUDE_MODEL", "STATE_WAKE_CLAUDE_TOOLS", "STATE_WAKE_CODEX_MODEL",
+    "STATE_WITHHOLD", "STATE_LOCKS", "STATE_SERIAL", "STATE_LEASE_S", "STATE_QUIET_MIN", "STATE_KEEP_DAYS", "STATE_FEED_MIN", "STATE_TASK_NUDGE_MIN", "STATE_GIT_FETCH", "STATE_LLM", "STATE_INDEX", "STATE_WAKE_CLAUDE_MODEL", "STATE_WAKE_CLAUDE_TOOLS", "STATE_WAKE_CODEX_MODEL", "STATE_PUBLIC_URL",
 ];
 
 /// `state install REPO`: the same wiring for one repository only, in its own files.

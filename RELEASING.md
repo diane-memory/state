@@ -84,8 +84,8 @@ Actions → Variables), and in the `production` environment, which can require a
 | `GCP_IMAGE` | the image path without a tag, e.g. `europe-west4-docker.pkg.dev/<project>/state/state` |
 | `STATE_PUBLIC_URL` | the server's URL, for the health check |
 
-Until they are set, a release publishes the binaries and the hosted server is updated by hand, as
-before.
+Until they are set, a release publishes the binaries and the hosted server is updated by hand:
+the commands are in [docs/self-host.md](docs/self-host.md#upgrading).
 
 ## Moving to a newer Rattle
 

@@ -430,6 +430,24 @@ fn down_needs_no_ps() {
     assert!(rc == 0 && out.contains("The daemon is stopped.") && health(&h).is_null(), "{out}");
 }
 
+/// An open dashboard listens for ever: whoever stops or replaces the daemon does not wait for that.
+#[test]
+fn an_open_dashboard_does_not_hold_up_a_stop() {
+    use std::io::{Read, Write};
+    let h = Home::new("stream");
+    assert_eq!(h.run(&["up", "--no-service"]).0, 0);
+    let pid = health(&h)["pid"].to_string();
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", h.port)).unwrap();
+    write!(s, "GET /v1/stream HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut answer = [0; 15];
+    s.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 200 OK");
+    let t0 = std::time::Instant::now();
+    assert_eq!(h.run(&["down"]).0, 0);
+    let there = Command::new("kill").args(["-0", &pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
+    assert!(!there && t0.elapsed() < std::time::Duration::from_secs(4), "{:?}", t0.elapsed());
+}
+
 /// Two that start at once: one daemon runs, and daemon.pid names that one.
 #[test]
 fn two_ups_at_once_leave_one_daemon_that_down_stops() {
@@ -451,11 +469,13 @@ fn a_config_that_cannot_be_written_stays_what_it_was() {
     let h = Home::new("full");
     let text = format!("{{\"note\": \"{}\"}}\n", "x".repeat(3_900));
     h.write("shop/.claude/settings.json", &text);
-    // files of 4096 bytes at most (ulimit counts blocks of 512): the copy fits, the new text does not
+    // files of 4096 bytes at most: the copy fits, the new text does not (`ulimit` counts blocks of 512,
+    // in the old bash that is a Mac's `sh`, of 1024)
+    let blocks = if cfg!(target_os = "macos") { 4 } else { 8 };
     let o = h.cmd(&[]).get_envs().fold(Command::new("/bin/sh"), |mut c, (k, v)| {
         c.env(k, v.unwrap());
         c
-    }).arg("-c").arg("trap '' XFSZ; ulimit -f 8; exec \"$0\" install shop").arg(env!("CARGO_BIN_EXE_state")).current_dir(&h.dir).output().unwrap();
+    }).arg("-c").arg(format!("trap '' XFSZ; ulimit -f {blocks}; exec \"$0\" install shop")).arg(env!("CARGO_BIN_EXE_state")).current_dir(&h.dir).output().unwrap();
     let (rc, out, err) = said(o);
     assert!(rc == 1 && out.contains("NOT WIRED: cannot write"), "{out}{err}");
     assert!(h.read("shop/.claude/settings.json") == text, "{}", h.read("shop/.claude/settings.json").len());

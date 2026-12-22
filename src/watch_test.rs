@@ -293,7 +293,8 @@ fn what_cannot_be_watched_is_said_and_still_looked_at() {
     let problem = || engine.metrics.watch_problem.lock().unwrap().clone();
     let mut scanner = crate::watch::Scanner::new(engine.clone(), tokio::sync::mpsc::channel(16).0);
     let have = scanner.budget;
-    scanner.budget = 1;
+    // (a tree is one watch on a Mac)
+    scanner.budget = if cfg!(target_os = "linux") { 1 } else { 0 };
     scanner.round(Default::default());
     assert!(!problem().is_empty());
     if cfg!(target_os = "linux") {

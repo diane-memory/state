@@ -242,6 +242,15 @@ fn ship(engine: &Engine, info: &GitInfo, rel: &str, now: Option<&FileInfo>) {
     }
 }
 
+/// Whether a file that offered something was emptied a moment ago. Most programs that write a file
+/// empty it first, and a slow one is caught at that: nothing was removed from it, and the next scan
+/// says what it became. (An agent's own hook comes when the writing is done.)
+fn being_written(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> bool {
+    const A_MOMENT: std::time::Duration = std::time::Duration::from_secs(2);
+    let emptied = std::fs::metadata(Path::new(&info.root).join(rel)).is_ok_and(|m| m.is_file() && m.len() == 0 && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|age| age < A_MOMENT)));
+    emptied && engine.index.read().unwrap().get(res, &info.toplevel).is_some_and(|f| !f.exports.is_empty())
+}
+
 /// Reads a file again into the index: what it says now (None: it is gone), and what the index had.
 /// None at all when it is there and cannot be read, or is too big to look at: that is not deleted.
 fn reread(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> Option<(Option<Arc<FileInfo>>, Option<Arc<FileInfo>>)> {
@@ -323,6 +332,10 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     }
     let mut out = index_worktree(engine, info);
     let res = file_res(&info.repo, rel);
+    if via == "git" && being_written(engine, info, rel, &res) {
+        engine.request_scan(&info.toplevel);
+        return out;
+    }
     let Some((new, indexed)) = reread(engine, info, rel, &res) else { return out };
     if indexed.is_none() && new.is_some() {
         link_waiting(engine, info, &res);

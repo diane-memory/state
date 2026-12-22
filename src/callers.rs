@@ -29,13 +29,6 @@ pub struct Bound {
     pub sure: bool,
 }
 
-impl Bound {
-    /// The session's process was here and is not any more.
-    fn gone(&self) -> bool {
-        self.sure && self.birth.as_ref().is_some_and(|born| crate::process::over(&self.process, born))
-    }
-}
-
 const TABLE: &str = "processes.json";
 
 /// What any call may carry about who makes it and how it travels, beside the method's own
@@ -67,7 +60,11 @@ pub fn bury(engine: &Engine) {
         return;
     }
     let bound: Vec<(String, Bound)> = engine.live.lock().unwrap().processes.iter().map(|(id, b)| (id.clone(), b.clone())).collect();
-    let mut gone: Vec<(String, Bound)> = bound.into_iter().filter(|(_, b)| b.gone()).collect();
+    // (its process was here and is not any more)
+    let mut gone: Vec<(String, Bound)> = bound.into_iter().filter(|(_, b)| b.sure && b.birth.is_some()).collect();
+    let over = crate::process::over(&gone.iter().map(|(_, b)| (b.process.as_str(), b.birth.as_deref().unwrap_or(""))).collect::<Vec<_>>());
+    let mut over = over.into_iter();
+    gone.retain(|_| over.next().unwrap_or(false));
     if gone.is_empty() {
         return;
     }

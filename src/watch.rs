@@ -130,7 +130,8 @@ fn seen(ev: notify::Event) -> Vec<Seen> {
             // watching a tree as a whole (macOS), what builds and installs write comes along
             let s = p.to_string_lossy();
             let noise = !FOLDER_BY_FOLDER && (s.contains("/node_modules/") || s.contains("/target/"));
-            !(noise || s.contains("/.git/objects/") || s.contains("/.git/") && s.ends_with(".lock"))
+            // (git's own file watcher answers every `git status` by writing there)
+            !(noise || s.contains("/.git/objects/") || s.contains("/.git/fsmonitor--daemon/") || s.contains("/.git/") && s.ends_with(".lock"))
         })
         .map(|p| if p.file_name().is_some_and(|n| n == ".gitignore") { Seen::Folder(p.parent().unwrap_or(&p).to_path_buf()) } else { what(p) })
         .collect()
@@ -401,13 +402,25 @@ impl Scanner {
             if !self.folders.contains(&f) && self.folders.len() >= self.budget {
                 return false;
             }
+            // where one watch covers a tree, asking for it again starts all of them anew, and what
+            // changes in between is lost
+            if !FOLDER_BY_FOLDER && self.folders.contains(&f) {
+                continue;
+            }
             match w.watch(&f, mode) {
                 Ok(()) => {
                     self.folders.insert(f);
                 }
                 Err(e) if matches!(e.kind, ErrorKind::MaxFilesWatch) => return false,
                 // gone again already
-                Err(_) => {}
+                Err(e) if FOLDER_BY_FOLDER || matches!(e.kind, ErrorKind::PathNotFound) => {}
+                // none of them works now
+                Err(e) => {
+                    (self.refused, self.watcher) = (e.to_string(), None);
+                    self.folders.clear();
+                    self.known.values_mut().for_each(|k| k.watched = false);
+                    return false;
+                }
             }
         }
         true

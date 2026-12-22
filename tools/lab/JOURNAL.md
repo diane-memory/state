@@ -242,6 +242,19 @@ Build of wave 3 (7f62502; the second contracts run with State and the ones witho
   left unsent. The first run of the script said otherwise; so did 0.3.0 against itself: the script
   changed one file every day, and State tells a second change of a file with the next digest.
 
+## 2026-12-22: 0.4.0 meets a Mac, and a slow disk
+
+- **Asked:** everything since 0.3.0 was written and run on Linux. What does a Mac say to it?
+- **Ran:** the test suite on a Mac in CI for the first time, and a reader who hid `/proc` from State.
+- **Got:** four failures, three of them the tests' own. State's: a killed agent whose parent had not
+  asked for its end counted as at work; one `ps` for every known session at each session start (100
+  sessions: no briefing at all); and an open dashboard kept the old daemon alive for as long as it was
+  open, while launchd takes a new one only when the old one is gone. All repaired; CI upgrades a Mac's
+  login service from the last release with a dashboard open.
+- **The CI of Linux found another:** a file is empty for a moment while a program writes it. On a slow
+  machine the scanner looked just then and told the neighbours "[act] everything was removed". Never seen
+  in 1,440 runs under load on a fast disk; a writer that waits 0.1 s shows it every time.
+
 ## Stories worth a field study
 
 | Story | What it shows | Still missing |

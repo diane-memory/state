@@ -75,7 +75,8 @@ it has to be done, ask your assistant to stop the agent and start it again with 
 > Stop claude in shop-ui: the discount work is cancelled. It should remove src/legacy.js instead.
 
 It pauses the agent, waits until it has stopped, resumes it and wakes it with your words, which then arrive as
-a prompt. This works for Claude Code and Codex. If the agent's own window is open in front of you, type it there.
+a prompt. This works for Claude Code and Codex, whose CLI the daemon must find: `state up` tells it where
+your shell does. A wake that failed is told to your assistant and shown on the agent's page. If the agent's own window is open in front of you, type it there.
 
 ## What it can do
 

@@ -482,7 +482,7 @@ async fn ws_health(AxState(c): AxState<St>, Path(ws): Path<String>, headers: Hea
 async fn health(AxState(c): AxState<St>) -> Json<Value> {
     let open = c.open_engines();
     let skipped: usize = open.iter().map(|e| e.skipped).sum();
-    Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "workspaces_open": open.len(), "skipped_events": skipped, "storage": if c.db_url.is_some() { "postgres" } else { "sqlite" }}))
+    Json(json!({"ok": true, "release": env!("CARGO_PKG_VERSION"), "protocol": crate::api::PROTOCOL, "workspaces_open": open.len(), "skipped_events": skipped, "storage": if c.db_url.is_some() { "postgres" } else { "sqlite" }}))
 }
 
 pub(crate) const LANDING: &str = include_str!("../web/landing.html");

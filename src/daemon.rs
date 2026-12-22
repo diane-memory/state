@@ -117,6 +117,18 @@ fn service_file() -> Option<PathBuf> {
     }
 }
 
+/// Where a service looks for programs: first where this shell finds the agents' CLIs and what they
+/// run on (a wake starts them, and `nvm` and its like put them in folders of their own).
+fn service_path(shell: &str, home: &str) -> String {
+    let usual = format!("{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+    let found = |program: &&str| shell.split(':').find(|d| d.starts_with('/') && Path::new(d).join(program).is_file());
+    let mut dirs: Vec<&str> = ["claude", "codex", "node"].iter().filter_map(found).filter(|d| !usual.split(':').any(|u| u == *d)).collect();
+    dirs.extend(usual.split(':'));
+    let mut once = std::collections::HashSet::new();
+    dirs.retain(|d| once.insert(*d));
+    dirs.join(":")
+}
+
 fn uid() -> String {
     Command::new("id").arg("-u").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
@@ -135,7 +147,7 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
     let data = crate::data_dir();
     let log = data.join("daemon.log");
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-    let mut env = vec![("PATH", format!("{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", std::env::var("HOME").unwrap_or_default())), ("STATE_STARTED_BY", "service".to_string())];
+    let mut env = vec![("PATH", service_path(&std::env::var("PATH").unwrap_or_default(), &std::env::var("HOME").unwrap_or_default())), ("STATE_STARTED_BY", "service".to_string())];
     // a service sees neither this shell's environment (the address is in the data folder) nor its folder
     env.extend(std::env::var("STATE_DIR").ok().map(|d| ("STATE_DIR", std::fs::canonicalize(&d).map(|p| p.to_string_lossy().to_string()).unwrap_or(d))));
     let was_service = now.as_ref().is_some_and(|h| h.started_by() == "service");
@@ -200,14 +212,30 @@ fn launchd(f: &Path, env: &[(&str, String)], log: &Path, running: bool, restart:
     let ctl = |args: &[&str]| run(Command::new("launchctl").args(args));
     if changed || !running {
         stop_detached();
-        ctl(&["bootout", &format!("{target}/{LABEL}")]);
-        if !ctl(&["bootstrap", &target, &f.to_string_lossy()]) {
+        boot_out();
+        // (launchd may still be busy with the one that went)
+        let started = (0..10).any(|i| {
+            std::thread::sleep(Duration::from_millis(if i == 0 { 0 } else { 500 }));
+            ctl(&["bootstrap", &target, &f.to_string_lossy()])
+        });
+        if !started {
             return Err("launchctl could not start the service (`state up --no-service` does without it)".into());
         }
     } else if restart {
         ctl(&["kickstart", "-k", &format!("{target}/{LABEL}")]);
     }
     Ok("runs in the background and starts at login (launchd)")
+}
+
+/// macOS: end the service and wait until it is gone. launchd takes no service of the same name before
+/// that, and kills one that has not ended after 20 s.
+fn boot_out() {
+    let service = format!("gui/{}/{LABEL}", uid());
+    run(Command::new("launchctl").args(["bootout", &service]));
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(25) && run(Command::new("launchctl").args(["print", &service])) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Linux. `Ok(None)`: no service manager here for a user. `as_service`: the daemon that runs is the
@@ -311,10 +339,29 @@ pub fn stop_detached() -> bool {
 pub fn stop_service() -> bool {
     let Some(f) = service_file().filter(|f| f.exists()) else { return false };
     if cfg!(target_os = "macos") {
-        run(Command::new("launchctl").args(["bootout", &format!("gui/{}/{LABEL}", uid())]));
+        boot_out();
     } else if !run(Command::new("systemctl").args(["--user", "disable", "--now", "state.service"])) && mine_answers() {
         return false;
     }
     let _ = std::fs::remove_file(f);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    /// An old copy of a CLI in a usual folder does not hide the one the shell runs.
+    #[test]
+    fn a_service_finds_the_clis_this_shell_finds() {
+        let tmp = crate::scratch::dir("service-path");
+        let bin = |d: &str, p: &str| {
+            std::fs::create_dir_all(tmp.join(d)).unwrap();
+            std::fs::write(tmp.join(d).join(p), "").unwrap();
+            tmp.join(d).to_string_lossy().to_string()
+        };
+        let (nvm, other) = (bin("nvm/bin", "codex"), bin("other", "tool"));
+        bin("nvm/bin", "node");
+        let usual = "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+        assert_eq!(super::service_path(&format!("{other}:{nvm}:/usr/bin"), "/h"), format!("{nvm}:{usual}"));
+        assert_eq!(super::service_path("", "/h"), usual);
+    }
 }

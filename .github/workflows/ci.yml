@@ -45,6 +45,17 @@ jobs:
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: cargo test --release --locked --no-fail-fast
       - run: cargo build --release --locked --bin state --bin state-hook
+      # launchd takes the new daemon only when the old one is gone, and a dashboard holds that up
+      - name: an upgrade of the login service from the last release, with a dashboard open
+        run: |
+          mkdir old && curl -fsSL "https://github.com/${{ github.repository }}/releases/latest/download/state-darwin-arm64.tar.gz" | tar -xz -C old
+          trap 'cat ~/.state/daemon.log; target/release/state down' EXIT
+          old/state up && old/state version
+          curl -sN http://127.0.0.1:7777/v1/stream > /dev/null &
+          sleep 1
+          target/release/state up
+          target/release/state status | tee status.txt
+          grep -F "version $(target/release/state version | cut -d' ' -f2)" status.txt
       - name: conformance (local)
         env:
           CONF_DIR: ${{ runner.temp }}/conformance

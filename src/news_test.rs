@@ -57,6 +57,32 @@ fn told(f: &Fixture, sid: &str) -> Vec<(String, String)> {
     f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id(sid) && n.kind == "contract_changed").map(|n| (n.severity.clone(), n.text.clone())).collect())
 }
 
+/// A program that writes a file empties it first. Seen at that moment, nothing was removed yet; a file
+/// that stays empty has lost all it offered.
+#[test]
+fn a_file_that_is_being_written_has_lost_nothing() {
+    let f = shop("half");
+    let mut scanner = crate::scan::TestScanner::new();
+    // (two in one folder: whose a change is that no hook reported, is not known)
+    hook(&f.engine, "claude", "cd", &f.a, json!({"hook_event_name": "SessionStart"}));
+    for sid in ["ab", "cd"] {
+        read(&f, sid, &f.a, "src/use.ts");
+    }
+    scanner.scan(&f.engine, &f.a);
+    let api = Path::new(&f.a).join("src/api.ts");
+    std::fs::write(&api, "").unwrap();
+    scanner.scan(&f.engine, &f.a);
+    assert!(told(&f, "ab").is_empty(), "{:?}", told(&f, "ab"));
+    std::fs::write(&api, BASE.replace("login(a)", "login(a, b)")).unwrap();
+    scanner.scan(&f.engine, &f.a);
+    let news = told(&f, "ab");
+    assert!(news.len() == 1 && news[0].1.contains("login(a, b)") && !news[0].1.contains("removed"), "{news:?}");
+    std::fs::write(&api, "").unwrap();
+    std::fs::File::options().write(true).open(&api).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(5)).unwrap();
+    scanner.scan(&f.engine, &f.a);
+    assert!(told(&f, "ab").iter().any(|(_, t)| t.contains("removed")), "{:?}", told(&f, "ab"));
+}
+
 /// Another answer of a route is news for whoever calls it: to look at, no problem to close.
 #[test]
 fn the_callers_of_a_route_hear_that_it_answers_something_else() {

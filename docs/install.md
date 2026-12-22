@@ -80,6 +80,13 @@ Run the install script again (or build again), then `state up` once: it restarts
 version's MCP server: restart them too. Where machines share a workspace, its server and the machines can be upgraded
 one by one, in any order.
 
+From 0.3.0 two things change that you may notice:
+
+- What sessions that ended more than 7 days ago left behind (unread messages, which files they read and changed) leaves
+  the working state; the log keeps it. `STATE_KEEP_DAYS=0` set before the first start of the new version keeps it.
+- The local daemon answers only to its own address. If you reach it through a proxy or tunnel under a full domain
+  name, set `STATE_PUBLIC_URL` to that address ([Configuration](configuration.md#environment-variables)).
+
 ## Verify
 
 ```bash

@@ -1,6 +1,7 @@
 //! `state serve`: this machine's daemon, also as an edge of the workspaces the machine is connected
 //! to, and the server for many workspaces. Both run until they are told to stop, and save a snapshot.
 
+use std::future::IntoFuture;
 use crate::engine::Engine;
 use crate::usage::fail;
 use crate::{address, api, callers, cloud, cloud_api, connect, daemon, data_dir, edge, git, hub, localauth, premerge, semantic, watch};
@@ -37,7 +38,7 @@ pub fn local(cfg: hub::Config) {
         let listener = listen(&addr).await;
         say_started(&hub, &addr, &dir);
         let until = stopped(hub.clone());
-        axum::serve(listener, api::router(hub)).with_graceful_shutdown(until).await.ok();
+        answer_until(until, |stop| axum::serve(listener, api::router(hub)).with_graceful_shutdown(stop).into_future()).await;
     });
 }
 
@@ -84,6 +85,26 @@ fn say_started(hub: &hub::Hub, addr: &str, dir: &std::path::Path) {
         let n = hub.cfg.projects.values().filter(|u| **u == s.url).count();
         let what = if hub.cfg.default.as_deref() == Some(s.url.as_str()) { "every repository".to_string() } else { format!("{n} repositor{}", if n == 1 { "y" } else { "ies" }) };
         eprintln!("  edge \"{}\" of {}  ({what})", s.machine, s.url);
+    }
+}
+
+type Stop = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// Serves until `stop`, then lets the answers under way finish, for a moment: the stream of an open
+/// dashboard never ends by itself, and whoever starts the next daemon waits for this one.
+async fn answer_until<F: std::future::Future>(stop: impl std::future::Future<Output = ()> + Send + 'static, serve: impl FnOnce(Stop) -> F) {
+    let (told, stopping) = tokio::sync::oneshot::channel::<()>();
+    let server = serve(Box::pin(async move {
+        stop.await;
+        let _ = told.send(());
+    }));
+    let late = async {
+        let _ = stopping.await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    tokio::select! {
+        _ = server => {}
+        _ = late => {}
     }
 }
 
@@ -156,7 +177,7 @@ pub fn cloud() {
             eprintln!("stopping: saving snapshots");
             let _ = tokio::task::spawn_blocking(move || c2.shutdown()).await;
         };
-        axum::serve(listener, cloud_api::router(c)).with_graceful_shutdown(shutdown).await.ok();
+        answer_until(shutdown, |stop| axum::serve(listener, cloud_api::router(c)).with_graceful_shutdown(stop).into_future()).await;
     });
     drop(rt);
     drop(keep);
