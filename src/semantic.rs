@@ -49,8 +49,10 @@ fn transcript_delta(path: &str, offsets: &mut HashMap<String, u64>) -> (String, 
     if from >= len || f.seek(SeekFrom::Start(from)).is_err() {
         return Default::default();
     }
-    let mut buf = String::new();
-    let _ = f.read_to_string(&mut buf);
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf);
+    // (it may begin inside a letter, in a line that is cut and says nothing)
+    let buf = String::from_utf8_lossy(&buf);
     let mut out = Vec::new();
     let mut said = Vec::new();
     for line in buf.lines() {
@@ -226,6 +228,18 @@ mod tests {
         let out = super::redact("use API_KEY=abc123 and sk-ABCDEFGHIJKLMNOPQRST then Password: hunter2");
         assert!(!out.contains("abc123") && !out.contains("hunter2") && !out.contains("sk-ABCD"), "{out}");
     }
+    /// Of a long transcript only the end is read, and that may begin inside a letter.
+    #[test]
+    fn a_long_transcript_is_read_from_the_middle_of_a_letter() {
+        let path = crate::scratch::dir("sem-long").join("t.jsonl");
+        let said = |t: &str| serde_json::json!({"message": {"role": "assistant", "content": t}}).to_string();
+        for shift in ["", "."] {
+            std::fs::write(&path, format!("{}\n{}\n", said(&"\u{44f}".repeat(super::MAX_DELTA as usize * 3)), said(&format!("Done.{shift}\nDecision: keep SQLite for edges")))).unwrap();
+            let (_, said) = super::transcript_delta(path.to_str().unwrap(), &mut Default::default());
+            assert_eq!(super::markers(&said).0, ["keep SQLite for edges"], "{shift}");
+        }
+    }
+
     #[test]
     fn harness_notes_never_become_notes() {
         use std::io::Write;
