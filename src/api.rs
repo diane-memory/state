@@ -50,13 +50,13 @@ async fn answer(call: impl FnOnce() -> Result<Value, String> + Send + 'static) -
     }
 }
 
-async fn rpc(AxState(hub): AxState<Hb>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn rpc(AxState(hub): AxState<Hb>, headers: HeaderMap, Json(mut body): Json<Value>) -> Response {
     // this API can start agents: refuse requests a random web page could forge
     if headers.get("x-state").is_none() {
         return crate::errors::answer(StatusCode::FORBIDDEN, "missing x-state header");
     }
-    let mut body = body;
-    if !is_operator(&hub, &headers) {
+    let operator = is_operator(&hub, &headers);
+    if !operator {
         if from_browser(&headers) && body["method"] != "whoami" {
             return signed_out();
         }
@@ -64,23 +64,30 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: HeaderMap, Json(body): Json<Val
             return crate::errors::answer(StatusCode::FORBIDDEN, e);
         }
     }
-    if body.get("method").and_then(|m| m.as_str()) == Some("workspaces") {
-        return Json(json!({"ok": true, "result": hub.list()})).into_response();
+    if body["method"] == "workspaces" {
+        return ok(hub.list());
     }
     // which workspace: named by the dashboard, or the repository the caller works in
-    let cwd = header_text(&headers, "x-state-cwd").map(|s| s.to_string()).or_else(|| body["params"]["cwd"].as_str().map(|s| s.to_string()));
-    let ws = header_text(&headers, "x-state-workspace").map(|s| s.to_string());
-    let kind = body["params"]["kind"].as_str().map(|s| s.to_string());
+    let owned = |v: Option<&str>| v.map(str::to_string);
+    let ws = owned(header_text(&headers, "x-state-workspace"));
+    let cwd = owned(header_text(&headers, "x-state-cwd").or(body["params"]["cwd"].as_str()));
+    let kind = owned(body["params"]["kind"].as_str());
     let hub2 = hub.clone();
     let e = tokio::task::spawn_blocking(move || hub2.pick(ws.as_deref(), cwd.as_deref(), kind.as_deref())).await.unwrap_or_else(|_| hub.local.clone());
-    // who is looking: on an edge, this machine's agents (and their owner) are "mine"
-    if body.get("method").and_then(|m| m.as_str()) == Some("whoami") {
-        let machine = hub.spaces.iter().find(|s| Arc::ptr_eq(&s.engine, &e)).map(|s| s.machine.clone());
-        let owner = machine.as_ref().and_then(|m| e.read(|s| s.agents.values().find(|a| a.cwd.starts_with(&format!("{m}:")) && a.owner.is_some()).and_then(|a| a.owner.clone())));
-        let op = is_operator(&hub, &headers);
-        return Json(json!({"ok": true, "result": {"machine": machine, "owner": owner, "local": true, "operator": op, "role": if op { "operator" } else { "agent" }}})).into_response();
+    if body["method"] == "whoami" {
+        return ok(whoami(&hub, &e, operator));
     }
     rpc_body(e, body).await
+}
+
+/// Who is looking: on an edge, this machine's agents (and their owner) are "mine".
+fn whoami(hub: &Hb, e: &St, operator: bool) -> Value {
+    let machine = hub.spaces.iter().find(|s| Arc::ptr_eq(&s.engine, e)).map(|s| &s.machine);
+    let owner = machine.and_then(|m| {
+        let here = crate::identities::machine(m);
+        e.read(|s| s.agents.values().filter(|a| a.cwd.starts_with(&here)).find_map(|a| a.owner.clone()))
+    });
+    json!({"machine": machine, "owner": owner, "local": true, "operator": operator, "role": if operator { "operator" } else { "agent" }})
 }
 
 /// A page in a browser: agents, hooks and the CLI send neither header, and a page can change
