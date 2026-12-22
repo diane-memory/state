@@ -373,7 +373,10 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     });
     for (rel, res, key, a) in parsed {
-        fresh.push((key, a.clone()));
+        // (what is staged, or was committed meanwhile, has another blob than the text that was read)
+        if !modified.contains(&rel) && !late(&rel) {
+            fresh.push((key, a.clone()));
+        }
         batch.push((rel, res, a));
     }
     let baseline: HashMap<String, FileVer> = engine.read(|s| {

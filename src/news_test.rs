@@ -660,3 +660,19 @@ fn news_of_many_changes_starts_with_what_the_file_uses() {
     edit(&f, "ab", &f.a, "src/api.ts", &api("id: string"));
     assert!(news(&f, "near").iter().all(|n| n.1.len() < 2500), "{:?}", news(&f, "near"));
 }
+
+/// Staged when a daemon first looks, committed later: the next worktree has what was committed.
+#[test]
+fn a_staged_file_is_not_taken_for_the_one_before() {
+    let f = shop("staged");
+    std::fs::write(Path::new(&f.a).join("src/api.ts"), "export function login(a, b) {}\n").unwrap();
+    sh(Path::new(&f.a), &["add", "-A"]);
+    let e = crate::engine::Engine::open(&f._tmp.join("data-staged")).unwrap();
+    crate::git::index_worktree(&e, &e.git_info(&f.a).unwrap());
+    commit(&f.a, "login takes b");
+    sh(Path::new(&f.u), &["merge", "-q", "a"]);
+    let info = e.git_info(&f.u).unwrap();
+    crate::git::index_worktree(&e, &info);
+    let index = e.index.read().unwrap();
+    assert!(index.get(&crate::index::file_res(&info.repo, "src/api.ts"), &f.u).unwrap().exports.contains("export function login(a, b)"));
+}
