@@ -74,7 +74,8 @@ impl<'a> Map<'a> {
         let since = now - IN_FLIGHT;
         let mut conflicts: HashMap<&str, Vec<&Conflict>> = HashMap::new();
         for c in s.conflicts.values().filter(|c| c.status == "open" || c.created > since) {
-            for r in &c.resources {
+            // (a break between two copies of one file names it twice)
+            for r in c.resources.iter().collect::<BTreeSet<_>>() {
                 conflicts.entry(r.as_str()).or_default().push(c);
             }
         }
