@@ -1068,9 +1068,15 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     }
     // how a handler makes its answer is read off its code: a reason to look, not a break for sure
     let answers = !(removed.is_empty() && added.is_empty()) && removed.iter().chain(&added).all(|l| l.starts_with("answer "));
-    // (what their file already uses is there now, or changed since they heard of it)
-    let brought = || added.iter().filter(|a| !removed.iter().any(|r| crate::changes::subject(r) == crate::changes::subject(a))).cloned().collect::<Vec<_>>();
-    let ahead = || s.agents.get(recipient).and_then(|a| a.worktree.as_deref()).is_some_and(|w| idx.get(dep, w).is_some()) && !asked_of(s, idx, res, dep, via, recipient, crate::contracts::asks(&brought(), &[], &[]), &cc.exports).is_empty();
+    // (what is new there and their file already takes from it: that the name is among its words says
+    // too little)
+    let ahead = || {
+        let Some(f) = s.agents.get(recipient).and_then(|a| idx.get(dep, a.worktree.as_deref()?)) else { return false };
+        let takes = |n: &str| f.uses.iter().any(|(p, names)| names.contains(n) || names.contains("*") && res.ends_with(&format!("/{p}")));
+        let known = |a: &String| removed.iter().any(|r| crate::changes::subject(r) == crate::changes::subject(a));
+        let brought: Vec<String> = added.iter().filter(|a| !known(a) && crate::index::exported_name(a).is_none_or(takes)).cloned().collect();
+        !asked_of(s, idx, res, dep, via, recipient, crate::contracts::asks(&brought, &[], &[]), &cc.exports).is_empty()
+    };
     let ready = asks.is_empty() && dep != res && ahead();
     if asks.is_empty() && !ready && !(additive && answers && heard.is_some()) {
         // (what was asked of them and still waits is no longer true)

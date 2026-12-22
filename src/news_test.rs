@@ -442,6 +442,18 @@ fn whoever_uses_an_addition_hears_that_it_changed_or_went() {
     }
 }
 
+/// A word of a file that is also the name of something new elsewhere is no use of it: it is not taken
+/// from there.
+#[test]
+fn a_word_that_is_the_name_of_an_addition_is_no_use_of_it() {
+    let f = shop("a-word");
+    edit(&f, "near", &f.a, "src/use.ts", "import { login } from './api';\nlogin({ send: 1 });\n");
+    edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function send(to) {{}}\n"));
+    assert!(told(&f, "near").is_empty(), "{:?}", told(&f, "near"));
+    edit(&f, "near", &f.a, "src/use.ts", "import { login, send } from './api';\nlogin(1);\nsend(1);\n");
+    assert_eq!(told(&f, "near").len(), 1);
+}
+
 /// The same export of someone else's, changed and then renamed: heard of each time, or of both at once.
 #[test]
 fn whoever_uses_an_addition_hears_of_every_change_to_it() {
