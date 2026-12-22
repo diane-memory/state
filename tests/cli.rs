@@ -81,6 +81,12 @@ impl Drop for Home {
     }
 }
 
+/// (By `cp`: a file this process itself writes can still be open in a child that another test starts
+/// at that moment, and is then "busy" when it is run.)
+fn copy_of_state(to: &Path) {
+    assert!(Command::new("cp").arg(env!("CARGO_BIN_EXE_state")).arg(to).status().unwrap().success());
+}
+
 fn said(o: Output) -> (i32, String, String) {
     (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
 }
@@ -230,7 +236,7 @@ fn up_works_from_every_shell_and_down_takes_it_all_back() {
     // another build of the command replaces its own daemon
     let newer = h.dir.join("newer/state");
     std::fs::create_dir_all(newer.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_state"), &newer).unwrap();
+    copy_of_state(&newer);
     let o = elsewhere(newer.to_str().unwrap(), &["up", "--no-service"]).output().unwrap();
     let said = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && health(&h)["pid"].is_u64() && health(&h)["pid"] != pid, "{said}");
@@ -432,7 +438,7 @@ fn a_config_that_cannot_be_written_stays_what_it_was() {
 fn a_renamed_binary_wires_once() {
     let h = Home::new("renamed");
     let bin = h.dir.join("state-0.3");
-    std::fs::copy(env!("CARGO_BIN_EXE_state"), &bin).unwrap();
+    copy_of_state(&bin);
     std::fs::create_dir_all(h.dir.join("shop")).unwrap();
     for _ in 0..2 {
         assert!(Command::new(&bin).args(["install", "shop"]).env("HOME", &h.dir).current_dir(&h.dir).output().unwrap().status.success());
