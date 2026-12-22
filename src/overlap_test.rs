@@ -453,3 +453,18 @@ fn what_state_cannot_tell_is_no_news() {
     check("missing");
     assert_eq!(s.pending("ana").len(), 1);
 }
+
+/// Who shares a file with another in one folder hears too that somebody changes it on another branch.
+#[test]
+fn whoever_shares_a_folder_hears_of_a_change_on_another_branch() {
+    let s = shop("folder-then-branch");
+    for (sid, w) in [("ana", "w1"), ("ben", "w1"), ("cleo", "w2")] {
+        s.start(sid, w);
+    }
+    s.edit("ana", "w1", "src/list.js", "// ana");
+    s.edit("ben", "w1", "src/list.js", "// ben");
+    s.hook("ana", "w1", "UserPromptSubmit", json!({"prompt": "go on"}));
+    s.edit("cleo", "w2", "src/list.js", "// cleo");
+    let n = s.pending("ana");
+    assert!(n.iter().any(|t| t.contains("on another branch")), "{n:?}");
+}

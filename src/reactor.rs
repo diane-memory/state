@@ -303,7 +303,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                             out.push(tell(agent, &others));
                             // (that one more changes it in a copy of its own is nothing new to those
                             // who know that others do; in one folder each edit is)
-                            out.extend(c.agents.iter().filter(|o| live(s, o) && one_folder(s, agent, o, resource)).map(|o| tell(o, &[agent])));
+                            let knows = |o: &String| c.agents.iter().any(|x| x != o && !one_folder(s, x, o, resource));
+                            out.extend(c.agents.iter().filter(|o| live(s, o) && (one_folder(s, agent, o, resource) || !knows(o))).map(|o| tell(o, &[agent])));
                         }
                         None => {
                             let agents: Vec<String> = std::iter::once(agent).chain(others.iter().copied()).cloned().collect();
