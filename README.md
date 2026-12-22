@@ -13,8 +13,8 @@ State is built for agents. You connect through your own agent, which acts as a s
 see the current state and intervene in the other agents’ work if needed. There’s also a web UI for
 humans. The easiest way to interact with State, however, is through your agent session.
 
-State is fast and open source. It’s written in Rust, and you can install it on your machine or on a
-server. The rules that matter most, such as who holds a lock, are proved on its own code with
+State is fast, open source, and verified. It’s written in Rust, and you can install it on your
+machine or on a server. Its functions are verified using
 [Rattle](https://github.com/anthropics/rattle).
 
 All the details below.
