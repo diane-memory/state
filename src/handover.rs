@@ -110,6 +110,9 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
 /// decided or hold. Short, since a session may start many.
 pub fn for_a_subagent(engine: &Engine, id: &str, met: Option<&Agent>) -> String {
     const ROWS: usize = 5;
+    // (its lead may wait for it all the while others come)
+    let alone = engine.read(|st| st.agents.get(id).or(met).is_some_and(|me| crate::company::others(st, me).next().is_none()));
+    crate::company::briefed(engine, id, alone);
     engine.read(|st| {
         let Some(me) = st.agents.get(id).or(met) else { return String::new() };
         let here = |resources: &[String], agents: &[&String]| st.concerns(me.repo.as_deref().unwrap_or(""), resources, agents.iter().copied());

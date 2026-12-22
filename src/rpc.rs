@@ -253,7 +253,7 @@ fn intend(engine: &Engine, p: &Value) -> R {
     let mut about = knowledge::about(engine, &agent, &resources);
     about.extend(engine.read(|s| crate::broken::also_on_it(s, &agent, &text)));
     engine.commit(&agent, None, vec![Body::Intention { agent: agent.clone(), text, resources: resources.clone(), source: "declared".into(), plan: vec![] }])?;
-    let alone = engine.read(|s| crate::company::is_alone(s, &agent));
+    let alone = crate::company::says_alone(engine, &agent);
     Ok(json!({"ok": true, "notes": pending_text(engine, &agent), "about": about, "alone": alone}))
 }
 
@@ -624,7 +624,7 @@ fn sync(engine: &Arc<Engine>, p: &Value) -> R {
         }
     }
     if text.is_empty() {
-        let alone = engine.read(|s| crate::company::is_alone(s, &agent));
+        let alone = crate::company::says_alone(engine, &agent);
         text.push(if alone { "No new changes affecting you: no other agent works here now." } else { "No new changes affecting you." }.into());
     }
     Ok(json!({"version": engine.durable_seq(), "agent": agent, "text": text.join("\n")}))

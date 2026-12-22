@@ -16,8 +16,8 @@ const BRIEFING_MAX: usize = 6_000;
 
 /// Session-start briefing: the smallest picture of the shared environment an agent needs.
 pub fn briefing(engine: &Engine, agent: &str, met: Option<&Agent>) -> String {
-    let body = briefing_for(engine, agent, met, 8, BRIEFING_MAX);
-    crate::company::briefed(engine, agent, met);
+    let (body, alone) = briefing_for(engine, agent, met, 8, BRIEFING_MAX);
+    crate::company::briefed(engine, agent, alone);
     let pending = deliver_within(engine, agent, 5, 3_500, None);
     if pending.is_empty() {
         body
@@ -35,14 +35,17 @@ pub fn briefing_text(engine: &Engine, agent: &str) -> String {
 /// The briefing with room for `rows` agents and locks, cut to `max` bytes (state_overview asks
 /// for more than the session-start briefing gets).
 pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> String {
-    briefing_for(engine, agent, None, rows, max)
+    briefing_for(engine, agent, None, rows, max).0
 }
 
-fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, max: usize) -> String {
+/// The text, and whether it says that nobody else works there.
+fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, max: usize) -> (String, bool) {
     let cut_off = engine.cut_off();
     engine.read(|s| {
         let me = s.agents.get(agent).or(met);
-        let mut p = Picture { s, agent, me, rows, now: now_ms(), parts: vec![], elsewhere: vec![] };
+        // (while the team is out of reach, who works there is not known)
+        let alone = cut_off.is_none() && me.is_some_and(|me| crate::company::others(s, me).next().is_none());
+        let mut p = Picture { s, agent, me, alone, rows, now: now_ms(), parts: vec![], elsewhere: vec![] };
         p.who_you_are();
         p.parts.extend(cut_off);
         // what the human decided comes before anything another agent wrote
@@ -63,7 +66,7 @@ fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, 
         }
         // Claude Code moves hook context over 10,000 characters to a file and shows the agent a
         // preview, so the briefing (and the news delivered with it) must stay well under that
-        fit(p.parts.join("\n"), max)
+        (fit(p.parts.join("\n"), max), alone)
     })
 }
 
@@ -75,6 +78,8 @@ struct Picture<'a> {
     s: &'a State,
     agent: &'a str,
     me: Option<&'a Agent>,
+    /// nobody else works where it does
+    alone: bool,
     /// how many agents and locks are listed
     rows: usize,
     now: Ms,
@@ -104,14 +109,6 @@ impl<'a> Picture<'a> {
         id != self.agent && !self.s.same_family(id, self.agent)
     }
 
-    /// Whether nobody else works where this agent does.
-    fn alone(&self) -> bool {
-        match self.me {
-            Some(me) => crate::company::others(self.s, me).next().is_none(),
-            None => self.s.active_agents().next().is_none(),
-        }
-    }
-
     /// The files this agent said it will work on.
     fn my_files(&self) -> &'a [String] {
         self.me.and_then(|a| a.intention.as_ref()).map(|i| i.resources.as_slice()).unwrap_or_default()
@@ -125,10 +122,11 @@ impl<'a> Picture<'a> {
 
     fn who_you_are(&mut self) {
         let name = self.me.filter(|_| !self.s.agents.contains_key(self.agent)).map(|m| m.name.clone()).unwrap_or_else(|| self.s.agent_label(self.agent));
-        let how = if self.alone() {
-            "No other agent works here now, so there is nothing to sync, announce or lock; you will hear when that changes. For those that come later, leave what the code does not show (MCP server \"state\"): a choice they should follow → state_decide (one line why); a durable fact → state_remember."
+        let how = if self.alone {
+            let place = if self.me.is_some_and(|me| me.repo.is_some()) { "in this repository" } else { "here" };
+            format!("No other agent works {place} now: nothing to sync or announce, and you will hear when that changes. For later sessions leave what the code does not show (MCP server \"state\"): a choice to follow → state_decide (one line why); a durable fact → state_remember. Lock only what other repositories use too (a database, a staging slot) → state_claim.")
         } else {
-            "Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push."
+            "Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.".into()
         };
         self.parts.push(format!("[state] Shared workspace v{} — you are {name} ({}). {how}", self.s.version, self.agent));
     }
@@ -194,18 +192,19 @@ impl<'a> Picture<'a> {
     fn conflicts(&mut self) {
         let mut open = self.ours("open conflict", self.s.conflicts.values().filter(|c| c.status == "open"), |p, c| p.is_here(&c.resources, &c.agents.iter().collect::<Vec<_>>()));
         open.sort_by_key(|c| (!c.agents.iter().any(|a| a == self.agent), Reverse(c.created)));
-        // one that starts alone needs only those of its own folder: the rest is between sessions
-        // that are over, on branches it may never touch
+        // of the files that several branches changed, one that starts alone needs those of its own
+        // folder: the others are finished work, and git shows them at the merge. What git does not
+        // show (an API that a branch changed under another, decisions that disagree) is told
         let folder = self.me.and_then(|a| a.worktree.as_ref());
         let mine = |c: &Conflict| c.agents.iter().any(|a| !self.is_other(a) || folder.is_some() && self.s.agents.get(a).is_some_and(|a| a.worktree.as_ref() == folder));
         let all = open.len();
-        if self.rows < OVERVIEW_ROWS && self.alone() {
-            open.retain(|c| mine(c));
+        if self.alone && self.rows < OVERVIEW_ROWS {
+            open.retain(|c| c.kind != "overlap" || mine(c));
         }
         let titles: Vec<&str> = open.iter().map(|c| c.title.as_str()).collect();
         let mut causes = rows(by_cause(&titles).into_iter().map(|(at, text)| format!("- {} {text}", open[at[0]].id)).collect(), 5);
         if all > open.len() {
-            causes.push(format!("- {} between sessions that are over (state_overview lists them)", all - open.len()));
+            causes.push(format!("- {} changed on several branches by sessions that are over (state_overview lists them)", plural(all - open.len(), "file")));
         }
         self.section("Open conflicts", causes);
     }

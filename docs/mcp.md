@@ -12,7 +12,7 @@ See [Agents](agents.md) and [Your agent as operator](operator.md).
 
 ### `state_sync`
 
-What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Where State has hooks this comes by itself with your steps: call it for all that waits, before you finish while others work here. Without hooks, call it at the start of a task and before editing shared code too.
+What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Where State has hooks it comes with your steps: call this before you finish, if others work here. Without hooks also at the start of a task and before editing shared code.
 
 | parameter | type | required | meaning |
 |---|---|---|---|

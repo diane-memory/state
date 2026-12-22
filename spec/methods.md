@@ -44,7 +44,8 @@ last_seen, intention, writes, paused, owner, owner_name}`. Reads: agents.
 | `text` | string, required | What the agent is about to do |
 | `resources` | list of resources | What it will change |
 
-Result `{ok: true, notes: [string], about?: [string]}` (up to 5 pending notifications, rendered).
+Result `{ok: true, notes: [string], about?: [string], alone: bool}` (up to 5 pending notifications, rendered;
+`alone`: no other agent works where the caller does).
 Appends `intention` (source `declared`). Errors: `text` missing.
 - **[M-INTENT-2]** `about`, here and in the granted answers of `claim.acquire` and `task.claim`,
   names the active decisions whose scope overlaps the resources and the live notes anchored to

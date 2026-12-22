@@ -168,7 +168,7 @@ pub struct Live {
     pub reach: HashMap<String, (Ms, HashMap<String, bool>)>,
     /// agent -> notices this machine gives it itself, connected to a cloud (which takes none from it)
     pub aside: HashMap<String, Vec<Notification>>,
-    /// agents that were told they work alone, and nothing since (see company.rs)
+    /// agents that were told they work alone, and not yet that others came (see company.rs)
     pub alone: HashSet<String>,
     /// machine -> when its edge last asked for news (cloud)
     pub edges: HashMap<String, Ms>,
@@ -371,7 +371,7 @@ impl Engine {
         let (traces_tx, traces_rx) = mpsc::sync_channel::<TraceRow>(20_000);
         let (snapshot_tx, snapshot_rx) = mpsc::sync_channel::<()>(1);
         let engine = Arc::new(Engine {
-            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: crate::company::alone_at_start(&state), ..Default::default() }),
+            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: crate::company::first_ones(&state), ..Default::default() }),
             inner: Mutex::new(Inner::new(log, state, replayed)),
             copy: Mutex::new((None, 0)),
             past: Mutex::new(None),

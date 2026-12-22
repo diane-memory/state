@@ -382,6 +382,20 @@ fn an_edge_knows_a_new_session_at_once_and_a_killed_one() {
     until("the team to hear that it is over", || team.read(|s| s.agents[&agent].status == "ended"));
 }
 
+/// A session is briefed before the cloud knows it, and hears then too when it no longer works alone.
+#[test]
+fn a_lone_session_on_an_edge_hears_when_others_come() {
+    let (url, c) = cloud("lone");
+    let (e, _) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("lone-shop"));
+    assert!(hook_of(&e, "s1", &shop, "SessionStart", json!({})).contains("No other agent works in this repository now"));
+    until("the session to be known", || e.read(|s| s.agents.contains_key(&crate::sessions::agent_id("claude", "s1"))));
+    hook_of(&e, "s2", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    let step = || hook_of(&e, "s1", &shop, "PostToolUse", json!({"tool_name": "Read", "tool_input": {"file_path": format!("{shop}/price.ts")}}));
+    until("the first to hear of the second", || step().contains("here too now"));
+    assert!(!step().contains("here too now"));
+}
+
 /// Asking again is safe for what adds something (a task, a message). A lock, a release or a pause is
 /// about how things stand: asked again, it is decided again, not answered with what was true before.
 #[test]

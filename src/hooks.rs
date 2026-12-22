@@ -632,7 +632,8 @@ fn decision_nudge(engine: &Engine, agent: &str) -> Vec<Body> {
         let changed: Vec<String> = st.contract_changes.keys().filter(|r| st.changes_of(r).any(|c| c.agent.as_deref() == Some(agent) && c.ts >= start && c.stands())).map(|r| short(r)).collect();
         let decided = st.decisions.values().any(|d| d.by == agent && d.created >= start);
         // (one that works alone was told at its start what to leave for those that come later)
-        if decided || changed.is_empty() || crate::company::is_alone(st, agent) {
+        let alone = || st.agents.get(agent).is_some_and(|me| crate::company::others(st, me).next().is_none());
+        if decided || changed.is_empty() || alone() {
             return vec![];
         }
         let text = format!("This turn you changed the public API of {} and recorded no decision. A choice others should follow: state_decide (one line why); something durable you learned about the code: state_remember.", changed.join(", "));

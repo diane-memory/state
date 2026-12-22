@@ -111,7 +111,7 @@ Create tokens on the server with `state cloud token <workspace> <name> agent`. S
 
 State adds news to the agent's context as `additionalContext`. At most 6 items come with a prompt, 4 with a tool call and 5 with the session briefing, besides `[act]` items and your own messages, which never wait. If more are waiting, the last line says how many of each kind: `… and 3 [check], 9 [fyi] more: call state_sync`. Delivered items are marked as read, so each shows up once.
 
-A session that starts while no other agent works in its repository hears just that, and is asked only to leave decisions and facts for those that come later: no plans, no locks, no call of `state_sync`. Problems between sessions that are over are counted for it, not listed. Once another session is given work there, its next step says who that is and what to do from then on. Its own subagents, sessions in other repositories and sessions that ended are no company; one that waits for its human is.
+A session that starts while no other agent works in its repository hears just that. It is asked to leave decisions and facts for those that come later, and to claim what other repositories use too, but for no plans and no call of `state_sync`. Files that finished sessions changed on several branches are counted for it, not listed; other open problems it is told. Once another session does something there, the next step of the first says who that is and what to do from then on. Its own subagents, sessions in other repositories and sessions that ended are no company; one that waits for its human is.
 
 ### Any MCP reply
 
