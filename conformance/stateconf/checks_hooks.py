@@ -351,9 +351,11 @@ def sessions_in_one_folder_hear_whose_unfinished_edits_are_there(srv):
     repo = Repo(srv, ["a", "u"])
     try:
         A, B, C = repo.agent("claude", "a"), repo.agent("claude", "a"), repo.agent("claude", "u")
+        inp = {"file_path": repo.path("a", "web/src/main.tsx")}
+        # (a scan may find the file before the hook that reports the edit: only this one says whose it is)
+        A.hook("PreToolUse", tool_name="Edit", tool_use_id="e1", tool_input=inp)
         repo.write("a", "web/src/main.tsx", "export const App = 2;\n")
         before = srv.version()
-        inp = {"file_path": repo.path("a", "web/src/main.tsx")}
         B.hook("PostToolUseFailure", tool_name="Edit", tool_use_id="f1", tool_input=inp, error="String to replace not found")
         expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "touched" and e["body"]["agent"] == B.id], "a failed edit was recorded as an edit")
         A.hook("PostToolUse", tool_name="Edit", tool_use_id="e1", tool_input=inp)
