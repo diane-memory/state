@@ -287,18 +287,21 @@ pub fn runs(engine: &Engine, at: &GitInfo, had: &[Run], head: &str, clean: bool,
         }
         runs.retain(|r| r.ts > run.ts - OVERLAP_WINDOW && !(r.ok && run.ok && r.command == run.command && (r.open || r.mends.is_empty())));
         runs.push(run);
-        let more = runs.len().saturating_sub(KEPT);
-        runs.drain(..more);
+        keep_last(&mut runs);
     }
     runs
+}
+
+fn keep_last(runs: &mut Vec<Run>) {
+    let more = runs.len().saturating_sub(KEPT);
+    runs.drain(..more);
 }
 
 /// Take over what a worktree that is gone knew: where a break was met, and where it was mended.
 pub fn inherit(runs: &mut Vec<Run>, theirs: Vec<Run>) {
     runs.extend(theirs.into_iter().filter(|r| !r.open));
     runs.sort_by_key(|r| r.ts);
-    let more = runs.len().saturating_sub(KEPT);
-    runs.drain(..more);
+    keep_last(runs);
 }
 
 /// A failure as one agent sees it.

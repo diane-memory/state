@@ -254,20 +254,11 @@ impl Scanner {
             self.start_watcher();
         }
         for (path, from) in &news.folders {
-            if let Some((root, gitdir)) = self.known.get(path).map(|k| (PathBuf::from(&k.scan.info.root), k.gitdir.clone())) {
-                let (git, tree): (BTreeSet<PathBuf>, BTreeSet<PathBuf>) = from.iter().cloned().partition(|p| p.starts_with(&gitdir));
-                let all: Vec<PathBuf> = git_folders(&git).into_iter().chain(if tree.is_empty() { vec![] } else { folders(&root, &tree) }).collect();
-                if !self.watch(all) {
-                    self.known.get_mut(path).unwrap().watched = false;
-                }
-            }
+            self.watch_new(path, from);
         }
         for w in &news.worktrees {
-            if !self.known.contains_key(w) && there(&e.real(w)) {
-                if let Some(info) = e.git_info(&e.real(w)) {
-                    self.add(info);
-                    self.discover = started;
-                }
+            if self.meet(w, &e.real(w)) {
+                self.discover = started;
             }
         }
         let live = live_worktrees(&e);
@@ -308,6 +299,15 @@ impl Scanner {
         }
     }
 
+    /// The worktree `id`, on disk at `root`: whether it is there and was not known yet.
+    fn meet(&mut self, id: &str, root: &str) -> bool {
+        if self.known.contains_key(id) || !there(root) {
+            return false;
+        }
+        let info = self.engine.git_info(root).filter(|i| !self.known.contains_key(&i.toplevel));
+        info.map(|i| self.add(i)).is_some()
+    }
+
     fn add(&mut self, info: GitInfo) {
         let gitdir = git(&info.root, &["rev-parse", "--absolute-git-dir"]).map(|s| PathBuf::from(s.trim())).unwrap_or_default();
         let gitdir = std::fs::canonicalize(&gitdir).unwrap_or(gitdir);
@@ -332,11 +332,7 @@ impl Scanner {
         self.roots.retain(|(_, w)| known.contains_key(w));
         let paths: BTreeSet<String> = e.read(|s| s.agents.values().filter_map(|a| a.worktree.clone()).chain(s.worktrees.keys().cloned()).collect());
         for p in paths {
-            if !self.known.contains_key(&p) && there(&e.real(&p)) {
-                if let Some(info) = e.git_info(&e.real(&p)).filter(|i| !self.known.contains_key(&i.toplevel)) {
-                    self.add(info);
-                }
-            }
+            self.meet(&p, &e.real(&p));
         }
         repositories.extend(commons(&self.known));
         let mut listed: HashSet<String> = HashSet::new();
@@ -347,11 +343,7 @@ impl Scanner {
             for p in list.lines().filter_map(|l| l.strip_prefix("worktree ")) {
                 let p = real_path(Path::new(p));
                 let id = e.ns(&p);
-                if !self.known.contains_key(&id) && there(&p) {
-                    if let Some(info) = e.git_info(&p).filter(|i| !self.known.contains_key(&i.toplevel)) {
-                        self.add(info);
-                    }
-                }
+                self.meet(&id, &p);
                 listed.insert(id);
             }
         }
@@ -368,6 +360,19 @@ impl Scanner {
                     self.dropped.insert(w.path.clone());
                 }
             }
+        }
+    }
+
+    /// Folders that appeared in a worktree, or below which other files are ignored now.
+    fn watch_new(&mut self, path: &str, from: &BTreeSet<PathBuf>) {
+        let Some(k) = self.known.get(path) else { return };
+        let (git, tree): (BTreeSet<PathBuf>, BTreeSet<PathBuf>) = from.iter().cloned().partition(|p| p.starts_with(&k.gitdir));
+        let mut all = git_folders(&git);
+        if !tree.is_empty() {
+            all.extend(folders(Path::new(&k.scan.info.root), &tree));
+        }
+        if !self.watch(all) {
+            self.known.get_mut(path).unwrap().watched = false;
         }
     }
 
