@@ -1,6 +1,6 @@
 //! What a machine keeps out of the cloud, though it works in a cloud workspace.
 
-use crate::index::FileInfo;
+use crate::analyze::FileInfo;
 use crate::model::Body;
 
 /// What this machine keeps out of the cloud (`STATE_WITHHOLD`, comma-separated, or `all`):
@@ -50,10 +50,10 @@ impl Withhold {
                 commit.author.clear();
             }
             Body::WorktreeState { wt } if self.commits => wt.subject.clear(),
-            Body::Touched { file: Some(f), .. } if self.api => f.exports = f.exports.iter().map(|l| crate::index::api_line(l)).collect(),
+            Body::Touched { file: Some(f), .. } if self.api => f.exports = f.exports.iter().map(|l| crate::analyze::api_line(l)).collect(),
             Body::ContractChanged { removed, added, exports, .. } if self.api => {
                 for v in [removed, added, exports] {
-                    *v = v.iter().map(|l| crate::index::api_line(l)).collect();
+                    *v = v.iter().map(|l| crate::analyze::api_line(l)).collect();
                 }
             }
             _ => {}
@@ -62,7 +62,7 @@ impl Withhold {
 
     pub fn file(&self, f: &mut FileInfo) {
         if self.api {
-            f.exports = f.exports.iter().map(|l| crate::index::api_line(l)).collect();
+            f.exports = f.exports.iter().map(|l| crate::analyze::api_line(l)).collect();
             // names of the API too: without them the cloud links direct imports only
             f.uses.clear();
             f.passes.clear();

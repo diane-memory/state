@@ -2,7 +2,8 @@
 //! environment at a glance, plus ingestion/storage/compaction metrics.
 
 use crate::engine::{bare, percentile, Engine};
-use crate::index::{FileInfo, Index};
+use crate::analyze::FileInfo;
+use crate::index::Index;
 use crate::model::*;
 use crate::sync::RwLock;
 use serde_json::{json, Value};

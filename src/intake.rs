@@ -4,7 +4,7 @@
 use crate::edge::{Batch, IndexDelta, UNREADABLE};
 use crate::engine::Engine;
 use crate::git::GitInfo;
-use crate::index::FileInfo;
+use crate::analyze::FileInfo;
 use crate::model::*;
 use crate::push::Pushed;
 use serde_json::{json, Value};

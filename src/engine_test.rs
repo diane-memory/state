@@ -275,7 +275,7 @@ fn a_files_page_does_not_change_with_the_wind() {
         let wt = Worktree { path: format!("/w/{b}"), repo: "r~1".into(), name: b.to_string(), branch: b.to_string(), ..Default::default() };
         e.commit("git", None, vec![Body::WorktreeState { wt }]).unwrap();
         let api = if i % 3 == 0 { "export const tax: string" } else { "export const tax: number" };
-        let file = crate::index::FileInfo { hash: format!("h{}", i % 3), exports: [api.to_string()].into(), ..Default::default() };
+        let file = crate::analyze::FileInfo { hash: format!("h{}", i % 3), exports: [api.to_string()].into(), ..Default::default() };
         e.index.write().unwrap().put("file:r~1/a.ts".into(), &format!("/w/{b}"), Arc::new(file));
     }
     let page = crate::view::file_view(&e, "file:r~1/a.ts");

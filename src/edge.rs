@@ -14,7 +14,7 @@
 
 use crate::engine::Engine;
 use crate::git::GitInfo;
-use crate::index::FileInfo;
+use crate::analyze::FileInfo;
 use crate::model::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};

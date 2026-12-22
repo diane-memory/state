@@ -2,14 +2,12 @@
 //! whom. It is a derived cache (rebuildable from git), so it lives outside the event log. It answers
 //! "who depends on this resource?" in microseconds.
 
-use crate::analyze::{exported_name, withheld};
+use crate::analyze::{exported_name, withheld, FileInfo};
 use crate::contracts::{mount, route_path, type_of, Ask};
 use crate::imports::{module_name, package_of};
 use crate::syntax::join_route;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-
-pub use crate::analyze::{api_line, FileInfo};
 
 pub fn fnv64(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
