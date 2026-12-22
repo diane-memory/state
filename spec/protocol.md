@@ -174,7 +174,7 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
 
 An agent's `status` is `active`, `idle` or `ended`. Any sign of life (a hook, a touch, an
 intention) makes a session `active` unless it `ended`. A server SHOULD mark an agent `idle` after
-15 minutes without a sign of life and `ended` after a further 3 hours, and MUST release an ended
+15 minutes without a sign of life and `ended` after 3 hours without one, and MUST release an ended
 agent's claims and reopen the tasks it held (`claim_released`, `task_changed` by the reactor).
 
 - **[ID-8]** A top-level session that ends takes its subagents with it: the server MUST mark each
@@ -203,8 +203,9 @@ HTTP route a file serves, and any other scheme for things that are not files (`d
   two plain resources overlap when equal; a prefix `p*` and a plain `r` when `r` starts with `p`;
   two prefixes `p*` and `q*` when one of `p`, `q` starts with the other.
 - In RPC parameters a resource MAY be given as a path. The server resolves a path against the
-  caller's worktree into `file:<repo>/<path>`; a string that contains `:` and does not start with
-  `/` is taken as a resource id unchanged; a trailing `*` is kept.
+  caller's worktree (a path in full: against the worktree it is in) into `file:<repo>/<path>`; a
+  string that contains `:` and does not start with `/` is taken as a resource id unchanged; a
+  trailing `*` is kept.
 
 ### 4.2 Serial resources and binding locks
 

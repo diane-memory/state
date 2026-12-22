@@ -2015,6 +2015,28 @@ fn a_path_with_a_folder_called_state_is_told_as_it_is() {
     assert!(e.read(|s| s.memories.values().any(|m| m.title.contains(path))));
 }
 
+/// A path given in full says itself which project it is in: a freeze asked for from another folder
+/// binds there, and nowhere else.
+#[test]
+fn a_full_path_is_the_file_it_names_wherever_the_caller_stands() {
+    let f = fixture("full-path");
+    let e = &f.engine;
+    let other = f._tmp.join("lib");
+    std::fs::create_dir_all(&other).unwrap();
+    sh(&other, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(Path::new(&f.u).join("server/billing")).unwrap();
+    let freeze = |path: &str, cwd: &str| crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "cwd": cwd, "resources": [path], "reason": "release"})).unwrap();
+    let edit = |path: &str| hook(e, "codex", "s-codex", &f.u, json!({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_use_id": "w", "tool_input": {"file_path": format!("{}/{path}", f.u)}}));
+    freeze(&format!("{}/server/auth.ts", f.a), &other.to_string_lossy());
+    assert!(edit("server/auth.ts").contains("is frozen"), "{:?}", e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>()));
+    freeze("server/billing/*", &f.u);
+    assert!(edit("server/billing/tax.ts").contains("is frozen"));
+    assert!(edit("server/billing_test.ts").is_empty(), "a folder is that folder only");
+    // so it is for an agent's lock on a file of another project
+    crate::rpc::call(e, "claim.acquire", &json!({"agent": codex_id(), "resources": [format!("{}/package-lock.json", other.display())], "reason": "r"})).unwrap();
+    assert!(e.read(|s| s.claims.values().any(|c| c.resource.starts_with("file:lib") && c.resource.ends_with("/package-lock.json") && !c.resource.contains("//"))), "{:?}", e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>()));
+}
+
 #[test]
 fn long_text_leaves_room_for_the_rest() {
     let f = fixture("long");

@@ -73,8 +73,18 @@ pub(crate) fn res_list(engine: &Engine, agent: &str, p: &Value, k: &str) -> Vec<
     // a human writes a backlog from the project's folder, often before any agent has worked there
     let homeless = || engine.read(|s| s.agents.get(agent).map(|a| a.repo.is_none())).unwrap_or(crate::reactor::is_operator(agent));
     let list = list(p, k);
-    let info = ps(p, "cwd").filter(|_| list.iter().any(|r| !r.contains(':')) && homeless()).and_then(|c| engine.git_info(c));
-    let named = |r: &String| info.as_ref().filter(|_| !r.contains(':')).and_then(|i| crate::git::rel_path(i, r.trim_end_matches('*'), ps(p, "cwd").unwrap_or("")).map(|rel| file_res(&i.repo, &rel) + if r.ends_with('*') { "*" } else { "" }));
+    let cwd = ps(p, "cwd").unwrap_or("");
+    let here = Some(cwd).filter(|c| !c.is_empty() && list.iter().any(|r| !r.contains(':')) && homeless()).and_then(|c| engine.git_info(c));
+    let named = |r: &String| {
+        // a path in full says itself which project it is in, wherever the caller stands
+        let there = || std::path::Path::new(r).ancestors().skip(1).find(|d| d.is_dir()).and_then(|d| engine.git_info(&d.to_string_lossy()));
+        let info = if r.starts_with('/') { there() } else { here.clone().filter(|_| !r.contains(':')) }?;
+        let path = r.trim_end_matches('*');
+        let rel = crate::git::rel_path(&info, path, cwd)?;
+        // (`billing/*` is that folder, not all that starts with its name)
+        let end = if r.ends_with("/*") { "/*" } else if r.ends_with('*') { "*" } else { "" };
+        Some(file_res(&info.repo, &rel) + end)
+    };
     list.iter().map(|r| named(r).unwrap_or_else(|| resolve_res(engine, agent, r))).collect()
 }
 
