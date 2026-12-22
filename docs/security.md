@@ -24,10 +24,11 @@ attention list, changing a decision's status or replacing a human's decision, is
   so is any `kind`, `agent`, `by` or `from` that names the human or the supervisor. `state rpc`
   and `state open` refuse to use the key inside an agent's shell (Claude Code, Codex, Gemini
   CLI, Cursor, or an agent State woke), and State's own `PreToolUse` hook denies a shell command
-  or file read that reaches for the key, or that hides from the CLI that it runs in an agent's
+  that reaches for the key, or that hides from the CLI that it runs in an agent's
   shell (`env -u CLAUDECODE state …`).
 - **Limits.** Agents run as your OS user, so a program written to dig the key out of the file
-  could still do it. The key stops an agent from acting as you by accident or because a web
+  could still do it, and so could Claude Code's `Read` tool: it asks State before edits and shell
+  commands, not before reads (the other agents' hooks cover reads too). The key stops an agent from acting as you by accident or because a web
   page, issue or file told it to. Every operator action is logged as the human's, so it shows
   on the dashboard.
 - **Whose words.** What another agent wrote (a message, a title, a reason) is shown to an agent on
@@ -111,8 +112,8 @@ answered by the local daemon and never reach the workspace. See
 - An edge speaks only for its own machine: events about agents whose working directory is not on
   it, or about worktrees not under its prefix, are dropped and counted. An edge may send only
   these kinds of facts: agent seen and state, intentions, touched files, contract changes,
-  worktree state, commits, acknowledgements, conflict checks, and wake progress (not wake
-  requests).
+  worktree state, commits, acknowledgements, locks renewed or waited for, conflict checks, and wake
+  progress (not wake requests).
 - Tokens are never accepted in a query string, because query strings end up in logs. Use the
   `Authorization: Bearer` header.
 
@@ -194,7 +195,9 @@ minimized for that call and is never stored (see the comments in `src/semantic.r
 ### Keeping some of it on the machine
 
 `STATE_WITHHOLD` on the machine (comma-separated, or `all`) keeps parts of this out of the
-cloud. It applies before anything enters the outbox:
+cloud. It applies before anything enters the outbox. The daemon has to see it: set in the shell
+where you run `state up` it does not reach the login service
+([how to set it](configuration.md#environment-variables)).
 
 | Value | What stays on the machine | What still goes |
 |---|---|---|
@@ -224,8 +227,8 @@ say "the API changed" instead of showing the new signature.
 ## Tokens
 
 - Tokens are stored as SHA-256 hashes. `state cloud tokens WS` lists them (id, name, role,
-  created, last used, expiry); `state cloud revoke WS ID|NAME` revokes one at once, and the
-  dashboard's admins can do the same through `token.list` / `token.revoke`.
+  created, last used, expiry); `state cloud revoke WS ID|NAME` revokes one, which a
+  running server heeds within a minute; an admin's `token.revoke` counts at once.
 - A token can expire (`token.create` with `ttl_days`), and one unused for
   `STATE_TOKEN_IDLE_DAYS` (default 90) stops working.
 - Every credential has a rate limit (`STATE_RATE_PER_S`, default 200 requests a second with a
