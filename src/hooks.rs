@@ -1428,6 +1428,7 @@ fn briefing(engine: &Engine, agent: &str, met: Option<&Agent>) -> String {
 }
 
 /// The briefing without delivering anything (safe for anyone to read).
+#[cfg(test)]
 pub fn briefing_text(engine: &Engine, agent: &str) -> String {
     briefing_sized(engine, agent, 8, BRIEFING_MAX)
 }

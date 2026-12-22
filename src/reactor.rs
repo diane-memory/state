@@ -755,7 +755,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                             // the rest see it in the list: telling every free agent, with many of
                             // them, was a third of all news, for one of them to win the task
                             let who = t.holder().or(Some(t.created_by.as_str())).filter(|a| !s.same_family(a, by) && live(s, a));
-                            for a in who {
+                            if let Some(a) = who {
                                 out.push(notify(a, "task", "info", format!("Task {} ({}) can start now: what it waited for is done.", quote(&t.title), t.id), vec![t.id.clone()], format!("task:{}", t.id)));
                             }
                         }

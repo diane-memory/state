@@ -261,7 +261,7 @@ fn a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family() {
     let dir = crate::scratch::dir("routing-file-links");
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let res = "file:/r/server/auth.ts".to_string();
-    let mut id = |kind: &str, session: &str, worktree: &str| {
+    let id = |kind: &str, session: &str, worktree: &str| {
         let a = crate::hooks::agent_id(kind, session);
         engine.commit(&a, None, vec![Body::AgentSeen { agent: a.clone(), kind: kind.into(), name: kind.into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: Some(worktree.into()), branch: None }]).unwrap();
         a
