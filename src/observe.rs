@@ -329,7 +329,13 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     }
     let logged = engine.read(|s| s.files.get(&res)?.get(&info.toplevel).cloned());
     let before = Before::of(logged.as_ref(), indexed.as_deref());
+    // (an "edit": of a migration that is there already)
+    let wrote = || if new.is_none() { "delete" } else if migration(&res).is_some() && on_base(engine, info, rel) { "edit" } else { "write" };
     if before.hash.as_ref() == new.as_ref().map(|n| &n.hash) {
+        // (the scanner may have read what the agent wrote before its hook came to say so: it is the
+        // agent's all the same)
+        let unsaid = via == "hook" && logged.is_none() && new.is_some() && git(&info.root, &["status", "--porcelain", "--", rel]).is_some_and(|s| !s.is_empty());
+        out.extend(agent.filter(|_| unsaid).map(|a| touched(a, &res, info, wrote(), new.as_deref(), via)));
         return out;
     }
     if via == "sync" {
@@ -347,8 +353,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             if new.is_some() && logged.is_some() && !changed && said_already(engine, agent, &res, same_words) {
                 engine.metrics.coalesced.fetch_add(1, Relaxed);
             } else {
-                let action = if new.is_none() { "delete" } else if migration(&res).is_some() && on_base(engine, info, rel) { "edit" } else { "write" };
-                out.push(touched(agent, &res, info, action, new.as_deref(), via));
+                out.push(touched(agent, &res, info, wrote(), new.as_deref(), via));
             }
         }
         if changed {

@@ -1068,6 +1068,23 @@ fn an_edit_that_begins_to_use_what_is_gone_hears_so() {
     assert!(said.contains("[act]") && said.contains("removed `func Put(id string) int`"), "{said}");
 }
 
+/// The scanner may read a new file before the hook of the agent that wrote it says whose it is.
+#[test]
+fn a_file_the_scanner_saw_first_is_its_writers() {
+    let f = shop("scanned-first");
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.u);
+    // (of two in one folder the scanner cannot tell who wrote it)
+    hook(&f.engine, "claude", "uo", &f.u, json!({"hook_event_name": "SessionStart"}));
+    std::fs::write(Path::new(&f.u).join("src/page.ts"), "import { login } from './api';\nlogin(2);\n").unwrap();
+    scan.scan(&f.engine, &f.u);
+    step(&f, "ua", &f.u, "Write", json!({"file_path": Path::new(&f.u).join("src/page.ts").to_string_lossy()}));
+    // a write that left a file as it is committed is none
+    step(&f, "uo", &f.u, "Write", json!({"file_path": Path::new(&f.u).join("src/use.ts").to_string_lossy()}));
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    assert_eq!((told(&f, "ua").len(), told(&f, "uo").len()), (1, 0));
+}
+
 /// The form that sends what a route takes, and the page that shows what one answers, import nothing of
 /// the server: they hear of the types its handlers name, when their text shows that it matters.
 #[test]
