@@ -412,8 +412,11 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 }
             }
             // agents who said they will work on an API this change is about
-            for api in crate::index::routes_of(gone.iter().chain(&cc.added)) {
-                deps.insert((crate::index::api_res(api), format!("serves {api}")));
+            let at = idx.mounted_at(resource);
+            for p in gone.iter().chain(&cc.added).filter_map(|l| crate::contracts::route_path(l)) {
+                for api in at.iter().map(|q| crate::syntax::join_route(q, p)) {
+                    deps.insert((crate::index::api_res(&api), format!("serves {api}")));
+                }
             }
             // per agent keep the strongest link: a file they edit beats a claim, a plan, a read;
             // a concrete file beats an API they only mentioned, and of two files they only read the
@@ -1025,7 +1028,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
         return; // the recipient has all of it, or nothing of it is left
     }
     // a route is news for those who call it, the rest for those who import the file
-    if !vias.iter().any(|v| crate::index::concerns(v, removed.iter().chain(&added))) {
+    if !vias.iter().any(|v| idx.concerns(res, v, removed.iter().chain(&added))) {
         return;
     }
     // the same change by another hand (squashed or checked out onto another branch): one is enough,

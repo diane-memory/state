@@ -263,7 +263,7 @@ fn call(old: &Line, new: &Line) -> Option<What> {
 
 /// Whether two lines are about the same thing: the old and the new version of it.
 pub fn same_thing(a: &str, b: &str) -> bool {
-    match (route(a), route(b)) {
+    match (route_path(a), route_path(b)) {
         (None, None) => parse(a).same_thing(&parse(b)),
         _ => a.split(':').next() == b.split(':').next(),
     }
@@ -360,14 +360,21 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
     }
 }
 
-/// `GET /users` of `route GET /users`, and of `answer GET /users: …`: known by its path.
-fn route(line: &str) -> Option<&str> {
-    let (_, r) = line.split_once(' ').filter(|(k, _)| matches!(*k, "route" | "answer"))?;
-    r.split_whitespace().nth(1).map(|p| p.trim_end_matches(':'))
+/// The path of a route a surface line is about: `route GET /api/users/*`, `answer GET /x: …`.
+pub fn route_path(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("route ").map(|l| l.split_once(' ')).or_else(|| line.strip_prefix("answer ").map(|l| l.split_once(' ')))??.1;
+    Some(rest.split(": ").next().unwrap_or(rest))
+}
+
+/// Of the path of a route line, what it says of a router served under a prefix: `/api/users/** =
+/// default from server/users.ts` → the prefix, the router's name and its file.
+pub fn mount(path: &str) -> Option<(&str, &str, &str)> {
+    let (at, (name, from)) = path.split_once("/** = ").and_then(|(at, r)| Some((at, r.split_once(" from ")?)))?;
+    Some((at, name, from))
 }
 
 fn lines(of: &[String]) -> Vec<Line<'_>> {
-    of.iter().filter(|l| route(l).is_none()).map(|l| parse(l)).collect()
+    of.iter().filter(|l| route_path(l).is_none()).map(|l| parse(l)).collect()
 }
 
 /// What the change of a file's API asks of code that worked with the old one; `now` is all of the
@@ -376,8 +383,10 @@ fn lines(of: &[String]) -> Vec<Line<'_>> {
 pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     let (gone, new, all) = (lines(removed), lines(added), lines(now));
     let mut out: Vec<Ask> = Vec::new();
-    for p in removed.iter().filter_map(|l| route(l)) {
-        let there = now.iter().chain(added).any(|a| route(a) == Some(p));
+    // (another router in the place of one: what each of them serves is news of its own)
+    let replaced = |p: &str| mount(p).is_some_and(|(at, ..)| added.iter().any(|a| route_path(a).and_then(mount).is_some_and(|m| m.0 == at)));
+    for p in removed.iter().filter_map(|l| route_path(l)).filter(|p| !replaced(p)) {
+        let there = now.iter().chain(added).any(|a| route_path(a) == Some(p));
         out.push(Ask { users: vec![p.to_string()], what: if there { What::Fit } else { What::Drop(p.to_string()) } });
     }
     let whole = |of: &[Line], t: &str| of.iter().any(|l| l.is_type() && l.owner.is_none() && l.name == t);
@@ -551,6 +560,8 @@ fn calls(text: &str, f: &str) -> Option<Vec<usize>> {
 pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
     let (mut wrong, mut unknown, mut right, mut apart) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let has = |n: &str| (uses.has)(n);
+    // (a mounted router without where it comes from)
+    let brief = |n: &str| n.split(" = ").next().unwrap_or(n).to_string();
     for a in asks {
         let (verb, user) = match a.users.first().map(|u| u.as_str()).unwrap_or("") {
             u if u.starts_with("impl ") => ("implement", &u[5..]),
@@ -558,8 +569,8 @@ pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
             u => ("use", u),
         };
         match &a.what {
-            What::Drop(n) if uses.uses(n) => wrong.insert(format!("still uses `{n}`")),
-            What::Drop(n) => right.insert(format!("no longer uses `{n}`")),
+            What::Drop(n) if uses.uses(n) => wrong.insert(format!("still uses `{}`", brief(n))),
+            What::Drop(n) => right.insert(format!("no longer uses `{}`", brief(n))),
             _ if !uses.concerned(a) => apart.insert(format!("does not {verb} `{user}`")),
             What::Give(n) if has(n) => right.insert(format!("now uses `{n}`")),
             What::Give(n) => wrong.insert(format!("does not use `{n}` yet")),

@@ -661,8 +661,8 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
             // it imports the file, directly or through others, or calls a route it has or had
             let imports = |f: &FileInfo| f.imports.contains(&source);
             let imported = file.as_ref().is_some_and(|f| imports(f) || f.imports.iter().any(|i| get(&file_res(&info.repo, i)).is_some_and(imports)) || idx.takes_through(f, changed, &info.toplevel));
-            let routed = |p: &String| mine.as_ref().is_some_and(|m| m.api_provided.contains(p)) || asks.iter().any(|a| a.users.contains(p));
-            let linked = imported || file.as_ref().is_none_or(|f| f.api_used.iter().any(routed));
+            let routes = asks.iter().flat_map(|a| &a.users).filter(|u| u.starts_with('/')).chain(mine.iter().flat_map(|m| &m.api_provided));
+            let linked = imported || file.as_ref().is_none_or(|f| routes.into_iter().any(|p| idx.calls(f, changed, p)));
             (mine, file, imported, linked)
         };
         let linked = linked || engine.read(|s| s.edges.iter().any(|e| e.from == *dep && e.to == *changed));
@@ -682,9 +682,8 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
             names(&text, &mut |n| {
                 has.insert(n.to_string());
             });
-            let calls = |p: &str| file.as_ref().map(|f| f.api_used.contains(p)).unwrap_or_else(|| text.contains(p));
             let idx = engine.index.read().unwrap();
-            let uses = Uses { has: &|n| if n.starts_with('/') { calls(n) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, imports };
+            let uses = Uses { has: &|n| if file.is_none() && n.starts_with('/') { text.contains(n) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, imports };
             match check(&asks, &text, &uses) {
                 (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
                 (v, _) if v != "ok" && !linked && mine.is_some() => ("ok".into(), "it no longer uses that file".into()),

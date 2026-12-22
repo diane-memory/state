@@ -6,7 +6,9 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use crate::contracts::{mount, route_path};
 use crate::sync::Mutex;
+use crate::syntax::join_route;
 use std::sync::{Arc, OnceLock};
 
 pub const CODE_EXT: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "py", "pyi", "rs", "go", "vue", "svelte"];
@@ -94,12 +96,9 @@ fn name_hash(n: &str) -> u32 {
 }
 
 impl FileInfo {
-    /// Whether the text has this name, or calls this path; in doubt (a file of another machine,
+    /// Whether the text has this name; in doubt (a file of another machine,
     /// a fingerprint) yes.
     pub fn has(&self, n: &str) -> bool {
-        if n.starts_with('/') {
-            return self.api_used.contains(n);
-        }
         n.starts_with("api#") || self.names.is_empty() || self.names.binary_search(&name_hash(n)).is_ok()
     }
 
@@ -150,33 +149,6 @@ pub fn exported_name(line: &str) -> Option<&str> {
     }
     let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).unwrap_or(rest.len());
     (end > 0).then(|| &rest[..end])
-}
-
-/// The path of a route a surface line is about: `route GET /api/users/*`, `answer GET /x: …`.
-fn route_path(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix("route ").map(|l| l.split_once(' ')).or_else(|| line.strip_prefix("answer ").map(|l| l.split_once(' ')))??.1;
-    Some(rest.split(": ").next().unwrap_or(rest))
-}
-
-/// The routes these surface lines are about.
-pub fn routes_of<'a>(lines: impl Iterator<Item = &'a String>) -> BTreeSet<&'a str> {
-    lines.filter_map(|l| route_path(l)).collect()
-}
-
-/// Whether a change of these surface lines is news for code linked through `via`: a caller cares
-/// for the routes it calls, an importer for the rest.
-pub fn concerns<'a>(via: &str, lines: impl IntoIterator<Item = &'a String>) -> bool {
-    let mut lines = lines.into_iter().peekable();
-    if lines.peek().is_none() {
-        return true;
-    }
-    match via.strip_prefix("calls ").or_else(|| via.strip_prefix("serves ")) {
-        // a machine that withholds its API sends fingerprints: any line may be the one
-        Some(path) => lines.any(|l| withheld(l) || route_path(l) == Some(path)),
-        None if via.starts_with("imports") => lines.any(|l| route_path(l).is_none()),
-        // to who works on the file itself, another answer is another body of a function
-        None => lines.any(|l| !l.starts_with("answer ")),
-    }
 }
 
 pub fn file_res(repo: &str, rel: &str) -> String {
@@ -251,6 +223,11 @@ fn norm_api(raw: &str) -> Option<String> {
     };
     let s: Vec<String> = s.split('/').map(one).collect();
     Some(s.join("/").trim_end_matches('/').to_string())
+}
+
+/// The path of a route a file serves: of a router, `/` is where it is mounted.
+fn norm_route(raw: &str) -> Option<String> {
+    norm_api(raw).or_else(|| matches!(raw.trim(), "" | "/").then(|| "/".into()))
 }
 
 fn clean(line: &str) -> String {
@@ -698,6 +675,11 @@ impl Configs {
         std::fs::read_to_string(p).ok()
     }
 
+    /// The base URL of the HTTP client that the file `rel` offers as `name`.
+    fn base_url(&self, rel: &str, name: &str) -> Option<String> {
+        crate::syntax::base_url(Path::new(rel).extension()?.to_str()?, &self.read(rel)?, name)
+    }
+
     /// A JSON or JSONC file parsed; None when missing or malformed.
     fn json(&self, rel: &str) -> Option<Value> {
         serde_json::from_str(&strip_jsonc(&self.read(rel)?)).ok()
@@ -1104,11 +1086,24 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
         rust_imports(rel, &fx, exists, js, &mut info);
     }
     let mut contract = fx.exports;
-    for i in fx.imports {
+    let mounted = |m: &crate::syntax::Mount, name: &str, from: &str| format!("route MOUNT {}/** = {name} from {from}", norm_api(&m.prefix).unwrap_or_default());
+    // (a router of this file at no other path is as good as its routes)
+    contract.extend(fx.mounts.iter().filter(|m| m.import.is_none() && norm_api(&m.prefix).is_some()).map(|m| mounted(m, &m.name, rel)));
+    let mut api_used = fx.api_used;
+    for (at, i) in fx.imports.into_iter().enumerate() {
+        let mounts = || fx.mounts.iter().filter(|m| m.import == Some(at));
         match &i.from {
             Module::Js(spec) => {
-                match resolve_js(rel, spec, exists, js) {
-                    Some(p) => info.import(p, i.names.into_keys(), i.passes),
+                let found = resolve_js(rel, spec, exists, js);
+                for (_, name, path) in fx.api_through.iter().filter(|(i, ..)| *i == at) {
+                    let base = found.as_ref().and_then(|p| js?.base_url(p, name)).unwrap_or_default();
+                    api_used.push(crate::syntax::join_route(&base, path));
+                }
+                match found {
+                    Some(p) => {
+                        contract.extend(mounts().map(|m| mounted(m, if m.name == "*" && !m.member.is_empty() { &m.member } else { &m.name }, &p)));
+                        info.import(p, i.names.into_keys(), i.passes)
+                    }
                     None => info.missing.extend(spec.contains('/').then(|| module_name(spec).to_string())),
                 }
             }
@@ -1128,6 +1123,8 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
                     contract.extend(i.passes.keys().filter(|n| *n != "*" && !n.starts_with('_')).cloned());
                 }
                 for (p, module) in &found {
+                    let named = |m: &&crate::syntax::Mount| module.map_or(!modules.contains(&m.name.as_str()), |n| n == m.name);
+                    contract.extend(mounts().filter(named).map(|m| mounted(m, if module.is_none() { &m.name } else if m.member.is_empty() { "*" } else { &m.member }, p)));
                     match module {
                         // from package import module: what is taken are the members used on it
                         Some(m) => info.import(p.clone(), i.names[*m].iter().cloned(), passes(&|t| t == *m).into_iter().map(|(h, _)| (h, "*".into()))),
@@ -1144,13 +1141,13 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
         }
     }
     for (m, p) in &fx.routes {
-        if let Some(p) = norm_api(p) {
+        if let Some(p) = norm_route(p) {
             contract.insert(format!("route {m} {p}"));
             info.api_provided.insert(p);
         }
     }
     for (m, p, answer) in fx.answers.iter().filter(|(_, p, _)| !p.is_empty()) {
-        contract.extend(norm_api(p).map(|p| format!("answer {m} {p}: {answer}")));
+        contract.extend(norm_route(p).map(|p| format!("answer {m} {p}: {answer}")));
     }
     // Next.js app router: app/api/x/route.ts exporting GET/POST
     if rel.contains("/api/") && Path::new(rel).file_stem().map(|s| s == "route").unwrap_or(false) {
@@ -1166,7 +1163,7 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
             info.api_provided.insert(p);
         }
     }
-    for u in &fx.api_used {
+    for u in &api_used {
         if let Some(p) = norm_api(u) {
             if !info.api_provided.contains(&p) {
                 info.api_used.insert(p);
@@ -1308,6 +1305,8 @@ pub struct Index {
     api_providers: HashMap<String, HashMap<String, u32>>,
     /// a name that some file imports and no file has -> those files
     waiting: HashMap<String, HashMap<String, u32>>,
+    /// repository -> its files that mount routers
+    mounting: HashMap<String, HashMap<String, u32>>,
     /// a Go package (`package_of`) -> its files
     packages: HashMap<String, HashMap<String, u32>>,
 }
@@ -1404,6 +1403,9 @@ impl Index {
         for name in &info.missing {
             bump(&mut self.waiting, format!("{repo}/{name}"), res, up);
         }
+        if info.exports.iter().any(|l| l.starts_with("route MOUNT ")) {
+            bump(&mut self.mounting, repo.clone(), res, up);
+        }
         if let Some(p) = package_of(path_of(res)) {
             bump(&mut self.packages, file_res(&repo, &p), res, up);
         }
@@ -1499,7 +1501,7 @@ impl Index {
         }
         let repo = repo_of(res);
         let lines = || removed.iter().chain(added);
-        if concerns("imports", lines()) {
+        if self.concerns(res, "imports", lines()) {
             for r in self.importers.get(res).into_iter().flat_map(|m| m.keys()) {
                 if r != res {
                     out.insert(Dependent { resource: r.clone(), via: "imports".into() });
@@ -1517,20 +1519,91 @@ impl Index {
             }
             self.through(res, names, &mut out);
         }
-        let mut routes = routes_of(removed.iter());
-        routes.extend(self.any_version(res).flat_map(|f| f.api_provided.iter().map(|p| p.as_str())));
-        for api in routes {
-            let via = format!("calls {api}");
-            if !concerns(&via, lines()) {
-                continue;
-            }
-            for r in self.api_users.get(api).into_iter().flat_map(|m| m.keys()) {
-                if r != res && repo_of(r) == repo {
-                    out.insert(Dependent { resource: r.clone(), via: via.clone() });
-                }
+        let mut routes: BTreeSet<&str> = removed.iter().filter_map(|l| route_path(l)).collect();
+        routes.extend(self.any_version(res).flat_map(|f| f.exports.iter().filter_map(|l| route_path(l)).chain(f.api_provided.iter().map(|p| p.as_str()))));
+        routes.retain(|p| lines().next().is_none() || lines().any(|l| withheld(l) || route_path(l) == Some(p)));
+        let at = self.mounted_at(res);
+        let (mounts, routes): (Vec<&str>, Vec<&str>) = routes.into_iter().partition(|p| mount(p).is_some());
+        let paths: HashSet<String> = routes.iter().flat_map(|p| at.iter().map(move |q| join_route(q, p))).collect();
+        for (api, users) in self.api_users.iter().filter(|(api, _)| paths.contains(*api) || mounts.iter().any(|p| self.serves(res, &at, p, api))) {
+            for r in users.keys().filter(|r| *r != res && repo_of(r) == repo) {
+                out.insert(Dependent { resource: r.clone(), via: format!("calls {api}") });
             }
         }
         out
+    }
+
+    /// Whether a change of these lines of the surface of `res` is news for code linked through
+    /// `via`: a caller cares for the routes it calls, an importer for the rest.
+    pub fn concerns<'a>(&self, res: &str, via: &str, lines: impl IntoIterator<Item = &'a String>) -> bool {
+        let mut lines = lines.into_iter().peekable();
+        if lines.peek().is_none() {
+            return true;
+        }
+        match via.strip_prefix("calls ").or_else(|| via.strip_prefix("serves ")) {
+            // a machine that withholds its API sends fingerprints: any line may be the one
+            Some(api) => {
+                let at = self.mounted_at(res);
+                lines.any(|l| withheld(l) || route_path(l).is_some_and(|p| self.serves(res, &at, p, api)))
+            }
+            None if via.starts_with("imports") => lines.any(|l| route_path(l).is_none()),
+            // to who works on the file itself, another answer is another body of a function
+            None => lines.any(|l| !l.starts_with("answer ")),
+        }
+    }
+
+    /// The files that mount routers in the repository of `res`: each with what it mounts (`mount`).
+    fn mounts(&self, res: &str) -> Vec<(&str, (&str, &str, &str))> {
+        let by = self.mounting.get(repo_of(res)).into_iter().flat_map(|m| m.keys());
+        by.flat_map(|r| self.any_version(r).flat_map(|f| &f.exports).filter_map(|l| Some((r.as_str(), mount(route_path(l)?)?)))).collect()
+    }
+
+    /// The files a mounted router may be made in: the one it is taken from, and those that one
+    /// hands on.
+    fn router_files(&self, res: &str, (_, name, from): (&str, &str, &str)) -> Vec<String> {
+        self.sources(repo_of(res), from, [name.to_string()].into(), None).into_keys().map(|p| file_res(repo_of(res), &p)).collect()
+    }
+
+    /// The paths in front of the routes of `res`: none, and those it is mounted at by other files,
+    /// which may be mounted themselves (a few levels deep).
+    pub fn mounted_at(&self, res: &str) -> BTreeSet<String> {
+        let mut seen = BTreeSet::from([(res.to_string(), String::new())]);
+        let mounts: Vec<_> = self.mounts(res).into_iter().map(|(by, m)| (by, m.0, self.router_files(res, m))).collect();
+        let mut last = seen.clone();
+        for _ in 0..4 {
+            let up = |(file, at): &(String, String)| mounts.iter().filter(|(_, _, of)| of.contains(file)).map(|(by, prefix, _)| (by.to_string(), join_route(prefix, at))).collect::<Vec<_>>();
+            last = last.iter().flat_map(up).filter(|x| seen.insert(x.clone())).collect();
+        }
+        seen.into_iter().map(|(_, at)| at).collect()
+    }
+
+    /// Whether whoever calls `api` calls the route `p` of `res`, which is mounted `at` these paths; or
+    /// one of a router that `p` mounts (`mount`).
+    pub fn serves(&self, res: &str, at: &BTreeSet<String>, p: &str, api: &str) -> bool {
+        let Some(m) = mount(p) else { return at.iter().any(|q| join_route(q, p) == api) };
+        let rest = |q: &String| api.strip_prefix(&join_route(q, m.0)).filter(|r| r.is_empty() || r.starts_with('/'));
+        let mut rests = at.iter().filter_map(rest).peekable();
+        if rests.peek().is_none() {
+            return false;
+        }
+        let files = self.router_files(res, m);
+        rests.any(|rest| files.iter().any(|f| self.has_route(f, rest, 4)))
+    }
+
+    /// Whether `res`, or a router it mounts, has the route `path` (empty: `/`).
+    fn has_route(&self, res: &str, path: &str, deep: u8) -> bool {
+        let own = self.any_version(res).any(|f| f.api_provided.contains(if path.is_empty() { "/" } else { path }));
+        let nested = |l: &String| {
+            let Some(m) = route_path(l).and_then(mount) else { return false };
+            path.strip_prefix(m.0).is_some_and(|rest| self.router_files(res, m).iter().any(|f| f != res && self.has_route(f, rest, deep - 1)))
+        };
+        own || deep > 0 && self.any_version(res).any(|f| f.exports.iter().any(nested))
+    }
+
+    /// Whether `file` calls the route `p` of `res`.
+    pub fn calls(&self, file: &FileInfo, res: &str, p: &str) -> bool {
+        let at = self.mounted_at(res);
+        file.api_used.iter().any(|api| self.serves(res, &at, p, api))
     }
 
     /// Files that take one of `names` of `res` from a file that hands them on (a barrel, an
@@ -1608,10 +1681,13 @@ impl Index {
     }
 
     /// Whether a text that `has` names uses the name `n` of `res`, maybe under the one a file that
-    /// hands it on gives it (`export { load as get } from './user'`). `n` as `contracts::names`
-    /// writes it: `load`, `load(`, `User{`, `impl User`. A name that `file`, the text's own,
+    /// hands it on gives it (`export { load as get } from './user'`), or calls the route `n`. `n` as
+    /// `contracts::names` writes it: `load`, `load(`, `User{`, `impl User`. A name that `file`, the text's own,
     /// imports from elsewhere is not that of `res`, unless the text reaches into something for it.
     pub fn uses_name(&self, res: &str, file: Option<&FileInfo>, n: &str, has: &dyn Fn(&str) -> bool) -> bool {
+        if n.starts_with('/') {
+            return file.is_some_and(|f| self.calls(f, res, n));
+        }
         let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
         let name = n.trim_start_matches("impl ").trim_end_matches(|c| !word(c));
         let uses = || file.into_iter().flat_map(|f| &f.uses);
@@ -1649,8 +1725,11 @@ impl Index {
                     }
                 }
             }
+            let mounted: BTreeSet<String> = if f.api_used.is_empty() { BTreeSet::new() } else { self.mounts(res).into_iter().flat_map(|(_, m)| self.router_files(res, m)).collect() };
+            let mounted: Vec<(&String, BTreeSet<String>)> = mounted.iter().map(|r| (r, self.mounted_at(r))).collect();
             for api in &f.api_used {
-                let providers: Vec<&String> = self.api_providers.get(api).into_iter().flat_map(|m| m.keys()).filter(|r| repo_of(r) == repo).collect();
+                let mut providers: BTreeSet<&String> = self.api_providers.get(api).into_iter().flat_map(|m| m.keys()).filter(|r| repo_of(r) == repo).collect();
+                providers.extend(mounted.iter().filter(|(r, at)| self.any_version(r).any(|v| v.api_provided.iter().any(|p| self.serves(r, at, p, api)))).map(|(r, _)| *r));
                 if providers.is_empty() {
                     out.insert(Dependent { resource: api_res(api), via: "calls".into() });
                 }
@@ -1672,8 +1751,11 @@ impl Index {
                 return Some(format!("imports through {p}"));
             }
         }
-        let gone = |p: &str| self.any_version(res).any(|f| f.api_used.contains(p));
-        removed.iter().filter_map(|l| route_path(l)).find(|p| gone(p)).map(|p| format!("calls {p}"))
+        let mut routes = removed.iter().filter_map(|l| route_path(l)).peekable();
+        routes.peek()?;
+        let at = self.mounted_at(changed);
+        let called: BTreeSet<&String> = self.any_version(res).flat_map(|f| &f.api_used).collect();
+        routes.find_map(|p| called.iter().find(|api| self.serves(changed, &at, p, api))).map(|api| format!("calls {api}"))
     }
 
     /// Dependency edges among a set of interesting resources (for the graph view).
@@ -1986,6 +2068,33 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
     }
 
     /// Two barrels that each hand on a part of one file, behind a third.
+    #[test]
+    fn a_route_is_served_where_its_router_is_mounted() {
+        let files = [
+            ("server/app.ts", "import express from 'express';\nimport { v1 } from './v1';\nimport { auth } from './auth';\nconst app = express();\napp.use('/api', auth, v1);\nconst own = express.Router();\nown.get('/', h);\napp.use('/own', own);\n"),
+            ("server/auth.ts", "export function auth(req, res, next) {}\n"),
+            ("server/v1/index.ts", "import { Router } from 'express';\nimport users from './users';\nexport const v1 = Router();\nv1.use('/users', users);\nv1.use('/orders', require('./orders'));\n"),
+            ("server/v1/users.ts", "import { Router } from 'express';\nconst router = Router();\nrouter.get('/', h);\nrouter.get('/:id', h);\nexport default router;\n"),
+            ("server/v1/orders.js", "const router = require('express').Router();\nrouter.get('/:id', h);\nmodule.exports = router;\n"),
+            ("web/http.ts", "import axios from 'axios';\nexport const http = axios.create({ baseURL: process.env.API || 'http://localhost/api' });\n"),
+            ("web/list.ts", "import { http } from './http';\nhttp.get('/users');\n"),
+            ("web/one.ts", "fetch(`/api/users/${id}`);\n"),
+            ("web/order.ts", "fetch(`/api/orders/${id}`);\n"),
+            ("web/own.ts", "fetch('/own');\n"),
+        ];
+        let idx = index_of("mounts", &files);
+        let of = |rel: &str, line: &str| links(idx.dependents_of_change(&format!("file:shop/{rel}"), &[line.to_string()], &[]));
+        assert_eq!(of("server/v1/users.ts", "route GET /"), ["calls /api/users web/list.ts"]);
+        assert_eq!(of("server/v1/users.ts", "route GET /*"), ["calls /api/users/* web/one.ts"]);
+        assert_eq!(of("server/v1/orders.js", "route GET /*"), ["calls /api/orders/* web/order.ts"]);
+        assert_eq!(of("server/v1/index.ts", "route MOUNT /users/** = default from server/v1/users.ts"), ["calls /api/users web/list.ts", "calls /api/users/* web/one.ts"]);
+        assert_eq!(of("server/app.ts", "route MOUNT /api/** = v1 from server/v1/index.ts").len(), 3);
+        assert_eq!(of("server/app.ts", "route MOUNT /api/** = auth from server/auth.ts"), Vec::<String>::new());
+        assert_eq!(of("server/app.ts", "route MOUNT /own/** = own from server/app.ts"), ["calls /own web/own.ts"]);
+        assert_eq!(links(idx.dependencies("file:shop/web/one.ts")), ["calls /api/users/* server/v1/users.ts"]);
+        assert_eq!(idx.used_removed("file:shop/web/one.ts", "file:shop/server/v1/users.ts", &["route GET /*".into()]), Some("calls /api/users/*".into()));
+    }
+
     #[test]
     fn a_go_package_is_all_its_files() {
         let files = [

@@ -217,7 +217,10 @@ package as its folder, and links the importer, and the other files of the packag
 that declare what they take or a type it leads to (`New()` gives a `Store`, whose `Get` a `User`).
 
 **"Contract" instead of "any edit".** Dependent agents care not about every change to `auth.ts`,
-but about a change to its export surface or routes. Regexes cover TS/JS (exports, interfaces,
+but about a change to its export surface or routes. A route path may be put together from
+several files: the router's (`GET /list`), those that mount it (`app.use('/api/users', users)`, a line
+`route MOUNT` of their surface), and the caller's client (`axios.create({ baseURL })`); the index joins them
+when it looks for callers. Regexes cover TS/JS (exports, interfaces,
 Express/Hono/Next routes, `fetch`/`axios`), Python (def/class, FastAPI/Flask, `requests`/`httpx`),
 Rust, and Go (public signatures). The next step is tree-sitter. LSP is overkill for this.
 

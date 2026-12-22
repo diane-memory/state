@@ -548,6 +548,9 @@ def a_change_reaches_the_code_that_uses_it(srv):
         "lib/all.ts": "export * from './index';\n",
         "server/routes.ts": "app.get('/api/users/:id', h);\napp.get('/api/orders', h);\n",
         "server/orders.ts": "app.get('/api/list', (req, res) => {\n  res.json([]);\n});\n",
+        "server/items.ts": "const router = express.Router();\nrouter.get('/all', h);\nexport default router;\n",
+        "server/app.ts": "import items from './items';\nimport carts from './carts';\napp.use('/api/items', items);\napp.use('/api/carts', carts);\n",
+        "server/carts.ts": "const router = express.Router();\nrouter.get('/all', h);\nexport default router;\n",
         "go.mod": "module example.com/shop\n",
         "pkg/user/user.go": "package user\n\ntype User struct {\n\tName string\n}\n",
         "pkg/user/store.go": "package user\n\nfunc Get() User { return User{} }\n",
@@ -563,6 +566,8 @@ def a_change_reaches_the_code_that_uses_it(srv):
             "calls a user": "fetch('/api/users/' + id);\n",
             "calls orders": "fetch('/api/orders');\n",
             "calls the list": "fetch('/api/list');\n",
+            "calls the items": "fetch('/api/items/all');\n",
+            "calls the carts": "fetch('/api/carts/all');\n",
             "takes a Go user": 'package web\n\nimport "example.com/shop/pkg/user"\n\nvar n = user.Get().Name\n',
             "takes a Go size": 'package web\n\nimport "example.com/shop/pkg/user"\n\nvar s = user.Size()\n',
             "takes a Go user in its package": "package user\n\nvar who = Get().Name\n",
@@ -587,6 +592,12 @@ def a_change_reaches_the_code_that_uses_it(srv):
         expect(got == ["takes order"], f"told of a function a barrel renames: {got}")
         got = told("server/routes.ts", "/api/users/", "/api/people/")
         expect(got == ["calls a user"], f"told of a renamed route: {got}")
+
+        # a route whose path is in two files: the router's, and the one that mounts it
+        got = told("server/items.ts", "/all", "/every")
+        expect(got == ["calls the items"], f"told of a renamed route of a mounted router: {got}")
+        got = told("server/app.ts", "/api/items", "/v2/items")
+        expect(got == ["calls the items"], f"told of a router mounted elsewhere: {got}")
 
         # a Go package is all its files: who uses what one of them declares, by its types too
         got = told("pkg/user/user.go", "Name string", "Full string")

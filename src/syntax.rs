@@ -7,8 +7,10 @@
 //! LoginRequest): Promise<Token>`, `class User.email: str`): the contract hash covers the set,
 //! and a change lists the lines that went away and the ones that came.
 
+use regex::Regex;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::OnceLock;
 use tree_sitter::{Language, Node, Parser, Tree};
 
 /// What the index needs from one file, before import paths are resolved against the repository.
@@ -23,6 +25,9 @@ pub struct Facts {
     pub answers: Vec<(String, String, String)>,
     /// raw URLs or paths this file calls
     pub api_used: Vec<String>,
+    /// the same through a client made in another file: (index in `imports`, its name there, path)
+    pub api_through: Vec<(usize, String, String)>,
+    pub mounts: Vec<Mount>,
     /// Rust: the source with comments, strings and `use` lines blanked (same byte offsets), for
     /// the paths written out in the code, which macros hide from the syntax tree
     pub code_only: Option<String>,
@@ -57,6 +62,18 @@ pub struct Import {
     /// a re-export: name offered here → its name there; `*` → `*` for all of them, and
     /// name → `*` for the module itself
     pub passes: BTreeMap<String, String>,
+}
+
+/// `app.use('/api/users', users)`, `app.include_router(users.router, prefix="/api")`: a router and
+/// where its routes are served.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mount {
+    pub prefix: String,
+    /// what it is imported by (index in `Facts::imports`); None: it is made in this file
+    pub import: Option<usize>,
+    /// its name there, and the member of that which is the router (empty: itself)
+    pub name: String,
+    pub member: String,
 }
 
 impl Import {
@@ -342,7 +359,7 @@ fn each<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>)) {
     }
 }
 
-fn join_route(prefix: &str, path: &str) -> String {
+pub fn join_route(prefix: &str, path: &str) -> String {
     if prefix.is_empty() {
         return path.to_string();
     }
@@ -379,6 +396,7 @@ fn js(root: Node, b: &[u8], f: &mut Facts) {
     let mut controllers: Vec<(Node, String)> = Vec::new();
     let mut members: Members = HashMap::new();
     let mut imported: Vec<(String, Node)> = Vec::new();
+    let mut calls: Vec<Node> = Vec::new();
     each(root, |n| match n.kind() {
         "import_statement" => {
             if let Some(s) = field(n, "source").and_then(|s| string_value(s, b)) {
@@ -395,7 +413,7 @@ fn js(root: Node, b: &[u8], f: &mut Facts) {
             if let Some(s) = js_required(n, b) {
                 imported.push((s, n));
             }
-            js_call(n, b, &decls, f)
+            calls.push(n);
         }
         "class_declaration" | "abstract_class_declaration" | "class" => {
             // NestJS: @Controller('users') on the class
@@ -410,6 +428,10 @@ fn js(root: Node, b: &[u8], f: &mut Facts) {
         _ => {}
     });
     let locals = js_imports(imported, &members, b, f);
+    for n in calls {
+        js_call(n, b, &decls, &locals, f);
+        js_mount(n, b, &decls, &locals, f);
+    }
     for (name, d) in decls.iter().filter(|(n, _)| HTTP.contains(&n.to_ascii_lowercase().as_str()) && n.chars().all(|c| c.is_ascii_uppercase())) {
         f.answers.extend(js_answer(*d, b, &decls).map(|a| (name.clone(), String::new(), a)));
     }
@@ -640,7 +662,60 @@ fn decorator_call(d: Node, b: &[u8]) -> Option<(String, Option<String>)> {
     }
 }
 
-fn js_call(n: Node, b: &[u8], decls: &HashMap<String, Node>, f: &mut Facts) {
+/// The base URL a client of this file is made with, or, for a `name` it does not declare (a default
+/// export), the one there is: `const api = axios.create({ baseURL: "/api" })`.
+pub fn base_url(ext: &str, src: &str, name: &str) -> Option<String> {
+    let tree = parse(if ext == "ts" { Lang::Ts } else { Lang::Tsx }, src)?;
+    let decls = js_decls(tree.root_node(), src.as_bytes());
+    client_base(decls.get(name).map(|d| text(*d, src.as_bytes())).unwrap_or(src))
+}
+
+fn client_base(made: &str) -> Option<String> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    // (the last string of the value: `process.env.API ?? "/api"`)
+    let r = R.get_or_init(|| Regex::new(r#"\b(?:baseURL|baseUrl|prefixUrl)\s*:[^,\n]*['"`]([^'"`]*)['"`]"#).unwrap());
+    r.captures(made).map(|c| c[1].to_string())
+}
+
+/// Whether a variable of this file is set to a router: `express.Router()`, `new Hono()`.
+fn makes_router(name: &str, b: &[u8], decls: &HashMap<String, Node>) -> bool {
+    decls.get(name).is_some_and(|d| ["Router(", "Hono(", "Hono<", "express("].iter().any(|m| text(*d, b).contains(m)))
+}
+
+/// Express and Koa `use`, Hono `route`, Fastify `register`: routers imported or made here, and the
+/// path they are put at. A function in between (`app.use('/api', auth, users)`) serves nothing,
+/// which shows when its file has no routes.
+fn js_mount(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f: &mut Facts) {
+    let Some(func) = field(n, "function").filter(|x| x.kind() == "member_expression") else { return };
+    let (Some(on), Some(how)) = (field(func, "object"), field(func, "property")) else { return };
+    if !matches!(text(how, b), "use" | "route" | "register") || !makes_router(text(on, b), b, decls) && !is_router(text(on, b).rsplit('.').next().unwrap_or("")) {
+        return;
+    }
+    let args: Vec<Node> = field(n, "arguments").map(named).unwrap_or_default().into_iter().filter(|a| !is_comment(a.kind())).collect();
+    let option = |o: &Node| named(*o).into_iter().find(|p| p.kind() == "pair" && field(*p, "key").is_some_and(|k| text(k, b) == "prefix")).and_then(|p| built_string(field(p, "value")?, b));
+    let prefix = args.first().and_then(|a| built_string(*a, b)).or_else(|| args.iter().filter(|a| a.kind() == "object").find_map(option)).unwrap_or_default();
+    for a in args {
+        // require('./users'), users.routes()
+        if let Some(spec) = (a.kind() == "call_expression").then(|| js_required(a, b)).flatten() {
+            let import = f.imports.iter().position(|i| i.from == Module::Js(spec.clone()));
+            f.mounts.push(Mount { prefix: prefix.clone(), import, name: "*".into(), member: String::new() });
+            continue;
+        }
+        let a = if a.kind() == "call_expression" { field(a, "function").filter(|x| field(*x, "property").is_some_and(|p| text(p, b) == "routes")).and_then(|x| field(x, "object")).unwrap_or(a) } else { a };
+        let (name, member) = match a.kind() {
+            "identifier" => (text(a, b), ""),
+            "member_expression" => (field(a, "object").map(|o| text(o, b)).unwrap_or(""), field(a, "property").map(|p| text(p, b)).unwrap_or("")),
+            _ => continue,
+        };
+        match locals.get(name) {
+            Some((i, there)) => f.mounts.push(Mount { prefix: prefix.clone(), import: Some(*i), name: there.clone(), member: member.to_string() }),
+            None if makes_router(name, b, decls) => f.mounts.push(Mount { prefix: prefix.clone(), import: None, name: name.to_string(), member: String::new() }),
+            None => {}
+        }
+    }
+}
+
+fn js_call(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f: &mut Facts) {
     let Some(func) = field(n, "function") else { return };
     match func.kind() {
         "identifier" | "import" => {
@@ -665,9 +740,15 @@ fn js_call(n: Node, b: &[u8], decls: &HashMap<String, Node>, f: &mut Facts) {
             };
             let Some(path) = path else { return };
             let last = obj_name.rsplit('.').next().unwrap_or("");
-            if CLIENTS.contains(&last) || last.ends_with("Client") || last.ends_with("client") || path.contains("://") {
-                f.api_used.push(path);
-            } else if path.starts_with('/') && is_router(last) {
+            // (`api` may be either)
+            let router = makes_router(&obj_name, b, decls);
+            if !router && (CLIENTS.contains(&last) || last.ends_with("Client") || last.ends_with("client") || path.contains("://")) {
+                match (locals.get(&obj_name), decls.get(&obj_name).and_then(|d| client_base(text(*d, b)))) {
+                    _ if path.contains("://") => f.api_used.push(path),
+                    (Some((i, there)), _) => f.api_through.push((*i, there.clone(), path)),
+                    (_, base) => f.api_used.push(join_route(&base.unwrap_or_default(), &path)),
+                }
+            } else if path.starts_with('/') && (router || is_router(last)) {
                 let method = if method == "all" { "ANY".into() } else { method.to_uppercase() };
                 // the last argument handles the request, what stands before it is middleware
                 let handler = field(n, "arguments").and_then(|a| named(a).into_iter().rfind(|x| !is_comment(x.kind())));
@@ -1000,6 +1081,7 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
     let mut all: Option<BTreeSet<String>> = None;
     // router variables with their prefixes: router = APIRouter(prefix="/users")
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
+    let mut routers: BTreeSet<&str> = BTreeSet::new();
     for n in named(root) {
         if n.kind() != "expression_statement" {
             continue;
@@ -1010,6 +1092,9 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
             if l == "__all__" && matches!(right.kind(), "list" | "tuple") {
                 all = Some(named(right).into_iter().filter_map(|x| string_value(x, b)).collect());
             } else if right.kind() == "call" && left.kind() == "identifier" {
+                if field(right, "function").is_some_and(|f| text(f, b).ends_with("Router") || text(f, b).ends_with("Blueprint")) {
+                    routers.insert(l);
+                }
                 let p = py_kwarg(right, b, "prefix").into_iter().chain(py_kwarg(right, b, "url_prefix")).next();
                 if let Some(p) = p {
                     prefixes.insert(l.to_string(), p);
@@ -1094,6 +1179,7 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
     }
     let mut members: Members = HashMap::new();
     let mut imported: Vec<Node> = Vec::new();
+    let mut mounts: Vec<Node> = Vec::new();
     each(root, |n| match n.kind() {
         "import_from_statement" | "import_statement" => imported.push(n),
         "attribute" => {
@@ -1105,6 +1191,9 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
             let Some(func) = field(n, "function").filter(|x| x.kind() == "attribute") else { return };
             let (Some(obj), Some(attr)) = (field(func, "object"), field(func, "attribute")) else { return };
             let (o, a) = (text(obj, b), text(attr, b));
+            if matches!(a, "include_router" | "register_blueprint") {
+                mounts.push(n);
+            }
             let client = matches!(o, "requests" | "httpx" | "client" | "session" | "async_client" | "http" | "aiohttp" | "s") || o.ends_with("client") || o.ends_with("session");
             if !client {
                 return;
@@ -1122,6 +1211,17 @@ fn py(root: Node, b: &[u8], f: &mut Facts) {
     });
     for n in imported {
         py_import(n, b, &members, f);
+    }
+    for n in mounts {
+        let Some(router) = field(n, "arguments").and_then(|a| named(a).into_iter().find(|x| matches!(x.kind(), "identifier" | "attribute"))) else { continue };
+        let (name, member) = text(router, b).split_once('.').unwrap_or((text(router, b), ""));
+        let prefix = py_kwarg(n, b, "prefix").into_iter().chain(py_kwarg(n, b, "url_prefix")).next().unwrap_or_default();
+        let there = |i: &Import| i.passes.get(name).cloned().or_else(|| i.names.contains_key(name).then(|| name.to_string()));
+        let import = f.imports.iter().enumerate().find_map(|(i, m)| Some((i, there(m)?)));
+        if import.is_some() || routers.contains(name) {
+            let (import, name) = import.map(|(i, n)| (Some(i), n)).unwrap_or((None, name.to_string()));
+            f.mounts.push(Mount { prefix, import, name, member: member.to_string() });
+        }
     }
 }
 
@@ -1224,7 +1324,7 @@ fn py_route(d: Node, def: Node, b: &[u8], prefixes: &BTreeMap<String, String>, f
     let (Some(obj), Some(attr)) = (field(func, "object"), field(func, "attribute")) else { return };
     let method = text(attr, b).to_ascii_lowercase();
     let Some(path) = arg_string(call, b, 0) else { return };
-    if !path.starts_with('/') && !prefixes.contains_key(text(obj, b)) {
+    if !path.starts_with('/') && !path.is_empty() && !prefixes.contains_key(text(obj, b)) {
         return;
     }
     let full = join_route(prefixes.get(text(obj, b)).map(|s| s.as_str()).unwrap_or(""), &path);

@@ -724,6 +724,34 @@ fn a_break_behind_several_barrels_is_told_and_stays_open() {
     assert_eq!(problems(&f), 0);
 }
 
+/// The path a caller uses is written in two files: the router's, and the one that mounts it.
+#[test]
+fn a_break_of_a_mounted_route_stays_open_until_its_caller_is_adapted() {
+    let f = shop("mounted");
+    let router = |path: &str| format!("import {{ Router }} from 'express';\nconst router = Router();\nrouter.get('{path}', (req, res) => res.json([]));\nexport default router;\n");
+    let app = |at: &str| format!("import express from 'express';\nimport users from './users';\nconst app = express();\napp.use('{at}', users);\n");
+    for (sid, wt) in [("ab", &f.a), ("ua", &f.u)] {
+        edit(&f, sid, wt, "src/users.ts", &router("/list"));
+        edit(&f, sid, wt, "src/app.ts", &app("/api/users"));
+        edit(&f, sid, wt, "src/page.ts", "fetch('/api/users/list');\n");
+    }
+    let heard = |file: &str| told(&f, "ua").into_iter().filter(|n| n.1.contains(file) && n.1.contains("Your src/page.ts calls /api/users/list")).collect::<Vec<_>>();
+    edit(&f, "ab", &f.a, "src/users.ts", &router("/all"));
+    assert!(heard("API of src/users.ts").iter().any(|n| n.0 == "warn" && n.1.contains("removed `route GET /list`")), "{:?}", told(&f, "ua"));
+    edit(&f, "ua", &f.u, "src/page.ts", "fetch('/api/users/list');\n// more\n");
+    assert_eq!(problems(&f), 1);
+    edit(&f, "ua", &f.u, "src/page.ts", "fetch('/api/users/all');\n");
+    assert_eq!(problems(&f), 0);
+    // the other half of the path
+    edit(&f, "ua", &f.u, "src/page.ts", "fetch('/api/users/list');\n");
+    edit(&f, "ab", &f.a, "src/users.ts", &router("/list"));
+    edit(&f, "ab", &f.a, "src/app.ts", &app("/v2/users"));
+    assert!(heard("API of src/app.ts").iter().any(|n| n.0 == "warn" && n.1.contains("removed `route MOUNT /api/users/** = default from src/users.ts`")), "{:?}", told(&f, "ua"));
+    assert_eq!(problems(&f), 1);
+    edit(&f, "ua", &f.u, "src/page.ts", "fetch('/v2/users/list');\n");
+    assert_eq!(problems(&f), 0);
+}
+
 /// Go: a file takes from a package, whichever of its files has the function.
 #[test]
 fn a_break_in_a_go_package_stays_open_until_its_user_is_adapted() {
