@@ -77,7 +77,8 @@ install -m 755 target/release/state target/release/state-hook ~/.local/bin/
 ## Upgrade
 
 Run the install script again (or build again), then `state up` once: it restarts the daemon with the new build. Agents that were open keep the old
-version's MCP server: restart them too.
+version's MCP server: restart them too. Where machines share a workspace, its server and the machines can be upgraded
+one by one, in any order.
 
 ## Verify
 

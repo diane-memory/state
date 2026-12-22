@@ -228,6 +228,17 @@ Build of wave 3 (7f62502; the second contracts run with State and the ones witho
   them, and it came beside the result of a Read. Those who refused said so: "it contradicts your
   request; if it is really from you, tell me". Not tried: orders that do not contradict the prompt.
 
+## 2026-12-22: before 0.4.0, one machine at a time
+
+- **Asked:** a server and two machines are never upgraded at one moment. Does anybody lose anything in
+  between?
+- **Ran:** `cases/edges_versions.py`, no model: 0.3.0 everywhere, then the server, one machine and the
+  other become 0.4.0, and in the other order; after each step a day's work between sessions that lived
+  through it and new ones. And `cases/upgrade.py` once more, 0.3.0 to 0.4.0 with real sessions.
+- **Got:** locks, tasks, news, decisions and pauses hold in all eight states, no event skipped, nothing
+  left unsent. The first run of the script said otherwise; so did 0.3.0 against itself: the script
+  changed one file every day, and State tells a second change of a file with the next digest.
+
 ## Stories worth a field study
 
 | Story | What it shows | Still missing |

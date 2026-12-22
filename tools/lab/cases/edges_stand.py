@@ -119,8 +119,8 @@ class Proxy(threading.Thread):
 
 
 class Cloud:
-    def __init__(self, folder, ws="team", env=None):
-        self.dir, self.port, self.ws, self.env = pathlib.Path(folder), free_port(), ws, env or {}
+    def __init__(self, folder, ws="team", env=None, bin=BIN):
+        self.dir, self.port, self.ws, self.env, self.bin = pathlib.Path(folder), free_port(), ws, env or {}, pathlib.Path(bin)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.url = f"http://127.0.0.1:{self.port}/w/{ws}"
         self.admin = [l.split()[1] for l in self.cli("init", ws).splitlines() if l.startswith("admin")][0]
@@ -130,14 +130,14 @@ class Cloud:
         return clean_env(HOME=self.dir, STATE_DIR=self.dir / "data", STATE_ADDR=f"127.0.0.1:{self.port}", STATE_PUBLIC_URL=f"http://127.0.0.1:{self.port}", **self.env)
 
     def cli(self, *a):
-        p = subprocess.run([CTRL, "cloud", *a], env=self.e(), capture_output=True, text=True)
+        p = subprocess.run([str(self.bin / "state"), "cloud", *a], env=self.e(), capture_output=True, text=True)
         return p.stdout + p.stderr
 
     def token(self, name, role="operator"):
         return self.cli("token", self.ws, name, role).strip()
 
     def start(self):
-        self.proc = subprocess.Popen([CTRL, "serve", "--cloud"], env=self.e(), stdout=open(self.dir / "cloud.log", "a"), stderr=subprocess.STDOUT, start_new_session=True)
+        self.proc = subprocess.Popen([str(self.bin / "state"), "serve", "--cloud"], env=self.e(), stdout=open(self.dir / "cloud.log", "a"), stderr=subprocess.STDOUT, start_new_session=True)
         wait_http(f"http://127.0.0.1:{self.port}/healthz")
 
     def stop(self, sig=signal.SIGTERM):
@@ -171,8 +171,8 @@ def wait_http(url, secs=20):
 class Edge:
     """One machine: `state join` in a clone, then `state serve`."""
 
-    def __init__(self, folder, cloud, token, clone, delay=(0, 0), env=None, joined=True, proxy=None):
-        self.dir, self.cloud, self.tok, self.clone, self.env = pathlib.Path(folder), cloud, token, str(clone), env or {}
+    def __init__(self, folder, cloud, token, clone, delay=(0, 0), env=None, joined=True, proxy=None, bin=BIN):
+        self.dir, self.cloud, self.tok, self.clone, self.env, self.bin = pathlib.Path(folder), cloud, token, str(clone), env or {}, pathlib.Path(bin)
         (self.dir / "home").mkdir(parents=True, exist_ok=True)
         self.proxy = proxy or Proxy(cloud.port, delay)
         self.upstream = f"http://127.0.0.1:{self.proxy.port}/w/{cloud.ws}"
@@ -187,12 +187,12 @@ class Edge:
         return clean_env(HOME=self.dir / "home", STATE_DIR=self.dir / "data", STATE_ADDR=f"127.0.0.1:{self.port}", **self.env, **x)
 
     def join(self, token):
-        p = subprocess.run([CTRL, "join", f"{self.upstream}#token={token}"], env=self.e(), cwd=self.clone, capture_output=True, text=True)
+        p = subprocess.run([str(self.bin / "state"), "join", f"{self.upstream}#token={token}"], env=self.e(), cwd=self.clone, capture_output=True, text=True)
         return p.stdout + p.stderr
 
     def start(self, wait=True):
         args = ["serve"] if self.joined else ["serve", "--upstream", self.upstream, "--token", self.tok]
-        self.proc = subprocess.Popen([CTRL, *args], env=self.e(), stdout=open(self.dir / "edge.log", "a"), stderr=subprocess.STDOUT, start_new_session=True)
+        self.proc = subprocess.Popen([str(self.bin / "state"), *args], env=self.e(), stdout=open(self.dir / "edge.log", "a"), stderr=subprocess.STDOUT, start_new_session=True)
         wait_http(self.url + "/v1/health")
         if wait:
             time.sleep(0.6 + 4 * self.proxy.delay[1])
@@ -207,7 +207,7 @@ class Edge:
                 self.proc.wait()
 
     def session(self, name, cwd=None, **kw):
-        return Session(cwd or self.clone, self.url, bin=BIN, log=str(self.dir / f"{name}.jsonl"), **kw)
+        return Session(cwd or self.clone, self.url, bin=self.bin, log=str(self.dir / f"{name}.jsonl"), **kw)
 
     def queued(self):
         n = 0
