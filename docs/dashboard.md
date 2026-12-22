@@ -101,7 +101,7 @@ Press `g`, then a letter, outside a text field:
 | `g w` | Who affects whom |
 | `g s` | System |
 
-Other keys: `⌘K` palette, `/` palette, `⌘\` fold the sidebar, `Esc` close.
+Other keys: `⌘K` palette, `/` palette, `p` project switcher, `⌘\` fold the sidebar, `Esc` close.
 
 ## Sign out
 

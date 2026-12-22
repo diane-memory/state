@@ -1499,8 +1499,8 @@ document.addEventListener("keydown", e => {
   if (typing || SW || document.getElementById("overlay").classList.contains("on")) return;
   if (e.key === "/") { e.preventDefault(); openPalette(); return; }
   if (e.key === "p" && !gPrefix) { e.preventDefault(); openSwitcher(); return; }
-  if (e.key === "g") { gPrefix = true; setTimeout(() => gPrefix = false, 800); return; }
   if (gPrefix) { const map = {h: "home", g: "agents", a: "activity", t: "work", b: "branches", d: "knowledge", w: "affects", s: "system"}; if (map[e.key]) go(map[e.key]); gPrefix = false; }
+  else if (e.key === "g") { gPrefix = true; setTimeout(() => gPrefix = false, 800); }
 });
 
 document.addEventListener("click", e => { if (picker && !e.target.closest(".picker")) { picker = null; render(); } });
