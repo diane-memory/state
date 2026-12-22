@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-struct Team {
-    engine: Arc<Engine>,
+pub(crate) struct Team {
+    pub engine: Arc<Engine>,
     scan: std::cell::RefCell<TestScanner>,
     tmp: PathBuf,
 }
@@ -17,7 +17,7 @@ const BROKEN: &str = "   Compiling shop v0.1.0\nerror[E0124]: field `steps` is a
 const FINE: &str = "running 12 tests\ntest result: ok. 12 passed; 0 failed; 0 ignored";
 
 /// Each of `who` has a clone of one repository, on main.
-fn team(name: &str, who: &[&str]) -> Team {
+pub(crate) fn team(name: &str, who: &[&str]) -> Team {
     let tmp = std::fs::canonicalize(crate::scratch::dir(&format!("broken-{name}"))).unwrap();
     let t = Team { engine: Engine::open(&tmp.join("data")).unwrap(), scan: TestScanner::new().into(), tmp };
     t.git(".", &["init", "-q", "--bare", "-b", "main", "origin.git"]);
@@ -34,10 +34,10 @@ fn team(name: &str, who: &[&str]) -> Team {
 }
 
 impl Team {
-    fn dir(&self, w: &str) -> String {
+    pub fn dir(&self, w: &str) -> String {
         self.tmp.join(w).to_string_lossy().to_string()
     }
-    fn git(&self, w: &str, args: &[&str]) -> String {
+    pub fn git(&self, w: &str, args: &[&str]) -> String {
         let out = std::process::Command::new("git").arg("-C").arg(self.dir(w)).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
@@ -50,16 +50,16 @@ impl Team {
         let out = crate::hooks::handle(&self.engine, "claude", body.to_string().as_bytes());
         serde_json::from_str::<Value>(&out).ok().and_then(|v| v["hookSpecificOutput"]["additionalContext"].as_str().map(str::to_string)).unwrap_or_default()
     }
-    fn start(&self, w: &str) -> String {
+    pub fn start(&self, w: &str) -> String {
         let said = self.hook(w, "SessionStart", json!({}));
         self.look(w);
         said
     }
-    fn look(&self, w: &str) {
+    pub fn look(&self, w: &str) {
         self.scan.borrow_mut().scan(&self.engine, &self.dir(w.split('/').next().unwrap()));
     }
     /// A commit in `w`'s clone; its id.
-    fn commit(&self, w: &str, text: &str) -> String {
+    pub fn commit(&self, w: &str, text: &str) -> String {
         let file = self.tmp.join(w).join("src.txt");
         if std::fs::read_to_string(&file).unwrap_or_default() != text {
             std::fs::write(file, text).unwrap();
@@ -69,7 +69,7 @@ impl Team {
         self.look(w);
         self.git(w, &["rev-parse", "HEAD"])
     }
-    fn push(&self, w: &str, text: &str) -> String {
+    pub fn push(&self, w: &str, text: &str) -> String {
         let sha = self.commit(w, text);
         self.git(w, &["push", "-q", "-u", "origin", "main"]);
         self.look(w);

@@ -171,20 +171,33 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
     out["claimed"] = json!(true);
     let files = engine.read(|s| s.tasks.get(&id).map(|t| t.resources.clone())).unwrap_or_default();
     out["about"] = json!(crate::knowledge::about(engine, &agent, &files));
+    not_arrived(engine, &agent, &id, &mut out);
     Ok(out)
 }
 
 /// One task with all that was said about it: `task.get`.
 pub fn get(engine: &Engine, p: &Value) -> R {
     let id = req(p, "id")?;
-    engine.read(|s| {
+    let mut out = engine.read(|s| {
         let t = s.tasks.get(id).ok_or_else(|| format!("no task {id}"))?;
         let mut out = in_full(s, t, 60_000);
         out["status"] = json!(t.status);
         out["holder"] = json!(t.holder().map(|a| s.agent_label(a)));
         out["created_by"] = json!(s.agent_label(&t.created_by));
-        Ok(out)
-    })
+        Ok::<Value, String>(out)
+    })?;
+    if out["status"] != "done" {
+        not_arrived(engine, &caller(engine, p).unwrap_or_default(), id, &mut out);
+    }
+    Ok(out)
+}
+
+/// What earlier holders committed for the task and nobody else has (`stranded`).
+fn not_arrived(engine: &Engine, me: &str, id: &str, out: &mut Value) {
+    let work = crate::stranded::for_task(engine, me, id);
+    if !work.is_empty() {
+        out["work"] = json!(work);
+    }
 }
 
 pub fn json_list(engine: &Engine, p: &Value) -> R {

@@ -114,6 +114,12 @@
         ]
        }
       },
+      "work": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
       "about": {
        "type": "array",
        "items": {

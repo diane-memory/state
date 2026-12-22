@@ -285,6 +285,8 @@ fn in_full(v: &Value) -> String {
         out.push(format!("Files: {}", some(&files, 12)));
     }
     out.extend(notes(v).into_iter().map(|n| format!("- note of {n}")));
+    // (State's own lines, with others' words quoted in them)
+    out.extend(arr(v, "work").iter().filter_map(|l| Some(format!("- {}", line(l.as_str()?, 2_000)))));
     for t in arr(v, "after") {
         out.push(format!("After {} [{}] {}", str(t, "id"), str(t, "status"), quote(str(t, "title"))));
         out.extend(notes(t).into_iter().map(|n| format!("- {n}")));

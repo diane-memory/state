@@ -177,7 +177,7 @@ TEXT = obj({"text": S})
 TASK_NOTES = arr(obj({"by": S, "text": S}, {"ago_min": I}))
 # what a claim and task.get answer: (required, optional)
 TASK_FULL = ({"id": S, "title": S, "detail": S},
-             {"resources": arr(), "notes": TASK_NOTES, "after": arr(obj({"id": S, "title": S, "status": S}, {"notes": TASK_NOTES}))})
+             {"resources": arr(), "notes": TASK_NOTES, "after": arr(obj({"id": S, "title": S, "status": S}, {"notes": TASK_NOTES})), "work": arr()})
 DEP = obj({"resource": S, "via": S}, {"by": S})
 NOTE = {"id": S, "title": S, "status": S, "score": N, "by": arr(), "by_names": arr(), "anchors": arr()}
 CHOICE = {"id": S, "title": S, "status": S, "by": S, "by_name": S}

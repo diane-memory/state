@@ -134,10 +134,12 @@ assignee; [M-TASK-6].
 ### `task.claim` — caller. Durable.
 Params: `id` (required), `note` (left on the task with the claim). Atomically: if the task is `open`, or `blocked` and held by nobody or by
 the caller, and every dependency is `done`, it becomes `claimed` by the caller. Result `{claimed: true, id, title, detail, resources?, notes?,
-after?, about?}` or `{claimed: false, reason: string, open?: [{id, title}]}`, `open` being tasks that can be
+after?, about?, work?}` or `{claimed: false, reason: string, open?: [{id, title}]}`, `open` being tasks that can be
 claimed now (with `meant_for`, a label, when one is assigned to another agent). `notes` are those left on the task, the oldest
 first, each `{by, ago_min, text}` (`by`: a label; `State` for the server's own); `after` are the
-tasks it depends on, `{id, title, status, notes?}`. Appends `task_changed`.
+tasks it depends on, `{id, title, status, notes?}`. `work` (lines for an agent, informative) is what
+earlier holders committed for the task that is not on the branch they work towards, and where it lies.
+Appends `task_changed`.
 - **[M-TASK-2]** Of concurrent `task.claim` calls on one open task, exactly one answers
   `claimed: true`.
 - **[M-TASK-3]** A task with a dependency that is not `done`, or that another agent holds, is not

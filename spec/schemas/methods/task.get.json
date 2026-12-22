@@ -112,6 +112,12 @@
       ]
      }
     },
+    "work": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
     "holder": {
      "anyOf": [
       {

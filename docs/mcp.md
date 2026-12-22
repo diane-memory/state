@@ -83,7 +83,7 @@ Release your claims (all, or the given resources). With others=true and ids or r
 
 ### `state_task`
 
-Shared task list. action=create\|claim\|update\|list\|get. Claiming is atomic and fails if the task is taken or its dependencies are not done; it answers the task's full text and every note left on it. Leave a note on a task for whoever takes it next: what you did, found, or left undone. get shows one task, done ones too.
+Shared task list. action=create\|claim\|update\|list\|get. Claiming is atomic and fails if the task is taken or its dependencies are not done; it answers the task's full text, every note left on it, and where an earlier holder's commits lie that never arrived. Leave a note on a task for whoever takes it next: what you did, found, or left undone. get shows one task, done ones too.
 
 | parameter | type | required | meaning |
 |---|---|---|---|

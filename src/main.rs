@@ -112,6 +112,7 @@ mod settings;
 mod shell;
 mod steps;
 mod store;
+mod stranded;
 mod swarm;
 mod sync;
 mod traces;
@@ -144,6 +145,8 @@ mod engine_test;
 mod edge_test;
 #[cfg(test)]
 mod sessions_test;
+#[cfg(test)]
+mod stranded_test;
 #[cfg(test)]
 mod locks_test;
 #[cfg(test)]
