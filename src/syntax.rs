@@ -1670,7 +1670,7 @@ fn go_imports(root: Node, b: &[u8], f: &mut Facts) {
         let names = if local == "_" { BTreeSet::new() } else { members.get(local).cloned().unwrap_or_else(any) };
         f.imports.push(Import::of(Module::Go(path.clone()), names.iter().map(|n| n.as_str())));
     }
-    let here: BTreeSet<&str> = f.exports.iter().filter_map(|l| crate::index::exported_name(l)).collect();
+    let here: BTreeSet<&str> = f.exports.iter().filter_map(|l| crate::analyze::exported_name(l)).collect();
     let own = Import::of(Module::Go(String::new()), own.into_iter().filter(|n| !here.contains(n)));
     f.imports.push(own);
 }

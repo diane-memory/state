@@ -365,7 +365,7 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
                         .filter_map(|(rel, res, key)| {
                             let read = if modified.contains(rel) { None } else { std::fs::read_to_string(root.join(rel)).ok().filter(|_| !late(rel)) };
                             let content = read.or_else(|| git(&info.root, &["show", &format!("HEAD:{rel}")]))?;
-                            Some((rel.clone(), res.clone(), key.clone(), Arc::new(index::analyze_with(rel, &content, exists, Some(js)))))
+                            Some((rel.clone(), res.clone(), key.clone(), Arc::new(index::analyze(rel, &content, exists, Some(js)))))
                         })
                         .collect::<Vec<_>>()
                 })
@@ -1190,7 +1190,7 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
             match (theirs, &agent) {
                 (Some(text), Some(agent)) => {
                     let exists = |r: &str| Path::new(&root).join(r).is_file();
-                    let file = if index::is_code(&rel) { index::analyze_with(&rel, &text, &exists, None) } else { FileInfo { hash: index::hash_hex(text.as_bytes()), ..Default::default() } };
+                    let file = if index::is_code(&rel) { index::analyze(&rel, &text, &exists, None) } else { FileInfo { hash: index::hash_hex(text.as_bytes()), ..Default::default() } };
                     bodies.push(Body::Touched { agent: agent.clone(), resource: file_res(&w.info.repo, &rel), action: "write".into(), worktree: Some(dir.clone()), file: Some(filever(&file)), via: "sync".into() });
                 }
                 _ => {

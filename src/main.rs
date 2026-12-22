@@ -22,6 +22,7 @@
 
 mod access;
 mod address;
+mod analyze;
 mod api;
 mod args;
 mod auth;
@@ -51,9 +52,11 @@ mod history;
 mod hooks;
 mod housekeeping;
 mod hub;
+mod linescan;
 mod localauth;
 mod locktable;
 mod identities;
+mod imports;
 mod index;
 mod keepjson;
 mod knowledge;
