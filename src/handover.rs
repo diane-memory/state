@@ -87,8 +87,13 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
         out.push(format!("- it was on: {}", quote_to(&goal, 240)));
     }
     // (the first is the job, the later ones are changes to it)
+    let words = |a: &Agent| a.asked.iter().enumerate().map(|(i, t)| quote_to(t, if i == 0 { WORDS } else { 200 })).collect::<Vec<_>>().join(", then: ");
     if !last.asked.is_empty() {
-        out.push(format!("- its human asked: {}", last.asked.iter().enumerate().map(|(i, t)| quote_to(t, if i == 0 { WORDS } else { 200 })).collect::<Vec<_>>().join(", then: ")));
+        out.push(format!("- its human asked: {}", words(last)));
+    } else if let Some(a) = before.iter().find(|a| a.last_seen <= last.last_seen && !a.asked.is_empty()) {
+        // told only to "go on", it went on with what an earlier session was asked: without those
+        // words the third session undoes what the human wanted as a mistake
+        out.push(format!("- the human asked this of {} {}, and has said nothing different here since: {}", st.agent_label(&a.id), ago(now - a.last_seen), words(a)));
     }
     if !plan.is_empty() {
         out.push(plan);

@@ -280,6 +280,12 @@ fn the_next_session_hears_what_the_last_one_left() {
         // (the times are the cloud's on a connected machine, and its clock may be ahead)
         assert!(crate::handover::from_the_last(&s, me, now - 3 * 60_000).unwrap().contains("it ended just now"));
     });
+    // the second one was only told to go on: the third still hears what the human asked of the first
+    std::fs::write(dir.join("server/tax.ts"), "export const tax = 3;\n").unwrap();
+    step("two", "Write", json!({"file_path": dir.join("server/tax.ts")}), json!({"ok": true}));
+    hook(e, "claude", "two", &f.a, json!({"hook_event_name": "SessionEnd"}));
+    let (_, brief) = begin(e, "three", &f.a, "p3", "Continue");
+    assert!(brief.contains("it was on: \"Continue\"") && brief.contains("nothing different here since: \"Do the job in JOB.md") && brief.contains("capped at 12%, not 20"), "{brief}");
 }
 
 /// A lead that had its subagents write did the work all the same: whoever only looked around after
