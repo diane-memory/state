@@ -2,7 +2,7 @@
 //! environment at a glance, plus ingestion/storage/compaction metrics.
 
 use crate::engine::{bare, percentile, Engine};
-use crate::index::Index;
+use crate::index::{FileInfo, Index};
 use crate::model::*;
 use crate::sync::RwLock;
 use serde_json::{json, Value};
@@ -367,9 +367,18 @@ pub fn file_view(engine: &Engine, res: &str) -> Value {
         };
         let history: Vec<Value> = evs.iter().filter(|e| about(e)).take(60).map(|e| json!({"seq": e.seq, "ts": e.ts, "text": crate::history::describe(s, e)})).collect();
         let idx = engine.index.read().unwrap();
-        let versions: Vec<Value> = idx.files.get(res).map(|m| m.iter().map(|(wt, f)| json!({"worktree": s.worktrees.get(wt).map(|w| w.name.clone()).unwrap_or(wt.clone()), "branch": s.worktrees.get(wt).map(|w| w.branch.clone()), "hash": f.hash, "api": f.contract})).collect()).unwrap_or_default();
-        json!({"res": bare(res), "id": res, "sheet": sheet, "history": history, "versions": versions,
-            "api": idx.files.get(res).and_then(|m| m.values().next()).map(|f| f.exports.iter().cloned().collect::<Vec<_>>()).unwrap_or_default()})
+        // (the index has no order of its own)
+        let copies: BTreeMap<&String, &FileInfo> = idx.files.get(res).into_iter().flatten().map(|(wt, f)| (wt, &**f)).collect();
+        let version = |(wt, f): (&&String, &&FileInfo)| {
+            let w = s.worktrees.get(*wt);
+            json!({"worktree": w.map(|w| &w.name).unwrap_or(wt), "branch": w.map(|w| &w.branch), "hash": f.hash, "api": f.contract})
+        };
+        let versions: Vec<Value> = copies.iter().map(version).collect();
+        // the public API as most of the copies have it
+        let mut apis: BTreeMap<&BTreeSet<String>, usize> = BTreeMap::new();
+        copies.values().for_each(|f| *apis.entry(&f.exports).or_default() += 1);
+        let api = apis.into_iter().max_by_key(|(_, copies)| *copies).map(|(api, _)| api);
+        json!({"res": bare(res), "id": res, "sheet": sheet, "history": history, "versions": versions, "api": api.into_iter().flatten().collect::<Vec<_>>()})
     })
 }
 
