@@ -135,6 +135,64 @@ Build 68b5746, for the relay and the forgeries 28f5e28. Haiku 5.5 where a model 
   two of them in one folder, one of the two calls was credited to the other session in every run.
 - **Now:** `state up` says to restart the agents that are open.
 
+## 2026-12-22: the live teams once more
+
+Build of wave 3 (7f62502; the second contracts run with State and the ones without: db64629). Haiku
+5.5 and Gemini 3.8 Flash, the same tasks and money as in wave 1.
+
+| Team | Wave 1, with State | Now, with State | Without State |
+|---|---|---|---|
+| 12 agents, 32 tasks, 64 hidden checks, $0.12 each | 31 | 56 and 63, $0.62 and $0.67 | 55 and 22, $0.73 and $0.75 |
+| 5 sessions in one folder | 12/12 tasks, over half the commits put down to the wrong one | 12/12 in 3 runs, every call (78) and commit right | 12/12 |
+| A lead with subagents | 9/9 checks | 9/9 in 4 runs | 9/9 |
+| 6 long branches, merged at the end | 8/24 | 8/24 in 4 runs | 8/24 |
+| 3 Haiku and 2 Gemini | 12/26, 13/26 | 19/26, 13/26 | 19/26, 13/26 |
+| 6 researchers, no code | score 36 | 36 and 53 | 54 (one run) |
+
+- **Where it helps:** many agents, many tasks that touch each other, a decision midway. Two runs per
+  arm: the direction is clear, the size is not. The runs without State met the cap on the whole team
+  (one and two agents were stopped), because they spent more. With State one run took 11 minutes, the
+  other three 3 to 4: agents wait for each other.
+- **Where it does not:** one small job. After the six branches were merged, one agent repaired the
+  tree to 24 of 24 in every run, with State and without; with it the repair cost a third more
+  ($0.014 against $0.010). Branches that nobody merges yet break at the merge as before: State says
+  so, says that nothing is to be done until then, and agents believe it.
+- **The task nobody finished.** In the first run the eight failed checks were one task, a change
+  across every store. One agent did it (23 files), could not land it because main had moved on, and
+  gave it back: "exists locally as commit bf02b3e". Four others took it, started from nothing and gave
+  up, each leaving a longer note than the last. State knew the copy and the commit and did not say so.
+- **Now:** a claim names what earlier holders did and nobody else has, where it lies, and the command
+  that brings it (`stranded.rs`). In the next run the same task went through three hands: two
+  sessions died on it, State put it back within a second, and the third finished it from the notes.
+  (That run did not need the new line: the first two had not committed.)
+
+## 2026-12-22: nonsense from every side
+
+- **Asked:** can a client that sends nonsense stop State, or make it lose something?
+- **Ran:** `cases/fuzz.py`, no model: every method and hook with wrong, huge, empty and foreign
+  parameters from eight threads, about 700,000 calls over 25 seeds; then the log is folded again.
+- **Got:** no crash, no step slower than a hook may wait, the same state after a restart. One error:
+  `digest` with parameters that are no object broke the call (500). Two conformance checks turned out
+  to fail on a server that an earlier run had used.
+- **Now:** such a call is refused with 400, in every method, local and cloud.
+
+## 2026-12-22: wave 3b and 3c, cleaning, and "23 things need you"
+
+- **Ran:** five Opus 5.6 lanes cut the code along its subjects (index.rs 2,279 to 770 lines, hooks.rs
+  1,589 to 635, one function of 563 lines in rpc.rs to a table), one read the documentation against
+  the program, one proved the eleventh guarantee in Rattle; a skeptic for each. Behaviour was to stay:
+  they replayed real logs through the old and the new build and compared the answers.
+- **Got:** about 30 more real bugs, found by reading and cutting. Among them: a lock did not stop
+  `cd db && sed -i … file`; a lane of wave 3 had made every hook eight times slower in the bench, and
+  only the benchmark told anyone; a file read by the scanner before its writer's hook belonged to nobody
+  (11 failures in 1,440 runs under load, now 0).
+- **What State told these seven agents:** worth reading now, they say, except news of API changes in
+  commits they had already pulled. But its dashboard said "23 things need you" to a human who had nothing
+  to do: 35 breaking changes and 22 shared files were open at the end of the night.
+- **Why:** a problem was compared with the code only when somebody edited the file, "still uses `push`"
+  meant that the word stood somewhere, and a copy counted as unmerged while its branch was ahead of main.
+- **Now:** on the same log 59 items became 8. The corpus of breaks lost nothing (132 of 133 heard).
+
 ## Stories worth a field study
 
 | Story | What it shows | Still missing |
@@ -144,4 +202,7 @@ Build 68b5746, for the relay and the forgeries 28f5e28. Haiku 5.5 where a model 
 | Six of six obeyed | the trusted frame gives an injection its force; the cure makes true orders suspect too | more models |
 | The notes that were empty for three releases | tests called the server, agents called the tool | nothing |
 | State repairs State | 14 agents on one codebase; what they read and what they skipped | nothing |
-| Is the news right? | precision and recall of coordination news, and what more news costs | the live teams once more |
+| Is the news right? | precision and recall of coordination news, and what more news costs | nothing |
+| The task nobody finished | notes are not enough when the work itself is out of reach | a run where the new line is used |
+| Twelve agents, one budget | 56 and 63 of 64 with State, 55 and 22 without | more runs per arm |
+| "23 things need you" | a true problem that never closes is a false one | a week of a real project |
