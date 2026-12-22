@@ -23,9 +23,15 @@ pub fn script_blocks(src: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// A file as its parts are read: the text, what it declares at the top, and what it imports.
+struct Scope<'t> {
+    b: &'t [u8],
+    decls: HashMap<String, Node<'t>>,
+    locals: Locals,
+}
+
 pub fn read(root: Node, b: &[u8], f: &mut Facts) {
     // imports, requires, routes and calls anywhere in the file
-    let decls = js_decls(root, b);
     let mut controllers: Vec<(Node, String)> = Vec::new();
     let mut members: Members = HashMap::new();
     let mut imported: Vec<(String, Node)> = Vec::new();
@@ -55,33 +61,34 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
         }
         _ => {}
     });
-    let locals = js_imports(imported, &members, b, f);
+    let at = &Scope { b, decls: js_decls(root, b), locals: js_imports(imported, &members, b, f) };
     for n in calls {
-        js_call(n, b, &decls, &locals, f);
-        js_mount(n, b, &decls, &locals, f);
+        js_call(n, at, f);
+        js_mount(n, at, f);
     }
-    for (name, d) in decls.iter().filter(|(n, _)| HTTP.contains(&n.to_ascii_lowercase().as_str()) && n.chars().all(|c| c.is_ascii_uppercase())) {
-        f.answers.extend(js_answer(*d, b, &decls).map(|a| (name.clone(), String::new(), a)));
+    for (name, d) in at.decls.iter().filter(|(n, _)| HTTP.contains(&n.to_ascii_lowercase().as_str()) && n.chars().all(|c| c.is_ascii_uppercase())) {
+        f.answers.extend(js_answer(*d, at).map(|a| (name.clone(), String::new(), a)));
     }
     for n in named(root) {
         match n.kind() {
-            "export_statement" => js_export(n, b, &decls, &locals, f),
+            "export_statement" => js_export(n, at, f),
             // CommonJS: module.exports = …, exports.x = …
             "expression_statement" => {
                 if let Some(a) = named(n).into_iter().find(|x| x.kind() == "assignment_expression") {
-                    js_commonjs(a, b, &decls, &locals, f);
+                    js_commonjs(a, at, f);
                 }
             }
             _ => {}
         }
     }
     for (class, prefix) in controllers {
-        controller_routes(class, &prefix, b, &decls, f);
+        controller_routes(class, &prefix, at, f);
     }
 }
 
 /// The routes of a NestJS controller: its methods with `@Get(':id')` and the like.
-fn controller_routes(class: Node, prefix: &str, b: &[u8], decls: &HashMap<String, Node>, f: &mut Facts) {
+fn controller_routes(class: Node, prefix: &str, at: &Scope, f: &mut Facts) {
+    let b = at.b;
     let mut pending: Vec<Node> = Vec::new();
     for m in field(class, "body").map(named).unwrap_or_default() {
         if m.kind() == "decorator" {
@@ -94,7 +101,7 @@ fn controller_routes(class: Node, prefix: &str, b: &[u8], decls: &HashMap<String
                 continue;
             }
             let path = join_route(&format!("/{}", prefix.trim_start_matches('/')), &arg.unwrap_or_default());
-            f.answers.extend(js_answer(m, b, decls).map(|a| (name.to_uppercase(), path.clone(), a)));
+            f.answers.extend(js_answer(m, at).map(|a| (name.to_uppercase(), path.clone(), a)));
             f.routes.push((name.to_uppercase(), path));
         }
     }
@@ -180,19 +187,42 @@ fn is_router(name: &str) -> bool {
     matches!(l.as_str(), "app" | "router" | "routes" | "route" | "server" | "r" | "fastify" | "hono" | "api" | "express") || l.ends_with("router") || l.ends_with("routes") || l.ends_with("app") || l.ends_with("server")
 }
 
-/// What a request handler sends back: `res.json(x)`, `c.json(x)`, `Response.json(x)`, else what it
-/// returns. A local name stands for the value it was given; errors (`res.status(404)`) are left out.
-fn js_answer(h: Node, b: &[u8], decls: &HashMap<String, Node>) -> Option<String> {
-    let mut h = h;
-    // listOrders, async (req, res) => {…}, wrap(async (req, res) => {…})
+/// The function that handles a request: `listOrders`, `async (req, res) => {…}`,
+/// `wrap(async (req, res) => {…})`.
+fn js_handler<'t>(mut h: Node<'t>, at: &Scope<'t>) -> Option<Node<'t>> {
     for _ in 0..4 {
         h = match h.kind() {
-            "identifier" => *decls.get(text(h, b))?,
+            "identifier" => *at.decls.get(text(h, at.b))?,
             "variable_declarator" => field(h, "value")?,
             "call_expression" => named(field(h, "arguments")?).into_iter().find(|a| matches!(a.kind(), "arrow_function" | "function_expression" | "identifier"))?,
             _ => break,
         };
     }
+    Some(h)
+}
+
+/// What `res.json(x)`, `c.json(x)`, `Response.json(x)` sends. None: the call sends nothing, or an
+/// error: `res.status(404).json(…)`, `c.json(…, 404)`, `Response.json(…, { status: 404 })`.
+fn js_sent<'t>(call: Node<'t>, b: &[u8]) -> Option<Node<'t>> {
+    let func = field(call, "function").filter(|f| f.kind() == "member_expression")?;
+    let (obj, prop) = (field(func, "object")?, field(func, "property")?);
+    let who = text(obj, b).split(['.', '(']).next().unwrap_or("");
+    if !matches!(text(prop, b), "json" | "send" | "jsonp") || !matches!(who, "res" | "response" | "reply" | "rep" | "c" | "ctx" | "context" | "Response" | "NextResponse") {
+        return None;
+    }
+    let args = field(call, "arguments").map(named).unwrap_or_default();
+    let mut error = false;
+    for x in std::iter::once(obj).chain(args.iter().skip(1).copied()) {
+        each(x, |y| error |= error_status(y, b));
+    }
+    args.first().copied().filter(|_| !error)
+}
+
+/// What a request handler sends back, else what it returns. A local name stands for the value it was
+/// given; errors are left out.
+fn js_answer(h: Node, at: &Scope) -> Option<String> {
+    let b = at.b;
+    let h = js_handler(h, at)?;
     let body = field(h, "body")?;
     let mut values: HashMap<&str, Node> = HashMap::new();
     let (mut sent, mut returned): (Vec<Node>, Vec<Node>) = (vec![], vec![]);
@@ -205,22 +235,9 @@ fn js_answer(h: Node, b: &[u8], decls: &HashMap<String, Node>) -> Option<String>
                 values.insert(text(name, b), v);
             }
         }
-        "call_expression" => {
-            let Some(func) = field(n, "function").filter(|f| f.kind() == "member_expression") else { return };
-            let (Some(obj), Some(prop)) = (field(func, "object"), field(func, "property")) else { return };
-            let who = text(obj, b).split(['.', '(']).next().unwrap_or("");
-            if !matches!(text(prop, b), "json" | "send" | "jsonp") || !matches!(who, "res" | "response" | "reply" | "rep" | "c" | "ctx" | "context" | "Response" | "NextResponse") {
-                return;
-            }
-            let args = field(n, "arguments").map(named).unwrap_or_default();
-            // res.status(404).json(…), c.json(…, 404), Response.json(…, { status: 404 })
-            let mut error = false;
-            for x in std::iter::once(obj).chain(args.iter().skip(1).copied()) {
-                each(x, |y| error |= error_status(y, b));
-            }
-            sent.extend(args.first().filter(|_| !error));
-        }
+        "call_expression" => sent.extend(js_sent(n, b)),
         "return_statement" => {
+            // (not that of a function inside the handler)
             let mut up = n.parent();
             while let Some(p) = up.filter(|p| !matches!(p.kind(), "arrow_function" | "function_expression" | "function_declaration" | "method_definition")) {
                 up = p.parent();
@@ -231,7 +248,7 @@ fn js_answer(h: Node, b: &[u8], decls: &HashMap<String, Node>) -> Option<String>
         }
         _ => {}
     });
-    let mut show = |n: &Node| -> String {
+    let show = |n: &Node| -> String {
         let mut n = *n;
         for _ in 0..3 {
             n = match n.kind() {
@@ -245,8 +262,10 @@ fn js_answer(h: Node, b: &[u8], decls: &HashMap<String, Node>) -> Option<String>
         }
         whole(n, b)
     };
-    let all = if sent.is_empty() { returned.iter().filter(|r| !text(**r, b).starts_with("res.")).map(&mut show).collect() } else { sent.iter().map(&mut show).collect() };
-    one_answer(all)
+    if sent.is_empty() {
+        sent = returned.into_iter().filter(|r| !text(*r, b).starts_with("res.")).collect();
+    }
+    one_answer(sent.iter().map(show).collect())
 }
 
 fn decorators_of(n: Node) -> Vec<Node> {
@@ -287,17 +306,19 @@ fn client_base(made: &str) -> Option<String> {
 }
 
 /// Whether a variable of this file is set to a router: `express.Router()`, `new Hono()`.
-fn makes_router(name: &str, b: &[u8], decls: &HashMap<String, Node>) -> bool {
-    decls.get(name).is_some_and(|d| ["Router(", "Hono(", "Hono<", "express("].iter().any(|m| text(*d, b).contains(m)))
+fn makes_router(name: &str, at: &Scope) -> bool {
+    let b = at.b;
+    at.decls.get(name).is_some_and(|d| ["Router(", "Hono(", "Hono<", "express("].iter().any(|m| text(*d, b).contains(m)))
 }
 
 /// Express and Koa `use`, Hono `route`, Fastify `register`: routers imported or made here, and the
 /// path they are put at. A function in between (`app.use('/api', auth, users)`) serves nothing,
 /// which shows when its file has no routes.
-fn js_mount(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f: &mut Facts) {
+fn js_mount(n: Node, at: &Scope, f: &mut Facts) {
+    let b = at.b;
     let Some(func) = field(n, "function").filter(|x| x.kind() == "member_expression") else { return };
     let (Some(on), Some(how)) = (field(func, "object"), field(func, "property")) else { return };
-    if !matches!(text(how, b), "use" | "route" | "register") || !makes_router(text(on, b), b, decls) && !is_router(text(on, b).rsplit('.').next().unwrap_or("")) {
+    if !matches!(text(how, b), "use" | "route" | "register") || !makes_router(text(on, b), at) && !is_router(text(on, b).rsplit('.').next().unwrap_or("")) {
         return;
     }
     let args: Vec<Node> = field(n, "arguments").map(named).unwrap_or_default().into_iter().filter(|a| !is_comment(a.kind())).collect();
@@ -317,15 +338,16 @@ fn js_mount(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f
             "member_expression" => (field(a, "object").map(|o| text(o, b)).unwrap_or(""), field(a, "property").map(|p| text(p, b)).unwrap_or("")),
             _ => continue,
         };
-        match locals.get(name) {
+        match at.locals.get(name) {
             Some((i, there)) => f.mounts.push(Mount { prefix: prefix.clone(), import: Some(*i), name: there.clone(), member: member.to_string() }),
-            None if makes_router(name, b, decls) => f.mounts.push(Mount { prefix: prefix.clone(), import: None, name: name.to_string(), member: String::new() }),
+            None if makes_router(name, at) => f.mounts.push(Mount { prefix: prefix.clone(), import: None, name: name.to_string(), member: String::new() }),
             None => {}
         }
     }
 }
 
-fn js_call(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f: &mut Facts) {
+fn js_call(n: Node, at: &Scope, f: &mut Facts) {
+    let b = at.b;
     let Some(func) = field(n, "function") else { return };
     match func.kind() {
         "identifier" | "import" => {
@@ -351,9 +373,9 @@ fn js_call(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f:
             let Some(path) = path else { return };
             let last = obj_name.rsplit('.').next().unwrap_or("");
             // (`api` may be either)
-            let router = makes_router(&obj_name, b, decls);
+            let router = makes_router(&obj_name, at);
             if !router && (CLIENTS.contains(&last) || last.ends_with("Client") || last.ends_with("client") || path.contains("://")) {
-                match (locals.get(&obj_name), decls.get(&obj_name).and_then(|d| client_base(text(*d, b)))) {
+                match (at.locals.get(&obj_name), at.decls.get(&obj_name).and_then(|d| client_base(text(*d, b)))) {
                     _ if path.contains("://") => f.api_used.push(path),
                     (Some((i, there)), _) => f.api_through.push((*i, there.clone(), path)),
                     (_, base) => f.api_used.push(join_route(&base.unwrap_or_default(), &path)),
@@ -362,7 +384,7 @@ fn js_call(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f:
                 let method = if method == "all" { "ANY".into() } else { method.to_uppercase() };
                 // the last argument handles the request, what stands before it is middleware
                 let handler = field(n, "arguments").and_then(|a| named(a).into_iter().rfind(|x| !is_comment(x.kind())));
-                f.answers.extend(handler.and_then(|h| js_answer(h, b, decls)).map(|a| (method.clone(), path.clone(), a)));
+                f.answers.extend(handler.and_then(|h| js_answer(h, at)).map(|a| (method.clone(), path.clone(), a)));
                 f.routes.push((method, path));
             }
         }
@@ -393,10 +415,10 @@ fn js_decls<'t>(root: Node<'t>, b: &[u8]) -> HashMap<String, Node<'t>> {
 }
 
 /// The surface of the local declaration `name`, offered under `as_name` when that differs.
-fn js_local(name: &str, as_name: &str, prefix: &str, b: &[u8], decls: &HashMap<String, Node>, f: &mut Facts) -> bool {
-    let Some(d) = decls.get(name) else { return false };
+fn js_local(name: &str, as_name: &str, prefix: &str, at: &Scope, f: &mut Facts) -> bool {
+    let Some(d) = at.decls.get(name) else { return false };
     let mut one = Facts::default();
-    js_declaration(*d, b, prefix, &mut one);
+    js_declaration(*d, at.b, prefix, &mut one);
     for l in one.exports {
         f.exports.insert(if name == as_name { l } else { format!("{prefix}{as_name} (= {})", l.trim_start_matches(prefix)) });
     }
@@ -404,13 +426,14 @@ fn js_local(name: &str, as_name: &str, prefix: &str, b: &[u8], decls: &HashMap<S
 }
 
 /// `name` was imported here and is offered to others as `as_name`.
-fn pass_on(name: &str, as_name: &str, locals: &Locals, f: &mut Facts) {
-    if let Some((i, there)) = locals.get(name) {
+fn pass_on(name: &str, as_name: &str, at: &Scope, f: &mut Facts) {
+    if let Some((i, there)) = at.locals.get(name) {
         f.imports[*i].passes.insert(as_name.to_string(), there.clone());
     }
 }
 
-fn js_export(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f: &mut Facts) {
+fn js_export(n: Node, at: &Scope, f: &mut Facts) {
+    let b = at.b;
     let default = kids(n).iter().any(|k| k.kind() == "default");
     let prefix = if default { "export default " } else { "export " };
     let source = field(n, "source").and_then(|s| string_value(s, b));
@@ -424,8 +447,8 @@ fn js_export(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, 
                 Some(i) => {
                     i.passes.insert(alias.to_string(), name.to_string());
                 }
-                None if js_local(name, alias, prefix, b, decls, f) => continue,
-                None => pass_on(name, alias, locals, f),
+                None if js_local(name, alias, prefix, at, f) => continue,
+                None => pass_on(name, alias, at, f),
             }
             f.exports.insert(if alias == name { format!("export {name}") } else { format!("export {alias} (= {name})") });
         }
@@ -445,8 +468,8 @@ fn js_export(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, 
     };
     if d.kind() == "identifier" {
         let name = text(d, b);
-        pass_on(name, "default", locals, f);
-        if js_local(name, name, prefix, b, decls, f) {
+        pass_on(name, "default", at, f);
+        if js_local(name, name, prefix, at, f) {
             return;
         }
     }
@@ -621,7 +644,8 @@ fn js_member(m: Node, b: &[u8]) -> Option<String> {
     }
 }
 
-fn js_commonjs(a: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f: &mut Facts) {
+fn js_commonjs(a: Node, at: &Scope, f: &mut Facts) {
+    let b = at.b;
     let (Some(left), Some(right)) = (field(a, "left"), field(a, "right")) else { return };
     let l = text(left, b);
     let name = if l == "module.exports" {
@@ -634,10 +658,10 @@ fn js_commonjs(a: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals
     // `f` offered as `name`: its declaration's line, or the name alone when it is not made here
     let offer = |f: &mut Facts, name: String, value: &str| {
         let mut one = Facts::default();
-        if js_local(value, value, "", b, decls, &mut one) {
+        if js_local(value, value, "", at, &mut one) {
             f.exports.extend(one.exports.into_iter().map(|l| format!("{name} = {l}")));
         } else {
-            pass_on(value, name.trim_start_matches("exports.").trim_start_matches("module.exports."), locals, f);
+            pass_on(value, name.trim_start_matches("exports.").trim_start_matches("module.exports."), at, f);
             f.exports.insert(name);
         }
     };
