@@ -70,7 +70,7 @@ fn a_name_outside_ascii_is_a_file_like_any_other() {
         sh(d, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "form"]);
     }
     hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r1", "tool_input": {"file_path": format!("{}/web/src/page.ts", f.u)}}));
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     scan.scan(&f.engine, &f.a);
     std::fs::write(a.join("web/src/форма.ts"), "export function send(id: string, to: string): void {}\n").unwrap();
     scan.scan(&f.engine, &f.a);
@@ -95,7 +95,7 @@ fn a_big_repository_is_indexed_whole_in_every_worktree() {
     sh(Path::new(&f.u), &["merge", "-q", "a"]);
     let e = Engine::open(&f._tmp.join("data2")).unwrap();
     for wt in [&f.a, &f.u] {
-        crate::git::index_worktree(&e, &e.git_info(wt).unwrap());
+        crate::observe::index_worktree(&e, &e.git_info(wt).unwrap());
         let idx = e.index.read().unwrap();
         let last = idx.files.iter().find(|(r, _)| r.ends_with("/web/src/m5099.ts")).unwrap().1;
         assert!(last.contains_key(wt), "{wt}");
@@ -408,7 +408,7 @@ fn an_edit_that_does_not_adapt_keeps_the_conflict_open() {
 fn users_and_page(name: &str, page: &str) -> Fixture {
     let f = fixture(name);
     let old = "export function loadUser(id: string): User {}\nexport function countUsers(): number {}\n";
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     for d in [&f.a, &f.u] {
         std::fs::write(Path::new(d).join("server/users.ts"), old).unwrap();
         sh(Path::new(d), &["add", "."]);
@@ -495,7 +495,7 @@ fn a_dependency_problem_closes_when_the_file_is_fine() {
     let f = users_and_page("moved", "import { countUsers } from '../../server/users';\ncountUsers();\n");
     edit(&f, "claude", "server/people.ts", all);
     std::fs::remove_file(Path::new(&f.a).join("server/users.ts")).unwrap();
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     scan.scan(&f.engine, &f.a);
     assert_eq!(heard(&f).1.expect("a problem").0, "open");
     std::fs::rename(Path::new(&f.u).join("server/users.ts"), Path::new(&f.u).join("server/people.ts")).unwrap();
@@ -1157,7 +1157,7 @@ fn pulling_someone_elses_change_is_not_your_edit() {
     let f = fixture("sync");
     let codex = codex_id();
     let git = |dir: &str, args: &[&str]| sh(Path::new(dir), &[&["-c", "user.email=t@t", "-c", "user.name=t"][..], args].concat());
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     // claude edits auth.ts (a comment at the top) and the scanner sees it
     let pa = Path::new(&f.a).join("server/auth.ts");
     std::fs::write(&pa, format!("// auth types\n{}", std::fs::read_to_string(&pa).unwrap())).unwrap();
@@ -1230,7 +1230,7 @@ fn clones_of_one_branch_are_told_to_pull_not_to_negotiate() {
         let me = crate::hooks::agent_id("claude", sid);
         engine.read(|s| s.notifications.values().filter(|n| n.agent == me && n.kind == "overlap").map(|n| n.text.clone()).collect::<Vec<_>>())
     };
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     scan.scan(&engine, &c1);
     // r2 changes api.js, commits and pushes: its change is on main now, not a second copy
     edit("s2", &c2, "src/api.js", "export function c() {}");
@@ -1255,7 +1255,7 @@ fn putting_a_file_back_is_not_an_edit_and_a_task_is_done_once() {
     let f = fixture("revert");
     let codex = codex_id();
     let claude = crate::hooks::agent_id("claude", "s-claude");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     // claude starts on auth.ts, then codex locks it; claude gives up and puts the file back
     let pa = Path::new(&f.a).join("server/auth.ts");
     std::fs::write(&pa, format!("// wip\n{}", std::fs::read_to_string(&pa).unwrap())).unwrap();
@@ -1385,7 +1385,7 @@ fn editing_a_migration_is_not_creating_one() {
     // a second 0002, renamed as told: then an edit of the first is an edit
     write("claude", "s-claude", &f.a, "0002_other.sql", "-- y\n");
     std::fs::rename(at(&f.a, "0002_other.sql"), at(&f.a, "0003_other.sql")).unwrap();
-    crate::git::TestScanner::new().scan(e, &f.a);
+    crate::scan::TestScanner::new().scan(e, &f.a);
     write("codex", "s-codex", &f.u, "0002_tenant.sql", "-- x, y\n");
     assert_eq!((told(&codex), told(&claude)), (0, 0));
     // the number that is still free of files is no collision, one that is taken is
@@ -1618,11 +1618,11 @@ fn a_branch_that_stops_merging_is_told_and_cleared() {
     let git = |dir: &str, args: &[&str]| sh(Path::new(dir), &[&["-c", "user.email=t@t", "-c", "user.name=t"][..], args].concat());
     let repo = f._tmp.join("shop").to_string_lossy().to_string();
     let claude = crate::hooks::agent_id("claude", "s-claude");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     let mut look = |e: &Arc<Engine>| {
         for _ in 0..2 {
             scan.scan(e, &f.a);
-            crate::git::try_merges(e);
+            crate::premerge::try_merges(e);
             // the daemon waits longer after a slow try; here every look counts
             e.trials.lock().unwrap().values_mut().for_each(|t| t.forget_when());
         }
@@ -1665,7 +1665,7 @@ fn a_branch_that_stops_merging_is_told_and_cleared() {
 #[test]
 fn an_edit_on_top_of_a_change_in_the_same_folder_is_not_an_old_version() {
     let f = fixture("samecopy");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     let pa = Path::new(&f.a).join("server/auth.ts");
     let claude = crate::hooks::agent_id("claude", "s-claude");
     scan.scan(&f.engine, &f.a);
@@ -1674,7 +1674,7 @@ fn an_edit_on_top_of_a_change_in_the_same_folder_is_not_an_old_version() {
     let t = std::fs::read_to_string(&pa).unwrap() + "export const one = 1;\n";
     std::fs::write(&pa, &t).unwrap();
     let info = f.engine.git_info(&f.a).unwrap();
-    let b = crate::git::observe_write(&f.engine, None, &info, "server/auth.ts", "git");
+    let b = crate::observe::observe_write(&f.engine, None, &info, "server/auth.ts", "git");
     f.engine.commit("git", None, b).unwrap();
     assert!(f.engine.read(|s| s.contract_changes[&res].agent.is_none()));
     std::fs::write(&pa, t + "export const two = 2;\n").unwrap();
@@ -2136,7 +2136,7 @@ fn a_sentence_as_a_name_stands_in_quotes() {
     let folder = std::fs::canonicalize(&folder).unwrap().to_string_lossy().to_string();
     hook(e, "claude", "s-folder", &folder, json!({"hook_event_name": "SessionStart"}));
     hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "TodoWrite", "tool_use_id": "p", "tool_input": {"todos": [{"content": sentence("step"), "status": "in_progress"}]}}));
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     scan.scan(e, &f.a);
     scan.scan(e, &folder);
 

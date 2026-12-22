@@ -5,6 +5,7 @@
 use crate::engine::{short, Engine, TraceRow};
 use crate::git::{self, GitInfo};
 use crate::model::*;
+use crate::observe::{held, observe, unsee, Held};
 use crate::reactor::{because, because_to, clip};
 use crate::words::{line, name, quote_to};
 use serde_json::{json, Value};
@@ -1141,7 +1142,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         }
         "PostToolUse" => {
             engine.live.lock().unwrap().ran.end(&agent, s(&v, "tool_use_id"), now_ms());
-            let mut seen: git::Held = vec![];
+            let mut seen: Held = vec![];
             let command = shell_command(&input);
             let checked = command.as_ref().and_then(|c| crate::broken::outcome(engine, &agent, c, &cwd, &input, &resp));
             if let Some(o) = &checked {
@@ -1154,8 +1155,8 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                 let named = paths.iter().filter(|_| !failed_call).map(|(p, w)| (p.clone(), *w));
                 let read = shell_command(&input).map(|cmd| shell_reads(&cmd)).unwrap_or_default().into_iter().map(|p| (p, false));
                 let files: Vec<(String, bool)> = named.chain(read).filter_map(|(p, w)| Some((git::rel_path(i, &p, &cwd)?, w))).collect();
-                seen.extend(files.iter().filter(|(_, write)| *write).map(|(rel, _)| git::held(engine, i, rel)));
-                bodies.extend(git::observe(engine, &agent, i, files));
+                seen.extend(files.iter().filter(|(_, write)| *write).map(|(rel, _)| held(engine, i, rel)));
+                bodies.extend(observe(engine, &agent, i, files));
                 if shell_command(&input).is_some() {
                     // shell commands may write anything: let the scanner diff the worktree now
                     engine.request_scan(&i.toplevel);
@@ -1179,7 +1180,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             }
             if let (Err(_), Some(i)) = (engine.commit(&agent, idem, bodies), &info) {
                 // (the scan finds the edit once the log takes it)
-                git::unsee(engine, i, seen);
+                unsee(engine, i, seen);
                 engine.request_scan(&i.toplevel);
             }
             if !hold {

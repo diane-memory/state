@@ -189,7 +189,7 @@ pub fn scale(files: usize, worktrees: usize, agents: usize, ops: usize) {
         let _ = i;
         crate::hooks::handle(&engine, "claude", json!({"hook_event_name": "SessionStart", "session_id": format!("s{i}"), "cwd": wt}).to_string().as_bytes());
         let info = engine.git_info(wt).unwrap();
-        let missed = crate::git::index_worktree(&engine, &info);
+        let missed = crate::observe::index_worktree(&engine, &info);
         let _ = engine.commit("git", None, missed);
     }
     println!("index {} worktrees ({} file versions, {} distinct in memory) in {:?}", worktrees.min(agents), engine.index.read().unwrap().file_count(), engine.index.read().unwrap().unique_count(), t.elapsed());

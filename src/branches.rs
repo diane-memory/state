@@ -138,7 +138,7 @@ pub fn scan(engine: &Arc<Engine>, p: &Value) -> R {
     }
     let mut worktrees = Vec::new();
     for i in paths.into_iter().filter_map(|path| engine.git_info(path)) {
-        let bodies = crate::git::index_worktree(engine, &i);
+        let bodies = crate::observe::index_worktree(engine, &i);
         if !bodies.is_empty() {
             let _ = engine.commit("git", None, bodies);
         }
@@ -164,7 +164,7 @@ pub fn scan(engine: &Arc<Engine>, p: &Value) -> R {
     }
     // HTTP calls across files say the most; imports fill in when there are none
     let examples: Vec<Value> = calls.into_iter().chain(imports).take(3).collect();
-    Ok(json!({"project": crate::git::project_name(&info.repo), "worktrees": worktrees, "files": files.len(), "links": links, "examples": examples}))
+    Ok(json!({"project": crate::project::project_name(&info.repo), "worktrees": worktrees, "files": files.len(), "links": links, "examples": examples}))
 }
 
 fn urlenc(s: &str) -> String {

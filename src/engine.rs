@@ -252,7 +252,7 @@ pub struct Engine {
     pub locks_block: std::sync::atomic::AtomicBool,
     pub scan_lock: Mutex<()>,
     /// the last merge into the base tried for each worktree
-    pub trials: Mutex<HashMap<String, crate::git::TrialRun>>,
+    pub trials: Mutex<HashMap<String, crate::premerge::TrialRun>>,
     /// the last dashboard snapshot, serialized: (log version, when its build began, body); held
     /// while one is built, so there is one at a time
     pub snap_cache: Mutex<Option<(Seq, std::time::Instant, axum::body::Bytes)>>,

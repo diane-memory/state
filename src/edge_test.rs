@@ -319,7 +319,7 @@ fn a_branch_on_a_connected_machine_has_its_commits() {
     }
     std::fs::write(format!("{here}/price.ts"), "export const price = 2;\n").unwrap();
     hook(&a, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
-    crate::git::TestScanner::new().scan(&a, &here);
+    crate::scan::TestScanner::new().scan(&a, &here);
     let wt = format!("laptop:{here}");
     until("the worktree to come back", || a.read(|s| s.worktrees.contains_key(&wt)) && b.read(|s| s.worktrees.contains_key(&wt)));
     let log = crate::rpc::call(&a, "branch.log", &json!({"worktree": wt})).unwrap();
@@ -533,7 +533,7 @@ fn a_broken_commit_is_told_on_another_machine() {
     git(&["-C", &here, "remote", "add", "origin", "https://git.example/team/shop.git"]);
     git(&["clone", "-q", &here, &there]);
     git(&["-C", &there, "remote", "set-url", "origin", "https://git.example/team/shop.git"]);
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     hook_of(&a, "ana", &here, "SessionStart", json!({}));
     hook_of(&b, "ben", &there, "SessionStart", json!({}));
     let test = |cmd: &str, error: &str| json!({"tool_name": "Bash", "tool_input": {"command": cmd}, "error": error});
@@ -592,7 +592,7 @@ fn a_shared_folder_on_a_connected_machine_hears_what_a_merge_replaced() {
     let here = repo(tmp("under-w"));
     let run = |cmd: &str| assert!(std::process::Command::new("sh").args(["-c", cmd]).current_dir(&here).output().unwrap().status.success(), "{cmd}");
     run("git config user.email t@t && git config user.name t && echo 'export function price(cents: number) {}' > price.ts && git commit -qam fn && git checkout -q -b other && echo 'export function price(cents: number, rate: number) {}' > price.ts && git commit -qam rate && git checkout -q main");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     hook_of(&e, "ana", &here, "SessionStart", json!({}));
     hook_of(&e, "ben", &here, "SessionStart", json!({}));
     scan.scan(&e, &here);

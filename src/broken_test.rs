@@ -2,7 +2,7 @@
 //! says something about the commit, and those who met it hear that it passes again.
 
 use crate::engine::Engine;
-use crate::git::TestScanner;
+use crate::scan::TestScanner;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;

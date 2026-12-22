@@ -106,7 +106,7 @@ fn a_folder_and_another_branch_are_both_named() {
 #[test]
 fn a_change_that_is_gone_or_merged_is_no_warning() {
     let s = shop("gone");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     s.start("ana", "w1");
     s.start("ben", "w2");
     scan.scan(&s.engine, &s.dir("w1"));
@@ -121,7 +121,7 @@ fn a_change_that_is_gone_or_merged_is_no_warning() {
 #[test]
 fn an_overlap_stands_until_the_scan_has_seen_the_edit() {
     let s = shop("lag");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     s.start("ana", "w1");
     s.start("ben", "w2");
     scan.scan(&s.engine, &s.dir("w1"));
@@ -148,7 +148,7 @@ fn an_overlap_stands_until_the_scan_has_seen_the_edit() {
 #[test]
 fn a_committed_file_is_no_longer_shared_work_in_its_folder() {
     let s = shop("settled");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     s.start("ana", "shop");
     s.start("ben", "shop");
     scan.scan(&s.engine, &s.dir("shop"));
@@ -167,7 +167,7 @@ fn a_committed_file_is_no_longer_shared_work_in_its_folder() {
 #[test]
 fn an_edit_that_was_committed_is_not_open_because_another_changes_the_file_now() {
     let s = shop("mine");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     s.start("ana", "shop");
     s.start("ben", "shop");
     scan.scan(&s.engine, &s.dir("shop"));
@@ -186,7 +186,7 @@ fn an_edit_that_was_committed_is_not_open_because_another_changes_the_file_now()
 #[test]
 fn others_unfinished_edits_are_named_before_a_commit_takes_them() {
     let s = shop("commit");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     for (sid, dir) in [("ana", "shop"), ("ben", "shop"), ("cleo", "w1")] {
         s.start(sid, dir);
     }
@@ -226,7 +226,7 @@ fn others_unfinished_edits_are_named_before_a_commit_takes_them() {
 #[test]
 fn a_test_that_fails_in_a_shared_folder_names_the_others_edits() {
     let s = shop("fail");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     s.start("ana", "shop");
     s.start("ben", "shop");
     // (an edit made a moment ago, which no scan has seen, is the likeliest reason)
@@ -335,7 +335,7 @@ fn subagents_with_worktrees_of_their_own_hear_of_each_other() {
 fn an_edit_that_takes_out_anothers_new_export_is_told_at_once() {
     let s = shop("lost");
     s.start("lead", "shop");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     scan.scan(&s.engine, &s.dir("shop"));
     let write = |sub: &str, text: &str| {
         let p = s.tmp.join("shop/src/list.js");
@@ -365,7 +365,7 @@ fn an_edit_that_takes_out_anothers_new_export_is_told_at_once() {
 #[test]
 fn whoever_writes_over_anothers_new_file_is_told_at_once() {
     let s = shop("lost-file");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     s.start("ana", "shop");
     s.start("ben", "shop");
     scan.scan(&s.engine, &s.dir("shop"));

@@ -354,8 +354,8 @@ fn an_edit_made_while_the_worktree_is_first_read_counts() {
 #[test]
 fn a_change_the_log_could_not_take_is_found_again() {
     let (dir, engine) = repo("locked-log");
-    let mut w = crate::git::open_worktree(&engine, engine.git_info(dir.to_str().unwrap()).unwrap());
-    crate::git::scan_one(&engine, &mut w);
+    let mut w = crate::scan::open_worktree(&engine, engine.git_info(dir.to_str().unwrap()).unwrap());
+    crate::scan::scan_one(&engine, &mut w);
     let other = rusqlite::Connection::open(dir.parent().unwrap().join("data/state.db")).unwrap();
     let res = crate::index::file_res(&w.info.repo, "src/a.ts");
     let changes = || engine.history_after(0, 1000).iter().filter(|e| matches!(&e.body, crate::model::Body::ContractChanged { resource, .. } if *resource == res)).count();
@@ -364,10 +364,10 @@ fn a_change_the_log_could_not_take_is_found_again() {
         let before = changes();
         std::fs::write(dir.join("src/a.ts"), format!("export const b{by_hook} = 1;\n")).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
-        if by_hook { drop(hook()) } else { crate::git::scan_one(&engine, &mut w) }
+        if by_hook { drop(hook()) } else { crate::scan::scan_one(&engine, &mut w) }
         other.execute_batch("ROLLBACK").unwrap();
         assert_eq!(changes(), before);
-        crate::git::scan_one(&engine, &mut w);
+        crate::scan::scan_one(&engine, &mut w);
         assert!(changes() > before, "by the hook: {by_hook}");
     }
 }
@@ -376,12 +376,12 @@ fn a_change_the_log_could_not_take_is_found_again() {
 #[test]
 fn a_bug_does_not_stop_the_scan_of_a_worktree() {
     let (dir, engine) = repo("scan-bug");
-    let mut w = crate::git::open_worktree(&engine, engine.git_info(dir.to_str().unwrap()).unwrap());
-    crate::git::scan_one(&engine, &mut w);
+    let mut w = crate::scan::open_worktree(&engine, engine.git_info(dir.to_str().unwrap()).unwrap());
+    crate::scan::scan_one(&engine, &mut w);
     std::fs::write(dir.join("src/a.ts"), "export const b = 1;\n").unwrap();
     crate::engine::BREAK.with(|b| b.set(Some("apply")));
     for _ in 0..3 {
-        crate::git::scan_one(&engine, &mut w);
+        crate::scan::scan_one(&engine, &mut w);
     }
     crate::engine::BREAK.with(|b| b.set(None));
     assert_eq!(engine.metrics.failed_steps.load(Relaxed), 1);

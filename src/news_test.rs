@@ -123,7 +123,7 @@ fn nobody_removed_what_only_the_reader_has() {
 #[test]
 fn a_change_on_another_branch_says_where_it_is_and_when_it_matters() {
     let f = shop("elsewhere");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     scan.scan(&f.engine, &f.a);
     scan.scan(&f.engine, &f.u);
     edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
@@ -197,7 +197,7 @@ fn the_other_worktree_hears_a_break_after_two_harmless_edits() {
     assert!(checks.len() == 1 && checks[0].contains("calls `login` with 1 argument") && checks[0].ends_with("It has to match when the two are merged, not before."), "{checks:?}");
     // once the change is in its copy, it does
     std::fs::write(Path::new(&f.u).join("src/api.ts"), std::fs::read_to_string(Path::new(&f.a).join("src/api.ts")).unwrap()).unwrap();
-    crate::git::TestScanner::new().scan(&f.engine, &f.u);
+    crate::scan::TestScanner::new().scan(&f.engine, &f.u);
     edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(1, 2, 3);\n");
     let checks: Vec<String> = f.engine.read(|s| s.notifications.values().filter(|n| n.agent == id("ua") && n.kind == "check").map(|n| n.text.clone()).collect());
     assert!(checks.last().is_some_and(|c| c.contains("with 3 arguments") && !c.contains("not before")), "{checks:?}");
@@ -220,7 +220,7 @@ fn two_branches_that_change_one_file_are_both_told() {
 #[test]
 fn a_reader_who_has_the_change_is_not_told_of_it() {
     let f = shop("pulled");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     scan.scan(&f.engine, &f.a);
     scan.scan(&f.engine, &f.u);
     edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
@@ -243,7 +243,7 @@ fn a_reader_who_has_the_change_is_not_told_of_it() {
 fn a_change_taken_back_is_taken_back_for_everyone() {
     for (how, committed) in [("edit", false), ("checkout", false), ("reset", true)] {
         let f = shop(&format!("undone-{how}"));
-        let mut scan = crate::git::TestScanner::new();
+        let mut scan = crate::scan::TestScanner::new();
         scan.scan(&f.engine, &f.a);
         edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
         edit(&f, "ub", &f.u, "src/use.ts", "import { login } from './api';\nlogin(3);\n");
@@ -273,7 +273,7 @@ fn a_change_taken_back_is_taken_back_for_everyone() {
 #[test]
 fn a_branch_switch_takes_nothing_back() {
     let f = shop("switch");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     scan.scan(&f.engine, &f.a);
     edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
     edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
@@ -293,7 +293,7 @@ fn a_branch_switch_takes_nothing_back() {
 #[test]
 fn a_half_merged_file_removes_nothing() {
     let f = shop("half");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     let g = |wt: &str, args: &[&str]| std::process::Command::new("git").arg("-C").arg(wt).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).output().unwrap();
     let third = Path::new(&f.a).parent().unwrap().join("third").to_string_lossy().to_string();
     assert!(g(&f.a, &["worktree", "add", "-q", "-b", "third", &third]).status.success());
@@ -389,7 +389,7 @@ fn a_withheld_api_is_compared_by_its_fingerprints() {
 #[test]
 fn a_stash_is_no_news() {
     let f = shop("stash");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     scan.scan(&f.engine, &f.a);
     read(&f, "ua", &f.u, "src/use.ts");
     edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
@@ -459,7 +459,7 @@ fn a_word_that_is_the_name_of_an_addition_is_no_use_of_it() {
 fn whoever_uses_an_addition_hears_of_every_change_to_it() {
     for (how, hears_between, wt) in [("each", true, 'a'), ("both", false, 'a'), ("each-far", true, 'u'), ("both-far", false, 'u')] {
         let f = shop(&format!("addition-twice-{how}"));
-        let mut scan = crate::git::TestScanner::new();
+        let mut scan = crate::scan::TestScanner::new();
         scan.scan(&f.engine, &f.a);
         scan.scan(&f.engine, &f.u);
         let at = if wt == 'a' { &f.a } else { &f.u };
@@ -489,7 +489,7 @@ fn whoever_uses_an_addition_hears_of_every_change_to_it() {
 #[test]
 fn whoever_pulled_a_change_hears_that_it_was_taken_back() {
     let f = shop("pulled-back");
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     scan.scan(&f.engine, &f.a);
     scan.scan(&f.engine, &f.u);
     edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
@@ -560,7 +560,7 @@ fn a_restart_changes_no_api() {
         assert!(std::process::Command::new("cp").args(["-r", &from, &to]).current_dir(&top).status().unwrap().success());
         f.engine = crate::engine::Engine::open(&top.join(&to)).unwrap();
         let before = f.engine.read(|s| s.version);
-        crate::git::TestScanner::new().scan(&f.engine, &f.a);
+        crate::scan::TestScanner::new().scan(&f.engine, &f.a);
         let said: Vec<String> = f.engine.history_after(before, 1000).iter().filter(|e| matches!(&e.body, Body::ContractChanged { .. }) || matches!(&e.body, Body::Notified { n } if n.kind != "check")).map(|e| format!("{:?}", e.body)).collect();
         assert_eq!(said, Vec::<String>::new(), "{text}");
     }
@@ -572,7 +572,7 @@ fn a_file_that_is_written_again_has_its_api_back() {
     let f = shop("again");
     edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
     std::fs::remove_file(Path::new(&f.a).join("src/api.ts")).unwrap();
-    crate::git::TestScanner::new().scan(&f.engine, &f.a);
+    crate::scan::TestScanner::new().scan(&f.engine, &f.a);
     assert!(prompt(&f, "ua", &f.u).contains("removed `export function login(a)`"));
     assert_eq!(problems(&f), 1);
     edit(&f, "ab", &f.a, "src/api.ts", BASE);
@@ -653,12 +653,12 @@ fn news_from_another_clone_names_no_branch_it_does_not_have() {
     for (sid, wt) in [("cc", &c), ("dd", &d)] {
         hook(&f.engine, "claude", sid, wt, json!({"hook_event_name": "SessionStart"}));
     }
-    let mut scan = crate::git::TestScanner::new();
+    let mut scan = crate::scan::TestScanner::new();
     scan.scan(&f.engine, &c);
     scan.scan(&f.engine, &d);
     edit(&f, "cc", &c, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
     sh(Path::new(&c), &["checkout", "-q", "-b", "login-b"]);
-    let heard = |scan: &mut crate::git::TestScanner, sid: &str| {
+    let heard = |scan: &mut crate::scan::TestScanner, sid: &str| {
         scan.scan(&f.engine, &c);
         read(&f, sid, &d, "src/use.ts");
         told(&f, sid).pop().unwrap().1
@@ -708,11 +708,11 @@ fn a_staged_file_is_not_taken_for_the_one_before() {
     std::fs::write(Path::new(&f.a).join("src/api.ts"), "export function login(a, b) {}\n").unwrap();
     sh(Path::new(&f.a), &["add", "-A"]);
     let e = crate::engine::Engine::open(&f._tmp.join("data-staged")).unwrap();
-    crate::git::index_worktree(&e, &e.git_info(&f.a).unwrap());
+    crate::observe::index_worktree(&e, &e.git_info(&f.a).unwrap());
     commit(&f.a, "login takes b");
     sh(Path::new(&f.u), &["merge", "-q", "a"]);
     let info = e.git_info(&f.u).unwrap();
-    crate::git::index_worktree(&e, &info);
+    crate::observe::index_worktree(&e, &info);
     let index = e.index.read().unwrap();
     assert!(index.get(&crate::index::file_res(&info.repo, "src/api.ts"), &f.u).unwrap().exports.contains("export function login(a, b)"));
 }

@@ -255,7 +255,7 @@ fn the_next_session_hears_what_the_last_one_left() {
     call(&f, &p.id(), "task.claim", json!({"id": t}));
     call(&f, &p.id(), "task.update", json!({"id": t, "note": "totals are half done"}));
     std::fs::write(dir.join("server/tax.ts"), "export const tax = 2;\n").unwrap();
-    crate::git::TestScanner::new().scan(e, &f.a);
+    crate::scan::TestScanner::new().scan(e, &f.a);
     // while it works it is one of the agents, not a predecessor
     let (_, brief) = begin(e, "aside", &f.a, "p9", "look around");
     assert!(brief.contains("[active]") && !brief.contains("worked in this folder"), "{brief}");

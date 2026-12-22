@@ -6,8 +6,9 @@
 //! worktree that is gone from disk and from git leaves the shared state here.
 
 use crate::engine::Engine;
-use crate::git::{git, git_dir, open_worktree, scan_one, GitInfo, WtScan};
+use crate::git::{git, git_dir, GitInfo};
 use crate::model::*;
+use crate::scan::{open_worktree, scan_one, WtScan};
 use notify::event::{AccessKind, AccessMode, CreateKind, EventKind, Flag, ModifyKind, RemoveKind, RenameMode};
 use notify::{ErrorKind, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

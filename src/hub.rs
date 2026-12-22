@@ -106,12 +106,12 @@ impl Config {
     }
 
     /// The id a repository is listed under here: its own, or the one it had before State saw through
-    /// host aliases and the like (`git::former_id`).
+    /// host aliases and the like (`project::former_id`).
     pub fn project(&self, i: &crate::git::GitInfo) -> String {
         if self.projects.is_empty() || self.projects.contains_key(&i.repo) {
             return i.repo.clone();
         }
-        crate::git::former_id(i).filter(|f| self.projects.contains_key(f)).unwrap_or_else(|| i.repo.clone())
+        crate::project::former_id(i).filter(|f| self.projects.contains_key(f)).unwrap_or_else(|| i.repo.clone())
     }
 
     /// Share the repository at `cwd` with a workspace (`all`: every repository); `None` for the
@@ -316,12 +316,12 @@ mod tests {
             crate::git::resolve(at.to_str().unwrap()).unwrap()
         };
         let plain = clone("a", "origin", "https://github.com/acme/shop");
-        assert_eq!((plain.origin.as_str(), crate::git::former_id(&plain)), ("github.com/acme/shop", Some(plain.repo.clone())));
+        assert_eq!((plain.origin.as_str(), crate::project::former_id(&plain)), ("github.com/acme/shop", Some(plain.repo.clone())));
         for (i, (remote, url)) in [("origin", "gh:acme/shop.git"), ("origin", "ssh://git@ssh.github.com:443/acme/shop.git"), ("origin", "https://www.github.com/acme/shop"), ("github", "git@github.com:acme/shop.git")].into_iter().enumerate() {
             assert_eq!(clone(&format!("b{i}"), remote, url).repo, plain.repo, "{remote} {url}");
         }
         let short = crate::git::resolve(d.join("b0").to_str().unwrap()).unwrap();
-        let was = crate::git::former_id(&short).unwrap();
+        let was = crate::project::former_id(&short).unwrap();
         assert_ne!(was, short.repo);
         let mut c = Config::default();
         c.workspaces.insert("https://s/w/team".into(), Conn { token: "t".into(), name: "mbp".into() });

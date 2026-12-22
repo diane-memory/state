@@ -21,7 +21,7 @@
 ```
 hook payload ──► hooks.rs ──► TraceRow ──► bounded queue ──► trace-writer ──► traces.db
                     │
-                    ├─► observe_write / observe_read (git.rs + index.rs)
+                    ├─► observe_write / observe_read (observe.rs)
                     │        significant change? ──► Body::Touched / Body::ContractChanged
                     ▼
                Engine::commit (one SQLite transaction, under one writer lock)
@@ -53,7 +53,10 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `analyze.rs` | what one file says: content hash, **contract** (export surface + HTTP routes, versioned so an upgrade of the extractor is not mistaken for an API change), imports, API calls; `linescan.rs` is the older scan by regular expressions (`STATE_INDEX=regex`) |
 | `imports.rs` | which file of the repository an import names: relative paths, tsconfig `paths`, workspace packages, Python packages, Cargo and Go modules |
 | `index.rs` | code index: what every worktree's files say, and who depends on whom by it (`dependents` / `dependencies`), also through re-exports and mounted routers |
-| `git.rs` | worktrees, branches, commits, dirty files; `observe_write` with a base from persistent state, or from `HEAD` on first encounter |
+| `git.rs`, `project.rs` | the `git` binary and what a git directory says (branches, how HEAD moved); a project's id, the same on every machine |
+| `observe.rs` | what was read and written, as events: `observe_write` with a base from persistent state, or from `HEAD` on first encounter |
+| `scan.rs`, `watch.rs`, `credit.rs` | one look at a worktree (branch, commits, dirty files, files that changed); when to look; whose a change or a commit found that way is |
+| `premerge.rs`, `trial.rs` | would the work in each worktree still merge into its base: in the background, and `state check` |
 | `knowledge.rs` | recording, finding and announcing decisions and notes; what each session was already shown |
 | `memory.rs` | notes in the style of the Diane core: dedup, BM25, priorities (importance, confirmations, freshness, status) |
 | `hooks.rs` | hook adapter (Claude Code's and Codex's JSON; Antigravity's and Grok Build's translated into it), lock enforcement before writes (edit tools and the files a shell command visibly writes), lease renewal, briefing at session start, notification delivery |

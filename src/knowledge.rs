@@ -123,7 +123,7 @@ fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
     let wt = engine.read(|s| s.agents.get(agent).map(|a| a.worktree.clone())).or_else(|| engine.staged_place(agent).map(|(_, wt)| wt)).flatten();
     // the note must record the contract it was written against, so index the worktree first
     if let Some(info) = wt.as_deref().and_then(|w| engine.git_info(w)) {
-        let missed = crate::git::index_worktree(engine, &info);
+        let missed = crate::observe::index_worktree(engine, &info);
         if !missed.is_empty() {
             let _ = engine.commit("git", None, missed);
         }

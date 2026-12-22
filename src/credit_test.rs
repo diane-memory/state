@@ -1,7 +1,7 @@
 //! Who made a change: real git repositories, sessions with hooks, and the scanner run by hand.
 
 use crate::engine::Engine;
-use crate::git::TestScanner;
+use crate::scan::TestScanner;
 use crate::model::{Body, Ms};
 use serde_json::json;
 use std::path::{Path, PathBuf};
