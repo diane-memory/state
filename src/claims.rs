@@ -30,8 +30,8 @@ pub fn acquire(engine: &Arc<Engine>, p: &Value) -> R {
     }
     // an agent's lock is a lease renewed by its own activity; a human's freeze runs its time
     let operator = is_operator(&agent);
-    let ttl = p.get("ttl_s").and_then(|v| v.as_i64()).unwrap_or(if operator { 4 * 3600 } else { crate::engine::lease_ms() / 1000 }).clamp(30, 24 * 3600);
-    let force = p.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    let ttl = p["ttl_s"].as_i64().unwrap_or(if operator { 4 * 3600 } else { crate::engine::lease_ms() / 1000 }).clamp(30, 24 * 3600);
+    let force = p["force"] == true;
     let reason = ps(p, "reason").unwrap_or("").to_string();
     // all-or-nothing: check and append under the writer lock
     let mut denied = Vec::new();
@@ -106,7 +106,7 @@ pub fn release(engine: &Arc<Engine>, p: &Value) -> R {
     let resources = res_list(engine, &agent, p, "resources");
     let all = ids.is_empty() && resources.is_empty();
     // a human (dashboard) or an operator acting through its own agent may release anyone's claims
-    let human = ps(p, "by").is_some() || p.get("others").and_then(|v| v.as_bool()).unwrap_or(false);
+    let human = ps(p, "by").is_some() || p["others"] == true;
     if human && ps(p, "by").is_none() && ps(p, "reason").is_none() {
         return Err("releasing another agent's lock needs a 'reason'".into());
     }

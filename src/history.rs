@@ -139,7 +139,7 @@ pub fn changes(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
     // operators see everything significant, not one agent's slice
     let agent = if is_operator(&agent) { String::new() } else { agent };
-    let since = p.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
+    let since = p["since"].as_u64().unwrap_or(0);
     let evs = engine.history_after(since, 2000);
     Ok(engine.read(|s| {
         let mut told = BTreeSet::new();
@@ -159,9 +159,9 @@ pub fn changes(engine: &Arc<Engine>, p: &Value) -> R {
 }
 
 pub fn events(engine: &Arc<Engine>, p: &Value) -> R {
-    let before = p.get("before").and_then(|v| v.as_u64()).unwrap_or(u64::MAX / 2);
-    let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(100).min(5000) as usize;
-    let since = p.get("since_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+    let before = p["before"].as_u64().unwrap_or(u64::MAX / 2);
+    let limit = p["limit"].as_u64().unwrap_or(100).min(5000) as usize;
+    let since = p["since_ms"].as_i64().unwrap_or(0);
     let hide: Vec<&str> = vec!["acked", "asked", "snoozed", "claim_renewed", "forgotten"];
     let evs = engine.history_before(before, limit * 2);
     Ok(engine.read(|s| {

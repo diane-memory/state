@@ -79,7 +79,46 @@ pub fn decide(engine: &Arc<Engine>, p: &Value) -> R {
     Ok(json!({"id": id, "conflicts": conflicts}))
 }
 
-pub fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
+/// The status a call asks for: one of `all`.
+fn status(p: &Value, all: &[&str], why: &str) -> Result<String, String> {
+    let status = req(p, "status")?;
+    if !all.contains(&status) {
+        return Err(format!("status must be {}{why}", all.join("|")));
+    }
+    Ok(status.to_string())
+}
+
+/// `decision.status`
+pub fn set_decision_status(engine: &Engine, p: &Value) -> R {
+    let agent = caller(engine, p)?;
+    let id = req(p, "id")?.to_string();
+    let status = status(p, &["active", "superseded", "revoked", "rejected"], "")?;
+    if !engine.read(|s| s.decisions.contains_key(&id)) {
+        return Err(format!("no decision {id}"));
+    }
+    engine.commit(&agent, None, vec![Body::DecisionStatus { id, status, by: Some(agent.clone()) }])?;
+    Ok(json!({"ok": true}))
+}
+
+/// `memory.status`
+pub fn set_note_status(engine: &Engine, p: &Value) -> R {
+    let agent = caller(engine, p)?;
+    let id = req(p, "id")?.to_string();
+    let status = status(p, &["active", "stale", "invalid", "archived"], " (active restores an archived note)")?;
+    // verifying a note re-anchors it to the current contract of its resources
+    let anchors = if status == "active" {
+        let m = engine.read(|s| s.memories.get(&id).cloned()).ok_or(format!("no memory {id}"))?;
+        Some(m.anchors.iter().map(|a| anchor_now(engine, &agent, &a.resource)).collect())
+    } else {
+        None
+    };
+    // (why a note changed is State's text everywhere else, so here it says whose words it holds)
+    let reason = ps(p, "reason").map(|r| format!("{}: {}", engine.read(|s| s.agent_label(&agent)), quote(r))).unwrap_or("manual".into());
+    engine.commit(&agent, None, vec![Body::MemoryStatus { id, status, reason, anchors }])?;
+    Ok(json!({"ok": true}))
+}
+
+fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
     // a caller met in this call is registered with its step: its worktree is in the staged events
     let wt = engine.read(|s| s.agents.get(agent).map(|a| a.worktree.clone())).or_else(|| engine.staged_place(agent).map(|(_, wt)| wt)).flatten();
     // the note must record the contract it was written against, so index the worktree first
@@ -115,7 +154,7 @@ pub fn remember(engine: &Arc<Engine>, p: &Value) -> R {
         status_reason: None,
         provenance: vec![agent.clone()],
         confirmations: 0,
-        importance: p.get("importance").and_then(|v| v.as_u64()).unwrap_or(3).min(5) as u8,
+        importance: p["importance"].as_u64().unwrap_or(3).min(5) as u8,
         created: now_ms(),
         updated: now_ms(),
     };
@@ -189,9 +228,9 @@ pub fn about(engine: &Engine, agent: &str, files: &[String]) -> Vec<String> {
 /// latest. With `brief`, what the caller got in full a while ago comes as a title.
 pub fn recall(engine: &Arc<Engine>, p: &Value) -> R {
     let q = ps(p, "query").unwrap_or("").trim();
-    let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
-    let all = p.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
-    let brief = p.get("brief").and_then(|v| v.as_bool()).unwrap_or(false);
+    let limit = p["limit"].as_u64().unwrap_or(8) as usize;
+    let all = p["all"] == true;
+    let brief = p["brief"] == true;
     let me = if brief { caller(engine, p).ok() } else { None };
     let now = now_ms();
     let shown: HashMap<String, Ms> = me.as_ref().map(|a| knows(engine, a, |k| k.full.clone())).unwrap_or_default();

@@ -296,7 +296,7 @@ fn call_tool(name: &str, args: &Value, ctx: &Ctx, ident: &dyn Fn(Value) -> Value
     // can wait for one to become claimable instead of stopping. state_claim with wait_s: the same
     // for a lock. News to act on ends either wait, since it goes out with this answer; so does a
     // server that does not know the question.
-    let wait = p.get("wait_s").and_then(|v| v.as_u64()).unwrap_or(0).min(600);
+    let wait = p["wait_s"].as_u64().unwrap_or(0).min(600);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
     let waiting = |lock: bool| {
         let r = call("task.ready", ident(json!({})), CALL_MS).unwrap_or(json!({"news": true}));
