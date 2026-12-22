@@ -782,6 +782,36 @@ fn a_break_of_a_mounted_route_stays_open_until_its_caller_is_adapted() {
     assert_eq!(problems(&f), 0);
 }
 
+/// Another router at the path of one: a break for whoever calls what only the old one serves, also
+/// when a middleware is all that is left there. What is mounted and serves nothing is no news.
+#[test]
+fn another_router_at_the_same_path_is_a_break_when_it_lacks_the_route() {
+    let router = |path: &str| format!("import {{ Router }} from 'express';\nconst router = Router();\nrouter.get('{path}', h);\nexport default router;\n");
+    let app = |mounts: &str| format!("import express from 'express';\nimport users from './users';\nimport same from './same';\nimport other from './other';\nimport {{ limit }} from './limit';\nconst app = express();\n{mounts}");
+    for (name, now, breaks) in [("lacks", "app.use('/api/users', other);\n", true), ("moved", "app.use('/api/users', limit);\napp.use('/v2/users', users);\n", true), ("same", "app.use('/api/users', same);\n", false), ("limit", "app.use('/api/users', limit);\napp.use('/api/users', users);\n", false)] {
+        let f = shop(&format!("mount-{name}"));
+        for (sid, wt) in [("ab", &f.a), ("ua", &f.u)] {
+            edit(&f, sid, wt, "src/users.ts", &router("/list"));
+            edit(&f, sid, wt, "src/same.ts", &router("/list"));
+            edit(&f, sid, wt, "src/other.ts", &router("/all"));
+            edit(&f, sid, wt, "src/limit.ts", "export function limit(req, res, next) {}\n");
+            edit(&f, sid, wt, "src/app.ts", &app("app.use('/api/users', users);\n"));
+        }
+        edit(&f, "ua", &f.u, "src/page.ts", "fetch('/api/users/list');\n");
+        hook(&f.engine, "claude", "uo", &f.u, json!({"hook_event_name": "SessionStart"}));
+        edit(&f, "uo", &f.u, "src/app.ts", &app("app.use('/api/users', users);\n// more\n"));
+        let before = told(&f, "uo").len();
+        edit(&f, "ab", &f.a, "src/app.ts", &app(now));
+        let n = told(&f, "ua").into_iter().filter(|n| n.0 == "warn" && n.1.contains("Your src/page.ts calls /api/users/list")).count();
+        assert_eq!((n, problems(&f)), if breaks { (1, 1) } else { (0, 0) }, "{name}: {:?}", told(&f, "ua"));
+        if name == "limit" {
+            assert_eq!(told(&f, "uo").len(), before, "{:?}", told(&f, "uo"));
+        }
+        edit(&f, "ua", &f.u, "src/page.ts", "fetch('/v2/users/list');\n");
+        assert_eq!(problems(&f), 0, "{name}");
+    }
+}
+
 /// Go: a file takes from a package, whichever of its files has the function.
 #[test]
 fn a_break_in_a_go_package_stays_open_until_its_user_is_adapted() {

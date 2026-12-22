@@ -6,7 +6,7 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use crate::contracts::{mount, route_path, type_of};
+use crate::contracts::{mount, route_path, type_of, Ask};
 use crate::sync::Mutex;
 use crate::syntax::join_route;
 use std::sync::{Arc, OnceLock};
@@ -1610,6 +1610,28 @@ impl Index {
         own || deep > 0 && self.any_version(res).any(|f| f.exports.iter().any(nested))
     }
 
+    /// Whether this router (`mount`), which `res` mounts, serves anything.
+    pub fn is_router(&self, res: &str, m: (&str, &str, &str)) -> bool {
+        let routes = |f: &FileInfo| f.exports.iter().any(|l| route_path(l).is_some());
+        self.router_files(res, m).iter().any(|f| self.any_version(f).any(routes))
+    }
+
+    /// `asks` of `file` without the routers in whose place `res`, with the surface `now`, serves all
+    /// that the file calls of them.
+    pub fn without_replaced(&self, res: &str, file: &FileInfo, mut asks: Vec<Ask>, now: &[String]) -> Vec<Ask> {
+        if asks.iter().all(|a| a.mounted().is_none()) {
+            return asks;
+        }
+        let at = self.mounted_at(res);
+        let there = |api: &str| now.iter().filter_map(|l| route_path(l)).any(|p| self.serves(res, &at, p, api));
+        asks.retain(|a| {
+            let Some(p) = a.mounted() else { return true };
+            let mut called = file.api_used.iter().filter(|api| self.serves(res, &at, p, api)).peekable();
+            called.peek().is_none() || called.any(|api| !there(api))
+        });
+        asks
+    }
+
     /// Whether `file` calls the route `p` of `res`.
     pub fn calls(&self, file: &FileInfo, res: &str, p: &str) -> bool {
         let at = self.mounted_at(res);
@@ -2098,7 +2120,6 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         assert_eq!(links(idx.dependencies("file:shop/d.ts")), ["imports index.ts", "imports through index.ts lib/user.ts"]);
     }
 
-    /// Two barrels that each hand on a part of one file, behind a third.
     #[test]
     fn a_route_is_served_where_its_router_is_mounted() {
         let files = [
@@ -2152,6 +2173,7 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         assert_eq!(idx.used_removed("file:shop/api/main.go", "file:shop/api/store/store.go", &["func New() *Store".into()]), Some("imports through api/store/".into()));
     }
 
+    /// Two barrels that each hand on a part of one file, behind a third.
     #[test]
     fn each_name_is_followed_through_every_file_that_hands_it_on() {
         let files = [

@@ -865,7 +865,9 @@ copy or in one without that export: its code may use it. A change that was stash
   is linked although nobody serves the route any more. The route of a router that another file mounts
   is called by its whole path: a caller of `/api/users/list` depends on the file that serves
   `/list` and, for that line, on the one that mounts it at `/api/users`
-  (`route MOUNT /api/users/** = <name> from <file>`), and on no other router. When only what a route answers changed, as
+  (`route MOUNT /api/users/** = <name> from <file>`), and on no other router. Another router in its
+  place is a break for the callers of what that one does not serve, and only for them; a line about
+  something mounted that serves no route (a middleware) MUST NOT be told. When only what a route answers changed, as
   far as the code of its handler shows it, the callers of the route MUST be told, nobody else is,
   and it MUST NOT be sent as `high` nor open a `dependency` conflict.
 - **[G-ROUTE-11]** A file that takes a name from a file in between whose declaration names a type

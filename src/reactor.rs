@@ -1024,6 +1024,10 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     let answered: Vec<String> = removed.iter().filter_map(route_of).collect();
     removed.retain(|l| route_of(l).is_none_or(|r| !routes.contains(&r)));
     added.retain(|l| route_of(l).is_none_or(|r| !routes.contains(&r) && (heard.is_some() || answered.contains(&r))));
+    // what is mounted and serves nothing (a middleware, a plugin of Vue) is no API
+    let api = |l: &String| crate::contracts::route_path(l).and_then(crate::contracts::mount).is_none_or(|m| idx.is_router(res, m));
+    removed.retain(api);
+    added.retain(api);
     if removed.is_empty() && added.is_empty() {
         return; // the recipient has all of it, or nothing of it is left
     }
@@ -1042,7 +1046,8 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     // but no work
     let all = crate::contracts::asks(&removed, &added, &cc.exports);
     let additive = all.is_empty();
-    let asks = if dep == res { all } else { asked_of(s, idx, res, dep, via, recipient, all, &cc.exports) };
+    // (whoever edits the file that mounts routers does not call them)
+    let asks = if dep == res { all.into_iter().filter(|a| a.mounted().is_none()).collect() } else { asked_of(s, idx, res, dep, via, recipient, all, &cc.exports) };
     let between = via.strip_prefix(crate::index::TYPE_BETWEEN);
     if between.is_some() && asks.is_empty() {
         return; // (it does not depend on the file: only what it uses of the type counts)
@@ -1184,6 +1189,7 @@ fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: 
         return crate::contracts::of_type_between(asks, now, &between.iter().flat_map(|f| &f.exports).collect::<Vec<_>>(), &|n| f.has(n) && !taken(n));
     }
     let Some(f) = file else { return asks };
+    let asks = idx.without_replaced(res, f, asks, now);
     let imports = via.starts_with("imports") || f.imports.iter().any(|i| res.split_once('/').is_some_and(|(_, p)| p == i));
     crate::contracts::concerning(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), imports })
 }

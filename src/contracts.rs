@@ -290,6 +290,13 @@ pub struct Ask {
     pub what: What,
 }
 
+impl Ask {
+    /// The path (`mount`) of a router that is not mounted there any more.
+    pub fn mounted(&self) -> Option<&str> {
+        self.users.first().map(|p| p.as_str()).filter(|p| mount(p).is_some())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     /// not to use this name any more
@@ -389,9 +396,7 @@ fn lines(of: &[String]) -> Vec<Line<'_>> {
 pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     let (gone, new, all) = (lines(removed), lines(added), lines(now));
     let mut out: Vec<Ask> = Vec::new();
-    // (another router in the place of one: what each of them serves is news of its own)
-    let replaced = |p: &str| mount(p).is_some_and(|(at, ..)| added.iter().any(|a| route_path(a).and_then(mount).is_some_and(|m| m.0 == at)));
-    for p in removed.iter().filter_map(|l| route_path(l)).filter(|p| !replaced(p)) {
+    for p in removed.iter().filter_map(|l| route_path(l)) {
         let there = now.iter().chain(added).any(|a| route_path(a) == Some(p));
         out.push(Ask { users: vec![p.to_string()], what: if there { What::Fit } else { What::Drop(p.to_string()) } });
     }

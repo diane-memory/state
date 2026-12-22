@@ -553,7 +553,8 @@ def a_change_reaches_the_code_that_uses_it(srv):
         "server/routes.ts": "app.get('/api/users/:id', h);\napp.get('/api/orders', h);\n",
         "server/orders.ts": "app.get('/api/list', (req, res) => {\n  res.json([]);\n});\n",
         "server/items.ts": "const router = express.Router();\nrouter.get('/all', h);\nexport default router;\n",
-        "server/app.ts": "import items from './items';\nimport carts from './carts';\napp.use('/api/items', items);\napp.use('/api/carts', carts);\n",
+        "server/log.ts": "export function log(req, res, next) {}\n",
+        "server/app.ts": "import items from './items';\nimport carts from './carts';\nimport { log } from './log';\napp.use('/api/items', items);\napp.use('/api/carts', carts);\n",
         "server/carts.ts": "const router = express.Router();\nrouter.get('/all', h);\nexport default router;\n",
         "go.mod": "module example.com/shop\n",
         "pkg/user/user.go": "package user\n\ntype User struct {\n\tName string\n}\n",
@@ -605,6 +606,11 @@ def a_change_reaches_the_code_that_uses_it(srv):
         expect(got == ["calls the items"], f"told of a renamed route of a mounted router: {got}")
         got = told("server/app.ts", "/api/items", "/v2/items")
         expect(got == ["calls the items"], f"told of a router mounted elsewhere: {got}")
+
+        # a middleware in the place of a router serves nothing of it
+        before = srv.version()
+        got = told("server/app.ts", "'/api/items', items", "'/api/items', log")
+        expect(got == ["calls the items"] and all(n["severity"] != "info" for n in contract_notes(srv, before, "server/app.ts")), f"told of a router replaced by a middleware: {got}")
 
         # a type that comes by way of another file: who names what changed, nobody else
         got = told("lib/person.ts", "id: string;", "id: string;\n  mail: string;")

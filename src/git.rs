@@ -655,7 +655,7 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
             cc.exports = now.into_iter().collect();
         }
         let asks = asks(&cc.removed, &cc.added, &cc.exports);
-        let (mine, file, imports, linked) = {
+        let (mine, file, imports, linked, asks) = {
             let idx = engine.index.read().unwrap();
             let get = |r: &str| idx.get(r, &info.toplevel);
             let (mine, file) = (get(changed).cloned(), get(dep).cloned());
@@ -664,7 +664,11 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
             let imported = file.as_ref().is_some_and(|f| imports(f) || f.imports.iter().any(|i| get(&file_res(&info.repo, i)).is_some_and(imports)) || idx.takes_through(f, changed, &info.toplevel));
             let routes = asks.iter().flat_map(|a| &a.users).filter(|u| u.starts_with('/')).chain(mine.iter().flat_map(|m| &m.api_provided));
             let linked = imported || file.as_ref().is_none_or(|f| routes.into_iter().any(|p| idx.calls(f, changed, p)));
-            (mine, file, imported, linked)
+            let asks = match &file {
+                Some(f) => idx.without_replaced(changed, f, asks, &cc.exports),
+                None => asks,
+            };
+            (mine, file, imported, linked, asks)
         };
         let linked = linked || engine.read(|s| s.edges.iter().any(|e| e.from == *dep && e.to == *changed));
         // the copy came to have the change (a pull, a merge)
