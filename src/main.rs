@@ -21,6 +21,7 @@
 //!   state version               print the version
 
 mod access;
+mod accounts;
 mod address;
 mod analyze;
 mod api;
@@ -38,6 +39,7 @@ mod chaos;
 mod claims;
 mod client;
 mod cloud;
+mod cloud_api;
 mod connect;
 mod contracts;
 mod credit;
@@ -415,7 +417,7 @@ fn cloud_cli(args: &[String]) {
         usage::stop("cloud", "what should it do?")
     }
     let postgres = std::env::var("DATABASE_URL").ok().filter(|u| u.starts_with("postgres"));
-    let mut acc = cloud::Accounts::open(&data_dir(), postgres.as_deref()).unwrap_or_else(|e| fail(format!("cannot open accounts: {e}")));
+    let mut acc = accounts::Accounts::open(&data_dir(), postgres.as_deref()).unwrap_or_else(|e| fail(format!("cannot open accounts: {e}")));
     let fail = |e: String| -> ! { fail(format!("error: {e}")) };
     match args.first().map(|s| s.as_str()) {
         Some("init") => {

@@ -3,7 +3,7 @@
 
 use crate::engine::Engine;
 use crate::usage::fail;
-use crate::{address, api, callers, cloud, connect, daemon, data_dir, edge, git, hub, localauth, premerge, semantic, watch};
+use crate::{address, api, callers, cloud, cloud_api, connect, daemon, data_dir, edge, git, hub, localauth, premerge, semantic, watch};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -156,7 +156,7 @@ pub fn cloud() {
             eprintln!("stopping: saving snapshots");
             let _ = tokio::task::spawn_blocking(move || c2.shutdown()).await;
         };
-        axum::serve(listener, cloud::router(c)).with_graceful_shutdown(shutdown).await.ok();
+        axum::serve(listener, cloud_api::router(c)).with_graceful_shutdown(shutdown).await.ok();
     });
     drop(rt);
     drop(keep);

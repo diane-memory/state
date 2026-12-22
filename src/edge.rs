@@ -265,7 +265,7 @@ impl Follower {
         let id = {
             let mut open = self.unanswered.lock().unwrap();
             open.retain(|_, (_, at)| now - *at < 10 * 60_000);
-            open.entry(what.clone()).or_insert_with(|| (crate::cloud::new_token()[3..19].to_string(), now)).0.clone()
+            open.entry(what.clone()).or_insert_with(|| (crate::accounts::new_token()[3..19].to_string(), now)).0.clone()
         };
         params["call_id"] = json!(id);
         let r = self.rpc(method, params, CALL_WAIT);

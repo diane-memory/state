@@ -346,7 +346,7 @@ fn postgres_is_set_up_by_several_servers_at_once() {
         std::thread::scope(|s| {
             let start = |ws: String| {
                 at_once.wait();
-                crate::cloud::Accounts::open(Path::new(""), Some(&url)).map(|_| ())?;
+                crate::accounts::Accounts::open(Path::new(""), Some(&url)).map(|_| ())?;
                 let cfg = crate::store::StoreCfg::Postgres { url: url.clone(), workspace: ws.clone() };
                 crate::persist::acquire_epoch(&url, &ws)?;
                 crate::store::Log::open_cfg(Path::new(""), &cfg).map(|_| ())
@@ -924,7 +924,7 @@ fn warn_mode_lets_the_edit_through() {
 #[test]
 fn tokens_can_be_revoked_and_expire() {
     let dir = crate::scratch::dir("tokens");
-    let mut acc = crate::cloud::Accounts::open(&dir, None).unwrap();
+    let mut acc = crate::accounts::Accounts::open(&dir, None).unwrap();
     let (ws, admin) = acc.create_workspace("team").unwrap();
     let laptop = acc.create_token(&ws, "laptop", "agent").unwrap();
     assert!(acc.check(&laptop).is_some());
@@ -1684,10 +1684,10 @@ fn an_edit_on_top_of_a_change_in_the_same_folder_is_not_an_old_version() {
     assert!(f.engine.read(|s| !s.conflicts.values().any(|c| c.kind == "dependency" && c.status == "open" && c.agents.contains(&claude))));
 }
 
-/// Whether a token works is one rule, `cloud::token_works`, on every boundary of its inputs.
+/// Whether a token works is one rule, `accounts::token_works`, on every boundary of its inputs.
 #[test]
 fn a_token_works_by_one_rule() {
-    use crate::cloud::token_works;
+    use crate::accounts::token_works;
     let (now, day) = (1_800_000_000_000_i64, 86_400_000_i64);
     for revoked in [0, 1, now] {
         for expires in [0, now - 1, now, now + 1] {
@@ -1707,7 +1707,7 @@ fn a_token_works_by_one_rule() {
 #[test]
 fn check_and_token_is_dead_agree() {
     let dir = crate::scratch::dir("token-rule");
-    let mut acc = crate::cloud::Accounts::open(&dir, None).unwrap();
+    let mut acc = crate::accounts::Accounts::open(&dir, None).unwrap();
     let (ws, _) = acc.create_workspace("team").unwrap();
     let fresh = acc.create_token(&ws, "fresh", "agent").unwrap();
     let revoked = acc.create_token(&ws, "revoked", "agent").unwrap();
@@ -1720,7 +1720,7 @@ fn check_and_token_is_dead_agree() {
     db.execute("UPDATE tokens SET expires=?1 WHERE name='expired'", [crate::model::now_ms() - 1]).unwrap();
     db.execute("UPDATE tokens SET created=?1, last_used=?1 WHERE name='idle'", [old]).unwrap();
     drop(db);
-    let mut acc = crate::cloud::Accounts::open(&dir, None).unwrap();
+    let mut acc = crate::accounts::Accounts::open(&dir, None).unwrap();
     for (name, token, works) in [("fresh", &fresh, true), ("revoked", &revoked, false), ("expired", &expired, false), ("idle", &idle, false)] {
         assert_eq!(acc.check(token).is_some(), works, "{name}: check");
         assert_eq!(acc.token_is_dead(&ws, name), !works, "{name}: token_is_dead");

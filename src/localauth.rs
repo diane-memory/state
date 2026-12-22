@@ -26,7 +26,7 @@ pub fn load_or_create(dir: &Path) -> String {
     if let Some(t) = read(dir) {
         return t;
     }
-    let t = crate::cloud::new_token().replacen("st_", "op_", 1);
+    let t = crate::accounts::new_token().replacen("st_", "op_", 1);
     let _ = std::fs::create_dir_all(dir);
     let p = path(dir);
     #[cfg(unix)]

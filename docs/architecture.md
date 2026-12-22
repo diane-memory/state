@@ -78,7 +78,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `mcp.rs` | MCP stdio server: a thin proxy to RPC that attaches fresh notifications to every response |
 | `routing.rs`, `locktable.rs`, `access.rs`, `identities.rs`, `families.rs`, `tasks.rs`, `deadlock.rs`, `push.rs`, `wakes.rs`, `words.rs`, `secrets.rs` | the rules proved in Rattle, each a few small functions the rest of State asks (see [Guarantees](guarantees.md)) |
 | `hub.rs`, `edge.rs` | one daemon for the local state and every workspace the machine is connected to; an edge: the copy of its workspace, the outbox, what is withheld |
-| `cloud.rs`, `auth.rs`, `persist.rs` | the server: workspaces, tokens and roles, sign-in, the log in Postgres written behind |
+| `cloud.rs`, `accounts.rs`, `cloud_api.rs`, `auth.rs`, `persist.rs` | the server: its workspaces and who may do what in them; workspaces, tokens and people in a database; the way in over HTTP; sign-in; the log in Postgres written behind |
 | `serve.rs`, `connect.rs` | `state serve`, as a daemon, an edge or a server for many; `state login`, `join` and `logout` |
 | `up.rs`, `daemon.rs`, `localauth.rs` | `state up`, `down` and `status`: the login service and the agents' configs; the human's key |
 | `feed.rs`, `wake.rs` | what the human's own assistant hears about the others; starting a quiet agent's CLI again |

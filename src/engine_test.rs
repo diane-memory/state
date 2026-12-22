@@ -31,7 +31,7 @@ fn a_log_opened_by_several_at_once_is_made_once() {
             std::thread::scope(|s| {
                 let open = || {
                     at_once.wait();
-                    crate::cloud::Accounts::open(&d.0, None)?;
+                    crate::accounts::Accounts::open(&d.0, None)?;
                     crate::store::Log::open(&d.0).map(|_| ())
                 };
                 let all: Vec<_> = (0..6).map(|_| s.spawn(open)).collect();

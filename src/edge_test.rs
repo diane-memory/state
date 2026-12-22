@@ -1,5 +1,5 @@
 //! The edge against a cloud that answers slowly, wrongly or not at all: a stub server on a local
-//! port, or State's own cloud (`cloud::router`) in this process.
+//! port, or State's own cloud (`cloud_api::router`) in this process.
 
 use crate::edge::Follower;
 use crate::engine::Engine;
@@ -121,7 +121,7 @@ fn cloud(name: &str) -> (String, Arc<crate::cloud::Cloud>) {
     let c2 = c.clone();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        rt.block_on(async move { axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), crate::cloud::router(c2)).await.unwrap() });
+        rt.block_on(async move { axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), crate::cloud_api::router(c2)).await.unwrap() });
     });
     (url, c)
 }

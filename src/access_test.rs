@@ -9,7 +9,7 @@
 //! pulled out of it.
 
 use crate::access::{decide, foreign, operator_only, Access, Refusal, OPERATOR_ONLY};
-use crate::cloud::TokenInfo;
+use crate::accounts::TokenInfo;
 use crate::model::Body;
 use serde_json::{json, Value};
 use std::collections::HashMap;
