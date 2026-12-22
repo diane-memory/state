@@ -20,6 +20,16 @@
 //!   state bench                 benchmark the fast path in-process
 //!   state version               print the version
 
+/// Whoever reads the output may leave before its end (`state up | head -1`): the command still does
+/// all it does, where the standard `println!` panics half way. (Tests keep the one that captures.)
+#[cfg(not(test))]
+macro_rules! println {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+
 mod access;
 mod accounts;
 mod address;
@@ -220,13 +230,10 @@ fn watch(args: &[String]) {
             Ok(v) => {
                 since = since.max(v["version"].as_u64().unwrap_or(0));
                 if let Some(t) = v["text"].as_str().filter(|t| !t.is_empty()) {
-                    if as_json {
-                        println!("{v}");
-                    } else {
-                        println!("{t}\n");
-                    }
-                    let _ = std::io::stdout().flush();
-                    if until {
+                    let text = if as_json { v.to_string() } else { format!("{t}\n") };
+                    // (nobody reads on: nothing is left to do)
+                    let read = writeln!(std::io::stdout(), "{text}").and_then(|_| std::io::stdout().flush()).is_ok();
+                    if until || !read {
                         return;
                     }
                 }

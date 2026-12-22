@@ -243,6 +243,25 @@ fn up_works_from_every_shell_and_down_takes_it_all_back() {
 }
 
 #[test]
+fn a_reader_that_leaves_early_breaks_nothing() {
+    // `state up | head -1`: nobody reads the rest, and the command still does all it does
+    let h = Home::new("pipe");
+    h.write(".claude/settings.json", "{}");
+    let to_nobody = |args: &[&str]| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        said(h.cmd(args).stdout(writer).output().unwrap())
+    };
+    let (code, _, err) = to_nobody(&["up", "--no-service"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(health(&h)["ok"] == true && h.read(".claude/settings.json").contains("state-hook"), "{}", h.read(".claude/settings.json"));
+    for args in [&["status"][..], &["value"], &["version"], &["--help"]] {
+        let (code, _, err) = to_nobody(args);
+        assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
+    }
+}
+
+#[test]
 fn up_says_which_agent_stays_deaf() {
     let h = Home::new("deaf");
     let odd = "{\n  // mine\n  \"model\": \"x\"\n}\n";
