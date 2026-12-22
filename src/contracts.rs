@@ -435,77 +435,86 @@ fn lines(of: &[String]) -> Vec<Line<'_>> {
     of.iter().filter(|l| route_path(l).is_none()).map(|l| parse(l)).collect()
 }
 
-/// Notes the type that `asks` are about, which the change of `line` made.
-fn about(asks: &mut [Ask], line: &Line) {
-    let of = line.owner.map(|(_, t)| t).or(line.is_type().then_some(line.name));
-    asks.iter_mut().for_each(|a| a.of = of.map(String::from));
+/// Whether one of these lines declares the type `t`.
+fn declares(of: &[Line], t: &str) -> bool {
+    of.iter().any(|l| l.is_type() && l.owner.is_none() && l.name == t)
+}
+
+/// The lines a change took out and put in, and all there are now.
+struct Change<'a> {
+    gone: Vec<Line<'a>>,
+    new: Vec<Line<'a>>,
+    all: Vec<Line<'a>>,
+}
+
+impl Change<'_> {
+    /// What it asks that the line `old` went, or that another stands in its place.
+    fn without(&self, old: &Line) -> Vec<Ask> {
+        let mut same = self.new.iter().filter(|a| a.same_thing(old));
+        match (same.next(), same.next()) {
+            // `pub use model::{A, B}`: what it no longer re-exports
+            _ if old.name == "use" => {
+                let kept: Vec<&str> = self.new.iter().filter(|a| a.name == "use").flat_map(|a| handed_on(a.rest)).collect();
+                handed_on(old.rest).into_iter().filter(|w| !kept.contains(w)).map(Ask::dropped).collect()
+            }
+            (Some(a), None) => changed(old, a, &self.all),
+            // the members of a type that is gone go with it
+            _ if old.owner.is_some_and(|(_, t)| declares(&self.gone, t) && !declares(&self.new, t)) => vec![],
+            // `impl Drop for Engine`
+            _ if old.name == "impl" => vec![Ask::of(old.rest.rsplit(' ').take(1).map(|t| base(t).to_string()).collect(), What::Fit)],
+            _ if old.constructor() => to_build(old.owner.unwrap_or_default().1, &self.all, What::Fit),
+            _ if old.unnamed => vec![Ask::of(vec![], What::Fit)],
+            _ => vec![Ask { exports: old.owner.is_none(), ..Ask::dropped(old.name) }],
+        }
+    }
+
+    /// What it asks that `a` is new: something when it is a member of a type that was there before, and
+    /// whoever builds or implements the type must give it.
+    fn with(&self, a: &Line) -> Vec<Ask> {
+        let Some((of, t)) = a.owner.filter(|(_, t)| !declares(&self.new, t)) else { return vec![] };
+        let of_t = |known: &dyn Fn(&Line) -> bool| self.all.iter().any(|l| (l.name == t || l.owner.is_some_and(|(_, o)| o == t)) && known(l));
+        let give = What::Give(a.name.to_string());
+        match of {
+            "struct" if !of_t(&|l| l.is_type() && l.rest.ends_with(MORE)) => vec![Ask::of(vec![format!("{t}{{")], give)],
+            "trait" if !a.rest.ends_with(MORE) && (a.callable() || !a.rest.contains(" = ")) => vec![Ask::of(vec![format!("impl {t}")], give)],
+            "class" if a.is_abstract() => vec![Ask::of(vec![format!("impl {t}")], give)],
+            "class" if a.constructor() => match arity(&split(bracket(a.rest, '(').map(|b| b.1).unwrap_or(""), &[','])) {
+                What::Call(0, _) => vec![],
+                call => to_build(t, &self.all, call),
+            },
+            // the field of a Python record
+            "class" if a.record && !a.rest.ends_with(DEFAULT) && !a.rest.contains("NotRequired") && !of_t(&|l| l.constructor()) => to_build(t, &self.all, give),
+            _ => vec![],
+        }
+    }
 }
 
 /// What the change of a file's API asks of code that worked with the old one; `now` is all of the
 /// new one. Nothing: exports, routes and members were only added, and what was there takes all it
 /// took.
 pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
-    let (gone, new, all) = (lines(removed), lines(added), lines(now));
     let mut out: Vec<Ask> = Vec::new();
     for p in removed.iter().filter_map(|l| route_path(l)) {
         let there = now.iter().chain(added).any(|a| route_path(a) == Some(p));
         out.push(Ask::of(vec![p.to_string()], if there { What::Fit } else { What::Drop(p.to_string()) }));
     }
-    let whole = |of: &[Line], t: &str| of.iter().any(|l| l.is_type() && l.owner.is_none() && l.name == t);
+    let c = Change { gone: lines(removed), new: lines(added), all: lines(now) };
+    // each says which type it is about, the one declared in the line or whose member that is
+    let about = |line: &Line, asks: Vec<Ask>| {
+        let of = line.owner.map(|(_, t)| t).or(line.is_type().then_some(line.name)).map(String::from);
+        asks.into_iter().map(move |a| Ask { of: of.clone(), ..a })
+    };
     // `export { f } from './x'`, `pub use x::f`: it moved, and is here under the same name
-    let moved = |n: &str| new.iter().any(|a| a.name == n && a.kind == ["export"] && a.rest.is_empty() || a.name == "use" && handed_on(a.rest).contains(&n));
-    for old in gone.iter().filter(|o| o.owner.is_some() || o.unnamed || !moved(o.name)) {
-        let mut same = new.iter().filter(|a| a.same_thing(old));
-        let before = out.len();
-        match (same.next(), same.next()) {
-            // `pub use model::{A, B}`: what it no longer re-exports
-            _ if old.name == "use" => {
-                let kept: Vec<&str> = new.iter().filter(|a| a.name == "use").flat_map(|a| handed_on(a.rest)).collect();
-                out.extend(handed_on(old.rest).into_iter().filter(|w| !kept.contains(w)).map(Ask::dropped));
-            }
-            (Some(a), None) => out.extend(changed(old, a, &all)),
-            // the members of a type that is gone go with it
-            _ if old.owner.is_some_and(|(_, t)| whole(&gone, t) && !whole(&new, t)) => {}
-            // `impl Drop for Engine`
-            _ if old.name == "impl" => out.push(Ask::of(old.rest.rsplit(' ').take(1).map(|t| base(t).to_string()).collect(), What::Fit)),
-            _ if old.constructor() => out.extend(to_build(old.owner.unwrap_or_default().1, &all, What::Fit)),
-            _ if old.unnamed => out.push(Ask::of(vec![], What::Fit)),
-            _ => out.push(Ask { exports: old.owner.is_none(), ..Ask::dropped(old.name) }),
-        }
-        about(&mut out[before..], old);
+    let moved = |n: &str| c.new.iter().any(|a| a.name == n && a.kind == ["export"] && a.rest.is_empty() || a.name == "use" && handed_on(a.rest).contains(&n));
+    for old in c.gone.iter().filter(|o| o.owner.is_some() || o.unnamed || !moved(o.name)) {
+        out.extend(about(old, c.without(old)));
     }
-    // a member of a type that was there before, which whoever builds or implements it must give
-    for a in new.iter().filter(|a| !gone.iter().any(|g| g.same_thing(a))) {
-        let Some((of, t)) = a.owner.filter(|(_, t)| !whole(&new, t)) else { continue };
-        let of_t = |known: &dyn Fn(&Line) -> bool| all.iter().any(|l| (l.name == t || l.owner.is_some_and(|(_, o)| o == t)) && known(l));
-        let give = What::Give(a.name.to_string());
-        let before = out.len();
-        let user = match of {
-            "struct" if !of_t(&|l| l.is_type() && l.rest.ends_with(MORE)) => format!("{t}{{"),
-            "trait" if !a.rest.ends_with(MORE) && (a.callable() || !a.rest.contains(" = ")) => format!("impl {t}"),
-            "class" if a.is_abstract() => format!("impl {t}"),
-            "class" if a.constructor() => match arity(&split(bracket(a.rest, '(').map(|b| b.1).unwrap_or(""), &[','])) {
-                What::Call(0, _) => continue,
-                call => {
-                    out.extend(to_build(t, &all, call));
-                    about(&mut out[before..], a);
-                    continue;
-                }
-            },
-            // the field of a Python record
-            "class" if a.record && !a.rest.ends_with(DEFAULT) && !a.rest.contains("NotRequired") && !of_t(&|l| l.constructor()) => {
-                out.extend(to_build(t, &all, give));
-                about(&mut out[before..], a);
-                continue;
-            }
-            _ => continue,
-        };
-        out.push(Ask::of(vec![user], give));
-        about(&mut out[before..], a);
+    for a in c.new.iter().filter(|a| !c.gone.iter().any(|g| g.same_thing(a))) {
+        out.extend(about(a, c.with(a)));
     }
     // an overload, or a member that another type has too: that a text names it says nothing
-    let fields = all.iter().filter(|l| l.is_type()).filter_map(|l| bracket(l.rest, '{')).flat_map(|(_, f, _)| split(f, &[';', ','])).map(|f| part(f).name);
-    let offered: BTreeSet<&str> = all.iter().map(|l| l.name).chain(fields).collect();
+    let fields = c.all.iter().filter(|l| l.is_type()).filter_map(|l| bracket(l.rest, '{')).flat_map(|(_, f, _)| split(f, &[';', ','])).map(|f| part(f).name);
+    let offered: BTreeSet<&str> = c.all.iter().map(|l| l.name).chain(fields).collect();
     for a in &mut out {
         if matches!(&a.what, What::Drop(n) if offered.contains(n.as_str())) {
             a.what = What::Fit;
