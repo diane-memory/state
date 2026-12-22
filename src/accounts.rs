@@ -19,7 +19,8 @@ pub struct TokenInfo {
 
 enum Db {
     Sqlite(rusqlite::Connection),
-    Pg(postgres::Client),
+    /// the connection, and the address to connect to again
+    Pg(postgres::Client, String),
 }
 
 /// A parameter of a statement.
@@ -77,12 +78,23 @@ fn text<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// Run a statement on Postgres, on a new connection if the old one turns out to be cut (the database
+/// restarted, a proxy closed it): else no token would work until this server restarts too.
+fn on_pg<T>(client: &mut postgres::Client, url: &str, run: impl Fn(&mut postgres::Client) -> Result<T, postgres::Error>) -> Result<T, String> {
+    let done = run(client);
+    if done.is_err() && client.is_closed() {
+        *client = crate::store::pg_connect(url)?;
+        return run(client).map_err(text);
+    }
+    done.map_err(text)
+}
+
 impl Db {
     /// Run a statement; how many rows it changed.
     fn exec(&mut self, sql: &str, ps: &[Val]) -> Result<usize, String> {
         match self {
             Db::Sqlite(c) => c.execute(&for_sqlite(sql), rusqlite::params_from_iter(ps.iter().map(Val::sqlite))).map_err(text),
-            Db::Pg(c) => c.execute(sql, &ps.iter().map(Val::pg).collect::<Vec<_>>()).map(|n| n as usize).map_err(text),
+            Db::Pg(c, url) => on_pg(c, url, |c| c.execute(sql, &ps.iter().map(Val::pg).collect::<Vec<_>>())).map(|n| n as usize),
         }
     }
 
@@ -95,8 +107,8 @@ impl Db {
                 let rows = st.query_map(rusqlite::params_from_iter(ps.iter().map(Val::sqlite)), |r| (0..n).map(|i| r.get(i)).collect()).map_err(text)?;
                 rows.collect::<Result<_, _>>().map_err(text)
             }
-            Db::Pg(c) => {
-                let rows = c.query(sql, &ps.iter().map(Val::pg).collect::<Vec<_>>()).map_err(text)?;
+            Db::Pg(c, url) => {
+                let rows = on_pg(c, url, |c| c.query(sql, &ps.iter().map(Val::pg).collect::<Vec<_>>()))?;
                 Ok(rows.iter().map(|r| (0..r.len()).map(|i| r.get(i)).collect()).collect())
             }
         }
@@ -161,7 +173,7 @@ impl Accounts {
                 let mut c = crate::store::pg_connect(url)?;
                 crate::store::pg_create(&mut c, SCHEMA)?;
                 crate::store::pg_schema(&mut c)?;
-                (Db::Pg(c), "IF NOT EXISTS")
+                (Db::Pg(c, url.to_string()), "IF NOT EXISTS")
             }
             None => {
                 std::fs::create_dir_all(dir).map_err(text)?;
@@ -452,6 +464,19 @@ mod tests {
         assert!(Accounts::open(&dir, None).is_ok(), "opened again");
         if let Ok(url) = std::env::var("STATE_TEST_PG") {
             a_day(Accounts::open(&dir, Some(&url)).unwrap());
+        }
+    }
+
+    /// A Postgres that restarted (or a proxy that closed an idle connection) must not leave a server
+    /// that takes every token for an unknown one.
+    #[test]
+    fn postgres_accounts_answer_after_the_connection_was_cut() {
+        let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
+        let mut acc = Accounts::open(&crate::scratch::dir("cut"), Some(&url)).unwrap();
+        let (ws, token) = acc.create_workspace("cut").unwrap();
+        for _ in 0..2 {
+            assert!(acc.exec("SELECT pg_terminate_backend(pg_backend_pid())", &[]).is_err(), "cut");
+            assert_eq!(acc.check(&token).map(|t| t.workspace), Some(ws.clone()));
         }
     }
 
