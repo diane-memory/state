@@ -109,9 +109,9 @@ impl Accounts {
             None => {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                 let c = rusqlite::Connection::open(dir.join("accounts.db")).map_err(|e| e.to_string())?;
+                crate::store::wal(&c).map_err(|e| e.to_string())?;
                 c.execute_batch(
-                    "PRAGMA journal_mode=WAL;
-                     CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL);
+                    "CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL);
                      CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY, ws TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL);
                      CREATE TABLE IF NOT EXISTS state_users(uid TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, created BIGINT NOT NULL);
                      CREATE TABLE IF NOT EXISTS state_members(ws TEXT NOT NULL, uid TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(ws, uid));

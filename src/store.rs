@@ -187,16 +187,21 @@ pub struct SqliteLog {
     pub conn: Connection,
 }
 
-fn tune(conn: &Connection) -> rusqlite::Result<()> {
-    // another process may be opening the same new file: SQLite waits for it, but not in this step
-    let mut tries = 0;
+/// Write-ahead logging, for a file that another process may be opening for the first time too: SQLite
+/// waits for it elsewhere, but not always in this step.
+pub fn wal(conn: &Connection) -> rusqlite::Result<()> {
+    let t0 = std::time::Instant::now();
     while let Err(e) = conn.execute_batch("PRAGMA journal_mode=WAL") {
-        tries += 1;
-        if tries > 400 || e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) {
+        if t0.elapsed().as_secs() >= 5 || e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) {
             return Err(e);
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    Ok(())
+}
+
+fn tune(conn: &Connection) -> rusqlite::Result<()> {
+    wal(conn)?;
     conn.execute_batch(
         "PRAGMA synchronous=NORMAL;
          PRAGMA temp_store=MEMORY;

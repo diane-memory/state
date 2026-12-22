@@ -31,6 +31,7 @@ fn a_log_opened_by_several_at_once_is_made_once() {
             std::thread::scope(|s| {
                 let open = || {
                     at_once.wait();
+                    crate::cloud::Accounts::open(&d.0, None)?;
                     crate::store::Log::open(&d.0).map(|_| ())
                 };
                 let all: Vec<_> = (0..6).map(|_| s.spawn(open)).collect();
@@ -40,6 +41,18 @@ fn a_log_opened_by_several_at_once_is_made_once() {
             });
         }
     }
+}
+
+/// A log that another program holds locked is an error after some seconds, not a start that never ends.
+#[test]
+fn a_locked_log_is_an_error_and_not_a_wait() {
+    let d = Dir::new("locked").0;
+    let other = rusqlite::Connection::open(d.join("state.db")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE; CREATE TABLE x(a);").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(crate::store::Log::open(&d).map(|_| ())));
+    let r = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("still waiting after 30 s");
+    assert!(r.as_ref().is_err_and(|e| e.contains("locked")), "{r:?}");
 }
 
 fn seen(i: usize) -> Body {
