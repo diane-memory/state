@@ -223,6 +223,8 @@ impl Inner {
     }
 }
 
+/// How often open problems are looked at again (`observe::look_again`).
+const LOOK_AGAIN: Ms = 5 * 60_000;
 const RECENT_MAX: usize = 20_000;
 /// At this many idempotency keys, those of events no longer in `recent` are forgotten.
 const IDEMS_MAX: usize = 50_000;
@@ -240,6 +242,8 @@ pub struct Engine {
     cfg: StoreCfg,
     /// when the tick last looked for something to forget
     forgot: AtomicI64,
+    /// when the tick last looked at the open problems again
+    looked: AtomicI64,
     /// asks the snapshot writer for one
     snapshot_tx: mpsc::SyncSender<()>,
     pub index: RwLock<Index>,
@@ -370,6 +374,8 @@ impl Engine {
             past: Mutex::new(None),
             cfg: cfg.clone(),
             forgot: Default::default(),
+            // (a minute after the start: by then the copies are indexed again)
+            looked: (now_ms() - LOOK_AGAIN + 60_000).into(),
             snapshot_tx,
             index: RwLock::new(Index::default()),
             live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, ..Default::default() }),
@@ -896,7 +902,12 @@ impl Engine {
     /// What time alone brings about (`housekeeping`), every few seconds.
     pub fn tick(&self) {
         crate::callers::bury(self);
-        self.tick_at(now_ms())
+        let now = now_ms();
+        self.tick_at(now);
+        if now - self.looked.load(Relaxed) > LOOK_AGAIN {
+            self.looked.store(now, Relaxed);
+            crate::observe::look_again(self);
+        }
     }
 
     pub fn tick_at(&self, now: Ms) {

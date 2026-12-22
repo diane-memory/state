@@ -1201,3 +1201,45 @@ fn a_name_taken_from_another_file_now_is_not_still_used() {
     let checks = f.engine.read(|s| s.notifications.values().filter(|n| n.kind == "check").map(|n| n.text.clone()).collect::<Vec<_>>());
     assert_eq!((problems(&f), checks), (0, vec![]));
 }
+
+/// A file that was adapted while nobody looked (no hook, no scan) ends its problem at the next look;
+/// one that was not keeps it, and is not told again.
+#[test]
+fn an_open_problem_is_looked_at_again() {
+    let f = shop("again");
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    assert_eq!(problems(&f), 1);
+    let before = f.engine.read(|s| s.version);
+    crate::observe::look_again(&f.engine);
+    assert_eq!((problems(&f), f.engine.read(|s| s.version)), (1, before));
+    std::fs::write(Path::new(&f.u).join("src/use.ts"), "import { login } from './api';\nlogin(2, 3);\n").unwrap();
+    crate::observe::look_again(&f.engine);
+    assert_eq!(problems(&f), 0);
+}
+
+/// Both copies have the change and the same dependent file: only a sure use keeps the problem open.
+#[test]
+fn a_word_in_a_file_that_both_copies_share_is_no_use() {
+    for (user, open) in [("// login and list are gone from here\nimport './api';\n", 0), ("import { login } from './api';\nlogin(1, 1);\n", 1), ("import * as api from './api';\napi.login(1);\n", 1)] {
+        let f = shop("shared");
+        let mut scan = crate::scan::TestScanner::new();
+        for wt in [&f.a, &f.u] {
+            std::fs::write(Path::new(wt).join("src/use.ts"), user).unwrap();
+        }
+        commit(&f.a, "use");
+        sh(Path::new(&f.u), &["checkout", "-q", "--", "."]);
+        sh(Path::new(&f.u), &["merge", "-q", "a"]);
+        scan.scan(&f.engine, &f.a);
+        scan.scan(&f.engine, &f.u);
+        edit(&f, "ua", &f.u, "src/use.ts", &format!("{user}// mine\n"));
+        edit(&f, "ab", &f.a, "src/api.ts", "export function signIn(a) {}\nexport function list() {}\n");
+        commit(&f.a, "sign in");
+        sh(Path::new(&f.u), &["checkout", "-q", "--", "."]);
+        sh(Path::new(&f.u), &["merge", "-q", "a"]);
+        scan.scan(&f.engine, &f.a);
+        scan.scan(&f.engine, &f.u);
+        crate::observe::look_again(&f.engine);
+        assert_eq!(problems(&f), open, "{user}");
+    }
+}

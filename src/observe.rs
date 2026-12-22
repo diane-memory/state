@@ -533,9 +533,34 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
     out
 }
 
+/// Open problems are looked at again now and then, and closed where nothing is left to adapt: the file
+/// may have changed while no State was there, and a newer build may read it better than the one that
+/// said it does not match.
+pub fn look_again(engine: &Engine) {
+    if engine.remote {
+        return;
+    }
+    let open: BTreeSet<(String, String)> = engine.read(|s| {
+        let place = |a: &String| s.agents.get(a).and_then(|a| a.worktree.clone());
+        s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency").filter_map(|c| Some((place(c.agents.get(1)?)?, c.resources.get(1)?.clone()))).collect()
+    });
+    for (wt, dep) in open {
+        // (a copy that is not indexed yet says nothing)
+        if engine.index.read().unwrap().get(&dep, &wt).is_none() {
+            continue;
+        }
+        let Some(info) = engine.git_info(&wt) else { continue };
+        let mut found = check_dependents(engine, &info, &dep);
+        found.retain(|b| matches!(b, Body::ConflictChecked { verdict, .. } if verdict == "ok"));
+        if !found.is_empty() {
+            let _ = engine.commit("git", None, found);
+        }
+    }
+}
+
 /// Whether the dependent file still has to change, and what says so. None: nothing to say yet.
 fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, String)> {
-    use crate::contracts::{asks, check, names, Uses};
+    use crate::contracts::{asks, check, names, Uses, What};
     let (changed, dep, cc) = (&o.changed, &o.dep, &mut o.change);
     let rel = |r: &str| r.strip_prefix(&file_res(&info.repo, "")).unwrap_or(r).to_string();
     let source = rel(changed);
@@ -552,7 +577,7 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
     // a pull writes both files, and the index may have looked at one of them so far
     let known = engine.index.read().unwrap().get(dep, &info.toplevel).cloned();
     let file = known.map(|f| if f.hash == index::hash_hex(text.as_bytes()) { f } else { analyze_text(Path::new(&info.root), &rel(dep), &text) });
-    let (mine, imports, linked, asks) = {
+    let (mine, imports, linked, mut asks) = {
         let idx = engine.index.read().unwrap();
         let get = |r: &str| idx.get(r, &info.toplevel);
         let mine = get(changed).cloned();
@@ -583,6 +608,14 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
         has.insert(n.to_string());
     });
     let idx = engine.index.read().unwrap();
+    // Where the change was made the dependent file is the very same: its author went on with it as it
+    // is, so a word that also is the name of what went away does not say that it is used.
+    let same = |f: &FileInfo| cc.worktree.as_ref().and_then(|w| idx.get(dep, w)).is_some_and(|t| t.hash == f.hash);
+    if let Some(f) = file.as_ref().filter(|f| pulled && same(f)) {
+        let module = source.rsplit('/').find_map(|p| p.split('.').next().filter(|p| *p != "mod")).unwrap_or("");
+        let reached = |n: &str| if source.ends_with(".rs") { text.contains(&format!("{module}::{n}")) } else { has.contains(&format!(".{n}")) };
+        asks.retain(|a| !matches!(&a.what, What::Drop(n) if !n.starts_with('/') && !(a.exports && idx.takes(changed, f, n) == Some(true)) && !reached(n) && !(!a.exports && has.contains(&format!(".{n}")))));
+    }
     let uses = Uses { has: &|n| if file.is_none() && n.starts_with('/') { text.contains(n) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, takes: &|n| idx.takes(changed, file.as_ref()?, n), imports };
     Some(match check(&asks, &text, &uses) {
         (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
