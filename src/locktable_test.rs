@@ -127,7 +127,7 @@ fn states_table_keeps_the_invariant() {
                 // the human and the supervisor sometimes freeze, with `force`: they get the lock
                 let force = is_operator(&agent) && rand(2) == 0;
                 let (mut denied, mut waits) = (Vec::new(), Vec::new());
-                engine.commit_if(&agent, |s| crate::rpc::claim_bodies(s, &agent, &rs, mode, ttl, is_operator(&agent), force, "", now, &mut denied, &mut waits)).unwrap();
+                engine.commit_if(&agent, |s| crate::claims::bodies(s, &agent, &rs, mode, ttl, is_operator(&agent), force, "", now, &mut denied, &mut waits)).unwrap();
                 assert_eq!(says || force, denied.is_empty(), "step {step}: {agent} on {rs:?} ({mode})");
                 if force && !says {
                     frozen_over += 1;

@@ -64,6 +64,8 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
 | `rpc.rs` | internal API shared by HTTP, MCP, and CLI |
+| `claims.rs` | taking and giving back claims (`claim.*`); `locktable.rs` decides what keeps whom out |
+| `history.rs` | what happened, told in sentences: one event as a line, the changes since a version, the activity list |
 | `backlog.rs` | the shared task list (`task.*`): what a task says, the notes on it, what can be claimed; `tasks.rs` decides who may change one |
 | `mcp.rs` | MCP stdio server: a thin proxy to RPC that attaches fresh notifications to every response |
 | `semantic.rs` | slow path: `Decision:` / `Learned:` markers (not in a repository shared with a team); optionally `STATE_LLM=claude`, one Haiku call via `claude -p` per turn, with secret redaction |

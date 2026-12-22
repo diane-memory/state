@@ -391,7 +391,7 @@ fn a_nul_in_a_kind_makes_no_one_family() {
     let mut denied = Vec::new();
     for a in &ids {
         let (mut d, mut w) = (Vec::new(), Vec::new());
-        engine.commit_if(a, |s| crate::rpc::claim_bodies(s, a, std::slice::from_ref(&migration), "exclusive", 300, false, false, "", now, &mut d, &mut w)).unwrap();
+        engine.commit_if(a, |s| crate::claims::bodies(s, a, std::slice::from_ref(&migration), "exclusive", 300, false, false, "", now, &mut d, &mut w)).unwrap();
         denied.push(!d.is_empty());
     }
     assert_eq!(denied, [false, true], "the second family is kept out of the first's migration");

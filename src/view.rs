@@ -703,8 +703,8 @@ pub fn agent_view(engine: &Engine, id: &str) -> Value {
         let labels = display_labels(s);
         let attention: Vec<Value> = items(engine, s, &labels).into_iter().filter(|a| a["agents"].as_array().map(|x| x.iter().any(|v| v == id)).unwrap_or(false)).collect();
         let me = labels.get(id).cloned().unwrap_or(id.to_string());
-        let mine: Vec<&Event> = evs.iter().filter(|e| crate::rpc::event_agent(e).as_deref() == Some(id) && !matches!(e.body, Body::Notified { .. } | Body::Acked { .. })).map(|e| e.as_ref()).collect();
-        let timeline: Vec<Value> = mine.iter().take(60).map(|e| json!({"seq": e.seq, "ts": e.ts, "kind": e.body.kind(), "text": crate::rpc::describe(s, e)})).collect();
+        let mine: Vec<&Event> = evs.iter().filter(|e| crate::history::event_agent(e).as_deref() == Some(id) && !matches!(e.body, Body::Notified { .. } | Body::Acked { .. })).map(|e| e.as_ref()).collect();
+        let timeline: Vec<Value> = mine.iter().take(60).map(|e| json!({"seq": e.seq, "ts": e.ts, "kind": e.body.kind(), "text": crate::history::describe(s, e)})).collect();
         // coupling with other agents, both directions
         let imp = impact_for(engine, s, &labels);
         let mut coupled: Vec<Value> = Vec::new();
@@ -726,8 +726,8 @@ pub fn agent_view(engine: &Engine, id: &str) -> Value {
         // what it was told, and what it did right after
         let mut told: Vec<Value> = s.notifications.values().filter(|n| n.agent == id).map(|n| {
             let at = id_seq(&n.id).unwrap_or(0);
-            let reaction = evs.iter().rev().find(|e| e.seq > at && crate::rpc::event_agent(e).as_deref() == Some(id) && matches!(e.body, Body::Touched { .. } | Body::Commit { .. } | Body::Intention { .. } | Body::DecisionRecorded { .. } | Body::MemoryStored { .. } | Body::TaskChanged { .. } | Body::ConflictResolved { .. }));
-            json!({"text": n.text, "severity": n.severity, "at": n.created, "sent": n.acked, "then": reaction.map(|e| json!({"text": crate::rpc::describe(s, e), "ts": e.ts}))})
+            let reaction = evs.iter().rev().find(|e| e.seq > at && crate::history::event_agent(e).as_deref() == Some(id) && matches!(e.body, Body::Touched { .. } | Body::Commit { .. } | Body::Intention { .. } | Body::DecisionRecorded { .. } | Body::MemoryStored { .. } | Body::TaskChanged { .. } | Body::ConflictResolved { .. }));
+            json!({"text": n.text, "severity": n.severity, "at": n.created, "sent": n.acked, "then": reaction.map(|e| json!({"text": crate::history::describe(s, e), "ts": e.ts}))})
         }).collect();
         told.sort_by_key(|t| std::cmp::Reverse(t["at"].as_i64().unwrap_or(0)));
         told.truncate(30);
@@ -789,7 +789,7 @@ pub fn file_view(engine: &Engine, res: &str) -> Value {
                 _ => false,
             }
         };
-        let history: Vec<Value> = evs.iter().filter(|e| about(e)).take(60).map(|e| json!({"seq": e.seq, "ts": e.ts, "text": crate::rpc::describe(s, e)})).collect();
+        let history: Vec<Value> = evs.iter().filter(|e| about(e)).take(60).map(|e| json!({"seq": e.seq, "ts": e.ts, "text": crate::history::describe(s, e)})).collect();
         let idx = engine.index.read().unwrap();
         let versions: Vec<Value> = idx.files.get(res).map(|m| m.iter().map(|(wt, f)| json!({"worktree": s.worktrees.get(wt).map(|w| w.name.clone()).unwrap_or(wt.clone()), "branch": s.worktrees.get(wt).map(|w| w.branch.clone()), "hash": f.hash, "api": f.contract})).collect()).unwrap_or_default();
         json!({"res": bare(res), "id": res, "sheet": sheet, "history": history, "versions": versions,
@@ -860,7 +860,7 @@ pub fn digest(engine: &Engine, p: &Value) -> Value {
         let mut totals: BTreeMap<&str, usize> = BTreeMap::new();
         let mut elsewhere = BTreeSet::new();
         for e in &evs {
-            let Some(who) = crate::rpc::event_agent(e) else { continue };
+            let Some(who) = crate::history::event_agent(e) else { continue };
             if !s.agents.contains_key(&who) || only.as_ref().map(|o| *o != who).unwrap_or(false) {
                 continue;
             }
