@@ -532,6 +532,22 @@ case("undo-late-reader", "undone", TS, lambda x: (sub(U, SIG)(x), x.settle(), sh
 case("second-break", "second change", TS, sub(U, ("  name: string;\n", "")), before=heard(sub(U, SIG)), says="name", known="K3")
 case("second-break-same-folder", "second change", TS, sub(U, ("  name: string;\n", "")), before=heard(sub(U, SIG)), folder=True, level="act", says="name", known="K3")
 case("second-break-after-commit", "second change", TS, sub(U, ("  name: string;\n", "")), before=lambda x: (heard(sub(U, SIG))(x), sh("git commit -qam one")(x)), says="name", known="K3")
+MORE = sub(U, ("export const MAX_USERS", "export function send(to: string): void {}\n\nexport const MAX_USERS"))
+
+
+def built_on_it(x):
+    """A adds `send`, B hears of it and calls it, A makes it take a body, B follows."""
+    MORE(x)
+    for old, new, call in (("", "", 'send("a");\n'), ("send(to: string)", "send(to: string, body: string)", 'send("a", "b");\n')):
+        if old:
+            sub(U, (old, new))(x)
+        x.settle()
+        x.hear(x.b)
+        x.b.write("src/page.ts", 'import { send } from "./user";\n\n' + call)
+        x.settle()
+
+
+case("addition-changed-then-renamed", "second change", TS, sub(U, ("function send(", "function post(")), before=built_on_it, folder=True, level="act", says="post", why="against the last commit it is only an addition")
 case("second-break-unheard", "second change", TS, lambda x: (sub(U, SIG)(x), x.settle(), sub(U, ("  name: string;\n", ""))(x)), says="name", known="K3", why="B hears once, after both changes")
 case("break-by-another", "second change", TS, lambda x: x.c.edit(U, "  name: string;\n", ""), before=heard(sub(U, SIG)), says="name", why="a second author", others_act=True)
 case("same-change-by-both", "second change", TS, sub(U, SIG), before=lambda x: x.b.edit(U, *SIG), want="no", why="B's copy already has it", others_act=True)
