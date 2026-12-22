@@ -33,6 +33,8 @@ lines = ["# MCP reference", "",
          "Working agents get the first group (`state mcp claude`, `state mcp codex`, or the remote endpoint",
          "`/w/<workspace>/mcp`). Your own agent as operator (`state mcp operator`) or a supervisor",
          "(`state mcp supervisor`) gets both groups. Every reply also carries the news that concerns the caller.",
+         "Parameter names agents guess (`message`, `files`, …) are understood; what a tool does not take is named",
+         "in the reply. `format: \"json\"` in any call answers with the raw JSON result, for scripts.",
          "See [Agents](agents.md) and [Your agent as operator](operator.md).", ""]
 def section(title, ts):
     lines.extend([f"## {title}", ""])

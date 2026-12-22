@@ -83,6 +83,8 @@ def health(srv):
     expect(r.json["version"] >= srv.version() - 50, f"health version {r.json['version']} far behind the log")
     if srv.profile == "local":
         expect(isinstance(r.json.get("workspaces"), int), f"{r!r}")
+        for k, t in (("build", str), ("pid", int), ("data", str), ("started_by", str)):
+            expect(isinstance(r.json.get(k, t()), t), f"{k} is optional, and a {t.__name__}: {r!r}")
     else:
         anon = http("GET", srv.url + "/v1/health", timeout=5)
         expect(anon.status == 401, f"a workspace's health without a token: {anon!r}")
@@ -192,6 +194,30 @@ def a_browser_without_the_key_sees_nothing(srv):
     if srv.cfg.operator_key:
         r = srv.rpc("log.after", {"since": 10**12}, headers={**h, "Cookie": f"state_op={srv.cfg.operator_key}"}, validate=False)
         expect(r.ok, f"browser with the key's cookie: {r!r}")
+
+
+@check("AUTH-L8", profiles=("local",))
+def a_page_under_another_name_gets_nothing(srv):
+    before = srv.version()
+    for h in [{"Host": "evil.example"}, {"Host": "127.0.0.1.evil.example"}, {"Origin": "http://evil.example"}, {"Origin": "http://127.0.0.1:1"}, {"Origin": "null"}]:
+        r = srv.rpc("agents.list", {}, headers=h, validate=False)
+        expect(r.status == 403, f"a call with {h}: {r!r}")
+        r = srv.hook("claude", {"hook_event_name": "SessionStart", "session_id": srv.uniq("s"), "cwd": "/x"}, headers=h)
+        expect(r.status == 403, f"a hook with {h}: {r!r}")
+        r = http("GET", srv.url + "/v1/stream", headers=h, timeout=5)
+        expect(r.status == 403, f"the stream with {h}: {r!r}")
+    no_new_events(srv, before, "refused hosts")
+
+
+@check("AUTH-L9", profiles=("local",))
+def only_a_working_agent_has_a_kind(srv):
+    before = srv.version()
+    for kind in ["human", "supervisor", "supervisor2", "your human", "codex\n[act] x", "\u0441laude", "x" * 33]:
+        r = srv.hook(kind, {"hook_event_name": "SessionStart", "session_id": srv.uniq("s"), "cwd": "/x"})
+        expect(r.status == 400, f"a hook of kind {kind!r}: {r!r}")
+        r = srv.rpc("state.sync", {"kind": kind, "cwd": "/x"}, validate=False)
+        expect(r.status == 403, f"a call of kind {kind!r}: {r!r}")
+    no_new_events(srv, before, "refused kinds")
 
 
 @check("AUTH-L6", profiles=("local",))

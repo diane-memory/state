@@ -106,8 +106,9 @@ Each run turned up problems that a handful of agents never shows, and the next r
   that is already pushed no longer counts as a second copy.
 - Two agents finished the same task: one had handed it back and finished it anyway. State now
   refuses a second "done" and names who finished first.
-- "Task X can start now" went to every agent, 1,180 notices in run 2. It now goes only to agents
-  without a task of their own. This came after run 3, so no run has tried it yet.
+- "Task X can start now" went to every agent, 1,180 notices in run 2. It now goes to
+  the agent the task is meant for or the one that made it. The agent that finished the task before
+  it reads it in the answer, and one that waits for work has its wait ended. This came after run 3.
 - One agent assigned a task by its label ("claude · r37"), which matched no agent id. Labels and
   "me" now resolve to the agent.
 

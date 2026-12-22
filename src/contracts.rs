@@ -1,84 +1,584 @@
 //! What a change to a file's public API asks of the code that uses it.
+//!
+//! The lines are the export lines of `syntax.rs`, taken apart just far enough to compare them;
+//! what a dependent file uses is read off the names in its text. Nothing is compiled: a change
+//! that cannot be told apart asks something.
 
-/// The part of an export that says which one it is: `export interface User { … }` → `interface User`.
-fn name(line: &str) -> &str {
-    line.split(['(', '{', '<', '=', ':']).next().unwrap_or(line).trim()
+use std::collections::BTreeSet;
+
+/// Words before a name that say what kind of thing it is.
+const KINDS: &[&str] = &[
+    "export", "default", "declare", "async", "abstract", "@abstractmethod", "static", "readonly", "public", "override", "get", "set", "pub", "unsafe", "def", "fn", "func", "function", "function*", "class", "struct", "union", "enum", "trait", "type", "interface", "namespace",
+    "module", "const", "let", "var", "macro",
+];
+const TYPES: &[&str] = &["class", "struct", "union", "enum", "trait", "type", "interface", "namespace", "module"];
+/// Written after a struct that has private fields, and after a trait function that has a body.
+const MORE: &str = " { .. }";
+/// Written after a Python field that has a default.
+const DEFAULT: &str = " = ...";
+
+/// An export line taken apart: `export class Db.open(url: string): Db`.
+struct Line<'a> {
+    /// what it is a member of: (`class`, `Db`)
+    owner: Option<(&'a str, &'a str)>,
+    /// the words before the name
+    kind: Vec<&'a str>,
+    /// `open`
+    name: &'a str,
+    /// `(url: string): Db`
+    rest: &'a str,
+    /// importers give it a name of their own, or the line does not say which names it stands for
+    /// (`export default …`, `export * from …`)
+    unnamed: bool,
+    /// a field of a Python class
+    record: bool,
 }
 
-/// The fields of a shape (`interface`, `type`), as written; None for anything else.
-fn shape(line: &str) -> Option<Vec<&str>> {
-    let l = line.trim_start_matches("export ").trim_start_matches("default ").trim_start_matches("declare ");
-    if !l.starts_with("interface ") && !l.starts_with("type ") {
-        return None;
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The words of a piece of a line.
+fn words(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c| !word(c)).filter(|w| !w.is_empty())
+}
+
+/// `store::Page<T>` → `Page`.
+fn base(ty: &str) -> &str {
+    let t = ty.split('<').next().unwrap_or(ty);
+    t.rsplit("::").next().unwrap_or(t).trim()
+}
+
+/// A name at the start of `s`, and what follows it.
+fn named(s: &str) -> (&str, &str) {
+    s.split_at(s.find(|c| !word(c)).unwrap_or(s.len()))
+}
+
+fn parse(line: &str) -> Line<'_> {
+    let (mut l, mut owner, mut kind) = (line, None, Vec::new());
+    // a Rust module inside the file: `inner::pub fn f`
+    while let Some((_, rest)) = l.split_once("::").filter(|(m, _)| m.chars().all(word)) {
+        l = rest;
     }
-    let inner = l.split_once('{')?.1.trim_end().strip_suffix('}')?;
-    // a nested shape is not taken apart
-    (!inner.contains(['{', '}', '('])).then(|| inner.split([';', ',']).map(|f| f.trim()).filter(|f| !f.is_empty()).collect())
-}
-
-fn optional(field: &str) -> bool {
-    field.split(':').next().unwrap_or("").trim_end().ends_with('?')
-}
-
-/// A field a record of a Python class now has (`class User.tenant: str`), on a class that was there
-/// before: whoever builds one must give it, unless it may be left out.
-fn required_field(line: &str, added: &[String]) -> bool {
-    let Some((class, field)) = line.strip_prefix("class ").and_then(|l| l.split_once('.')) else { return false };
-    let Some((attr, ty)) = field.split_once(':') else { return false };
-    if attr.contains('(') || ty.contains("None") || ty.contains("Optional") {
-        return false;
-    }
-    !added.iter().any(|a| a.strip_prefix("class ").map(|a| !a.contains('.') && name(a) == class).unwrap_or(false))
-}
-
-/// Whether code that worked with the old API works with the new one as it is: exports, routes and
-/// members were only added, and a type gained only fields that may be left out. When in doubt, no.
-pub fn asks_nothing(removed: &[String], added: &[String]) -> bool {
-    if added.is_empty() || added.iter().any(|a| required_field(a, added)) {
-        return false;
-    }
-    removed.iter().all(|r| {
-        let mut after = added.iter().filter(|a| name(a) == name(r));
-        let (Some(a), None) = (after.next(), after.next()) else { return false };
-        match (shape(r), shape(a)) {
-            (Some(before), Some(after)) => before.iter().all(|f| after.contains(f)) && after.iter().all(|f| before.contains(f) || optional(f)),
-            _ => false,
+    // `impl Engine: pub fn commit(…)`, `trait Store: fn get(…)`
+    if let Some((of, m)) = l.split_once(": ") {
+        if let Some((k @ ("impl" | "trait"), t)) = of.split_once(' ') {
+            (owner, l) = (Some((k, base(t))), m);
         }
+    }
+    while let Some((w, rest)) = l.split_once(' ') {
+        let (t, after) = named(rest);
+        if let Some(m) = after.strip_prefix('.').or_else(|| after.strip_prefix(" struct.")).filter(|_| matches!(w, "class" | "struct" | "type" | "const" | "let" | "var")) {
+            // `class Db.open(…)`, `struct Login.email: …`, Go: `type Login struct.Email …`, the
+            // key of an exported object: `const users.load(…)`
+            (owner, l) = (Some((w, t)), m);
+        } else if let Some((receiver, m)) = rest.strip_prefix('(').and_then(|r| r.split_once(") ")).filter(|_| w == "func") {
+            (owner, l) = (Some(("func", base(receiver.rsplit([' ', '*']).next().unwrap_or("")))), m);
+        } else if KINDS.contains(&w) || w.starts_with("pub(") {
+            kind.push(w);
+            l = rest;
+        } else {
+            break;
+        }
+    }
+    let whole = l == "module.exports" || l.starts_with("module.exports =");
+    l = l.strip_prefix("module.exports.").or_else(|| l.strip_prefix("exports.")).unwrap_or(l);
+    let (name, rest) = named(l);
+    let unnamed = whole || name.is_empty() || name == "default" || kind.contains(&"default") || line.starts_with("api#");
+    let record = line.starts_with("class ") && rest.starts_with(':');
+    Line { owner, kind, name, rest, unnamed, record }
+}
+
+impl Line<'_> {
+    fn is_type(&self) -> bool {
+        self.kind.iter().any(|k| TYPES.contains(k))
+    }
+
+    fn constructor(&self) -> bool {
+        self.owner.is_some() && matches!(self.name, "constructor" | "__init__")
+    }
+
+    fn callable(&self) -> bool {
+        let typed = self.kind.contains(&"pub") || self.owner.is_some_and(|(k, _)| !matches!(k, "class" | "const" | "let" | "var"));
+        self.kind.iter().any(|k| matches!(*k, "def" | "fn" | "func" | "function" | "function*")) || !typed && self.rest.contains('(') && !self.rest.starts_with(" (=")
+    }
+
+    fn is_abstract(&self) -> bool {
+        self.kind.iter().any(|k| matches!(*k, "abstract" | "@abstractmethod"))
+    }
+
+    fn same_thing(&self, o: &Line) -> bool {
+        self.owner == o.owner && self.name == o.name && self.is_type() == o.is_type()
+    }
+
+    /// What shows in a text that it uses this.
+    fn users(&self) -> Vec<String> {
+        if self.unnamed { vec![] } else { vec![self.name.to_string()] }
+    }
+
+    /// Whether the words before the name promise all that those of `old` did: the same words, but
+    /// that `pub(crate)` became `pub`, or `abstract` went.
+    fn as_open_as(&self, old: &Line) -> bool {
+        let public = self.kind.contains(&"pub");
+        let promised = |k: &&&str| self.kind.contains(*k) || !matches!(**k, "abstract" | "@abstractmethod");
+        old.kind.iter().filter(promised).map(|k| if public && k.starts_with("pub") { "pub" } else { k }).eq(self.kind.iter().copied())
+    }
+}
+
+/// The characters of `s` outside quotes, each with how many brackets it stands in (a bracket
+/// itself stands outside).
+fn outside(s: &str) -> impl Iterator<Item = (usize, char, usize)> + '_ {
+    let (mut depth, mut quote, mut prev) = (0usize, None, ' ');
+    s.char_indices().filter_map(move |(i, c)| {
+        let before = std::mem::replace(&mut prev, c);
+        if let Some(q) = quote {
+            if c == q && before != '\\' {
+                quote = None;
+            }
+            return None;
+        }
+        if matches!(c, '"' | '`') || c == '\'' && !matches!(before, '&' | '<' | '+') {
+            // (not the apostrophe of a Rust lifetime)
+            quote = Some(c);
+            return None;
+        }
+        let closes = matches!(c, ')' | ']' | '}') || c == '>' && !matches!(before, '=' | '-');
+        depth -= (closes && depth > 0) as usize;
+        let at = depth;
+        depth += matches!(c, '(' | '[' | '{' | '<') as usize;
+        Some((i, c, at))
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::asks_nothing;
+/// `s` cut at the separators that stand outside brackets and quotes.
+fn split<'a>(s: &'a str, at: &[char]) -> Vec<&'a str> {
+    let (mut out, mut from) = (Vec::new(), 0);
+    for (i, c, depth) in outside(s) {
+        if depth == 0 && at.contains(&c) {
+            out.push(s[from..i].trim());
+            from = i + 1;
+        }
+    }
+    out.push(s[from..].trim());
+    out.retain(|p| !p.is_empty());
+    out
+}
 
-    fn nothing(removed: &[&str], added: &[&str]) -> bool {
-        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        asks_nothing(&v(removed), &v(added))
+/// The first `(…)` or `{…}` of `s`: what is before it, inside it, after it.
+fn bracket(s: &str, open: char) -> Option<(&str, &str, &str)> {
+    let mut chars = outside(s).skip_while(|(_, c, _)| *c != open);
+    let (from, _, at) = chars.next()?;
+    let (to, ..) = chars.find(|(_, c, depth)| *depth == at && matches!(c, ')' | '}' | ']'))?;
+    Some((&s[..from], &s[from + 1..to], &s[to + 1..]))
+}
+
+/// A field of a shape or a parameter: its name, its type (empty if not given), and whether it may
+/// be left out.
+struct Part<'a> {
+    name: &'a str,
+    ty: &'a str,
+    optional: bool,
+}
+
+fn part(mut p: &str) -> Part<'_> {
+    // `#[serde(default)] Gone { at: u64 }`: an attribute is not part of it
+    while let Some((_, rest)) = p.strip_prefix("#[").and_then(|p| p.split_once("] ")) {
+        p = rest;
+    }
+    let sees: Vec<_> = outside(p).collect();
+    let default = sees.iter().find(|(i, c, d)| *d == 0 && *c == '=' && !p[i + 1..].starts_with('>')).map(|(i, ..)| *i);
+    let p = p[..default.unwrap_or(p.len())].trim();
+    // a type starts at `:`, a method's at its parameters, an enum variant's at its fields
+    let cut = sees.iter().find(|(i, c, d)| *d == 0 && *i > 0 && matches!(c, ':' | '(' | '{')).map(|(i, ..)| *i).unwrap_or(p.len()).min(p.len());
+    let (name, ty) = p.split_at(cut);
+    let name = ["private ", "protected ", "public ", "readonly ", "mut "].iter().fold(name.trim(), |n, w| n.strip_prefix(w).unwrap_or(n));
+    let optional = default.is_some() || name.ends_with('?') || name.starts_with("...") || name.starts_with('*') || name == "/" || name.contains(" ...");
+    Part { name: name.trim_end_matches('?'), ty: ty.trim_start_matches(':').trim(), optional }
+}
+
+/// Whether what fitted the type `old` fits `new`: the same, or a shape that gained optional fields.
+fn widened(old: &str, new: &str) -> bool {
+    old == new || matches!((bracket(old, '{'), bracket(new, '{')), (Some(("", o, x)), Some(("", n, y))) if x == y && fields(o, n).is_empty())
+}
+
+/// How the fields of a shape changed: (name, what it asks).
+fn fields(old: &str, new: &str) -> Vec<(String, What)> {
+    let parts = |s| -> Vec<Part> { split(s, &[';', ',']).into_iter().map(part).collect() };
+    let (old, new) = (parts(old), parts(new));
+    let mut out = Vec::new();
+    for o in &old {
+        match new.iter().find(|n| n.name == o.name) {
+            None => out.push((o.name.to_string(), What::Drop(o.name.to_string()))),
+            Some(n) if o.optional && !n.optional => out.push((o.name.to_string(), What::Give(o.name.to_string()))),
+            Some(n) if o.optional != n.optional || !widened(o.ty, n.ty) => out.push((o.name.to_string(), What::Fit)),
+            _ => {}
+        }
+    }
+    out.extend(new.iter().filter(|n| !n.optional && !old.iter().any(|o| o.name == n.name)).map(|n| (n.name.to_string(), What::Give(n.name.to_string()))));
+    out
+}
+
+/// Whether a destructured parameter `{ id }` still takes what it took: every key is there, and new
+/// ones have a default.
+fn same_keys(old: &str, new: &str) -> bool {
+    matches!((bracket(old, '{'), bracket(new, '{')), (Some(("", o, "")), Some(("", n, ""))) if fields(o, n).is_empty())
+}
+
+/// How many arguments a call of `f(params)` must give, and may give.
+fn arity(params: &[&str]) -> What {
+    let own = |p: &str| matches!(p, "*" | "/" | "cls") || words(p.split(':').next().unwrap_or("")).last() == Some("self");
+    let given: Vec<Part> = params.iter().filter(|p| !own(p)).map(|p| part(p)).collect();
+    let open = given.iter().any(|p| p.name.contains("...") || p.name.starts_with('*'));
+    What::Call(given.iter().filter(|p| !p.optional).count(), if open { usize::MAX } else { given.len() })
+}
+
+/// What a changed parameter list asks of a call: nothing, or something.
+fn call(old: &Line, new: &Line) -> Option<What> {
+    let (Some((b0, p0, a0)), Some((b1, p1, a1))) = (bracket(old.rest, '('), bracket(new.rest, '(')) else { return Some(What::Fit) };
+    let has = |k: &str| old.kind.contains(&k);
+    // a return type written down where there was none, or left to be inferred, changes nothing
+    if b0 != b1 || a0 != a1 && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
+        return Some(What::Fit);
+    }
+    let (mut before, mut after) = (split(p0, &[',']), split(p1, &[',']));
+    if before.last().is_some_and(|l| l.starts_with("**")) && before.last() == after.last() {
+        before.pop();
+        after.pop();
+    }
+    let there = |of: &[&str], name: &str| of.iter().any(|p| part(p).name == name);
+    let fits = |o: &&str, n: &&str| {
+        let (o, n) = (part(o), part(n));
+        // the name of a parameter matters where callers may give it, where it says all there is, and
+        // where it now stands at another place
+        let renamed = !has("def") && !o.ty.is_empty() && !there(&after, o.name) && !there(&before, n.name);
+        let same = o.name == n.name || renamed || same_keys(o.name, n.name);
+        same && (o.ty.is_empty() || n.ty.is_empty() || widened(o.ty, n.ty)) && (n.optional || !o.optional)
+    };
+    if !before.iter().zip(&after).all(|(o, n)| fits(o, n)) {
+        return Some(What::Fit);
+    }
+    let more = after.get(before.len()..).unwrap_or_default();
+    (after.len() < before.len() || more.iter().any(|p| !part(p).optional)).then(|| arity(&after))
+}
+
+/// Whether two lines are about the same thing: the old and the new version of it.
+pub fn same_thing(a: &str, b: &str) -> bool {
+    match (route(a), route(b)) {
+        (None, None) => parse(a).same_thing(&parse(b)),
+        _ => a.split(':').next() == b.split(':').next(),
+    }
+}
+
+/// The name of a type written out with its fields, what is written around them, and the fields.
+pub fn shape(line: &str) -> Option<(&str, String, Vec<&str>)> {
+    let l = parse(line);
+    let (head, fields, tail) = bracket(l.rest, '{').filter(|_| l.is_type() && !l.rest.ends_with(MORE))?;
+    Some((l.name, format!("{}{head}{{}}{tail}", l.kind.join(" ")), split(fields, &[';', ','])))
+}
+
+/// Something a change asks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    /// Whom: a file with any of these among its `names`. None here: whoever uses the file.
+    pub users: Vec<String>,
+    pub what: What,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    /// not to use this name any more
+    Drop(String),
+    /// to give this field or function
+    Give(String),
+    /// to call it with this many arguments, at least and at most
+    Call(usize, usize),
+    /// to fit a change that names do not show
+    Fit,
+}
+
+/// The names that lead to a type: its own, and those of what takes or gives it.
+fn leading_to(ty: &str, now: &[Line]) -> Vec<String> {
+    let takes = now.iter().filter(|l| l.name != ty && words(l.rest).any(|w| w == ty));
+    std::iter::once(ty.to_string()).chain(takes.flat_map(|l| l.users())).collect()
+}
+
+/// What a class asks of whoever builds one, or one of its subclasses here that has no constructor of
+/// its own. A class of another file that extends it is built elsewhere: what that asks of it does
+/// not show.
+fn to_build(class: &str, now: &[Line], what: What) -> Vec<Ask> {
+    let mut all = vec![class];
+    let mut i = 0;
+    let own = |c: &str| now.iter().any(|l| l.constructor() && l.owner.is_some_and(|(_, o)| o == c));
+    while let Some(base) = all.get(i).copied() {
+        let subs = now.iter().filter(|l| l.kind.contains(&"class") && words(l.rest).any(|w| w == base));
+        let subs: Vec<&str> = subs.map(|l| l.name).filter(|n| !all.contains(n) && !own(n)).collect();
+        all.extend(subs);
+        i += 1;
+    }
+    if now.iter().any(|l| l.unnamed && all.contains(&l.name)) {
+        return vec![Ask { users: vec![], what }];
+    }
+    let users = |f: &dyn Fn(&str) -> String| all.iter().map(|t| f(t)).collect();
+    vec![Ask { users: users(&|t| format!("{t}(")), what }, Ask { users: users(&|t| format!("impl {t}")), what: What::Fit }]
+}
+
+/// What a line that changed in place asks.
+fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
+    let ask = |users: Vec<String>, what: What| vec![Ask { users: if old.unnamed { vec![] } else { users }, what }];
+    let (t, fits) = (old.name, new.as_open_as(old));
+    if old.is_type() {
+        let has = |k: &str| old.kind.contains(&k);
+        if fits && has("struct") && (old.rest.strip_suffix(MORE) == Some(new.rest) || new.rest.strip_suffix(MORE) == Some(old.rest)) {
+            // its first private field: nobody else can build one now
+            return if new.rest.ends_with(MORE) { ask(vec![format!("{t}{{")], What::Fit) } else { vec![] };
+        }
+        let shapes = (bracket(old.rest, '{'), bracket(new.rest, '{'));
+        return match shapes {
+            (Some((h0, o, t0)), Some((h1, n, t1))) if fits && h0 == h1 && t0 == t1 && (has("interface") || has("type") || has("enum")) => {
+                let field = |(f, what): (String, What)| match what {
+                    What::Drop(_) => ask(vec![f], what),
+                    What::Give(_) if !has("enum") => ask(leading_to(t, now), what),
+                    _ => ask(vec![if has("enum") { t.to_string() } else { f }], What::Fit),
+                };
+                fields(o, n).into_iter().flat_map(field).collect()
+            }
+            _ => ask(leading_to(t, now), What::Fit),
+        };
+    }
+    if fits && (old.rest == new.rest || new.rest.strip_suffix(MORE) == Some(old.rest) || new.rest.strip_suffix(DEFAULT) == Some(old.rest)) {
+        return vec![];
+    }
+    match old.owner {
+        Some(("trait", o)) => ask(vec![t.to_string(), format!("impl {o}")], What::Fit),
+        Some((_, c)) if old.rest.strip_suffix(DEFAULT) == Some(new.rest) => to_build(c, now, What::Give(t.to_string())),
+        Some((_, c)) if old.constructor() => call(old, new).map(|what| to_build(c, now, what)).unwrap_or_default(),
+        _ if !fits => ask(old.users(), What::Fit),
+        // (calls of a function are counted; other types may have a method of the same name)
+        _ if old.callable() && new.callable() => call(old, new).map(|what| ask(old.users(), if old.owner.is_none() { what } else { What::Fit })).unwrap_or_default(),
+        _ if old.rest.is_empty() || new.rest.is_empty() => vec![],
+        _ => ask(old.users(), What::Fit),
+    }
+}
+
+/// `GET /users` of `route GET /users`, and of `answer GET /users: …`: known by its path.
+fn route(line: &str) -> Option<&str> {
+    let (_, r) = line.split_once(' ').filter(|(k, _)| matches!(*k, "route" | "answer"))?;
+    r.split_whitespace().nth(1).map(|p| p.trim_end_matches(':'))
+}
+
+fn lines(of: &[String]) -> Vec<Line<'_>> {
+    of.iter().filter(|l| route(l).is_none()).map(|l| parse(l)).collect()
+}
+
+/// What the change of a file's API asks of code that worked with the old one; `now` is all of the
+/// new one. Nothing: exports, routes and members were only added, and what was there takes all it
+/// took.
+pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
+    let (gone, new, all) = (lines(removed), lines(added), lines(now));
+    let mut out: Vec<Ask> = Vec::new();
+    for p in removed.iter().filter_map(|l| route(l)) {
+        let there = now.iter().chain(added).any(|a| route(a) == Some(p));
+        out.push(Ask { users: vec![p.to_string()], what: if there { What::Fit } else { What::Drop(p.to_string()) } });
+    }
+    let whole = |of: &[Line], t: &str| of.iter().any(|l| l.is_type() && l.owner.is_none() && l.name == t);
+    // `export { f } from './x'`, `pub use x::f`: it moved, and is here under the same name
+    let moved = |n: &str| new.iter().any(|a| a.name == n && a.kind == ["export"] && a.rest.is_empty() || a.name == "use" && words(a.rest).last() == Some(n));
+    for old in gone.iter().filter(|o| o.owner.is_some() || o.unnamed || !moved(o.name)) {
+        let mut same = new.iter().filter(|a| a.same_thing(old));
+        match (same.next(), same.next()) {
+            // `pub use model::{A, B}`: what it no longer re-exports
+            _ if old.name == "use" => {
+                let kept: BTreeSet<&str> = new.iter().filter(|a| a.name == "use").flat_map(|a| words(a.rest)).collect();
+                out.extend(words(old.rest).filter(|w| !kept.contains(w)).map(|w| Ask { users: vec![w.to_string()], what: What::Drop(w.to_string()) }));
+            }
+            (Some(a), None) => out.extend(changed(old, a, &all)),
+            // the members of a type that is gone go with it
+            _ if old.owner.is_some_and(|(_, t)| whole(&gone, t) && !whole(&new, t)) => {}
+            // `impl Drop for Engine`
+            _ if old.name == "impl" => out.push(Ask { users: old.rest.rsplit(' ').take(1).map(|t| base(t).to_string()).collect(), what: What::Fit }),
+            _ if old.constructor() => out.extend(to_build(old.owner.unwrap_or_default().1, &all, What::Fit)),
+            _ => out.push(Ask { users: old.users(), what: if old.unnamed { What::Fit } else { What::Drop(old.name.to_string()) } }),
+        }
+    }
+    // a member of a type that was there before, which whoever builds or implements it must give
+    for a in new.iter().filter(|a| !gone.iter().any(|g| g.same_thing(a))) {
+        let Some((of, t)) = a.owner.filter(|(_, t)| !whole(&new, t)) else { continue };
+        let of_t = |known: &dyn Fn(&Line) -> bool| all.iter().any(|l| (l.name == t || l.owner.is_some_and(|(_, o)| o == t)) && known(l));
+        let give = What::Give(a.name.to_string());
+        let user = match of {
+            "struct" if !of_t(&|l| l.is_type() && l.rest.ends_with(MORE)) => format!("{t}{{"),
+            "trait" if !a.rest.ends_with(MORE) && (a.callable() || !a.rest.contains(" = ")) => format!("impl {t}"),
+            "class" if a.is_abstract() => format!("impl {t}"),
+            "class" if a.constructor() => match arity(&split(bracket(a.rest, '(').map(|b| b.1).unwrap_or(""), &[','])) {
+                What::Call(0, _) => continue,
+                call => {
+                    out.extend(to_build(t, &all, call));
+                    continue;
+                }
+            },
+            // the field of a Python record
+            "class" if a.record && !a.rest.ends_with(DEFAULT) && !a.rest.contains("NotRequired") && !of_t(&|l| l.constructor()) => {
+                out.extend(to_build(t, &all, give));
+                continue;
+            }
+            _ => continue,
+        };
+        out.push(Ask { users: vec![user], what: give });
+    }
+    // an overload, or a member that another type has too: that a text names it says nothing
+    let fields = all.iter().filter(|l| l.is_type()).filter_map(|l| bracket(l.rest, '{')).flat_map(|(_, f, _)| split(f, &[';', ','])).map(|f| part(f).name);
+    let offered: BTreeSet<&str> = all.iter().map(|l| l.name).chain(fields).collect();
+    for a in &mut out {
+        if matches!(&a.what, What::Drop(n) if offered.contains(n.as_str())) {
+            a.what = What::Fit;
+        }
+    }
+    out
+}
+
+/// Whether code that worked with the old API works with the new one as it is.
+pub fn asks_nothing(removed: &[String], added: &[String], now: &[String]) -> bool {
+    !(removed.is_empty() && added.is_empty()) && asks(removed, added, now).is_empty()
+}
+
+/// The names a file uses: its words, `f(` where one is called or built, `T{` where a record of it
+/// is written out, `impl T` where a type names it as what it implements or extends, and, to tell
+/// its own things from others' of the same name, `own f` where it declares one and `.f` where it
+/// reaches into something for one.
+pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
+    // the words since `impl` or `class`, and the last word
+    let (mut heads, mut last): (Vec<&str>, &str) = (Vec::new(), "");
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let (w, _) = named(&text[at..]);
+        if w.is_empty() {
+            at += c.len_utf8();
+            let class = heads.first() == Some(&"class");
+            if matches!(c, '{' | ';' | '=') || class && c == ':' {
+                heads.drain(..).skip(1).filter(|_| class).for_each(|h| found(&format!("impl {h}")));
+            }
+            continue;
+        }
+        at += w.len();
+        found(w);
+        if matches!(w, "impl" | "class" | "interface") && heads.is_empty() {
+            heads.push(if w == "impl" { w } else { "class" });
+        } else if w == "for" && heads.first() == Some(&"impl") {
+            heads.drain(..).skip(1).for_each(|h| found(&format!("impl {h}")));
+        } else if !heads.is_empty() {
+            heads.push(w);
+        }
+        let next = text[at..].trim_start_matches(' ').chars().next();
+        if w == "as" && text[..at - 2].trim_end().ends_with(last) {
+            // `Db as Store`: built or extended under the other name
+            [format!("{last}("), format!("{last}{{"), format!("impl {last}")].iter().for_each(|n| found(n));
+        } else if text[..at - w.len()].trim_end_matches(|c| word(c) || c == '.').ends_with("new ") {
+            found(&format!("{w}(")); // `new Db<string>(…)`, `new Db;`
+        }
+        // not where it is declared: `fn f(`, `struct T {`, `impl T {`, `-> T {`
+        let before = text[..at - w.len()].trim_end_matches(|c| word(c) || c == ':').trim_end();
+        let after = |k: &[&str]| k.contains(&last) && text[..at - w.len()].trim_end().ends_with(last);
+        let own = after(&["fn", "def", "func", "function", "class", "struct", "enum", "trait", "union", "interface"]);
+        if own || after(&["let", "const", "var", "mut", "type"]) {
+            found(&format!("own {w}"));
+        } else if text[..at - w.len()].ends_with(['.', ':']) {
+            found(&format!(".{w}"));
+        }
+        let declares = own || next == Some('{') && (last == "impl" || last == "for" || before.ends_with("->"));
+        if let Some(open @ ('(' | '{')) = next.filter(|_| !declares) {
+            found(&format!("{w}{open}"));
+        }
+        last = w;
+    }
+}
+
+/// How a file that depends on the changed one uses it.
+pub struct Uses<'a> {
+    /// whether it has a name (see `names`), or calls a path (`/api/users`)
+    pub has: &'a dyn Fn(&str) -> bool,
+    /// it imports the changed file; else it is linked in a way its names need not show
+    pub imports: bool,
+}
+
+impl Uses<'_> {
+    /// Whether it uses this name of another file: not one it has itself, unless it reaches for it.
+    fn uses(&self, n: &str) -> bool {
+        (self.has)(n) && (!(self.has)(&format!("own {n}")) || (self.has)(&format!(".{n}")))
     }
 
-    #[test]
-    fn an_addition_asks_nothing_and_anything_else_may() {
-        // more to use, nothing to change
-        assert!(nothing(&[], &["export function sub(a, b)"]));
-        assert!(nothing(&[], &["route GET /api/users", "export const VERSION"]));
-        assert!(nothing(&[], &["export class Session.refresh(token: string): Promise<void>"]));
-        assert!(nothing(&["export interface Login { email: string; password: string }"], &["export interface Login { email: string; password: string; otp?: string }"]));
-        assert!(nothing(&[], &["class User(BaseModel)", "class User.name: str"]), "a new class with its fields");
-        assert!(nothing(&[], &["class User.nick: str | None"]));
-        // removed, renamed, or changed in place
-        assert!(!nothing(&["export function add(a, b)"], &[]));
-        assert!(!nothing(&["export function add(a, b)"], &["export function plus(a, b)"]));
-        assert!(!nothing(&["export function add(a, b)"], &["export function add(a, b, c)"]));
-        assert!(!nothing(&["export function add(a, b)"], &["export function add(a, b, c)", "export function sub(a, b)"]));
-        assert!(!nothing(&["route GET /api/users"], &["route GET /api/v2/users"]));
-        // a type gained a field that must be given, lost one, or changed one
-        assert!(!nothing(&["export interface Login { email: string }"], &["export interface Login { email: string; tenant: string }"]));
-        assert!(!nothing(&["export interface Login { email: string; otp?: string }"], &["export interface Login { email: string }"]));
-        assert!(!nothing(&["export interface Login { email: string }"], &["export interface Login { email?: string }"]));
-        assert!(!nothing(&["export type Id = string"], &["export type Id = number"]));
-        assert!(!nothing(&["pub struct Login { pub email: String }"], &["pub struct Login { pub email: String, pub otp: Option<String> }"]), "every literal of it must name the field");
-        assert!(!nothing(&[], &["class Login.tenant: str"]), "a required field of a Python record");
-        // a change State cannot spell out
-        assert!(!nothing(&[], &[]));
+    fn concerned(&self, a: &Ask) -> bool {
+        a.users.is_empty() || !self.imports && !a.users[0].starts_with('/') || a.users.iter().any(|u| self.uses(u))
     }
+}
+
+/// What of `asks` is asked of this very file, as far as the names in it show.
+pub fn concerning(mut asks: Vec<Ask>, uses: &Uses) -> Vec<Ask> {
+    asks.retain(|a| uses.concerned(a));
+    asks
+}
+
+/// Whether a file's text can show that it was adapted.
+pub fn can_check(asks: &[Ask]) -> bool {
+    asks.iter().any(|a| a.what != What::Fit && !(a.users.is_empty() && matches!(a.what, What::Call(..))))
+}
+
+/// The numbers of arguments `f` is called with in a text; None when that does not show.
+fn calls(text: &str, f: &str) -> Option<Vec<usize>> {
+    // (`socket.send(…)` may be another's: it counts only where nothing else is called so)
+    let (mut own, mut others) = (Vec::new(), Vec::new());
+    for (i, _) in text.match_indices(f) {
+        let (before, after) = (&text[..i], text[i + f.len()..].trim_start_matches(' '));
+        let declared = ["function", "def", "fn", "func"].iter().any(|k| before.trim_end().ends_with(k));
+        if before.ends_with(word) || !after.starts_with('(') || declared {
+            continue;
+        }
+        let (_, args, then) = bracket(after, '(')?;
+        // `async send(to: string): Promise<void> {`: a method of the same name is declared
+        let mut line = before.rsplit('\n').next().unwrap_or("").split_whitespace();
+        if then.trim_start_matches(' ').starts_with(['{', ':']) && line.all(|w| KINDS.contains(&w) || matches!(w, "private" | "protected")) {
+            continue;
+        }
+        let args = split(args, &[',']);
+        if args.iter().any(|a| a.starts_with("...") || a.starts_with('*') || a.ends_with("...")) {
+            return None;
+        }
+        if before.ends_with('.') { &mut others } else { &mut own }.push(args.len());
+    }
+    Some(if own.is_empty() { others } else { own })
+}
+
+/// Check a dependent file's text against what a change asks: (verdict, evidence).
+pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
+    let (mut wrong, mut unknown, mut right, mut apart) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let has = |n: &str| (uses.has)(n);
+    for a in asks {
+        let (verb, user) = match a.users.first().map(|u| u.as_str()).unwrap_or("") {
+            u if u.starts_with("impl ") => ("implement", &u[5..]),
+            u if u.ends_with(['(', '{']) => ("build", &u[..u.len() - 1]),
+            u => ("use", u),
+        };
+        match &a.what {
+            What::Drop(n) if uses.uses(n) => wrong.insert(format!("still uses `{n}`")),
+            What::Drop(n) => right.insert(format!("no longer uses `{n}`")),
+            _ if !uses.concerned(a) => apart.insert(format!("does not {verb} `{user}`")),
+            What::Give(n) if has(n) => right.insert(format!("now uses `{n}`")),
+            What::Give(n) => wrong.insert(format!("does not use `{n}` yet")),
+            What::Call(min, max) if !user.is_empty() => match calls(text, user) {
+                Some(all) if !all.is_empty() => match all.iter().find(|n| *n < min || *n > max) {
+                    Some(n) => wrong.insert(format!("calls `{user}` with {n} argument{}, and it takes {min}", if *n == 1 { "" } else { "s" })),
+                    None => right.insert(format!("calls `{user}` with the arguments it takes")),
+                },
+                _ => unknown.insert(format!("uses `{user}`, which takes other arguments now")),
+            },
+            _ => unknown.insert(if user.is_empty() { "the change has no name to look for".to_string() } else { format!("uses `{user}`, which changed in a way names do not show") }),
+        };
+    }
+    let (verdict, why) = if !wrong.is_empty() {
+        ("missing", wrong)
+    } else if !unknown.is_empty() {
+        ("unknown", unknown)
+    } else {
+        ("ok", if right.is_empty() { apart } else { right })
+    };
+    (verdict.into(), if asks.is_empty() { "the change asks nothing of it".into() } else { why.into_iter().collect::<Vec<_>>().join("; ") })
 }

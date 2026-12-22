@@ -5,6 +5,9 @@
 #[allow(dead_code)] // the MCP server's half
 #[path = "../process.rs"]
 mod process;
+#[allow(dead_code)] // `state up`'s half
+#[path = "../address.rs"]
+mod address;
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -53,7 +56,7 @@ fn main() {
 }
 
 fn run(kind: &str, body: Vec<u8>) -> Option<String> {
-    let url = std::env::var("STATE_URL").unwrap_or_else(|_| "http://127.0.0.1:7777".into());
+    let url = address::base();
     // TLS needs the full client: hand over to `state hook` next to this binary
     if url.starts_with("https://") {
         let Some(exe) = std::env::current_exe().ok().map(|p| p.with_file_name("state")).filter(|p| p.exists()) else { return None };

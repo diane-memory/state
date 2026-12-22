@@ -24,7 +24,7 @@ from stateconf import checks_hooks, checks_locks, checks_log, checks_remote, che
 from stateconf.schema import Schemas  # noqa: E402
 
 VERSION = "0.1"
-REQ = re.compile(r"\*\*\[((?:(?:LOG|ID|RES|LOCK|HTTP|RPC|MCP|HOOK|EDGE|G-[A-Z]+|M-[A-Z]+)-|AUTH-[LCW])\d+)\]\*\*")
+REQ = re.compile(r"(?m)^\s*- \*\*\[((?:(?:LOG|ID|RES|LOCK|HTTP|RPC|MCP|HOOK|EDGE|G-[A-Z]+|M-[A-Z]+)-|AUTH-[LCW])\d+)\]\*\*")
 ORDER = ["LOG", "ID", "RES", "LOCK", "HTTP", "AUTH", "RPC", "MCP", "HOOK", "EDGE", "M", "G"]
 
 
@@ -37,7 +37,10 @@ def requirements(spec):
             continue
         with open(path) as f:
             for m in REQ.finditer(f.read()):
-                out.setdefault(m.group(1), name)
+                # two requirements under one id: a check of the one would count for the other
+                if m.group(1) in out:
+                    sys.exit(f"{path}: [{m.group(1)}] is defined twice")
+                out[m.group(1)] = name
     return out
 
 

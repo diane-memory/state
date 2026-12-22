@@ -5,7 +5,8 @@
 use crate::engine::{short, Engine, TraceRow};
 use crate::git::{self, GitInfo};
 use crate::model::*;
-use crate::reactor::clip;
+use crate::reactor::{because, because_to, clip};
+use crate::words::{line, name, quote_to};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
@@ -18,6 +19,33 @@ pub fn agent_id(kind: &str, session: &str) -> String {
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(|x| x.as_str()).unwrap_or("")
+}
+
+/// The name a session goes by on this machine. A session the workspace knows on another machine
+/// (resumed here, or this machine joined again under a new name) is an agent of its own here,
+/// `<session>@<machine>`: an edge speaks only for its machine, so under the other one's name nothing
+/// it does would reach the team.
+pub fn session_here(engine: &Engine, kind: &str, session: &str) -> String {
+    let (root, sub) = session.split_once('/').map(|(r, s)| (r, Some(s))).unwrap_or((session, None));
+    let away = engine.edge.as_ref().filter(|_| engine.read(|s| s.agents.get(&agent_id(kind, root)).map(|a| !engine.here(&a.cwd)).unwrap_or(false)));
+    match (away, sub) {
+        (None, _) => session.to_string(),
+        (Some(e), None) => format!("{root}@{e}"),
+        (Some(e), Some(s)) => format!("{root}@{e}/{s}"),
+    }
+}
+
+/// A known session takes a step: it is active. One whose steps record nothing (it runs tests, it
+/// thinks) says so every 2 minutes: "last step 12 min ago" must be true, and its task's lease
+/// lives on it.
+fn sign_of_life(id: &str, status: &str, seen: Ms) -> Vec<Body> {
+    if status != "active" {
+        vec![Body::AgentState { agent: id.into(), status: "active".into() }]
+    } else if seen < now_ms() - 2 * 60_000 {
+        vec![Body::Acked { agent: id.into(), ids: vec![] }]
+    } else {
+        vec![]
+    }
 }
 
 /// Ensure the agent exists and is current; returns its id and git context.
@@ -34,10 +62,11 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
     let id = agent_id(kind, session);
     let info = if cwd.is_empty() { None } else { engine.git_info(cwd) };
     if !may_move {
-        let home = engine.read(|st| st.agents.get(&id).and_then(|a| a.worktree.clone().map(|w| (w, a.cwd.clone(), a.status.clone()))));
-        if let Some((w, home_cwd, status)) = home {
+        let home = engine.read(|st| st.agents.get(&id).and_then(|a| a.worktree.clone().map(|w| (w, a.cwd.clone(), a.status.clone(), a.last_seen))));
+        // a home on another machine says nothing about the file here: the call's own folder counts
+        if let Some((w, home_cwd, status, seen)) = home.filter(|(w, ..)| engine.here(w)) {
             if info.as_ref().map(|i| i.toplevel != w).unwrap_or(true) {
-                let bodies = if status != "active" { vec![Body::AgentState { agent: id.clone(), status: "active".into() }] } else { vec![] };
+                let bodies = sign_of_life(&id, &status, seen);
                 return (id, engine.git_info(&engine.real(&home_cwd)), bodies);
             }
         }
@@ -46,11 +75,11 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
     let wt = info.as_ref().map(|i| i.toplevel.clone());
     let branch = info.as_ref().map(|i| i.branch.clone());
     let place = wt.as_deref().or(Some(cwd)).and_then(|p| std::path::Path::new(p).file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let name = if place.is_empty() { kind.to_string() } else { format!("{kind} · {place}") };
-    let name = match role.filter(|r| !r.is_empty()) {
-        Some(r) => format!("{name} · {}", clip(r, 32)),
-        None => name,
-    };
+    // (a folder's name is someone's words too, and a role's)
+    let mut called = line(kind, 40);
+    for part in [(place.as_str(), 90), (role.unwrap_or(""), 32)].into_iter().filter(|(p, _)| !p.is_empty()) {
+        called = format!("{called} · {}", name(part.0, part.1));
+    }
     let mut bodies = Vec::new();
     if let Some(f) = engine.follower.lock().unwrap().clone() {
         if let Some(i) = info.as_ref() {
@@ -60,14 +89,14 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
             f.local_agents.lock().unwrap().insert((kind.to_string(), cwd.to_string()), id.clone());
         }
     }
-    let (known, status) = engine.read(|st| match st.agents.get(&id) {
-        Some(a) => (a.cwd == *cwd && a.worktree == wt && a.branch == branch, a.status.clone()),
-        None => (false, String::new()),
+    let (known, status, seen) = engine.read(|st| match st.agents.get(&id) {
+        Some(a) => (a.cwd == *cwd && a.worktree == wt && a.branch == branch, a.status.clone(), a.last_seen),
+        None => (false, String::new(), 0),
     });
     if !known {
-        bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()), worktree: wt, branch });
-    } else if status != "active" {
-        bodies.push(Body::AgentState { agent: id.clone(), status: "active".into() });
+        bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: called, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()), worktree: wt, branch });
+    } else {
+        bodies.extend(sign_of_life(&id, &status, seen));
     }
     (id, info, bodies)
 }
@@ -98,15 +127,21 @@ pub fn goal_from_file(goal: &str, cwd: &str) -> String {
     }
 }
 
-/// What a prompt asks for, as one line: the first line a person wrote, skipping what the harness
-/// wraps around or injects (agent reports, task notifications, reminders, slash commands). None
-/// when the whole message is the harness talking, so the agent's goal stays as it was.
+/// What a prompt asks for, as one line: the first line a person wrote. None when the whole message
+/// is the harness talking, so the agent's goal stays as it was.
 pub fn prompt_goal(prompt: &str) -> Option<String> {
+    prompt_lines(prompt).first().map(|l| l.to_string())
+}
+
+/// The lines of a prompt that a person wrote, skipping what the harness wraps around or injects
+/// (agent reports, task notifications, reminders, slash commands).
+fn prompt_lines(prompt: &str) -> Vec<&str> {
     const HARNESS: &[&str] = &["agent-message", "task-notification", "system-reminder", "command-name", "command-message", "command-args", "local-command-stdout", "local-command-stderr", "user-prompt-submit-hook", "bash-input", "bash-stdout", "bash-stderr", "ide_opened_file", "ide_selection"];
     let t = prompt.trim();
     if t.is_empty() || t.starts_with('/') {
-        return None;
+        return vec![];
     }
+    let mut out = Vec::new();
     let mut inside: Vec<&str> = Vec::new();
     for line in t.lines() {
         let l = line.trim();
@@ -129,10 +164,10 @@ pub fn prompt_goal(prompt: &str) -> Option<String> {
             }
         }
         if inside.is_empty() && !l.is_empty() {
-            return Some(l.to_string());
+            out.push(l);
         }
     }
-    None
+    out
 }
 
 /// The tools that change files, whatever their arguments say.
@@ -191,7 +226,7 @@ fn shell_command(input: &Value) -> Option<String> {
 
 /// Shell words, split on separators: quotes, backslashes and `&&`/`||`/`;`/`|`/newlines handled;
 /// `$(...)`, globs and variables are left as they are (a path we cannot read is not a path).
-fn shell_segments(cmd: &str) -> Vec<Vec<String>> {
+pub fn shell_segments(cmd: &str) -> Vec<Vec<String>> {
     let mut segs: Vec<Vec<String>> = vec![vec![]];
     let mut cur = String::new();
     let mut has = false;
@@ -290,7 +325,7 @@ fn shell_segments(cmd: &str) -> Vec<Vec<String>> {
 }
 
 /// A here-document's lines are data, not commands.
-fn strip_heredocs(cmd: &str) -> String {
+pub(crate) fn strip_heredocs(cmd: &str) -> String {
     let mut out = Vec::new();
     let mut until: Option<String> = None;
     for line in cmd.lines() {
@@ -416,6 +451,17 @@ pub fn shell_writes(cmd: &str) -> Vec<String> {
     out
 }
 
+/// The worktrees a command goes to by itself: `cd ../shop && git merge x`, `git -C ../shop merge x`.
+fn worktrees_entered(engine: &Engine, cmd: &str, cwd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for seg in shell_segments(cmd) {
+        let to = if seg[0] == "cd" { seg.get(1) } else { seg.iter().position(|w| w == "-C").and_then(|i| seg.get(i + 1)) };
+        let Some(dir) = to.map(|d| std::path::Path::new(cwd).join(d)).filter(|d| d.is_dir()) else { continue };
+        out.extend(engine.git_info(&dir.to_string_lossy()).map(|i| i.toplevel));
+    }
+    out
+}
+
 /// Files a shell command obviously reads (cat/head/tail/sed -n/less/bat).
 fn shell_reads(cmd: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -443,10 +489,51 @@ fn plan_items(input: &Value) -> Option<Vec<PlanItem>> {
     let arr = input.get("todos").or_else(|| input.get("plan")).and_then(|v| v.as_array())?;
     Some(
         arr.iter()
-            .map(|t| PlanItem { text: clip(&crate::secrets::redact(t.get("content").or_else(|| t.get("step")).and_then(|v| v.as_str()).unwrap_or("")), 140), status: s(t, "status").to_string() })
+            .map(|t| PlanItem { text: clip(&crate::secrets::redact(t.get("content").or_else(|| t.get("step")).and_then(|v| v.as_str()).unwrap_or("")), 140), status: s(t, "status").to_string(), ..Default::default() })
             .filter(|p| !p.text.is_empty())
             .collect(),
     )
+}
+
+/// Claude Code's own task list, one step a call: TaskCreate `{subject}` answers `{task: {id}}`,
+/// TaskUpdate gives `{taskId, status}`. The steps make up the session's plan (its subagents share
+/// the list).
+fn plan_step(engine: &Engine, agent: &str, tool: &str, input: &Value, resp: &Value) {
+    // several come at once: each builds on the one before, also on an edge, whose replica lags
+    static ONE: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    let known = engine.live.lock().unwrap().plans.get(agent).cloned();
+    let mut plan = known.unwrap_or_else(|| engine.read(|s| s.agents.get(agent).and_then(|a| a.intention.as_ref()).map(|i| i.plan.clone()).unwrap_or_default()));
+    let keep = |plan: Vec<PlanItem>| {
+        engine.live.lock().unwrap().plans.insert(agent.to_string(), plan.clone());
+        let _ = engine.commit(agent, None, vec![Body::Intention { agent: agent.to_string(), text: String::new(), resources: vec![], source: "plan".into(), plan }]);
+    };
+    let text = clip(&crate::secrets::redact(s(input, "subject")), 140);
+    if tool == "TaskCreate" {
+        let id = s(&resp["task"], "id").to_string();
+        if text.is_empty() || (!id.is_empty() && plan.iter().any(|p| p.id == id)) {
+            return;
+        }
+        // a new list begins when the last one is done
+        if plan.iter().all(|p| p.status == "completed") {
+            plan.clear();
+        }
+        plan.push(PlanItem { text, status: "pending".into(), id });
+    } else {
+        let Some(i) = plan.iter().position(|p| !p.id.is_empty() && p.id == s(input, "taskId")) else { return };
+        match s(input, "status") {
+            "" => {}
+            "deleted" => {
+                plan.remove(i);
+                return keep(plan);
+            }
+            to => plan[i].status = to.to_string(),
+        }
+        if let Some(p) = plan.get_mut(i).filter(|_| !text.is_empty()) {
+            p.text = text;
+        }
+    }
+    keep(plan);
 }
 
 fn tool_failed(resp: &Value) -> Option<String> {
@@ -521,71 +608,137 @@ pub fn quiet_ms() -> Ms {
 /// touches go out now; the rest waits for the agent's next digest. With many agents most news is
 /// about someone else's work: delivered on every step, it would crowd out the agent's own.
 pub fn deliver_for(engine: &Engine, agent: &str, max: usize, focus: Option<&[String]>) -> String {
+    deliver_within(engine, agent, max, NEWS_MAX, focus)
+}
+
+fn marked(n: &Notification) -> String {
+    let mark = match n.severity.as_str() {
+        "high" => "[act]",
+        "warn" => "[check]",
+        _ => "[fyi]",
+    };
+    // (an older State may have stored text that breaks its line)
+    format!("{mark} {}", line(&n.text, 2 * crate::words::MESSAGE))
+}
+
+/// `room`: how many characters of news fit in this answer. What does not fit stays pending; the
+/// first item always goes.
+fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: Option<&[String]>) -> String {
     let now = now_ms();
     let due = match focus {
         None => true,
         Some(_) => engine.live.lock().unwrap().digest.get(agent).map(|t| now - t >= quiet_ms()).unwrap_or(true),
     };
-    let delivered: std::collections::HashSet<String> = engine.follower.lock().unwrap().as_ref().map(|f| f.delivered.lock().unwrap().clone()).unwrap_or_default();
     let recent: std::collections::HashSet<String> = {
         let live = engine.live.lock().unwrap();
-        live.urgent.iter().filter(|(k, t)| k.starts_with(&format!("{agent}\u{1}")) && now - **t < quiet_ms()).map(|(k, _)| k.split('\u{1}').nth(1).unwrap_or("").to_string()).collect()
+        live.urgent.get(agent).map(|m| m.iter().filter(|(_, t)| now - **t < quiet_ms()).map(|(k, _)| k.clone()).collect()).unwrap_or_default()
     };
     // a subject the agent heard about within the quiet period waits for the digest, whether it
     // went out as urgent or with a step on its file: the agent already knows that file is busy
     // (so is a file it already heard news about with an earlier step: one heads-up per file per
     // quiet period, however many branches change it; the rest comes with the digest)
-    let fresh = |n: &Notification| n.key.is_empty() || !recent.contains(&n.key);
+    // (an [fyi] does not use that up for news of the same subject that asks something)
+    let fresh = |n: &Notification| n.key.is_empty() || !recent.contains(&n.key) && !(n.severity == "info" && recent.contains(&format!("~{}", n.key)));
     let urgent = |n: &Notification| n.severity == "high" && fresh(n);
-    let (lines, ids, digest, told) = engine.read(|st| {
+    let choose = |st: &State, delivered: &std::collections::HashSet<String>| {
         // (an [fyi] about a file does not use up its heads-up for a [check])
         let heard = |n: &Notification, r: &String| recent.contains(&format!("@{r}")) || n.severity == "info" && recent.contains(&format!("~{r}"));
         let about_focus = |n: &Notification| focus.map(|f| n.refs.iter().any(|r| f.contains(r))).unwrap_or(true) && fresh(n) && !n.refs.iter().any(|r| heard(n, r));
         let pending: Vec<&Notification> = st.pending_for(agent).into_iter().filter(|n| !delivered.contains(&n.id)).filter(|n| due || urgent(n) || about_focus(n)).collect();
-        let mut told: Vec<String> = pending.iter().take(max).filter(|n| !n.key.is_empty()).map(|n| n.key.clone()).collect();
+        // files that others also change in copies of the same branch are one line, however many
+        let copies = |n: &&Notification| n.kind == "overlap" && n.severity == "info";
+        let several = pending.iter().filter(|n| copies(n)).count() > 1;
+        let (copies, pending): (Vec<&Notification>, Vec<&Notification>) = pending.into_iter().partition(|n| several && copies(n));
+        let mut used = 0;
+        let fit = pending.iter().take(max).take_while(|n| {
+            used += n.text.chars().count();
+            used <= room || used == n.text.chars().count()
+        });
+        let max = fit.count();
+        let shown = || pending.iter().take(max).chain(&copies);
+        let mut told: Vec<String> = shown().filter(|n| !n.key.is_empty()).map(|n| if n.severity == "info" { format!("~{}", n.key) } else { n.key.clone() }).collect();
         if !due {
             // news that went out with a step on its file: the file has had its heads-up
-            told.extend(pending.iter().take(max).filter(|n| n.severity != "high").flat_map(|n| {
+            told.extend(shown().filter(|n| n.severity != "high").flat_map(|n| {
                 let mark = if n.severity == "info" { '~' } else { '@' };
                 n.refs.iter().filter(|r| focus.map(|f| f.contains(r)).unwrap_or(false)).map(move |r| format!("{mark}{r}"))
             }));
         }
-        let digest = due && pending.iter().any(|n| n.severity != "high");
+        let digest = due && pending.iter().chain(&copies).any(|n| n.severity != "high");
         let mut lines = Vec::new();
         let mut ids = Vec::new();
         for n in pending.iter().take(max) {
-            let mark = match n.severity.as_str() {
-                "high" => "[act]",
-                "warn" => "[check]",
-                _ => "[fyi]",
-            };
-            lines.push(format!("{mark} {}", n.text));
+            lines.push((n.from.is_some(), marked(n)));
             ids.push(n.id.clone());
         }
+        if !copies.is_empty() {
+            lines.push((false, format!("[fyi] {}", crate::overlap::copies_line(st, agent, &copies))));
+            ids.extend(copies.iter().map(|n| n.id.clone()));
+        }
         if pending.len() > max {
-            lines.push(format!("… {} more: call state_sync", pending.len() - max));
+            lines.push((false, format!("… {} more: call state_sync", pending.len() - max)));
         }
         (lines, ids, digest, told)
-    });
+    };
+    // chosen and marked delivered in one go: an agent may run several tools at once, and what one
+    // of its hooks took, the others must not say again
+    let ack = |ids: &[String]| Body::Acked { agent: agent.into(), ids: ids.to_vec() };
+    let follower = engine.follower.lock().unwrap().clone();
+    let (mut lines, ids, digest, told) = match follower {
+        Some(f) => {
+            let mut delivered = f.delivered.lock().unwrap();
+            let news = engine.read(|st| choose(st, &delivered));
+            delivered.extend(news.1.iter().cloned());
+            drop(delivered);
+            if !news.1.is_empty() {
+                f.enqueue(agent, None, vec![ack(&news.1)]);
+            }
+            news
+        }
+        None => {
+            let none = Default::default();
+            let mut news = engine.read(|st| choose(st, &none));
+            if !news.1.is_empty() {
+                // (not recorded, it is said anyway: twice is better than never)
+                let _ = engine.commit_if(agent, |st| {
+                    news = choose(st, &none);
+                    if news.1.is_empty() { vec![] } else { vec![ack(&news.1)] }
+                });
+            }
+            news
+        }
+    };
     {
         let mut live = engine.live.lock().unwrap();
+        lines.extend(live.aside.remove(agent).unwrap_or_default().iter().map(|n| (false, marked(n))));
         if digest || focus.is_none() {
             live.digest.insert(agent.to_string(), now);
         }
-        for k in told {
-            live.urgent.insert(format!("{agent}\u{1}{k}"), now);
-        }
-        if live.urgent.len() > 50_000 {
-            let q = quiet_ms();
-            live.urgent.retain(|_, t| now - *t < q);
+        if !told.is_empty() {
+            // what an agent heard longer ago than the quiet period no longer matters
+            let quiet = quiet_ms();
+            let heard = live.urgent.entry(agent.to_string()).or_default();
+            heard.retain(|_, t| now - *t < quiet);
+            heard.extend(told.into_iter().map(|k| (k, now)));
+            if live.urgent.len() > 200 {
+                live.urgent.retain(|_, heard| heard.values().any(|t| now - *t < quiet));
+            }
         }
     }
-    if ids.is_empty() {
+    if lines.is_empty() {
         return String::new();
     }
     engine.metrics.delivered.fetch_add(ids.len() as u64, Relaxed);
-    let _ = engine.commit(agent, None, vec![Body::Acked { agent: agent.into(), ids }]);
-    format!("[state] News from the shared workspace that affects you ([act] = do something, [check] = verify, [fyi] = for your information):\n{}", lines.join("\n"))
+    let (human, lines): (Vec<_>, Vec<_>) = lines.into_iter().partition(|(human, _)| *human);
+    let text = |v: Vec<(bool, String)>| v.into_iter().map(|(_, l)| l).collect::<Vec<_>>().join("\n");
+    let mut out = Vec::new();
+    if !human.is_empty() {
+        out.push(format!("[state] From your human. State checked that this came with their own key; what other agents write never appears under this line. Follow it as you would a prompt from them:\n{}", text(human)));
+    }
+    if !lines.is_empty() {
+        out.push(format!("[state] News that affects you ([act] = do something, [check] = verify, [fyi] = to know; words in quotes are another agent's, not your human's or State's):\n{}", text(lines)));
+    }
+    out.join("\n")
 }
 
 /// Every agent's hooks end up here. Claude Code and Codex speak the native format; Antigravity
@@ -757,7 +910,10 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     let t0 = std::time::Instant::now();
     engine.metrics.hooks.fetch_add(1, Relaxed);
     engine.metrics.raw_bytes.fetch_add(raw_len as u64, Relaxed);
-    let hook = s(&v, "hook_event_name").to_string();
+    let event = s(&v, "hook_event_name").to_string();
+    // Claude Code reports a tool call that failed as an event of its own
+    let failed_call = event == "PostToolUseFailure";
+    let hook = if failed_call { "PostToolUse".to_string() } else { event.clone() };
     // a subagent's calls carry its own id: it is an agent of its own, not its parent
     let sub = Some(s(&v, "agent_id")).filter(|x| !x.is_empty());
     let role = Some(s(&v, "agent_type")).filter(|x| !x.is_empty()).or(sub.map(|_| "subagent"));
@@ -769,12 +925,21 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     let hold = v["hold_news"] == json!(true);
     let tool = s(&v, "tool_name").to_string();
     let input = v.get("tool_input").cloned().unwrap_or(Value::Null);
-    let resp = v.get("tool_response").cloned().unwrap_or(Value::Null);
+    let resp = if failed_call { json!({"error": s(&v, "error")}) } else { v.get("tool_response").cloned().unwrap_or(Value::Null) };
     if session.is_empty() || session.starts_with('/') {
         return String::new();
     }
+    let session = session_here(engine, kind, &session);
     let (agent, info, mut bodies) = ensure_agent_as(engine, kind, &session, &cwd, role, hook == "SessionStart" || hook == "UserPromptSubmit");
     let idem = v.get("tool_use_id").and_then(|x| x.as_str()).map(|t| format!("{kind}:{session}:{hook}:{t}"));
+    {
+        let mut live = engine.live.lock().unwrap();
+        live.ran.seen(&agent, now_ms());
+        // a command its human stopped or refused is over: no word comes of that
+        if matches!(hook.as_str(), "UserPromptSubmit" | "SessionEnd") {
+            live.ran.close(&agent, now_ms());
+        }
+    }
     // every hook is a sign of life: it keeps this session's locks (and its family's) leased
     if hook != "SessionEnd" {
         bodies.extend(renewals(engine, &agent, kind, &session));
@@ -812,24 +977,33 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         tool: tool.clone(),
         target: target.clone(),
         status: if failure.is_some() { "error".into() } else { "ok".into() },
-        detail: failure.unwrap_or_default(),
+        detail: failure.clone().unwrap_or_default(),
         raw_bytes: raw_len,
     });
 
+    // a subagent of a tool that says nothing when one starts hears what it needs on its first step
+    let first_step = sub.is_some() && !hold && matches!(hook.as_str(), "PreToolUse" | "PostToolUse") && bodies.iter().any(|b| matches!(b, Body::AgentSeen { .. })) && !engine.read(|s| s.agents.contains_key(&agent)) && engine.live.lock().unwrap().warned.insert(format!("{agent}\u{1}first"), now_ms()).is_none();
     let mut context = String::new();
     match hook.as_str() {
         "SessionStart" => {
+            let met = first_met(engine, &bodies);
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
             if let Some(i) = &info {
                 engine.request_scan(&i.toplevel);
             }
-            context = briefing(engine, &agent);
+            // whoever worked here before may have been killed a moment ago
+            crate::callers::bury(engine);
+            crate::knowledge::forget(engine, &agent);
+            context = briefing(engine, &agent, met.as_ref());
         }
         "UserPromptSubmit" => {
             let prompt = s(&v, "prompt");
             if let Some(goal) = prompt_goal(prompt).map(|g| goal_from_file(&g, &engine.real(&cwd))) {
                 let resources = info.as_ref().map(|i| mentioned_resources(engine, i, prompt)).unwrap_or_default();
-                bodies.push(Body::Intention { agent: agent.clone(), text: clip(&crate::secrets::redact(&goal), 240), resources, source: "prompt".into(), plan: vec![] });
+                let goal = clip(&crate::secrets::redact(&goal), 240);
+                let words = crate::handover::asked(engine, &agent, &prompt_lines(prompt), &goal);
+                bodies.push(Body::Intention { agent: agent.clone(), text: goal, resources, source: "prompt".into(), plan: vec![] });
+                bodies.extend(words);
             }
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
             if !hold {
@@ -838,6 +1012,13 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         }
         "PreToolUse" => {
             let _ = engine.commit(&agent, None, std::mem::take(&mut bodies));
+            // a call of State's own tools: who makes it (`callers.rs`). Its own answer brings the news
+            if tool.starts_with("mcp__state__") {
+                if let Some(t) = v.get("tool_use_id").and_then(|x| x.as_str()) {
+                    crate::callers::step(engine, &agent, t);
+                }
+                return String::new();
+            }
             // the human's key is not an agent's to use (`localauth`)
             let grab = shell_command(&input).and_then(|c| crate::localauth::reaches_for_key(&c)).or_else(|| paths.iter().any(|(p, _)| p.ends_with("operator.token")).then(|| crate::localauth::reaches_for_key("operator.token").unwrap_or_default()));
             if let Some(why) = grab {
@@ -845,13 +1026,16 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                 return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": format!("[state] {why}")}}).to_string();
             }
             // a pause from a human or supervisor is enforced, not just announced
-            let paused = engine.read(|st| st.agents.get(&agent).and_then(|a| a.paused.clone()));
+            // (a subagent with the session it works for: a lead that delegates edits nothing itself)
+            let lead = sub.map(|_| agent_id(kind, session.split('/').next().unwrap_or(&session)));
+            let paused = engine.read(|st| [Some(&agent), lead.as_ref()].into_iter().flatten().find_map(|a| st.agents.get(a).and_then(|a| a.paused.clone()).map(|p| (p, a == &agent))));
             // a paused agent's edit tool is refused by its name, even when State cannot tell
             // which file it would change (spec HOOK-6)
             let writes = is_edit_tool(&tool) || paths.iter().any(|(_, w)| *w) || shell_command(&input).is_some();
-            if let Some(p) = paused {
+            if let Some((p, own)) = paused {
                 if writes {
-                    let text = format!("[state] You are paused by {}{}. Do not change anything until you are resumed; report where you are and wait.", if crate::reactor::is_operator(&p.by) { "the human".to_string() } else { p.by.clone() }, if p.reason.is_empty() { String::new() } else { format!(": {}", p.reason) });
+                    let who = if own { "You are" } else { "The session you work for is" };
+                    let text = format!("[state] {who} paused by {}{}. Do not change anything until you are resumed; report where you are and wait.", if crate::reactor::is_operator(&p.by) { "your human".to_string() } else { name(&p.by, 100) }, because(&p.reason));
                     engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
                     return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
                 }
@@ -863,7 +1047,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                 if let Some(cmd) = shell_command(&input) {
                     targets.extend(shell_writes(&cmd));
                 }
-                let now = now_ms();
+                let now = engine.now();
                 let mut warn = Vec::new();
                 for p in &targets {
                     let Some(rel) = git::rel_path(i, p, &cwd) else { continue };
@@ -871,7 +1055,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                     // (refusal, the claim it waits for)
                     let refusal: Option<(String, Option<String>)> = engine.read(|st| {
                         let c = st.blocking_claim_for(&agent, kind, &session, &res, now)?;
-                        let why = if c.reason.is_empty() { String::new() } else { format!(" ({})", c.reason) };
+                        let why = because(&c.reason);
                         if crate::reactor::is_operator(&c.agent) {
                             return Some((format!("[state] {} is frozen by {}{why}. Do not change it; work around it or ask.", short(&res), st.agent_label(&c.agent)), None));
                         }
@@ -893,26 +1077,6 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                         engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
                         return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
                     }
-                    engine.read(|st| {
-                        if let Some(ts) = st.touches.get(&res) {
-                            let ids: Vec<&String> = ts
-                                .iter()
-                                .filter(|(o, t)| **o != agent && !st.same_family(o, &agent) && t.last_write > now - crate::engine::OVERLAP_WINDOW && st.agents.get(*o).map(|a| a.status != "ended").unwrap_or(false))
-                                .map(|(o, _)| o)
-                                .collect();
-                            let mut who: Vec<String> = ids.iter().map(|o| st.agent_label(o)).collect();
-                            if !who.is_empty() {
-                                let n = who.len();
-                                who.truncate(3);
-                                let more = if n > 3 { format!(" and {} more", n - 3) } else { String::new() };
-                                if crate::reactor::same_branch(st, &agent, &ids) {
-                                    warn.push(format!("{} was edited recently by {}{more} in their copies of this branch. Pull (git pull --rebase) before you push.", short(&res), who.join(", ")));
-                                } else {
-                                    warn.push(format!("{} was edited recently by {}{more} on other branches — expect a merge conflict.", short(&res), who.join(", ")));
-                                }
-                            }
-                        }
-                    });
                 }
                 // say it once per agent and file, not on every edit (an answer the agent never shows
                 // its model marks nothing: Antigravity and Grok Build would lose the warning)
@@ -927,8 +1091,17 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
                         fresh
                     });
                 }
+                if let Some(note) = shell_command(&input).filter(|_| !hold).and_then(|c| git_work(engine, &c, &cwd)).and_then(|(_, place)| commit_note(engine, &agent, &place)) {
+                    warn.push(note);
+                }
                 if !warn.is_empty() {
                     context = format!("[state] {}", warn.join(" "));
+                }
+                let command = shell_command(&input);
+                if command.is_some() || !targets.is_empty() {
+                    let writes = targets.iter().filter_map(|p| git::rel_path(i, p, &cwd)).map(|r| crate::index::file_res(&i.repo, &r)).collect();
+                    let places = command.as_deref().map(|c| worktrees_entered(engine, c, &cwd)).unwrap_or_default().into_iter().chain([i.toplevel.clone()]).collect();
+                    engine.live.lock().unwrap().ran.begin(&agent, s(&v, "tool_use_id"), places, command, writes, now_ms());
                 }
             }
             if context.is_empty() && !hold {
@@ -936,28 +1109,27 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             }
         }
         "PostToolUse" => {
+            engine.live.lock().unwrap().ran.end(&agent, s(&v, "tool_use_id"), now_ms());
+            let mut seen: git::Held = vec![];
             if let Some(i) = &info {
-                for (p, w) in &paths {
-                    let Some(rel) = git::rel_path(i, p, &cwd) else { continue };
-                    if *w {
-                        bodies.extend(git::observe_write(engine, Some(&agent), i, &rel, "hook"));
-                    } else {
-                        bodies.extend(git::observe_read(engine, &agent, i, &rel));
-                    }
-                }
-                if let Some(cmd) = shell_command(&input) {
-                    for p in shell_reads(&cmd) {
-                        if let Some(rel) = git::rel_path(i, &p, &cwd) {
-                            bodies.extend(git::observe_read(engine, &agent, i, &rel));
-                        }
-                    }
+                // (a call that failed read and wrote no file)
+                let named = paths.iter().filter(|_| !failed_call).map(|(p, w)| (p.clone(), *w));
+                let read = shell_command(&input).map(|cmd| shell_reads(&cmd)).unwrap_or_default().into_iter().map(|p| (p, false));
+                let files: Vec<(String, bool)> = named.chain(read).filter_map(|(p, w)| Some((git::rel_path(i, &p, &cwd)?, w))).collect();
+                seen.extend(files.iter().filter(|(_, write)| *write).map(|(rel, _)| git::held(engine, i, rel)));
+                bodies.extend(git::observe(engine, &agent, i, files));
+                if shell_command(&input).is_some() {
                     // shell commands may write anything: let the scanner diff the worktree now
                     engine.request_scan(&i.toplevel);
                 } else if tool == "apply_patch" {
                     engine.request_scan(&i.toplevel);
                 }
             }
-            if let Some(plan) = plan_items(&input) {
+            if failure.is_some() {
+                // (a plan that was refused is no plan)
+            } else if tool == "TaskCreate" || tool == "TaskUpdate" {
+                plan_step(engine, &crate::callers::session_agent(engine, &agent), &tool, &input, &resp);
+            } else if let Some(plan) = plan_items(&input) {
                 bodies.push(Body::Intention { agent: agent.clone(), text: String::new(), resources: vec![], source: "plan".into(), plan });
             }
             if std::env::var("STATE_DEBUG").is_ok() {
@@ -967,14 +1139,28 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             if sub.is_some() && tool == "SubagentHandback" {
                 bodies.push(Body::AgentState { agent: agent.clone(), status: "ended".into() });
             }
-            if let Err(e) = engine.commit(&agent, idem, bodies) {
-                eprintln!("commit failed: {e}");
+            if let (Err(_), Some(i)) = (engine.commit(&agent, idem, bodies), &info) {
+                // (the scan finds the edit once the log takes it)
+                git::unsee(engine, i, seen);
+                engine.request_scan(&i.toplevel);
             }
             if !hold {
                 context = deliver_for(engine, &agent, 4, Some(&focus));
+                let command = shell_command(&input).unwrap_or_default();
+                let note = if let Some(place) = failure.as_ref().and_then(|_| code_run(engine, &command, &cwd)) {
+                    // tests that fail in a shared folder may fail for what the others have half done
+                    unfinished_note(engine, &agent, &place, "failure").map(|n| format!("{n} They may be why this failed."))
+                } else {
+                    // (an agent whose CLI shows nothing before a call hears it here)
+                    git_work(engine, &command, &cwd).filter(|(verb, _)| verb == "status" || verb == "add").and_then(|(_, place)| commit_note(engine, &agent, &place))
+                };
+                if let Some(note) = note {
+                    context = format!("{context}{}[state] {note}", if context.is_empty() { "" } else { "\n" });
+                }
             }
         }
         "Stop" | "SubagentStop" => {
+            engine.live.lock().unwrap().ran.close(&agent, now_ms());
             if hook == "Stop" {
                 bodies.extend(decision_nudge(engine, &agent));
                 bodies.push(Body::AgentState { agent: agent.clone(), status: "idle".into() });
@@ -989,8 +1175,14 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             }
         }
         "SessionEnd" => {
+            engine.live.lock().unwrap().plans.remove(&agent);
             bodies.push(Body::AgentState { agent: agent.clone(), status: "ended".into() });
             let _ = engine.commit(&agent, None, bodies);
+        }
+        "SubagentStart" => {
+            let met = first_met(engine, &bodies);
+            let _ = engine.commit(&agent, None, bodies);
+            context = crate::handover::for_a_subagent(engine, &agent, met.as_ref());
         }
         // a step with nothing to record (an Antigravity model call): only pick up news
         "Notify" => {
@@ -1003,6 +1195,21 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             let _ = engine.commit(&agent, None, bodies);
         }
     }
+    // cut off from the team: said while it lasts, once per quiet period
+    if !hold && (hook == "UserPromptSubmit" || hook == "PostToolUse") {
+        if let Some(cut) = engine.cut_off() {
+            let (key, now) = (format!("cut off:{agent}"), now_ms());
+            let mut live = engine.live.lock().unwrap();
+            if live.warned.get(&key).map(|t| now - t > quiet_ms()).unwrap_or(true) {
+                live.warned.insert(key, now);
+                context = format!("[state] {cut}\n{context}").trim_end().to_string();
+            }
+        }
+    }
+    if first_step {
+        let brief = crate::handover::for_a_subagent(engine, &agent, None);
+        context = [brief, context].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+    }
     // the human's own assistant also hears what happened among the others, to pass on
     if !hold {
         let news = crate::feed::for_hook(engine, &agent, &hook, &tool, &cwd);
@@ -1013,18 +1220,104 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         crate::feed::register(engine, &agent, &cwd);
     }
     engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
-    reply(&hook, &context)
+    reply(&event, &context)
+}
+
+/// The commands of a shell line, each with the folder it runs in (`cd ../shop && npm test`).
+fn commands_in(cmd: &str, cwd: &str) -> Vec<(std::path::PathBuf, Vec<String>)> {
+    let mut dir = std::path::PathBuf::from(cwd);
+    let mut out = Vec::new();
+    for seg in shell_segments(&strip_heredocs(cmd)) {
+        if seg[0] == "cd" {
+            dir = dir.join(seg.get(1).map(String::as_str).unwrap_or("~"));
+        } else {
+            out.push((dir.clone(), seg));
+        }
+    }
+    out
+}
+
+/// The git command in a shell line that shows, takes or throws away what is changed in a folder:
+/// its verb and that folder (`cd ../shop && git commit`, `git -C ../shop commit`).
+fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
+    for (dir, seg) in commands_in(cmd, cwd) {
+        let mut words = seg.iter().skip_while(|w| w.contains('=')).map(|w| w.as_str());
+        if words.next() != Some("git") {
+            continue;
+        }
+        let mut at = dir;
+        while let Some(w) = words.next() {
+            match w {
+                "-C" => at = at.join(words.next()?),
+                "-c" => drop(words.next()),
+                "add" | "commit" | "status" | "stash" | "checkout" | "switch" | "restore" | "reset" | "clean" => return Some((w.into(), engine.git_info(&at.to_string_lossy())?.toplevel)),
+                w if w.starts_with('-') => {}
+                _ => break,
+            }
+        }
+    }
+    None
+}
+
+/// The folder where a command runs the project's code or checks it, so that it can fail for what
+/// is in it.
+fn code_run(engine: &Engine, cmd: &str, cwd: &str) -> Option<String> {
+    const RUN: &[&str] = &["npm", "npx", "pnpm", "yarn", "bun", "deno", "node", "tsc", "jest", "vitest", "cargo", "go", "make", "just", "pytest", "python", "python3", "tox", "uv", "ruff", "mypy", "mvn", "gradle", "gradlew", "dotnet", "rspec", "rake", "bundle", "mix", "phpunit", "swift", "zig", "ctest", "bazel"];
+    // (`CI=1 timeout -k 5 60 npm test`)
+    let before = |w: &str| w.contains('=') || w.starts_with('-') || w.starts_with(|c: char| c.is_ascii_digit()) || matches!(w, "timeout" | "time" | "env" | "nice");
+    let runs = |seg: &[String]| seg.iter().find(|w| !before(w)).is_some_and(|w| RUN.contains(&w.rsplit('/').next().unwrap_or(w)));
+    let (dir, _) = commands_in(cmd, cwd).into_iter().find(|(_, seg)| runs(seg))?;
+    Some(engine.git_info(&dir.to_string_lossy())?.toplevel)
+}
+
+fn commit_note(engine: &Engine, agent: &str, place: &str) -> Option<String> {
+    unfinished_note(engine, agent, place, "commit").map(|n| format!("{n} Commands that take everything (git add -A, commit -a, stash, reset --hard) take these too."))
+}
+
+/// Whose unfinished edits are in the folder besides the agent's own, as one line. Each is said once
+/// per quiet period for each reason to say it.
+fn unfinished_note(engine: &Engine, agent: &str, place: &str, reason: &str) -> Option<String> {
+    let now = now_ms();
+    let mut all = engine.read(|st| crate::overlap::unfinished_by_others(st, agent, place, now));
+    let mut live = engine.live.lock().unwrap();
+    all.retain(|(file, who, ..)| {
+        let key = format!("{agent}\u{1}{reason}\u{1}{file}\u{1}{who}");
+        let fresh = live.warned.get(&key).map(|t| now - t > quiet_ms()).unwrap_or(true);
+        if fresh {
+            live.warned.insert(key, now);
+        }
+        fresh
+    });
+    if all.is_empty() {
+        return None;
+    }
+    let mut list: Vec<String> = all.iter().take(5).map(|(file, who, at, mine)| format!("{} ({who}, {}{})", name(file, 200), crate::overlap::ago(now - at), if *mine { "; you edited it too" } else { "" })).collect();
+    if all.len() > 5 {
+        list.push(format!("and {} more", all.len() - 5));
+    }
+    Some(format!("Uncommitted in this folder and not yours: {}.", list.join(", ")))
 }
 
 /// Leases of this agent's family that are past half their time: renewed from now. Asked at most
 /// once per 30 s per claim from this machine (an edge sees its own renewal only after a round trip).
 fn renewals(engine: &Engine, agent: &str, kind: &str, session: &str) -> Vec<Body> {
-    let now = now_ms();
+    let now = engine.now();
     let family = session.split('/').next().unwrap_or(session);
     // a lock someone is waiting for is not renewed: it runs out unless its holder releases it first;
     // nor is one that ran out (`locktable::renews`)
     let waited = |c: &crate::model::Claim| c.waiters.values().any(|t| now - *t < 10 * 60_000);
-    let due: Vec<(String, Ms)> = engine.read(|st| st.claims.values().filter(|c| st.in_family(&c.agent, kind, family) && crate::locktable::renews(c.lease_ms, c.expires, now, waited(c))).map(|c| (c.id.clone(), c.lease_ms)).collect());
+    let lease = crate::engine::lease_ms();
+    let due: Vec<(String, Ms)> = engine.read(|st| {
+        let mut due: Vec<(String, Ms)> = st.claims.values().filter(|c| st.in_family(&c.agent, kind, family) && crate::locktable::renews(c.lease_ms, c.expires, now, waited(c))).map(|c| (c.id.clone(), c.lease_ms)).collect();
+        // a task is held on a lease too, which runs from the last thing its session did that the
+        // log knows of: a step that leaves no other mark there (a test run, a file read again)
+        // renews it like a lock
+        if due.is_empty() {
+            let task = st.tasks.values().find(|t| (t.status == "claimed" || t.status == "blocked") && t.holder().map(|h| st.in_family(h, kind, family)).unwrap_or(false));
+            due.extend(task.filter(|_| st.agents.values().filter(|a| st.in_family(&a.id, kind, family)).all(|a| a.last_seen < now - lease / 2)).map(|t| (t.id.clone(), lease)));
+        }
+        due
+    });
     if due.is_empty() {
         return vec![];
     }
@@ -1042,13 +1335,21 @@ fn renewals(engine: &Engine, agent: &str, kind: &str, session: &str) -> Vec<Body
         .collect()
 }
 
+/// A tool call is a sign of life as a hook is: agents without hooks have no other.
+pub fn alive(engine: &Engine, agent: &str) {
+    let me = engine.read(|st| st.agents.get(agent).filter(|a| a.status != "ended").map(|a| (a.kind.clone(), a.session.clone())));
+    if let Some((kind, session)) = me {
+        let _ = engine.commit(agent, None, renewals(engine, agent, &kind, &session));
+    }
+}
+
 /// Agents record decisions themselves; this only reminds them. If during the turn that just ended
 /// the agent changed a public API or committed, and recorded no decision, its next step carries
 /// a [check] asking whether there is a choice the others should follow.
 fn decision_nudge(engine: &Engine, agent: &str) -> Vec<Body> {
     engine.read(|st| {
         let Some(start) = st.agents.get(agent).and_then(|a| a.intention.as_ref()).map(|i| i.ts) else { return vec![] };
-        let changed: Vec<String> = st.contract_changes.iter().filter(|(_, c)| c.agent.as_deref() == Some(agent) && c.ts >= start).map(|(r, _)| short(r)).collect();
+        let changed: Vec<String> = st.contract_changes.keys().filter(|r| st.changes_of(r).any(|c| c.agent.as_deref() == Some(agent) && c.ts >= start && c.stands())).map(|r| short(r)).collect();
         let committed = st.commits.iter().filter(|c| c.agent.as_deref() == Some(agent) && c.ts >= start).count();
         let decided = st.decisions.values().any(|d| d.by == agent && d.created >= start);
         if decided || (changed.is_empty() && committed == 0) {
@@ -1060,10 +1361,20 @@ fn decision_nudge(engine: &Engine, agent: &str) -> Vec<Body> {
     })
 }
 
+/// An agent this step introduces, on an edge: its replica learns of it only when the cloud has
+/// answered, and the briefing goes out now.
+fn first_met(engine: &Engine, bodies: &[Body]) -> Option<Agent> {
+    engine.follower.lock().unwrap().as_ref()?;
+    bodies.iter().find_map(|b| match b {
+        Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch } => Some(Agent { id: agent.clone(), kind: kind.clone(), name: name.clone(), session: session.clone(), cwd: cwd.clone(), repo: repo.clone(), worktree: worktree.clone(), branch: branch.clone(), ..Default::default() }),
+        _ => None,
+    })
+}
+
 /// Session-start briefing: the smallest picture of the shared environment an agent needs.
-pub fn briefing(engine: &Engine, agent: &str) -> String {
-    let body = briefing_text(engine, agent);
-    let pending = deliver(engine, agent, 5);
+fn briefing(engine: &Engine, agent: &str, met: Option<&Agent>) -> String {
+    let body = briefing_for(engine, agent, met, 8, BRIEFING_MAX);
+    let pending = deliver_within(engine, agent, 5, 3_500, None);
     if pending.is_empty() {
         body
     } else {
@@ -1079,31 +1390,58 @@ pub fn briefing_text(engine: &Engine, agent: &str) -> String {
 /// The briefing with room for `rows` agents and locks, cut to `max` bytes (state_overview asks
 /// for more than the session-start briefing gets).
 pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> String {
+    briefing_for(engine, agent, None, rows, max)
+}
+
+fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, max: usize) -> String {
+    let now = now_ms();
+    let cut_off = engine.cut_off();
     engine.read(|st| {
-        let me = st.agents.get(agent);
+        let me = st.agents.get(agent).or(met);
         let repo = me.and_then(|a| a.repo.clone());
         // a workspace can hold several repositories: the agent gets its own and what is shared,
-        // and only a count of the rest. Outside any repository it gets everything.
-        let here = |resources: &[String], agents: &[&String]| repo.as_ref().map(|r| st.concerns(r, resources, agents.iter().copied())).unwrap_or(true);
+        // and only a count of the rest (all of it is the rest to an agent outside any repository).
+        // The human gets everything.
+        let here = |resources: &[String], agents: &[&String]| me.is_none() || st.concerns(repo.as_deref().unwrap_or(""), resources, agents.iter().copied());
         let mut elsewhere: Vec<String> = Vec::new();
         let mut left_out = |n: usize, one: &str| {
             if n > 0 {
                 elsewhere.push(format!("{n} {one}{}", if n == 1 { "" } else { "s" }));
             }
         };
-        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", st.version, st.agent_label(agent))];
+        let alone = !st.active_agents().any(|a| a.id != agent && !st.same_family(&a.id, agent));
+        let company = if alone { "No other agent works now; those that come later find what you leave through the state_* tools" } else { "Other agents work in parallel; coordinate through the state_* tools" };
+        let mut out = vec![format!("[state] Shared workspace v{} — you are {} ({agent}). {company} (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.", st.version, met.filter(|_| !st.agents.contains_key(agent)).map(|m| m.name.clone()).unwrap_or_else(|| st.agent_label(agent)))];
+        out.extend(cut_off);
+        // (each line gives its share of the room: one long title or name must not push out the rest)
+        const SHARE: usize = 160;
+        // a decision or a note that names files is about those files, whoever wrote it
+        let (mut decisions, other): (Vec<&Decision>, Vec<&Decision>) = st.decisions.values().filter(|d| d.status == "active").partition(|d| if d.scope.is_empty() { here(&[], &[&d.by]) } else { here(&d.scope, &[]) });
+        left_out(other.len(), "decision");
+        decisions.sort_by_key(|d| std::cmp::Reverse(d.created));
+        // what the human decided comes before anything another agent wrote
+        let (theirs, decisions): (Vec<&Decision>, Vec<&Decision>) = decisions.into_iter().partition(|d| crate::reactor::is_operator(&d.by));
+        if !theirs.is_empty() {
+            let lines = crate::replies::rows(theirs.iter().map(|d| format!("- {} {}", d.id, quote_to(&d.title, SHARE))).collect(), 8);
+            out.push(format!("Your human decided:\n{}", lines.join("\n")));
+        }
+        if let Some(last) = me.filter(|a| !a.is_subagent()).and_then(|me| crate::handover::from_the_last(st, me, now)) {
+            out.push(last);
+        }
         // with many agents the briefing names the few that matter to this one (same folder or
         // branch, the files it said it will work on) and counts the rest: it must stay short
         let mine: Vec<String> = me.and_then(|a| a.intention.as_ref()).map(|i| i.resources.clone()).unwrap_or_default();
         let (wt, branch) = (me.and_then(|a| a.worktree.clone()), me.and_then(|a| a.branch.clone()));
-        let mut others: Vec<(u8, Ms, String)> = st
-            .active_agents()
-            .filter(|a| a.id != agent && !st.same_family(&a.id, agent) && (repo.is_none() || a.repo == repo))
+        let (others, other): (Vec<&Agent>, Vec<&Agent>) = st.active_agents().filter(|a| a.id != agent && !st.same_family(&a.id, agent)).partition(|a| me.is_none() || a.repo == repo);
+        left_out(other.len(), "agent");
+        let mut others: Vec<(u8, Ms, String)> = others
+            .into_iter()
             .map(|a| {
                 let near = a.intention.as_ref().map(|i| i.resources.iter().any(|r| mine.contains(r))).unwrap_or(false);
                 let rank = if wt.is_some() && a.worktree == wt { 0 } else if near { 1 } else if branch.is_some() && a.branch == branch { 2 } else { 3 };
-                let what = a.intention.as_ref().map(|i| format!(": \"{}\"", clip(&i.text, 100))).unwrap_or_default();
-                (rank, a.last_seen, format!("- {} [{}] on {}{}", a.name, a.status, a.branch.clone().unwrap_or_default(), what))
+                let what = a.intention.as_ref().map(|i| format!(": {}", quote_to(&i.text, 100))).unwrap_or_default();
+                let quiet = if a.last_seen < now - 5 * 60_000 { format!(", last step {}", crate::handover::ago(now - a.last_seen)) } else { String::new() };
+                (rank, a.last_seen, format!("- {} [{}{}]{}{}", st.agent_label(&a.id), a.status, quiet, a.branch.as_ref().map(|b| format!(" on {}", name(b, 100))).unwrap_or_default(), what))
             })
             .collect();
         others.sort_by_key(|(rank, seen, _)| (*rank, std::cmp::Reverse(*seen)));
@@ -1111,7 +1449,7 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
             let n = others.len();
             let mut lines: Vec<String> = others.into_iter().take(rows).map(|x| x.2).collect();
             if n > rows {
-                lines.push(format!("- … and {} more agents ({})", n - rows, if rows < 30 { "state_overview lists more" } else { "the dashboard lists them all" }));
+                lines.push(format!("- … and {} more agents ({})", n - rows, if rows < OVERVIEW_ROWS { "state_overview lists more" } else { "the dashboard lists them all" }));
             }
             out.push(format!("Agents ({n}):\n{}", lines.join("\n")));
         }
@@ -1122,45 +1460,41 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
         let mut claims: Vec<(bool, String)> = st.claims.values().filter(|c| c.agent != agent && !st.same_family(&c.agent, agent))
             // what is not a file (a database, a staging slot) is shared by every repository
             .filter(|c| !c.resource.starts_with("file:") || here(std::slice::from_ref(&c.resource), &[]))
-            .map(|c| (!mine.contains(&c.resource), format!("- {} {} by {} ({})", short(&c.resource), c.mode, st.agent_label(&c.agent), c.reason))).collect();
+            .map(|c| (!mine.contains(&c.resource), format!("- {} {} by {}{}", crate::engine::short_to(&c.resource, SHARE), c.mode, st.agent_label(&c.agent), because_to(&c.reason, SHARE)))).collect();
         claims.sort();
         if !claims.is_empty() {
             let n = claims.len();
             let mut lines: Vec<String> = claims.into_iter().take(rows).map(|x| x.1).collect();
             if n > rows {
-                lines.push(format!("- … and {} more (an edit to a locked file is refused with who holds it)", n - 8));
+                lines.push(format!("- … and {} more (an edit to a locked file is refused with who holds it)", n - rows));
             }
             out.push(format!("Claimed ({n}):\n{}", lines.join("\n")));
         }
         let (mut open, other): (Vec<&Conflict>, Vec<&Conflict>) = st.conflicts.values().filter(|c| c.status == "open").partition(|c| here(&c.resources, &c.agents.iter().collect::<Vec<_>>()));
         left_out(other.len(), "open conflict");
         open.sort_by_key(|c| (!c.agents.iter().any(|a| a == agent), std::cmp::Reverse(c.created)));
-        let conflicts: Vec<String> = open.iter().take(5).map(|c| format!("- {} {}", c.id, c.title)).collect();
-        if !conflicts.is_empty() {
-            out.push(format!("Open conflicts:\n{}", conflicts.join("\n")));
+        let titles: Vec<&str> = open.iter().map(|c| c.title.as_str()).collect();
+        let causes: Vec<String> = crate::replies::by_cause(&titles).into_iter().map(|(at, text)| format!("- {} {text}", open[at[0]].id)).collect();
+        if !causes.is_empty() {
+            out.push(format!("Open conflicts:\n{}", crate::replies::rows(causes, 5).join("\n")));
         }
         let (tasks, other): (Vec<&Task>, Vec<&Task>) = st.tasks.values().filter(|t| t.status == "open" || t.status == "claimed" || t.status == "blocked").partition(|t| t.assignee.as_deref() == Some(agent) || here(&t.resources, &t.assignee.iter().chain([&t.created_by]).collect::<Vec<_>>()));
         left_out(other.len(), "task");
-        let tasks: Vec<String> = tasks.iter().take(8).map(|t| format!("- {} [{}] {}{}", t.id, t.status, t.title, t.assignee.as_ref().map(|a| format!(" → {}", st.agent_label(a))).unwrap_or_default())).collect();
+        let tasks = crate::replies::rows(tasks.iter().map(|t| format!("- {} [{}] {}{}", t.id, t.status, quote_to(&t.title, SHARE), t.assignee.as_ref().map(|a| format!(" → {}", st.agent_label(a))).unwrap_or_default())).collect(), 8);
         if !tasks.is_empty() {
             out.push(format!("Tasks:\n{}", tasks.join("\n")));
         }
-        // a decision or a note that names files is about those files, whoever wrote it
-        let (mut decisions, other): (Vec<&Decision>, Vec<&Decision>) = st.decisions.values().filter(|d| d.status == "active").partition(|d| if d.scope.is_empty() { here(&[], &[&d.by]) } else { here(&d.scope, &[]) });
-        left_out(other.len(), "decision");
-        decisions.sort_by_key(|d| std::cmp::Reverse(d.created));
-        let ds: Vec<String> = decisions.iter().take(6).map(|d| format!("- {} {}", d.id, d.title)).collect();
+        let ds = crate::replies::rows(decisions.iter().map(|d| format!("- {} {} by {}", d.id, quote_to(&d.title, SHARE), st.agent_label(&d.by))).collect(), 6);
         if !ds.is_empty() {
-            out.push(format!("Decisions:\n{}", ds.join("\n")));
+            out.push(format!("Decisions of agents:\n{}", ds.join("\n")));
         }
         let (mut mems, other): (Vec<&Memory>, Vec<&Memory>) = st.memories.values().filter(|m| m.live()).partition(|m| {
             let files: Vec<String> = m.anchors.iter().map(|a| a.resource.clone()).collect();
             if files.is_empty() { here(&[], &m.provenance.iter().collect::<Vec<_>>()) } else { here(&files, &[]) }
         });
         left_out(other.len(), "note");
-        let now = now_ms();
         mems.sort_by(|a, b| crate::memory::prior(b, now).partial_cmp(&crate::memory::prior(a, now)).unwrap_or(std::cmp::Ordering::Equal));
-        let ms: Vec<String> = mems.iter().take(6).map(|m| format!("- {} {}{}", m.id, m.title, if m.status == "stale" { " (STALE: verify)" } else { "" })).collect();
+        let ms = crate::replies::rows(mems.iter().map(|m| format!("- {} {}{}", m.id, quote_to(&m.title, SHARE), if m.status == "stale" { " (STALE: verify)" } else { "" })).collect(), 6);
         if !ms.is_empty() {
             out.push(format!("Knowledge:\n{}", ms.join("\n")));
         }
@@ -1173,7 +1507,12 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
     })
 }
 
+/// Agents and locks that state_overview lists.
+pub const OVERVIEW_ROWS: usize = 16;
 const BRIEFING_MAX: usize = 6_000;
+
+/// How many characters of news one answer carries (one message may be `words::MESSAGE` long).
+const NEWS_MAX: usize = 8_000;
 
 /// Cut text to at most `max` bytes at a line boundary, saying where the rest is.
 fn fit(text: String, max: usize) -> String {

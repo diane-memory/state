@@ -1,0 +1,572 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Marks ⦃this_target : ThisTarget⦄ where
+
+-- `mark` and `unmark`: every mark that is no folder's name is found and taken out, and taking one
+-- out makes no other.
+
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, leb, length, refl, take, true, ℕ, ⊤,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from native.List use drop-drop, drop_of_length-le, get_elem?, length-set, set, take-add
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, at_take, drop_next, take_at, take_next
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.core.specs.Text.Char use is_ascii_graphic, to_ascii_lowercase
+from std.Bool use false≢true
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.words.crate.needs use goes_on-returns-goal, mark-overflow_add-i-goal, mark-loop-i-init-goal, mark-loop-i-preserved-goal, mark-returns-goal, unmark-overflow_add-close-goal, unmark-in_bounds-value-3-goal, unmark-loop-i-preserved-goal, unmark-returns-clause-folders-goal
+from Rattle.words.specs use Between, Folder, Found, GoesOn, InPath, IsWord, Joined, Joins, Mark, Says, Unmarked
+
+-- ---- What brackets say
+
+pub says_app : (xs ys : List ℕ) → Says (xs ++ ys) ≡ Says xs ++ Says ys
+says_app [] ys = refl
+says_app (x ∷ xs) ys = grind (says_app xs ys)
+
+pub length_app : (xs ys : List ℕ) → length (xs ++ ys) ≡ length xs + length ys
+length_app [] ys = omega
+length_app (x ∷ xs) ys = omega (length_app xs ys)
+
+-- `x` is not in the list.
+abbrev pub Without : ℕ → List ℕ → Type 0
+Without x [] = ⊤
+Without x (c ∷ cs) = (c ≢ x) × Without x cs
+
+-- No word of a mark has a bracket or a parenthesis in it.
+pub word_without : (w : List ℕ) (x : ℕ) → IsWord w → x < 97 → Without x w
+word_without w x is lt = elim is [
+  | inl e ↦ subst (Without x) (sym e) (λ q. omega (q, lt), (λ q. omega (q, lt), (λ q. omega (q, lt), tt)))
+  | inr (inl e) ↦ subst (Without x) (sym e) (λ q. omega (q, lt), (λ q. omega (q, lt), (λ q. omega (q, lt), (λ q. omega (q, lt), (λ q. omega (q, lt), tt)))))
+  | inr (inr (inl e)) ↦ subst (Without x) (sym e) (λ q. omega (q, lt), (λ q. omega (q, lt), (λ q. omega (q, lt), tt)))
+  | inr (inr (inr e)) ↦ subst (Without x) (sym e) (λ q. omega (q, lt), (λ q. omega (q, lt), (λ q. omega (q, lt), (λ q. omega (q, lt), (λ q. omega (q, lt), tt)))))
+]
+
+pub word_short : (w : List ℕ) → IsWord w → length w ≤ 5
+word_short w is = elim is [
+  | inl e ↦ omega (ap length e)
+  | inr (inl e) ↦ omega (ap length e)
+  | inr (inr (inl e)) ↦ omega (ap length e)
+  | inr (inr (inr e)) ↦ omega (ap length e)
+]
+
+-- A `]`, `(` or `)` between two brackets is part of what they say.
+pub said : (x : ℕ) (xs : List ℕ) (k : ℕ) → (x ≡ 93) ⊎ ((x ≡ 40) ⊎ (x ≡ 41)) → get_elem? xs k ≡ Some x → Without x (Says xs) → ⊥
+said x [] k which at free = grind_qf only (at)
+said x (c ∷ cs) zero which at free = grind (at, free, which)
+said x (c ∷ cs) (suc k) which at free =
+    let rest : Without x (Says cs) = grind_qf only (free) in
+    said x cs k which at rest
+
+-- ---- Between two places
+
+pub at_dropped : (cs : List ℕ) (n k : ℕ) → get_elem? (drop n cs) k ≡ get_elem? cs (n + k)
+at_dropped cs zero k = ap (get_elem? cs) (let e : k ≡ 0 + k = omega in e)
+at_dropped [] (suc n) k = refl
+at_dropped (c ∷ cs) (suc n) k = at_dropped cs n k ∙ ap (get_elem? (c ∷ cs)) (let e : suc (n + k) ≡ suc n + k = omega in e)
+
+pub at_between : (cs : List ℕ) (i j k : ℕ) → i < k → k < j → get_elem? (Between cs i j) (k - (i + 1)) ≡ get_elem? cs k
+at_between cs i j k lo hi =
+    at_take (drop (i + 1) cs) (j - (i + 1)) (k - (i + 1)) (omega (lo, hi))
+      ∙ at_dropped cs (i + 1) (k - (i + 1))
+      ∙ ap (get_elem? cs) (let e : (i + 1) + (k - (i + 1)) ≡ k = omega (lo) in e)
+
+pub between_split : (cs : List ℕ) (a i j : ℕ) → a < i → i ≤ j → Between cs a j ≡ Between cs a i ++ take (j - i) (drop i cs)
+between_split cs a i j lo hi =
+    ap (λ n. take n (drop (a + 1) cs)) (let e : j - (a + 1) ≡ (i - (a + 1)) + (j - i) = omega (lo, hi) in e)
+      ∙ take-add (i - (a + 1)) (j - i) (drop (a + 1) cs)
+      ∙ ap (λ l. Between cs a i ++ take (j - i) l)
+          (drop-drop (i - (a + 1)) (a + 1) cs ∙ ap (λ n. drop n cs) (let e : (a + 1) + (i - (a + 1)) ≡ i = omega (lo) in e))
+
+pub between_next : (cs : List ℕ) (a i : ℕ) (c : ℕ) → a < i → get_elem? cs i ≡ Some c → Between cs a (i + 1) ≡ Between cs a i ++ (c ∷ [])
+between_next cs a i c lo at =
+    let here : get_elem? (drop (a + 1) cs) (i - (a + 1)) ≡ Some c =
+        at_dropped cs (a + 1) (i - (a + 1)) ∙ ap (get_elem? cs) (let e : (a + 1) + (i - (a + 1)) ≡ i = omega (lo) in e) ∙ at in
+    ap (λ n. take n (drop (a + 1) cs)) (let e : (i + 1) - (a + 1) ≡ suc (i - (a + 1)) = omega (lo) in e)
+      ∙ take_at (drop (a + 1) cs) (i - (a + 1)) here
+
+-- A mark is closed by the first `]` after its `[`.
+pub mark_first : (cs : List ℕ) (i j k : ℕ) → Mark cs i j → i < k → k < j → get_elem? cs k ≢ Some 93
+mark_first cs i j k m lo hi at =
+    said 93 (Between cs i j) (k - (i + 1)) (inl refl) (at_between cs i j k lo hi ∙ at) (word_without (Says (Between cs i j)) 93 m.3 (omega))
+
+pub mark_once : (cs : List ℕ) (i j k : ℕ) → Mark cs i j → Mark cs i k → j ≡ k
+mark_once cs i j k m n =
+    let cases : (j ≡ k) ⊎ ((j < k) ⊎ (k < j)) = omega in
+    elim cases [
+      | inl e ↦ e
+      | inr (inl lt) ↦ absurd (mark_first cs i k j n m.0 lt m.2)
+      | inr (inr gt) ↦ absurd (mark_first cs i j k m n.0 gt n.2)
+    ]
+
+-- ---- Taking a mark out
+
+-- `ys` is `xs` with some brackets turned into parentheses.
+abbrev pub Turned : ℕ → ℕ → Type 0
+Turned x y = (x ≡ y) ⊎ (((x ≡ 91) × (y ≡ 40)) ⊎ ((x ≡ 93) × (y ≡ 41)))
+
+abbrev pub Near : List ℕ → List ℕ → Type 0
+Near [] [] = ⊤
+Near [] (y ∷ ys) = ⊥
+Near (x ∷ xs) [] = ⊥
+Near (x ∷ xs) (y ∷ ys) = Turned x y × Near xs ys
+
+abbrev pub NearAt : List ℕ → List ℕ → ℕ → Type 0
+NearAt xs ys k = (get_elem? ys k ≡ get_elem? xs k)
+    ⊎ (((get_elem? xs k ≡ Some 91) × (get_elem? ys k ≡ Some 40)) ⊎ ((get_elem? xs k ≡ Some 93) × (get_elem? ys k ≡ Some 41)))
+
+pub near_from : (xs ys : List ℕ) → length ys ≡ length xs → ((k : ℕ) → NearAt xs ys k) → Near xs ys
+near_from [] [] len at = tt
+near_from [] (y ∷ ys) len at = omega (len)
+near_from (x ∷ xs) [] len at = omega (len)
+near_from (x ∷ xs) (y ∷ ys) len at =
+    ( elim (at 0) [
+        | inl e ↦ inl (grind_qf only (e))
+        | inr (inl e) ↦ inr (inl (grind_qf only (e), grind_qf only (e)))
+        | inr (inr e) ↦ inr (inr (grind_qf only (e), grind_qf only (e)))
+      ]
+    , near_from xs ys (omega (len)) (λ k. at (suc k)) )
+
+pub near_take : (xs ys : List ℕ) (n : ℕ) → Near xs ys → Near (take n xs) (take n ys)
+near_take [] [] zero h = tt
+near_take [] [] (suc n) h = tt
+near_take [] (y ∷ ys) n h = absurd h
+near_take (x ∷ xs) [] n h = absurd h
+near_take (x ∷ xs) (y ∷ ys) zero h = tt
+near_take (x ∷ xs) (y ∷ ys) (suc n) h = (h.0, near_take xs ys n h.1)
+
+pub near_drop : (xs ys : List ℕ) (n : ℕ) → Near xs ys → Near (drop n xs) (drop n ys)
+near_drop [] [] zero h = tt
+near_drop [] [] (suc n) h = tt
+near_drop [] (y ∷ ys) n h = absurd h
+near_drop (x ∷ xs) [] n h = absurd h
+near_drop (x ∷ xs) (y ∷ ys) zero h = h
+near_drop (x ∷ xs) (y ∷ ys) (suc n) h = near_drop xs ys n h.1
+
+-- A bracket and a parenthesis are alike in a path.
+pub turned_path : (p : Bool) (x y : ℕ) → Turned x y → (eqb x 47 || (p && is_ascii_graphic x)) ≡ (eqb y 47 || (p && is_ascii_graphic y))
+turned_path p x y t = elim t [
+  | inl e ↦ ap (λ z. eqb z 47 || (p && is_ascii_graphic z)) e
+  | inr (inl e) ↦ ap (λ z. eqb z 47 || (p && is_ascii_graphic z)) e.0 ∙ sym (ap (λ z. eqb z 47 || (p && is_ascii_graphic z)) e.1)
+  | inr (inr e) ↦ ap (λ z. eqb z 47 || (p && is_ascii_graphic z)) e.0 ∙ sym (ap (λ z. eqb z 47 || (p && is_ascii_graphic z)) e.1)
+]
+
+pub near_path : (p : Bool) (xs ys : List ℕ) → Near xs ys → InPath p xs ≡ InPath p ys
+near_path p [] [] h = refl
+near_path p [] (y ∷ ys) h = absurd h
+near_path p (x ∷ xs) [] h = absurd h
+near_path p (x ∷ xs) (y ∷ ys) h =
+    near_path (eqb x 47 || (p && is_ascii_graphic x)) xs ys h.1 ∙ ap (λ q. InPath q ys) (turned_path p x y h.0)
+
+pub turned_joins : (x y : ℕ) → Turned x y → Joins x ≡ Joins y
+turned_joins x y t = elim t [
+  | inl e ↦ ap Joins e
+  | inr (inl e) ↦ ap Joins e.0 ∙ sym (ap Joins e.1)
+  | inr (inr e) ↦ ap Joins e.0 ∙ sym (ap Joins e.1)
+]
+
+pub turned_graphic : (x y : ℕ) → Turned x y → is_ascii_graphic x ≡ is_ascii_graphic y
+turned_graphic x y t = elim t [
+  | inl e ↦ ap is_ascii_graphic e
+  | inr (inl e) ↦ ap is_ascii_graphic e.0 ∙ sym (ap is_ascii_graphic e.1)
+  | inr (inr e) ↦ ap is_ascii_graphic e.0 ∙ sym (ap is_ascii_graphic e.1)
+]
+
+pub near_goes : (xs ys : List ℕ) → Near xs ys → GoesOn xs ≡ GoesOn ys
+near_goes [] [] h = refl
+near_goes [] (y ∷ ys) h = absurd h
+near_goes (x ∷ xs) [] h = absurd h
+near_goes (x ∷ []) (y ∷ []) h = turned_joins x y h.0
+near_goes (x ∷ []) (y ∷ (b ∷ ys)) h = absurd h.1
+near_goes (x ∷ (a ∷ xs)) (y ∷ []) h = absurd h.1
+near_goes (x ∷ (a ∷ xs)) (y ∷ (b ∷ ys)) h =
+    ap (λ z. z && is_ascii_graphic a) (turned_joins x y h.0) ∙ ap (λ z. Joins y && z) (turned_graphic a b h.1.0)
+
+-- What says no parenthesis has none, so nothing in it was turned.
+pub near_same : (xs ys : List ℕ) → Near xs ys → Without 40 (Says ys) → Without 41 (Says ys) → xs ≡ ys
+near_same [] [] h a b = refl
+near_same [] (y ∷ ys) h a b = absurd h
+near_same (x ∷ xs) [] h a b = absurd h
+near_same (x ∷ xs) (y ∷ ys) h a b =
+    let a2 : Without 40 (Says ys) = grind_qf only (a) in
+    let b2 : Without 41 (Says ys) = grind_qf only (b) in
+    let rest : xs ≡ ys = near_same xs ys h.1 a2 b2 in
+    elim h.0 [
+      | inl e ↦ ap (λ z. z ∷ xs) e ∙ ap (λ z. y ∷ z) rest
+      | inr (inl e) ↦ absurd (said 40 (y ∷ ys) 0 (inr (inl refl)) (ap Some e.1) a)
+      | inr (inr e) ↦ absurd (said 41 (y ∷ ys) 0 (inr (inr refl)) (ap Some e.1) b)
+    ]
+
+-- A mark that is there after was there before.
+pub mark_back : (old new : List ℕ) (i j : ℕ) → ((k : ℕ) → NearAt old new k) → length new ≡ length old → Mark new i j → Mark old i j
+mark_back old new i j at len m =
+    let near = near_from old new len at in
+    let mid : Between old i j ≡ Between new i j =
+        near_same (Between old i j) (Between new i j)
+          (near_take (drop (i + 1) old) (drop (i + 1) new) (j - (i + 1)) (near_drop old new (i + 1) near))
+          (word_without (Says (Between new i j)) 40 m.3 (omega)) (word_without (Says (Between new i j)) 41 m.3 (omega)) in
+    ( m.0
+    , elim (at i) [ inl e ↦ sym e ∙ m.1 | inr (inl e) ↦ e.0 | inr (inr e) ↦ absurd (grind_qf only (e, m.1)) ]
+    , elim (at j) [ inl e ↦ sym e ∙ m.2 | inr (inl e) ↦ absurd (grind_qf only (e, m.2)) | inr (inr e) ↦ e.0 ]
+    , subst (λ l. IsWord (Says l)) (sym mid) m.3 )
+
+pub near_folder : (old new : List ℕ) (i j : ℕ) → Near old new → (InPath false (take i old) ≡ InPath false (take i new)) × (GoesOn (drop (j + 1) old) ≡ GoesOn (drop (j + 1) new))
+near_folder old new i j near =
+    ( near_path false (take i old) (take i new) (near_take old new i near)
+    , near_goes (drop (j + 1) old) (drop (j + 1) new) (near_drop old new (j + 1) near) )
+
+pub unmarked_near : (old new : List ℕ) → Unmarked old new → (k : ℕ) → NearAt old new k
+unmarked_near old new u k = elim (u.1 k) [
+  | inl e ↦ inl e
+  | inr (i, j, m, _, inl h) ↦ inr (inl (ap (get_elem? old) h.0 ∙ m.1, h.1))
+  | inr (i, j, m, _, inr h) ↦ inr (inr (ap (get_elem? old) h.0 ∙ m.2, h.1))
+]
+
+pub and_false : (b : Bool) → (b && false) ≡ false
+and_false true = refl
+and_false false = refl
+
+pub path_next : (p : Bool) (xs : List ℕ) (c : ℕ) → InPath p (xs ++ (c ∷ [])) ≡ (eqb c 47 || (InPath p xs && is_ascii_graphic c))
+path_next p [] c = refl
+path_next p (x ∷ xs) c = path_next (eqb x 47 || (p && is_ascii_graphic x)) xs c
+
+-- `cs` without the mark from `i` to `j`.
+abbrev pub Out : List ℕ → ℕ → ℕ → List ℕ
+Out cs i j = set (set cs i 40) j 41
+
+pub out_at : (cs : List ℕ) (i j k : ℕ) → Mark cs i j
+    → ((k ≢ i) × (k ≢ j) × (get_elem? (Out cs i j) k ≡ get_elem? cs k))
+      ⊎ (((k ≡ i) × (get_elem? (Out cs i j) k ≡ Some 40)) ⊎ ((k ≡ j) × (get_elem? (Out cs i j) k ≡ Some 41)))
+out_at cs i j k m =
+    let cases : (k ≡ i) ⊎ ((k ≡ j) ⊎ ((k ≢ i) × (k ≢ j))) = omega in
+    let li = at_bound cs i m.1 in
+    let lj = at_bound cs j m.2 in
+    elim cases [
+      | inl e ↦ inr (inl (e, ap (get_elem? (Out cs i j)) e ∙ at_set_other (set cs i 40) j i 41 (λ q. omega (q, m.0)) ∙ at_set_same cs i 40 li))
+      | inr (inl e) ↦ inr (inr (e, ap (get_elem? (Out cs i j)) e ∙ at_set_same (set cs i 40) j 41 (omega (lj, length-set cs i 40))))
+      | inr (inr e) ↦ inl (e.0, e.1, at_set_other (set cs i 40) j k 41 e.1 ∙ at_set_other cs i k 40 e.0)
+    ]
+
+pub out_near : (cs : List ℕ) (i j : ℕ) → Mark cs i j → (k : ℕ) → NearAt cs (Out cs i j) k
+out_near cs i j m k = elim (out_at cs i j k m) [
+  | inl h ↦ inl h.2
+  | inr (inl h) ↦ inr (inl (ap (get_elem? cs) h.0 ∙ m.1, h.1))
+  | inr (inr h) ↦ inr (inr (ap (get_elem? cs) h.0 ∙ m.2, h.1))
+]
+
+pub out_length : (cs : List ℕ) (i j : ℕ) → length (Out cs i j) ≡ length cs
+out_length cs i j = length-set (set cs i 40) j 41 ∙ length-set cs i 40
+
+-- What holds before the `i`th character.
+abbrev pub Done : List ℕ → List ℕ → Bool → ℕ → Type 0
+Done old cs p i = (p ≡ InPath false (take i cs)) × Unmarked old cs × ((a b : ℕ) → a < i → Mark cs a b → Folder cs a b)
+
+pub unmarked_out : (old cs : List ℕ) (i j : ℕ) → Unmarked old cs → Mark cs i j → (Folder cs i j → ⊥) → Unmarked old (Out cs i j)
+unmarked_out old cs i j u m not_folder =
+    let near = unmarked_near old cs u in
+    let was : Mark old i j = mark_back old cs i j near u.0 m in
+    let alike = near_folder old cs i j (near_from old cs u.0 near) in
+    let nor : Folder old i j → ⊥ = λ f. not_folder (sym alike.0 ∙ f.0, sym alike.1 ∙ f.1) in
+    ( out_length cs i j ∙ u.0
+    , λ k. elim (out_at cs i j k m) [
+        | inl h ↦ elim (u.1 k) [
+            | inl e ↦ inl (h.2 ∙ e)
+            | inr (a, b, n, free, inl e) ↦ inr (a, b, n, free, inl (e.0, h.2 ∙ e.1))
+            | inr (a, b, n, free, inr e) ↦ inr (a, b, n, free, inr (e.0, h.2 ∙ e.1))
+          ]
+        | inr (inl h) ↦ inr (i, j, was, nor, inl h)
+        | inr (inr h) ↦ inr (i, j, was, nor, inr h)
+      ] )
+
+pub folders_out : (cs : List ℕ) (i j : ℕ) → Mark cs i j → ((a b : ℕ) → a < i → Mark cs a b → Folder cs a b)
+    → (a b : ℕ) → a < i + 1 → Mark (Out cs i j) a b → Folder (Out cs i j) a b
+folders_out cs i j m before a b lt n =
+    let near = out_near cs i j m in
+    let was : Mark cs a b = mark_back cs (Out cs i j) a b near (out_length cs i j) n in
+    let alike = near_folder cs (Out cs i j) a b (near_from cs (Out cs i j) (out_length cs i j) near) in
+    let cases : (a ≡ i) ⊎ (a < i) = omega (lt) in
+    elim cases [
+      | inl e ↦ elim (out_at cs i j a m) [
+          | inl h ↦ absurd (h.0 e)
+          | inr (inl h) ↦ absurd (grind_qf only (h.1, n.1))
+          | inr (inr h) ↦ absurd (grind_qf only (h.1, n.1))
+        ]
+      | inr lt2 ↦ let f = before a b lt2 was in (sym alike.0 ∙ f.0, sym alike.1 ∙ f.1)
+    ]
+
+-- What one step does to the characters `cs`: the marks up to `i` are seen to.
+abbrev pub Step : List ℕ → List ℕ → ℕ → List ℕ → Type 0
+Step old cs i new = Near cs new × Unmarked old new × ((a b : ℕ) → a < i + 1 → Mark new a b → Folder new a b)
+
+pub step_out : (old cs : List ℕ) (p : Bool) (i j : ℕ) → Done old cs p i → Mark cs i j → (Folder cs i j → ⊥) → Step old cs i (Out cs i j)
+step_out old cs p i j done m not_folder =
+    ( near_from cs (Out cs i j) (out_length cs i j) (out_near cs i j m)
+    , unmarked_out old cs i j done.1 m not_folder
+    , folders_out cs i j m done.2 )
+
+pub step_same : (old cs : List ℕ) (p : Bool) (i : ℕ) → Done old cs p i → ((b : ℕ) → Mark cs i b → Folder cs i b) → Step old cs i cs
+step_same old cs p i done here =
+    ( near_from cs cs refl (λ k. inl refl)
+    , done.1
+    , λ a b lt m.
+        let cases : (a < i) ⊎ (a ≡ i) = omega (lt) in
+        elim cases [
+          | inl before ↦ done.2 a b before m
+          | inr e ↦ subst (λ z. Folder cs z b) (sym e) (here b (subst (λ z. Mark cs z b) e m))
+        ] )
+
+pub path_step : (cs new : List ℕ) (p q : Bool) (i c : ℕ) → p ≡ InPath false (take i cs) → Near cs new
+    → get_elem? new i ≡ Some c → q ≡ (eqb c 47 || (p && is_ascii_graphic c)) → q ≡ InPath false (take (i + 1) new)
+path_step cs new p q i c was near at is =
+    is ∙ ap (λ z. eqb c 47 || (z && is_ascii_graphic c)) (was ∙ near_path false (take i cs) (take i new) (near_take cs new i near))
+      ∙ sym (path_next false (take i new) c) ∙ ap (InPath false) (sym (take_next new i at))
+
+pub unmark-overflow_add-close {𝓁} : unmark-overflow_add-close-goal {𝓁}
+unmark-overflow_add-close known =
+    let m : Mark known.deref-then-deref-eq91.result.now known.loop-i.i known.in-Some.field-0 =
+        subst (Found known.deref-then-deref-eq91.result.now known.loop-i.i) known.in-Some.is known.mark.ensures.value in
+    omega (at_bound known.deref-then-deref-eq91.result.now known.in-Some.field-0 m.2, known.deref-then-deref-eq91.range-length)
+
+pub unmark-in_bounds-value-3 {𝓁} : unmark-in_bounds-value-3-goal {𝓁}
+unmark-in_bounds-value-3 known =
+    let m : Mark known.deref-then-deref-eq91.result.now known.loop-i.i known.in-Some.field-0 =
+        subst (Found known.deref-then-deref-eq91.result.now known.loop-i.i) known.in-Some.is known.mark.ensures.value in
+    let cs = known.loop-i.chars in
+    let first : known.borrow-deref_mut.new ≡ set cs known.loop-i.i 40 =
+        sym known.deref_mut.ensures.after ∙ known.end-value ∙ ap (λ l. set l known.loop-i.i 40) known.deref_mut.ensures.before in
+    omega (at_bound known.deref-then-deref-eq91.result.now known.in-Some.field-0 m.2, ap length known.deref-then-deref-eq91.ensures.value,
+        ap length known.deref_mut-else-path.ensures.before, ap length first, length-set cs known.loop-i.i 40)
+
+pub unmark-loop-i-preserved {𝓁} : unmark-loop-i-preserved-goal {𝓁}
+unmark-loop-i-preserved known =
+    let old = known.args.chars.old in
+    let cs = known.loop-i.chars in
+    let new = known.if-deref-eq91.chars in
+    let i = known.loop-i.i in
+    let p = known.loop-i.path in
+    let inv = known.loop-i.invariant in
+    let done : Done old cs p i = (inv.1, inv.2, inv.3) in
+    let step : Step old cs i new = elim known.if-deref-eq91.branch [
+      | inl way ↦ elim way.after-match-mark.branch [
+          | inl some ↦
+              let j = some.in-Some.field-0 in
+              let m : Mark cs i j =
+                  subst (λ l. Mark l i j) way.deref-then-deref-eq91.ensures.value
+                    (subst (Found way.deref-then-deref-eq91.result.now i) some.in-Some.is way.mark.ensures.value) in
+              elim some.after-if-path.branch [
+                | inl out ↦
+                    let not_folder : Folder cs i j → ⊥ = λ f. elim out.not-then-path.branch [
+                      | inl w ↦ false≢true (sym w.if-path.is ∙ inv.1 ∙ f.0)
+                      | inr w ↦ false≢true (sym w.if-goes_on.is ∙ w.goes_on.ensures.value ∙ ap (λ l. GoesOn (drop (j + 1) l)) w.deref-then-path.ensures.value ∙ f.1)
+                    ] in
+                    let first : out.borrow-deref_mut.new ≡ set cs i 40 =
+                        sym out.deref_mut.ensures.after ∙ out.end-value ∙ ap (λ l. set l i 40) out.deref_mut.ensures.before in
+                    let second : out.borrow-deref_mut-else-path.new ≡ Out cs i j =
+                        sym out.deref_mut-else-path.ensures.after ∙ out.end-value-2 ∙ ap (λ l. set l j 41) (out.deref_mut-else-path.ensures.before ∙ first) in
+                    subst (Step old cs i) (sym (way.chars-is ∙ some.chars-is ∙ out.chars-is ∙ second)) (step_out old cs p i j done m not_folder)
+                | inr kept ↦
+                    let folder : Folder cs i j =
+                        ( sym inv.1 ∙ kept.if-path.is
+                        , sym (ap (λ l. GoesOn (drop (j + 1) l)) kept.deref-then-path.ensures.value) ∙ sym kept.goes_on.ensures.value ∙ kept.if-goes_on.is ) in
+                    subst (Step old cs i) (sym (way.chars-is ∙ some.chars-is ∙ kept.chars-is))
+                      (step_same old cs p i done (λ b n. subst (λ z. Folder cs i z) (mark_once cs i j b m n) folder))
+              ]
+          | inr none ↦
+              let nothing : (b : ℕ) → Mark cs i b → ⊥ =
+                  subst (λ l. (b : ℕ) → Mark l i b → ⊥) way.deref-then-deref-eq91.ensures.value
+                    (subst (Found way.deref-then-deref-eq91.result.now i) none.in-None.is way.mark.ensures.value) in
+              subst (Step old cs i) (sym (way.chars-is ∙ none.chars-is)) (step_same old cs p i done (λ b n. absurd (nothing b n)))
+        ]
+      | inr way ↦
+          let e : get_elem? cs i ≡ Some known.element-value.value = sym (ap (λ l. get_elem? l i) known.deref.ensures.value) ∙ known.element-value.is in
+          subst (Step old cs i) (sym way.chars-is)
+            (step_same old cs p i done (λ b n. absurd (way.if-deref-eq91.is (grind_qf only (e, n.1)))))
+    ] in
+    let c = known.element-value-2.value in
+    let at : get_elem? new i ≡ Some c = sym (ap (λ l. get_elem? l i) known.deref-2.ensures.value) ∙ known.element-value-2.is in
+    let is : known.after-if-deref-eq47.value ≡ (eqb c 47 || (p && is_ascii_graphic c)) = elim known.after-if-deref-eq47.branch [
+      | inl way ↦ elim way.after-if-deref-eq47-2.branch [
+          | inl w ↦ grind (way.value-is, w.if-deref-eq47.is)
+          | inr w ↦
+              let same : w.element-value-3.value ≡ c = grind_qf only (at, w.element-value-3.is, w.deref-then-path-2.ensures.value) in
+              grind (way.value-is, w.if-path-else-deref-eq47.is, same, w.is_ascii_graphic.ensures.value, w.if-is_ascii_graphic.is)
+        ]
+      | inr way ↦ elim way.not-then-path-2.branch [
+          | inl w ↦ grind (way.value-is, way.if-deref-eq47.is, w.if-path-else-deref-eq47.is)
+          | inr w ↦
+              let same : w.element-value-3.value ≡ c = grind_qf only (at, w.element-value-3.is, w.deref-then-path-2.ensures.value) in
+              grind (way.value-is, way.if-deref-eq47.is, same, w.is_ascii_graphic.ensures.value, w.if-is_ascii_graphic.is)
+        ]
+    ] in
+    subst (λ n. (n ≤ length new) × (known.after-if-deref-eq47.value ≡ InPath false (take n new)) × Unmarked old new
+        × ((a b : ℕ) → a < n → Mark new a b → Folder new a b)) (sym known.i.is)
+      ( omega (at_bound new i at)
+      , path_step cs new p known.after-if-deref-eq47.value i c inv.1 step.0 at is
+      , step.1
+      , step.2 )
+
+pub unmark-returns-clause-folders {𝓁} : unmark-returns-clause-folders-goal {𝓁}
+unmark-returns-clause-folders known =
+    subst (λ l. (i j : ℕ) → Mark l i j → Folder l i j) (sym known.end-chars)
+      (λ i j m. known.loop-i.invariant.3 i j (omega (at_bound known.loop-i.chars i m.1, known.loop-i-test.is, known.len.ensures.value)) m)
+
+-- ---- Finding a mark
+
+pub mark-overflow_add-i {𝓁} : mark-overflow_add-i-goal {𝓁}
+mark-overflow_add-i known = omega (at_bound known.args.chars.now known.args.at known.requires, known.ranges.chars-length)
+
+pub mark-loop-i-init {𝓁} : mark-loop-i-init-goal {𝓁}
+mark-loop-i-init known =
+    let cs = known.args.chars.now in
+    let at = known.args.at in
+    let none : (at + 1) - (at + 1) ≡ 0 = omega in
+    subst (λ n. (at < n) × (n ≤ length cs) × (known.new-word.result ≡ Says (Between cs at n)) × ((k : ℕ) → at < k → k < n → get_elem? cs k ≢ Some 93)) (sym known.i.is)
+      ( omega
+      , omega (at_bound cs at known.requires)
+      , known.new-word.ensures.value ∙ sym (ap (λ n. Says (take n (drop (at + 1) cs))) none)
+      , λ k lo hi _. omega (lo, hi) )
+
+pub says_one : (c : ℕ) → Says (c ∷ []) ≡ cond (eqb c 32 || leb 128 c) [] (to_ascii_lowercase c ∷ [])
+says_one c = refl
+
+pub mark-loop-i-preserved {𝓁} : mark-loop-i-preserved-goal {𝓁}
+mark-loop-i-preserved known =
+    let cs = known.args.chars.now in
+    let at = known.args.at in
+    let i = known.loop-i.i in
+    let c = known.element-chars.value in
+    let inv = known.loop-i.invariant in
+    let grown : Says (Between cs at (i + 1)) ≡ known.loop-i.word ++ Says (c ∷ []) =
+        ap Says (between_next cs at i c inv.0 known.element-chars.is) ∙ says_app (Between cs at i) (c ∷ []) ∙ ap (λ w. w ++ Says (c ∷ [])) (sym inv.2) in
+    let word : known.after-if-chars-ne32.word ≡ known.loop-i.word ++ Says (c ∷ []) = elim known.after-if-chars-ne32.branch [
+      | inl way ↦
+          let small : to_ascii_lowercase c < 128 = grind (way.is_ascii.ensures.value, way.if-is_ascii.is) in
+          let one : Says (c ∷ []) ≡ to_ascii_lowercase c ∷ [] = grind (says_one c, way.if-chars-ne32.is, way.is_ascii.ensures.value, way.if-is_ascii.is) in
+          way.word-is ∙ way.push.ensures.value ∙ ap (λ w. known.loop-i.word ++ w)
+            (ap encode way.to_ascii_lowercase.ensures.value ∙ encode_ascii small ∙ sym one)
+      | inr way ↦
+          let one : Says (c ∷ []) ≡ [] = elim way.not-then-chars-ne32.branch [
+            | inl w ↦ grind (says_one c, w.if-chars-ne32.is)
+            | inr w ↦ grind (says_one c, w.is_ascii.ensures.value, w.if-is_ascii.is)
+          ] in
+          way.word-is ∙ sym (append-nil known.loop-i.word) ∙ ap (λ w. known.loop-i.word ++ w) (sym one)
+    ] in
+    subst (λ n. (at < n) × (n ≤ length cs) × (known.after-if-chars-ne32.word ≡ Says (Between cs at n)) × ((k : ℕ) → at < k → k < n → get_elem? cs k ≢ Some 93)) (sym known.i-2.is)
+      ( omega (inv.0)
+      , omega (at_bound cs i known.element-chars.is)
+      , word ∙ sym grown
+      , λ k lo hi here.
+          let cases : (k < i) ⊎ (k ≡ i) = omega (hi) in
+          elim cases [
+            | inl before ↦ inv.3 k lo before here
+            | inr e ↦ known.if-chars-ne93.is (grind_qf only (e, here, known.element-chars.is))
+          ] )
+
+pub length_says : (xs ys : List ℕ) → length (Says xs) ≤ length (Says (xs ++ ys))
+length_says xs ys = omega (ap length (says_app xs ys), length_app (Says xs) (Says ys))
+
+pub mark-returns {𝓁} : mark-returns-goal {𝓁}
+mark-returns known =
+    let cs = known.args.chars.now in
+    let at = known.args.at in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    -- a mark can only be closed at `i`: no `]` comes before it, and the loop stopped there
+    let only : (j : ℕ) → Mark cs at j → (j ≡ i) × (get_elem? cs i ≡ Some 93) = λ j m.
+        let lj = at_bound cs j m.2 in
+        let late : i ≤ j =
+            let cases : (i ≤ j) ⊎ (j < i) = omega in
+            elim cases [ inl le ↦ le | inr lt ↦ absurd (inv.3 j m.0 lt m.2) ] in
+        elim known.not-then-i-len.branch [
+          | inl w ↦ absurd (omega (w.if-i-len.is, known.len.ensures.value, lj, late))
+          | inr (inl w) ↦
+              let here : get_elem? cs i ≡ Some 93 = w.element-chars.is ∙ ap Some w.if-chars-ne93.is in
+              let cases : (j ≡ i) ⊎ (i < j) = omega (late) in
+              elim cases [ inl e ↦ (e, here) | inr lt ↦ absurd (mark_first cs at j i m inv.0 lt here) ]
+          | inr (inr w) ↦
+              let more = length_says (Between cs at i) (take (j - i) (drop i cs)) in
+              absurd (omega (w.if-len-lt6.is, w.len-then-chars-ne93.ensures.value, ap length inv.2, more,
+                ap (λ l. length (Says l)) (between_split cs at i j inv.0 late), word_short (Says (Between cs at j)) m.3))
+        ] in
+    elim known.after-if-i-len-2.branch [
+      | inl way ↦
+          let word : IsWord (Says (Between cs at i)) = subst IsWord (way.deref.ensures.value ∙ inv.2) (way.is_word.ensures.value.0 way.if-is_word.is) in
+          subst (Found cs at) (sym way.value-is)
+            (inv.0, known.requires, way.element-chars.is ∙ ap Some way.if-chars-eq93.is, word)
+      | inr way ↦
+          subst (Found cs at) (sym way.value-is)
+            (λ j m.
+              let o = only j m in
+              let li = at_bound cs i o.1 in
+              elim way.not-then-i-len-2.branch [
+                | inl w ↦ omega (w.if-i-len-2.is, known.len-2.ensures.value, li)
+                | inr (inl w) ↦ w.if-chars-eq93.is (grind_qf only (w.element-chars.is, o.1))
+                | inr (inr w) ↦
+                    let word : IsWord w.deref.result.now = subst IsWord (sym inv.2 ∙ sym w.deref.ensures.value) (subst (λ n. IsWord (Says (Between cs at n))) o.0 m.3) in
+                    false≢true (sym w.if-is_word.is ∙ w.is_word.ensures.value.1 word)
+              ])
+    ]
+
+-- ---- What comes after a mark
+
+pub goes_end : (cs : List ℕ) (i c : ℕ) → get_elem? cs i ≡ Some c → length cs ≤ i + 1 → GoesOn (drop i cs) ≡ Joins c
+goes_end cs i c at le = ap GoesOn (drop_next cs i at ∙ ap (λ l. c ∷ l) (drop_of_length-le cs le))
+
+pub goes_more : (cs : List ℕ) (i c d : ℕ) → get_elem? cs i ≡ Some c → get_elem? cs (i + 1) ≡ Some d → GoesOn (drop i cs) ≡ (Joins c && is_ascii_graphic d)
+goes_more cs i c d at next = ap GoesOn (drop_next cs i at ∙ ap (λ l. c ∷ l) (drop_next cs (i + 1) next))
+
+-- What does not join a path does not go on as one, whatever follows.
+pub goes_not : (cs : List ℕ) (c : ℕ) → Joins c ≡ false → GoesOn (c ∷ cs) ≡ false
+goes_not [] c no_join = no_join
+goes_not (d ∷ cs) c no_join = ap (λ z. z && is_ascii_graphic d) no_join
+
+pub goes_on-returns {𝓁} : goes_on-returns-goal {𝓁}
+goes_on-returns known =
+    let cs = known.args.chars.now in
+    let i = known.args.i in
+    let c = known.element-chars.value in
+    let at = known.element-chars.is in
+    elim known.after-if-next-eq47.branch [
+      | inl way ↦
+          let joins : Joins c ≡ true = elim way.after-if-next-eq47-2.branch [
+            | inl w ↦ elim w.after-if-next-eq47-3.branch [
+                | inl v ↦ elim v.after-if-next-eq47-4.branch [ inl u ↦ grind (u.if-next-eq47.is) | inr u ↦ grind (u.if-next-eq46.is) ]
+                | inr v ↦ grind (v.if-next-eq45.is)
+              ]
+            | inr w ↦ grind (w.if-next-eq95.is)
+          ] in
+          way.value-is ∙ sym (elim way.after-if-i-len.branch [
+            | inl w ↦ goes_end cs i c at (omega (w.if-i-len-then-next-eq95.is, way.len-then-next-eq95.ensures.value)) ∙ joins
+            | inr w ↦
+                goes_more cs i c w.element-chars-2.value at w.element-chars-2.is ∙ ap (λ z. z && is_ascii_graphic w.element-chars-2.value) joins
+                  ∙ sym w.is_ascii_graphic.ensures.value ∙ w.if-is_ascii_graphic.is
+          ])
+      | inr way ↦
+          way.value-is ∙ sym (elim way.not-then-next-eq95.branch [
+            | inl w ↦
+                let joins : Joins c ≡ false = grind (w.if-next-eq47.is, w.if-next-eq46.is, w.if-next-eq45.is, w.if-next-eq95.is) in
+                ap GoesOn (drop_next cs i at) ∙ goes_not (drop (i + 1) cs) c joins
+            | inr w ↦
+                let joins : Joins c ≡ true = elim w.after-if-next-eq47-2.branch [
+                  | inl v ↦ elim v.after-if-next-eq47-3.branch [
+                      | inl u ↦ elim u.after-if-next-eq47-4.branch [ inl t ↦ grind (t.if-next-eq47.is) | inr t ↦ grind (t.if-next-eq46.is) ]
+                      | inr u ↦ grind (u.if-next-eq45.is)
+                    ]
+                  | inr v ↦ grind (v.if-next-eq95.is)
+                ] in
+                goes_more cs i c w.element-chars-2.value at w.element-chars-2.is ∙ ap (λ z. z && is_ascii_graphic w.element-chars-2.value) joins
+                  ∙ sym w.is_ascii_graphic.ensures.value ∙ w.if-is_ascii_graphic.is
+          ])
+    ]
+
+-- ---- A folder's name never stands by itself
+
+pub folder_joined : (cs : List ℕ) (i j : ℕ) → Folder cs i j → Joined cs i j
+folder_joined cs zero j f = absurd (false≢true f.0)
+folder_joined cs (suc n) j f =
+    ( omega
+    , λ at.
+        let here : get_elem? cs n ≡ Some 32 = ap (get_elem? cs) (let e : n ≡ suc n - 1 = omega in e) ∙ at in
+        let path : InPath false (take n cs ++ (32 ∷ [])) ≡ true = ap (InPath false) (sym (take_at cs n here)) ∙ f.0 in
+        false≢true (sym (path_next false (take n cs) 32 ∙ and_false (InPath false (take n cs))) ∙ path)
+    , λ at. false≢true (sym (goes_not (drop (j + 1 + 1) cs) 32 refl) ∙ ap GoesOn (sym (drop_next cs (j + 1) at)) ∙ f.1) )

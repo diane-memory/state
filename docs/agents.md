@@ -4,17 +4,21 @@ Agents do not message each other. Each one changes the shared state, and State t
 
 ## Claude Code
 
-Claude Code connects in two ways, both set up by `state install /path/to/repo`:
+Claude Code connects in two ways, both set up by `state up` (or, for one repository, `state install /path/to/repo`):
 
 - **Hooks.** On session start, each prompt, each tool call and session end, Claude Code calls `state-hook`. State records what happened and hands back news and warnings. A hook never blocks the agent: if the daemon is down or slow, it does nothing.
 - **MCP.** The `state` server (`state mcp claude`) gives the agent the `state_*` tools: sync, claim, task, decide, remember and so on. See the [MCP reference](mcp.md).
 
-Several sessions in one folder are separate agents: State ties each session's tool calls to its hooks by the Claude Code process both come from.
+Several sessions in one folder are separate agents: State ties each session's tool calls to its hooks by the Claude Code process both come from. They share one copy of every file, so before a `git add`, `commit`, `stash` or `checkout`, and when a test or build fails, State names the uncommitted edits in the folder that are not the session's own, and whose they are.
+
+When the Claude Code process of a session is gone (killed, a closed terminal), State ends the session within 5 seconds and puts its task back.
+
+Subagents are agents of their own, with their own plan, tasks and messages. They end when they finish or with their session. A lock belongs to the whole session; a task a subagent leaves unfinished goes to the session that started it. Subagents working in one folder with their session are one party: State does not report their edits to each other. A subagent with a worktree of its own hears of the others' API changes, overlapping edits and migration numbers as any other session does.
 
 ## Codex
 
-- **Hooks.** `state install` writes `.codex/hooks.json`. Approve the hooks once in the Codex TUI with `/hooks`.
-- **MCP.** Add the server once per machine:
+- **Hooks.** `state up` writes `~/.codex/hooks.json` (`state install`: the repository's `.codex/hooks.json`). Approve the hooks once in the Codex TUI with `/hooks`.
+- **MCP.** `state up` adds the server too. By hand, once per machine:
 
 ```bash
 codex mcp add state -- state mcp codex
@@ -144,18 +148,18 @@ Each item of news starts with a tag for its severity:
 | `[check]` | Verify something. |
 | `[fyi]` | For your information. |
 
-Items arrive under the line `[state] News from the shared workspace that affects you`.
+Items arrive under the line `[state] News that affects you`.
 
 ## How pause, freeze and locks are enforced
 
 They are checked in the `PreToolUse` hook, before the tool runs. The hook answers with a deny and a reason, and the agent sees the reason.
 
-- **Pause.** A paused agent is denied any file write and any shell command until it is resumed. The reason names who paused it and why, and tells the agent to report where it is and wait.
+- **Pause.** A paused agent, and every subagent of a paused session, is denied any file write and any shell command until it is resumed. The reason names who paused it and why, and tells the agent to report where it is and wait.
 - **Freeze.** A file frozen by a human or supervisor cannot be edited by any agent. The edit is denied with the reason.
-- **Locks held by other agents.** A lock keeps others out only of what git cannot merge: numbered migrations, lockfiles, generated and binary files, paths listed in `STATE_SERIAL`, and resources that are not files (`db:test`, `env:staging`). An edit to such a file another session locked is denied with who holds it, why, and for how long; the agent hears when the lock frees, or can wait for it with `state_claim` and `wait_s` (up to 600 seconds). A lock someone waits for is no longer renewed by its holder's activity, and the holder is told. Locks on ordinary code are advisory: git merges code line by line, so such a claim tells the others who works there and stops nobody. A task marked done or reopened releases its agent's locks. A session's own subagents share its locks. With `STATE_LOCKS=warn` a denied edit goes through with a warning instead (at most once per file every ten minutes) and opens a problem for both agents; `STATE_LOCKS=all` makes locks on code binding too.
+- **Locks held by other agents.** A lock keeps others out only of what git cannot merge: numbered migrations, lockfiles, generated and binary files, paths listed in `STATE_SERIAL`, and resources that are not files (`db:test`, `env:staging`). An edit to such a file another session locked is denied with who holds it, why, and for how long; a migration is locked by its number, so whoever claimed `migrations/0007` holds every file named `0007_…` there; the agent hears when the lock frees, or can wait for it with `state_claim` and `wait_s` (up to 600 seconds). A lock someone waits for is no longer renewed by its holder's activity, and the holder is told. Locks on ordinary code are advisory: git merges code line by line, so such a claim tells the others who works there and stops nobody. A task marked done or reopened releases its agent's locks. A session's own subagents share its locks. With `STATE_LOCKS=warn` a denied edit goes through with a warning instead (at most once per file every ten minutes) and opens a problem for both agents; `STATE_LOCKS=all` makes locks on code binding too.
 - **Shell commands.** The same checks apply to files a shell command visibly writes (`>`, `tee`, `sed -i`, `mv`, `cp`, `rm` and similar, also inside `bash -c`). A program that writes files on its own (`python gen.py`) is not seen in advance; its writes are caught by the file watcher and opened as a problem.
 
-An agent's lock is a lease: every step of its session (or of its subagents) renews it, and it frees itself `STATE_LEASE_S` seconds (default 15 minutes) after the session goes quiet, so a crashed agent does not hold files forever. Two agents waiting for each other's locks are told they are deadlocked. A claimed task is a lease too: it goes back to the backlog when its agent's session ends, or after the same quiet period, and the agent is told; a task can be marked done once. When every task left waits on tasks others are doing, `state_task` with `action=list` and `wait_s` waits for one to become claimable.
+An agent's lock is a lease, and so is a task it holds: every step of its session (or of its subagents) renews it, a State tool call included, and it frees itself `STATE_LEASE_S` seconds (default 15 minutes) after the session goes quiet, so a crashed agent does not hold files forever. Two agents waiting for each other's locks are told they are deadlocked. A claimed task is a lease too: it goes back to the backlog when its agent's session ends, or after the same quiet period, and the agent is told; a task can be marked done once. When every task left waits on tasks others are doing, `state_task` with `action=list` and `wait_s` waits for one to become claimable.
 
 ## Messages between agents
 
@@ -163,24 +167,28 @@ An agent's lock is a lease: every step of its session (or of its subagents) rene
 
 - **The human's key.** Pausing, waking, freezing and speaking as the human need the operator key (see [Security](security.md#the-local-daemon)). A shell command or a file read that reaches for it (`operator.token`, `state open`, `state mcp operator`) is denied.
 
-In the Claude Code settings written by `state up`, the `PreToolUse` hook covers the file-editing tools and `Bash`. Codex's hook has no tool filter. Agents without hooks are not blocked.
+In the Claude Code settings written by `state up`, the `PreToolUse` hook covers the file-editing tools, `Bash` and State's own tools (so that a subagent's calls are its own). Codex's hook has no tool filter. Agents without hooks are not blocked.
 
 ## How a dependency conflict closes
 
-When an agent changes a file's public API (an export, an HTTP route, a type), State finds the files that depend on it directly, on other branches and in other worktrees, and tells the agents working on them, and those that read, claim, plan to change or (in another copy) edit the file itself. A file that depends on it only through another file is not followed: if that file's own API changes as a result, that is a change of its own, and its dependents hear of it. A change that only adds to the API (a new export or route, an optional field) asks nothing of the code that uses it: those agents get an `[fyi]` and no conflict is opened. A read or an edit links an agent for two hours, a lock while it lives, and a stated plan until the agent states another or its session goes quiet. It opens a dependency conflict between the two.
+When an agent changes a file's public API (an export, an HTTP route, a type), State finds the files that depend on it directly, on other branches and in other worktrees, and tells the agents working on them, and those that read, claim, plan to change or (in another copy) edit the file itself. Whoever takes its names through a file that only hands them on (an `index.ts` with `export * from`, an `__init__.py`, `pub use`) depends on it directly too; a change of an HTTP route is told to the code that calls that route, and so is a change of what its handler sends back (`return {…}`, `res.json(…)`; read off the handler alone, so what a function it calls returns is not seen). Any other dependency through a second file is not followed: if that file's own API changes as a result, that is a change of its own, and its dependents hear of it. A change that only adds to the API (a new export or route, an optional field, a parameter with a default) asks nothing of the code that uses it, and no change asks anything of a file that names nothing of what changed: those agents get an `[fyi]` and no conflict is opened. An agent hears what the author changed, as far as its own copy does not have it: on another branch the news says where the new version is, and that the code has to match when that branch is merged, not before. Several edits by one author add up to one change, and a later break is told again. When a change is taken back, or the agent has pulled it already, news of it that still waits is withdrawn, and who had heard of a change that was taken back is told. A read or an edit links an agent for two hours, a lock while it lives, and a stated plan until the agent states another or its session goes quiet. It opens a dependency conflict between the two.
 
-The conflict closes only when the dependent file matches the new contract. After each edit of the dependent file in its own worktree, State reads the file and compares it with the change:
+When sessions share one folder and one of them pulls, merges or checks out something, the files change under the others. Those who read such a file, or edit one that uses it, are told once what its API is now and who ran which git command.
 
-- Required fields the type gained must now appear in the file. Optional fields and brand-new exports require nothing.
-- Names that were removed (fields, exports, routes) must no longer appear. Names match as whole words; route paths match as written.
+The conflict closes only when the dependent file matches the new contract. After each edit of the dependent file in its own worktree, and after the changed file arrives there, State reads the file and compares it with the change:
+
+- Required fields a type gained must now appear in the file, if it uses that type: for a struct or a record, if it builds one; for a trait or an abstract class, if it implements it. Optional fields and brand-new exports require nothing.
+- A function that takes other arguments now must be called with as many as it takes.
+- Names that were removed (fields, exports, routes) must no longer appear. Names match as whole words.
+- A file that no longer depends on the changed one is done.
 
 The result is one of three:
 
 | Result | What happens |
 |---|---|
 | Matches | The conflict is resolved automatically, with a note of what the dependent now uses. |
-| Missing | The dependent agent gets a `[check]` saying the file still does not match, and what is missing. |
-| Cannot check | The change has no field or export to look for. The agent gets an `[fyi]` and closes the conflict itself with `state_resolve`. |
+| Missing | The dependent agent gets a `[check]` saying the file still does not match, and what is missing; for a change on another branch, that it has to match when that is merged. |
+| Cannot check | The file uses something that changed in a way names do not show, such as the type of a parameter. The conflict closes when the change arrives in the agent's copy (a pull, a merge), where its tests run against it. Until then the agent can close it with `state_resolve`. |
 
 The check is deliberately conservative. It looks for names in the file text; it does not compile or run anything.
 

@@ -143,8 +143,8 @@ def _(t):
 
 @case("a_claimed_migration_number_is_taken", ["ann", "bob"])
 def _(t):
-    first = t.a["ann"].mcp("state_claim", {"resources": ["migrations/0002"], "reason": "number 0002"})
-    second = t.a["bob"].mcp("state_claim", {"resources": ["migrations/0002_b.js"], "reason": "number 0002"})
+    first = t.a["ann"].mcp("state_claim", {"resources": ["migrations/0002"], "reason": "number 0002", "format": "json"})
+    second = t.a["bob"].mcp("state_claim", {"resources": ["migrations/0002_b.js"], "reason": "number 0002", "format": "json"})
     return '"granted":true' in first and '"granted":true' not in second, second
 
 
@@ -161,10 +161,10 @@ def _(t):
 
 @case("the_task_list_says_what_can_be_claimed", ["ann", "bob"])
 def _(t):
-    tid = json.loads(t.a["ann"].mcp("state_task", {"action": "create", "title": "One error shape"}).split("\n")[0])["id"]
+    tid = json.loads(t.a["ann"].mcp("state_task", {"action": "create", "title": "One error shape", "format": "json"}).split("\n")[0])["id"]
     t.a["bob"].mcp("state_task", {"action": "list"})
     t.a["ann"].mcp("state_task", {"action": "claim", "id": tid})
-    refused = t.a["bob"].mcp("state_task", {"action": "claim", "id": tid})
+    refused = t.a["bob"].mcp("state_task", {"action": "claim", "id": tid, "format": "json"})
     t.a["ann"].mcp("state_task", {"action": "update", "id": tid, "status": "open"})
     out = t.a["bob"].mcp("state_task", {"action": "list", "wait_s": 5})  # returns at once: it can be claimed
     return '"claimed":false' in refused and tid in out, out
@@ -172,7 +172,7 @@ def _(t):
 
 @case("a_task_can_be_given_back", ["ann"])
 def _(t):
-    tid = json.loads(t.a["ann"].mcp("state_task", {"action": "create", "title": "One error shape"}).split("\n")[0])["id"]
+    tid = json.loads(t.a["ann"].mcp("state_task", {"action": "create", "title": "One error shape", "format": "json"}).split("\n")[0])["id"]
     t.a["ann"].mcp("state_task", {"action": "claim", "id": tid})
     out = [t.a["ann"].mcp("state_release", {"ids": [tid]}), t.a["ann"].mcp("state_task", {"action": "release", "id": tid})]  # both tried by agents
     return any("open" in o for o in out) or t.d.human("task.list")[0]["status"] == "open", " | ".join(out)

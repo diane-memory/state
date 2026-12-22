@@ -30,6 +30,13 @@ jobs:
         run: cargo test --locked newest_recording -- --ignored
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -66,3 +73,16 @@ jobs:
             --token-file "$CONF_DIR/cloud.admin" --other-token "$(cat "$CONF_DIR/cloud.other")" \
             --restart-cmd "conformance/adapters/state.sh restart cloud" \
             --json "$CONF_DIR/cloud.json"
+      # the same server on Postgres: another client, another storage path
+      - name: conformance (cloud on Postgres), and the Postgres tests
+        env:
+          CONF_DIR: ${{ runner.temp }}/conformance-pg
+          DATABASE_URL: postgres://postgres:ci@127.0.0.1:5432/postgres
+        run: |
+          trap 'conformance/adapters/state.sh stop cloud' EXIT
+          conformance/adapters/state.sh start cloud
+          python3 conformance/run.py --url http://127.0.0.1:17902/w/conf \
+            --token-file "$CONF_DIR/cloud.admin" --other-token "$(cat "$CONF_DIR/cloud.other")" \
+            --restart-cmd "conformance/adapters/state.sh restart cloud" \
+            --json "$CONF_DIR/cloud.json"
+          STATE_TEST_PG="$DATABASE_URL" cargo test --release --locked postgres

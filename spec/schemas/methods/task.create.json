@@ -51,6 +51,9 @@
       }
      ]
     },
+    "note": {
+     "type": "string"
+    },
     "idem": {
      "type": "string"
     }

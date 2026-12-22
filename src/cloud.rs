@@ -382,6 +382,29 @@ impl Accounts {
         Ok(token)
     }
 
+    /// A machine that joined again takes back the name of the token it had (`old`): its paths, its
+    /// agents and what waits in its outbox carry that name. Only for a token meant as that machine's
+    /// next one: made for the same name (so ours carries a suffix, and the old one may too) and the
+    /// same person. The old token stops working and gives up the name. Returns the machine's name.
+    pub fn continue_token(&mut self, ws: &str, token: &str, old: &str) -> Result<String, String> {
+        let t = self.tokens_table();
+        let mut find = |h: &str| self.rows(&format!("SELECT name, COALESCE(owner,'') FROM {t} WHERE ws=$1 AND hash=$2"), &[s(ws), s(h)]).ok().and_then(|r| r.into_iter().next());
+        let (new_hash, old_hash) = (hash(token), hash(old));
+        let (Some(new), Some(was)) = (find(&new_hash), find(&old_hash)) else { return Err("no such token".into()) };
+        // "laptop-3" was made for "laptop"; so was "laptop-2" while another token has that name
+        let made_for = |n: &str| n.rsplit_once('-').filter(|(_, i)| i.parse::<u32>().is_ok()).map(|(name, _)| name.to_string());
+        let next = made_for(&new[0]).is_some_and(|name| was[0] == name || (made_for(&was[0]).as_ref() == Some(&name) && self.rows(&format!("SELECT name FROM {t} WHERE ws=$1 AND name=$2"), &[s(ws), s(&name)]).is_ok_and(|r| !r.is_empty())));
+        if !next || new[1] != was[1] {
+            return Err(format!("{} is not the next token of {}", new[0], was[0]));
+        }
+        // one statement, so that the name never belongs to both or to none
+        self.exec(
+            &format!("UPDATE {t} SET name = CASE WHEN hash=$1 THEN $2 ELSE $3 END, revoked = CASE WHEN hash=$1 OR COALESCE(revoked,0) > 0 THEN revoked ELSE $4 END WHERE ws=$5 AND hash IN ($1, $6)"),
+            &[s(&new_hash), s(&was[0]), s(&format!("{} (until {})", was[0], &old_hash[..8])), Val::I(crate::model::now_ms()), s(ws), s(&old_hash)],
+        )?;
+        Ok(was[0].clone())
+    }
+
     /// The token, if it works (`token_works`). A successful check records the use.
     pub fn check(&mut self, token: &str) -> Option<TokenInfo> {
         let h = hash(token);
@@ -570,6 +593,12 @@ impl Cloud {
         Some(t)
     }
 
+    /// The accounts database, safe from an async handler too: the Postgres client blocks on a runtime
+    /// of its own, which panics on an async worker thread.
+    fn with_accounts<R>(&self, f: impl FnOnce(&mut Accounts) -> R) -> R {
+        tokio::task::block_in_place(|| f(&mut self.accounts.lock().unwrap()))
+    }
+
     /// Forget every cached credential: a revoked token stops at its next request, not a minute later.
     pub fn forget_credentials(&self) {
         self.tokens.lock().unwrap().clear();
@@ -728,19 +757,20 @@ impl Cloud {
     /// token speaks for a bound agent, so the database is read only then.
     fn release_if_dead(&self, owners: &mut HashMap<(String, String), String>, key: &(String, String), token_name: &str) {
         let Some(bound) = owners.get(key).filter(|b| b.as_str() != token_name).cloned() else { return };
-        let mut acc = self.accounts.lock().unwrap();
-        if acc.token_is_dead(&key.0, &bound) {
-            if let Err(err) = acc.unbind(&key.0, &key.1, &bound) {
-                eprintln!("state: could not release {} in {} from revoked token {bound}: {err}", key.1, key.0);
+        self.with_accounts(|acc| {
+            if acc.token_is_dead(&key.0, &bound) {
+                if let Err(err) = acc.unbind(&key.0, &key.1, &bound) {
+                    eprintln!("state: could not release {} in {} from revoked token {bound}: {err}", key.1, key.0);
+                }
+                owners.remove(key);
             }
-            owners.remove(key);
-        }
+        })
     }
 
     /// Store a new binding, so that it outlives this process. If the database refuses, the
     /// binding still holds until the server restarts.
     fn remember_binding(&self, ws: &str, agent: &str, token: &str) {
-        if let Err(err) = self.accounts.lock().unwrap().bind(ws, agent, token) {
+        if let Err(err) = self.with_accounts(|acc| acc.bind(ws, agent, token)) {
             eprintln!("state: could not store that {agent} in {ws} belongs to token {token}: {err}");
         }
     }
@@ -858,6 +888,9 @@ async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
     if let Err(m) = c.authorize(&e, &ws, &info, &method, &mut body["params"]) {
         return deny(StatusCode::FORBIDDEN, &m);
     }
+    if method == "state.wait" && body["params"]["events"] == json!(true) {
+        e.live.lock().unwrap().edges.insert(info.name.clone(), crate::model::now_ms());
+    }
     // admins manage the workspace's tokens over the same endpoint
     if method == "token.create" {
         let p = &body["params"];
@@ -866,8 +899,10 @@ async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
             return deny(StatusCode::FORBIDDEN, "only an admin can make admin tokens");
         }
         let days = p["ttl_days"].as_i64().unwrap_or(0).clamp(0, 3650);
-        return match tokio::task::block_in_place(|| c.accounts.lock().unwrap().create_token_expiring(&ws, &name, &role, days)) {
+        return match c.with_accounts(|acc| acc.create_token_expiring(&ws, &name, &role, days)) {
             Ok(t) => {
+                // the name it got: a taken one has a suffix
+                let name = tokio::task::block_in_place(|| c.auth(&t)).map(|i| i.name).unwrap_or(name);
                 let join = format!("state join {}/w/{ws}#token={t}", base_url(&headers));
                 Json(json!({"ok": true, "result": {"token": t, "name": name, "role": role, "workspace": ws, "join": join}})).into_response()
             }
@@ -904,7 +939,7 @@ async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>,
         Err(r) => return r,
     };
     // hooks speak for working agents only
-    if reserved(&kind) || kind.len() > 32 || !kind.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+    if !crate::callers::is_kind(&kind) {
         return deny(StatusCode::BAD_REQUEST, "unknown agent kind");
     }
     // a payload State ignores (unreadable, no session) speaks for no agent and binds nothing
@@ -939,14 +974,27 @@ async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>,
     ([(header::CONTENT_TYPE, "application/json")], out).into_response()
 }
 
-/// Edge endpoints: push batches, sync a worktree's index (manifest, then missing files).
+/// Edge endpoints: push batches, sync a worktree's index (manifest, then missing files), go on as
+/// the machine this one was before it joined again.
 async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let (e, info) = match gate(&c, &ws, &headers, &q) {
         Ok(x) => x,
         Err(r) => return r,
     };
     let edge = info.name.clone();
+    if what == "continue" {
+        let (Some((new, _)), Some(old)) = (bearer(&headers, &ws), body["token"].as_str()) else { return deny(StatusCode::BAD_REQUEST, "missing 'token'") };
+        let r = c.with_accounts(|acc| acc.continue_token(&ws, &new, old));
+        c.forget_credentials();
+        return match r {
+            Ok(name) => Json(json!({"ok": true, "result": {"name": name}})).into_response(),
+            Err(m) => deny(StatusCode::BAD_REQUEST, &m),
+        };
+    }
     let mut body = body;
+    // a push that can be read fails only on this side (storage, another server taking over): the
+    // edge keeps its batches and sends them again
+    let failed = if what == "push" && body["batches"].is_array() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::BAD_REQUEST };
     // a session family belongs to one token, an edge's as a hook's: a session this machine names
     // after another token's is not taken in, and counts as refused
     let dropped = if what == "push" { family_filter(&c, &ws, &edge, &mut body) } else { 0 };
@@ -971,7 +1019,7 @@ async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, Stri
     .await;
     match res {
         Ok(Ok(v)) => Json(json!({"ok": true, "result": v})).into_response(),
-        Ok(Err(m)) => deny(StatusCode::BAD_REQUEST, &m),
+        Ok(Err(m)) => deny(failed, &m),
         Err(_) => deny(StatusCode::INTERNAL_SERVER_ERROR, "panic"),
     }
 }
@@ -1020,7 +1068,7 @@ async fn mcp(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<Ha
         Err(r) => return r,
     };
     let kind = headers.get("x-state-kind").and_then(|v| v.to_str().ok()).unwrap_or("agent").to_string();
-    if reserved(&kind) || kind.len() > 32 || !kind.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+    if !crate::callers::is_kind(&kind) {
         return deny(StatusCode::BAD_REQUEST, "unknown agent kind");
     }
     let operator = info.role != "agent";
@@ -1064,7 +1112,7 @@ async fn create_workspace(AxState(c): AxState<St>, headers: HeaderMap, Json(body
         return deny(StatusCode::FORBIDDEN, "sign-up is closed on this server");
     }
     let name = body["name"].as_str().unwrap_or("workspace").chars().take(60).collect::<String>();
-    match tokio::task::block_in_place(|| c.accounts.lock().unwrap().create_workspace(&name)) {
+    match c.with_accounts(|acc| acc.create_workspace(&name)) {
         Ok((id, token)) => Json(json!({"ok": true, "result": {"workspace": id, "token": token, "dashboard": format!("/w/{id}/#token={token}")}})).into_response(),
         Err(m) => deny(StatusCode::BAD_REQUEST, &m),
     }
@@ -1100,7 +1148,7 @@ fn person(c: &Cloud, headers: &HeaderMap) -> Result<(String, crate::auth::Person
         return Err(deny(StatusCode::FORBIDDEN, "missing x-state header"));
     }
     let Some(sess) = cookie(headers, SESSION) else { return Err(deny(StatusCode::UNAUTHORIZED, "not signed in")) };
-    match tokio::task::block_in_place(|| c.accounts.lock().unwrap().session(&sess)) {
+    match c.with_accounts(|acc| acc.session(&sess)) {
         Some(p) => Ok((sess, p)),
         None => Err(deny(StatusCode::UNAUTHORIZED, "not signed in")),
     }
@@ -1130,7 +1178,7 @@ async fn sign_in(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<V
 
 async fn sign_out(AxState(c): AxState<St>, headers: HeaderMap) -> Response {
     if let Some(sess) = cookie(&headers, SESSION) {
-        tokio::task::block_in_place(|| c.accounts.lock().unwrap().drop_session(&sess));
+        c.with_accounts(|acc| acc.drop_session(&sess));
         c.tokens.lock().unwrap().retain(|k, _| !k.starts_with(&format!("sess:{sess}#")));
     }
     let cookie = format!("{SESSION}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{}", secure(&headers));
@@ -1142,7 +1190,7 @@ async fn me(AxState(c): AxState<St>, headers: HeaderMap) -> Response {
         Ok(x) => x,
         Err(r) => return r,
     };
-    let ws = tokio::task::block_in_place(|| c.accounts.lock().unwrap().workspaces_of(&p.uid));
+    let ws = c.with_accounts(|acc| acc.workspaces_of(&p.uid));
     Json(json!({"ok": true, "user": {"email": p.email, "name": p.name}, "workspaces": ws.iter().map(|(id, name, role)| json!({"id": id, "name": name, "role": role})).collect::<Vec<_>>()})).into_response()
 }
 
@@ -1199,7 +1247,7 @@ async fn device_start(AxState(c): AxState<St>, headers: HeaderMap, Json(body): J
         return deny(StatusCode::NOT_FOUND, "sign-in is not enabled on this server: use `state join <workspace link>`");
     }
     let name = crate::model::slug_kind(body["name"].as_str().unwrap_or("machine"));
-    match tokio::task::block_in_place(|| c.accounts.lock().unwrap().device_start(&name)) {
+    match c.with_accounts(|acc| acc.device_start(&name)) {
         Ok((device, code)) => Json(json!({"ok": true, "device_code": device, "user_code": code, "verify_url": format!("{}/device?code={code}", base_url(&headers)), "interval": 2, "expires_in": 600})).into_response(),
         Err(m) => deny(StatusCode::INTERNAL_SERVER_ERROR, &m),
     }
@@ -1207,7 +1255,7 @@ async fn device_start(AxState(c): AxState<St>, headers: HeaderMap, Json(body): J
 
 async fn device_poll(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let device = body["device_code"].as_str().unwrap_or("").to_string();
-    match tokio::task::block_in_place(|| c.accounts.lock().unwrap().device_poll(&device)) {
+    match c.with_accounts(|acc| acc.device_poll(&device)) {
         None => deny(StatusCode::GONE, "this login expired: run `state login` again"),
         Some(None) => Json(json!({"ok": true, "status": "pending"})).into_response(),
         Some(Some((ws, token))) => Json(json!({"ok": true, "status": "approved", "workspace": ws, "token": token, "upstream": format!("{}/w/{ws}", base_url(&headers))})).into_response(),
@@ -1219,7 +1267,7 @@ async fn device_info(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Js
         return r;
     }
     let code = body["user_code"].as_str().unwrap_or("").to_string();
-    match tokio::task::block_in_place(|| c.accounts.lock().unwrap().device_name(&code)) {
+    match c.with_accounts(|acc| acc.device_name(&code)) {
         Some(name) => Json(json!({"ok": true, "name": name})).into_response(),
         None => deny(StatusCode::NOT_FOUND, "this code is unknown or expired"),
     }
@@ -1296,7 +1344,7 @@ async fn download(Path(file): Path<String>) -> Response {
 /// One workspace's health, in the shape of the local `/v1/health` (spec HTTP-6), for a token of it.
 async fn ws_health(AxState(c): AxState<St>, Path(ws): Path<String>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
     match tokio::task::block_in_place(|| gate_sync(&c, &ws, &headers, &q, true)) {
-        Ok((e, _)) => Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "version": e.durable_seq(), "skipped_events": e.skipped})).into_response(),
+        Ok((e, _)) => Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "version": e.durable_seq(), "skipped_events": e.skipped, "failed_steps": e.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed)})).into_response(),
         Err(r) => r,
     }
 }

@@ -78,20 +78,7 @@ pub struct FileVer {
     pub exports: Vec<String>,
 }
 
-/// The latest contract change of a resource, kept so that agents who start depending on it
-/// later (in any order) are still told.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct ContractChange {
-    pub agent: Option<String>,
-    pub worktree: Option<String>,
-    pub ts: Ms,
-    pub seq: Seq,
-    pub removed: Vec<String>,
-    pub added: Vec<String>,
-    pub contract: Option<String>,
-    pub exports: Vec<String>,
-    pub notified: std::collections::BTreeSet<String>,
-}
+pub use crate::changes::ContractChange;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -179,6 +166,9 @@ pub enum Body {
         assignee: Option<String>,
         #[serde(default)]
         note: Option<String>,
+        /// what the task says from now on, where it changed
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<TaskEdit>,
         by: String,
     },
     DecisionRecorded {
@@ -256,11 +246,21 @@ pub enum Body {
         #[serde(default)]
         detail: String,
     },
+    /// More of what the human asked an agent than its goal says (never sent to a cloud workspace).
+    Asked {
+        agent: String,
+        text: String,
+    },
     /// Hide an attention item until a time.
     Snoozed {
         id: String,
         until: Ms,
         by: String,
+    },
+    /// What sessions left behind that ended before a time (`over_since`) leaves the state.
+    /// The log keeps all of it.
+    Forgotten {
+        before: Ms,
     },
     /// A human or supervisor pauses or resumes an agent. Enforced in PreToolUse where hooks exist.
     AgentControl {
@@ -314,7 +314,9 @@ impl Body {
             Body::AgentControl { .. } => "agent_control",
             Body::Wake { .. } => "wake",
             Body::WakeRequested(_) => "wake_requested",
+            Body::Asked { .. } => "asked",
             Body::Snoozed { .. } => "snoozed",
+            Body::Forgotten { .. } => "forgotten",
             Body::Notified { .. } => "notified",
             Body::Acked { .. } => "acked",
             Body::Note { .. } => "note",
@@ -326,6 +328,9 @@ impl Body {
 pub struct PlanItem {
     pub text: String,
     pub status: String,
+    /// the tool's own id of the step, where it changes one step at a time
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -353,6 +358,9 @@ pub struct Agent {
     pub last_seen: Ms,
     pub intention: Option<Intention>,
     pub writes: u32,
+    /// its human's words where the goal does not hold them all: the first prompt and the last two
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<String>,
     #[serde(default)]
     pub paused: Option<Pause>,
     /// the person whose machine (token) this agent runs on, in a cloud workspace
@@ -366,6 +374,12 @@ impl Agent {
     /// A subagent's session is "<parent session>/<subagent id>".
     pub fn is_subagent(&self) -> bool {
         self.session.contains('/')
+    }
+
+    /// A subagent's label: "claude · shop #1 ↳ Explore 2", the second of its session's by that role.
+    pub fn team_label(&self, lead: &str, n: usize, of: usize) -> String {
+        let role = self.name.rsplit(" · ").next().unwrap_or(&self.name);
+        format!("{lead} ↳ {role}{}", if of > 1 { format!(" {n}") } else { String::new() })
     }
 
     /// The top-level session this agent belongs to (itself, or its parent's).
@@ -417,8 +431,78 @@ pub struct Task {
     pub resources: Vec<String>,
     pub created: Ms,
     pub updated: Ms,
+    /// the last note an agent or the human left
     #[serde(default)]
     pub note: Option<String>,
+    /// every note with who left it and when, the oldest first
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<TaskNote>,
+    /// who held it last, while nobody does
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_by: Option<String>,
+    /// when it last changed hands: its holder's lease runs from here, not from others' notes
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<Ms>,
+}
+
+/// What an update changes of a task's text; the rest stays.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TaskEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Vec<String>>,
+}
+
+/// A note on a task. State leaves some too (`by` is `system`): why the task is open again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TaskNote {
+    pub by: String,
+    pub ts: Ms,
+    pub text: String,
+}
+
+impl TaskNote {
+    /// State's own words, not an agent's or the human's.
+    pub fn is_states(&self) -> bool {
+        self.by == "system" || self.by == "reactor"
+    }
+}
+
+/// How many notes a task keeps (the log keeps them all).
+const TASK_NOTES: usize = 50;
+
+impl Task {
+    /// A note stays beside the ones before it: whoever takes the task next needs them all. One of
+    /// State's own never replaces `note`, and is the first to go when there are too many.
+    fn add_note(&mut self, by: &str, ts: Ms, text: &str) {
+        let n = TaskNote { by: by.to_string(), ts, text: text.to_string() };
+        if !n.is_states() {
+            self.note = Some(n.text.clone());
+        }
+        self.notes.push(n);
+        if self.notes.len() > TASK_NOTES {
+            let i = self.notes.iter().position(|n| n.is_states()).unwrap_or(0);
+            self.notes.remove(i);
+        }
+    }
+
+    fn take(&mut self, e: &TaskEdit) {
+        let TaskEdit { title, detail, deps, resources } = e.clone();
+        self.title = title.unwrap_or(std::mem::take(&mut self.title));
+        self.detail = detail.unwrap_or(std::mem::take(&mut self.detail));
+        self.deps = deps.unwrap_or(std::mem::take(&mut self.deps));
+        self.resources = resources.unwrap_or(std::mem::take(&mut self.resources));
+    }
+
+    /// Who holds the task, or is meant to do it.
+    pub fn holder(&self) -> Option<&str> {
+        self.assignee.as_deref().filter(|a| !a.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -540,6 +624,20 @@ pub struct Worktree {
     /// the merge into `base`, tried without making it; None = not tried (yet)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<Trial>,
+    /// names the git repository on that machine: worktrees with the same one see each other's
+    /// branches, clones do not
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub store: String,
+    /// uncommitted files that `dirty` does not list: untracked ones no agent touched, past a limit
+    #[serde(default, skip_serializing_if = "none")]
+    pub more: u32,
+    /// it was removed: the row leaves the state (never set on a row of the state itself)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+}
+
+fn none(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What merging a worktree into its base would give, uncommitted work included.
@@ -606,6 +704,10 @@ pub struct Notification {
     /// Coalescing key: a second notification with the same key replaces the first instead of piling up.
     #[serde(default)]
     pub key: String,
+    /// "human" when the human (or the supervisor they run) said it: such news is shown first, as
+    /// theirs. None: State's own news, or another agent's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -639,8 +741,13 @@ pub struct State {
     /// resource -> worktree -> last known version (from agent touches)
     pub files: BTreeMap<String, BTreeMap<String, FileVer>>,
     pub notes: VecDeque<(Ms, String, Option<String>, String)>,
+    /// The latest contract change of a resource, kept so that agents who start depending on it
+    /// later (in any order) are still told; and those of other authors, copies and branches that
+    /// still stand. Read them all with `changes_of`.
     #[serde(default)]
     pub contract_changes: BTreeMap<String, ContractChange>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other_changes: BTreeMap<String, Vec<ContractChange>>,
     /// attention item id -> hidden until
     #[serde(default)]
     pub snoozed: BTreeMap<String, Ms>,
@@ -648,8 +755,8 @@ pub struct State {
     /// agents waiting for them. Not part of the persisted state.
     #[serde(skip)]
     pub released: BTreeMap<String, Claim>,
-    /// The unacknowledged notifications with a key, by (agent, key): a new notification replaces
-    /// them without a scan of every notification. Derived from `notifications`, so not persisted;
+    /// The unacknowledged notifications by (agent, key): what waits for an agent, and what a new
+    /// notification replaces, without a scan of every notification. Derived from `notifications`, so not persisted;
     /// built on first use after the state is made or loaded (`unacked_built`).
     #[serde(skip)]
     pub unacked: BTreeMap<(String, String), std::collections::BTreeSet<String>>,
@@ -663,6 +770,10 @@ pub struct State {
     pub open: BTreeMap<String, std::collections::BTreeSet<String>>,
     #[serde(skip)]
     pub open_built: bool,
+    /// The agents by name, in order of appearance: labels number those that share one, and every
+    /// line State writes has a label. Derived from `agents` and built with `open`.
+    #[serde(skip)]
+    pub named: BTreeMap<String, std::collections::BTreeSet<(Ms, String)>>,
 }
 
 /// `State::open`, from the conflicts.
@@ -674,18 +785,55 @@ fn open_by_key(conflicts: &BTreeMap<String, Conflict>) -> BTreeMap<String, std::
     out
 }
 
+/// `State::named`, from the agents.
+fn agents_by_name(agents: &BTreeMap<String, Agent>) -> BTreeMap<String, std::collections::BTreeSet<(Ms, String)>> {
+    let mut out: BTreeMap<String, std::collections::BTreeSet<(Ms, String)>> = BTreeMap::new();
+    for a in agents.values() {
+        out.entry(a.name.clone()).or_default().insert((a.first_seen, a.id.clone()));
+    }
+    out
+}
+
 /// `State::unacked`, from the notifications.
 fn unacked_by_key(notifications: &BTreeMap<String, Notification>) -> BTreeMap<(String, String), std::collections::BTreeSet<String>> {
     let mut out: BTreeMap<(String, String), std::collections::BTreeSet<String>> = BTreeMap::new();
-    for n in notifications.values().filter(|n| !n.key.is_empty() && !n.acked) {
+    for n in notifications.values().filter(|n| !n.acked) {
         out.entry((n.agent.clone(), n.key.clone())).or_default().insert(n.id.clone());
     }
     out
 }
 
+/// The sessions that ended and were last heard of before `before`. They stay in the state (who was
+/// here, and their numbers in labels); what they read, were told and quarrelled about goes with
+/// `Body::Forgotten`.
+fn over_since(agents: &BTreeMap<String, Agent>, before: Ms) -> std::collections::BTreeSet<String> {
+    agents.values().filter(|a| a.status == "ended" && a.last_seen < before).map(|a| a.id.clone()).collect()
+}
+
+/// Whether nobody has a use for a conflict any more: closed before `before`, or open since before
+/// it among sessions that are all over.
+fn conflict_over(c: &Conflict, over: &std::collections::BTreeSet<String>, before: Ms) -> bool {
+    if c.status != "open" {
+        return c.resolved_at.unwrap_or(c.created) < before;
+    }
+    c.created < before && !c.agents.is_empty() && c.agents.iter().all(|a| over.contains(a))
+}
+
+/// The edits an open problem that stays is about, by (session, resource): what tells whether it
+/// still stands, also when one of its sessions is over.
+fn still_open(conflicts: &BTreeMap<String, Conflict>, over: &std::collections::BTreeSet<String>, before: Ms) -> std::collections::BTreeSet<(String, String)> {
+    let open = conflicts.values().filter(|c| c.status == "open" && !conflict_over(c, over, before));
+    open.flat_map(|c| c.agents.iter().filter(|a| over.contains(*a)).flat_map(|a| c.resources.iter().map(|r| (a.clone(), r.clone())))).collect()
+}
+
 const MAX_COMMITS: usize = 300;
 const MAX_NOTES: usize = 100;
 const MAX_ACKED_NOTIFICATIONS: usize = 400;
+
+/// Whether a claim keeps others out: one on what git cannot merge, or an operator's.
+pub fn locks(c: &Claim) -> bool {
+    serial(&c.resource) || crate::reactor::is_operator(&c.agent)
+}
 
 /// Whether one writer at a time matters for this resource. Git merges source files line by line,
 /// so a lock on ordinary code only tells the others who works there; it never stops them. What
@@ -742,6 +890,52 @@ pub fn patterns_overlap(a: &str, b: &str) -> bool {
     }
 }
 
+/// A migration by the number in its name: `file:shop/migrations/0004_cents.sql` is
+/// (`file:shop/migrations`, `0004`, `0004_cents.sql`). The number may be all there is of it
+/// (`migrations/0004`, claimed before the file exists), and the name a folder with the migration
+/// in it (Prisma, Diesel).
+pub fn migration(resource: &str) -> Option<(&str, &str, &str)> {
+    let mut at = resource.rfind("/migrations/")? + "/migrations/".len();
+    loop {
+        let name = resource[at..].split('/').next().unwrap_or("");
+        let end = at + name.len();
+        // a folder inside: Alembic's versions/, one per year
+        if end < resource.len() && (name == "versions" || name.bytes().all(|b| b.is_ascii_digit())) {
+            at = end + 1;
+            continue;
+        }
+        let len = migration_number(name.as_bytes());
+        return (len > 0 && (len == name.len() || name[len..].starts_with(['_', '-', '.']))).then(|| (&resource[..at - 1], &name[..len], name));
+    }
+}
+
+/// How much of a migration's name is its number: a counter or a timestamp. A date alone is none,
+/// since a day may have several migrations.
+fn migration_number(name: &[u8]) -> usize {
+    let digits = |from: usize| name[from.min(name.len())..].iter().take_while(|b| b.is_ascii_digit()).count();
+    let sep = |i: usize| matches!(name.get(i), Some(b'-' | b'_'));
+    match digits(0) {
+        4 if sep(4) && digits(5) == 2 && sep(7) && digits(8) == 2 => if sep(10) && digits(11) >= 4 { 11 + digits(11) } else { 0 },
+        8 => 0,
+        n => n,
+    }
+}
+
+/// What a lock on `resource` is compared by. One number is one migration, whatever the file is
+/// called: git keeps both files of two agents and the numbers collide on main, so a migration
+/// goes by its folder and number. Everything else goes by its name.
+pub fn lock_key(resource: &str) -> &str {
+    match migration(resource) {
+        Some((dir, num, _)) => &resource[..dir.len() + 1 + num.len()],
+        None => resource,
+    }
+}
+
+/// `claim_covers` as locks mean it (`lock_key`).
+pub fn lock_covers(pattern: &str, resource: &str) -> bool {
+    claim_covers(lock_key(pattern), lock_key(resource))
+}
+
 /// `agent`'s session family as one string (`State::family_key`), from the agents State knows:
 /// `families::known` for an agent State knows, `families::stranger` for one it doesn't.
 pub fn family_key(agents: &BTreeMap<String, Agent>, agent: &str) -> String {
@@ -757,10 +951,12 @@ impl State {
         let ts = ev.ts;
         if !self.open_built {
             self.open = open_by_key(&self.conflicts);
+            self.named = agents_by_name(&self.agents);
             self.open_built = true;
         }
         match &ev.body {
             Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch } => {
+                let before = self.agents.get(agent).map(|a| (a.name.clone(), a.first_seen));
                 let a = self.agents.entry(agent.clone()).or_insert_with(|| Agent {
                     id: agent.clone(),
                     first_seen: ts,
@@ -777,6 +973,12 @@ impl State {
                 a.last_seen = ts;
                 if a.status != "ended" {
                     a.status = "active".into();
+                }
+                if before.as_ref().map(|(n, _)| n) != Some(name) {
+                    if let Some((old, first)) = before {
+                        self.named.entry(old).or_default().remove(&(first, agent.clone()));
+                    }
+                    self.named.entry(name.clone()).or_default().insert((a.first_seen, agent.clone()));
                 }
                 if let Some(wt) = worktree {
                     if let Some(w) = self.worktrees.get_mut(wt) {
@@ -810,6 +1012,17 @@ impl State {
                     a.last_seen = ts;
                 }
             }
+            Body::Asked { agent, text } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    if a.asked.last() != Some(text) {
+                        a.asked.push(text.clone());
+                    }
+                    if a.asked.len() > 3 {
+                        a.asked.remove(1);
+                    }
+                    a.last_seen = ts;
+                }
+            }
             Body::Touched { agent, resource, action, worktree, file, via } => {
                 let t = self.touches.entry(resource.clone()).or_default().entry(agent.clone()).or_default();
                 if via == "sync" {
@@ -830,6 +1043,10 @@ impl State {
                     let keep = if f.exports.is_empty() && f.contract == slot.contract { std::mem::take(&mut slot.exports) } else { f.exports.clone() };
                     *slot = FileVer { hash: f.hash.clone(), contract: f.contract.clone(), exports: keep };
                 }
+                // a copy that is gone, or that got another name, is no version of the file
+                if let (true, Some(wt), Some(m)) = (action == "delete", worktree, self.files.get_mut(resource)) {
+                    m.remove(wt);
+                }
                 if let Some(a) = self.agents.get_mut(agent) {
                     a.last_seen = ts;
                 }
@@ -840,20 +1057,15 @@ impl State {
                     f.contract = contract.clone();
                     f.exports = exports.clone();
                 }
-                let prev = self.contract_changes.remove(resource);
-                // a follow-up edit by the same agent extends the change: who heard of it is not told
-                // again, unless they heard it asked nothing of them and now it does
-                let mut notified = std::collections::BTreeSet::new();
-                if let Some(p) = prev {
-                    let now_asks = crate::contracts::asks_nothing(&p.removed, &p.added) && !crate::contracts::asks_nothing(removed, added);
-                    if p.agent == *agent && p.worktree == *worktree && !now_asks {
-                        notified = p.notified;
-                    }
+                let mut all = self.other_changes.remove(resource).unwrap_or_default();
+                all.extend(self.contract_changes.remove(resource));
+                let branch = worktree.as_ref().and_then(|w| self.worktrees.get(w)).map(|w| w.branch.clone()).unwrap_or_default();
+                let edit = crate::changes::Edit { agent, worktree, branch: &branch, ts, seq: ev.seq, removed, added, contract, exports };
+                let (change, others) = crate::changes::record(all, &edit);
+                self.contract_changes.insert(resource.clone(), change);
+                if !others.is_empty() {
+                    self.other_changes.insert(resource.clone(), others);
                 }
-                self.contract_changes.insert(
-                    resource.clone(),
-                    ContractChange { agent: agent.clone(), worktree: worktree.clone(), ts, seq: ev.seq, removed: removed.clone(), added: added.clone(), contract: contract.clone(), exports: exports.clone(), notified },
-                );
             }
             Body::ClaimAcquired { claim } => {
                 let agents = &self.agents;
@@ -877,18 +1089,30 @@ impl State {
                 self.claims.wait(claim, agent, ts);
             }
             Body::TaskCreated { task } => {
-                self.tasks.insert(task.id.clone(), task.clone());
+                let mut t = task.clone();
+                t.taken = t.holder().map(|_| ts);
+                if let Some(n) = &task.note {
+                    t.add_note(&task.created_by, ts, n);
+                }
+                self.tasks.insert(t.id.clone(), t);
             }
-            Body::TaskChanged { id, status, assignee, note, .. } => {
+            Body::TaskChanged { id, status, assignee, note, edit, by } => {
                 if let Some(t) = self.tasks.get_mut(id) {
+                    if assignee.is_some() || status.as_deref() == Some("claimed") {
+                        t.taken = Some(ts);
+                    }
                     if let Some(s) = status {
                         t.status = s.clone();
                     }
                     if let Some(a) = assignee {
+                        t.left_by = if a.is_empty() { t.assignee.take().or(t.left_by.take()) } else { None };
                         t.assignee = if a.is_empty() { None } else { Some(a.clone()) };
                     }
-                    if note.is_some() {
-                        t.note = note.clone();
+                    if let Some(n) = note {
+                        t.add_note(by, ts, n);
+                    }
+                    if let Some(e) = edit {
+                        t.take(e);
                     }
                     t.updated = ts;
                 }
@@ -937,6 +1161,13 @@ impl State {
                     self.edges.push(edge.clone());
                 }
             }
+            Body::WorktreeState { wt } if wt.gone => {
+                self.worktrees.remove(&wt.path);
+                self.files.retain(|_, by| {
+                    by.remove(&wt.path);
+                    !by.is_empty()
+                });
+            }
             Body::WorktreeState { wt } => {
                 let mut w = wt.clone();
                 if w.agent.is_none() {
@@ -945,9 +1176,14 @@ impl State {
                 self.worktrees.insert(wt.path.clone(), w);
             }
             Body::Commit { commit } => {
-                if !self.commits.iter().any(|c| c.sha == commit.sha) {
-                    self.commits.push_front(commit.clone());
-                    self.commits.truncate(MAX_COMMITS);
+                match self.commits.iter_mut().find(|c| c.sha == commit.sha) {
+                    // a clone that pulled it told of it first; the one that made it knows by whom
+                    Some(c) if c.agent.is_none() => *c = commit.clone(),
+                    Some(_) => {}
+                    None => {
+                        self.commits.push_front(commit.clone());
+                        self.commits.truncate(MAX_COMMITS);
+                    }
                 }
             }
             Body::ConflictOpened { conflict } => {
@@ -1019,8 +1255,13 @@ impl State {
                     }
                 }
                 if n.kind == "contract_changed" {
-                    if let Some(cc) = n.refs.first().and_then(|r| self.contract_changes.get_mut(r)) {
-                        cc.notified.insert(n.agent.clone());
+                    if let Some(r) = n.refs.first() {
+                        // the change this news is about; a key of an older build names none
+                        let other = self.other_changes.get_mut(r).and_then(|all| all.iter_mut().find(|c| c.key(r) == n.key));
+                        if let Some(cc) = other.or(self.contract_changes.get_mut(r)) {
+                            cc.notified.insert(n.agent.clone());
+                            cc.told.insert(n.agent.clone(), cc.seq);
+                        }
                     }
                 }
                 // a withdrawal only takes back what was not delivered yet
@@ -1030,18 +1271,28 @@ impl State {
                             ids.remove(&old.id);
                         }
                     }
-                    if !n.key.is_empty() && !n.acked {
+                    if !n.acked {
                         self.unacked.entry((n.agent.clone(), n.key.clone())).or_default().insert(n.id.clone());
                     }
                 }
             }
-            Body::Acked { ids, .. } => {
+            Body::Acked { agent, ids } => {
+                // nothing heard, only a step taken: a sign of life
+                if let Some(a) = self.agents.get_mut(agent).filter(|_| ids.is_empty()) {
+                    a.last_seen = a.last_seen.max(ts);
+                }
                 if !self.unacked_built {
                     self.unacked = unacked_by_key(&self.notifications);
                     self.unacked_built = true;
                 }
                 for id in ids {
                     if let Some(n) = self.notifications.get_mut(id) {
+                        if let Some(r) = n.refs.first().filter(|_| n.kind == "contract_changed" && !n.acked) {
+                            let changes = self.contract_changes.get_mut(r).into_iter().chain(self.other_changes.get_mut(r).into_iter().flatten());
+                            for cc in changes.filter(|c| c.key(r) == n.key) {
+                                cc.heard.extend(cc.told.get(&n.agent).map(|t| (n.agent.clone(), *t)));
+                            }
+                        }
                         n.acked = true;
                         if let Some(ids) = self.unacked.get_mut(&(n.agent.clone(), n.key.clone())) {
                             ids.remove(id);
@@ -1056,11 +1307,33 @@ impl State {
                     }
                 }
             }
+            Body::Forgotten { before } => {
+                let over = over_since(&self.agents, *before);
+                self.conflicts.retain(|_, c| !conflict_over(c, &over, *before));
+                self.notifications.retain(|_, n| !(n.created < *before && over.contains(&n.agent)));
+                let kept = still_open(&self.conflicts, &over, *before);
+                self.touches.retain(|r, by| {
+                    by.retain(|a, _| !over.contains(a) || kept.contains(&(a.clone(), r.clone())));
+                    !by.is_empty()
+                });
+                self.unacked = unacked_by_key(&self.notifications);
+                self.unacked_built = true;
+                self.open = open_by_key(&self.conflicts);
+            }
             Body::Note { from, to, text } => {
                 self.notes.push_front((ts, from.clone(), to.clone(), text.clone()));
                 self.notes.truncate(MAX_NOTES);
             }
         }
+    }
+
+    /// Whether `Body::Forgotten { before }` would find anything.
+    pub fn has_past(&self, before: Ms) -> bool {
+        let over = over_since(&self.agents, before);
+        let kept = still_open(&self.conflicts, &over, before);
+        self.conflicts.values().any(|c| conflict_over(c, &over, before))
+            || self.notifications.values().any(|n| n.created < before && over.contains(&n.agent))
+            || self.touches.iter().any(|(r, by)| by.keys().any(|a| over.contains(a) && !kept.contains(&(a.clone(), r.clone()))))
     }
 
     pub fn active_agents(&self) -> impl Iterator<Item = &Agent> {
@@ -1085,7 +1358,12 @@ impl State {
         self.unacked = unacked_by_key(&self.notifications);
         self.unacked_built = true;
         self.open = open_by_key(&self.conflicts);
+        self.named = agents_by_name(&self.agents);
         self.open_built = true;
+        // a task from before notes were a list has one, and nobody knows whose
+        for t in self.tasks.values_mut().filter(|t| t.notes.is_empty()) {
+            t.notes.extend(t.note.iter().map(|n| TaskNote { by: "someone".into(), ts: t.updated, text: n.clone() }));
+        }
     }
 
     /// A session and its own subagents: one task, one working copy, one set of locks. Two agents
@@ -1105,7 +1383,9 @@ impl State {
     /// general decision, a shared test database) it concerns everyone.
     pub fn concerns<'a>(&self, repo: &str, resources: impl IntoIterator<Item = &'a String>, agents: impl IntoIterator<Item = &'a String>) -> bool {
         let mut known = false;
-        let files = resources.into_iter().filter_map(|r| r.strip_prefix("file:").and_then(|x| x.split('/').next()).map(str::to_string));
+        // (a name no repository has: a path written down before State knew the repository)
+        let has = |r: &str| r == repo || self.agents.values().any(|a| a.repo.as_deref() == Some(r)) || self.worktrees.values().any(|w| w.repo == r);
+        let files = resources.into_iter().filter_map(|r| r.strip_prefix("file:").and_then(|x| x.split('/').next()).filter(|r| has(r)).map(str::to_string));
         let people = agents.into_iter().filter_map(|a| self.agents.get(a).and_then(|a| a.repo.clone()));
         for r in files.chain(people) {
             if r == repo {
@@ -1137,10 +1417,15 @@ impl State {
         let operator = |id: &str| id == "human" || id.starts_with("human ") || id.starts_with("supervisor");
         self.claims
             .values()
-            .filter(|c| c.expires > now && crate::model::claim_covers(&c.resource, res) && lock_binds(c, res) && !mine(&c.agent))
+            .filter(|c| c.expires > now && lock_covers(&c.resource, res) && lock_binds(c, res) && !mine(&c.agent))
             .filter(|c| operator(&c.agent) || self.agents.get(&c.agent).map(|a| a.status != "ended").unwrap_or(false))
             // a freeze first: it is never negotiable
             .min_by_key(|c| (!operator(&c.agent), c.created))
+    }
+
+    /// The session a subagent works for, if State knows it.
+    pub fn lead_of(&self, a: &Agent) -> Option<&Agent> {
+        a.is_subagent().then(|| self.agents.get(&crate::hooks::agent_id(&a.kind, a.family()))).flatten()
     }
 
     pub fn agent_label(&self, id: &str) -> String {
@@ -1158,17 +1443,32 @@ impl State {
                 "human" => "the human".into(),
                 "supervisor" => "the supervisor".into(),
                 x if x.starts_with("human via ") => format!("the human ({})", &x[6..]),
-                x => x.to_string(),
+                x => crate::words::name(x, 120),
             };
         };
+        // a subagent goes by its session's name: whose team it is on is what others need to know
+        if let Some(lead) = self.lead_of(a) {
+            let same: Vec<&Agent> = self.namesakes(a).into_iter().filter(|o| o.is_subagent() && o.kind == a.kind && o.family() == a.family()).collect();
+            let n = same.iter().position(|o| o.id == a.id).unwrap_or(0) + 1;
+            return a.team_label(&self.agent_label_bare(&lead.id), n, same.len());
+        }
         // sessions of the same tool in the same worktree share a name: number them
-        let mut same: Vec<&Agent> = self.agents.values().filter(|o| o.name == a.name).collect();
+        let same = self.namesakes(a);
         if same.len() < 2 {
             return a.name.clone();
         }
-        same.sort_by_key(|o| o.first_seen);
         let n = same.iter().position(|o| o.id == a.id).unwrap_or(0) + 1;
         format!("{} #{n}", a.name)
+    }
+
+    /// The agents that share `a`'s name, itself included, in order of appearance.
+    fn namesakes(&self, a: &Agent) -> Vec<&Agent> {
+        if self.open_built {
+            return self.named.get(&a.name).into_iter().flatten().filter_map(|(_, id)| self.agents.get(id)).collect();
+        }
+        let mut same: Vec<&Agent> = self.agents.values().filter(|o| o.name == a.name).collect();
+        same.sort_by_key(|o| (o.first_seen, &o.id));
+        same
     }
 
     pub fn open_conflict_by_key(&self, key: &str) -> Option<&Conflict> {
@@ -1178,14 +1478,38 @@ impl State {
         self.open.get(key).and_then(|ids| ids.first()).and_then(|id| self.conflicts.get(id))
     }
 
+    /// The changes to the public API of `resource` that still count, the latest first.
+    pub fn changes_of(&self, resource: &str) -> impl Iterator<Item = &ContractChange> + Clone {
+        self.contract_changes.get(resource).into_iter().chain(self.other_changes.get(resource).into_iter().flatten())
+    }
+
+    /// What `agent` has not seen yet under this coalescing key.
+    pub fn undelivered(&self, agent: &str, key: &str) -> Option<&Notification> {
+        if !self.unacked_built {
+            return self.notifications.values().find(|n| !n.acked && n.agent == agent && n.key == key);
+        }
+        self.unacked.get(&(agent.to_string(), key.to_string())).and_then(|ids| ids.first()).and_then(|id| self.notifications.get(id))
+    }
+
     pub fn pending_for(&self, agent: &str) -> Vec<&Notification> {
-        let mut v: Vec<&Notification> = self.notifications.values().filter(|n| n.agent == agent && !n.acked).collect();
+        let mut v: Vec<&Notification> = if self.unacked_built {
+            self.unacked.range((agent.to_string(), String::new())..).take_while(|((a, _), _)| a == agent).flat_map(|(_, ids)| ids).filter_map(|id| self.notifications.get(id)).collect()
+        } else {
+            self.notifications.values().filter(|n| n.agent == agent && !n.acked).collect()
+        };
         let rank = |s: &str| match s {
             "high" => 0,
             "warn" => 1,
             _ => 2,
         };
-        v.sort_by_key(|n| (rank(&n.severity), std::cmp::Reverse(n.created)));
+        // the human's words before everything else. Then by urgency; within it State's own news
+        // comes newest first (the latest about a file is the one that counts) and before other
+        // agents' messages, which come in the order they were sent: however many one agent
+        // sends, they hide neither the human's word nor a changed API
+        v.sort_by_key(|&n| {
+            let message = n.kind == "directive";
+            (n.from.is_none(), rank(&n.severity), message, if message { n.created } else { -n.created }, n.id.len(), n.id.as_str())
+        });
         v
     }
 }

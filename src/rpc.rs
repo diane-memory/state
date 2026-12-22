@@ -3,31 +3,38 @@
 //! writer: checks and the append happen under one lock via `commit_if`.
 
 pub use crate::callers::caller;
-use crate::engine::{short, Engine};
+use crate::engine::{bare, short, Engine};
 use crate::hooks;
 use crate::index::{file_res, Dependent};
-use crate::memory;
+use crate::knowledge::{self, anchor_now};
 use crate::model::*;
-use crate::reactor::clip;
+use crate::reactor::because;
+use crate::words::{line, name, quote, quote_to};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
-type R = Result<Value, String>;
+pub(crate) type R = Result<Value, String>;
 
-fn ps<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
+pub(crate) fn ps<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
 }
-fn req<'a>(p: &'a Value, k: &str) -> Result<&'a str, String> {
+pub(crate) fn req<'a>(p: &'a Value, k: &str) -> Result<&'a str, String> {
     ps(p, k).ok_or_else(|| format!("missing '{k}'"))
 }
-fn list(p: &Value, k: &str) -> Vec<String> {
+pub(crate) fn list(p: &Value, k: &str) -> Vec<String> {
     match p.get(k) {
         Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect(),
         Some(Value::String(s)) if !s.is_empty() => s.split(',').map(|x| x.trim().to_string()).filter(|s| !s.is_empty()).collect(),
         _ => vec![],
     }
+}
+
+/// The agent a view is asked about: `about` when it is given (MCP: there `agent` is the caller),
+/// `""` for all of them, else `agent`.
+fn about(p: &Value) -> Option<&str> {
+    ps(p, if p.get("about").is_some() { "about" } else { "agent" })
 }
 
 /// Turn a user-facing resource reference into a resource id. Paths are resolved against the
@@ -60,8 +67,39 @@ pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
     file_res(&repo, rel.trim_start_matches("./"))
 }
 
-fn res_list(engine: &Engine, agent: &str, p: &Value, k: &str) -> Vec<String> {
-    list(p, k).iter().map(|r| resolve_res(engine, agent, r)).collect()
+pub(crate) fn res_list(engine: &Engine, agent: &str, p: &Value, k: &str) -> Vec<String> {
+    // a human writes a backlog from the project's folder, often before any agent has worked there
+    let homeless = || engine.read(|s| s.agents.get(agent).map(|a| a.repo.is_none())).unwrap_or(crate::reactor::is_operator(agent));
+    let list = list(p, k);
+    let info = ps(p, "cwd").filter(|_| list.iter().any(|r| !r.contains(':')) && homeless()).and_then(|c| engine.git_info(c));
+    let named = |r: &String| info.as_ref().filter(|_| !r.contains(':')).and_then(|i| crate::git::rel_path(i, r.trim_end_matches('*'), ps(p, "cwd").unwrap_or("")).map(|rel| file_res(&i.repo, &rel) + if r.ends_with('*') { "*" } else { "" }));
+    list.iter().map(|r| named(r).unwrap_or_else(|| resolve_res(engine, agent, r))).collect()
+}
+
+/// The paths and ids a call names are shown to everyone they concern, as names and not as
+/// someone's words: what could not be one is refused.
+fn names_only(method: &str, p: &Value) -> Result<(), String> {
+    const MAX: usize = 1_000;
+    let edge: &[&str] = if method.starts_with("edge.") { &["from", "to"] } else { &[] };
+    for r in ["resources", "anchors", "scope"].iter().chain(edge).flat_map(|k| list(p, k)) {
+        if r.chars().count() > MAX || r.contains(|c: char| c.is_control() || c == '"' || c == '\u{2028}' || c == '\u{2029}') {
+            return Err(format!("{} is not a path or an id: one line without quotes, at most {MAX} characters", quote_to(&r, 60)));
+        }
+    }
+    Ok(())
+}
+
+/// The kind of a problem or of a link: State shows it as its own word, so it is one.
+fn a_word(s: &str, what: &str) -> Result<String, String> {
+    let plain = !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/'));
+    if plain && s.split('_').count() <= 4 { Ok(s.to_string()) } else { Err(format!("{what} is a short word such as depends_on, not {}", quote_to(s, 60))) }
+}
+
+fn one_of(p: &Value, k: &str, all: &[&str]) -> Result<(), String> {
+    match ps(p, k) {
+        Some(v) if !all.contains(&v) => Err(format!("{k} is one of {}, not {}", all.join(", "), quote_to(v, 60))),
+        _ => Ok(()),
+    }
 }
 
 /// Operations that must not be acknowledged before the log holds them.
@@ -86,11 +124,32 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     if kind != "human" && kind != "supervisor" && ps(p, "agent").is_none() && ps(p, "by").is_none() {
         q["agent"] = json!(caller(engine, p)?);
     }
-    // a process number means something on this machine only
+    // process numbers and steps mean something on this machine only
     if let Some(o) = q.as_object_mut() {
-        o.remove("process");
+        for k in ["process", "ancestors", "tool_use"] {
+            o.remove(k);
+        }
     }
-    f.rpc(method, q)
+    // an agent the cloud has not heard of yet: its registration goes first
+    if let Some(a) = ps(&q, "agent") {
+        if !engine.read(|s| s.agents.get(a).map(|x| x.status != "ended").unwrap_or(false)) {
+            f.settle(std::time::Duration::from_secs(2));
+        }
+    }
+    f.decide(method, q)
+}
+
+/// What git says in a worktree of the shared state. A failure is the caller's to hear: an empty
+/// answer would read as "nothing on this branch".
+fn branch_git(engine: &Engine, wt: &str, args: &[&str]) -> Result<String, String> {
+    if !engine.here(wt) {
+        return Err(format!("{wt} is on another machine: ask there, or use state_branch"));
+    }
+    let o = crate::git::command(&engine.real(wt)).args(args).output().map_err(|e| format!("cannot run git: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("git {} in {wt}: {}", args[0], String::from_utf8_lossy(&o.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).to_string())
 }
 
 pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
@@ -100,11 +159,26 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     if FORWARD.contains(&method) {
         let f = engine.follower.lock().unwrap().clone();
         if let Some(f) = f {
-            // the cloud decides; the registration goes ahead so the cloud knows the agent
+            // the cloud decides
             return forward(engine, &f, method, p);
         }
     }
-    let r = engine.with_staged_callers(|| call_inner(engine, method, p))?;
+    // the same call again (its first answer never arrived, or is still being worked on): the first
+    // answer, done once
+    let slot = ps(p, "call_id").filter(|_| FORWARD.contains(&method)).map(|k| {
+        let (now, answered) = (now_ms(), &mut engine.live.lock().unwrap().answered);
+        answered.retain(|_, (at, _)| now - *at < 10 * 60_000);
+        answered.entry(format!("{method} {k}")).or_insert_with(|| (now, Default::default())).1.clone()
+    });
+    let mut first = slot.as_ref().map(|s| s.lock().unwrap());
+    let r = match first.as_deref().cloned().flatten() {
+        Some(r) => r,
+        None => engine.with_staged_callers(|| call_inner(engine, method, p))?,
+    };
+    if let Some(f) = first.as_deref_mut() {
+        *f = Some(r.clone());
+    }
+    drop(first);
     if DURABLE.contains(&method) && !engine.wait_durable(engine.version(), 3_000) {
         return Err("decided, but storage did not confirm it in time — treat it as not done and retry".into());
     }
@@ -113,12 +187,13 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
 
 fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     engine.metrics.rpc.fetch_add(1, Relaxed);
+    names_only(method, p)?;
     match method {
         "state.snapshot" => Ok(crate::view::snapshot(engine)),
         // the raw log, for edge replicas
         "log.snapshot" => {
             engine.wait_durable(engine.version(), 3_000);
-            Ok(engine.read(|s| json!({"state": s, "version": s.version, "boot": engine.started})))
+            Ok(engine.survey(|s| json!({"state": s, "version": s.version, "boot": engine.started, "now": now_ms()})))
         }
         // `state up`: index every worktree of the repository here and show what State sees
         "debug.hooks" => Ok(json!(engine.live.lock().unwrap().shapes.iter().cloned().collect::<Vec<_>>())),
@@ -137,6 +212,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                     if !bodies.is_empty() {
                         let _ = engine.commit("git", None, bodies);
                     }
+                    // on the dashboard's Branches page before any agent comes
+                    engine.request_scan(&i.toplevel);
                     wts.push(json!({"branch": i.branch, "path": i.toplevel}));
                 }
             }
@@ -149,10 +226,10 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                     links += 1;
                     if let Some(api) = d.via.strip_prefix("calls ") {
                         if examples.len() < 3 && d.resource.starts_with("file:") {
-                            examples.push(json!([short(r), api, short(&d.resource)]));
+                            examples.push(json!([bare(r), api, bare(&d.resource)]));
                         }
                     } else if imports.len() < 3 && d.resource.starts_with("file:") {
-                        imports.push(json!([short(r), "imports", short(&d.resource)]));
+                        imports.push(json!([bare(r), "imports", bare(&d.resource)]));
                     }
                 }
             }
@@ -163,13 +240,16 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "log.after" => {
             let since = p.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
             let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(2000).min(10_000) as usize;
-            // only what the log holds: a replica must never get ahead of what survives a restart
+            // what the caller just did is in the answer: a remote log confirms it within milliseconds.
+            // Then only what the log holds: a replica must never get ahead of what survives a restart
+            engine.wait_durable(engine.version(), 3_000);
             let durable = engine.durable_seq();
             let evs = engine.history_after(since, limit);
             Ok(json!({
                 "events": evs.iter().filter(|e| e.seq <= durable).map(|e| serde_json::to_value(&**e).unwrap_or_default()).collect::<Vec<_>>(),
                 "version": durable,
                 "boot": engine.started,
+                "now": now_ms(),
             }))
         }
         // blocking long-poll for in-process callers (remote MCP); HTTP clients get the async one
@@ -180,12 +260,11 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             while engine.durable_seq() <= since && std::time::Instant::now() < until {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            let c = changes(engine, &json!({"agent": p.get("agent"), "kind": p.get("kind"), "cwd": p.get("cwd"), "process": p.get("process"), "since": since}))?;
+            let c = changes(engine, p)?;
             Ok(json!({"version": engine.durable_seq(), "changes": c["changes"], "total": c["total"], "attention": crate::view::attention(engine).len()}))
         }
         "state.graph" => {
-            let idx = engine.index.read().unwrap();
-            Ok(engine.read(|s| crate::view::graph(&idx, s)))
+            Ok(engine.survey(|s| crate::view::graph(&engine.index, s)))
         }
         "state.overview" => overview(engine, p),
         "state.changes" => changes(engine, p),
@@ -209,138 +288,24 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         }
         "state.value" => Ok(crate::view::value(engine, p.get("days").and_then(|v| v.as_f64()).unwrap_or(7.0))),
         "agent.whoami" => Ok(json!({"agent": caller(engine, p)?})),
-        "agents.list" => Ok(engine.read(|s| json!(s.agents.values().collect::<Vec<_>>()))),
+        "agents.list" => Ok(engine.survey(|s| json!(s.agents.values().collect::<Vec<_>>()))),
         "intent.set" => {
             let agent = caller(engine, p)?;
             let text = req(p, "text")?.to_string();
             let resources = res_list(engine, &agent, p, "resources");
-            engine.commit(&agent, None, vec![Body::Intention { agent: agent.clone(), text, resources, source: "declared".into(), plan: vec![] }])?;
-            Ok(json!({"ok": true, "notes": pending_text(engine, &agent)}))
+            engine.commit(&agent, None, vec![Body::Intention { agent: agent.clone(), text, resources: resources.clone(), source: "declared".into(), plan: vec![] }])?;
+            Ok(json!({"ok": true, "notes": pending_text(engine, &agent), "about": knowledge::about(engine, &agent, &resources)}))
         }
         "claim.acquire" => claim_acquire(engine, p),
         "claim.release" => claim_release(engine, p),
-        "task.create" => {
-            let agent = caller(engine, p)?;
-            let deps = list(p, "deps");
-            let blocked = engine.read(|s| deps.iter().any(|d| s.tasks.get(d).map(|t| t.status != "done").unwrap_or(false)));
-            let task = Task {
-                id: String::new(),
-                title: req(p, "title")?.to_string(),
-                detail: ps(p, "detail").unwrap_or("").to_string(),
-                status: if blocked { "blocked".into() } else if ps(p, "assignee").is_some() { "claimed".into() } else { "open".into() },
-                assignee: ps(p, "assignee").map(|s| s.to_string()),
-                created_by: agent.clone(),
-                deps,
-                resources: res_list(engine, &agent, p, "resources"),
-                created: now_ms(),
-                updated: now_ms(),
-                note: None,
-            };
-            let c = engine.commit(&agent, ps(p, "idem").map(|s| s.to_string()), vec![Body::TaskCreated { task }])?;
-            Ok(json!({"id": c.first_id("task"), "duplicate": c.duplicate}))
-        }
-        "task.claim" => task_claim(engine, p),
-        "task.text" => {
-            let me = caller(engine, p).unwrap_or_default();
-            let text = task_text(engine, &me);
-            // the same list again: say so in one line instead of repeating it into the context
-            let h = { use std::hash::{Hash, Hasher}; let mut x = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut x); x.finish() };
-            let now = now_ms();
-            let mut live = engine.live.lock().unwrap();
-            let same = live.listed.get(&me).map(|(lh, at)| *lh == h && now - at < 10 * 60_000).unwrap_or(false);
-            if same {
-                return Ok(json!({"text": "The task list has not changed since you last listed it: same open tasks, same owners. To wait for a change, list again with wait_s."}));
-            }
-            live.listed.insert(me.clone(), (h, now));
-            Ok(json!({"text": text}))
-        }
-        "task.update" => {
-            let agent = caller(engine, p)?;
-            let id = req(p, "id")?.to_string();
-            let status = ps(p, "status").map(|s| s.to_string());
-            if let Some(st) = &status {
-                if !["open", "claimed", "done", "cancelled", "blocked"].contains(&st.as_str()) {
-                    return Err(format!("bad status {st}"));
-                }
-            }
-            // agents name each other by label ("claude · r3") or themselves ("me"): store the id,
-            // or the task belongs to nobody State can follow
-            let named = match ps(p, "assignee") {
-                _ if status.as_deref() == Some("open") => Some(String::new()),
-                None => None,
-                Some("") => Some(String::new()),
-                Some("me" | "self") => Some(agent.clone()),
-                Some(a) => Some(engine.read(|s| if s.agents.contains_key(a) || crate::reactor::is_operator(a) { Some(a.to_string()) } else { s.agents.keys().find(|k| s.agent_label(k) == a).cloned() }).ok_or_else(|| format!("no agent {a}: give an agent id from state_status, or \"me\""))?),
-            };
-            // decided and recorded in one step, so two agents can't both finish or take the task
-            let (mut why, mut freed) = (String::new(), 0);
-            let ev = engine.commit_if(&agent, |s| {
-                let Some(t) = s.tasks.get(&id) else {
-                    why = format!("no task {id}");
-                    return vec![];
-                };
-                let holder = t.assignee.clone().filter(|a| !a.is_empty());
-                // claiming without naming anyone claims for the caller, unless someone holds it
-                let assignee = match &named {
-                    None if status.as_deref() == Some("claimed") && holder.is_none() => Some(agent.clone()),
-                    n => n.clone(),
-                };
-                let asked = crate::tasks::Asked {
-                    status: &t.status,
-                    held: holder.is_some() && (t.status == "claimed" || t.status == "blocked"),
-                    mine: holder.as_ref().map(|h| s.same_family(h, &agent)).unwrap_or(false),
-                    created: s.same_family(&t.created_by, &agent),
-                    operator: crate::reactor::is_operator(&agent),
-                    ready: t.deps.iter().all(|d| s.tasks.get(d).map(|x| x.status == "done").unwrap_or(true)),
-                    to: status.as_deref(),
-                    names_holder: assignee.is_some(),
-                    held_after: match &assignee {
-                        Some(a) => !a.is_empty(),
-                        None => holder.is_some(),
-                    },
-                };
-                if !crate::tasks::allows(&asked) {
-                    let label = |a: &Option<String>| a.as_ref().map(|a| s.agent_label(a)).unwrap_or_else(|| "someone".into());
-                    why = if t.status == "done" && status.as_deref() == Some("done") {
-                        // a second "done" means two agents did the same work: say so
-                        engine.metrics.dup_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        format!("{id} is already done (by {}). Check that your change does not duplicate theirs before you push it.", label(&holder))
-                    } else if t.status == "done" {
-                        format!("{id} is done: a done task stays done. Create a new task for what is left.")
-                    } else if asked.held && !asked.mine && !asked.created && !asked.operator {
-                        format!("{id} is held by {}: only it, {}, the human or the supervisor can end it or give it to someone else. You can add a note.", label(&holder), s.agent_label(&t.created_by))
-                    } else if !asked.held_after {
-                        format!("a claimed task needs someone to hold it: give assignee \"me\" or an agent id")
-                    } else {
-                        let undone: Vec<&str> = t.deps.iter().filter(|d| s.tasks.get(*d).map(|x| x.status != "done").unwrap_or(false)).map(|d| d.as_str()).collect();
-                        format!("{id} is waiting on {}", undone.join(", "))
-                    };
-                    return vec![];
-                }
-                // a task that ends takes its locks with it: they were for this work, and carried
-                // into the agent's next task they keep others out of files it no longer needs
-                let ending = matches!(status.as_deref(), Some("done" | "open" | "cancelled"));
-                let release: Vec<Body> = match holder.as_ref().filter(|_| ending) {
-                    Some(holder) if !crate::reactor::is_operator(holder) && !s.tasks.values().any(|x| x.id != id && x.status == "claimed" && x.assignee.as_ref().map(|a| s.same_family(a, holder)).unwrap_or(false)) => {
-                        s.claims.values().filter(|c| c.lease_ms > 0 && s.same_family(&c.agent, holder)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: c.agent.clone(), reason: format!("task {id} {}", status.clone().unwrap_or_default()), resource: c.resource.clone() }).collect()
-                    }
-                    _ => vec![],
-                };
-                freed = release.len();
-                let mut bodies = vec![Body::TaskChanged { id: id.clone(), status: status.clone(), assignee, note: ps(p, "note").map(|s| s.to_string()), by: agent.clone() }];
-                bodies.extend(release);
-                bodies
-            })?;
-            if ev.is_empty() {
-                return Err(why);
-            }
-            Ok(if freed > 0 { json!({"ok": true, "locks_released": freed}) } else { json!({"ok": true}) })
-        }
-        "task.list" => Ok(engine.read(|s| {
-            let st = ps(p, "status");
-            json!(s.tasks.values().filter(|t| st.map(|x| t.status == x).unwrap_or(true)).collect::<Vec<_>>())
-        })),
-        "decision.record" => decision_record(engine, p),
+        "task.create" => crate::backlog::create(engine, p),
+        "task.claim" => crate::backlog::claim(engine, p),
+        "task.update" => crate::backlog::update(engine, p),
+        "task.get" => crate::backlog::get(engine, p),
+        "task.list" => crate::backlog::json_list(engine, p),
+        "task.text" => crate::backlog::text(engine, p),
+        "task.ready" => crate::backlog::ready(engine, p),
+        "decision.record" => knowledge::decide(engine, p),
         "decision.status" => {
             let agent = caller(engine, p)?;
             let id = req(p, "id")?.to_string();
@@ -358,10 +323,10 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let all = p.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
             json!(s.decisions.values().rev().filter(|d| all || d.status == "active").collect::<Vec<_>>())
         })),
-        "memory.remember" => remember(engine, p),
+        "memory.remember" => knowledge::remember(engine, p),
         // an MCP server's stdin closed: end the agent that exists only through that server
         "mcp.closed" => Ok(json!({"ended": crate::callers::closed(engine, p)?})),
-        "memory.recall" => recall(engine, p),
+        "memory.recall" => knowledge::recall(engine, p),
         "memory.status" => {
             let agent = caller(engine, p)?;
             let id = req(p, "id")?.to_string();
@@ -376,14 +341,16 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             } else {
                 None
             };
-            engine.commit(&agent, None, vec![Body::MemoryStatus { id, status, reason: ps(p, "reason").unwrap_or("manual").to_string(), anchors }])?;
+            // (why a note changed is State's text everywhere else, so here it says whose words it holds)
+            let reason = ps(p, "reason").map(|r| format!("{}: {}", engine.read(|s| s.agent_label(&agent)), quote(r))).unwrap_or("manual".into());
+            engine.commit(&agent, None, vec![Body::MemoryStatus { id, status, reason, anchors }])?;
             Ok(json!({"ok": true}))
         }
         "edge.add" | "edge.remove" => {
             let agent = caller(engine, p)?;
             let edge = Edge {
                 from: resolve_res(engine, &agent, req(p, "from")?),
-                rel: ps(p, "rel").unwrap_or("depends_on").to_string(),
+                rel: if method == "edge.add" { a_word(ps(p, "rel").unwrap_or("depends_on"), "rel")? } else { ps(p, "rel").unwrap_or("depends_on").to_string() },
                 to: resolve_res(engine, &agent, req(p, "to")?),
                 by: agent.clone(),
             };
@@ -393,9 +360,12 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "deps.of" => {
             let agent = caller(engine, p).unwrap_or_default();
             let res = resolve_res(engine, &agent, req(p, "resource")?);
+            // what the code shows, and what somebody declared (state_link)
+            let declared = |here: fn(&Edge) -> &String, there: fn(&Edge) -> &String| engine.read(|s| s.edges.iter().filter(|e| *here(e) == res).map(|e| json!({"resource": there(e), "via": e.rel, "by": s.agent_label(&e.by)})).collect::<Vec<_>>());
+            let (to, from) = (declared(|e| &e.from, |e| &e.to), declared(|e| &e.to, |e| &e.from));
             let idx = engine.index.read().unwrap();
-            let fmt = |v: BTreeSet<Dependent>| v.into_iter().map(|d| json!({"resource": d.resource, "via": d.via})).collect::<Vec<_>>();
-            Ok(json!({"resource": res, "depends_on": fmt(idx.dependencies(&res)), "dependents": fmt(idx.dependents(&res))}))
+            let fmt = |v: BTreeSet<Dependent>, more: Vec<Value>| v.into_iter().map(|d| json!({"resource": d.resource, "via": d.via})).chain(more).collect::<Vec<_>>();
+            Ok(json!({"resource": res, "depends_on": fmt(idx.dependencies(&res), to), "dependents": fmt(idx.dependents(&res), from)}))
         }
         "notify.list" => {
             let agent = caller(engine, p)?;
@@ -424,12 +394,10 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         }
         "conflict.open" => {
             let agent = caller(engine, p)?;
+            one_of(p, "severity", &["info", "warn", "high"])?;
             let refs = list(p, "refs");
-            let kind = ps(p, "conflict_kind").or_else(|| ps(p, "kind")).unwrap_or("issue").to_string();
+            let kind = a_word(ps(p, "conflict_kind").or_else(|| ps(p, "kind")).unwrap_or("issue"), "conflict_kind")?;
             let key = format!("manual:{kind}:{}", refs.join(","));
-            if let Some(c) = engine.read(|s| s.open_conflict_by_key(&key).map(|c| c.id.clone())) {
-                return Ok(json!({"id": c, "duplicate": true}));
-            }
             let mut agents = vec![agent.clone()];
             agents.extend(list(p, "agents"));
             let c = Conflict {
@@ -437,8 +405,9 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 key,
                 kind,
                 severity: ps(p, "severity").unwrap_or("warn").to_string(),
-                title: req(p, "title")?.to_string(),
-                detail: ps(p, "detail").unwrap_or("").to_string(),
+                // (a problem's text is State's everywhere else, so here it says whose words it holds)
+                title: quote(req(p, "title")?),
+                detail: ps(p, "detail").map(|d| quote_to(d, crate::words::MESSAGE)).unwrap_or_default(),
                 agents,
                 resources: res_list(engine, &agent, p, "resources"),
                 refs,
@@ -449,8 +418,16 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 resolved_at: None,
                 check: None,
             };
-            let ev = engine.commit(&agent, None, vec![Body::ConflictOpened { conflict: c }])?;
-            let id = ev.events.iter().find_map(|e| if let Body::ConflictOpened { conflict } = &e.body { Some(conflict.id.clone()) } else { None });
+            // looked up and opened in one step: two agents that report one problem at once open one
+            let mut dup = None;
+            let ev = engine.commit_if(&agent, |s| {
+                dup = s.open_conflict_by_key(&c.key).map(|c| c.id.clone());
+                if dup.is_some() { vec![] } else { vec![Body::ConflictOpened { conflict: c }] }
+            })?;
+            if let Some(id) = dup {
+                return Ok(json!({"id": id, "duplicate": true}));
+            }
+            let id = ev.iter().find_map(|e| if let Body::ConflictOpened { conflict } = &e.body { Some(conflict.id.clone()) } else { None });
             Ok(json!({"id": id}))
         }
         "note.send" => {
@@ -473,15 +450,21 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 }
             };
             let text = req(p, "text")?.to_string();
+            // refused, not cut: the sender can still say it in another way
+            let long = text.chars().count();
+            if long > crate::words::MESSAGE {
+                return Err(format!("the message has {long} characters and at most {} are delivered: send the point of it, and put the rest in a file or in a task's detail and name it", crate::words::MESSAGE));
+            }
             let targets: Vec<Option<String>> = match ps(p, "to") {
                 None | Some("all") | Some("everyone") => vec![None],
                 // a question only the person can answer: it reaches them through their assistant
                 // and the dashboard (feed.rs), never as an agent's notification
                 Some(t) if ["human", "the human", "user", "the user", "operator"].contains(&t.to_lowercase().as_str()) => vec![Some("human".to_string())],
                 Some(t) => {
-                    let found = resolve_agents(engine, t);
+                    let mut found = resolve_agents(engine, t);
                     if found.is_empty() {
-                        return Err(format!("no active agent matches '{t}'"));
+                        // it left: the message waits for it, and the sender hears below what that means
+                        found.push(one_agent(engine, t)?);
                     }
                     if found.len() > 1 && !p.get("all_matching").and_then(|v| v.as_bool()).unwrap_or(false) {
                         let names: Vec<String> = engine.read(|s| found.iter().map(|a| format!("{a} ({})", s.agent_label(a))).collect());
@@ -490,10 +473,17 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                     found.into_iter().map(Some).collect()
                 }
             };
-            let n = targets.len();
+            let gone = |id: &String| engine.read(|s| s.agents.get(id).filter(|a| a.status == "ended").map(|a| (now_ms() - a.last_seen).max(0) / 60_000));
+            let to = match &targets[..] {
+                [None] => "every active agent".to_string(),
+                // who takes over does not read another's messages
+                [Some(one)] if gone(one).is_some() => format!("{}, whose session ended {} min ago: it reads this only if it is resumed. What whoever continues must know belongs in a note on the task (state_task action=update) or in state_remember", engine.read(|s| s.agent_label(one)), gone(one).unwrap_or(0)),
+                [Some(one)] => engine.read(|s| s.agent_label(one)),
+                several => format!("{} agents: {}", several.len(), engine.read(|s| several.iter().flatten().map(|a| s.agent_label(a)).collect::<Vec<_>>().join(", "))),
+            };
             let bodies = targets.into_iter().map(|to| Body::Note { from: from.clone(), to, text: text.clone() }).collect();
             engine.commit(&actor, None, bodies)?;
-            Ok(json!({"ok": true, "text": format!("Sent to {}.", if n == 1 && ps(p, "to").is_some() { ps(p, "to").unwrap().to_string() } else { "every active agent".into() })}))
+            Ok(json!({"ok": true, "text": format!("Sent to {to}.")}))
         }
         "events.search" => {
             // the Activity page as text: stories that match a query, a type, an agent and a period
@@ -509,14 +499,14 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 "files" => Some(vec!["touched"]),
                 _ => None,
             };
-            let agent = ps(p, "agent").and_then(|a| resolve_agents(engine, a).into_iter().next().or_else(|| engine.read(|s| s.agents.contains_key(a).then(|| a.to_string()))));
+            let agent = about(p).map(|a| one_agent(engine, a)).transpose()?;
             let q = ps(p, "query").unwrap_or("").to_lowercase();
             let evs = engine.history_before(u64::MAX / 2, 20_000);
-            let lines = engine.read(|s| {
+            let lines = engine.survey(|s| {
                 // group into stories: an event and everything that followed from it
                 let mut stories: Vec<(Seq, Ms, String, Vec<String>, bool)> = Vec::new();
                 let mut at: std::collections::HashMap<Seq, usize> = Default::default();
-                for e in evs.iter().rev().filter(|e| e.ts >= since && !matches!(e.body, Body::Acked { .. } | Body::Snoozed { .. } | Body::WorktreeState { .. })) {
+                for e in evs.iter().rev().filter(|e| e.ts >= since && !matches!(e.body, Body::Acked { .. } | Body::Asked { .. } | Body::Snoozed { .. } | Body::Forgotten { .. } | Body::WorktreeState { .. })) {
                     let text = describe(s, e);
                     let hit = kinds.as_ref().map(|k| k.contains(&e.body.kind())).unwrap_or(true)
                         && agent.as_ref().map(|a| event_agent(e).as_deref() == Some(a.as_str())).unwrap_or(true)
@@ -533,24 +523,24 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                         }
                     }
                 }
-                stories.into_iter().rev().filter(|x| x.4).take(40).map(|(_, ts, head, kids, _)| {
+                stories.into_iter().rev().filter(|x| x.4).map(|(_, ts, head, kids, _)| {
                     let hhmm = { let secs = ts / 1000; format!("{:02}:{:02} UTC", (secs / 3600) % 24, (secs / 60) % 60) };
-                    if kids.is_empty() { format!("- {hhmm} {head}") } else { format!("- {hhmm} {head}\n    → {}", kids.iter().take(4).cloned().collect::<Vec<_>>().join("\n    → ")) }
+                    if kids.is_empty() { format!("- {hhmm} {head}") } else { format!("- {hhmm} {head}\n    → {}", crate::replies::rows(told_once(&kids).iter().map(|k| crate::reactor::clip(k, 200)).collect(), 3).join("\n    → ")) }
                 }).collect::<Vec<_>>()
             });
             let url = format!("{}/#activity", dashboard_url());
-            Ok(json!({"text": if lines.is_empty() { "Nothing matches.".to_string() } else { format!("{} matching stor{} (newest first):\n{}\nOpen in the dashboard: {url}", lines.len(), if lines.len() == 1 { "y" } else { "ies" }, lines.join("\n")) }}))
+            Ok(json!({"text": if lines.is_empty() { "Nothing matches.".to_string() } else { format!("{} matching stor{} (newest first):\n{}\nOpen in the dashboard: {url}", lines.len(), if lines.len() == 1 { "y" } else { "ies" }, crate::replies::rows(lines, 20).join("\n")) }}))
         }
         "branch.report" => {
             // one branch, for an operator: verdict, commits ahead/behind, what is not committed
-            let wt = match (ps(p, "branch"), ps(p, "agent")) {
+            let wt = match (ps(p, "branch"), about(p)) {
                 (Some(b), _) => engine.read(|s| s.worktrees.values().find(|w| w.branch == b || w.name == b || w.path == b).map(|w| w.path.clone())),
                 (None, Some(a)) => resolve_agents(engine, a).into_iter().next().and_then(|id| engine.read(|s| s.agents.get(&id).and_then(|x| x.worktree.clone()))),
                 _ => None,
             }
             .ok_or("name a branch (or an agent) that state knows")?;
-            let log = if engine.remote {
-                // no git here: what the edge reported is enough for the verdict
+            let log = if engine.remote || !engine.here(&wt) {
+                // no git here (a server, or another machine's folder): what the edge reported is enough for the verdict
                 let w = engine.read(|s| s.worktrees.get(&wt).cloned()).ok_or("unknown worktree")?;
                 json!({"worktree": w, "base": w.base, "ahead": [], "behind": []})
             } else {
@@ -558,12 +548,12 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             };
             let w = &log["worktree"];
             let open: Vec<String> = engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && w["agent"].as_str().map(|a| c.agents.iter().any(|x| x == a)).unwrap_or(false)).map(|c| c.title.clone()).collect());
-            let dirty: Vec<String> = w["dirty"].as_array().map(|d| d.iter().filter_map(|x| x["path"].as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+            let dirty: Vec<String> = w["dirty"].as_array().map(|d| d.iter().filter_map(|x| x["path"].as_str().map(|s| name(s, 200))).collect()).unwrap_or_default();
             let behind = w["behind"].as_u64().unwrap_or(0);
             let mut why = Vec::new();
             if !dirty.is_empty() { why.push(format!("{} uncommitted file(s): {}", dirty.len(), dirty.join(", "))); }
-            let trial = w["trial"]["files"].as_array().map(|f| f.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>());
-            let base = log["base"].as_str().unwrap_or("base");
+            let trial = w["trial"]["files"].as_array().map(|f| f.iter().filter_map(|x| x.as_str().map(|s| name(s, 200))).collect::<Vec<_>>());
+            let base = name(log["base"].as_str().unwrap_or("base"), 100);
             match &trial {
                 Some(f) if !f.is_empty() => why.push(format!("collides with {base} on {}", f.join(", "))),
                 // tried, and git can merge it: being behind is no reason to wait
@@ -571,14 +561,15 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 None if behind > 0 => why.push(format!("{behind} commit(s) behind {base}")),
                 None => {}
             }
-            why.extend(open.iter().map(|t| format!("open problem: {t}")));
-            let commits = |k: &str| log[k].as_array().map(|a| a.iter().map(|c| format!("  {} {}", &c["sha"].as_str().unwrap_or("")[..7.min(c["sha"].as_str().unwrap_or("").len())], c["subject"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+            let titles: Vec<&str> = open.iter().map(String::as_str).collect();
+            why.extend(crate::replies::rows(crate::replies::by_cause(&titles).into_iter().map(|(_, t)| format!("open problem: {t}")).collect(), 6));
+            let commits = |k: &str| log[k].as_array().map(|a| a.iter().map(|c| format!("  {} {}", &c["sha"].as_str().unwrap_or("")[..7.min(c["sha"].as_str().unwrap_or("").len())], quote(c["subject"].as_str().unwrap_or("")))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
             let agent = w["agent"].as_str().map(|a| engine.read(|s| s.agent_label(a))).unwrap_or("nobody".into());
             let text = format!(
                 "Branch {} (folder {}, agent {}) — {}\n{} commit(s) ahead of {}, {} behind.{}{}{}\nOpen in the dashboard: {}/#branch/{}",
-                w["branch"].as_str().unwrap_or(""), w["name"].as_str().unwrap_or(""), agent,
+                name(w["branch"].as_str().unwrap_or(""), 100), name(w["name"].as_str().unwrap_or(""), 100), agent,
                 if why.is_empty() { "looks safe to merge".to_string() } else { format!("check before merging: {}", why.join("; ")) },
-                w["ahead"], log["base"].as_str().unwrap_or("base"), behind,
+                w["ahead"], base, behind,
                 if log["ahead"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { format!("\nIts commits:\n{}", commits("ahead")) } else { String::new() },
                 if log["behind"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { format!("\nMissing from it:\n{}", commits("behind")) } else { String::new() },
                 if dirty.is_empty() { String::new() } else { format!("\nNot committed: {}", dirty.join(", ")) },
@@ -588,10 +579,11 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         }
         "digest" => {
             let mut q = p.clone();
-            if let Some(a) = ps(p, "agent") {
-                if let Some(id) = resolve_agents(engine, a).into_iter().next().or_else(|| engine.read(|s| s.agents.contains_key(a).then(|| a.to_string()))) {
-                    q["agent"] = json!(id);
-                }
+            q["agent"] = json!(about(p).map(|a| one_agent(engine, a)).transpose()?);
+            // an agent that asks for all of them means its project (the human sees every repository)
+            if p.get("about") == Some(&json!("")) {
+                let me = caller(engine, p)?;
+                q["repo"] = json!(engine.read(|s| s.agents.get(&me).and_then(|a| a.repo.clone())));
             }
             let d = crate::view::digest(engine, &q);
             if ps(p, "format") == Some("text") {
@@ -606,7 +598,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let wt = req(p, "worktree")?.to_string();
             let w = engine.read(|s| s.worktrees.get(&wt).cloned()).ok_or("unknown worktree")?;
             let base = if w.base.is_empty() { "HEAD".to_string() } else { w.base.clone() };
-            let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&wt).args(args).env("GIT_OPTIONAL_LOCKS", "0").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let run = |args: &[&str]| branch_git(engine, &wt, args);
             let parse = |out: String| -> Vec<Value> {
                 out.split('\u{1e}').filter(|r| !r.trim().is_empty()).filter_map(|rec| {
                     let mut lines = rec.lines();
@@ -617,9 +609,9 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 }).collect()
             };
             let fmt = "--format=%x1e%H%x1f%an%x1f%at%x1f%s";
-            let ahead = parse(run(&["log", &format!("{base}..HEAD"), fmt, "--name-only", "-n", "100"]));
-            let upstream = parse(run(&["log", &format!("HEAD..{base}"), fmt, "--name-only", "-n", "30"]));
-            let shared = parse(run(&["log", &base, fmt, "-n", "5"]));
+            let ahead = parse(run(&["log", &format!("{base}..HEAD"), fmt, "--name-only", "-n", "100"])?);
+            let upstream = parse(run(&["log", &format!("HEAD..{base}"), fmt, "--name-only", "-n", "30"])?);
+            let shared = parse(run(&["log", &base, fmt, "-n", "5"])?);
             Ok(json!({"worktree": w, "base": base, "ahead": ahead, "behind": upstream, "base_recent": shared}))
         }
         "state.report" => {
@@ -637,21 +629,16 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             // `all`: what work that stopped left behind item by item, not one line per repository
             let items = if p["all"] == json!(true) { crate::view::attention_items(engine) } else { crate::view::attention(engine) };
             if ps(p, "format") == Some("text") {
-                let lines: Vec<String> = items.iter().map(|i| {
-                    let acts: Vec<String> = i["actions"].as_array().map(|a| a.iter().map(|x| format!("{} → {} {}", x["label"].as_str().unwrap_or(""), x["method"].as_str().unwrap_or(""), x["params"])).collect()).unwrap_or_default();
-                    format!("- [{}] {}: {}{}{}", i["severity"].as_str().unwrap_or(""), i["kind"].as_str().unwrap_or(""), i["title"].as_str().unwrap_or(""), i["detail"].as_str().filter(|d| !d.is_empty()).map(|d| format!(" — {d}")).unwrap_or_default(), if acts.is_empty() { String::new() } else { format!("\n    actions: {}", acts.join("; ")) })
-                }).collect();
-                Ok(json!({"text": if lines.is_empty() { "Nothing needs attention.".to_string() } else { format!("{} item(s) need attention:\n{}\nOpen in the dashboard: {}/#home", lines.len(), lines.join("\n"), dashboard_url()) }, "count": items.len()}))
+                Ok(json!({"text": crate::replies::attention(&items, p["all"] == json!(true), &dashboard_url()), "count": items.len()}))
             } else {
                 Ok(json!({"items": items}))
             }
         }
         "view.agent" => {
-            let id = match ps(p, "id") {
-                Some(i) => resolve_agents(engine, i).into_iter().next().or_else(|| engine.read(|s| s.agents.contains_key(i).then(|| i.to_string()))).ok_or(format!("no agent matches '{i}'"))?,
-                None => return Err("missing 'id'".into()),
-            };
-            Ok(crate::view::agent_view(engine, &id))
+            let id = one_agent(engine, req(p, "id")?)?;
+            let mut page = crate::view::agent_view(engine, &id);
+            page["url"] = json!(format!("{}/#agent/{id}", dashboard_url()));
+            Ok(page)
         }
         "view.file" => {
             let agent = caller(engine, p).unwrap_or_default();
@@ -690,7 +677,15 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 // the agent's machine does the waking: its edge picks this up from the log
                 let text = ps(p, "text").unwrap_or("Continue where you left off.").to_string();
                 engine.commit(by.as_str(), None, vec![Body::WakeRequested(crate::wakes::Request { agent: target.clone(), by: by.clone(), text })])?;
-                return Ok(json!({"ok": true, "text": "Asked the agent's machine to wake it up."}));
+                // an edge that listens asks for news at least every 25 s
+                let machine = engine.read(|s| s.agents.get(&target).and_then(|a| crate::identities::edge_of(&a.cwd).map(str::to_string)));
+                let heard = machine.as_ref().and_then(|m| engine.live.lock().unwrap().edges.get(m).copied()).unwrap_or(0);
+                let away = (now_ms() - heard.max(engine.started)) / 60_000;
+                let text = match machine {
+                    Some(m) if away >= 1 => format!("{m} is not connected (nothing heard from it for {away} min{}): the agent wakes up if the machine comes back within {} min. After that, ask again.", if heard == 0 { " or more" } else { "" }, crate::edge::WAKE_WITHIN / 60_000),
+                    _ => "Asked the agent's machine to wake it up.".into(),
+                };
+                return Ok(json!({"ok": true, "text": text}));
             }
             if tokio::runtime::Handle::try_current().is_err() {
                 return Err("waking needs the daemon".into());
@@ -715,21 +710,23 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             if !engine.read(|s| s.worktrees.contains_key(&wt)) {
                 return Err("unknown worktree".into());
             }
-            let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&wt).args(args).env("GIT_OPTIONAL_LOCKS", "0").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-            let mut patch = run(&["diff", "HEAD", "--no-color"]);
+            let run = |args: &[&str]| branch_git(engine, &wt, args);
+            let mut patch = run(&["diff", "HEAD", "--no-color"])?;
             let truncated = patch.len() > 120_000;
             if truncated {
                 let cut = (0..=120_000).rev().find(|i| patch.is_char_boundary(*i)).unwrap_or(0);
                 patch.truncate(cut);
             }
-            let untracked: Vec<String> = run(&["ls-files", "--others", "--exclude-standard"]).lines().map(|l| l.to_string()).collect();
+            let untracked: Vec<String> = run(&["ls-files", "--others", "--exclude-standard"])?.lines().map(|l| l.to_string()).collect();
             let w = engine.read(|s| s.worktrees.get(&wt).cloned());
-            Ok(json!({"worktree": wt, "branch": w.as_ref().map(|w| w.branch.clone()), "name": w.as_ref().map(|w| w.name.clone()), "agent": w.and_then(|w| w.agent), "stat": run(&["diff", "HEAD", "--stat", "--no-color"]), "patch": patch, "truncated": truncated, "untracked": untracked}))
+            Ok(json!({"worktree": wt, "branch": w.as_ref().map(|w| w.branch.clone()), "name": w.as_ref().map(|w| w.name.clone()), "agent": w.and_then(|w| w.agent), "stat": run(&["diff", "HEAD", "--stat", "--no-color"])?, "patch": patch, "truncated": truncated, "untracked": untracked}))
         }
         "lock.freeze" => {
             // a human (or supervisor) lock: agents with hooks are blocked from editing it
-            let by = operator(engine, p)?;
+            // (held as "human", whichever assistant asked: the human's any session may release it)
             let mut q = p.clone();
+            q["via"] = Value::Null;
+            let by = operator(engine, &q)?;
             q["agent"] = json!(by);
             q["mode"] = json!("exclusive");
             q["force"] = json!(true);
@@ -760,90 +757,45 @@ fn pause_targets(engine: &Engine, p: &Value, id: &str) -> Vec<String> {
     }
 }
 
+/// A label as it is typed: a folder with a space in its name stands in quotes in it (`words::name`),
+/// and who asks for it may leave them out.
+fn spoken(label: &str) -> String {
+    label.replace(['"', '\''], "").to_lowercase()
+}
+
 pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
     let q = q.to_lowercase();
     engine.read(|s| {
         if s.agents.contains_key(&q) {
             return vec![q.clone()];
         }
-        let exact: Vec<String> = s.active_agents().filter(|a| s.agent_label(&a.id).to_lowercase() == q).map(|a| a.id.clone()).collect();
+        let q = spoken(&q);
+        let exact: Vec<String> = s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)) == q).map(|a| a.id.clone()).collect();
         if !exact.is_empty() {
             return exact;
         }
-        s.active_agents().filter(|a| s.agent_label(&a.id).to_lowercase().contains(&q)).map(|a| a.id.clone()).collect()
+        s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)).contains(&q)).map(|a| a.id.clone()).collect()
     })
+}
+
+/// The agent that a question is about: by id, by the name of one at work, or of one that ended.
+fn one_agent(engine: &Engine, q: &str) -> Result<String, String> {
+    let ended = |s: &State| s.agents.values().filter(|a| a.id == q || spoken(&s.agent_label(&a.id)).contains(&spoken(q))).max_by_key(|a| a.last_seen).map(|a| a.id.clone());
+    resolve_agents(engine, q).into_iter().next().or_else(|| engine.read(ended)).ok_or_else(|| format!("no agent matches '{q}'. Working now: {}", working(engine)))
+}
+
+/// The names an agent can be called by, for an answer to a name that fits none.
+fn working(engine: &Engine) -> String {
+    let names: Vec<String> = engine.read(|s| s.active_agents().map(|a| s.agent_label(&a.id)).collect());
+    if names.is_empty() { "nobody".into() } else { crate::replies::some(&names, 12) }
 }
 
 /// The whole project as text, for a human asking through their own agent.
 fn report(engine: &Arc<Engine>) -> String {
-    let snap = crate::view::snapshot(engine);
-    let mut out = Vec::new();
-    let v = snap["version"].as_u64().unwrap_or(0);
-    out.push(format!("Workspace v{v}"));
-    let agents: Vec<&Value> = snap["agents"].as_array().map(|a| a.iter().filter(|x| x["status"] != "ended").collect()).unwrap_or_default();
-    let label = |id: &Value| snap["labels"][id.as_str().unwrap_or("")].as_str().unwrap_or("?").to_string();
-    out.push(format!("\nAgents ({}):", agents.len()));
-    // with many agents, the busiest first and the rest counted: the report must fit a context
-    let mut agents = agents;
-    agents.sort_by_key(|a| (a["status"] != "active", std::cmp::Reverse(a["editing"].as_array().map(|e| e.len()).unwrap_or(0))));
-    let hidden = agents.len().saturating_sub(25);
-    agents.truncate(25);
-    for a in &agents {
-        let intent = a["intention"]["text"].as_str().unwrap_or("no stated intention");
-        let plan = a["intention"]["plan"].as_array().map(|p| {
-            let done = p.iter().filter(|x| x["status"] == "completed").count();
-            let now = p.iter().find(|x| x["status"] == "in_progress").and_then(|x| x["text"].as_str()).unwrap_or("");
-            if p.is_empty() { String::new() } else { format!(" | plan {done}/{}{}", p.len(), if now.is_empty() { String::new() } else { format!(", now: {now}") }) }
-        }).unwrap_or_default();
-        let editing: Vec<String> = a["editing"].as_array().map(|e| e.iter().take(5).filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-        out.push(format!("- {} [{}] on {}: {}{}{}", label(&a["id"]), a["status"].as_str().unwrap_or(""), a["branch"].as_str().unwrap_or("-"), clip(intent, 120), plan, if editing.is_empty() { String::new() } else { format!(" | editing {}", editing.join(", ")) }));
-    }
-    if hidden > 0 {
-        out.push(format!("- … and {hidden} more (the dashboard lists them all)"));
-    }
-    let links = snap["impact"]["links"].as_array().cloned().unwrap_or_default();
-    if !links.is_empty() {
-        out.push("\nWhere work meets:".into());
-        let mut seen = BTreeSet::new();
-        let total = links.len();
-        for l in links {
-            if seen.len() >= 20 {
-                out.push(format!("- … and {} more", total - seen.len()));
-                break;
-            }
-            let line = if l["same"] == json!(true) {
-                format!("- {} {} {}; {} {} it", l["a"].as_str().unwrap_or(""), l["how_a"].as_str().unwrap_or(""), l["r"].as_str().unwrap_or(""), l["b"].as_str().unwrap_or(""), if l["via"] == "read" { "has read" } else { "also edits" })
-            } else {
-                format!("- {} {} {}; {} {} {} which {}", l["a"].as_str().unwrap_or(""), l["how_a"].as_str().unwrap_or(""), l["r"].as_str().unwrap_or(""), l["b"].as_str().unwrap_or(""), l["how_b"].as_str().unwrap_or(""), l["d"].as_str().unwrap_or(""), l["via"].as_str().unwrap_or(""))
-            };
-            let chg = l["change"]["diff"].as_str().map(|d| format!(" (contract changed: {d})")).unwrap_or_default();
-            if seen.insert(line.clone()) {
-                out.push(format!("{line}{chg}"));
-            }
-        }
-    }
-    let section = |title: &str, key: &str, f: &dyn Fn(&Value) -> Option<String>| -> Vec<String> {
-        let items: Vec<String> = snap[key].as_array().map(|a| a.iter().filter_map(f).collect()).unwrap_or_default();
-        if items.is_empty() { vec![] } else { std::iter::once(format!("\n{title} ({}):", items.len())).chain(items.into_iter().take(12)).collect() }
-    };
-    out.extend(section("Open conflicts", "conflicts", &|c| (c["status"] == "open").then(|| format!("- {} {} — {}", c["id"].as_str().unwrap_or(""), c["title"].as_str().unwrap_or(""), c["detail"].as_str().unwrap_or("")))));
-    out.extend(section("Claims", "claims", &|c| Some(format!("- {} {} by {} ({})", c["id"].as_str()?, short(c["resource"].as_str()?), label(&c["agent"]), c["reason"].as_str().unwrap_or("")))));
-    out.extend(section("Open tasks", "tasks", &|t| ["open", "claimed", "blocked"].contains(&t["status"].as_str()?).then(|| format!("- {} [{}] {}{}", t["id"].as_str().unwrap_or(""), t["status"].as_str().unwrap_or(""), t["title"].as_str().unwrap_or(""), t["assignee"].as_str().map(|a| format!(" → {}", label(&json!(a)))).unwrap_or_default()))));
-    out.extend(section("Active decisions", "decisions", &|d| (d["status"] == "active").then(|| format!("- {} {}", d["id"].as_str().unwrap_or(""), d["title"].as_str().unwrap_or("")))));
-    out.extend(section("Notes to verify", "memories", &|m| (m["status"] == "stale").then(|| format!("- {} {} ({})", m["id"].as_str().unwrap_or(""), m["title"].as_str().unwrap_or(""), m["status_reason"].as_str().unwrap_or("")))));
-    out.extend(section("Uncommitted work", "worktrees", &|w| {
-        let n = w["dirty"].as_array()?.len();
-        (n > 0).then(|| format!("- {} ({}): {n} file(s)", w["name"].as_str().unwrap_or(""), w["branch"].as_str().unwrap_or("")))
-    }));
-    if let Ok(evs) = events(engine, &json!({"limit": 60})) {
-        let lines: Vec<String> = evs.as_array().map(|a| a.iter().filter(|e| !["notified", "worktree_state", "agent_state", "touched"].contains(&e["kind"].as_str().unwrap_or(""))).take(10).map(|e| format!("- {}", e["text"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
-        if !lines.is_empty() {
-            out.push("\nRecent:".into());
-            out.extend(lines);
-        }
-    }
-    out.push(format!("\nDashboard: {}", dashboard_url()));
-    out.join("\n")
+    let quiet = ["notified", "worktree_state", "agent_state", "touched"];
+    let evs = events(engine, &json!({"limit": 60})).unwrap_or_default();
+    let recent: Vec<String> = evs.as_array().into_iter().flatten().filter(|e| !quiet.contains(&e["kind"].as_str().unwrap_or(""))).take(10).map(|e| e["text"].as_str().unwrap_or("").to_string()).collect();
+    crate::replies::report(&crate::view::snapshot(engine), recent, &dashboard_url())
 }
 
 /// Where the dashboard lives, for links in answers to operators.
@@ -862,30 +814,20 @@ fn operator(engine: &Engine, p: &Value) -> Result<String, String> {
         return Ok(b.to_string());
     }
     let me = caller(engine, p)?;
-    if crate::reactor::is_operator(&me) {
+    if let Some(via) = ps(p, "via").filter(|_| me == "human") {
+        // their own assistant (mcp.rs): several sessions may have the human's key, so say which
+        Ok(format!("human via {}", line(via, 80)))
+    } else if crate::reactor::is_operator(&me) {
         Ok(me)
     } else {
         Ok(format!("human via {}", engine.read(|s| s.agent_label(&me))))
     }
 }
 
-fn anchor_now(engine: &Engine, agent: &str, res: &str) -> Anchor {
-    // a caller met in this call is registered with its step: its worktree is in the staged events
-    let wt = engine.read(|s| s.agents.get(agent).map(|a| a.worktree.clone())).or_else(|| engine.staged_place(agent).map(|(_, wt)| wt)).flatten();
-    // the note must record the contract it was written against, so index the worktree first
-    if let Some(info) = wt.as_deref().and_then(|w| engine.git_info(w)) {
-        let missed = crate::git::index_worktree(engine, &info);
-        if !missed.is_empty() {
-            let _ = engine.commit("git", None, missed);
-        }
-    }
-    let idx = engine.index.read().unwrap();
-    let f = wt.as_deref().and_then(|w| idx.get(res, w)).or_else(|| idx.files.get(res).and_then(|m| m.values().next()).map(|v| &**v));
-    Anchor { resource: res.to_string(), contract: f.and_then(|f| f.contract.clone()), hash: f.map(|f| f.hash.clone()) }
-}
-
 fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
-    let agent = caller(engine, p)?;
+    // a lock is the session's, whichever of its subagents takes it: it outlives that one
+    let asker = caller(engine, p)?;
+    let agent = crate::callers::session_agent(engine, &asker);
     // a claim holds for an operator or a live session (spec LOCK-11): one for an id no session
     // registered would keep the others out of nothing, since the edit check ignores it. A caller
     // met in this call (`kind` and `cwd`) counts: its registration goes in with the claim
@@ -914,15 +856,21 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
         // remember who waits: they hear when it frees, and a cycle of waits is reported (once,
         // not on every retry of a waiting claim)
         if p.get("retry").is_none() {
-            let _ = engine.commit(&agent, None, waits);
+            // (the subagent that asked waits, not its session: it is the one that was promised news)
+            for w in &mut waits {
+                if let Body::ClaimBlocked { agent, .. } = w {
+                    *agent = asker.clone();
+                }
+            }
+            let _ = engine.commit(&asker, None, waits);
         }
         return Ok(json!({"granted": false, "denied": denied, "next": "Work on something else meanwhile: you will be told when it frees. If there is nothing else to do, call state_claim again with wait_s (up to 600) to wait for it. If you cannot proceed without it, ask its holder with state_tell, or tell your human."}));
     }
     let ids: Vec<String> = result.iter().filter_map(|e| if let Body::ClaimAcquired { claim } = &e.body { Some(claim.id.clone()) } else { None }).collect();
     let code: Vec<&String> = resources.iter().filter(|r| !crate::model::serial(r)).collect();
-    let mut out = json!({"granted": true, "claims": ids, "expires_in_s": ttl, "lease": !operator, "notes": pending_text(engine, &agent)});
+    let mut out = json!({"granted": true, "claims": ids, "expires_in_s": ttl, "lease": !operator, "notes": pending_text(engine, &agent), "about": crate::knowledge::about(engine, &asker, &resources)});
     if !code.is_empty() && !operator {
-        out["advisory"] = json!(code.iter().map(|r| crate::engine::short(r)).collect::<Vec<_>>());
+        out["advisory"] = json!(code.iter().map(|r| bare(r)).collect::<Vec<_>>());
         out["note"] = json!("These are code files git merges line by line: your claim tells the others you work there, and it does not stop them or you. You do not need a lock to edit code: pull (git pull --rebase) before you push. Locks keep others out only of what git cannot merge, such as migrations, lockfiles and generated files.");
     }
     Ok(out)
@@ -941,7 +889,7 @@ pub(crate) fn claim_bodies(s: &State, agent: &str, resources: &[String], mode: &
     let table: Vec<crate::locktable::Held> = families.iter().map(|(c, f)| crate::locktable::held(c, f)).collect();
     let mine = s.family_key(agent);
     for r in resources {
-        let claim = crate::locktable::Held { family: &mine, resource: r, mode, serial: crate::model::serial(r), operator, expires: now + ttl * 1000 };
+        let claim = crate::locktable::Held { family: &mine, resource: crate::model::lock_key(r), mode, serial: crate::model::serial(r), operator, expires: now + ttl * 1000 };
         // the decision is `admits`; who keeps it out is only for the answer
         if !crate::locktable::admits(&table, &claim, now) && !force {
             let blockers = families.iter().zip(&table).filter(|(_, held)| crate::locktable::keeps_out(held, &claim, now)).map(|((c, _), _)| *c);
@@ -968,7 +916,7 @@ pub(crate) fn claim_bodies(s: &State, agent: &str, resources: &[String], mode: &
 }
 
 fn claim_release(engine: &Arc<Engine>, p: &Value) -> R {
-    let agent = caller(engine, p)?;
+    let agent = crate::callers::session_agent(engine, &caller(engine, p)?);
     let ids = list(p, "ids");
     let resources = res_list(engine, &agent, p, "resources");
     let all = ids.is_empty() && resources.is_empty();
@@ -980,7 +928,7 @@ fn claim_release(engine: &Arc<Engine>, p: &Value) -> R {
     let bodies: Vec<Body> = engine.read(|s| {
         s.claims
             .values()
-            .filter(|c| (human || s.same_family(&c.agent, &agent)) && (all || ids.contains(&c.id) || resources.contains(&c.resource)))
+            .filter(|c| (human || s.same_family(&c.agent, &agent)) && (all || ids.contains(&c.id) || resources.iter().any(|r| lock_key(r) == lock_key(&c.resource))))
             .filter(|_| !(human && all && ps(p, "by").is_none())) // operators must name what to release
             .map(|c| Body::ClaimReleased { id: c.id.clone(), by: ps(p, "by").unwrap_or(&agent).to_string(), reason: ps(p, "reason").unwrap_or("released").to_string(), resource: c.resource.clone() })
             .collect()
@@ -990,183 +938,27 @@ fn claim_release(engine: &Arc<Engine>, p: &Value) -> R {
     Ok(json!({"released": n}))
 }
 
-fn task_claim(engine: &Arc<Engine>, p: &Value) -> R {
-    let agent = caller(engine, p)?;
-    let id = req(p, "id")?.to_string();
-    let mut why = String::new();
-    let ev = engine.commit_if(&agent, |s| {
-        let Some(t) = s.tasks.get(&id) else {
-            why = format!("no task {id}");
-            return vec![];
-        };
-        if t.status != "open" {
-            if t.status == "claimed" {
-                engine.metrics.task_races.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            why = format!("task is {}{}", t.status, t.assignee.as_ref().map(|a| format!(" by {}", s.agent_label(a))).unwrap_or_default());
-            return vec![];
-        }
-        let undone: Vec<&String> = t.deps.iter().filter(|d| s.tasks.get(*d).map(|x| x.status != "done").unwrap_or(false)).collect();
-        if !undone.is_empty() {
-            why = format!("waiting on {}", undone.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
-            return vec![];
-        }
-        vec![Body::TaskChanged { id: id.clone(), status: Some("claimed".into()), assignee: Some(agent.clone()), note: None, by: agent.clone() }]
-    })?;
-    if ev.is_empty() {
-        return Ok(json!({"claimed": false, "reason": why}));
-    }
-    // the task's full text comes with the claim, so the list can stay short
-    let (title, detail) = engine.read(|s| s.tasks.get(&id).map(|t| (t.title.clone(), t.detail.clone())).unwrap_or_default());
-    Ok(json!({"claimed": true, "id": id, "title": title, "detail": detail}))
-}
-
-/// The task list as an agent needs it: what it can take now, what waits on what, who has what;
-/// one line each, done tasks counted. (The JSON list stays for the dashboard and scripts.)
-pub fn task_text(engine: &Engine, agent: &str) -> String {
-    engine.read(|s| {
-        let mut ts: Vec<&Task> = s.tasks.values().collect();
-        ts.sort_by_key(|t| (t.id.len(), t.id.clone()));
-        let undone = |t: &Task| -> Vec<String> { t.deps.iter().filter(|d| s.tasks.get(*d).map(|x| x.status != "done").unwrap_or(false)).cloned().collect() };
-        let mut can = vec![];
-        let mut waits = vec![];
-        let mut taken = vec![];
-        let mut mine = vec![];
-        let mut done = 0;
-        for t in ts {
-            match t.status.as_str() {
-                "done" | "cancelled" => done += 1,
-                "claimed" if t.assignee.as_deref() == Some(agent) => mine.push(format!("- {} {}", t.id, t.title)),
-                // work under way elsewhere is what your own change may have to fit: say what it is
-                "claimed" => {
-                    let what: String = t.detail.split(" Files:").next().unwrap_or("").chars().take(110).collect();
-                    let what = if what.is_empty() || what == t.title { String::new() } else { format!(": {}{}", what.trim(), if t.detail.chars().count() > 110 { "…" } else { "" }) };
-                    taken.push(format!("- {} {} → {}{what}", t.id, t.title, t.assignee.as_deref().map(|a| s.agent_label(a)).unwrap_or_default()))
-                }
-                _ => {
-                    let u = undone(t);
-                    if u.is_empty() { can.push(format!("- {} {}", t.id, t.title)) } else { waits.push(format!("- {} {} (after {})", t.id, t.title, u.join(", "))) }
-                }
-            }
-        }
-        let block = |title: &str, v: &Vec<String>, max: usize| -> Option<String> {
-            if v.is_empty() {
-                return None;
-            }
-            let more = if v.len() > max { format!("\n- … and {} more", v.len() - max) } else { String::new() };
-            Some(format!("{title} ({}):\n{}{more}", v.len(), v[..v.len().min(max)].join("\n")))
-        };
-        let mut out: Vec<String> = [block("Yours", &mine, 20), block("Open, can be claimed now", &can, 20), block("Waiting on other tasks", &waits, 10), block("Taken by others", &taken, 12)].into_iter().flatten().collect();
-        out.push(format!("Done: {done}. Claim one with state_task action=claim id=…; the claim answers its full description."));
-        if can.is_empty() && !(waits.is_empty() && taken.is_empty()) {
-            out.push("Nothing can be claimed right now: what is left waits on tasks others are doing. To wait for one, call state_task action=list with wait_s (up to 600).".into());
-        }
-        out.join("\n")
-    })
-}
-
-fn decision_record(engine: &Arc<Engine>, p: &Value) -> R {
-    let agent = caller(engine, p)?;
-    let supersedes = ps(p, "supersedes").map(|s| s.to_string());
-    if let Some(x) = &supersedes {
-        if !engine.read(|s| s.decisions.contains_key(x)) {
-            return Err(format!("no decision {x}"));
-        }
-    }
-    let title = req(p, "title")?.to_string();
-    // the same decision recorded twice (e.g. by the slow path and by the agent) is one decision
-    let dup = engine.read(|s| {
-        s.decisions.values().find(|d| d.status == "active" && memory::fingerprint(&d.title, "") == memory::fingerprint(&title, "")).map(|d| d.id.clone())
-    });
-    if let Some(id) = dup {
-        return Ok(json!({"id": id, "duplicate": true}));
-    }
-    let d = Decision {
-        id: String::new(),
-        title,
-        rationale: ps(p, "rationale").unwrap_or("").to_string(),
-        topic: ps(p, "topic").map(|s| s.to_lowercase()),
-        choice: ps(p, "choice").map(|s| s.to_string()),
-        scope: res_list(engine, &agent, p, "scope"),
-        evidence: list(p, "evidence"),
-        status: "active".into(),
-        supersedes,
-        by: agent.clone(),
-        created: now_ms(),
-        history: vec![],
-    };
-    let c = engine.commit(&agent, None, vec![Body::DecisionRecorded { decision: d }])?;
-    let id = c.first_id("decision");
-    let conflicts: Vec<String> = c.events.iter().filter_map(|e| if let Body::ConflictOpened { conflict } = &e.body { Some(format!("{} {}", conflict.id, conflict.title)) } else { None }).collect();
-    Ok(json!({"id": id, "conflicts": conflicts}))
-}
-
-fn remember(engine: &Arc<Engine>, p: &Value) -> R {
-    let agent = caller(engine, p)?;
-    let title = clip(req(p, "title")?, 120);
-    let body = clip(ps(p, "body").unwrap_or(""), 1200);
-    let anchors: Vec<Anchor> = res_list(engine, &agent, p, "anchors").iter().map(|r| anchor_now(engine, &agent, r)).collect();
-    let dup = engine.read(|s| memory::find_duplicate(s.memories.values().filter(|m| m.live()), &title, &body).map(|(m, score)| (m.id.clone(), score)));
-    if let Some((id, score)) = dup {
-        engine.commit(&agent, None, vec![Body::MemoryConfirmed { id: id.clone(), agent: agent.clone(), anchors }])?;
-        return Ok(json!({"id": id, "merged": true, "similarity": (score * 100.0).round() / 100.0}));
-    }
-    let m = Memory {
-        id: String::new(),
-        fingerprint: memory::fingerprint(&title, &body),
-        title,
-        body,
-        keywords: list(p, "keywords"),
-        // `kind` here is deprecated (spec M-MEM-2): it also names the caller's kind
-        kind: ps(p, "note_kind").or_else(|| ps(p, "kind")).unwrap_or("fact").to_string(),
-        anchors,
-        derived_from: list(p, "derived_from"),
-        status: "active".into(),
-        status_reason: None,
-        provenance: vec![agent.clone()],
-        confirmations: 0,
-        importance: p.get("importance").and_then(|v| v.as_u64()).unwrap_or(3).min(5) as u8,
-        created: now_ms(),
-        updated: now_ms(),
-    };
-    let c = engine.commit(&agent, None, vec![Body::MemoryStored { memory: m }])?;
-    Ok(json!({"id": c.first_id("memory"), "merged": false}))
-}
-
-fn recall(engine: &Arc<Engine>, p: &Value) -> R {
-    let q = ps(p, "query").unwrap_or("");
-    let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
-    let include_invalid = p.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
-    Ok(engine.read(|s| {
-        let pool: Vec<&Memory> = s.memories.values().filter(|m| include_invalid || m.live()).collect();
-        let hits = memory::search(&pool, q, limit, now_ms());
-        let decisions: Vec<&Decision> = {
-            let dq: BTreeSet<String> = memory::tokens(q).into_iter().collect();
-            s.decisions.values().filter(|d| d.status == "active" && memory::tokens(&format!("{} {}", d.title, d.rationale)).iter().any(|t| dq.contains(t))).take(5).collect()
-        };
-        json!({
-            "memories": hits.iter().map(|h| json!({"id": h.memory.id, "title": h.memory.title, "body": h.memory.body, "status": h.memory.status, "why_stale": h.memory.status_reason, "score": (h.score * 100.0).round() / 100.0, "by": h.memory.provenance, "anchors": h.memory.anchors.iter().map(|a| short(&a.resource)).collect::<Vec<_>>()})).collect::<Vec<_>>(),
-            "decisions": decisions.iter().map(|d| json!({"id": d.id, "title": d.title, "rationale": d.rationale})).collect::<Vec<_>>(),
-        })
-    }))
-}
-
 fn pending_text(engine: &Engine, agent: &str) -> Vec<String> {
-    engine.read(|s| s.pending_for(agent).iter().take(5).map(|n| format!("[{}] {}", n.id, n.text)).collect())
+    engine.read(|s| s.pending_for(agent).iter().take(5).map(|n| format!("[{}] {}", n.id, line(&n.text, 2 * crate::words::MESSAGE))).collect())
 }
 
 /// Compact picture for an agent: who else is here and doing what, what is claimed, open work.
 fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
+    hooks::alive(engine, &agent);
     // reading must not consume anyone's messages
-    Ok(json!({"text": hooks::briefing_sized(engine, &agent, 30, 16_000), "version": engine.durable_seq()}))
+    let text = hooks::briefing_sized(engine, &agent, hooks::OVERVIEW_ROWS, 16_000);
+    // the first line tells a new session how to work with State; whoever asks has read it
+    let rest = text.split_once('\n').map(|x| x.1).unwrap_or("Nobody else is working here, and nothing is claimed, planned or decided yet.");
+    let me = if agent.is_empty() { String::new() } else { format!("You are {} ({agent}).\n", engine.read(|s| s.agent_label(&agent))) };
+    Ok(json!({"text": format!("{me}{rest}"), "version": engine.durable_seq()}))
 }
 
 /// Is this event relevant to `agent`? Significant kinds only; raw traces never appear here.
 fn relevant(s: &State, ev: &Event, agent: &str) -> bool {
     let r = match &ev.body {
         Body::Notified { n } => n.agent == agent,
-        Body::Acked { .. } | Body::AgentState { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. } => false,
+        Body::Acked { .. } | Body::Asked { .. } | Body::AgentState { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. } | Body::Forgotten { .. } => false,
         Body::Touched { agent: a, action, .. } => a != agent && action != "read",
         Body::AgentSeen { agent: a, .. } | Body::Intention { agent: a, .. } => a != agent,
         Body::ClaimAcquired { claim } => claim.agent != agent,
@@ -1179,9 +971,11 @@ fn relevant(s: &State, ev: &Event, agent: &str) -> bool {
 
 pub fn describe(s: &State, ev: &Event) -> String {
     let who = |a: &str| s.agent_label(a);
-    let task = |id: &str| s.tasks.get(id).map(|t| format!("\"{}\"", t.title)).unwrap_or_else(|| id.to_string());
+    let task = |id: &str| s.tasks.get(id).map(|t| quote(&t.title)).unwrap_or_else(|| id.to_string());
+    let conflict = |id: &str| quote(s.conflicts.get(id).map(|c| c.title.as_str()).unwrap_or(id));
+    let note = |id: &str| quote(s.memories.get(id).map(|m| m.title.as_str()).unwrap_or(id));
     match &ev.body {
-        Body::AgentSeen { agent, branch, .. } => format!("{} started{}", who(agent), branch.as_ref().map(|b| format!(" on branch {b}")).unwrap_or_default()),
+        Body::AgentSeen { agent, branch, .. } => format!("{} started{}", who(agent), branch.as_ref().map(|b| format!(" on branch {}", name(b, 100))).unwrap_or_default()),
         Body::AgentState { agent, status } => match status.as_str() {
             "idle" => format!("{} went quiet", who(agent)),
             "ended" => format!("{}'s session ended", who(agent)),
@@ -1191,18 +985,18 @@ pub fn describe(s: &State, ev: &Event) -> String {
             if text.is_empty() {
                 let cur = plan.iter().find(|p| p.status == "in_progress").map(|p| p.text.clone()).unwrap_or_default();
                 let done = plan.iter().filter(|p| p.status == "completed").count();
-                format!("{} updated its plan ({done}/{} done){}", who(agent), plan.len(), if cur.is_empty() { String::new() } else { format!(", now: {}", clip(&cur, 80)) })
+                format!("{} updated its plan ({done}/{} done){}", who(agent), plan.len(), if cur.is_empty() { String::new() } else { format!(", now: {}", quote_to(&cur, 80)) })
             } else {
-                format!("{} is working on: {}", who(agent), clip(text, 140))
+                format!("{} is working on: {}", who(agent), quote_to(text, 140))
             }
         }
         Body::Touched { agent, resource, action, .. } => format!("{} {} {}", who(agent), match action.as_str() { "read" => "read", "delete" => "deleted", _ => "edited" }, short(resource)),
         Body::ContractChanged { agent, resource, removed, added, .. } => format!("{} changed the public API of {}: {}", agent.as_deref().map(who).unwrap_or("someone".into()), short(resource), crate::reactor::summarize_diff(removed, added)),
-        Body::ClaimAcquired { claim } => format!("{} locked {}{}", who(&claim.agent), short(&claim.resource), if claim.reason.is_empty() { String::new() } else { format!(": {}", claim.reason) }),
-        Body::ClaimRenewed { agent, .. } => format!("{} is still working: its lock stays", who(agent)),
+        Body::ClaimAcquired { claim } => format!("{} {} {}{}", who(&claim.agent), if crate::model::locks(claim) { "locked" } else { "works on" }, short(&claim.resource), because(&claim.reason)),
+        Body::ClaimRenewed { agent, .. } => format!("{} is still working: it keeps what it holds", who(agent)),
         Body::ClaimBlocked { agent, resource, .. } => format!("{} waits for {}", who(agent), short(resource)),
-        Body::ClaimReleased { by, reason, resource, .. } => format!("{} unlocked {} ({reason})", if by == "system" { "Timer".to_string() } else { who(by) }, if resource.is_empty() { "a file".to_string() } else { short(resource) }),
-        Body::TaskCreated { task: t } => format!("{} added task \"{}\"{}", who(&t.created_by), t.title, t.assignee.as_ref().map(|a| format!(" for {}", who(a))).unwrap_or_default()),
+        Body::ClaimReleased { by, reason, resource, .. } => format!("{} {} {}{}", if by == "system" { "Timer".to_string() } else { who(by) }, if resource.is_empty() || by == "system" || serial(resource) || crate::reactor::is_operator(by) { "unlocked" } else { "is done with" }, if resource.is_empty() { "a file".to_string() } else { short(resource) }, because(reason)),
+        Body::TaskCreated { task: t } => format!("{} added task {}{}", who(&t.created_by), quote(&t.title), t.assignee.as_ref().map(|a| format!(" for {}", who(a))).unwrap_or_default()),
         Body::TaskChanged { id, status, assignee, by, .. } => match status.as_deref() {
             Some("claimed") => format!("{} took task {}", who(assignee.as_deref().unwrap_or(by)), task(id)),
             Some("done") => format!("{} finished task {}", who(by), task(id)),
@@ -1211,39 +1005,54 @@ pub fn describe(s: &State, ev: &Event) -> String {
             Some(st) => format!("Task {} is {st}", task(id)),
             None => format!("{} updated task {}", who(by), task(id)),
         },
-        Body::DecisionRecorded { decision } => format!("{} decided: {}", who(&decision.by), decision.title),
-        Body::DecisionStatus { id, status, by } => format!("Decision \"{}\" was {status}{}", s.decisions.get(id).map(|d| d.title.clone()).unwrap_or(id.clone()), by.as_ref().map(|b| format!(" by {}", who(b))).unwrap_or_default()),
-        Body::MemoryStored { memory } => format!("{} noted: {}", memory.provenance.first().map(|a| who(a)).unwrap_or_default(), memory.title),
-        Body::MemoryConfirmed { id, agent, .. } => format!("{} confirmed the note \"{}\"", who(agent), s.memories.get(id).map(|m| m.title.clone()).unwrap_or(id.clone())),
+        Body::DecisionRecorded { decision } => format!("{} decided: {}", who(&decision.by), quote(&decision.title)),
+        Body::DecisionStatus { id, status, by } => format!("Decision {} was {status}{}", quote(s.decisions.get(id).map(|d| d.title.as_str()).unwrap_or(id)), by.as_ref().map(|b| format!(" by {}", who(b))).unwrap_or_default()),
+        Body::MemoryStored { memory } => format!("{} noted: {}", memory.provenance.first().map(|a| who(a)).unwrap_or_default(), quote(&memory.title)),
+        Body::MemoryConfirmed { id, agent, .. } => format!("{} confirmed the note {}", who(agent), note(id)),
         Body::MemoryStatus { id, status, reason, .. } => {
-            let t = s.memories.get(id).map(|m| m.title.clone()).unwrap_or(id.clone());
+            let (t, reason) = (note(id), line(reason, crate::words::SHORT));
             match status.as_str() {
-                "stale" => format!("Note \"{t}\" may be outdated: {reason}"),
-                "invalid" => format!("Note \"{t}\" is no longer true: {reason}"),
-                _ => format!("Note \"{t}\" was confirmed"),
+                "stale" => format!("Note {t} may be outdated: {reason}"),
+                "invalid" => format!("Note {t} is no longer true: {reason}"),
+                _ => format!("Note {t} was confirmed"),
             }
         }
         Body::EdgeSet { edge, removed } => format!("{} {} {}{}", short(&edge.from), if *removed { "no longer depends on" } else { "depends on" }, short(&edge.to), if edge.by.is_empty() { String::new() } else { format!(" (said {})", who(&edge.by)) }),
-        Body::WorktreeState { wt } => format!("{} ({}): {} uncommitted file(s)", wt.name, wt.branch, wt.dirty.len()),
-        Body::Commit { commit } => format!("{} committed on {}: {}", commit.agent.as_deref().map(who).unwrap_or(commit.author.clone()), commit.branch, commit.subject),
-        Body::ConflictOpened { conflict } => format!("Problem: {}", conflict.title),
-        Body::ConflictJoined { id, agent } => format!("{} joined the problem \"{}\"", who(agent), s.conflicts.get(id).map(|c| c.title.clone()).unwrap_or(id.clone())),
+        Body::WorktreeState { wt } => format!("{} ({}): {} uncommitted file(s)", name(&wt.name, 100), name(&wt.branch, 100), wt.dirty.len() + wt.more as usize),
+        Body::Commit { commit } => format!("{} committed on {}: {}", commit.agent.as_deref().map(who).unwrap_or_else(|| name(&commit.author, 100)), name(&commit.branch, 100), quote(&commit.subject)),
+        Body::ConflictOpened { conflict } => format!("Problem: {}", line(&conflict.title, crate::words::SHORT)),
+        Body::ConflictJoined { id, agent } => format!("{} joined the problem {}", who(agent), conflict(id)),
         Body::AgentOwner { agent, owner_name, .. } => format!("{} runs on {owner_name}'s machine", who(agent)),
-        Body::ConflictChecked { id, agent, verdict, evidence } => format!("{} checked \"{}\": {}", who(agent), s.conflicts.get(id).map(|c| c.title.clone()).unwrap_or(id.clone()), match verdict.as_str() { "ok" => format!("matches ({evidence})"), "missing" => format!("not yet ({evidence})"), _ => "needs a manual check".into() }),
-        Body::ConflictResolved { id, by, note } => format!("{} closed \"{}\"{}", who(by), s.conflicts.get(id).map(|c| c.title.clone()).unwrap_or(id.clone()), if note.is_empty() { String::new() } else { format!(": {}", clip(note, 100)) }),
-        Body::Notified { n } => format!("Told {}: {}", who(&n.agent), n.text),
+        Body::ConflictChecked { id, agent, verdict, evidence } => format!("{} checked {}: {}", who(agent), conflict(id), match verdict.as_str() { "ok" => format!("matches ({evidence})"), "missing" => format!("not yet ({evidence})"), _ => "needs a manual check".into() }),
+        Body::ConflictResolved { id, by, note } => format!("{} closed {}{}", who(by), conflict(id), if note.is_empty() { String::new() } else { format!(": {}", quote_to(note, 100)) }),
+        Body::Notified { n } => format!("Told {}: {}", who(&n.agent), line(&n.text, 2 * crate::words::MESSAGE)),
         Body::Acked { agent, ids } => format!("{} received {} message(s)", who(agent), ids.len()),
-        Body::Note { from, to, text } => format!("{from} → {}: {text}", to.as_deref().map(who).unwrap_or("everyone".into())),
-        Body::AgentControl { agent, paused, by, reason } => format!("{} {} {}{}", who(by), if *paused { "paused" } else { "resumed" }, who(agent), if reason.is_empty() { String::new() } else { format!(": {reason}") }),
-        Body::WakeRequested(r) => format!("{} asked {}'s machine to wake it: \"{}\"", who(r.by.as_str()), who(&r.agent), clip(&r.text, 100)),
+        Body::Note { from, to, text } => format!("{} → {}: {}", line(from, 120), to.as_deref().map(who).unwrap_or("everyone".into()), quote_to(text, crate::words::MESSAGE)),
+        Body::AgentControl { agent, paused, by, reason } => format!("{} {} {}{}", who(by), if *paused { "paused" } else { "resumed" }, who(agent), because(reason)),
+        Body::WakeRequested(r) => format!("{} asked {}'s machine to wake it: {}", who(r.by.as_str()), who(&r.agent), quote_to(&r.text, 100)),
         Body::Wake { agent, by, text, phase, detail } => match phase.as_str() {
-            "started" => format!("{} woke {}: \"{}\"", who(by), who(agent), clip(text, 100)),
-            "requested" => format!("{} asked {}'s machine to wake it: \"{}\"", who(by), who(agent), clip(text, 100)),
-            "finished" => format!("{} reported after waking up ({detail}): {}", who(agent), clip(text, 300)),
+            "started" => format!("{} woke {}: {}", who(by), who(agent), quote_to(text, 100)),
+            "requested" => format!("{} asked {}'s machine to wake it: {}", who(by), who(agent), quote_to(text, 100)),
+            "finished" => format!("{} reported after waking up ({detail}): {}", who(agent), quote(text)),
             _ => format!("Waking {} failed{}", who(agent), if detail.is_empty() { String::new() } else { format!(" ({detail})") }),
         },
+        Body::Asked { agent, text } => format!("{} was asked: {}", who(agent), quote_to(text, 140)),
+        Body::Forgotten { .. } => "What sessions left behind that ended long ago left the working state (the log keeps it)".into(),
         Body::Snoozed { id, until, by } => format!("{} put off \"{}\" until {}", who(by), id, until),
     }
+}
+
+/// Lines of what happened, with the same news to several agents told once: "Told a, b and 27 more: …".
+fn told_once(lines: &[String]) -> Vec<String> {
+    let mut out: Vec<(Vec<String>, &str)> = Vec::new();
+    for l in lines {
+        let (who, text) = l.strip_prefix("Told ").and_then(|t| t.split_once(": ")).unwrap_or(("", l));
+        match out.iter_mut().find(|o| !who.is_empty() && !o.0.is_empty() && o.1 == text) {
+            Some(o) => o.0.push(who.to_string()),
+            None => out.push((if who.is_empty() { vec![] } else { vec![who.to_string()] }, text)),
+        }
+    }
+    out.into_iter().map(|(who, text)| if who.is_empty() { text.to_string() } else { format!("Told {}: {text}", crate::replies::some(&who, 3)) }).collect()
 }
 
 fn changes(engine: &Arc<Engine>, p: &Value) -> R {
@@ -1253,9 +1062,14 @@ fn changes(engine: &Arc<Engine>, p: &Value) -> R {
     let since = p.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
     let evs = engine.history_after(since, 2000);
     Ok(engine.read(|s| {
+        let mut told = BTreeSet::new();
         let lines: Vec<String> = evs
             .iter()
-            .filter(|e| if agent.is_empty() { !matches!(&e.body, Body::Acked { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. }) && !matches!(&e.body, Body::Touched { action, .. } if action == "read") } else { relevant(s, e, &agent) })
+            // a claim taken again is given back first, on paper
+            .filter(|e| !matches!(&e.body, Body::ClaimReleased { reason, .. } if reason == "renewed"))
+            .filter(|e| if agent.is_empty() { !matches!(&e.body, Body::Acked { .. } | Body::Asked { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. } | Body::Forgotten { .. }) && !matches!(&e.body, Body::Touched { action, .. } if action == "read") } else { relevant(s, e, &agent) })
+            // news of an event that is in this list itself would say it a second time
+            .filter(|e| told.insert(e.seq) && !(matches!(&e.body, Body::Notified { .. }) && e.cause.is_some_and(|c| told.contains(&c))))
             .map(|e| format!("v{} {}", e.seq, describe(s, e)))
             .collect();
         let n = lines.len();
@@ -1268,11 +1082,15 @@ fn changes(engine: &Arc<Engine>, p: &Value) -> R {
 /// it last looked. Token-cheap: plain lines.
 fn sync(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
+    hooks::alive(engine, &agent);
     let since = p.get("since").and_then(|v| v.as_u64());
     let notes = hooks::deliver(engine, &agent, 10);
-    let mut text = Vec::new();
+    let mut text: Vec<String> = engine.cut_off().map(|c| format!("[state] {c}")).into_iter().collect();
     if !notes.is_empty() {
         text.push(notes);
+    }
+    if let Some(new) = knowledge::news(engine, &agent) {
+        text.push(new);
     }
     if let Some(since) = since {
         let c = changes(engine, &json!({"agent": agent, "since": since}))?;
@@ -1291,7 +1109,7 @@ fn events(engine: &Arc<Engine>, p: &Value) -> R {
     let before = p.get("before").and_then(|v| v.as_u64()).unwrap_or(u64::MAX / 2);
     let limit = p.get("limit").and_then(|v| v.as_u64()).unwrap_or(100).min(5000) as usize;
     let since = p.get("since_ms").and_then(|v| v.as_i64()).unwrap_or(0);
-    let hide: Vec<&str> = vec!["acked", "snoozed", "claim_renewed"];
+    let hide: Vec<&str> = vec!["acked", "asked", "snoozed", "claim_renewed", "forgotten"];
     let evs = engine.history_before(before, limit * 2);
     Ok(engine.read(|s| {
         json!(evs

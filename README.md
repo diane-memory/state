@@ -27,13 +27,17 @@ All the details below.
 ## What an agent sees
 
 ```
-[act] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth
+[check] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth
 (not merged into yours): LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls
-/api/auth/login, which that file serves — update the call.
+/api/auth/login, which that file serves: it has to match when claude/tenant-auth is merged into
+yours, not before. See it: `git show claude/tenant-auth:server/auth.ts`.
 ```
 
-It arrives in the agent's context on its next tool call (hooks) or in any MCP reply. When the
-agent's change actually matches the new contract, the problem closes by itself.
+It arrives in the agent's context with its next step on one of those files (hooks), else with its
+next prompt, `state_sync` or a digest every ten minutes, so it does not interrupt other work. News
+that asks for action now, such as the same change made in the agent's own copy, is marked `[act]`
+and comes with the very next tool call. When the agent's change actually matches the new contract,
+the problem closes by itself.
 
 ## Install
 
@@ -110,8 +114,9 @@ State uses [Rattle](https://github.com/anthropics/rattle), Anthropic's verifying
 its own features on its own source. Proved: two locks conflict exactly when some file is covered by
 both; an agent's token can't act as the human, use the human's controls or speak for another
 machine's agent; two sessions never both hold a lock that binds, through every step State takes on
-its lock table; and who is told of an API change follows a stated rule. A test fails if the
-proved functions ever drift from State's code. Details, limits and what stays trusted:
+its lock table; who is told of an API change follows a stated rule; and what one agent writes
+can't pass for State's word or yours when another is shown it. A test fails if the proved
+functions ever drift from State's code. Details, limits and what stays trusted:
 [docs/guarantees.md](docs/guarantees.md) and [verified/](verified/).
 
 ## Demos and tests

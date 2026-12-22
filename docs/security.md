@@ -6,13 +6,17 @@ State on one machine keeps the human's powers behind a key, and redacts secrets 
 
 The local daemon listens on loopback only, and agents and the human reach the same port. Some
 actions belong to the human: pausing, resuming or waking an agent, freezing files, snoozing the
-attention list, changing a decision's status, issuing tokens, and speaking as "human" or
+attention list, changing a decision's status or replacing a human's decision, issuing tokens, and speaking as "human" or
 "supervisor". Those need the operator key.
 
 - **The key** is a random secret in `$STATE_DIR/operator.token`, made on first start with mode
   0600. A call carries it in the `X-State-Operator` header, or as the dashboard's cookie.
 - **Who has it.** `state rpc` in your own terminal, an MCP server you configured as `state mcp
-  operator` or `state mcp supervisor`, and the dashboard after `state open`. A browser
+  operator` or `state mcp supervisor`, and the dashboard after `state open`. `state up` configures
+  the operator server for every Claude Code and Codex session of yours, so that you can ask any of
+  them to pause an agent; each of those sessions can then act as you if it decides to. The log and
+  the agents see which one did ("the human (via claude-code in shop)"), an agent State woke gets
+  no such server, and `state up --no-operator` leaves it out. A browser
   without the key gets no data, only the sign-in screen. "Sign out" makes a browser forget the
   key; the key itself stays the same. Programs on this machine, agents included, still read the
   state through the API: that is how they coordinate.
@@ -26,8 +30,13 @@ attention list, changing a decision's status, issuing tokens, and speaking as "h
   could still do it. The key stops an agent from acting as you by accident or because a web
   page, issue or file told it to. Every operator action is logged as the human's, so it shows
   on the dashboard.
+- **Whose words.** What another agent wrote (a message, a title, a reason) is shown to an agent on
+  one line, in quotes, with its author, so it cannot pass for State or for you. What you say
+  through the dashboard comes first, under a line that says it is yours.
 - The `X-State` header is still required on every call, so a web page cannot forge one from
-  your browser.
+  your browser. A page whose own name was made to point at your machine (DNS rebinding) is
+  refused too: the daemon answers only when it is called by an IP address, `localhost`, a private
+  name (`devbox`, `host.docker.internal`) or the name in `STATE_PUBLIC_URL`.
 
 ## Secrets are redacted
 
@@ -36,7 +45,9 @@ Bearer …"`, `export OPENAI_API_KEY=…`, a connection string with a password. 
 keeps from an agent's own text passes through one redactor (`src/secrets.rs`) on the agent's
 machine before it is stored or sent: tool targets (shell commands, search patterns), prompt
 goals, plan items, tool errors, commit subjects, and every string an agent sends through the
-`state_*` tools (notes, messages, decisions, tasks).
+`state_*` tools (notes, messages, decisions, tasks). In the public API State keeps of a file
+(signatures and types), the values written into it are redacted the same way: a default such as
+`key = 'sk_live_…'` goes, `password: string` stays.
 
 It replaces with `[redacted]`:
 
@@ -149,16 +160,20 @@ cloud workspace only after you connect it (`state up URL`, `state login`, `state
 For a connected repository, the edge sends:
 
 - **Paths** of files and worktrees, prefixed with the machine name, and the **import graph**
-  (the repo-relative files each file imports).
+  (the repo-relative files each file imports, and the names it takes from them; the names stay
+  here when you withhold the API).
 - **The public API of files:** exported names and signatures, the routes a file provides or
-  calls, plus a contract hash. The code index is first sent as a manifest of content hashes;
+  calls, what a route's handler sends back as its code writes it (the expression, at most 240
+  characters), plus a contract hash. The code index is first sent as a manifest of content hashes;
   only files the cloud does not know are described.
 - **Git state:** worktree status (branches, changed files, ahead/behind) and commit records
   (sha, branch, subject line, author, time, files).
 - **Each prompt's goal:** the first non-empty line of the prompt, clipped to 240 characters (or
   the first line of a task file such as `TASK.md` the prompt points to), as the agent's stated
-  intention.
-- **Plan items** (TodoWrite steps), clipped to 140 characters each.
+  intention. The rest of the prompt never goes: State on one machine keeps up to 700 characters of
+  it (redacted; the first prompt and the last two of a session) for the briefing of the next
+  session in the same folder, and a machine connected to a cloud workspace keeps none.
+- **Plan items** (the steps of Claude Code's task list or Codex's plan), clipped to 140 characters each.
 - **Which files** each step read or wrote. Shell commands, search patterns and tool errors stay
   in the machine's own trace log and do not go through the edge. They reach a server only when
   an agent sends its hooks straight to it, with no State on its machine (an agent in the cloud),

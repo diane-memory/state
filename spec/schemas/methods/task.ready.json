@@ -1,0 +1,41 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/one-state/state/spec/schemas/methods/task.ready.json",
+ "title": "State protocol 0.1: task.ready",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    }
+   }
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "claimable": {
+     "type": "boolean"
+    },
+    "others_work": {
+     "type": "boolean"
+    },
+    "news": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "claimable",
+    "others_work",
+    "news"
+   ]
+  }
+ }
+}

@@ -316,7 +316,7 @@ def state_side(W, S, who, by, state_chars, ctx):
             continue
         tool, i = s["tool"][12:], s["in"]
         key = {"state_task": (i.get("action") == "claim" and "claim" or i.get("status"), i.get("id")), "state_intend": (tool, i.get("text"))}.get(tool, (tool, i.get("title")))
-        if key[0] == "claim" and not re.search(r"claimed\W+true", json.dumps(s["out"])):
+        if key[0] == "claim" and not re.search(r"claimed\W+true| is yours:", json.dumps(s["out"])):
             continue  # somebody else had it
         if key in credited:
             if s["who"] in [name.get(a) for a in credited[key]]:

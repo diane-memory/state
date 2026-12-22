@@ -3,7 +3,7 @@ told, and nobody else. Every case is a small repository of its own with a State 
 shimmed agents (real hooks, no model): A makes the change, B works on something the change breaks (or
 does not), C works on something unrelated and must never hear anything.
 
-    STATE_LAB_BIN=... python3 tools/lab/cases/git_news.py [--only REGEX] [--jobs 10] [--out DIR] [--errors]
+    STATE_LAB_BIN=... python3 tools/lab/cases/git_news.py [--only REGEX] [--jobs 10] [--out DIR]
 
 What is scored is the text that reached B and C (hook output), not what was queued. Labels for B:
   yes  its code breaks (or it holds a claim that is now false) once it meets the change: it must hear
@@ -84,7 +84,7 @@ class Ctx:
         self.daemon = labkit.Daemon(self.root / "daemon")
         self.agents = []
         self.done = threading.Event()
-        self.watch = "inotify" if "file watching unavailable" not in (self.root / "daemon/daemon.log").read_text() else "polling" if case.get("poll") else "played"
+        self.watch = "inotify" if "File watching unavailable" not in (self.root / "daemon/daemon.log").read_text() else "polling" if case.get("poll") else "played"
         if self.watch == "played":
             threading.Thread(target=self.play_watcher, daemon=True).start()
 
@@ -382,6 +382,11 @@ case("ts-barrel-star-same-folder", "re-exports", BARREL, sub("src/lib/user.ts", 
 case("ts-barrel-named", "re-exports", {**BARREL, "src/lib/index.ts": 'export { loadUser } from "./user";\n'}, sub("src/lib/user.ts", SIG), says="tenant")
 case("ts-barrel-type", "re-exports", {**BARREL, "src/lib/index.ts": 'export type { User } from "./user";\n', "src/page.ts": 'import type { User } from "./lib";\n\nexport const page = (u: User): string => u.name;\n'}, sub("src/lib/user.ts", ("  name: string;\n", "")), says="name")
 case("ts-barrel-drops", "re-exports", BARREL, sub("src/lib/index.ts", ('export * from "./user";', 'export { countUsers } from "./user";')), says="user")
+TWO = {**BARREL, "src/lib/order.ts": "export function loadOrder(id: string): string {\n  return id;\n}\n", "src/lib/index.ts": 'export * from "./user";\nexport * from "./order";\n'}
+case("ts-barrel-other-file", "re-exports", TWO, sub("src/lib/order.ts", ("(id: string)", "(id: string, tenant: string)")), want="no", why="B takes loadUser from the barrel, order.ts defines loadOrder")
+case("ts-barrel-alias-twice", "re-exports", {**BARREL, "src/lib/index.ts": 'export { loadUser as getUser } from "./user";\n', "src/index.ts": 'export * from "./lib";\n', "src/page.ts": 'import { getUser } from "./index";\n\nexport const page = (id: string): string => getUser(id).name;\n'}, sub("src/lib/user.ts", SIG), says="tenant", why="two barrels, the first one renames")
+case("ts-default-export-other-name", "export forms", {**TS, U: DEFAULT, "src/page.ts": PAGE.replace("{ loadUser }", "fetchIt").replace("loadUser(id).name", "fetchIt(id)")}, sub(U, ("(id: string)", "(id: string, tenant: string)")), says="tenant", why="B gives the default export a name of its own")
+case("ts-export-object-key-gone", "export forms", {**TS, U: "export const users = {\n  load(id: string): string {\n    return id;\n  },\n  all: 1,\n};\n", "src/page.ts": 'import { users } from "./user";\n\nexport const page = (id: string): string => users.load(id);\n'}, sub(U, ("  load(id", "  find(id")), says="find")
 MONO = {
     "package.json": '{ "name": "acme", "private": true, "workspaces": ["packages/*", "apps/*"] }\n',
     "packages/core/package.json": '{ "name": "@acme/core", "main": "dist/index.js", "types": "dist/index.d.ts" }\n',
@@ -409,6 +414,12 @@ case("http-param-renamed", "routes", EXPRESS, sub("server/app.ts", ("/api/users/
 case("http-other-route", "routes", EXPRESS, sub("server/app.ts", ("/api/users/:id", "/api/people/:id")), dep="web/login.ts", want="no", why="B calls another route of the same file")
 case("http-other-route-same-folder", "routes", EXPRESS, sub("server/app.ts", ("/api/users/:id", "/api/people/:id")), dep="web/login.ts", want="no", folder=True, why="B calls another route of the same file")
 case("http-route-added", "routes", EXPRESS, sub("server/app.ts", ("export default app;", 'app.get("/api/health", (req, res) => res.json({}));\nexport default app;')), dep="web/login.ts", want="may")
+ANSWER = {**EXPRESS, "server/app.ts": 'import express from "express";\nimport { list } from "./store";\nconst app = express();\napp.get("/api/orders", async (req, res) => {\n  const orders = await list(req.query.user);\n  res.json(orders.map((o) => o.id));\n});\napp.post("/api/login", (req, res) => res.json({}));\nexport default app;\n', "server/store.ts": "export async function list(user: string) {\n  return [];\n}\n", "web/orders.ts": 'export async function count(): Promise<number> {\n  return (await (await fetch("/api/orders")).json()).length;\n}\n'}
+PAGED = ("res.json(orders.map((o) => o.id))", "res.json({ items: orders.map((o) => o.id), count: orders.length })")
+case("http-answer", "routes", ANSWER, sub("server/app.ts", PAGED), dep="web/orders.ts", says="count", why="the route answers {items, count}, no list any more")
+case("http-answer-same-folder", "routes", ANSWER, sub("server/app.ts", PAGED), dep="web/orders.ts", folder=True, says="count", why="the route answers {items, count}, no list any more")
+case("http-answer-of-another-route", "routes", ANSWER, sub("server/app.ts", PAGED), dep="web/login.ts", want="no")
+case("http-handler-refactored", "routes", ANSWER, sub("server/app.ts", ("  const orders = await list(req.query.user);\n", "  const user = req.query.user;\n  const orders = await list(user);\n")), dep="web/orders.ts", want="no", why="it answers what it did")
 MOUNT = {"server/app.ts": 'import express from "express";\nimport users from "./users";\nconst app = express();\napp.use("/api/users", users);\nexport default app;\n', "server/users.ts": 'import { Router } from "express";\nconst router = Router();\nrouter.get("/list", (req, res) => res.json([]));\nexport default router;\n', "web/user.ts": 'export async function users(): Promise<Response> {\n  return fetch("/api/users/list");\n}\n', "src/other.ts": OTHER}
 case("http-mounted-router", "mounted routes", MOUNT, sub("server/users.ts", ("/list", "/all")), dep="web/user.ts", says="/all", known="roadmap 2")
 case("http-mount-moved", "mounted routes", MOUNT, sub("server/app.ts", ("/api/users", "/api/v2/users")), dep="web/user.ts", says="v2", known="roadmap 2")
@@ -437,6 +448,7 @@ case("py-from-dot-import-module", "imports", {**PY, P: "from . import models\n\n
 case("py-src-layout", "imports", {"src/shop/__init__.py": "", "src/shop/models.py": MODELS, "src/shop/page.py": PY[P].replace("from .models", "from shop.models"), "src/other.ts": OTHER, "pyproject.toml": "[project]\nname = 'shop'\n"}, sub("src/shop/models.py", PSIG), dep="src/shop/page.py", says="tenant", why="from shop.models import …, the package is in src/")
 case("py-backend-folder", "imports", {"backend/app/__init__.py": "", "backend/app/models.py": MODELS, "backend/app/page.py": PY[P].replace("from .models", "from app.models"), "src/other.ts": OTHER}, sub("backend/app/models.py", PSIG), dep="backend/app/page.py", says="tenant", why="from app.models import …, the app is in backend/")
 case("py-init-re-export", "re-exports", {**PY, "app/__init__.py": "from .models import load_user\n", "jobs/run.py": 'from app import load_user\n\nprint(load_user("1").name)\n'}, sub(M, PSIG), dep="jobs/run.py", says="tenant", why="__init__.py: from .models import load_user")
+case("py-init-drops", "re-exports", {**PY, "app/__init__.py": "from .models import load_user\n", "jobs/run.py": 'from app import load_user\n\nprint(load_user("1").name)\n'}, sub("app/__init__.py", ("from .models import load_user\n", "")), dep="jobs/run.py", says="load_user", why="the package no longer offers it")
 case("py-constant-renamed", "export forms", {**PY, P: "from .models import LIMIT\n\nprint(LIMIT)\n"}, sub(M, ("LIMIT = 10", "MAX_USERS = 10")), dep=P, says="LIMIT", why="a module constant without a type")
 case("py-docstring", "no API change", PY, sub(M, ('    return User(id, "x")', '    """Loads one user."""\n    return User(id, "x")')), dep=P, want="no")
 case("py-private", "no API change", PY, sub(M, ("def _secret(a)", "def _secret(a, b)")), dep=P, want="no")

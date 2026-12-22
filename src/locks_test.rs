@@ -229,3 +229,39 @@ fn rattle_agrees_with_rust() {
     assert_eq!(mismatches, 0, "Rust and Rattle disagree");
     eprintln!("Rust and Rattle agree on {} inputs", inputs.len());
 }
+
+/// One number is one migration, whatever the file is called; everything else goes by its name.
+/// What overlaps by name overlaps by key too, so nothing a lock kept out before gets in.
+#[test]
+fn a_migration_is_locked_by_its_number() {
+    use crate::model::lock_key;
+    let key = |r: &str| lock_key(&format!("file:shop/{r}")).trim_start_matches("file:shop/").to_string();
+    for r in ["db/migrations/0004", "db/migrations/0004_cents.sql", "db/migrations/0004-b.js", "db/migrations/0004.down.sql", "db/migrations/0004_init/migration.sql", "db/migrations/0004_c*"] {
+        assert_eq!(key(r), "db/migrations/0004", "{r}");
+    }
+    assert_eq!(key("app/migrations/versions/12_x.py"), "app/migrations/versions/12");
+    assert_eq!(key("migrations/2024/0004_x.sql"), "migrations/2024/0004", "a folder per year is no migration");
+    assert_eq!(key("migrations/2024-01-02-030405_posts/up.sql"), "migrations/2024-01-02-030405");
+    assert_eq!(key("migrations/2024_01_02_030405_posts.php"), "migrations/2024_01_02_030405");
+    // a day may have several migrations, and these are no migrations or cover many
+    for r in ["migrations/2024-01-02_posts.sql", "migrations/20240102_posts.sql", "migrations/*", "migrations/00*", "migrations/0004*", "migrations/env.py", "migrations/0004x.sql", "src/0004_x.js", "migrations"] {
+        assert_eq!(key(r), r);
+    }
+    let all = ["m/migrations/0004", "m/migrations/0004_a.sql", "m/migrations/0004_a*", "m/migrations/0004*", "m/migrations/00*", "m/migrations/*", "m/*", "m/migrations/0005_a.sql", "m/migrations/2024-01-02_a.sql", "m/x.js"];
+    for a in all {
+        for b in all {
+            assert!(!patterns_overlap(a, b) || patterns_overlap(lock_key(a), lock_key(b)), "{a} and {b}");
+        }
+    }
+}
+
+/// Claimed by its number before the file has a name, a migration is released by the file's name.
+#[test]
+fn a_migration_is_released_by_its_number() {
+    let f = crate::e2e_test::fixture("migrelease");
+    let (claude, codex) = (crate::hooks::agent_id("claude", "s-claude"), crate::hooks::agent_id("codex", "s-codex"));
+    let call = |method: &str, who: &str, r: &str| crate::rpc::call(&f.engine, method, &serde_json::json!({"agent": who, "resources": [r]})).unwrap();
+    call("claim.acquire", &claude, "migrations/0004");
+    assert_eq!(call("claim.release", &claude, "migrations/0004_cents.sql")["released"], 1);
+    assert_eq!(call("claim.acquire", &codex, "migrations/0004_dates.sql")["granted"], true);
+}

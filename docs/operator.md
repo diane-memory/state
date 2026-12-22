@@ -7,7 +7,7 @@ You do not have to open the dashboard to run a project with several agents. Add 
 In any folder:
 
 ```bash
-claude mcp add --scope user state -- state mcp operator
+claude mcp add --scope user state-operator -- state mcp operator
 ```
 
 The daemon (`state serve`) must be running on the same machine, or the machine must be connected to a workspace. See [Connect machines](connect.md).
@@ -99,7 +99,7 @@ The worker tools also work: for example `state_tell` sends a directive to one ag
 
 When everyone involved has ended or been silent for six hours, an item that is not urgent joins a single line for its repository, "14 things left in shop by work that stopped". Ask for `all` to see them one by one.
 
-Each item lists the actions that resolve it, each as a method with exact parameters: for example mark a problem as handled, message or wake an agent, resume it, unlock files, put a task back, mark a note "still true" or "wrong", or put the item off for four hours. Your assistant can carry them out without guessing.
+Problems with one cause are one item: a change that may break twenty agents' files is told once, with the agents it reaches and the ids of the problems. The list ends with the tool calls that settle each kind of item: message an agent, mark problems as handled, wake or resume an agent, release a lock, put a task back, mark a note as still true or wrong. In the dashboard an item can also be put off for four hours.
 
 ## Supervisor mode
 

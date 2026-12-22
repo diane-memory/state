@@ -8,7 +8,7 @@
 //! opened the workspace since (a deploy overlap, a misrouted request), this writer is fenced and
 //! stops: the engine refuses further writes instead of forking the log.
 
-use crate::model::{Event, Seq, State};
+use crate::model::{Event, Seq};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use crate::sync::Mutex;
 use std::sync::{mpsc, Arc, Condvar};
@@ -16,7 +16,8 @@ use std::time::Duration;
 
 enum Job {
     Batch(Vec<Event>),
-    Snapshot(Box<State>),
+    /// the state as JSON, and its version
+    Snapshot(Seq, Vec<u8>),
 }
 
 pub struct Persister {
@@ -65,8 +66,8 @@ impl Persister {
         let _ = self.tx.lock().unwrap().send(Job::Batch(events));
     }
 
-    pub fn snapshot(&self, state: State) {
-        let _ = self.tx.lock().unwrap().send(Job::Snapshot(Box::new(state)));
+    pub fn snapshot(&self, version: Seq, data: Vec<u8>) {
+        let _ = self.tx.lock().unwrap().send(Job::Snapshot(version, data));
     }
 
     pub fn durable(&self) -> Seq {
@@ -81,12 +82,12 @@ impl Persister {
     }
 
     fn run(&self, client: &mut postgres::Client, ws: &str, epoch: i64, rx: mpsc::Receiver<Job>) {
-        let mut pending_snapshot: Option<Box<State>> = None;
+        let mut pending_snapshot: Option<(Seq, Vec<u8>)> = None;
         while let Ok(first) = rx.recv() {
             let mut batch: Vec<Event> = Vec::new();
-            let mut take = |job: Job, batch: &mut Vec<Event>, snap: &mut Option<Box<State>>| match job {
+            let mut take = |job: Job, batch: &mut Vec<Event>, snap: &mut Option<(Seq, Vec<u8>)>| match job {
                 Job::Batch(evs) => batch.extend(evs),
-                Job::Snapshot(s) => *snap = Some(s),
+                Job::Snapshot(v, data) => *snap = Some((v, data)),
             };
             take(first, &mut batch, &mut pending_snapshot);
             while batch.len() < MAX_GROUP {
@@ -137,18 +138,16 @@ impl Persister {
                 }
             }
             // snapshots are written off the writer lock, once the log has everything they cover
-            if let Some(s) = pending_snapshot.take() {
-                if self.durable() >= s.version && !self.fenced.load(Relaxed) {
-                    if let Ok(data) = serde_json::to_vec(&*s) {
-                        let (v, ts) = (s.version as i64, crate::model::now_ms());
-                        let _ = client.execute(
-                            "INSERT INTO state_snapshots(ws,seq,ts,data) VALUES($1,$2,$3,$4) ON CONFLICT (ws, seq) DO UPDATE SET data=EXCLUDED.data",
-                            &[&ws, &v, &ts, &data],
-                        );
-                        let _ = client.execute("DELETE FROM state_snapshots WHERE ws=$1 AND seq NOT IN (SELECT seq FROM state_snapshots WHERE ws=$1 ORDER BY seq DESC LIMIT 3)", &[&ws]);
-                    }
+            if let Some((version, data)) = pending_snapshot.take() {
+                if self.durable() >= version && !self.fenced.load(Relaxed) {
+                    let (v, ts) = (version as i64, crate::model::now_ms());
+                    let _ = client.execute(
+                        "INSERT INTO state_snapshots(ws,seq,ts,data) VALUES($1,$2,$3,$4) ON CONFLICT (ws, seq) DO UPDATE SET data=EXCLUDED.data",
+                        &[&ws, &v, &ts, &data],
+                    );
+                    let _ = client.execute("DELETE FROM state_snapshots WHERE ws=$1 AND seq NOT IN (SELECT seq FROM state_snapshots WHERE ws=$1 ORDER BY seq DESC LIMIT 3)", &[&ws]);
                 } else {
-                    pending_snapshot = Some(s);
+                    pending_snapshot = Some((version, data));
                 }
             }
         }

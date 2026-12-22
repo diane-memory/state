@@ -9,7 +9,7 @@
 //! State grants a claim exactly when the statement of the check says it should.
 
 use crate::access_test::body;
-use crate::model::{patterns_overlap, serial, Body, State};
+use crate::model::{lock_key, patterns_overlap, serial, Body, State};
 use crate::reactor::is_operator;
 
 const RATTLE: &str = include_str!("../verified/guarantees/locktable/src/lib.rt");
@@ -60,7 +60,7 @@ fn exclusive(s: &State, now: i64) -> bool {
     t.iter().enumerate().all(|(i, o)| {
         t[i + 1..].iter().all(|n| {
             let live = now < o.expires && now < n.expires;
-            let conflict = !s.same_family(&o.agent, &n.agent) && patterns_overlap(&o.resource, &n.resource) && (o.mode == "exclusive" || n.mode == "exclusive") && (is_operator(&o.agent) || serial(&n.resource) || serial(&o.resource)) && !is_operator(&n.agent);
+            let conflict = !s.same_family(&o.agent, &n.agent) && patterns_overlap(lock_key(&o.resource), lock_key(&n.resource)) && (o.mode == "exclusive" || n.mode == "exclusive") && (is_operator(&o.agent) || serial(&n.resource) || serial(&o.resource)) && !is_operator(&n.agent);
             !(live && conflict)
         })
     })
@@ -69,7 +69,7 @@ fn exclusive(s: &State, now: i64) -> bool {
 /// What the statement of the check says of a new claim: no live claim of another family on an
 /// overlapping resource, with one of the two exclusive, binds against it.
 fn statement_admits(s: &State, agent: &str, resource: &str, mode: &str, now: i64) -> bool {
-    !s.claims.values().any(|c| !s.same_family(&c.agent, agent) && c.expires > now && patterns_overlap(&c.resource, resource) && (c.mode == "exclusive" || mode == "exclusive") && (is_operator(&c.agent) || serial(resource) || serial(&c.resource)))
+    !s.claims.values().any(|c| !s.same_family(&c.agent, agent) && c.expires > now && patterns_overlap(lock_key(&c.resource), lock_key(resource)) && (c.mode == "exclusive" || mode == "exclusive") && (is_operator(&c.agent) || serial(resource) || serial(&c.resource)))
 }
 
 #[test]
@@ -89,6 +89,8 @@ fn states_table_keeps_the_invariant() {
     // serial and code files, patterns over both, and a resource that is no file
     let resources = [
         "file:/r/server/migrations/0001.sql",
+        "file:/r/server/migrations/0001_users.sql",
+        "file:/r/server/migrations/0001",
         "file:/r/server/migrations/*",
         "file:/r/web/package-lock.json",
         "file:/r/server/auth.ts",
@@ -195,7 +197,7 @@ fn states_table_keeps_the_invariant() {
         // on code that git merges, locks tell and stop nobody: such overlaps are allowed
         advisory += engine.read(|s| {
             let t = table(s);
-            t.iter().enumerate().filter(|(i, a)| t[i + 1..].iter().any(|b| !s.same_family(&a.agent, &b.agent) && a.expires > now && b.expires > now && patterns_overlap(&a.resource, &b.resource) && !serial(&a.resource) && !serial(&b.resource) && !is_operator(&a.agent))).count()
+            t.iter().enumerate().filter(|(i, a)| t[i + 1..].iter().any(|b| !s.same_family(&a.agent, &b.agent) && a.expires > now && b.expires > now && patterns_overlap(lock_key(&a.resource), lock_key(&b.resource)) && !serial(&a.resource) && !serial(&b.resource) && !is_operator(&a.agent))).count()
         });
     }
     crate::model::TEST_NOW.with(|c| c.set(None));

@@ -448,8 +448,13 @@ async function load() {
   if (before) notifyNew(before);
   render();
 }
-let pending = null;
-function schedule() { if (pending) return; pending = setTimeout(() => { pending = null; load().catch(() => {}); }, 150); }
+// one load at a time: changes that arrive during it ask for one more after it. (An answer that
+// never comes, as after a night's sleep of the machine, holds the next one up for 30 s, not for good)
+let pending = null, again = false;
+function schedule() {
+  if (pending) { again = true; return; }
+  pending = setTimeout(() => { again = false; Promise.race([load(), new Promise(r => setTimeout(r, 30000))]).catch(() => {}).finally(() => { pending = null; if (again) schedule(); }); }, 150);
+}
 let ES = null;
 function connect() {
   if (signedOut.on) return;
@@ -778,6 +783,8 @@ function home() {
   }
   const skipped = S.metrics && S.metrics.skipped_on_start;
   if (skipped) since = `<div class="banner" style="display:block"><b style="color:var(--red)">${plural(skipped, "event")} in the log could not be read</b><div class="muted">State skipped ${skipped === 1 ? "it" : "them"} when it started, so what ${skipped === 1 ? "it" : "they"} recorded (a lock, a task, a decision) may be missing here. This usually follows an upgrade; the events stay in the log.</div></div>` + since;
+  const failed = S.metrics && S.metrics.failed_steps;
+  if (failed) since = `<div class="banner" style="display:block"><b style="color:var(--red)">${plural(failed, "step")} could not be recorded</b><div class="muted">State could not write to its log since it started (a full disk, a locked file), so what an agent did or asked for then is missing here. The daemon's log says why.</div></div>` + since;
   return `
   <h1>Workspace</h1>
   <div class="sub">${plural(agents.length, "agent")} on the go · ${att.length ? `<span style="color:var(--red)">${att.length} thing${att.length === 1 ? "" : "s"} need${att.length === 1 ? "s" : ""} you</span>` : "nothing needs you"} · ${plural(S.claims.length, "lock")} · ${plural(S.tasks.filter(t => ["open", "claimed", "blocked"].includes(t.status)).length, "open task")}</div>
@@ -787,7 +794,7 @@ function home() {
   ${later.length ? `<details class="later"${store.get("later-open", false) ? " open" : ""}><summary>Can wait <span class="n">${later.length}</span><span class="faint small"> · uncommitted work, notes to re-check, and problems on branches nobody has touched for hours</span></summary>${later.map(inboxItem).join("")}</details>` : ""}
 
   <h2>Agents <span class="n">${agents.length}</span></h2>
-  ${agents.length ? couplingMap(agents) + `<div class="agents" style="margin-top:10px">${agents.map(agentCard).join("")}</div>` : `<div class="empty">No agents yet. Start Claude Code or Codex in a repository wired with <span class="mono">state install</span>.</div>`}
+  ${agents.length ? couplingMap(agents) + `<div class="agents" style="margin-top:10px">${agents.map(agentCard).join("")}</div>` : `<div class="empty">No agents yet. Start Claude Code or Codex in a project: <span class="mono">state up</span> has wired them, and <span class="mono">state status</span> says whether that worked.</div>`}
 
   <h2>Tell the agents</h2>
   <div class="compose">
@@ -808,7 +815,9 @@ function home() {
 
 // sent → delivered → first action afterwards
 function messageStatus(d) {
-  const notes = (S.notifications || []).filter(n => n.kind === "directive" && n.text.endsWith(d.text) && n.created >= d.at - 3000);
+  // (the agent gets it on one line, in quotes: compare the words)
+  const words = t => t.replace(/[^\p{L}\p{N}]+/gu, "");
+  const notes = (S.notifications || []).filter(n => n.kind === "directive" && n.from && words(n.text).endsWith(words(d.text)) && n.created >= d.at - 3000);
   const parts = notes.map(n => {
     const a = S.agents.find(x => x.id === n.agent);
     const state = n.acked ? "delivered" : a && a.status !== "active" ? "waiting — the agent is quiet and reads it when prompted" : "waiting for its next step";
@@ -953,7 +962,7 @@ function work() {
 const collides = w => (w.trial && w.trial.files) || [];
 function readiness(w) {
   const reasons = [];
-  if (w.dirty.length) reasons.push(`${plural(w.dirty.length, "file")} not committed`);
+  if (w.dirty.length) reasons.push(`${plural(w.dirty.length + (w.more || 0), "file")} not committed`);
   const hit = collides(w);
   if (hit.length) reasons.push(`collides with ${w.base} on ${hit.slice(0, 3).join(", ")}${hit.length > 3 ? ` and ${hit.length - 3} more` : ""}`);
   else if (w.behind && !w.trial) reasons.push(`${plural(w.behind, "commit")} behind ${w.base} — update it first`);
@@ -981,7 +990,7 @@ function branches() {
       <span class="clip">${w.agent ? esc(who(w.agent)) : `<span class="faint">—</span>`}</span>
       <span class="small">${isBase ? `<span class="faint">base</span>` : `${w.ahead ? `<span class="plus">↑${w.ahead}</span>` : `<span class="faint">↑0</span>`} ${w.behind ? `<span class="minus">↓${w.behind}</span>` : `<span class="faint">↓0</span>`}`}</span>
       <span class="small">${isBase || !w.trial ? `<span class="faint">—</span>` : collides(w).length ? `<span style="color:var(--orange)" title="${esc(collides(w).join("\n"))}">${plural(collides(w).length, "conflict")}</span>` : `<span class="faint">merges</span>`}</span>
-      <span class="small">${w.dirty.length ? `<span style="color:var(--orange)">${plural(w.dirty.length, "file")}</span>` : `<span class="faint">clean</span>`}</span>
+      <span class="small">${w.dirty.length ? `<span style="color:var(--orange)">${plural(w.dirty.length + (w.more || 0), "file")}</span>` : `<span class="faint">clean</span>`}</span>
       <span class="small">${remote(w)}</span>
       <span class="clip faint small">${esc(w.subject || "")}</span>
     </div>`; }).join("")}
@@ -1010,7 +1019,7 @@ function branchPage() {
   ${agent && openInput && openInput.item === "wc:" + agent.id ? inlineBox() : ""}
   ${w.branch !== w.base ? `<div class="banner" style="display:block"><span class="verdict ${r.length ? "check" : "ok"}">${r.length ? "Check before merging" : "Looks safe to merge"}</span>${r.length ? `<div class="muted small" style="margin-top:4px">${r.map(x => "· " + esc(x)).join("<br>")}</div>` : `<div class="muted small">Everything is committed, it merges into ${esc(b.base)} without conflicts, and no open problems involve it.</div>`}</div>` : ""}
   ${collides(w).length ? `<h2>Collides with ${esc(w.base)} <span class="n">${collides(w).length}</span></h2><div class="files">${collides(w).map(f => `<div><a class="link mono" data-file-link="${esc(f)}">${esc(f)}</a></div>`).join("")}</div><div class="faint small" style="margin-top:6px">Both changed the same lines. <span class="mono">git merge ${esc(w.base)}</span> in this branch settles it${w.trial.since ? `; first seen ${ago(w.trial.since)}` : ""}.</div>` : ""}
-  ${w.dirty.length ? `<h2>Not committed <span class="n">${w.dirty.length}</span></h2><div class="files">${w.dirty.map(f => `<div><span class="st">${esc(f.status)}</span><a class="link mono" data-file-link="${esc(f.path)}">${esc(f.path)}</a>${f.add || f.del ? `<span class="plus">+${f.add}</span><span class="minus">−${f.del}</span>` : ""}</div>`).join("")}</div>` : ""}
+  ${w.dirty.length ? `<h2>Not committed <span class="n">${w.dirty.length + (w.more || 0)}</span></h2><div class="files">${w.dirty.map(f => `<div><span class="st">${esc(f.status)}</span><a class="link mono" data-file-link="${esc(f.path)}">${esc(f.path)}</a>${f.add || f.del ? `<span class="plus">+${f.add}</span><span class="minus">−${f.del}</span>` : ""}</div>`).join("")}${w.more ? `<div class="faint">and ${w.more} more untracked files</div>` : ""}</div>` : ""}
   ${b.ahead.length ? `<h2>Its commits <span class="n">not in ${esc(b.base)} yet</span></h2>${commits(b.ahead)}` : ""}
   ${b.behind.length ? `<h2>Missing from this branch <span class="n">new in ${esc(b.base)} since it branched</span></h2>${commits(b.behind)}` : ""}
   <h2>${esc(b.base)} recently</h2>${commits(b.base_recent) || `<div class="empty">—</div>`}`;
@@ -1065,7 +1074,7 @@ function agentsPage() {
     const what = a.paused ? `<span style="color:var(--orange)">Paused: ${esc(a.paused.reason || "by you")}</span>` : now ? esc(now.text) : i.text ? esc(i.text) : `<span class="faint">no stated goal</span>`;
     return `<div class="row" style="padding-left:${8 + depth * 22}px" data-agent-link="${a.id}">
       <span class="dot ${agentStatus(a)}"></span>
-      <div class="main"><span class="title">${depth ? "↳ " : ""}${esc(who(a.id))}</span> <span class="faint small mono">${esc(a.branch || "")}</span>
+      <div class="main"><span class="title">${esc(depth ? "↳ " + who(a.id).split(" ↳ ").pop() : who(a.id))}</span> <span class="faint small mono">${esc(a.branch || "")}</span>
         <div class="faint small clip">${what}${plan.length ? ` · ${plan.filter(p => p.status === "completed").length}/${plan.length}` : ""}${a.editing && a.editing.length ? ` · ${plural(a.editing.length, "file")} changed` : ""}</div></div>
       <span class="side">${attOf(a.id) ? tag(attOf(a.id) + " need you", "red") : ""}<span class="when">${a.status === "active" ? "now" : ago(a.last_seen)}</span></span>
     </div>` + (kids[a.id] || []).sort((x, y) => y.last_seen - x.last_seen).map(k => row(k, depth + 1)).join("");
@@ -1323,6 +1332,7 @@ function system() {
   return `
   <h1>System</h1>
   <div class="sub">How the daemon itself is doing. Running for ${dur(m.uptime_s * 1000)}.</div>
+  ${m.watch_problem ? `<div class="sub" style="color:var(--orange)">${esc(m.watch_problem)}</div>` : ""}
   <h2>Speed</h2>
   <div class="kv">${item("Tool call handled, median", num(m.hook_p50_us), "µs")}${item("Slowest 1%", num(m.hook_p99_us), "µs")}${item("Log write, median", num(m.commit_p50_us), "µs")}${item("Branch scan, average", m.git_scan_avg_ms, "ms")}</div>
   <h2>Volume</h2>
@@ -1558,7 +1568,7 @@ function webmcpTools() {
        if (!w) return textOut(`No branch matches. Known: ${S.worktrees.map(x => x.branch).join(", ")}`);
        await navigate("#branch/" + encodeURIComponent(w.path)); said("opened " + w.branch);
        const r = readiness(w), b = BRANCH || {};
-       return textOut([`${w.branch} — ${w.branch === w.base ? "base branch" : r.length ? "check before merging: " + r.join("; ") : "looks safe to merge"}`, `${w.ahead} ahead of ${w.base}, ${w.behind} behind; ${w.dirty.length} uncommitted file(s).`, ...(b.ahead || []).map(c => `commit ${c.sha.slice(0, 7)} ${c.subject}`)].join("\n"), {worktree: w, log: b}); }},
+       return textOut([`${w.branch} — ${w.branch === w.base ? "base branch" : r.length ? "check before merging: " + r.join("; ") : "looks safe to merge"}`, `${w.ahead} ahead of ${w.base}, ${w.behind} behind; ${w.dirty.length + (w.more || 0)} uncommitted file(s).`, ...(b.ahead || []).map(c => `commit ${c.sha.slice(0, 7)} ${c.subject}`)].join("\n"), {worktree: w, log: b}); }},
     {name: "open_file", title: "Open a file", annotations: RO,
      description: "Open everything about one file across agents and branches: who edits or reads it, who depends on it, its public API, versions per branch, decisions and notes, history.",
      inputSchema: {type: "object", properties: {path: {type: "string", description: "repo-relative path, e.g. server/auth.ts"}}, required: ["path"]},

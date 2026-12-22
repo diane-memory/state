@@ -13,20 +13,29 @@ pub const CODE_EXT: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "
 
 /// Contracts are hashed under a scheme: a contract computed by another scheme (an older State)
 /// is not comparable, so the first version seen under the new one becomes the baseline instead
-/// of a change everyone hears about. `t1`: syntax trees (tree-sitter); none: regular expressions.
-pub const CONTRACT_SCHEME: &str = "t1";
+/// of a change everyone hears about. None: regular expressions; `t1`: syntax trees (tree-sitter);
+/// `t2`: with defaults, abstract members and private fields marked, and without formatting.
+pub const CONTRACT_SCHEME: &str = "t2";
 
 pub fn contract_scheme(c: &str) -> &str {
     c.split_once(':').map(|x| x.0).unwrap_or("")
 }
 
 /// An export line as a machine that withholds its API shares it: a stable fingerprint, so
-/// changes still show as lines removed and added, but not what they say.
+/// changes still show as lines removed and added, but not what they say. What a route answers
+/// stays apart from the rest, since it is no break: `answer * api#…: api#…`, the route and the answer.
 pub fn api_line(l: &str) -> String {
-    if l.starts_with("api#") {
-        return l.to_string();
+    let print = |l: &str| format!("api#{}", &hash_hex(l.as_bytes())[..12]);
+    match l.strip_prefix("answer ").and_then(|a| a.split_once(": ")) {
+        _ if withheld(l) => l.to_string(),
+        Some((route, answer)) => format!("answer * {}: {}", print(route), print(answer)),
+        None => print(l),
     }
-    format!("api#{}", &hash_hex(l.as_bytes())[..12])
+}
+
+/// Whether a surface line is such a fingerprint.
+pub fn withheld(l: &str) -> bool {
+    l.strip_prefix("answer * ").unwrap_or(l).starts_with("api#")
 }
 
 /// Whether two contract hashes can be compared at all (computed by the same scheme).
@@ -60,6 +69,114 @@ pub struct FileInfo {
     pub imports: BTreeSet<String>,
     pub api_used: BTreeSet<String>,
     pub api_provided: BTreeSet<String>,
+    /// the text did not parse as a whole, so exports may be missing here
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub broken: bool,
+    /// hashes of the names in its text (`contracts::names`), sorted, if it depends on anything:
+    /// news of an API change says whether this file uses what changed. Not sent anywhere.
+    #[serde(skip)]
+    pub names: Vec<u32>,
+    /// imported path -> the names this file takes from it (`*`: any of them)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub uses: BTreeMap<String, BTreeSet<String>>,
+    /// re-exports: imported path -> name offered here -> its name there (`*` -> `*`: every name;
+    /// name -> `*`: the module itself)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passes: BTreeMap<String, BTreeMap<String, String>>,
+    /// what it imports that is no file here, by the last part of the name (`./ui/card` → card):
+    /// the file may be written later. Not sent anywhere.
+    #[serde(skip)]
+    pub missing: BTreeSet<String>,
+}
+
+fn name_hash(n: &str) -> u32 {
+    fnv64(n.as_bytes()) as u32
+}
+
+impl FileInfo {
+    /// Whether the text has this name, or calls this path; in doubt (a file of another machine,
+    /// a fingerprint) yes.
+    pub fn has(&self, n: &str) -> bool {
+        if n.starts_with('/') {
+            return self.api_used.contains(n);
+        }
+        n.starts_with("api#") || self.names.is_empty() || self.names.binary_search(&name_hash(n)).is_ok()
+    }
+
+    fn import(&mut self, path: String, names: impl IntoIterator<Item = String>, passes: impl IntoIterator<Item = (String, String)>) {
+        self.uses.entry(path.clone()).or_default().extend(names);
+        let mut passes = passes.into_iter().peekable();
+        if passes.peek().is_some() {
+            self.passes.entry(path.clone()).or_default().extend(passes);
+        }
+        self.imports.insert(path);
+    }
+}
+
+/// The name an export line offers others: `export function load(id)` → load, `class User.name`
+/// → User, `impl Engine: pub fn commit` → Engine. None: a route, or a name State cannot tell.
+pub fn exported_name(line: &str) -> Option<&str> {
+    const WORDS: &[&str] = &[
+        "export", "async", "declare", "abstract", "function", "function*", "class", "interface", "type", "enum", "const", "let", "var", "namespace", "module", "def", "pub", "unsafe", "fn", "struct",
+        "trait", "union", "static", "impl", "func", "macro",
+    ];
+    if line.starts_with("route ") || line.starts_with("answer ") || line.starts_with("api#") || line.starts_with("export *") && !line.starts_with("export * as ") {
+        return None;
+    }
+    if line.starts_with("export default") {
+        return Some("default");
+    }
+    // CommonJS: module.exports = f, module.exports.f, exports.f
+    let line = match line.strip_prefix("module.exports") {
+        Some(rest) if rest.starts_with('.') => &rest[1..],
+        Some(_) => return Some("default"),
+        None => line.strip_prefix("exports.").or(line.strip_prefix("export * as ")).unwrap_or(line),
+    };
+    // Go: func (s *Server) Serve() belongs to Server
+    let line = line.strip_prefix("func (").and_then(|l| l.split_once(')')).map(|(r, _)| r.rsplit([' ', '*']).next().unwrap_or(r)).unwrap_or(line);
+    // impl Drop for Engine, impl<T> List<T>: …
+    let line = if line.starts_with("impl") { line.split_once(" for ").map(|x| x.1).unwrap_or(line) } else { line };
+    let mut rest = line;
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("pub(").or(rest.strip_prefix("impl<")).and_then(|r| r.split_once([')', '>'])) {
+            rest = after.1;
+            continue;
+        }
+        match rest.split_once(' ') {
+            Some((w, after)) if WORDS.contains(&w) => rest = after,
+            _ => break,
+        }
+    }
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
+}
+
+/// The path of a route a surface line is about: `route GET /api/users/*`, `answer GET /x: …`.
+fn route_path(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("route ").map(|l| l.split_once(' ')).or_else(|| line.strip_prefix("answer ").map(|l| l.split_once(' ')))??.1;
+    Some(rest.split(": ").next().unwrap_or(rest))
+}
+
+/// The routes these surface lines are about.
+pub fn routes_of<'a>(lines: impl Iterator<Item = &'a String>) -> BTreeSet<&'a str> {
+    lines.filter_map(|l| route_path(l)).collect()
+}
+
+/// Whether a change of these surface lines is news for code linked through `via`: a caller cares
+/// for the routes it calls, an importer for the rest.
+pub fn concerns<'a>(via: &str, lines: impl IntoIterator<Item = &'a String>) -> bool {
+    let mut lines = lines.into_iter().peekable();
+    if lines.peek().is_none() {
+        return true;
+    }
+    match via.strip_prefix("calls ").or_else(|| via.strip_prefix("serves ")) {
+        // a machine that withholds its API sends fingerprints: any line may be the one
+        Some(path) => lines.any(|l| withheld(l) || route_path(l) == Some(path)),
+        None if via.starts_with("imports") => lines.any(|l| route_path(l).is_none()),
+        // to who works on the file itself, another answer is another body of a function
+        None => lines.any(|l| !l.starts_with("answer ")),
+    }
 }
 
 pub fn file_res(repo: &str, rel: &str) -> String {
@@ -86,6 +203,7 @@ struct Rx {
     ws: Regex,
     rs_path: Regex,
     rs_group: Regex,
+    rs_any: Regex,
 }
 
 fn rx() -> &'static Rx {
@@ -103,6 +221,7 @@ fn rx() -> &'static Rx {
         ws: Regex::new(r"\s+").unwrap(),
         rs_path: Regex::new(r"\b(crate|super|self)::((?:[a-z_][a-z0-9_]*::)*[A-Za-z_][A-Za-z0-9_]*)").unwrap(),
         rs_group: Regex::new(r"\b(crate|super|self)::\{([^}]*)\}").unwrap(),
+        rs_any: Regex::new(r"\b[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+").unwrap(),
     })
 }
 
@@ -121,12 +240,16 @@ fn norm_api(raw: &str) -> Option<String> {
     if let Some(i) = s.find(['?', '#']) {
         s.truncate(i);
     }
-    let s = s.replace("{", "").replace("}", "");
     if !s.starts_with('/') || s.len() < 2 {
         return None;
     }
-    // :id style params -> *
-    let s: Vec<String> = s.split('/').map(|p| if p.starts_with(':') || p.starts_with('<') { "*".to_string() } else { p.to_string() }).collect();
+    // a parameter in any style -> *: `:id`, `<id>`, `{id}`, what a template puts in; what is
+    // glued to a name is a query or a suffix (`/orders${query}`)
+    let one = |p: &str| match p {
+        _ if p.starts_with([':', '<', '{', '*']) || p.starts_with('%') && p.len() == 2 => "*".to_string(),
+        _ => p.split('*').next().unwrap_or(p).to_string(),
+    };
+    let s: Vec<String> = s.split('/').map(one).collect();
     Some(s.join("/").trim_end_matches('/').to_string())
 }
 
@@ -438,6 +561,26 @@ fn pnpm_packages(yaml: &str) -> Vec<String> {
     out
 }
 
+/// The text of a TOML value: `key = …` under `[section]`, a list up to its closing bracket.
+/// Enough for a Cargo.toml, which State reads for crate names and folders only.
+fn toml_raw(toml: &str, section: &str, key: &str) -> Option<String> {
+    let header = format!("[{section}]");
+    let mut lines = toml.lines().map(|l| l.split(" #").next().unwrap_or(l).trim()).filter(|l| !l.starts_with('#')).skip_while(|l| *l != header).skip(1).take_while(|l| !l.starts_with('[') || l.starts_with("[\""));
+    let mut out = lines.by_ref().find_map(|l| l.strip_prefix(key).and_then(|r| r.trim_start().strip_prefix('=')).map(|v| v.trim().to_string()))?;
+    while out.starts_with('[') && !out.contains(']') {
+        out.push_str(lines.next()?);
+    }
+    Some(out)
+}
+
+fn toml_value(toml: &str, section: &str, key: &str) -> Option<String> {
+    toml_raw(toml, section, key)?.split(['"', '\'']).nth(1).map(String::from)
+}
+
+fn toml_list(toml: &str, section: &str, key: &str) -> Vec<String> {
+    toml_raw(toml, section, key).map(|v| v.split(['"', '\'']).skip(1).step_by(2).map(String::from).collect()).unwrap_or_default()
+}
+
 /// `@scope/name/sub/path` → (`@scope/name`, `sub/path`); `name/sub` → (`name`, `sub`).
 fn split_package(spec: &str) -> Option<(&str, &str)> {
     let parts = if spec.starts_with('@') { 2 } else { 1 };
@@ -526,19 +669,23 @@ struct Package {
     manifest: Value,
 }
 
-/// The JS/TS config files of one repository (tsconfig/jsconfig `paths` and `baseUrl`, package.json
-/// `workspaces`, pnpm-workspace.yaml), read from disk under `root` like `exists` checks files
-/// there, each parsed once. Make one per index build, so the next build sees edited configs.
-pub struct JsConfigs {
+/// What a repository's config files say about module paths (tsconfig/jsconfig `paths` and
+/// `baseUrl`, package.json `workspaces`, pnpm-workspace.yaml, Cargo.toml), read from disk under
+/// `root` like `exists` checks files there, each parsed once. Make one per index build, so the next build sees edited configs.
+pub struct Configs {
     root: PathBuf,
     /// folder -> the nearest config above it, resolved
     tsconfigs: Mutex<HashMap<String, Option<Arc<TsPaths>>>>,
     packages: OnceLock<HashMap<String, Package>>,
+    /// folder of a Rust file -> the crates code there can name -> the folder of their lib.rs
+    crates: Mutex<HashMap<String, Arc<HashMap<String, String>>>>,
+    /// (folder, first part of a module name) -> whether that folder holds such a module
+    py_modules: Mutex<HashMap<(String, String), bool>>,
 }
 
-impl JsConfigs {
+impl Configs {
     pub fn new(root: &Path) -> Self {
-        JsConfigs { root: root.to_path_buf(), tsconfigs: Mutex::new(HashMap::new()), packages: OnceLock::new() }
+        Configs { root: root.to_path_buf(), tsconfigs: Mutex::new(HashMap::new()), packages: OnceLock::new(), crates: Mutex::new(HashMap::new()), py_modules: Mutex::new(HashMap::new()) }
     }
 
     /// The text of a repository file, if it is there and not huge.
@@ -689,6 +836,50 @@ impl JsConfigs {
         targets.iter().find_map(|t| locate_js(&join_rel(&pkg.dir, t), exists))
     }
 
+    /// The crates of the Cargo workspace (or lone package) `rel` belongs to, by the name code
+    /// uses (`shop-core` → shop_core), with the folder of each one's lib.rs.
+    fn crates_for(&self, rel: &str) -> Arc<HashMap<String, String>> {
+        let dir = parent_dir(rel).unwrap_or_default();
+        if let Some(c) = self.crates.lock().unwrap().get(&dir) {
+            return c.clone();
+        }
+        let mut out = HashMap::new();
+        let mut at = Some(dir.clone());
+        while let Some(cur) = at {
+            if let Some(toml) = self.read(&join_rel(&cur, "Cargo.toml")) {
+                let members = toml_list(&toml, "workspace", "members");
+                let nearby = toml.lines().filter_map(|l| l.split_once("path")).filter_map(|(_, r)| r.trim_start().strip_prefix('=')).filter_map(|r| r.split('"').nth(1)).map(String::from);
+                let globs: Vec<String> = members.iter().cloned().chain(nearby).map(|m| join_rel(&cur, &m)).chain([cur.clone()]).collect();
+                for d in globs.iter().flat_map(|g| self.expand(g)) {
+                    let Some(t) = self.read(&join_rel(&d, "Cargo.toml")) else { continue };
+                    let lib = toml_value(&t, "lib", "path").unwrap_or("src/lib.rs".into());
+                    if let Some(name) = toml_value(&t, "lib", "name").or_else(|| toml_value(&t, "package", "name")).filter(|_| self.root.join(&d).join(&lib).is_file()) {
+                        out.entry(name.replace('-', "_")).or_insert(parent_dir(&normalize_path(&join_rel(&d, &lib))).unwrap_or_default());
+                    }
+                }
+                if !members.is_empty() || toml.contains("[workspace]") {
+                    break;
+                }
+            }
+            at = parent_dir(&cur);
+        }
+        let out = Arc::new(out);
+        self.crates.lock().unwrap().insert(dir, out.clone());
+        out
+    }
+
+    /// Whether `dir` holds a Python module or package named `name`.
+    fn has_py(&self, dir: &str, name: &str) -> bool {
+        let key = (dir.to_string(), name.to_string());
+        if let Some(hit) = self.py_modules.lock().unwrap().get(&key) {
+            return *hit;
+        }
+        let p = self.root.join(dir).join(name);
+        let is = p.is_dir() || p.with_extension("py").is_file();
+        self.py_modules.lock().unwrap().insert(key, is);
+        is
+    }
+
     /// A bare specifier through the nearest tsconfig (`paths`, `baseUrl`), then workspace packages.
     fn resolve(&self, from_rel: &str, spec: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
         let dir = parent_dir(from_rel).unwrap_or_default();
@@ -699,7 +890,7 @@ impl JsConfigs {
 
 /// The repository file a JS/TS import names: relative specs (`./x`, `../y`), then, with the
 /// repository's configs, tsconfig `paths`/`baseUrl` and workspace packages, then `@/` → `src/`.
-fn resolve_js(from_rel: &str, spec: &str, exists: &dyn Fn(&str) -> bool, js: Option<&JsConfigs>) -> Option<String> {
+fn resolve_js(from_rel: &str, spec: &str, exists: &dyn Fn(&str) -> bool, js: Option<&Configs>) -> Option<String> {
     if spec.starts_with('.') {
         let dir = Path::new(from_rel).parent().and_then(|p| p.to_str()).unwrap_or("");
         return probe_js(&format!("{dir}/{spec}"), exists);
@@ -710,38 +901,46 @@ fn resolve_js(from_rel: &str, spec: &str, exists: &dyn Fn(&str) -> bool, js: Opt
     spec.strip_prefix("@/").and_then(|rest| probe_js(&format!("src/{rest}"), exists))
 }
 
-fn resolve_py(from_rel: &str, dots: &str, module: &str, names: &str, exists: &dyn Fn(&str) -> bool) -> Vec<String> {
-    let mut base_dir = if dots.is_empty() {
-        String::new()
-    } else {
-        let mut d = Path::new(from_rel).parent().and_then(|p| p.to_str()).unwrap_or("").to_string();
-        for _ in 1..dots.len() {
-            d = Path::new(&d).parent().and_then(|p| p.to_str()).unwrap_or("").to_string();
-        }
-        d
-    };
-    let modpath = module.replace('.', "/");
-    if !modpath.is_empty() {
-        base_dir = normalize_path(&format!("{base_dir}/{modpath}"));
-    }
+/// The folders an absolute Python import may start from: those above the importing file that are
+/// not packages themselves (`backend/`, a script's own folder, the repository), nearest first,
+/// each with its `src/`.
+fn py_roots(from_rel: &str, first: &str, exists: &dyn Fn(&str) -> bool, cfg: Option<&Configs>) -> Vec<String> {
     let mut out = Vec::new();
-    for c in [format!("{base_dir}.py"), format!("{base_dir}/__init__.py")] {
-        if exists(&c) {
-            out.push(c);
+    let mut at = parent_dir(from_rel);
+    while let Some(dir) = at {
+        if dir.is_empty() || !exists(&join_rel(&dir, "__init__.py")) {
+            out.extend([dir.clone(), join_rel(&dir, "src")]);
+        }
+        at = parent_dir(&dir);
+    }
+    out.retain(|d| cfg.map(|c| c.has_py(d, first)).unwrap_or(true));
+    out
+}
+
+/// The files a Python import names: the module (or a package's `__init__.py`) for the names it
+/// defines, and for `from package import module` that module, with its name.
+fn resolve_py<'n>(from_rel: &str, dots: &str, module: &str, names: &[&'n str], exists: &dyn Fn(&str) -> bool, cfg: Option<&Configs>) -> Vec<(String, Option<&'n str>)> {
+    let path = module.replace('.', "/");
+    let bases: Vec<String> = if dots.is_empty() {
+        py_roots(from_rel, path.split('/').next().unwrap_or(""), exists, cfg).iter().map(|r| normalize_path(&join_rel(r, &path))).collect()
+    } else {
+        let up = "../".repeat(dots.len() - 1);
+        vec![normalize_path(&format!("{}/{up}{path}", parent_dir(from_rel).unwrap_or_default()))]
+    };
+    let module_at = |base: &str| [format!("{base}.py"), join_rel(base, "__init__.py")].into_iter().find(|c| exists(c));
+    for base in bases {
+        let own = module_at(&base);
+        let package = own.as_ref().map(|o| o.ends_with("__init__.py")).unwrap_or(true);
+        let sub = |n: &&'n str| module_at(&join_rel(&base, n)).filter(|_| package && *n != "*").map(|m| (m, Some(*n)));
+        let mut out: Vec<(String, Option<&str>)> = names.iter().filter_map(sub).collect();
+        if names.is_empty() || out.len() < names.len() {
+            out.extend(own.map(|o| (o, None)));
+        }
+        if !out.is_empty() {
             return out;
         }
     }
-    for n in names.split(',') {
-        let n = n.trim();
-        if n.is_empty() || n == "*" {
-            continue;
-        }
-        let c = normalize_path(&format!("{base_dir}/{n}.py"));
-        if exists(&c) {
-            out.push(c);
-        }
-    }
-    out
+    vec![]
 }
 
 /// The folder of the crate a Rust file belongs to (the nearest one up with main.rs or lib.rs).
@@ -758,33 +957,92 @@ fn rs_crate_root(rel: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
     None
 }
 
-/// `crate::git::resolve` used in `src/hooks.rs` → `src/git.rs` (the longest module path that is
-/// a file: `a/b.rs`, `a/b/mod.rs`, then `a.rs`, `a/mod.rs`).
-fn resolve_rs(rel: &str, root: &str, base: &str, path: &[&str], exists: &dyn Fn(&str) -> bool) -> Option<String> {
+/// `crate::git::resolve` used in `src/hooks.rs` → `src/git.rs` and what is left of the path
+/// (`resolve`): the longest module path that is a file (`a/b.rs`, `a/b/mod.rs`, then `a.rs`,
+/// `a/mod.rs`), else the crate's own lib.rs or main.rs. None when that is the file itself.
+fn resolve_rs(rel: &str, root: &str, path: &[String], exists: &dyn Fn(&str) -> bool) -> Option<(String, Vec<String>)> {
     let me: Vec<String> = {
         let inner = rel.strip_prefix(root).unwrap_or(rel).trim_start_matches('/').trim_end_matches(".rs");
         let mut segs: Vec<String> = inner.split('/').map(|x| x.to_string()).collect();
-        if matches!(segs.last().map(|x| x.as_str()), Some("mod" | "main" | "lib")) {
+        // (a test or an example is the root of a crate of its own)
+        let alone = segs.len() == 1 && !["lib.rs", "main.rs"].iter().any(|f| exists(&join_rel(root, f)));
+        if alone || matches!(segs.last().map(|x| x.as_str()), Some("mod" | "main" | "lib")) {
             segs.pop();
         }
         segs
     };
-    let mut segs: Vec<String> = match base {
-        "crate" => vec![],
-        "self" => me.clone(),
-        _ => me[..me.len().saturating_sub(1)].to_vec(),
+    let supers = path.iter().take_while(|s| *s == "super").count();
+    // a path into this crate, or into another one by its name
+    let here = matches!(path.first().map(|s| s.as_str()), Some("crate" | "self" | "super"));
+    let mut segs: Vec<String> = match path.first().map(|s| s.as_str()) {
+        Some("self") => me,
+        Some("super") => me[..me.len().saturating_sub(supers)].to_vec(),
+        _ => vec![],
     };
-    segs.extend(path.iter().map(|x| x.to_string()));
-    for n in (1..=segs.len()).rev() {
+    segs.extend(path[supers.max(1)..].iter().cloned());
+    for n in (0..=segs.len()).rev() {
         let m = segs[..n].join("/");
-        let at = |f: String| if root.is_empty() { f } else { format!("{root}/{f}") };
-        for c in [at(format!("{m}.rs")), at(format!("{m}/mod.rs"))] {
-            if c != rel && exists(&c) {
-                return Some(c);
-            }
+        let files: Vec<String> = match n {
+            0 if here => vec!["lib.rs".into(), "main.rs".into()],
+            0 => vec!["lib.rs".into()],
+            _ => vec![format!("{m}.rs"), format!("{m}/mod.rs")],
+        };
+        let files: Vec<String> = files.iter().map(|f| join_rel(root, f)).collect();
+        if files.iter().any(|f| f == rel) {
+            return None;
+        }
+        if let Some(f) = files.into_iter().find(|f| exists(f)) {
+            return Some((f, segs[n..].to_vec()));
         }
     }
     None
+}
+
+/// The Rust imports of a file: every `use`, and every path written out in the code.
+fn rust_imports(rel: &str, fx: &crate::syntax::Facts, exists: &dyn Fn(&str) -> bool, cfg: Option<&Configs>, info: &mut FileInfo) {
+    use crate::syntax::Module;
+    let root = rs_crate_root(rel, exists).or_else(|| parent_dir(rel)).unwrap_or_default();
+    let find = |path: &[String]| -> Option<(String, Vec<String>)> {
+        let mut path = path.to_vec();
+        for _ in 0..4 {
+            let first = path.first()?.clone();
+            if matches!(first.as_str(), "crate" | "self" | "super") {
+                return resolve_rs(rel, &root, &path, exists);
+            }
+            if matches!(first.as_str(), "std" | "core" | "alloc") {
+                return None;
+            }
+            // a name this file gave: `mod user;`, `use crate::user;`; else a crate next door
+            match fx.local.get(&first).filter(|p| p.first() != Some(&first)) {
+                Some(p) => path.splice(0..1, p.iter().cloned()),
+                None => {
+                    let lib = cfg?.crates_for(rel).get(&first)?.clone();
+                    return resolve_rs(rel, &lib, &path, exists);
+                }
+            };
+        }
+        None
+    };
+    // `crate::late::go`, before late.rs is there
+    let module = |rest: &[String]| rest.first().filter(|m| rest.len() > 1 && m.starts_with(|c: char| c.is_ascii_lowercase())).cloned();
+    for i in &fx.imports {
+        let Module::Rs(path) = &i.from else { continue };
+        if let Some((file, rest)) = find(path) {
+            let there = rest.first().cloned();
+            info.missing.extend(module(&rest));
+            let passes: Vec<(String, String)> = i.passes.keys().map(|here| (here.clone(), there.clone().unwrap_or("*".into()))).collect();
+            info.import(file, there, passes);
+        }
+    }
+    let code = fx.code_only.as_deref().unwrap_or_default();
+    for m in rx().rs_any.find_iter(code) {
+        let path: Vec<String> = m.as_str().split("::").map(String::from).collect();
+        let depth = fx.inline_mods.iter().filter(|(a, z)| *a <= m.start() && m.start() < *z).count();
+        if let Some((file, rest)) = crate::syntax::rs_outside(&path, depth).and_then(|p| find(&p)) {
+            info.missing.extend(module(&rest));
+            info.import(file, rest.into_iter().next(), []);
+        }
+    }
 }
 
 pub fn analyze(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool) -> FileInfo {
@@ -792,8 +1050,19 @@ pub fn analyze(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool) -> FileI
 }
 
 /// `analyze`, also resolving bare JS/TS imports (tsconfig `paths`/`baseUrl`, workspace packages)
-/// through the repository's configs in `js`: one `JsConfigs` per index build.
-pub fn analyze_with(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js: Option<&JsConfigs>) -> FileInfo {
+/// through the repository's configs in `js`: one `Configs` per index build.
+pub fn analyze_with(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js: Option<&Configs>) -> FileInfo {
+    let mut info = analyze_api(rel, content, exists, js);
+    if !info.imports.is_empty() || !info.api_used.is_empty() {
+        crate::contracts::names(content, &mut |n| info.names.push(name_hash(n)));
+        info.names.sort_unstable();
+        info.names.dedup();
+        info.names.shrink_to_fit();
+    }
+    info
+}
+
+fn analyze_api(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js: Option<&Configs>) -> FileInfo {
     let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("");
     // STATE_INDEX=regex: the older scan by regular expressions, kept as an escape hatch
     if std::env::var("STATE_INDEX").map(|v| v != "regex").unwrap_or(true) {
@@ -804,44 +1073,46 @@ pub fn analyze_with(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js:
     analyze_regex(rel, content, exists, js)
 }
 
-fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn Fn(&str) -> bool, js: Option<&JsConfigs>) -> FileInfo {
-    use crate::syntax::Import;
+fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn Fn(&str) -> bool, js: Option<&Configs>) -> FileInfo {
+    use crate::syntax::Module;
     let r = rx();
-    let mut info = FileInfo { hash: hash_hex(content.as_bytes()), ..Default::default() };
-    let mut contract = fx.exports;
-    for i in &fx.imports {
-        match i {
-            Import::Js(spec) => {
-                if let Some(p) = resolve_js(rel, spec, exists, js) {
-                    info.imports.insert(p);
-                }
-            }
-            Import::Py { dots, module, names } => {
-                for p in resolve_py(rel, dots, module, &names.join(","), exists) {
-                    info.imports.insert(p);
-                }
-            }
-        }
+    let mut info = FileInfo { hash: hash_hex(content.as_bytes()), broken: fx.broken, ..Default::default() };
+    if rel.ends_with(".rs") {
+        rust_imports(rel, &fx, exists, js, &mut info);
     }
-    // Rust module paths, scanned outside comments and strings
-    if let Some(code) = fx.code_only.as_deref() {
-        if let Some(root) = rs_crate_root(rel, exists) {
-            for c in r.rs_path.captures_iter(code) {
-                let path: Vec<&str> = c[2].split("::").collect();
-                if let Some(p) = resolve_rs(rel, &root, &c[1], &path, exists) {
-                    info.imports.insert(p);
+    let mut contract = fx.exports;
+    for i in fx.imports {
+        match &i.from {
+            Module::Js(spec) => {
+                match resolve_js(rel, spec, exists, js) {
+                    Some(p) => info.import(p, i.names.into_keys(), i.passes),
+                    None => info.missing.extend(spec.contains('/').then(|| module_name(spec).to_string())),
                 }
             }
-            for c in r.rs_group.captures_iter(code) {
-                for item in c[2].split(',') {
-                    let path: Vec<&str> = item.trim().split("::").map(|x| x.trim()).filter(|x| !x.is_empty() && !x.starts_with('{')).collect();
-                    if !path.is_empty() {
-                        if let Some(p) = resolve_rs(rel, &root, &c[1], &path, exists) {
-                            info.imports.insert(p);
-                        }
+            Module::Py { dots, module, whole } => {
+                let names: Vec<&str> = i.names.keys().map(|n| n.as_str()).filter(|_| !whole).collect();
+                let found = resolve_py(rel, dots, module, &names, exists, js);
+                let modules: Vec<&str> = found.iter().filter_map(|(_, n)| *n).collect();
+                // what a package does not have as a module may be one that is yet to be written
+                match found.iter().find(|(_, n)| n.is_none()) {
+                    Some((p, _)) if !p.ends_with("__init__.py") => {}
+                    _ => info.missing.extend(names.iter().filter(|n| !modules.contains(n)).chain(&module.rsplit('.').next().filter(|_| found.is_empty())).map(|n| n.to_string())),
+                }
+                // names a module imported are there for others to take from it
+                let passes = |f: &dyn Fn(&str) -> bool| i.passes.iter().filter(|(_, there)| f(there)).map(|(h, t)| (h.clone(), t.clone())).collect::<Vec<_>>();
+                // and a package offers them on purpose
+                if rel.ends_with("/__init__.py") && !found.is_empty() {
+                    contract.extend(i.passes.keys().filter(|n| *n != "*" && !n.starts_with('_')).cloned());
+                }
+                for (p, module) in &found {
+                    match module {
+                        // from package import module: what is taken are the members used on it
+                        Some(m) => info.import(p.clone(), i.names[*m].iter().cloned(), passes(&|t| t == *m).into_iter().map(|(h, _)| (h, "*".into()))),
+                        None => info.import(p.clone(), i.names.keys().filter(|n| !modules.contains(&n.as_str())).cloned(), passes(&|t| !modules.contains(&t))),
                     }
                 }
             }
+            Module::Rs(_) => {}
         }
     }
     for (m, p) in &fx.routes {
@@ -850,12 +1121,16 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
             info.api_provided.insert(p);
         }
     }
+    for (m, p, answer) in fx.answers.iter().filter(|(_, p, _)| !p.is_empty()) {
+        contract.extend(norm_api(p).map(|p| format!("answer {m} {p}: {answer}")));
+    }
     // Next.js app router: app/api/x/route.ts exporting GET/POST
     if rel.contains("/api/") && Path::new(rel).file_stem().map(|s| s == "route").unwrap_or(false) {
         let route = format!("/{}", Path::new(rel).parent().and_then(|p| p.to_str()).unwrap_or(""));
         let route = route.split("/app/").last().map(|s| format!("/{}", s.trim_start_matches('/'))).unwrap_or(route);
         let route = route.trim_start_matches("/app").to_string();
         if let Some(p) = norm_api(&route.replace('[', ":").replace(']', "")) {
+            contract.extend(fx.answers.iter().filter(|(_, p, _)| p.is_empty()).map(|(m, _, answer)| format!("answer {m} {p}: {answer}")));
             let methods: Vec<String> = contract.iter().filter_map(|e| r.next_method.captures(e).map(|c| c[1].to_string())).collect();
             for m in methods {
                 contract.insert(format!("route {m} {p}"));
@@ -871,15 +1146,18 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
         }
     }
     info.imports.remove(rel);
+    info.uses.remove(rel);
+    info.passes.remove(rel);
     if !contract.is_empty() {
         let joined: Vec<&str> = contract.iter().map(|s| s.as_str()).collect();
         info.contract = Some(format!("{CONTRACT_SCHEME}:{}", hash_hex(joined.join("\n").as_bytes())));
     }
-    info.exports = contract;
+    // (the contract above tells a changed value from the same one, without showing it)
+    info.exports = contract.iter().map(|l| crate::secrets::redact_signature(l)).collect();
     info
 }
 
-fn analyze_regex(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js: Option<&JsConfigs>) -> FileInfo {
+fn analyze_regex(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js: Option<&Configs>) -> FileInfo {
     let r = rx();
     let ext = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("");
     let mut info = FileInfo { hash: hash_hex(content.as_bytes()), ..Default::default() };
@@ -928,14 +1206,11 @@ fn analyze_regex(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js: Op
         "py" => {
             contract.extend(py_exports(content));
             for c in r.py_from.captures_iter(content) {
-                for p in resolve_py(rel, &c[1], &c[2], &c[3], exists) {
-                    info.imports.insert(p);
-                }
+                let names: Vec<&str> = c[3].split(',').map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
+                info.imports.extend(resolve_py(rel, &c[1], &c[2], &names, exists, js).into_iter().map(|x| x.0));
             }
             for c in r.py_import.captures_iter(content) {
-                for p in resolve_py(rel, "", &c[1], "", exists) {
-                    info.imports.insert(p);
-                }
+                info.imports.extend(resolve_py(rel, "", &c[1], &[], exists, js).into_iter().map(|x| x.0));
             }
             for c in r.py_route.captures_iter(content) {
                 if let Some(p) = norm_api(&c[2]) {
@@ -952,19 +1227,13 @@ fn analyze_regex(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js: Op
         "rs" => {
             contract.extend(rs_exports(content));
             if let Some(root) = rs_crate_root(rel, exists) {
-                for c in r.rs_path.captures_iter(content) {
-                    let path: Vec<&str> = c[2].split("::").collect();
-                    if let Some(p) = resolve_rs(rel, &root, &c[1], &path, exists) {
-                        info.imports.insert(p);
-                    }
-                }
+                let find = |base: &str, path: &str| {
+                    let path: Vec<String> = std::iter::once(base).chain(path.split("::").map(|x| x.trim())).filter(|x| !x.is_empty() && !x.starts_with('{')).map(String::from).collect();
+                    resolve_rs(rel, &root, &path, exists).map(|x| x.0)
+                };
+                info.imports.extend(r.rs_path.captures_iter(content).filter_map(|c| find(&c[1], &c[2])));
                 for c in r.rs_group.captures_iter(content) {
-                    for item in c[2].split(',') {
-                        let path: Vec<&str> = item.trim().split("::").map(|x| x.trim()).filter(|x| !x.is_empty() && !x.starts_with('{')).collect();
-                        if let Some(p) = path.first().filter(|_| !path.is_empty()).and_then(|_| resolve_rs(rel, &root, &c[1], &path, exists)) {
-                            info.imports.insert(p);
-                        }
-                    }
+                    info.imports.extend(c[2].split(',').filter_map(|item| find(&c[1], item)));
                 }
             }
         }
@@ -976,7 +1245,8 @@ fn analyze_regex(rel: &str, content: &str, exists: &dyn Fn(&str) -> bool, js: Op
         let joined: Vec<&str> = contract.iter().map(|s| s.as_str()).collect();
         info.contract = Some(hash_hex(joined.join("\n").as_bytes()));
     }
-    info.exports = contract;
+    // (the contract above tells a changed value from the same one, without showing it)
+    info.exports = contract.iter().map(|l| crate::secrets::redact_signature(l)).collect();
     info
 }
 
@@ -988,7 +1258,7 @@ pub fn analyze_path(root: &Path, rel: &str) -> Option<FileInfo> {
     }
     let content = std::fs::read_to_string(&p).ok()?;
     let exists = |r: &str| root.join(r).is_file();
-    Some(analyze_with(rel, &content, &exists, Some(&JsConfigs::new(root))))
+    Some(analyze_with(rel, &content, &exists, Some(&Configs::new(root))))
 }
 
 // ---------------------------------------------------------------- the index
@@ -1008,6 +1278,8 @@ pub struct Index {
     importers: HashMap<String, HashMap<String, u32>>,
     api_users: HashMap<String, HashMap<String, u32>>,
     api_providers: HashMap<String, HashMap<String, u32>>,
+    /// a name that some file imports and no file has -> those files
+    waiting: HashMap<String, HashMap<String, u32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1016,8 +1288,48 @@ pub struct Dependent {
     pub via: String,
 }
 
+/// The name others import a file by: `ui/card.tsx`, `card/index.ts`, `card/__init__.py`, `./ui/card` → card.
+fn module_name(path: &str) -> &str {
+    let mut parts = path.rsplit('/').map(|p| p.split('.').next().unwrap_or(p));
+    let last = parts.next().unwrap_or("");
+    if matches!(last, "index" | "__init__" | "mod") { parts.next().unwrap_or(last) } else { last }
+}
+
 fn repo_of(res: &str) -> &str {
     res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|x| x.0).unwrap_or("")
+}
+
+/// The path inside the repository of a `file:` resource.
+fn path_of(res: &str) -> &str {
+    res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|x| x.1).unwrap_or(res)
+}
+
+/// Of `names` in a module, those a re-export offers, by the name it gives them.
+fn handed_on(passes: &BTreeMap<String, String>, names: &BTreeSet<String>) -> Vec<String> {
+    let mut out: Vec<String> = passes.iter().filter(|(here, there)| *here != "*" && (*there == "*" || names.contains(*there))).map(|(here, _)| here.clone()).collect();
+    if passes.contains_key("*") {
+        out.extend(names.iter().filter(|n| *n != "default").cloned());
+    }
+    out
+}
+
+/// The other way: what taking `names` from the file with these re-exports takes from the module.
+fn taken_from(passes: &BTreeMap<String, String>, names: &BTreeSet<String>) -> BTreeSet<String> {
+    if names.contains("*") {
+        return passes.values().cloned().collect();
+    }
+    let star = passes.contains_key("*");
+    names.iter().filter_map(|n| passes.get(n).cloned().or((star && n != "default").then(|| n.clone()))).collect()
+}
+
+/// Of `names`, those not yet noted for `file`, which are noted now.
+fn unseen(seen: &mut HashMap<String, BTreeSet<String>>, file: &str, names: impl IntoIterator<Item = String>) -> BTreeSet<String> {
+    let known = seen.entry(file.to_string()).or_default();
+    names.into_iter().filter(|n| known.insert(n.clone())).collect()
+}
+
+pub fn same_repo(a: &str, b: &str) -> bool {
+    repo_of(a) == repo_of(b)
 }
 
 fn bump(map: &mut HashMap<String, HashMap<String, u32>>, key: String, src: &str, up: bool) {
@@ -1052,6 +1364,9 @@ impl Index {
         for api in &info.api_provided {
             bump(&mut self.api_providers, api.clone(), res, up);
         }
+        for name in &info.missing {
+            bump(&mut self.waiting, format!("{repo}/{name}"), res, up);
+        }
     }
 
     pub fn put(&mut self, res: String, wt: &str, info: Arc<FileInfo>) -> Option<Arc<FileInfo>> {
@@ -1071,12 +1386,46 @@ impl Index {
         old
     }
 
+    /// The files of a worktree that import something by the name of `res` which was no file.
+    pub fn waiting_for(&self, res: &str, wt: &str) -> Vec<String> {
+        let name = module_name(path_of(res));
+        let by = self.waiting.get(&format!("{}/{name}", repo_of(res))).into_iter().flat_map(|m| m.keys());
+        by.filter(|r| self.get(r, wt).is_some_and(|f| f.missing.contains(name))).map(|r| path_of(r).to_string()).collect()
+    }
+
+    /// A worktree is gone: what only it held depends on nothing any more.
+    pub fn forget(&mut self, wt: &str) {
+        let had: Vec<String> = self.files.iter().filter(|(_, m)| m.contains_key(wt)).map(|(r, _)| r.clone()).collect();
+        for res in had {
+            self.remove(&res, wt);
+        }
+        self.files.retain(|_, m| !m.is_empty());
+        self.blobs.retain(|_, a| Arc::strong_count(a) > 1);
+        self.scanned.remove(wt);
+        self.scan_ms.remove(wt);
+    }
+
+    /// The versions of a file the worktrees hold (most hold the same one, which counts once in a row).
     fn any_version(&self, res: &str) -> impl Iterator<Item = &FileInfo> {
-        self.files.get(res).into_iter().flat_map(|m| m.values().map(|a| a.as_ref()))
+        let mut last = std::ptr::null();
+        self.files.get(res).into_iter().flat_map(|m| m.values()).filter(move |a| std::mem::replace(&mut last, Arc::as_ptr(a)) != Arc::as_ptr(a)).map(|a| a.as_ref())
+    }
+
+    /// The names a file offers in any worktree, as far as its surface tells.
+    fn defines(&self, res: &str) -> BTreeSet<&str> {
+        self.any_version(res).flat_map(|f| f.exports.iter().filter_map(|l| exported_name(l))).collect()
     }
 
     /// Resources (in any worktree) that depend on `res`: importers, and users of the HTTP routes it serves.
     pub fn dependents(&self, res: &str) -> BTreeSet<Dependent> {
+        self.dependents_of_change(res, &[], &[])
+    }
+
+    /// Who depends on `res` through what a change of its surface removed and added: whoever
+    /// calls a route among those lines (also one that is gone by now), whoever imports the file
+    /// when there are other lines, and whoever takes one of its names through a file that hands
+    /// it on. Without lines: everyone who depends on it.
+    pub fn dependents_of_change(&self, res: &str, removed: &[String], added: &[String]) -> BTreeSet<Dependent> {
         let mut out = BTreeSet::new();
         if let Some(api) = res.strip_prefix("api:") {
             for r in self.api_users.get(api).into_iter().flat_map(|m| m.keys()) {
@@ -1085,20 +1434,118 @@ impl Index {
             return out;
         }
         let repo = repo_of(res);
-        for r in self.importers.get(res).into_iter().flat_map(|m| m.keys()) {
-            if r != res {
-                out.insert(Dependent { resource: r.clone(), via: "imports".into() });
+        let lines = || removed.iter().chain(added);
+        if concerns("imports", lines()) {
+            for r in self.importers.get(res).into_iter().flat_map(|m| m.keys()) {
+                if r != res {
+                    out.insert(Dependent { resource: r.clone(), via: "imports".into() });
+                }
             }
+            let mut names = self.defines(res);
+            names.extend(removed.iter().filter_map(|l| exported_name(l)));
+            self.through(res, names.into_iter().map(String::from).collect(), &mut out);
         }
-        let provided: BTreeSet<&String> = self.any_version(res).flat_map(|f| f.api_provided.iter()).collect();
-        for api in provided {
+        let mut routes = routes_of(removed.iter());
+        routes.extend(self.any_version(res).flat_map(|f| f.api_provided.iter().map(|p| p.as_str())));
+        for api in routes {
+            let via = format!("calls {api}");
+            if !concerns(&via, lines()) {
+                continue;
+            }
             for r in self.api_users.get(api).into_iter().flat_map(|m| m.keys()) {
                 if r != res && repo_of(r) == repo {
-                    out.insert(Dependent { resource: r.clone(), via: format!("calls {api}") });
+                    out.insert(Dependent { resource: r.clone(), via: via.clone() });
                 }
             }
         }
         out
+    }
+
+    /// Files that take one of `names` of `res` from a file that hands them on (a barrel, an
+    /// `__init__.py`, `pub use`), however many such files are in between.
+    fn through(&self, res: &str, names: BTreeSet<String>, out: &mut BTreeSet<Dependent>) {
+        for (file, names) in self.offered(res, names).iter().filter(|(f, _)| *f != res) {
+            let path = path_of(file);
+            for r in self.importers.get(file).into_iter().flat_map(|m| m.keys()).filter(|r| *r != res) {
+                if self.any_version(r).filter_map(|f| f.uses.get(path)).flatten().any(|n| n == "*" || names.contains(n)) {
+                    out.insert(Dependent { resource: r.clone(), via: format!("imports through {path}") });
+                }
+            }
+        }
+    }
+
+    /// Every file that offers one of `names` of `res`, itself first, and under which names.
+    fn offered(&self, res: &str, names: BTreeSet<String>) -> HashMap<String, BTreeSet<String>> {
+        let mut out = HashMap::from([(res.to_string(), names.clone())]);
+        let mut todo = vec![(res.to_string(), names)];
+        while let Some((file, names)) = todo.pop() {
+            for r in self.importers.get(&file).into_iter().flat_map(|m| m.keys()).filter(|r| *r != res) {
+                let on: Vec<String> = self.any_version(r).filter_map(|f| f.passes.get(path_of(&file))).flat_map(|p| handed_on(p, &names)).collect();
+                // (two files may each hand on a part, so one that is known may get more)
+                let new = if on.is_empty() { BTreeSet::new() } else { unseen(&mut out, r, on) };
+                if !new.is_empty() {
+                    todo.push((r.clone(), new));
+                }
+            }
+        }
+        out
+    }
+
+    /// Where `names` of the file `path` come from: that file and every one it takes them from to
+    /// hand them on, with the names they have there. As the worktree `wt` has them, or any does.
+    fn sources(&self, repo: &str, path: &str, names: BTreeSet<String>, wt: Option<&str>) -> HashMap<String, BTreeSet<String>> {
+        let mut out = HashMap::new();
+        let mut todo = vec![(path.to_string(), names)];
+        while let Some((path, names)) = todo.pop() {
+            let names = unseen(&mut out, &path, names);
+            let file = file_res(repo, &path);
+            let copies: Vec<&FileInfo> = match wt {
+                Some(wt) => self.get(&file, wt).into_iter().collect(),
+                None => self.any_version(&file).collect(),
+            };
+            for (from, passes) in copies.into_iter().flat_map(|f| &f.passes) {
+                let taken = taken_from(passes, &names);
+                if !taken.is_empty() {
+                    todo.push((from.clone(), taken));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether `file`, in the worktree `wt`, takes something of `res` from a file that hands it on.
+    pub fn takes_through(&self, file: &FileInfo, res: &str, wt: &str) -> bool {
+        file.uses.iter().any(|(p, names)| self.sources(repo_of(res), p, names.clone(), Some(wt)).contains_key(path_of(res)))
+    }
+
+    /// Whether `res`, as the worktree `wt` has it, still offers what this line of its surface said:
+    /// the declaration moved to a file whose names it hands on (`export * from './account'`).
+    pub fn hands_on(&self, res: &str, wt: &str, line: &str) -> bool {
+        let (Some(f), Some(name)) = (self.get(res, wt), exported_name(line)) else { return false };
+        let there = |p: &str| self.get(&file_res(repo_of(res), p), wt).is_some_and(|t| t.exports.contains(line));
+        f.passes.iter().any(|(p, passes)| taken_from(passes, &[name.to_string()].into()).contains(name) && there(p))
+    }
+
+    /// Whether a text that `has` names uses the name `n` of `res`, maybe under the one a file that
+    /// hands it on gives it (`export { load as get } from './user'`). `n` as `contracts::names`
+    /// writes it: `load`, `load(`, `User{`, `impl User`. A name that `file`, the text's own,
+    /// imports from elsewhere is not that of `res`, unless the text reaches into something for it.
+    pub fn uses_name(&self, res: &str, file: Option<&FileInfo>, n: &str, has: &dyn Fn(&str) -> bool) -> bool {
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        let name = n.trim_start_matches("impl ").trim_end_matches(|c| !word(c));
+        let uses = || file.into_iter().flat_map(|f| &f.uses);
+        let named = uses().any(|(p, names)| p != path_of(res) && names.contains(name));
+        if !named && has(n) {
+            return true;
+        }
+        let offered = self.offered(res, [name.to_string()].into());
+        let of = |p: &str| offered.get(&file_res(repo_of(res), p));
+        let from_here = uses().any(|(p, names)| names.contains(name) && of(p).is_some_and(|o| o.contains(name)));
+        if named && !from_here && has(&format!(".{name}")) || (from_here || !named) && has(n) {
+            return true;
+        }
+        let mut others = uses().filter_map(|(p, names)| Some((names, of(p)?))).flat_map(|(names, o)| o.iter().filter(move |a| *a != name && (names.contains("*") || names.contains(*a))));
+        others.any(|a| has(&n.replacen(name, a, 1)))
     }
 
     /// What `res` depends on (union over worktrees).
@@ -1112,6 +1559,15 @@ impl Index {
             for i in &f.imports {
                 out.insert(Dependent { resource: file_res(repo, i), via: "imports".into() });
             }
+            // the files that define the names taken from a file that hands them on
+            for (i, names) in &f.uses {
+                for (path, taken) in self.sources(repo, i, names.clone(), None) {
+                    let there = file_res(repo, &path);
+                    if path != *i && there != res && (taken.contains("*") || self.defines(&there).iter().any(|n| taken.contains(*n))) {
+                        out.insert(Dependent { resource: there, via: format!("imports through {i}") });
+                    }
+                }
+            }
             for api in &f.api_used {
                 let providers: Vec<&String> = self.api_providers.get(api).into_iter().flat_map(|m| m.keys()).filter(|r| repo_of(r) == repo).collect();
                 if providers.is_empty() {
@@ -1123,6 +1579,13 @@ impl Index {
             }
         }
         out
+    }
+
+    /// Whether `res` calls a route that this change of another file took away: nobody serves it
+    /// any more, so the index has no link left between the two.
+    pub fn calls_removed(&self, res: &str, removed: &[String]) -> Option<String> {
+        let gone = |p: &str| self.any_version(res).any(|f| f.api_used.contains(p));
+        removed.iter().filter_map(|l| route_path(l)).find(|p| gone(p)).map(|p| format!("calls {p}"))
     }
 
     /// Dependency edges among a set of interesting resources (for the graph view).
@@ -1234,7 +1697,7 @@ export const Page = () => null;
         let g = analyze_path(&root, "apps/api/src/server.ts").unwrap();
         assert_eq!(g.imports, ["apps/api/src/services/db.ts", "src/legacy.ts"].map(String::from).into());
         // the regular-expression scan resolves the same way
-        let js = JsConfigs::new(&root);
+        let js = Configs::new(&root);
         let exists = |r: &str| root.join(r).is_file();
         assert_eq!(analyze_regex("apps/web/src/app/page.tsx", page, &exists, Some(&js)).imports, want);
         let _ = std::fs::remove_dir_all(&root);
@@ -1310,7 +1773,20 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         let src = "const r = await fetch(`${BASE}/api/auth/login?x=1`, {method:'POST'}); axios.get('/api/users/' + id)";
         let f = analyze("web/src/LoginForm.tsx", src, &|_| false);
         assert!(f.api_used.contains("/api/auth/login"), "{:?}", f.api_used);
-        assert!(f.api_used.contains("/api/users"));
+        assert!(f.api_used.contains("/api/users/*"), "{:?}", f.api_used);
+    }
+
+    #[test]
+    fn a_route_parameter_is_one_in_any_style() {
+        for p in ["/users/:id", "/users/{user_id}", "/users/{path:path}", "/users/<int:id>", "/users/${id}", "http://api:8000/users/${id}?full=1", "/users/%s", "/users/{}"] {
+            assert_eq!(norm_api(p).as_deref(), Some("/users/*"), "{p}");
+        }
+        assert_eq!(norm_api("${BASE}/orders${query}").as_deref(), Some("/orders"));
+        let used = |ext: &str, src: &str| analyze(&format!("x.{ext}"), src, &|_| false).api_used.into_iter().collect::<Vec<_>>();
+        assert_eq!(used("ts", "fetch(BASE + '/api/users/' + id + '/posts')"), ["/api/users/*/posts"]);
+        assert_eq!(used("ts", "fetch('/api/orders' + query)"), ["/api/orders"]);
+        assert_eq!(used("py", "requests.get('/api/users/' + uid)\nrequests.get('/api/items/{}'.format(i))\nrequests.get('/api/tags/%s' % t)"), ["/api/items/*", "/api/tags/*", "/api/users/*"]);
+        assert_eq!(used("go", "package a\nfunc f() { http.Get(base + \"/api/users/\" + id); http.Get(fmt.Sprintf(\"/api/items/%d\", i)) }"), ["/api/items/*", "/api/users/*"]);
     }
 
     #[test]
@@ -1332,6 +1808,181 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         let exists = |p: &str| Path::new(p).is_file();
         let f = analyze("src/hooks.rs", &std::fs::read_to_string("src/hooks.rs").unwrap(), &exists);
         assert!(f.imports.contains("src/engine.rs") && f.imports.contains("src/git.rs"), "{:?}", f.imports);
+    }
+
+    /// The files of `files` that `rel` imports, with the names it takes from each.
+    fn uses(name: &str, files: &[(&str, &str)], rel: &str) -> Vec<String> {
+        let root = temp_repo(name, files);
+        let f = analyze_path(&root, rel).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(f.imports.iter().eq(f.uses.keys()), "{f:?}");
+        f.uses.iter().map(|(p, n)| format!("{p}: {}", n.iter().cloned().collect::<Vec<_>>().join(" "))).collect()
+    }
+
+    #[test]
+    fn python_imports_find_the_module() {
+        let shop = [("app/__init__.py", ""), ("app/models.py", ""), ("app/db/__init__.py", ""), ("app/logging.py", "")];
+        let with = |rel: &'static str, src: &'static str| uses("py", &[&shop[..], &[(rel, src)]].concat(), rel);
+        // a package's module is the module, though the package has an __init__.py
+        assert_eq!(with("run.py", "from app import models as m, db, LIMIT\nm.load()\nm.User\n"), ["app/__init__.py: LIMIT", "app/db/__init__.py: ", "app/models.py: User load"]);
+        assert_eq!(with("app/page.py", "from . import models\nfrom .models import *\n"), ["app/models.py: *"]);
+        assert_eq!(with("run.py", "import app.models\nprint(app.models.load)\n"), ["app/models.py: load"]);
+        // a module inside a package does not shadow the standard library
+        assert_eq!(with("app/page.py", "import logging\n"), Vec::<String>::new());
+        // src/ layout, an app in a folder of its own, a script beside its helper
+        for (module, page) in [("src/shop/models.py", "src/shop/page.py"), ("src/shop/models.py", "tests/test_models.py"), ("backend/shop/models.py", "backend/shop/page.py"), ("backend/shop/models.py", "backend/tests/test_models.py")] {
+            let init = module.replace("models", "__init__");
+            assert_eq!(uses("py-root", &[(module, ""), (&init, ""), (page, "from shop.models import load\n")], page), [format!("{module}: load")], "{page}");
+        }
+        assert_eq!(uses("py-script", &[("tools/run.py", "import helper\n"), ("tools/helper.py", "")], "tools/run.py"), ["tools/helper.py: "]);
+    }
+
+    #[test]
+    fn rust_imports_follow_the_module_tree() {
+        let shop: &[(&str, &str)] = &[
+            ("Cargo.toml", "[workspace]\nmembers = [\n  \"core\", # the library\n  \"apps/*\",\n]\n"),
+            ("core/Cargo.toml", "[package]\nname = \"shop-core\"\n"),
+            ("core/src/lib.rs", ""),
+            ("core/src/user.rs", ""),
+            ("apps/web/Cargo.toml", "[package]\nname = \"web\"\n"),
+            ("apps/web/src/other.rs", ""),
+            ("apps/web/src/page/mod.rs", ""),
+            ("apps/web/src/page/row.rs", ""),
+        ];
+        let with = |rel: &'static str, src: &'static str| uses("rs", &[&[("apps/web/src/main.rs", "")], shop, &[(rel, src)]].concat(), rel);
+        // a module declared here is used without `crate::`, also inside a macro
+        assert_eq!(with("apps/web/src/main.rs", "mod other;\nmod page;\nfn main() { assert!(page::row::draw()); other::go() }"), ["apps/web/src/other.rs: go", "apps/web/src/page/row.rs: draw"]);
+        assert_eq!(with("apps/web/src/other.rs", "use crate::{page::{row::{draw, Row as R}}, Config};\n"), ["apps/web/src/main.rs: Config", "apps/web/src/page/row.rs: Row draw"]);
+        assert_eq!(with("apps/web/src/other.rs", "use shop_core::{load, user::{self, User}};\nuse serde::Serialize;\nfn f() { user::find() }"), ["core/src/lib.rs: load", "core/src/user.rs: User find"]);
+        // `super` in an inline module is this file, one more is its parent
+        assert_eq!(with("apps/web/src/page/row.rs", "mod tests {\n use super::*;\n use super::super::Page;\n fn t() { super::draw() }\n}"), ["apps/web/src/page/mod.rs: Page"]);
+        assert_eq!(uses("rs-tests", &[("Cargo.toml", "[package]\nname = \"shop\"\n"), ("src/lib.rs", ""), ("tests/common/mod.rs", ""), ("tests/it.rs", "mod common;\nuse shop::load;\nfn t() { common::go() }")], "tests/it.rs"), ["src/lib.rs: load", "tests/common/mod.rs: go"]);
+    }
+
+    /// An index of `files` in one worktree.
+    fn index_of(name: &str, files: &[(&str, &str)]) -> Index {
+        let root = temp_repo(name, files);
+        let mut idx = Index::default();
+        for (rel, _) in files {
+            idx.put(file_res("shop", rel), "/w", Arc::new(analyze_path(&root, rel).unwrap()));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        idx
+    }
+
+    fn links(d: BTreeSet<Dependent>) -> Vec<String> {
+        d.into_iter().map(|d| format!("{} {}", d.via, d.resource.trim_start_matches("file:shop/"))).collect()
+    }
+
+    #[test]
+    fn a_change_reaches_whoever_takes_the_name_through_a_barrel() {
+        let idx = index_of(
+            "barrel",
+            &[
+                ("lib/user.ts", "export function load(id: string) {}\nexport interface User { id: string }\n"),
+                ("lib/order.ts", "export const order = 1;\n"),
+                ("lib/index.ts", "export * from './user';\nexport { order as buy } from './order';\nexport * from './index2';\n"),
+                // a circle of barrels
+                ("lib/index2.ts", "export * from './index';\n"),
+                ("index.ts", "import { load as l } from './lib';\nexport { l as loadUser };\n"),
+                ("a.ts", "import { load } from './lib';\n"),
+                ("b.ts", "import { buy } from './lib';\n"),
+                ("c.ts", "import * as lib from './lib';\nlib.load('1');\n"),
+                ("d.ts", "import { loadUser } from './index';\n"),
+                ("e.ts", "import type { Gone } from './lib';\n"),
+            ],
+        );
+        assert_eq!(links(idx.dependents("file:shop/lib/user.ts")), ["imports through lib/index.ts a.ts", "imports through lib/index.ts c.ts", "imports through index.ts d.ts", "imports through lib/index.ts index.ts", "imports lib/index.ts"]);
+        assert_eq!(links(idx.dependents("file:shop/lib/order.ts")), ["imports through lib/index.ts b.ts", "imports lib/index.ts"]);
+        // the name went away with the change itself
+        let gone = ["export type Gone = string".to_string()];
+        assert!(links(idx.dependents_of_change("file:shop/lib/user.ts", &gone, &[])).contains(&"imports through lib/index.ts e.ts".into()));
+        // and the other way round, for whoever comes to the file later
+        assert_eq!(links(idx.dependencies("file:shop/a.ts")), ["imports lib/index.ts", "imports through lib/index.ts lib/user.ts"]);
+        assert_eq!(links(idx.dependencies("file:shop/d.ts")), ["imports index.ts", "imports through index.ts lib/user.ts"]);
+    }
+
+    /// Two barrels that each hand on a part of one file, behind a third.
+    #[test]
+    fn each_name_is_followed_through_every_file_that_hands_it_on() {
+        let files = [
+            ("res.ts", "export function load(a) {}\nexport function save(a) {}\n"),
+            ("a.ts", "export { load } from './res';\n"),
+            ("b.ts", "export { save as store } from './res';\n"),
+            ("index.ts", "export * from './a';\nexport * from './b';\n"),
+            ("top.ts", "export * from './index';\n"),
+            ("x.ts", "import { load } from './top';\nload(1);\n"),
+            ("y.ts", "import { store } from './top';\nstore(1);\n"),
+            ("z.ts", "import { save } from './other';\nimport { load } from './top';\nsave(1);\n"),
+            ("other.ts", "export function save() {}\n"),
+        ];
+        let idx = index_of("parts", &files);
+        assert_eq!(links(idx.dependents("file:shop/res.ts")), ["imports a.ts", "imports b.ts", "imports through top.ts x.ts", "imports through top.ts y.ts", "imports through top.ts z.ts"]);
+        for f in ["x.ts", "y.ts"] {
+            assert!(links(idx.dependencies(&format!("file:shop/{f}"))).contains(&"imports through top.ts res.ts".into()), "{f}");
+        }
+        let uses = |rel: &str, n: &str| {
+            let f = idx.get(&format!("file:shop/{rel}"), "/w").unwrap();
+            idx.uses_name("file:shop/res.ts", Some(f), n, &|n| f.has(n))
+        };
+        assert!(uses("x.ts", "load(") && !uses("x.ts", "save("));
+        assert!(uses("y.ts", "save(") && !uses("y.ts", "load("));
+        assert!(!uses("z.ts", "save("), "it is the one of other.ts");
+    }
+
+    #[test]
+    fn a_name_passes_through_init_py_and_pub_use() {
+        let idx = index_of("init", &[("app/__init__.py", "from .models import load as load_user\nfrom . import jobs\n"), ("app/models.py", "def load(id): pass\n"), ("app/jobs.py", "def run(): pass\n"), ("a.py", "import app\napp.load_user(1)\n"), ("b.py", "from app import other\n")]);
+        assert_eq!(links(idx.dependents("file:shop/app/models.py")), ["imports through app/__init__.py a.py", "imports app/__init__.py"]);
+        // a name that goes from the package is a change of the package
+        assert!(idx.get("file:shop/app/__init__.py", "/w").unwrap().exports.iter().eq(["jobs", "load_user"]));
+        // from any module that imported the name, and to nobody who takes another one from it
+        let idx = index_of("plain", &[("m.py", "def load(id): pass\n"), ("n.py", "from m import load\ndef own(): pass\n"), ("a.py", "from n import load\n"), ("b.py", "from n import own\n")]);
+        assert_eq!(links(idx.dependents("file:shop/m.py")), ["imports through n.py a.py", "imports n.py"]);
+        let idx = index_of("pubuse", &[("src/main.rs", "mod model;\nmod page;"), ("src/model/mod.rs", "mod user;\npub use user::load;\n"), ("src/model/user.rs", "pub fn load() {}\npub fn drop_it() {}"), ("src/page.rs", "use crate::model::load;")]);
+        assert_eq!(links(idx.dependents("file:shop/src/model/user.rs")), ["imports src/model/mod.rs", "imports through src/model/mod.rs src/page.rs"]);
+    }
+
+    #[test]
+    fn a_route_change_is_news_for_its_callers_only() {
+        let idx = index_of("routes", &[("app.ts", "app.get('/api/users/:id', h);\napp.get('/api/orders', h);\nexport default app;\n"), ("main.ts", "import app from './app';\n"), ("user.ts", "fetch(`/api/users/${id}`);\n"), ("order.ts", "fetch('/api/orders');\n"), ("login.ts", "fetch('/api/login');\n")]);
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let hit = |removed: &[&str], added: &[&str]| links(idx.dependents_of_change("file:shop/app.ts", &lines(removed), &lines(added)));
+        assert_eq!(hit(&["route GET /api/orders"], &["route POST /api/orders"]), ["calls /api/orders order.ts"]);
+        // gone from every copy of the file: the callers are still known
+        assert_eq!(hit(&["route POST /api/login"], &[]), ["calls /api/login login.ts"]);
+        assert_eq!(idx.calls_removed("file:shop/login.ts", &lines(&["route POST /api/login"])).as_deref(), Some("calls /api/login"));
+        assert_eq!(hit(&["export const PORT"], &[]), ["imports main.ts"]);
+        assert_eq!(links(idx.dependents("file:shop/app.ts")), ["imports main.ts", "calls /api/orders order.ts", "calls /api/users/* user.ts"]);
+    }
+
+    #[test]
+    fn the_name_an_export_line_offers() {
+        for (line, name) in [
+            ("export async function load(id: string): User", "load"),
+            ("export const users.load = (id)", "users"),
+            ("export abstract class UserStore.add(u: User)", "UserStore"),
+            ("export loadUser (= load)", "loadUser"),
+            ("export default function Page({ id }: Props)", "default"),
+            ("export * as ui from ./ui", "ui"),
+            ("module.exports.load = function load(id)", "load"),
+            ("exports.load", "load"),
+            ("module.exports = (id)", "default"),
+            ("async def load(id: str) -> User", "load"),
+            ("class User.name: str", "User"),
+            ("LIMIT", "LIMIT"),
+            ("pub(crate) async fn load(id: &str)", "load"),
+            ("impl Engine: pub fn commit(&self)", "Engine"),
+            ("impl Drop for Engine", "Engine"),
+            ("impl<T> List<T>: pub fn new()", "List"),
+            ("func (s *Server) Serve()", "Server"),
+            ("type User struct.ID string", "User"),
+        ] {
+            assert_eq!(exported_name(line), Some(name), "{line}");
+        }
+        for line in ["route GET /api/users", "export * from ./user", "api#1234"] {
+            assert_eq!(exported_name(line), None, "{line}");
+        }
     }
 
     #[test]

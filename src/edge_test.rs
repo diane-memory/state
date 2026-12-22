@@ -1,0 +1,568 @@
+//! The edge against a cloud that answers slowly, wrongly or not at all: a stub server on a local
+//! port, or State's own cloud (`cloud::router`) in this process.
+
+use crate::edge::Follower;
+use crate::engine::Engine;
+use crate::model::Body;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// A folder of its own for each call, also when tests run at the same moment.
+fn tmp(name: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!("state-edge-{name}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A server that answers each POST with what `answer` makes of its path and body.
+fn stub(answer: impl Fn(&str, Value) -> (u16, String) + Send + Sync + 'static) -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let answer = Arc::new(answer);
+    std::thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            let answer = answer.clone();
+            std::thread::spawn(move || {
+                let (mut r, mut c) = (BufReader::new(c.try_clone().unwrap()), c);
+                let (mut first, mut len) = (String::new(), 0);
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                        break;
+                    }
+                    if let Some(n) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                let (code, text) = answer(first.split(' ').nth(1).unwrap_or(""), serde_json::from_slice(&body).unwrap_or_default());
+                let _ = write!(c, "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
+            });
+        }
+    });
+    url
+}
+
+fn until(what: &str, ok: impl Fn() -> bool) {
+    let t = Instant::now();
+    while !ok() {
+        assert!(t.elapsed() < Duration::from_secs(20), "waited too long for: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn step(n: usize) -> Vec<Body> {
+    vec![Body::AgentState { agent: format!("a{n}"), status: "idle".into() }]
+}
+
+/// The seqs of a push.
+fn seqs(push: &Value) -> Vec<u64> {
+    push["batches"].as_array().unwrap().iter().map(|b| b["seq"].as_u64().unwrap()).collect()
+}
+
+#[test]
+fn unsent_work_waits_when_the_cloud_says_retry() {
+    // what servers answered before 503 did (400), and what they answer now
+    let answers = Mutex::new(vec![
+        (503, json!({"ok": false, "error": "storage did not confirm in time; retry", "code": "unavailable"})),
+        (400, json!({"ok": false, "error": "storage did not confirm in time; retry", "code": "unavailable"})),
+        (400, json!({"ok": false, "error": "database is locked", "code": "bad_param"})),
+        (400, json!({"ok": false, "error": "this workspace is now served by another server", "code": "unavailable"})),
+    ]);
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g2 = got.clone();
+    let url = stub(move |_, body| match answers.lock().unwrap().pop() {
+        Some((code, v)) => (code, v.to_string()),
+        None => {
+            g2.lock().unwrap().extend(seqs(&body));
+            (200, json!({"ok": true, "result": {}}).to_string())
+        }
+    });
+    let f = Follower::new(&url, "t", "laptop");
+    (0..100).for_each(|n| f.enqueue("a", None, step(n)));
+    let (f2, e) = (f.clone(), Engine::open_edge(&tmp("retry"), "laptop").unwrap());
+    std::thread::spawn(move || f2.uplink(e));
+    until("the queue to empty", || f.queued() == 0);
+    assert_eq!(got.lock().unwrap().len(), 100);
+    assert_eq!(f.dropped.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_step_the_cloud_cannot_read_goes_alone() {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g2 = got.clone();
+    let url = stub(move |_, body| {
+        if body.to_string().contains("\"a42\"") {
+            return (400, json!({"ok": false, "error": "bad batches: unknown variant", "code": "bad_param"}).to_string());
+        }
+        g2.lock().unwrap().extend(seqs(&body));
+        (200, json!({"ok": true, "result": {}}).to_string())
+    });
+    let f = Follower::new(&url, "t", "laptop");
+    (0..100).for_each(|n| f.enqueue("a", None, step(n)));
+    let (f2, e) = (f.clone(), Engine::open_edge(&tmp("alone"), "laptop").unwrap());
+    std::thread::spawn(move || f2.uplink(e));
+    until("the queue to empty", || f.queued() == 0);
+    let got = got.lock().unwrap();
+    assert_eq!((got.len(), f.dropped.load(std::sync::atomic::Ordering::Relaxed)), (99, 1));
+    assert!(got.windows(2).all(|w| w[0] < w[1]), "in order");
+}
+
+/// State's own cloud on a local port, with one workspace: (its URL, the server).
+fn cloud(name: &str) -> (String, Arc<crate::cloud::Cloud>) {
+    let c = crate::cloud::Cloud::open(tmp(name)).unwrap();
+    let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/w/{ws}", l.local_addr().unwrap());
+    let c2 = c.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(async move { axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), crate::cloud::router(c2)).await.unwrap() });
+    });
+    (url, c)
+}
+
+/// An edge of the workspace at `url` with its up and down links running.
+fn edge(url: &str, c: &crate::cloud::Cloud, name: &str) -> (Arc<Engine>, Arc<Follower>) {
+    let token = c.accounts.lock().unwrap().create_token("team", name, "operator").unwrap();
+    let (e, f) = (Engine::open_edge(&tmp(name), name).unwrap(), Follower::new(url, &token, name));
+    *e.follower.lock().unwrap() = Some(f.clone());
+    let (f1, e1, f2, e2) = (f.clone(), e.clone(), f.clone(), e.clone());
+    std::thread::spawn(move || f1.uplink(e1));
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        f2.downlink(e2, rt.handle().clone());
+    });
+    (e, f)
+}
+
+fn repo(at: PathBuf) -> String {
+    std::fs::write(at.join("price.ts"), "export const price = 1;\n").unwrap();
+    for a in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&at).args(a).output().unwrap().status.success());
+    }
+    std::fs::canonicalize(at).unwrap().to_string_lossy().to_string()
+}
+
+fn hook(e: &Arc<Engine>, cwd: &str, event: &str, v: Value) -> String {
+    hook_of(e, "s1", cwd, event, v)
+}
+
+fn hook_of(e: &Arc<Engine>, session: &str, cwd: &str, event: &str, mut v: Value) -> String {
+    v["session_id"] = json!(session);
+    v["cwd"] = json!(cwd);
+    v["hook_event_name"] = json!(event);
+    crate::hooks::handle(e, "claude", v.to_string().as_bytes())
+}
+
+/// A session goes on at a second machine (or its machine joined again under a new name): what it does
+/// there reaches the team, and the team's freezes bind it.
+#[test]
+fn a_session_that_goes_on_elsewhere_is_still_seen_and_bound() {
+    let (url, c) = cloud("elsewhere");
+    let (a, _) = edge(&url, &c, "laptop");
+    let (b, fb) = edge(&url, &c, "devbox");
+    let (here, there) = (repo(tmp("elsewhere-a")), repo(tmp("elsewhere-b")));
+    let agent = crate::hooks::agent_id("claude", "s1");
+    hook(&a, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    until("devbox to know the session", || b.read(|s| s.agents.contains_key(&agent)));
+    let res = format!("file:{}/price.ts", b.git_info(&there).unwrap().repo);
+    fb.decide("lock.freeze", json!({"resources": [res], "reason": "release day", "kind": "human"})).unwrap();
+    until("the freeze to arrive", || b.read(|s| !s.claims.is_empty()));
+    // the first thing it does there is a tool call, not a prompt
+    let out = hook(&b, &there, "PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{there}/price.ts")}}));
+    assert!(out.contains("deny"), "a frozen file: {out}");
+    hook(&b, &there, "UserPromptSubmit", json!({"prompt": "go on with the price"}));
+    let e = c.engine("team").unwrap();
+    until("its work to reach the team", || e.read(|s| s.agents.values().any(|x| x.id != agent && x.cwd.starts_with("devbox:/") && x.intention.as_ref().map(|i| i.text.contains("go on")).unwrap_or(false))));
+}
+
+/// The cloud does a call but its answer takes too long: the agent hears that it may have gone through,
+/// asks again, and gets the first answer; nothing is done twice.
+#[test]
+fn a_call_without_an_answer_is_done_once() {
+    let (url, c) = cloud("mute");
+    c.accounts.lock().unwrap().create_token("team", "laptop", "operator").unwrap();
+    let e = c.engine("team").unwrap();
+    let (e2, calls) = (e.clone(), std::sync::atomic::AtomicUsize::new(0));
+    let slow = stub(move |_, body| {
+        let r = crate::rpc::call(&e2, body["method"].as_str().unwrap(), &body["params"]);
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        (200, json!({"ok": r.is_ok(), "result": r.as_ref().ok(), "error": r.as_ref().err()}).to_string())
+    });
+    let f = Follower::new(&slow, "t", "laptop");
+    let ask = || f.decide("task.create", json!({"title": "write the migration", "by": "human"}));
+    let (t, first) = (Instant::now(), ask());
+    assert!(first.as_ref().is_err_and(|m| m.contains("may or may not have gone through")) && t.elapsed() < Duration::from_millis(4500), "{first:?}");
+    let id = ask().unwrap()["id"].clone();
+    assert_eq!(e.read(|s| s.tasks.keys().cloned().collect::<Vec<_>>()), vec![id.as_str().unwrap()]);
+    assert_ne!(ask().unwrap()["id"], id, "an answered call asked again is a new one");
+    drop(url);
+}
+
+/// An agent known only through MCP: its first call is a lock, before the cloud has heard of it.
+#[test]
+fn a_first_call_on_an_edge_does_not_overtake_its_own_registration() {
+    let (url, c) = cloud("first");
+    let token = c.accounts.lock().unwrap().create_token("team", "laptop", "operator").unwrap();
+    let here = repo(tmp("first-a"));
+    // a push takes a while on the way, a call does not
+    let (real, t2) = (url.clone(), token.clone());
+    let line = stub(move |path, body| {
+        if path.ends_with("/push") {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let r = ureq::post(&format!("{real}{path}")).set("Authorization", &format!("Bearer {t2}")).set("X-State", "1").send_json(body);
+        match r {
+            Ok(r) => (200, r.into_string().unwrap()),
+            Err(ureq::Error::Status(c, r)) => (c, r.into_string().unwrap()),
+            Err(_) => (502, String::new()),
+        }
+    });
+    let (e, f) = (Engine::open_edge(&tmp("first-e"), "laptop").unwrap(), Follower::new(&line, &token, "laptop"));
+    *e.follower.lock().unwrap() = Some(f.clone());
+    let (f1, e1) = (f.clone(), e.clone());
+    std::thread::spawn(move || f1.uplink(e1));
+    let r = crate::rpc::call(&e, "claim.acquire", &json!({"kind": "gemini", "cwd": here, "resources": ["migrations/1.sql"]}));
+    assert!(r.as_ref().is_ok_and(|v| v["granted"] == json!(true)), "{r:?}");
+}
+
+#[test]
+fn a_machine_whose_token_stopped_says_it_is_cut_off() {
+    let (url, c) = cloud("revoked");
+    let (e, f) = edge(&url, &c, "laptop");
+    let here = repo(tmp("revoked-a"));
+    hook(&e, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    until("the first contact", || e.version() > 0 && f.queued() == 0);
+    let sync = || crate::rpc::call(&e, "state.sync", &json!({"kind": "claude", "cwd": here})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(!sync().contains("no longer accepts"));
+    c.accounts.lock().unwrap().revoke_token("team", "laptop").unwrap();
+    c.forget_credentials();
+    hook(&e, &here, "Stop", json!({}));
+    until("the refusal to be noticed", || f.cut_off().is_some());
+    let text = sync();
+    assert!(text.contains("no longer accepts this machine's token") && !text.contains("No new changes"), "{text}");
+    let told = |event: &str| hook(&e, &here, event, json!({"prompt": "go on"})).contains("no longer accepts");
+    assert_eq!((told("UserPromptSubmit"), told("UserPromptSubmit")), (true, false), "said once per quiet period");
+    assert!(f.queued() > 0, "what it did waits");
+}
+
+/// A machine back after a while does not start a CLI on an old request: it says that it was away. One
+/// asked while its edge was down and still fresh is seen to.
+#[test]
+fn a_wake_up_asked_of_a_machine_that_was_away_is_answered() {
+    let (url, c) = cloud("wakes");
+    let e = c.engine("team").unwrap();
+    let agent = crate::hooks::agent_id("claude", "s1");
+    // an ended session of the laptop, and requests made while no edge of it runs
+    let seen = |ago: i64| {
+        let s = json!({"type": "agent_seen", "agent": agent, "kind": "claude", "name": "claude", "session": "s1", "cwd": "laptop:/gone", "repo": null, "worktree": null, "branch": null});
+        e.commit("system", None, vec![serde_json::from_value(s).unwrap(), Body::AgentState { agent: agent.clone(), status: "ended".into() }]).unwrap();
+        crate::model::TEST_NOW.with(|t| t.set(Some(crate::model::now_ms() - ago)));
+        let r = crate::rpc::call(&e, "agent.wake", &json!({"by": "human", "id": agent, "text": "please rebase"})).unwrap();
+        crate::model::TEST_NOW.with(|t| t.set(None));
+        r["text"].as_str().unwrap().to_string()
+    };
+    seen(24 * 3_600_000);
+    let answers = || {
+        let evs = e.history_after(0, 1000);
+        evs.iter().filter_map(|ev| if let Body::Wake { phase, detail, .. } = &ev.body { Some(format!("{phase}: {detail}")) } else { None }).collect::<Vec<_>>()
+    };
+    let _laptop = edge(&url, &c, "laptop");
+    until("an answer to the old request", || !answers().is_empty());
+    assert!(answers()[0].starts_with("failed: its machine was not connected when you asked, 1440 min ago"), "{:?}", answers());
+    // a fresh one is tried (here its folder is gone)
+    seen(0);
+    until("an answer to the new request", || answers().len() == 2);
+    assert!(answers()[1].starts_with("failed: its folder"), "{:?}", answers());
+}
+
+/// Leases run by the server's clock: on a machine whose clock is 16 minutes fast, another machine's
+/// lock still binds.
+#[test]
+fn a_wrong_clock_does_not_open_a_lock() {
+    let (url, c) = cloud("clock");
+    let ((a, _), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "devbox"));
+    let (here, there) = (repo(tmp("clock-a")), repo(tmp("clock-b")));
+    hook(&a, &here, "UserPromptSubmit", json!({"prompt": "add a column"}));
+    crate::rpc::call(&a, "claim.acquire", &json!({"kind": "claude", "cwd": here, "resources": [format!("file:{}/migrations/1.sql", b.git_info(&there).unwrap().repo)]})).unwrap();
+    until("the lock to arrive", || b.read(|s| !s.claims.is_empty()));
+    assert!(b.clock.load(std::sync::atomic::Ordering::Relaxed).abs() < 5_000);
+    // from here this machine's clock is wrong, and the last answer of the server said by how much
+    let fast = 16 * 60_000;
+    crate::model::TEST_NOW.with(|t| t.set(Some(crate::model::now_ms() + fast)));
+    let write = |cwd: &str, e: &Arc<Engine>, session: &str| {
+        let v = json!({"session_id": session, "cwd": cwd, "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": format!("{cwd}/migrations/1.sql")}});
+        crate::hooks::handle(e, "claude", v.to_string().as_bytes())
+    };
+    b.clock.store(-fast, std::sync::atomic::Ordering::Relaxed);
+    let out = write(&there, &b, "s2");
+    assert!(out.contains("is locked by"), "{out}");
+    crate::model::TEST_NOW.with(|t| t.set(None));
+}
+
+/// Branch pages on a connected machine: git runs in the folder on disk, not under its shared name,
+/// and another machine's branch is no empty one.
+#[test]
+fn a_branch_on_a_connected_machine_has_its_commits() {
+    let (url, c) = cloud("branch");
+    let ((a, _), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "devbox"));
+    let here = repo(tmp("branch-a"));
+    for args in [&["checkout", "-qb", "feature"][..], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one ahead"]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&here).args(args).output().unwrap().status.success());
+    }
+    std::fs::write(format!("{here}/price.ts"), "export const price = 2;\n").unwrap();
+    hook(&a, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    crate::git::TestScanner::new().scan(&a, &here);
+    let wt = format!("laptop:{here}");
+    until("the worktree to come back", || a.read(|s| s.worktrees.contains_key(&wt)) && b.read(|s| s.worktrees.contains_key(&wt)));
+    let log = crate::rpc::call(&a, "branch.log", &json!({"worktree": wt})).unwrap();
+    assert_eq!(log["ahead"][0]["subject"], json!("one ahead"), "{log}");
+    assert!(crate::rpc::call(&a, "branch.diff", &json!({"worktree": wt})).unwrap()["patch"].as_str().unwrap().contains("+export const price = 2;"));
+    assert!(crate::rpc::call(&b, "branch.log", &json!({"worktree": wt})).unwrap_err().contains("another machine"));
+    assert!(crate::rpc::call(&b, "branch.report", &json!({"branch": "feature"})).unwrap()["text"].as_str().unwrap().contains("feature"));
+}
+
+/// What a machine did while it was cut off is logged at the time it happened, not when it arrived.
+#[test]
+fn work_that_arrives_late_keeps_its_time() {
+    let (url, c) = cloud("late");
+    let e = c.engine("team").unwrap();
+    let here = repo(tmp("late-a"));
+    let token = c.accounts.lock().unwrap().create_token("team", "laptop", "operator").unwrap();
+    let (a, f) = (Engine::open_edge(&tmp("late-e"), "laptop").unwrap(), Follower::new(&url, &token, "laptop"));
+    *a.follower.lock().unwrap() = Some(f.clone());
+    let now = crate::model::now_ms();
+    let at = |min: i64| crate::model::TEST_NOW.with(|t| t.set(Some(now - min * 60_000)));
+    // the team's last step, then an hour of work here without the server, then the line comes back
+    at(40);
+    e.commit("system", None, vec![Body::Snoozed { id: "x".into(), until: 0, by: "system".into() }]).unwrap();
+    for min in [60, 30, 10] {
+        at(min);
+        hook(&a, &here, "UserPromptSubmit", json!({"prompt": format!("{min} min ago")}));
+    }
+    crate::model::TEST_NOW.with(|t| t.set(None));
+    std::thread::spawn(move || f.uplink(a));
+    until("the work to arrive", || e.history_after(0, 1000).iter().filter(|ev| matches!(ev.body, Body::Intention { .. })).count() == 3);
+    let ages: Vec<i64> = e.history_after(0, 1000).iter().filter(|ev| matches!(ev.body, Body::Intention { .. })).map(|ev| (now - ev.ts + 30_000).div_euclid(60_000)).collect();
+    // the first is placed no earlier than what the log already held
+    assert_eq!(ages, vec![40, 30, 10]);
+}
+
+/// The first briefing on a connected machine goes out before the cloud has answered: it knows the
+/// agent's name and repository all the same. And only this machine can see that a process here is
+/// gone: the whole team hears that its session is over.
+#[test]
+fn an_edge_knows_a_new_session_at_once_and_a_killed_one() {
+    let (url, c) = cloud("first-brief");
+    let (e, f) = edge(&url, &c, "laptop");
+    let (shop, blog) = (repo(tmp("first-brief-shop")), repo(tmp("first-brief-blog")));
+    let mut p = std::process::Command::new("sleep").arg("300").spawn().unwrap();
+    for _ in 0..2 {
+        crate::callers::seen(&e, "claude", "s1", &p.id().to_string());
+        hook(&e, &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    }
+    let agent = crate::hooks::agent_id("claude", "s1");
+    until("the session to be known", || e.read(|s| s.agents.contains_key(&agent)));
+    f.decide("task.create", json!({"agent": agent, "title": "Prices in cents"})).unwrap();
+    until("the task to arrive", || e.read(|s| !s.tasks.is_empty()));
+    let brief = crate::hooks::handle(&e, "claude", json!({"session_id": "s2", "cwd": blog, "hook_event_name": "SessionStart"}).to_string().as_bytes());
+    let place = std::path::Path::new(&blog).file_name().unwrap().to_string_lossy().to_string();
+    assert!(brief.contains(&format!("you are claude · {place}")) && brief.contains("1 agent, 1 task") && !brief.contains("Prices in cents"), "{brief}");
+    p.kill().unwrap();
+    p.wait().unwrap();
+    crate::callers::bury(&e);
+    let team = c.engine("team").unwrap();
+    until("the team to hear that it is over", || team.read(|s| s.agents[&agent].status == "ended"));
+}
+
+/// Asking again is safe for what adds something (a task, a message). A lock, a release or a pause is
+/// about how things stand: asked again, it is decided again, not answered with what was true before.
+#[test]
+fn an_unanswered_lock_or_pause_is_decided_again_when_asked_again() {
+    let (_, c) = cloud("again");
+    let e = c.engine("team").unwrap();
+    let agent = |name: &str| {
+        let id = crate::hooks::agent_id("claude", name);
+        let seen = json!({"type": "agent_seen", "agent": id, "kind": "claude", "name": "claude", "session": name, "cwd": format!("{name}:/shop"), "repo": "shop~1", "worktree": format!("{name}:/shop"), "branch": "main"});
+        e.commit(&id, None, vec![serde_json::from_value(seen).unwrap()]).unwrap();
+        id
+    };
+    let (mine, other) = (agent("laptop"), agent("devbox"));
+    let (e2, mute) = (e.clone(), Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let m2 = mute.clone();
+    let url = stub(move |_, body| {
+        let r = crate::rpc::call(&e2, body["method"].as_str().unwrap(), &body["params"]);
+        if m2.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        (200, json!({"ok": r.is_ok(), "result": r.as_ref().ok(), "error": r.as_ref().err()}).to_string())
+    });
+    let f = Follower::new(&url, "t", "laptop");
+    let table = json!({"resources": ["file:shop~1/migrations/1.sql"]});
+    let with = |id: &str| { let mut p = table.clone(); p["agent"] = json!(id); p };
+
+    // the lock is another's when it is asked for, and free when it is asked for again
+    crate::rpc::call(&e, "claim.acquire", &with(&other)).unwrap();
+    assert!(f.decide("claim.acquire", with(&mine)).is_err());
+    crate::rpc::call(&e, "claim.release", &with(&other)).unwrap();
+    let r = f.decide("claim.acquire", with(&mine)).unwrap();
+    assert_eq!(r["granted"], json!(true), "a free lock: {r}");
+
+    // a pause nobody confirmed, taken back, and asked for once more
+    let pause = |paused: bool| f.decide("agent.control", json!({"id": mine, "paused": paused, "by": "human"}));
+    mute.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(pause(true).is_err());
+    pause(false).unwrap();
+    pause(true).unwrap();
+    assert!(e.read(|s| s.agents[&mine].paused.is_some()), "paused again");
+}
+
+/// The first call is still at work (storage is slow) when it is asked again: the second waits for it.
+#[test]
+fn a_call_asked_again_while_it_runs_is_done_once() {
+    let e = Engine::open(&tmp("twice")).unwrap();
+    let busy = e.index.write().unwrap();
+    let ask = || {
+        let e = e.clone();
+        std::thread::spawn(move || crate::rpc::call(&e, "task.create", &json!({"title": "write the migration", "by": "human", "call_id": "c1"})).unwrap()["id"].clone())
+    };
+    let (a, b) = (ask(), ask());
+    std::thread::sleep(Duration::from_millis(300));
+    drop(busy);
+    assert_eq!(a.join().unwrap(), b.join().unwrap());
+    assert_eq!(e.read(|s| s.tasks.len()), 1);
+}
+
+/// A step State itself stumbles over fails every time: it is refused by itself, and does not hold up
+/// all that the machine did after it.
+#[test]
+fn a_step_that_breaks_the_server_does_not_block_the_line() {
+    let e = Engine::open(&tmp("breaks")).unwrap();
+    let seen = |n: usize| json!({"type": "agent_seen", "agent": format!("a{n}"), "kind": "claude", "name": "claude", "session": format!("s{n}"), "cwd": "laptop:/shop", "repo": null, "worktree": null, "branch": null});
+    let batch = |seq: usize, bodies: Vec<Value>| json!({"seq": seq, "actor": "git", "bodies": bodies});
+    crate::engine::BREAK.with(|b| b.set(Some("apply")));
+    let r = crate::edge::push(&e, "laptop", &json!({"batches": [batch(1, vec![seen(1), seen(2)]), batch(2, vec![seen(3)])]}));
+    crate::engine::BREAK.with(|b| b.set(None));
+    assert_eq!(r.map(|r| r["refused"].clone()), Ok(json!(2)));
+    assert_eq!(e.read(|s| s.agents.keys().cloned().collect::<Vec<_>>()), vec!["a3"]);
+}
+
+/// "laptop" was taken, so this machine has always been "laptop-2". Its next token is made for "laptop"
+/// again and called "laptop-3": it gets "laptop-2" back.
+#[test]
+fn a_machine_with_a_number_in_its_name_gets_it_back_too() {
+    let (_, c) = cloud("numbered");
+    let mut acc = c.accounts.lock().unwrap();
+    let mut token = |name: &str| acc.create_token("team", name, "operator").unwrap();
+    let (_first, old, new) = (token("laptop"), token("laptop"), token("laptop"));
+    // names somebody chose, not a number State gave
+    let (node2, node3) = (token("node-2"), token("node-3"));
+    assert!(acc.continue_token("team", &node3, &node2).is_err() && acc.continue_token("team", &node3, &old).is_err());
+    assert_eq!(acc.continue_token("team", &new, &old), Ok("laptop-2".into()));
+    assert!(acc.check(&old).is_none() && acc.check(&new).is_some_and(|t| t.name == "laptop-2"));
+}
+
+/// A task goes from an agent on one machine to one on another with its notes, a wait there ends on
+/// a message, and its tool calls keep the task when they leave no other mark.
+#[test]
+fn a_task_is_handed_over_between_machines() {
+    use crate::mcp::{handle_message, Ctx};
+    let (url, c) = cloud("handover");
+    let ((a, _), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "devbox"));
+    let team = c.engine("team").unwrap();
+    let (here, there) = (repo(tmp("handover-a")), repo(tmp("handover-b")));
+    let tool = |e: &Arc<Engine>, kind: &str, cwd: &str, name: &str, args: Value| {
+        let ctx = Ctx { kind: kind.into(), cwd: cwd.into(), process: None, agent: None, operator: false, channel: false };
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        handle_message(&msg, &ctx, &|m, p, _| crate::rpc::call(e, m, &p)).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    tool(&a, "claude", &here, "state_task", json!({"action": "create", "title": "Prices in cents", "assignee": "me"}));
+    tool(&a, "claude", &here, "state_task", json!({"action": "create", "title": "Dates"}));
+    until("the tasks to reach devbox", || b.read(|s| s.tasks.len() == 2));
+    let (t, dates) = b.read(|s| { let mut v: Vec<_> = s.tasks.values().collect(); v.sort_by_key(|t| t.title != "Prices in cents"); (v[0].id.clone(), v[1].id.clone()) });
+    let refused = tool(&b, "codex", &there, "state_task", json!({"action": "claim", "id": t}));
+    assert!(refused.contains("Not claimed") && refused.contains(&dates), "{refused}");
+    tool(&b, "codex", &there, "state_task", json!({"action": "update", "id": dates, "status": "cancelled"}));
+    until("no task to be free", || b.read(|s| s.tasks[&dates].status == "cancelled"));
+    let codex = team.read(|s| s.agents.values().find(|x| x.kind == "codex").unwrap().id.clone());
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| { let at = Instant::now(); (tool(&b, "codex", &there, "state_task", json!({"action": "list", "wait_s": 25})), at.elapsed()) });
+        std::thread::sleep(Duration::from_secs(1));
+        tool(&a, "claude", &here, "state_tell", json!({"to": codex, "text": "05978d9 is pushed"}));
+        let (text, took) = h.join().unwrap();
+        assert!(text.contains("05978d9") && took < Duration::from_secs(12) && took > Duration::from_millis(900), "{took:?}: {text}");
+    });
+    tool(&a, "claude", &here, "state_task", json!({"action": "update", "id": t, "status": "open", "note": "half done: the index is left"}));
+    until("the task to be free on devbox", || b.read(|s| s.tasks[&t].status == "open"));
+    let got = tool(&b, "codex", &there, "state_task", json!({"action": "claim", "id": t}));
+    assert!(got.contains("the index is left"), "{got}");
+    // ten quiet minutes, then a call that finds no news
+    until("the claim to arrive", || b.read(|s| s.tasks[&t].holder() == Some(codex.as_str())));
+    let ago = crate::model::now_ms() - 10 * 60_000;
+    for e in [&team, &b] {
+        let mut g = e.inner.lock().unwrap();
+        g.state.agents.get_mut(&codex).unwrap().last_seen = ago;
+        g.state.tasks.get_mut(&t).unwrap().taken = Some(ago);
+    }
+    tool(&b, "codex", &there, "state_sync", json!({}));
+    until("the sign of life to reach the team", || team.read(|s| s.agents[&codex].last_seen > ago));
+    // whoever claims the number on one machine has it on the other
+    let r = json!([format!("file:{}/migrations/0004", b.git_info(&there).unwrap().repo)]);
+    tool(&b, "codex", &there, "state_claim", json!({"resources": r}));
+    let r = json!([format!("file:{}/migrations/0004_x.sql", b.git_info(&there).unwrap().repo)]);
+    let no = tool(&a, "claude", &here, "state_claim", json!({"resources": r}));
+    assert!(!no.contains("Yours:") && team.read(|s| s.claims.values().count()) == 1, "{no}");
+}
+
+/// What a merge replaced under a session of a connected machine is told on that machine: the cloud
+/// takes no notices from it, and the new signatures may be withheld from it.
+#[test]
+fn a_shared_folder_on_a_connected_machine_hears_what_a_merge_replaced() {
+    let (url, c) = cloud("under");
+    let (e, _) = edge(&url, &c, "laptop");
+    let here = repo(tmp("under-w"));
+    let run = |cmd: &str| assert!(std::process::Command::new("sh").args(["-c", cmd]).current_dir(&here).output().unwrap().status.success(), "{cmd}");
+    run("git config user.email t@t && git config user.name t && echo 'export function price(cents: number) {}' > price.ts && git commit -qam fn && git checkout -q -b other && echo 'export function price(cents: number, rate: number) {}' > price.ts && git commit -qam rate && git checkout -q main");
+    let mut scan = crate::git::TestScanner::new();
+    hook_of(&e, "ana", &here, "SessionStart", json!({}));
+    hook_of(&e, "ben", &here, "SessionStart", json!({}));
+    scan.scan(&e, &here);
+    hook_of(&e, "ben", &here, "PostToolUse", json!({"tool_name": "Read", "tool_use_id": "r", "tool_input": {"file_path": format!("{here}/price.ts")}}));
+    let ben = crate::hooks::agent_id("claude", "ben");
+    until("the team to know what ben read", || e.read(|s| s.touches.values().any(|m| m.contains_key(&ben)) && s.agents.len() == 2));
+    let step = json!({"tool_name": "Bash", "tool_use_id": "m", "tool_input": {"command": "git merge -q other"}});
+    hook_of(&e, "ana", &here, "PreToolUse", step.clone());
+    run("git merge -q other");
+    hook_of(&e, "ana", &here, "PostToolUse", step);
+    scan.scan(&e, &here);
+    let out = hook_of(&e, "ben", &here, "UserPromptSubmit", json!({"prompt": "go on"}));
+    assert!(out.contains("ran git merge in the folder you share") && out.contains("rate: number"), "{out}");
+    assert!(!hook_of(&e, "ben", &here, "UserPromptSubmit", json!({"prompt": "and on"})).contains("ran git merge"), "once");
+}
+
+/// A gateway in front of the cloud answers 502 for a call the cloud did: it was still done.
+#[test]
+fn a_call_a_gateway_failed_on_is_done_once() {
+    let e = Engine::open(&tmp("gateway")).unwrap();
+    let (e2, calls) = (e.clone(), std::sync::atomic::AtomicUsize::new(0));
+    let url = stub(move |_, body| {
+        let r = crate::rpc::call(&e2, body["method"].as_str().unwrap(), &body["params"]).unwrap();
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { (502, "bad gateway".into()) } else { (200, json!({"ok": true, "result": r}).to_string()) }
+    });
+    let f = Follower::new(&url, "t", "laptop");
+    let ask = || f.decide("task.create", json!({"title": "write the migration", "by": "human"}));
+    assert!(ask().is_err());
+    ask().unwrap();
+    assert_eq!(e.read(|s| s.tasks.len()), 1);
+}

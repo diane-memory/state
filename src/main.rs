@@ -2,6 +2,7 @@
 //!
 //!   state up [URL]              start in the background, wire every agent, show what State sees
 //!   state down [--unwire]       stop it (and remove the wiring)
+//!   state status                is it running, who is wired, who was heard from
 //!   state serve                 run the local daemon (HTTP on 127.0.0.1:7777, dashboard at /)
 //!   state serve --cloud         run a server for many workspaces (0.0.0.0:$PORT, /w/<ws>/)
 //!   state serve --upstream URL --token T
@@ -20,15 +21,20 @@
 //!   state version               print the version
 
 mod access;
+mod address;
 mod api;
+mod args;
 mod auth;
+mod backlog;
 mod bench;
 mod brand;
 mod callers;
+mod changes;
 mod chaos;
 mod client;
 mod cloud;
 mod contracts;
+mod daemon;
 mod docs;
 mod deadlock;
 mod edge;
@@ -37,35 +43,59 @@ mod errors;
 mod families;
 mod feed;
 mod git;
+mod handover;
 mod hooks;
 mod hub;
 mod localauth;
 mod locktable;
 mod identities;
 mod index;
+mod keepjson;
+mod knowledge;
 mod mcp;
 mod memory;
 mod model;
+mod overlap;
 mod persist;
 mod process;
 mod push;
 mod reactor;
+mod replies;
 mod routing;
 mod rpc;
 mod secrets;
 mod tasks;
 mod wakes;
 mod semantic;
+mod steps;
 mod store;
 mod swarm;
 mod sync;
 mod trial;
 mod syntax;
+mod under;
 mod up;
+mod usage;
 mod view;
+mod watch;
 mod wake;
+mod words;
+#[cfg(test)]
+mod credit_test;
+#[cfg(test)]
+mod contracts_test;
 #[cfg(test)]
 mod e2e_test;
+#[cfg(test)]
+mod mcp_test;
+#[cfg(test)]
+mod news_test;
+#[cfg(test)]
+mod engine_test;
+#[cfg(test)]
+mod edge_test;
+#[cfg(test)]
+mod sessions_test;
 #[cfg(test)]
 mod locks_test;
 #[cfg(test)]
@@ -77,6 +107,8 @@ mod locktable_test;
 #[cfg(test)]
 mod routing_test;
 #[cfg(test)]
+mod overlap_test;
+#[cfg(test)]
 mod replay_test;
 #[cfg(test)]
 mod two_step_test;
@@ -87,11 +119,19 @@ mod push_test;
 #[cfg(test)]
 mod secrets_test;
 #[cfg(test)]
+mod words_test;
+#[cfg(test)]
+mod backlog_test;
+#[cfg(test)]
 mod tasks_test;
 #[cfg(test)]
 mod deadlock_test;
 #[cfg(test)]
+mod watch_test;
+#[cfg(test)]
 mod wakes_test;
+#[cfg(test)]
+mod knowledge_test;
 
 use std::io::Read;
 
@@ -101,13 +141,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(crate) fn data_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("STATE_DIR") {
-        return PathBuf::from(d);
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".state")
-}
+pub(crate) use address::data_dir;
 
 /// The dashboard, signed in as the human: the key travels in the link's fragment (never sent to
 /// a server or kept in history), and the page trades it for a cookie.
@@ -117,9 +151,21 @@ fn open_dashboard() {
         std::process::exit(1)
     }
     let base = client::base();
+    // the link carries the human's key: only to this machine's own daemon
     if base.starts_with("https://") {
         println!("{base}");
         return;
+    }
+    match daemon::look_at(&base) {
+        daemon::Found::State(h) if h.mine() => {}
+        daemon::Found::Nothing => {
+            eprintln!("State is not running on {base}. Start it: state up");
+            std::process::exit(1)
+        }
+        _ => {
+            eprintln!("What answers on {base} is not the State daemon of this data folder. See `state status`.");
+            std::process::exit(1)
+        }
     }
     let url = format!("{}/#token={}", base.trim_end_matches('/'), localauth::load_or_create(&data_dir()));
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
@@ -131,7 +177,6 @@ fn open_dashboard() {
     }
 }
 
-/// What State did for the team and what it cost them, in plain lines.
 /// What the agents did, as the human's assistant hears it (feed.rs), for this folder's seat.
 /// `--until` stops after the first news: run in the background by an assistant (Claude Code
 /// calls it back when a background command ends), it wakes it when there is something to say.
@@ -175,6 +220,7 @@ fn watch(args: &[String]) {
     }
 }
 
+/// What State did for the team and what it cost them, in plain lines.
 fn value(days: f64) {
     let v = match client::rpc("state.value", serde_json::json!({"days": days})) {
         Ok(v) => v,
@@ -185,7 +231,14 @@ fn value(days: f64) {
     };
     let c = &v["caught"];
     let n = |k: &str| c[k].as_u64().unwrap_or(0);
-    println!("Last {days} days, {} agent-hours of work.\n", v["agent_hours"]);
+    let agents = v["agents"].as_u64().unwrap_or(0);
+    if agents == 0 {
+        println!("No agent has worked here in the last {days} days. Is it set up: state status");
+        return;
+    }
+    let hours = v["agent_hours"].as_f64().unwrap_or(0.0);
+    let work = if hours < 0.1 { "a few minutes".to_string() } else { format!("{hours} agent-hours") };
+    println!("Last {days} days: {agents} agent{}, {work} of work.\n", if agents == 1 { "" } else { "s" });
     println!("What State caught");
     let rows = [
         ("API changes told to the agents that use them", n("api_changes_delivered"), format!("{} acted on within 30 min", n("api_changes_acted_on"))),
@@ -202,25 +255,33 @@ fn value(days: f64) {
         ("Problems that closed", n("problems_resolved"), String::new()),
         ("Tasks done", n("tasks_done"), String::new()),
     ];
-    for (what, count, more) in rows {
+    if rows.iter().all(|r| r.1 == 0) {
+        println!("  nothing yet: no agent's work met another's");
+    }
+    for (what, count, more) in rows.into_iter().filter(|r| r.1 > 0) {
         println!("  {count:>6}  {what}{}", if more.is_empty() { String::new() } else { format!(" ({more})") });
     }
     let s = &v["since_start"];
-    println!("  {:>6}  Task grabs refused because another agent had it (since the daemon started)", s["task_races"]);
-    println!("  {:>6}  Second \"done\" on one task refused (since the daemon started)\n", s["second_done_refused"]);
+    for (k, what) in [("task_races", "Task grabs refused because another agent had it"), ("second_done_refused", "Second \"done\" on one task refused")] {
+        if s[k].as_u64().unwrap_or(0) > 0 {
+            println!("  {:>6}  {what} (since the daemon started)", s[k].to_string());
+        }
+    }
+    println!();
     let k = &v["cost"];
     println!("What it cost the agents");
-    println!("  {:>6}  notes per agent-hour, {} of them urgent", k["notes_per_agent_hour"], k["urgent_per_agent_hour"]);
-    println!("  {:>5}%  of what agents read came from State's hooks (since the daemon started)", k["context_share_pct"]);
-}
-
-fn usage() -> ! {
-    eprintln!("usage: state <command>\n\n  up [URL] [--all] [--local] [--dry-run] [--no-service]\n  down [--unwire]\n  serve [--local | --cloud | --upstream URL --token T]\n  login [URL] [--all]    join LINK [--all]    logout [URL]\n  install REPO   mcp KIND     hook KIND\n  open    value [DAYS]    watch [--until] [--json] [--every MIN]\n  check [FOLDER] [--base BRANCH] [--all] [--json]\n  rpc METHOD [JSON]\n  cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list\n  bench [N] | bench scale [FILES WORKTREES AGENTS OPS]\n  version\n\nDocs: https://github.com/one-state/state/tree/main/docs");
-    std::process::exit(2)
+    if hours < 1.0 {
+        println!("  {:>6}  notes, {} of them urgent", k["notes"].to_string(), k["urgent"]);
+    } else {
+        println!("  {:>6}  notes per agent-hour, {} of them urgent", k["notes_per_agent_hour"].to_string(), k["urgent_per_agent_hour"]);
+    }
+    println!("  {:>5}%  of what agents read came from State's hooks (since the daemon started)", k["context_share_pct"].to_string());
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    usage::check(&args);
+    let word = || args.iter().skip(1).find(|a| !a.starts_with('-')).cloned();
     match args.first().map(|s| s.as_str()) {
         Some("serve") => {
             let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
@@ -245,18 +306,19 @@ fn main() {
         Some("cloud") => cloud_cli(&args[1..]),
         Some("up") => up::up(&args[1..]),
         Some("down") => up::down(&args[1..]),
+        Some("status") => up::status(),
         Some("version") | Some("--version") | Some("-V") => println!("state {}", env!("CARGO_PKG_VERSION")),
-        Some("login") => login(args.get(1).cloned().filter(|a| !a.starts_with("--")), args.iter().any(|a| a == "--all")),
-        Some("join") => join(args.get(1).cloned().unwrap_or_else(|| usage()), args.iter().any(|a| a == "--all")),
+        Some("login") => login(word(), args.iter().any(|a| a == "--all")),
+        Some("join") => join(word().unwrap_or_else(|| usage::stop("join", "which workspace? it needs a link")), args.iter().any(|a| a == "--all")),
         Some("logout") => logout(args.get(1).cloned()),
         Some("hook") => hook(args.get(1).map(|s| s.as_str()).unwrap_or("claude")),
         Some("mcp") => mcp::serve(args.get(1).map(|s| s.as_str()).unwrap_or("agent")),
         Some("open") => open_dashboard(),
         Some("watch") => watch(&args[1..]),
         Some("check") => trial::run(&args[1..]),
-        Some("value") => value(args.get(1).and_then(|d| d.parse().ok()).unwrap_or(7.0)),
+        Some("value") => value(args.get(1).map(|d| d.parse().unwrap_or_else(|_| usage::stop("value", &format!("not a number of days: {d}")))).unwrap_or(7.0)),
         Some("rpc") => {
-            let method = args.get(1).cloned().unwrap_or_else(|| usage());
+            let method = args.get(1).cloned().unwrap_or_else(|| usage::stop("rpc", "which method?"));
             // the human's own terminal acts as the human; an agent's shell does not
             match localauth::inside_agent() {
                 None => client::act_as_human(localauth::load_or_create(&data_dir())),
@@ -266,7 +328,7 @@ fn main() {
                 }
                 Some(_) => {}
             }
-            let params: serde_json::Value = args.get(2).and_then(|p| serde_json::from_str(p).ok()).unwrap_or(serde_json::json!({}));
+            let params: serde_json::Value = args.get(2).map(|p| serde_json::from_str(p).unwrap_or_else(|e| usage::stop("rpc", &format!("the parameters are not JSON ({e})")))).unwrap_or(serde_json::json!({}));
             match client::rpc(&method, params) {
                 Ok(v) => {
                     if let Some(t) = v.get("text").and_then(|t| t.as_str()) {
@@ -281,7 +343,7 @@ fn main() {
                 }
             }
         }
-        Some("install") => install(args.get(1).map(|s| s.as_str()).unwrap_or(".")),
+        Some("install") => up::install(args.get(1).map(|s| s.as_str()).unwrap_or(".")),
         Some("bench") if args.get(1).map(|s| s == "swarm").unwrap_or(false) => swarm::run(&args[2..]),
         Some("bench") if args.get(1).map(|s| s == "chaos").unwrap_or(false) => chaos::run(&args[2..]),
         Some("bench") if args.get(1).map(|s| s == "scale").unwrap_or(false) => {
@@ -289,7 +351,7 @@ fn main() {
             bench::scale(n(2, 3000), n(3, 10), n(4, 30), n(5, 3000))
         }
         Some("bench") => bench::run(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(20_000)),
-        _ => usage(),
+        _ => usage::stop("", "unknown command"),
     }
 }
 
@@ -313,6 +375,16 @@ fn hook(kind: &str) {
 
 fn config_path() -> PathBuf {
     hub::config_path()
+}
+
+/// This machine's name in a workspace it joins with `token`. If it was connected already, it goes on
+/// under the name it had (`Accounts::continue_token`), so that its open sessions and unsent work
+/// stay its own. A server that can't do that leaves it the new name.
+fn name_again(upstream: &str, token: &str, name: &str) -> String {
+    let was = hub::Config::load_checked().ok().and_then(|c| c.workspaces.get(upstream).map(|w| w.token.clone())).filter(|t| t != token);
+    let Some(was) = was else { return name.to_string() };
+    let r = ureq::post(&format!("{upstream}/v1/edge/continue")).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").send_json(serde_json::json!({"token": was}));
+    r.ok().and_then(|r| r.into_json::<serde_json::Value>().ok()).and_then(|v| v["result"]["name"].as_str().map(str::to_string)).unwrap_or_else(|| name.to_string())
 }
 
 /// Remember a workspace connection. Inside a repository, share that repository with it; with
@@ -406,6 +478,9 @@ fn login(url: Option<String>, all: bool) {
                 let v: serde_json::Value = r.into_json().unwrap_or_default();
                 if v["status"] == "approved" {
                     let (up, tok) = (v["upstream"].as_str().unwrap_or(""), v["token"].as_str().unwrap_or(""));
+                    // the server may know it by another name than its own ("laptop-2")
+                    let who = ureq::post(&format!("{up}/v1/session")).set("Authorization", &format!("Bearer {tok}")).set("X-State", "1").call().ok().and_then(|r| r.into_json::<serde_json::Value>().ok());
+                    let name = name_again(up, tok, who.as_ref().and_then(|w| w["name"].as_str()).unwrap_or(&name));
                     let shared = save(up, tok, &name, all);
                     connected(up, &name, shared);
                     return;
@@ -442,7 +517,7 @@ fn join(link: String, all: bool) {
             std::process::exit(1)
         }
     };
-    let name = who["name"].as_str().unwrap_or("machine").to_string();
+    let name = name_again(&url, &token, who["name"].as_str().unwrap_or("machine"));
     let shared = save(&url, &token, &name, all);
     connected(&url, &name, shared);
 }
@@ -452,6 +527,10 @@ fn public_url() -> String {
 }
 
 fn cloud_cli(args: &[String]) {
+    // opening the storage creates it: only for a command that needs it
+    if !matches!(args.first().map(|s| s.as_str()), Some("init" | "token" | "list" | "tokens" | "revoke")) {
+        usage::stop("cloud", "what should it do?")
+    }
     let mut acc = match cloud::Accounts::open(&data_dir(), std::env::var("DATABASE_URL").ok().filter(|u| u.starts_with("postgres")).as_deref()) {
         Ok(a) => a,
         Err(e) => {
@@ -475,7 +554,7 @@ fn cloud_cli(args: &[String]) {
             println!("remote MCP {base}/w/{ws}/mcp   (Authorization: Bearer <agent token>)");
         }
         Some("token") => {
-            let (Some(ws), Some(name)) = (args.get(1), args.get(2)) else { usage() };
+            let (Some(ws), Some(name)) = (args.get(1), args.get(2)) else { usage::stop("cloud", "a workspace or a name is missing") };
             let role = args.get(3).map(|s| s.as_str()).unwrap_or("agent");
             println!("{}", acc.create_token(ws, name, role).unwrap_or_else(|e| fail(e)));
         }
@@ -485,7 +564,7 @@ fn cloud_cli(args: &[String]) {
             }
         }
         Some("tokens") => {
-            let Some(ws) = args.get(1) else { usage() };
+            let Some(ws) = args.get(1) else { usage::stop("cloud", "a workspace or a name is missing") };
             let when = |ms: i64| if ms == 0 { "-".to_string() } else { format!("{}d ago", (crate::model::now_ms() - ms) / 86_400_000) };
             println!("id\tname\trole\tcreated\tlast used\tstatus");
             for t in acc.list_tokens(ws).unwrap_or_else(|e| fail(e)) {
@@ -495,14 +574,14 @@ fn cloud_cli(args: &[String]) {
             }
         }
         Some("revoke") => {
-            let (Some(ws), Some(id)) = (args.get(1), args.get(2)) else { usage() };
+            let (Some(ws), Some(id)) = (args.get(1), args.get(2)) else { usage::stop("cloud", "a workspace or a name is missing") };
             match acc.revoke_token(ws, id) {
                 Ok(0) => fail("no active token with that id or name".to_string()),
                 Ok(n) => println!("revoked {n} token(s); a running server stops honouring them within a minute"),
                 Err(e) => fail(e),
             }
         }
-        _ => usage(),
+        _ => usage::stop("cloud", "what should it do?"),
     }
 }
 
@@ -564,7 +643,7 @@ fn open_space(url: &str, conn: &hub::Conn, handle: &tokio::runtime::Handle) -> O
     let who: Option<serde_json::Value> = ureq::post(&format!("{url}/v1/session")).set("Authorization", &format!("Bearer {}", conn.token)).set("X-State", "1").timeout(std::time::Duration::from_secs(5)).call().ok().and_then(|r| r.into_json().ok());
     let name = who.as_ref().and_then(|w| w["name"].as_str()).map(|s| s.to_string()).or_else(|| Some(conn.name.clone()).filter(|n| !n.is_empty()));
     let Some(name) = name else {
-        eprintln!("state: cannot reach {url} and do not know this machine's name there yet; its repositories stay local until it answers");
+        eprintln!("state: cannot reach {url} and do not know this machine's name there yet; its repositories stay on this machine until State is started again");
         return None;
     };
     if who.is_none() {
@@ -601,7 +680,8 @@ fn serve(cfg: hub::Config) {
             std::process::exit(1)
         }
     };
-    let addr = std::env::var("STATE_ADDR").unwrap_or_else(|_| "127.0.0.1:7777".into());
+    let addr = address::listen();
+    daemon::identity();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
     let handle = rt.handle().clone();
     let spaces: Vec<hub::Space> = cfg.workspaces.iter().filter_map(|(u, c)| open_space(u, c, &handle)).collect();
@@ -610,7 +690,7 @@ fn serve(cfg: hub::Config) {
         for e in std::iter::once(engine.clone()).chain(hub.spaces.iter().map(|s| s.engine.clone())) {
             let (scan_tx, scan_rx) = tokio::sync::mpsc::channel::<String>(256);
             *e.scan_tx.lock().unwrap() = Some(scan_tx);
-            tokio::spawn(git::run_scanner(e.clone(), scan_rx));
+            tokio::spawn(watch::run(e.clone(), scan_rx));
             tokio::spawn(git::run_fetcher(e.clone()));
             tokio::spawn(git::run_trials(e.clone()));
         }
@@ -618,12 +698,18 @@ fn serve(cfg: hub::Config) {
         *engine.semantic_tx.lock().unwrap() = Some(sem_tx);
         tokio::spawn(semantic::run(engine.clone(), sem_rx));
         let e2 = engine.clone();
+        // a cloud workspace keeps its own time; only this machine can see that a process here is gone
+        let edges: Vec<_> = hub.spaces.iter().map(|s| s.engine.clone()).collect();
         tokio::spawn(async move {
             let mut t = tokio::time::interval(std::time::Duration::from_secs(5));
             loop {
                 t.tick().await;
-                let e = e2.clone();
-                let _ = tokio::task::spawn_blocking(move || e.tick()).await;
+                let (e, edges) = (e2.clone(), edges.clone());
+                let _ = tokio::task::spawn_blocking(move || {
+                    e.tick();
+                    edges.iter().for_each(|e| callers::bury(e));
+                })
+                .await;
             }
         });
         let listener = match tokio::net::TcpListener::bind(&addr).await {
@@ -650,6 +736,8 @@ fn serve(cfg: hub::Config) {
         let shutdown = async move {
             stop_signal().await;
             h2.local.snapshot_now();
+            // an edge started again without the cloud goes on from here
+            h2.spaces.iter().for_each(|s| s.engine.snapshot_now());
             // give the outboxes a moment to drain
             for _ in 0..20 {
                 if h2.spaces.iter().all(|s| s.follower.queued() == 0) {
@@ -661,55 +749,4 @@ fn serve(cfg: hub::Config) {
         };
         axum::serve(listener, api::router(hub)).with_graceful_shutdown(shutdown).await.ok();
     });
-}
-
-fn install(repo: &str) {
-    let repo = std::fs::canonicalize(repo).unwrap_or_else(|_| PathBuf::from(repo));
-    let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "state".into());
-    // hooks run on every tool call: use the tiny dedicated binary when it sits next to this one
-    let hook_exe = std::env::current_exe().ok().map(|p| p.with_file_name("state-hook")).filter(|p| p.exists()).map(|p| p.to_string_lossy().to_string());
-    let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let hook = |kind: &str, ev: &str, matcher: Option<&str>| {
-        let cmd = match &hook_exe {
-            Some(h) => format!("{} {kind}", q(h)),
-            None => format!("{} hook {kind}", q(&exe)),
-        };
-        let mut h = serde_json::json!({"hooks": [{"type": "command", "command": cmd, "timeout": 3}]});
-        if let Some(m) = matcher {
-            h["matcher"] = serde_json::json!(m);
-        }
-        let _ = ev;
-        h
-    };
-    let events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"];
-    let mut claude = serde_json::Map::new();
-    let mut codex = serde_json::Map::new();
-    for ev in events {
-        let m = if ev == "PreToolUse" { Some("Write|Edit|MultiEdit|NotebookEdit|apply_patch|Bash") } else { None };
-        claude.insert(ev.into(), serde_json::json!([hook("claude", ev, m)]));
-        codex.insert(ev.into(), serde_json::json!([hook("codex", ev, None)]));
-    }
-    // Claude Code: merge into .claude/settings.json
-    let cdir = repo.join(".claude");
-    let _ = std::fs::create_dir_all(&cdir);
-    let sp = cdir.join("settings.json");
-    let mut settings: serde_json::Value = std::fs::read_to_string(&sp).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(serde_json::json!({}));
-    settings["hooks"] = serde_json::Value::Object(claude);
-    let _ = std::fs::write(&sp, serde_json::to_string_pretty(&settings).unwrap());
-    // MCP for Claude Code (.mcp.json)
-    let mp = repo.join(".mcp.json");
-    let mut mcpj: serde_json::Value = std::fs::read_to_string(&mp).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(serde_json::json!({"mcpServers": {}}));
-    mcpj["mcpServers"]["state"] = serde_json::json!({"command": exe, "args": ["mcp", "claude"]});
-    let _ = std::fs::write(&mp, serde_json::to_string_pretty(&mcpj).unwrap());
-    // Codex: project hooks
-    let xdir = repo.join(".codex");
-    let _ = std::fs::create_dir_all(&xdir);
-    let _ = std::fs::write(xdir.join("hooks.json"), serde_json::to_string_pretty(&serde_json::json!({"hooks": codex})).unwrap());
-    let hook_cmd = hook_exe.clone().unwrap_or(format!("{exe} hook"));
-    println!("wired {}:", repo.display());
-    println!("  .claude/settings.json  hooks -> {hook_cmd} claude");
-    println!("  .mcp.json              MCP server \"state\"");
-    println!("  .codex/hooks.json      hooks -> {hook_cmd} codex (approve once in Codex: /hooks)");
-    println!("Your own Claude Code as operator (any folder):\n  claude mcp add --scope user state -- {exe} mcp operator");
-    println!("Codex MCP (once per machine):\n  codex mcp add state -- {exe} mcp codex");
 }

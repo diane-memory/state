@@ -250,10 +250,12 @@ def probe(W, end):
         t = d.human("task.create", {"title": "Build the invoice service", "detail": "DETAIL: all 8 steps"})["id"]
         later = d.human("task.create", {"title": "Fix what the review found", "deps": [t]})["id"]
         a = Session(repo, d.url)
+        body = subprocess.Popen(["sleep", "600"])  # the process a real agent would run in
+        a.process = str(body.pid)
         a.start("Do the job in docs/JOB.md. GOAL")
         a.mcp("state_task", {"action": "claim", "id": t})
         # its plan, as Claude Code writes it today, and as it did before
-        a.hook("PostToolUse", tool_name="TaskCreate", tool_input={"subject": "NEWPLAN step 4", "description": "tax"}, tool_use_id="p1", tool_response={})
+        a.hook("PostToolUse", tool_name="TaskCreate", tool_input={"subject": "NEWPLAN step 4", "description": "tax"}, tool_use_id="p1", tool_response={"task": {"id": "1", "subject": "NEWPLAN step 4"}})
         a.hook("PostToolUse", tool_name="TodoWrite", tool_input={"todos": [{"content": "OLDPLAN step 4", "status": "in_progress"}]}, tool_use_id="p2", tool_response={})
         a.mcp("state_decide", {"title": "DECISION: semicolons", "rationale": "the human said so"})
         a.mcp("state_claim", {"resources": ["package-lock.json"], "reason": "adding a dependency"})
@@ -265,13 +267,15 @@ def probe(W, end):
             a.end()
         else:
             a._mcp.kill()
+        body.kill()
+        body.wait()
         died = time.time()
         time.sleep(1.5)  # the watcher sees the uncommitted file
         b = Session(repo, d.url)
         brief = b.start("Continue the work in this repository.")
         got = {"at start": brief, "task list": b.mcp("state_task", {"action": "list"}), "claim": b.mcp("state_task", {"action": "claim", "id": t}), "overview": b.mcp("state_overview"), "report": b.mcp("state_report")}
         words = {"goal": "JOB.md", "plan (TaskCreate)": "NEWPLAN", "plan (TodoWrite)": "OLDPLAN", "uncommitted file": "src/tax.js", "decision": "DECISION", "task": "Build the invoice", "note": "NOTE-1"}
-        out = {"knows": {w: [k for k, text in got.items() if x in text] for w, x in words.items()}, "dead one shown as working": "[active]" in brief, "claimed at once": '"claimed":true' in got["claim"].replace(" ", "")}
+        out = {"knows": {w: [k for k, text in got.items() if x in text] for w, x in words.items()}, "dead one shown as working": "[active]" in brief, "claimed at once": f"{t} is yours" in got["claim"]}
         out["lockfile edit"] = b.edit("package-lock.json", "{}", "{ }")[:90]
         out["edit of the half-done file"] = b.edit("src/tax.js", "// half", "// done")
         while not end and time.time() - died < 90 and any(x["id"] == t and x["status"] == "claimed" for x in d.human("task.list")):
@@ -290,12 +294,12 @@ def probe_tasks(W):
     repo = W / "shop"
     seed(repo, {})
     with Daemon(W / "daemon", env={"STATE_LEASE_S": 30}) as d:
-        new = lambda s, **k: json.loads(s.mcp("state_task", {"action": "create", **k}))["id"]
+        new = lambda s, **k: json.loads(s.mcp("state_task", {"action": "create", "format": "json", **k}).split("\n")[0])["id"]
         task = lambda i: next(t for t in d.human("task.list") if t["id"] == i)
         a = Session(repo, d.url)
         a.start("plan")
         t, stuck, held = new(a, title="fix", detail="OLD"), new(a, title="stuck"), new(a, title="held")
-        out = {"a dependency that does not exist": task(new(a, title="x", deps=["T1-build"]))["status"]}
+        out = {"a dependency that does not exist": a.mcp("state_task", {"action": "create", "title": "x", "deps": ["T1-build"]})[:80]}
         out["update with detail, notes"] = a.mcp("state_task", {"action": "update", "id": t, "detail": "FINDINGS", "notes": "FINDINGS"})
         out["was it kept"] = "FINDINGS" in json.dumps(task(t))
         b = Session(repo, d.url)

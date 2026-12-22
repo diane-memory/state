@@ -383,7 +383,7 @@ def calls_of(W, name):
                     c = x.get("content")
                     text = " ".join(y.get("text", "") for y in c) if isinstance(c, list) else str(c)
                     out.append((0, *asked[x["tool_use_id"]], text))
-    return [(tool, args, text, text.startswith("error:") or '"claimed":false' in text or '"granted":false' in text) for _, tool, args, text in out]
+    return [(tool, args, text, text.startswith("error:") or text.startswith(("Not claimed", "Not granted")) or '"claimed":false' in text or '"granted":false' in text) for _, tool, args, text in out]
 
 
 def instructions(url, cwd):

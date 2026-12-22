@@ -92,13 +92,12 @@ impl Log {
         }
     }
 
-    pub fn save_snapshot(&mut self, state: &State) -> Res<usize> {
-        let data = serde_json::to_vec(state).map_err(e)?;
+    /// Keep `data`, the state at `version` as JSON, for the next start.
+    pub fn put_snapshot(&mut self, version: Seq, data: &[u8]) -> Res<()> {
         match self {
-            Log::Sqlite(l) => l.save_snapshot(state.version, &data).map_err(e)?,
-            Log::Postgres(l) => l.save_snapshot(state.version, &data)?,
+            Log::Sqlite(l) => l.save_snapshot(version, data).map_err(e),
+            Log::Postgres(l) => l.save_snapshot(version, data),
         }
-        Ok(data.len())
     }
 
     fn latest_snapshot(&mut self) -> Res<Option<Vec<u8>>> {

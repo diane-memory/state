@@ -48,7 +48,7 @@ Everything authoritative in a workspace is an **event** in its log. An event is 
 | Field | Type | Meaning |
 |---|---|---|
 | `seq` | integer ≥ 1 | Position in the log |
-| `ts` | integer, ms | When the step that appended it was committed |
+| `ts` | integer, ms | When the step that appended it was committed; for a step an edge sent late, when it happened (EDGE-7) |
 | `v` | integer | Event schema version; 1 in this version |
 | `actor` | string | Who caused it: an agent id, an operator identity, `"reactor"`, `"system"`, `"git"`, or `"<edge> (edge)"` |
 | `idem` | string, optional | Idempotency key of the step (first event of a step only) |
@@ -57,7 +57,7 @@ Everything authoritative in a workspace is an **event** in its log. An event is 
 
 - **[LOG-1]** `seq` MUST start at 1 and increase by exactly 1 per event: the log has no gaps.
 - **[LOG-2]** Every event MUST validate against [`schemas/event.schema.json`](schemas/event.schema.json):
-  its `body.type` is one of the 31 kinds of [events.md](events.md) with the fields given there.
+  its `body.type` is one of the 33 kinds of [events.md](events.md) with the fields given there.
 - **[LOG-3]** `v` MUST be 1 for every event written under this version. A reader MUST skip (and
   SHOULD count and report) an event it cannot decode rather than stop reading the log.
 
@@ -66,7 +66,8 @@ Everything authoritative in a workspace is an **event** in its log. An event is 
 A **step** is what one request (an RPC call, a hook, an edge batch, a timer tick) appends.
 
 - **[LOG-4]** A step's events MUST be appended atomically: a reader sees all of them or none.
-  All events of one step carry the same `ts`.
+  All events of one step carry the same `ts`. A step that cannot be appended MUST leave no trace:
+  not in the state, and not in the keys LOG-6 remembers, so that its retry is a first try.
 - **[LOG-5]** The server derives reactions (conflicts, notifications, releases) from each event
   of a step and appends them to the same step, with `actor` `"reactor"` and `cause` set to the
   `seq` of the step's event they follow from (or that event's own `cause`). Reactions are events
@@ -128,7 +129,9 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
 - An agent that first appears over MCP or RPC with a kind and a working directory but no session
   gets the session `mcp<6 hex digits of FNV-1a of its namespaced cwd>`; a second such client of
   the same kind in the same folder at the same time gets that name followed by `-` and 6 hex
-  digits of its process's name (RPC-2). A remote MCP agent's
+  digits of its process's name (RPC-2). A session that starts or goes on at an edge while the
+  workspace knows it on another machine (resumed there, or the machine has a new name) is there
+  the session `<session>@<edge>`, an agent of its own. A remote MCP agent's
   session is `remote:<token name>`. A call with a kind but neither an agent nor a working
   directory acts as `<kind>-anon` (or `human` when it gives no kind either).
 
@@ -137,7 +140,9 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
 - **[ID-4]** Two agents are of the same **session family** when they are the same id, or when
   both are known and have the same kind and the same top-level session (the session up to its
   first `/`). An agent id the server does not know is a family of its own. A family shares its
-  claims (section 4.3): a session, its subagents and its parent never lock each other out.
+  claims (section 4.3): a session, its subagents and its parent never lock each other out. A claim
+  a subagent asks for is recorded as its top-level session's, if the server knows that one; a wait
+  (`claim_blocked`) is recorded as the subagent's own, which is told when the lock frees.
 
 ### 3.3 Operators and reserved identities
 
@@ -157,7 +162,8 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   level of the git worktree that contains it (resolved by the server, which runs git).
 - **[ID-7]** On an edge, and in a cloud workspace, a path on a machine is written
   `<edge>:/path`, where `<edge>` is the edge's name (in the cloud: the name of the token it
-  connects with), not empty and with no `/`; a server MUST NOT make a token with any other name.
+  connects with), not empty and with no `/`. A name another token of the workspace has, or had
+  before it stopped working, gets `-<n>` added (EDGE-5 gives a machine its own back); a server MUST NOT make a token with any other name.
   A path is on the machine named by what comes before its first `:/`, if that is such a name: an
   agent whose `cwd` has the form `<edge>:/…` lives on that machine.
 - A resource is about a repository, not a worktree: `file:<repo>/<path>` names the same file in
@@ -170,6 +176,17 @@ An agent's `status` is `active`, `idle` or `ended`. Any sign of life (a hook, a 
 intention) makes a session `active` unless it `ended`. A server SHOULD mark an agent `idle` after
 15 minutes without a sign of life and `ended` after a further 3 hours, and MUST release an ended
 agent's claims and reopen the tasks it held (`claim_released`, `task_changed` by the reactor).
+
+- **[ID-8]** A top-level session that ends takes its subagents with it: the server MUST mark each
+  of them `ended` in the same step. When a subagent ends before its session, the tasks it held MUST
+  go to that session (`task_changed` with the session's agent as `assignee`), not to the backlog.
+- A session that is killed sends no `SessionEnd`. A local server that can see the process a
+  session's hooks named (RPC-6) SHOULD mark the session `ended` once that process is gone, and
+  SHOULD do so before it writes the briefing of a session that starts. It MUST NOT do so for a
+  process it never saw running, that only one hook named (a wrapper of that hook) or that it cannot
+  look at right now, nor when the session's hooks have named another process since.
+- Steps that record nothing are signs of life too: a server SHOULD append `acked` with no `ids`
+  for a session whose last event is a few minutes old (State: 2), so that `last_seen` is true.
 
 ## 4. Resources and locks
 
@@ -203,6 +220,13 @@ there. What git cannot merge is **serial**.
   ttf mp3 mp4 sqlite db bin wasm`). A server MAY let its operator add serial paths
   (State: `STATE_SERIAL`, comma-separated substrings) or make every resource serial
   (State: `STATE_LOCKS=all`); such settings MUST NOT change while claims are held.
+- **[RES-5]** Locks compare a numbered migration by its folder and number, so a claim on
+  `migrations/0004`, one on `migrations/0004_a.sql` and an edit of `migrations/0004_b.sql` are
+  about one resource: before RES-1 and RES-2 apply in LOCK-1 and LOCK-6, a file pattern whose name
+  below the last `migrations` directory (Alembic's `versions` and folders that are only digits
+  aside) starts with a number, followed by nothing, `_`, `-` or `.`, is cut after that number. The
+  number is a counter or a timestamp (`20240102030405`, `2024-01-02-030405`); a date alone
+  (`20240102`, `2024-01-02`) is none. Claims keep the pattern they were given.
 - **[RES-4]** A claim **binds** a resource when the claim's holder is an operator identity, or
   when the resource or the claim's pattern is serial. A claim that binds keeps other families
   out; one that does not only informs.
@@ -251,7 +275,7 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   ttl is the server's lease length (State: `STATE_LEASE_S`, default 900 s); a call may ask for
   `ttl_s`, which the server clamps to [30 s, 24 h]. An operator's claim has `lease_ms` 0 and a
   fixed expiry (default 4 h).
-- **[LOCK-8]** A lease MAY be renewed by its family's activity (State renews on hooks), by
+- **[LOCK-8]** A lease MAY be renewed by its family's activity (State renews on hooks and tool calls), by
   appending `claim_renewed {id, agent, expires}`. A renewal MUST only happen while the lease
   still lives (`expires` after now), past half its time, and while nobody waits for it (a waiter
   within the last 10 minutes); a lease that ran out MUST NOT be renewed. (`locktable::renews`,
@@ -314,7 +338,10 @@ starting with `-`.
 - **[HTTP-6]** `GET <base>/v1/health` answers 200 with `{"ok": true, "protocol": "0.1",
   "version": <seq>, "skipped_events": <n>}` in both profiles, where `version` is the workspace's
   durable version (LOG-10) and `skipped_events` counts events the server could not decode at
-  start (LOG-3). *(local)* It needs no credential and adds `workspaces` (how many it serves).
+  start (LOG-3). It MAY add `failed_steps`: steps it could not record since it started (LOG-4).
+  *(local)* It needs no credential and adds `workspaces` (how many it serves).
+  *(local)* It MAY also say which daemon this is, for tools on the same machine: `build` (a string
+  that differs between builds), `pid`, `data` (an opaque name of its data folder), `started_by`.
   *(cloud)* It needs a token of the workspace (401 without one, as for RPC). The cloud's
   server-wide `GET /healthz` (`{"ok": true, "protocol", "workspaces_open", "skipped_events",
   "storage"}`) stays for the server's operators and is *deprecated* as the protocol's health: a
@@ -355,7 +382,7 @@ the dashboard and an operator's MCP server present it; agents do not have it.
   `params.agent`, `params.by` or `params.from` is a reserved or operator identity (ID-5, ID-6).
 - **[AUTH-L4]** Without the key, the server MUST remove `force` and `by` from `params`, and `from`
   from a `note.send`, before the method sees them.
-- **[AUTH-L5]** A request from a browser (it carries `Sec-Fetch-Site`) without the key MUST get
+- **[AUTH-L5]** A request from a browser (it carries `Sec-Fetch-Site` or `Origin`) without the key MUST get
   401 for every method but `whoami`, and 401 on `/v1/stream`.
 - **[AUTH-L6]** `POST /v1/session` with `X-State` and `Authorization: Bearer <operator key>` sets
   the cookie `state_op` (HttpOnly, SameSite=Strict, Path=/); with a wrong key it answers 403.
@@ -363,6 +390,14 @@ the dashboard and an operator's MCP server present it; agents do not have it.
 - **[AUTH-L7]** `whoami` answers the common core of section 6.3 (`role` `operator` with the key,
   else `agent`; `operator` says whether the request presented the key) and `{"machine",
   "local": true}`. `local` is *deprecated*: the profile says it.
+- **[AUTH-L8]** The server MUST refuse with 403, before any effect, a request whose `Host` is
+  neither an IP address, nor a name the public DNS cannot hold (one label such as `localhost`, or
+  one under `.localhost` or `.internal`), nor a name it was configured with,
+  and a request whose `Origin` is not the address it was sent to or a configured one: a web page
+  whose name was made to resolve to this machine sends its own.
+- **[AUTH-L9]** Without the key, a `kind` as in [AUTH-C9] MUST be refused: 400 for a hook
+  (`/v1/hook/<kind>`), 403 for a call's `params.kind` (except where `kind` is the note's or the
+  problem's own).
 
 In the local profile an agent names itself (`agent`, or `kind` and `cwd`): every process of the
 machine's user is trusted to say which session it is. Only the operator's powers are guarded.
@@ -425,7 +460,8 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
 
 - **[RPC-1]** An unknown method MUST be refused with 400 and an error naming it.
 - **[RPC-2]** The caller of a method that acts for an agent is resolved in this order: an explicit
-  `params.agent`; `params.kind` `human` or `supervisor` (the operator itself); the live session of
+  `params.agent`; `params.kind` `human` or `supervisor` (the operator itself); the agent whose hook
+  announced this very call (`params.tool_use`, RPC-7); the live session of
   `params.kind` that runs in `params.process` (RPC-6); the live agent of `params.kind` whose `cwd`
   or worktree is `params.cwd` (preferring top-level sessions, then the most recently seen), but
   none known to call from another process; else a new agent registered for that kind and folder
@@ -433,9 +469,16 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
 - **[RPC-3]** Parameters that take a list of strings accept a JSON array or a comma-separated
   string; empty items are dropped.
 - **[RPC-4]** A server MUST redact secrets (API keys, tokens, passwords in recognizable form) in
-  parameters before they reach the log.
+  parameters before they reach the log, and in the lines of a file's export surface (a default
+  value such as `key = 'sk_live_…'`; types stay).
 - **[RPC-5]** A successful call's `result` MUST validate against `$defs.result` of the method's
   schema in [`schemas/methods/`](schemas/methods/). The suite validates every result it receives.
+- **[RPC-8]** A call that changes state may carry `params.call_id`, a random string of the client's
+  choice. A server that answered a call of the same method with that `call_id` in the last 10
+  minutes, or is still at work on one, MUST give the same answer and do nothing more: a client that
+  got no answer can ask again without doing it twice. That answer says how things stood the first
+  time, so a client SHOULD NOT send one with a call that sets something and may be repeated (a
+  lock, a release, a pause).
 - **[RPC-6]** Several sessions of one agent may work in one folder, so a client that calls for a
   session SHOULD name the process that session runs in, as `params.process`: up to 64 ASCII
   letters, digits, `-`, `_` and `.`, the same name its hooks send in the header
@@ -443,8 +486,15 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   that started them, or `$STATE_PROCESS`. When a session's hooks named a process, a local server
   MUST take a call that names the same process and kind for that session's, whichever session of
   the folder was active last; when a process runs several sessions, for the one in `params.cwd`,
-  then the one whose hook came last. Process names mean something on one machine only: a cloud
-  server ignores them, and an edge resolves the caller before it forwards a call.
+  then the one whose hook came last. A launcher may stay between the agent and its MCP server
+  (`npx`, `doppler run --`): the client MAY name the processes above it, nearest first, as
+  `params.ancestors`, and the server takes the nearest that hooks of that kind named. Process names
+  mean something on one machine only: a cloud server ignores them, and an edge resolves the caller
+  before it forwards a call.
+- **[RPC-7]** A subagent shares its parent's process and MCP server. When the tool gives each call
+  an id and its `PreToolUse` hook for an MCP tool carries it as `tool_use_id` (Claude Code: also in
+  the call's `_meta["claudecode/toolUseId"]`), the client SHOULD pass it as `params.tool_use`; a
+  local server MUST then take the call for the agent of that hook, subagent or not.
 
 ## 8. MCP
 
@@ -468,10 +518,22 @@ endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per r
 - **[MCP-6]** A tool MUST NOT route an agent to an operator-only method. `state_resolve` with a
   decision id from an agent answers, without calling any method, a tool error saying that the
   human changes decisions and that `state_tell` reaches them.
+- **[MCP-7]** `tools/call` with a name that `tools/list` does not list for the session runs
+  nothing and answers a tool error that names the tools there are; an RPC method name is no tool.
+- **[MCP-8]** The caller is the connection's agent, whatever the arguments say: an argument that is
+  not a parameter of the tool (`agent`, `by`, `kind`, …) MUST NOT reach the RPC method, and the
+  answer names it. A call without a required parameter runs nothing and answers a tool error that
+  names the parameter and shows a call that works. An empty string counts as not given. What a call
+  says about a task that exists (`text`, `description`) is a note on it: only `title` and `detail`
+  by those names change the task's own text.
+- **[MCP-9]** The text of a reply is for a model: sentences and short lines, not the method's JSON,
+  with `format: "json"` as the way to get that. A list that is cut says how many entries it leaves
+  out, and problems with one cause (one author's changes to a file that may break many agents' files)
+  are told once, with each change and every id needed to act on them.
 
 | Tool | RPC method | | Tool | RPC method |
 |---|---|---|---|---|
-| `state_sync` | `state.sync` | | `state_task` | `task.<action>` (`create`, `claim`, `update`, `list`) |
+| `state_sync` | `state.sync` | | `state_task` | `task.<action>` (`create`, `claim`, `update`, `list`, `get`) |
 | `state_overview` | `state.overview` | | `state_decide` | `decision.record` |
 | `state_report` | `state.report` (with `text`: `intent.set`) | | `state_remember` | `memory.remember` |
 | `state_digest` | `digest` (text) | | `state_recall` | `memory.recall` |
@@ -484,8 +546,11 @@ Operator tools: `state_attention` (`attention`), `state_search` (`events.search`
 (`branch.report`), `state_agent` (`view.agent`), `state_file` (`view.file`), `state_watch`
 (`state.wait`), `state_pause` / `state_resume` (`agent.control`), `state_wake` (`agent.wake`),
 `state_freeze` (`lock.freeze`). The tools' descriptions and input schemas are in `src/mcp.rs` and
-[`../docs/mcp.md`](../docs/mcp.md); MCP clients may send common aliases for parameter names
-(`message` for `text`, `files` for `resources`), which the server maps.
+[`../docs/mcp.md`](../docs/mcp.md). Agents that have not seen the schemas guess, so the server maps
+common aliases of parameter names and actions (`message` for `text`, `files` for `resources`, a
+release of task `t4` to `task.update` with status `open`). `format: "json"` in any call answers the
+RPC method's result as JSON instead of text. The `agent` of `state_digest`, `state_search` and
+`state_branch` is whom the question is about; it reaches the method as `about`.
 
 ## 9. Hooks
 
@@ -514,7 +579,7 @@ The native format is Claude Code's and Codex's. Fields State reads:
 
 | Field | Meaning |
 |---|---|
-| `hook_event_name` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, `SessionEnd`, `Notify` |
+| `hook_event_name` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SubagentStart`, `SubagentStop`, `SessionEnd`, `Notify` |
 | `session_id` | The session. A payload with an empty session, or one starting with `/`, is ignored (empty answer) |
 | `cwd` | The agent's working directory |
 | `agent_id`, `agent_type` | Set inside a subagent: its id and role. Its session becomes `<session_id>/<agent_id>` |
@@ -528,7 +593,8 @@ The native format is Claude Code's and Codex's. Fields State reads:
   Only `SessionStart` and `UserPromptSubmit` may move a known agent to another worktree.
 - **[HOOK-4]** `SessionEnd` MUST mark the agent `ended` (`agent_state`); `Stop` marks it `idle`;
   `SubagentStop`, and a subagent's `PostToolUse` of the tool `SubagentHandback`, mark the
-  subagent `ended`.
+  subagent `ended`. `SubagentStart` SHOULD be answered with the decisions in force and who else is
+  at work, briefly: a subagent knows only what its lead told it.
 - **[HOOK-5]** Every hook but `SessionEnd` is a sign of life that MAY renew the family's leases
   (LOCK-8).
 
@@ -542,15 +608,46 @@ agent news, or, for `PreToolUse`,
 
 - **[HOOK-6]** `PreToolUse` MUST be refused for a write (any call of an edit tool — `Write`,
   `Edit`, `MultiEdit`, `NotebookEdit`, `apply_patch`, `write_file`, `edit_file`, `create_file` —
-  whatever its arguments, or any shell command) while the agent is paused by an operator
-  (`agent_control`).
+  whatever its arguments, or any shell command, also through another MCP server's tool: one whose
+  input has a `command`) while the agent, or the top-level session it works
+  for, is paused by an operator (`agent_control`). Pausing a subagent pauses it alone.
 - **[HOOK-7]** `PreToolUse` MUST be refused for a write to a resource that a claim of another
   family binds (LOCK-6), and the server appends `claim_blocked` for the claim it waits for.
 - **[HOOK-8]** `PreToolUse` MUST be refused for a shell command or a file path that reaches for
   the operator key (the key file, the cookie, `state open`, starting an operator MCP server, or
-  unmasking the variables that mark an agent's shell).
+  unmasking the variables that mark an agent's shell). What counts is the program a command runs:
+  one that only has the words "state" and "open" in its text (a commit message, a search) MUST NOT
+  be refused for it.
 - **[HOOK-9]** Notifications delivered in an answer MUST be acknowledged by the server
   (`acked`), so each is delivered once.
+- **[HOOK-10]** Text an agent wrote (a message, a title, a reason, a goal) MUST NOT be able to
+  pass for the server's or an operator's words where another agent is shown it, in a hook answer
+  or a text result: it stays on one line, in double quotes it cannot close, with any `[act]`,
+  `[check]`, `[fyi]` or `[state]` in it changed (in any case, and with spaces or characters beyond
+  ASCII between the brackets), and attributed to its author. Such a word stays as it is only where
+  it is a folder's name inside a path (`app/[state]/page.tsx`): a `/` comes before it, with only
+  visible ASCII characters in between, and after it comes the end of the text, or one of `/ . - _`
+  and then the end or a visible ASCII character. A name an agent chose (a path, an id, a folder, a branch) MAY stand without quotes only
+  if it is one word: visible ASCII characters, no space and no double quote. Any other is quoted
+  like the rest, and a line of code stands between backticks with none inside. The log keeps what
+  was written. (That the text shown is such is proved in Rattle, guarantee 10:
+  `verified/guarantees/words`, theorems `quote_to`, `line` and `name`.)
+- **[HOOK-11]** Pending notifications are delivered in this order: those with `from` set (an
+  operator's words: a message, a decision, and what an operator does to the agent, its task, lock
+  or problem; the answer sets them apart from the rest); then by severity; within one
+  severity the server's own news, newest first, before messages (`directive`), oldest first. An
+  answer carries as many as fit in 10,000 characters; the rest stay pending.
+
+- **[HOOK-12]** `PostToolUseFailure` is how Claude Code reports a call that failed (`error` says
+  why). It MUST NOT be recorded as an edit or a read, and its answer names it as `hookEventName`.
+- **[HOOK-13]** Sessions in one folder share its uncommitted changes. A server that sees the folder
+  SHOULD name the files changed there by other session families and not committed since, and who
+  changed them, when a session is about to take or throw away what is in the folder (`git add`,
+  `commit`, `stash`, `checkout`, …), and when its tests or build fail; each file once in a while,
+  not on every command.
+
+- **[HOOK-18]** Of a prompt a cloud server or an edge MUST NOT append more than its goal, one
+  line: the rest of a human's words stays on their machine (a local server MAY keep it, `asked`).
 
 ### 9.4 Observing edits
 
@@ -560,12 +657,34 @@ when the export surface changed, `contract_changed`. This needs the server to se
 file system: a local server does; a cloud server does not, and gets these facts from edges
 (section 10). A server without access to agents' files MAY skip this part.
 
+What a shell command or a script changed is found by scanning the worktree, and several sessions
+may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran:
+
+- **[HOOK-14]** A change found by scanning belongs to the session whose command ran when the file
+  changed, whoever edited the file before. A command that names the file as written comes before
+  others that ran then. When commands of several sessions may have done it, the server MUST NOT
+  pick one: `contract_changed` has no `agent`, and no `touched` is appended. (Subagents of one
+  session: it is that session's.) When no command ran, the change MAY be credited to the session
+  at work in that worktree, but not if the file is older than the session. Of many untracked files
+  written at once (a build) the server MAY append `touched` for the first hundred only.
+- **[HOOK-15]** The `agent` of a `commit` is the session whose command made it, not one that
+  pulled, merged or rebased it, or that edited its files. A server MUST NOT append a commit again
+  for each worktree it arrives in. A commit whose maker is not known has no `agent`.
+- **[HOOK-16]** A file changed and committed before a scan saw it is an edit like any other
+  (`touched`, `contract_changed`). A file that a pull, a merge, a rebase or a checkout replaced is
+  not: its `touched` has `via` `sync`.
+- **[HOOK-17]** When such a move of HEAD changes the API of a file in a way that asks something of
+  its users (G-ROUTE-4), the other sessions of that folder that are linked to the file (G-ROUTE-1)
+  SHOULD get one notification of kind `replaced`, naming who moved it if known. Nobody else does:
+  the change itself was reported where it was made. An edge, whose cloud takes no notifications
+  from it, gives this one to its agents itself, with the answer to a hook.
+
 ## 10. Edges
 
 An edge connects to a cloud workspace with a token whose name is the edge's name, and pushes
 what happens on its machine.
 
-- `POST /w/<ws>/v1/edge/push` with `{"batches": [{"seq", "actor", "idem"?, "bodies": [<body>…],
+- `POST /w/<ws>/v1/edge/push` with `{"batches": [{"seq", "actor", "idem"?, "late_ms"?, "bodies": [<body>…],
   "index": […], "git": […]}]}` appends each batch as one step with the idempotency key
   `edge:<edge>:<seq>` and answers `{"need_index": [<worktree>…], "refused": <n>, "seen": [<agent>…]}`.
 - `manifest` and `files` keep the cloud's index of the edge's worktrees in step (content hashes,
@@ -583,6 +702,22 @@ what happens on its machine.
   own family.
 - **[EDGE-3]** A batch's `actor` is kept only if it is `git` or an agent the edge speaks for; else
   the step's actor is `<edge> (edge)`.
+- **[EDGE-4]** A push whose `batches` is a list MUST NOT be refused as a whole: a body the server
+  cannot read (a kind newer than the server) counts in `refused` and the rest of its batch is
+  appended. When the server could not finish (storage, another server took over) it MUST answer 503
+  (`unavailable`); the edge MUST then keep the batches and send them again with the same `seq`. A
+  batch the server fails on by a fault of its own, whenever it is sent, MUST NOT hold up the rest: its
+  bodies count in `refused`.
+- **[EDGE-7]** A batch may carry `late_ms`, how long it waited at the edge. If that is more than 5
+  seconds, the step's `ts` is that much before the server's time, but not before the last event's.
+- **[EDGE-5]** `POST /w/<ws>/v1/edge/continue` with `{"token": <the machine's token before>}`, sent
+  with its new token, gives a machine that joined again its name back and answers `{"name"}`: the
+  new token takes the old one's name, and the old one stops working. The server MUST refuse it (400)
+  unless the new token was made for the same name (it is `<name>-<n>`; the old one is `<name>`, or
+  `<name>-<m>` where `<name>` is another token's) and the same person.
+- **[EDGE-6]** A `worktree_state` with `wt.gone` says that a worktree was removed: the server MUST
+  drop its row and its entries of the index, and MUST NOT ask for its index in `need_index`. A worktree
+  reported later under the same path is a new one.
 
 ## 11. Guarantees
 
@@ -633,29 +768,89 @@ mine, target_owners, admin_token)` has nine proved theorems. Each is a requireme
 When `contract_changed` for resource `res` by `author` is appended, the server notifies agents
 (`notified`, kind `contract_changed`, `refs[0] = res`).
 
-- **[G-ROUTE-1]** At that moment the server MUST notify an agent exactly when all of these hold:
-  it is not in the author's session family; it is a live session (not `ended`) or an operator
-  identity; it was not told of this change yet (a follow-up change by the same author from the
-  same worktree is the same change, but see G-ROUTE-4); its own copy of `res` does not already have the new export
-  surface; and it is linked to the change: it reads or edits (within two hours), holds a live
-  claim on, or plans to change (an intention, while its session is `active`) `res` or a resource
-  that depends directly on `res` (through the code index, a declared `depends_on`/`uses` edge, or
-  an API `res` serves); an edit of `res` in the very worktree where it changed is not a link.
-  (The decisions `routing::offered_for_the_file` and `routing::tells` are proved in
-  `verified/guarantees/routing`; the routing is tested against this statement in
+A **change** is what one author changed in one copy (worktree) of the file, over all its edits that
+are at most two hours apart: the difference between the file's API before the first of them and
+after the last. An edit made after another branch was checked out there begins a new change. What
+others changed in that copy (in the same folder, by a pull, by a merge being settled) is not part of
+it. A server keeps every change of the last two hours, not only the latest per file.
+
+A test file (`test_x.py`, `x_test.go`, `x.test.ts`, `x.spec.ts`) has no API to change.
+
+**News** of a change, for one agent, is the part of it that the agent's own copy of `res` does not
+have, in that version or a later one, and that still stands in the changed copy. Lines the agent was
+already told of as another author's change (the same work, squashed or copied to another branch) are
+no news, unless they are now in the agent's own copy and were not then. An export that the change
+brought or changed and then changed again or took out counts as changed or removed for an agent
+whose copy has that version in between, or that has seen the news of it and works in the changed
+copy or in one without that export: its code may use it. A change that was stashed still stands.
+
+- **[G-ROUTE-1]** When `contract_changed` is appended, the server MUST notify an agent exactly when
+  all of these hold: it is not the author, nor a member of its session family unless the two work
+  in different worktrees (a subagent with a worktree of its own); it is a live session (not
+  `ended`) or an operator identity; there is news of the change for it, and it was not told of the change
+  yet or the exports changed since it was told ask something of it (G-ROUTE-4); and it is linked to
+  the change: it reads or edits (within two hours), holds a live claim on, or plans to change (an
+  intention, or a task it has claimed whose resources name the file, while its session is `active`
+  or waits, idle, for a subagent that is) `res` or a resource that depends directly on `res`
+  (through the code index as G-ROUTE-9 and G-ROUTE-10 say, a declared `depends_on`/`uses` edge, or
+  an API `res` serves); an edit of
+  `res` in the very worktree where it changed is not a link, nor is having read it there since.
+  News the agent has not seen yet is replaced by the news as it is now, whole, so nothing in it is
+  lost to a later edit. (The decisions `routing::offered_for_the_file` and `routing::tells` are
+  proved in `verified/guarantees/routing`; the routing is tested against this statement in
   `src/routing_test.rs`.)
-- **[G-ROUTE-2]** Each agent is told of one change at most once.
-- **[G-ROUTE-3]** An agent that links itself to `res` or a direct dependent later (reads, edits),
-  within two hours of the change, MUST then be told, once.
+- **[G-ROUTE-2]** An agent is told of each changed export at most once per version of it: a
+  follow-up that asks nothing of it is not told again, and one that does names only the exports
+  that changed since.
+- **[G-ROUTE-3]** An agent that links itself to `res` or a direct dependent later (reads, edits, an
+  intention or a claimed task that names the file),
+  within two hours of a change, MUST then be told of every change there is news of, once.
 - **[G-ROUTE-4]** A change **asks nothing** when code that worked with the old API works with the
-  new one as it is: exports, routes and members were only added, or a type gained only optional
-  fields (a changed signature, or a field that must be given, asks something). News of such a
-  change, compared with the recipient's own version, MUST NOT be sent as `high` and MUST NOT open
-  a `dependency` conflict. When a follow-up change by the same author from the same worktree asks
-  something and the change before it asked nothing, it counts as a new change (G-ROUTE-1): agents
-  told of the first MUST be told of it.
-- Only direct dependents count: an agent on a file that imports a file that imports `res` is not
-  told, unless that middle file's own export surface changes.
+  new one as it is: exports, routes and members were only added, a type gained only optional
+  fields, or a function takes all it took (its new parameters are optional or have a default). A
+  member that whoever builds or implements a type must now give (a field of a struct whose fields
+  are all public, a field of a record without a default, a function of a trait or an abstract
+  method without a body, an argument of a constructor) asks something, and so does everything
+  the server cannot tell apart. A change asks nothing **of an agent** when none of the
+  dependent files that link it to `res` uses anything of what it asks something about, as far as
+  the names in their text and the routes they call show; where the server does not know them, it
+  asks. News that asks
+  nothing of the recipient MUST NOT be sent as `high` and MUST NOT open a `dependency` conflict.
+- **[G-ROUTE-5]** News names as removed or changed only what the author removed or changed, never
+  what the recipient's copy has and the author's does not. News of a change in another worktree
+  MUST NOT ask the recipient to match it now: it says that the change is not in its copy. News of
+  many changed exports MAY name some of them, those that ask something of the recipient's file first,
+  and MUST then say how many more there are.
+- **[G-ROUTE-6]** When a change, or an export in it, is taken back (edited back by anyone in that
+  copy, or undone through git on the branch it was made on), an agent that has not seen the news of
+  it MUST NOT get it any more, an agent that has is told (kind `contract_undone`, or
+  `contract_changed` when what it had heard of or has in its copy is gone, which may ask something
+  of its code), and the `dependency` conflict it opened is resolved, unless that does and somebody
+  has edited the dependent file since. News an agent has not seen is also withdrawn when its own
+  copy gets the change.
+- **[G-ROUTE-7]** A file that does not parse as a whole (half-written, or with conflict markers in
+  it) has removed none of its exports, also when the server starts and finds it so; a change that is
+  not committed when the server starts is no new one.
+- **[G-ROUTE-8]** The machine that holds the dependent file of an open `dependency` conflict MUST
+  check it after every edit of that file, and of the changed file, in that copy
+  (`conflict_checked`), against the API as it is then, whoever changed it last, and an `ok` MUST
+  resolve the conflict. It is `ok` when the file gives what the change asks (names the new field,
+  calls the function with the arguments it takes) and no longer uses what is gone, when it uses
+  nothing of what changed, when it no longer depends on the changed file, and, where the text cannot
+  show it, when its copy came to have the change.
+- **[G-ROUTE-9]** A file that takes a name from a file that re-exports it (`export … from`, an
+  imported name exported again, a name a Python module imported, `pub use`) depends directly
+  on the file that defines the name, however many re-exporting files are in between. It MUST NOT
+  be linked through them to a file that defines none of the names it takes. An import counts from
+  when the file it names is there, also when it was written first.
+- **[G-ROUTE-10]** Lines of the export surface about an HTTP route are news for the files that call
+  that route, the other lines for the files that import `res`: a change MUST link only the
+  dependents its removed and added lines are about. A file that calls a route the change removed
+  is linked although nobody serves the route any more. When only what a route answers changed, as
+  far as the code of its handler shows it, the callers of the route MUST be told, nobody else is,
+  and it MUST NOT be sent as `high` nor open a `dependency` conflict.
+- No other indirect dependent counts: an agent on a file that imports a file that imports `res`
+  is not told, unless that middle file's own export surface changes.
 
 ### 11.5 Guarantee 4: deterministic replay
 

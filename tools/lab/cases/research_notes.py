@@ -33,7 +33,7 @@ def check(name, ok, got):
 
 def ask(session, tool, **args):
     """The tool's own JSON answer, without the news under it."""
-    return json.loads(session.mcp(tool, args).split("\n\n[state]")[0])
+    return json.loads(session.mcp(tool, {**args, "format": "json"}).split("\n")[0])
 
 
 def team(d, folder, n, **kw):
@@ -50,7 +50,7 @@ with Daemon(W / "d1") as d:
     ask(x, "state_remember", title="Zinc with light is strong", body="71.2 and 70.4, twenty over the baseline")
     got = [m["body"] for m in ask(y, "state_recall", query="zinc light")["memories"]]
     check("a note keeps its body", got and got[0], got)
-    got = y.mcp("state_sync")
+    got = z.mcp("state_sync")  # y has read it, so to y it is no news
     check("teammates hear of a note without files", "Zinc" in got, got)
     y.mcp("state_intend", {"text": "study salt", "resources": ["param:salt"]})
     ask(x, "state_remember", title="Salt ruins every zinc run", body="seen twice", anchors=["param:salt"])
@@ -63,7 +63,8 @@ with Daemon(W / "d1") as d:
     got = ask(y, "state_decide", title="Use catalyst Y", rationale="r", topic="catalyst", choice="Y")
     check("decisions that differ in one letter are two decisions", not got.get("duplicate"), got)
     got = ask(x, "state_decide", title="Use catalyst Y", rationale="X failed", topic="catalyst", choice="Y", supersedes=first)
-    check("a decision that supersedes another is recorded", not got.get("duplicate"), got)
+    gone = first not in [q["id"] for q in ask(y, "state_recall", query="catalyst")["decisions"]]
+    check("the winner recorded again with supersedes closes the other", gone and got.get("superseded") == first, got)
     got = [m["title"] for m in ask(y, "state_recall", query="pH")["memories"]]
     check("a query that matches nothing finds nothing", not got, got)
     for w in ("alpha", "bravo", "carbon", "delta", "ember", "falcon", "garnet", "helium"):

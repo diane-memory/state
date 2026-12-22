@@ -24,7 +24,8 @@ It does everything in one go and prints what it did:
 
 It only adds its own entries to agent configs (other hooks and MCP servers stay) and keeps a
 `.before-state` copy of each file the first time it changes it. Codex asks you once to approve the
-new hooks (`/hooks` in its TUI). `state up --dry-run` shows what it would do; `state down` stops
+new hooks (`/hooks` in its TUI). `state status` says later whether it works: is the daemon up, who is
+wired, who was heard from. `state up --dry-run` shows what it would do; `state down` stops
 the daemon and `state down --unwire` also removes the wiring.
 
 ### Without `state up`
@@ -56,15 +57,18 @@ Start Claude Code in `../repo-auth` and Codex in `../repo-ui`. Both agents appea
 
 At session start the agent gets a short briefing in its context: who else is working, what is locked, open conflicts, open tasks, active decisions and key notes. In a workspace with several repositories it covers the one the agent works in and what belongs to none; the rest is a one-line count. News already waiting for the agent is added to it.
 
-After that, news arrives with its next prompt or tool call. For example, if the Claude agent changes the public API of `server/auth.ts` and the Codex agent's `web/src/LoginForm.tsx` calls it, the Codex agent sees something like this:
+When an earlier session in the same folder is over, the briefing also says what it was on and what it left: its goal and your words, the steps left of its plan, its task with the last note, the files not committed. "Continue" is then enough for the next session. A subagent gets a few lines when it starts: the decisions in force and who else is at work.
+
+After that, news arrives with its next prompt, or with the first tool call it matters to. For example, if the Claude agent changes the public API of `server/auth.ts` and the Codex agent's `web/src/LoginForm.tsx` calls it, the Codex agent sees something like this when it next reads or edits one of the two files (or within ten minutes, in a digest):
 
 ```text
-[act] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth
+[check] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth
 (not merged into yours): LoginRequest gained `tenantId: string`. Your web/src/LoginForm.tsx calls
-/api/auth/login, which that file serves — update the call.
+/api/auth/login, which that file serves: it has to match when claude/tenant-auth is merged into
+yours, not before. See it: `git show claude/tenant-auth:server/auth.ts`.
 ```
 
-No agent messaged the other. When the Codex agent updates `LoginForm.tsx` to match, the problem closes by itself. See [Agents](agents.md) for the details.
+`[check]` means the change is on another branch; had it been made in the Codex agent's own copy, it would say `[act]` and come with the very next tool call. No agent messaged the other. When the Codex agent updates `LoginForm.tsx` to match, the problem closes by itself. See [Agents](agents.md) for the details.
 
 Agents can also use the `state_*` MCP tools to claim files, take tasks, record decisions and save notes. See the [MCP reference](mcp.md).
 

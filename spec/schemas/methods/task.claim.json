@@ -18,6 +18,9 @@
     },
     "cwd": {
      "type": "string"
+    },
+    "note": {
+     "type": "string"
     }
    },
    "required": [
@@ -40,6 +43,82 @@
       },
       "detail": {
        "type": "string"
+      },
+      "resources": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "notes": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "by": {
+          "type": "string"
+         },
+         "text": {
+          "type": "string"
+         },
+         "ago_min": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "by",
+         "text"
+        ]
+       }
+      },
+      "after": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string"
+         },
+         "status": {
+          "type": "string"
+         },
+         "notes": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "by": {
+             "type": "string"
+            },
+            "text": {
+             "type": "string"
+            },
+            "ago_min": {
+             "type": "integer"
+            }
+           },
+           "required": [
+            "by",
+            "text"
+           ]
+          }
+         }
+        },
+        "required": [
+         "id",
+         "title",
+         "status"
+        ]
+       }
+      },
+      "about": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
       }
      },
      "required": [
@@ -57,6 +136,27 @@
       },
       "reason": {
        "type": "string"
+      },
+      "open": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string"
+         },
+         "meant_for": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "id",
+         "title"
+        ]
+       }
       }
      },
      "required": [

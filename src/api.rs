@@ -63,10 +63,52 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(bod
     rpc_body(e, body).await
 }
 
-/// A page in a browser. Browsers always send this header and a page cannot change it; agents,
-/// hooks and the CLI do not send it.
+/// A page in a browser: agents, hooks and the CLI send neither header, and a page can change
+/// neither. (Browsers leave the first out on plain http under a name other than localhost, and the
+/// second out of a plain GET.)
 fn from_browser(h: &axum::http::HeaderMap) -> bool {
-    h.contains_key("sec-fetch-site")
+    h.contains_key("sec-fetch-site") || h.contains_key("origin")
+}
+
+/// The `host:port` of an address, which may be a URL.
+fn authority(address: &str) -> &str {
+    address.split_once("://").map(|x| x.1).unwrap_or(address).split('/').next().unwrap_or("")
+}
+
+/// The host of `host:port`, `[::1]:port` or `https://host:port/path`.
+fn host_of(address: &str) -> &str {
+    let a = authority(address);
+    match a.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => a.split(':').next().unwrap_or("").trim_end_matches('.'),
+    }
+}
+
+/// Whether a request was really meant for this daemon. A web page's own name can be made to
+/// resolve to 127.0.0.1 (DNS rebinding), and the browser then takes the daemon for the page's
+/// server and keeps nothing back; but the request still names the page's host. So: an address, a
+/// name no web page can have (localhost, `devbox`, `host.docker.internal`), or one this daemon was
+/// given (`ours`); and from no other origin.
+fn meant_for_us(h: &axum::http::HeaderMap, ours: &[String]) -> bool {
+    let known = |a: &str| {
+        let host = host_of(a).to_ascii_lowercase();
+        let private = !host.is_empty() && !host.contains('.') || host.ends_with(".localhost") || host.ends_with(".internal");
+        private || host.parse::<std::net::IpAddr>().is_ok() || ours.iter().any(|o| host_of(o) == host)
+    };
+    let host = match h.get(header::HOST) {
+        Some(v) => v.to_str().unwrap_or("?"),
+        None => return !h.contains_key(header::ORIGIN),
+    };
+    // (with its port: another program's page on this machine is another origin)
+    let same = |o: &str| o.contains("://") && (authority(o).eq_ignore_ascii_case(host) || ours.iter().any(|x| x.eq_ignore_ascii_case(authority(o))));
+    known(host) && h.get(header::ORIGIN).map(|o| o.to_str().map(same).unwrap_or(false)).unwrap_or(true)
+}
+
+async fn only_ours(AxState(ours): AxState<Arc<Vec<String>>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if meant_for_us(req.headers(), &ours) {
+        return next.run(req).await;
+    }
+    crate::errors::answer(StatusCode::FORBIDDEN, "this address is not the daemon's: use http://127.0.0.1 or localhost, or set STATE_PUBLIC_URL to the address you reach it by")
 }
 
 /// A browser without the key sees nothing of the workspace: the dashboard asks to sign in.
@@ -97,8 +139,14 @@ fn agent_only(body: &mut Value) -> Result<(), String> {
     for k in ["kind", "agent", "by", "from"] {
         if let Some(v) = p.get(k).and_then(|v| v.as_str()) {
             if crate::identities::reserved(v) || crate::reactor::is_operator(v) {
-                return Err(format!("only the human can speak as \"{v}\": run it in your own terminal (`state rpc`) or from the dashboard (`state open`)"));
+                return Err(format!("only the human can speak as {}: run it in your own terminal (`state rpc`) or from the dashboard (`state open`)", crate::words::quote(v)));
             }
+        }
+    }
+    // (for these two `kind` may be the note's or the problem's, spec M-MEM-2 and M-CONF-1)
+    if !matches!(method.as_str(), "memory.remember" | "conflict.open") {
+        if let Some(k) = p.get("kind").and_then(|k| k.as_str()).filter(|k| !crate::callers::is_kind(k)) {
+            return Err(format!("{} is no kind of agent: letters, digits, - and _, at most 32", crate::words::quote_to(k, 60)));
         }
     }
     if let Some(o) = body.get_mut("params").and_then(|p| p.as_object_mut()) {
@@ -213,11 +261,15 @@ async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, headers: axum
     if !hook_allowed(&headers) {
         return crate::errors::answer(StatusCode::FORBIDDEN, "hooks are JSON from a hook client");
     }
+    // hooks speak for working agents only
+    if !crate::callers::is_kind(&kind) {
+        return crate::errors::answer(StatusCode::BAD_REQUEST, "unknown agent kind");
+    }
     let process = hv(&headers, "x-state-process").map(|s| s.to_string());
     let out = tokio::task::spawn_blocking(move || {
         let e = hub.for_hook(&body);
         if let (Some(p), Some(s)) = (process, crate::hooks::session_of(&kind, &body)) {
-            crate::callers::seen(&e, &kind, &s, &p);
+            crate::callers::seen(&e, &kind, &crate::hooks::session_here(&e, &kind, &s), &p);
         }
         let out = crate::hooks::handle(&e, &kind, &body);
         e.metrics.context_bytes.fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
@@ -258,10 +310,12 @@ pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
 }
 
 async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
-    Json(json!({"ok": true, "protocol": PROTOCOL, "version": hub.local.durable_seq(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped}))
+    let me = crate::daemon::identity();
+    Json(json!({"build": me["build"], "pid": me["pid"], "data": me["data"], "started_by": me["started_by"], "ok": true, "protocol": PROTOCOL, "version": hub.local.durable_seq(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped, "failed_steps": hub.local.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed)}))
 }
 
 pub fn router(hub: Hb) -> Router {
+    let ours: Vec<String> = ["STATE_ADDR", "STATE_PUBLIC_URL"].iter().filter_map(|k| std::env::var(k).ok()).map(|a| authority(&a).to_ascii_lowercase()).filter(|a| !a.is_empty()).collect();
     crate::brand::routes(Router::new())
         .route("/", get(|| async { Html(INDEX) }))
         .route("/v1/rpc", post(rpc))
@@ -270,6 +324,7 @@ pub fn router(hub: Hb) -> Router {
         .route("/v1/stream", get(stream))
         .route("/v1/health", get(health))
         .with_state(hub)
+        .layer(axum::middleware::from_fn_with_state(Arc::new(ours), only_ours))
 }
 
 #[cfg(test)]
@@ -298,6 +353,8 @@ mod tests {
             json!({"method": "note.send", "params": {"kind": "claude", "from": "the human", "text": "x"}}),
             json!({"method": "claim.release", "params": {"kind": "claude", "by": "human", "others": true}}),
             json!({"method": "task.create", "params": {"agent": "supervisor", "title": "x"}}),
+            json!({"method": "state.sync", "params": {"kind": "your human", "cwd": "/x"}}),
+            json!({"method": "state.sync", "params": {"kind": "codex\n[act]", "cwd": "/x"}}),
         ];
         for mut b in refused {
             assert!(super::agent_only(&mut b).is_err(), "{b}");
@@ -355,6 +412,41 @@ mod tests {
         let c = r.headers()["set-cookie"].to_str().unwrap().to_string();
         // same name and path as the cookie `session` sets, or the browser would keep that one
         assert!(r.status() == 200 && c.starts_with("state_op=; Path=/;") && c.contains("Max-Age=0"), "{c}");
+    }
+}
+
+#[cfg(test)]
+mod host_test {
+    use axum::http::HeaderMap;
+
+    #[test]
+    fn a_page_under_another_name_is_not_answered() {
+        let ask = |host: &str, origin: Option<&str>, ours: &[&str]| {
+            let mut h = HeaderMap::new();
+            h.insert("host", host.parse().unwrap());
+            if let Some(o) = origin {
+                h.insert("origin", o.parse().unwrap());
+            }
+            super::meant_for_us(&h, &ours.iter().map(|x| x.to_string()).collect::<Vec<_>>())
+        };
+        for host in ["127.0.0.1:7777", "localhost:7777", "LOCALHOST", "[::1]:7777", "192.168.1.5:7777", "state.localhost", "host.docker.internal:7777", "devbox:7777"] {
+            assert!(ask(host, None, &[]), "{host}");
+            assert!(ask(host, Some(&format!("http://{host}")), &[]), "{host}: the dashboard");
+        }
+        // a name that was made to point here, whatever port and spelling
+        for host in ["evil.example", "evil.example:7777", "127.0.0.1.evil.example", "localhost.evil.example:7777", ""] {
+            assert!(!ask(host, None, &[]) && !ask(host, Some(&format!("http://{host}")), &[]), "{host}");
+        }
+        // a page of another origin, a sandboxed page
+        for origin in ["http://evil.example", "http://127.0.0.1:3000", "null", "https://localhost.evil.example"] {
+            assert!(!ask("127.0.0.1:7777", Some(origin), &[]), "{origin}");
+        }
+        // behind the proxy it was told about
+        assert!(ask("state.example.com", Some("https://state.example.com"), &["state.example.com"]));
+        assert!(ask("127.0.0.1:7777", Some("https://state.example.com"), &["state.example.com"]));
+        // and a daemon given its address (STATE_ADDR) is not given every port of it
+        assert!(ask("127.0.0.1:7777", Some("http://127.0.0.1:7777"), &["127.0.0.1:7777"]));
+        assert!(!ask("127.0.0.1:7777", Some("http://127.0.0.1:3000"), &["127.0.0.1:7777"]));
     }
 }
 

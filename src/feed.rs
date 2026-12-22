@@ -14,7 +14,8 @@
 
 use crate::engine::{short, Engine};
 use crate::model::{now_ms, Body, Event, Ms, Seq, State};
-use crate::reactor::{clip, is_operator};
+use crate::reactor::{because, clip, is_operator};
+use crate::words::quote_to;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -133,16 +134,16 @@ pub fn summarize(s: &State, events: &[Arc<Event>], me: Option<&str>) -> Vec<(Lev
     };
     for e in events {
         match &e.body {
-            Body::TaskChanged { id, status: Some(st), by, assignee, note } => {
+            Body::TaskChanged { id, status: Some(st), by, assignee, note, .. } => {
                 let title = s.tasks.get(id).map(|t| t.title.clone()).unwrap_or_else(|| id.clone());
                 let a = assignee.clone().or_else(|| s.tasks.get(id).and_then(|t| t.assignee.clone())).unwrap_or_else(|| by.clone());
                 if mine(by) {
                     continue;
                 }
                 match st.as_str() {
-                    "done" => done.push(format!("\"{}\" ({})", clip(&title, 60), who(&a))),
-                    "blocked" => out.push((Level::Fyi, format!("Task \"{}\" is blocked{}", clip(&title, 80), note.as_deref().filter(|n| !n.is_empty()).map(|n| format!(": {}", clip(n, 100))).unwrap_or_default()))),
-                    "cancelled" => out.push((Level::Fyi, format!("{} cancelled task \"{}\"", who(by), clip(&title, 80)))),
+                    "done" => done.push(format!("{} ({})", quote_to(&title, 60), who(&a))),
+                    "blocked" => out.push((Level::Fyi, format!("Task {} is blocked{}", quote_to(&title, 80), note.as_deref().filter(|n| !n.is_empty()).map(|n| format!(": {}", quote_to(n, 100))).unwrap_or_default()))),
+                    "cancelled" => out.push((Level::Fyi, format!("{} cancelled task {}", who(by), quote_to(&title, 80)))),
                     _ => {}
                 }
             }
@@ -194,13 +195,13 @@ pub fn summarize(s: &State, events: &[Arc<Event>], me: Option<&str>) -> Vec<(Lev
                 }
                 let title = s.conflicts.get(id).map(|c| c.title.clone()).or_else(|| opened.get(id).cloned()).unwrap_or_else(|| id.clone());
                 let how = if by == "system" || by == "state" { String::new() } else { format!(" by {}", who(by)) };
-                out.push((Level::Fyi, format!("Settled between the agents: {}{how}{}", clip(&title, 110), if note.is_empty() { String::new() } else { format!(" ({})", clip(note, 90)) })));
+                out.push((Level::Fyi, format!("Settled between the agents: {}{how}{}", clip(&title, 110), if note.is_empty() { String::new() } else { format!(" ({})", quote_to(note, 90)) })));
             }
-            Body::DecisionRecorded { decision } if !mine(&decision.by) => out.push((Level::Fyi, format!("{} decided: {}", who(&decision.by), clip(&decision.title, 110)))),
-            Body::Wake { agent, phase, text, detail, .. } if phase == "finished" => out.push((Level::Fyi, format!("{} reported after waking up{}: {}", who(agent), if detail.is_empty() { String::new() } else { format!(" ({detail})") }, clip(text, 200)))),
+            Body::DecisionRecorded { decision } if !mine(&decision.by) => out.push((Level::Fyi, format!("{} decided: {}", who(&decision.by), quote_to(&decision.title, 110)))),
+            Body::Wake { agent, phase, text, detail, .. } if phase == "finished" => out.push((Level::Fyi, format!("{} reported after waking up{}: {}", who(agent), if detail.is_empty() { String::new() } else { format!(" ({detail})") }, quote_to(text, 200)))),
             Body::Wake { agent, phase, detail, .. } if phase == "failed" => out.push((Level::Fyi, format!("Waking {} failed{}", who(agent), if detail.is_empty() { String::new() } else { format!(": {detail}") }))),
-            Body::AgentControl { agent, paused, by, reason } if !is_operator(by) => out.push((Level::Fyi, format!("{} {} {}{}", who(by), if *paused { "paused" } else { "resumed" }, who(agent), if reason.is_empty() { String::new() } else { format!(": {}", clip(reason, 90)) }))),
-            Body::Note { from, to: Some(to), text } if is_operator(to) && !is_operator(from) => out.push((Level::Message, format!("{} writes to you: {}", who(from), clip(text, 240)))),
+            Body::AgentControl { agent, paused, by, reason } if !is_operator(by) => out.push((Level::Fyi, format!("{} {} {}{}", who(by), if *paused { "paused" } else { "resumed" }, who(agent), because(reason)))),
+            Body::Note { from, to: Some(to), text } if is_operator(to) && !is_operator(from) => out.push((Level::Message, format!("{} writes to you: {}", who(from), quote_to(text, 600)))),
             _ => {}
         }
     }
