@@ -896,6 +896,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         // the branch stopped merging into its base, or collides on one more file: the agents in
         // that folder hear it once, and the news is taken back if it merges again before they do
         Body::WorktreeState { wt } => {
+            still_waiting(s, wt, &mut out);
             let key = format!("diverged:{}", wt.path);
             let Some(t) = &wt.trial else { return out };
             if t.files.is_empty() {
@@ -1246,6 +1247,23 @@ fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (S
         _ => "It is not committed there yet".to_string(),
     };
     (meets, shown)
+}
+
+/// The copy `wt` was committed, pushed or put on another branch: news of its changes that still waits
+/// says where they are now.
+fn still_waiting(s: &State, wt: &Worktree, out: &mut Vec<Body>) {
+    let of = |r: &str| s.changes_of(r).filter(|cc| cc.worktree.as_ref() == Some(&wt.path)).collect::<Vec<_>>();
+    for (res, cc) in s.contract_changes.keys().flat_map(|r| of(r).into_iter().map(move |cc| (r, cc))) {
+        // (who was told before the last edit of the change stays so)
+        for a in cc.told.iter().filter(|(_, t)| **t == cc.seq).map(|(a, _)| a) {
+            let Some(n) = s.undelivered(a, &cc.key(res)).filter(|n| n.kind == "contract_changed") else { continue };
+            let Some(at) = [". It is ", ". See it: "].iter().filter_map(|w| n.text.rfind(w)).max() else { continue };
+            let text = format!("{}. {}.", &n.text[..at], where_it_is(s, cc, res, a).1);
+            if text != n.text {
+                out.push(Body::Notified { n: Notification { id: String::new(), text, ..n.clone() } });
+            }
+        }
+    }
 }
 
 /// The command that shows a file as a branch has it. An agent may run it as it is, so a name that a

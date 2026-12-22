@@ -847,7 +847,8 @@ copy or in one without that export: its code may use it. A change that was stash
   it that still waits and asks nothing any more is withdrawn. It stays in the log.
 - **[G-ROUTE-5]** News names as removed or changed only what the author removed or changed, never
   what the recipient's copy has and the author's does not. News of a change in another worktree
-  MUST NOT ask the recipient to match it now: it says that the change is not in its copy. News of
+  MUST NOT ask the recipient to match it now: it says that the change is not in its copy, and where it
+  is; when it is committed or pushed before the news is delivered, the news says so. News of
   many changed exports MAY show some of them, those that ask something of the recipient's file first,
   and MUST then say how many more there are.
 - **[G-ROUTE-6]** When a change, or an export in it, is taken back (edited back by anyone in that

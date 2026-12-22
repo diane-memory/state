@@ -131,9 +131,11 @@ fn a_change_on_another_branch_says_where_it_is_and_when_it_matters() {
     let n = news(&f, "ua");
     assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("it has to match when a is merged into yours, not before. It is not committed there yet"), "{n:?}");
     assert!(!n[0].1.contains("update it to match"), "{n:?}");
-    // a later reader is told where to see it
+    // a later reader is told where to see it, and so is who has not read the news yet
     commit(&f.a, "login takes b");
     scan.scan(&f.engine, &f.a);
+    let still = news(&f, "ua");
+    assert_eq!(still, [("warn".to_string(), n[0].1.replace("It is not committed there yet", "See it: `git show a:src/api.ts`"))]);
     read(&f, "late", &f.u, "src/use.ts");
     let seen: Vec<String> = told(&f, "late").into_iter().map(|n| n.1).collect();
     assert!(seen.len() == 1 && seen[0].contains("src/use.ts, which you read, imports that file") && seen[0].contains("`git show a:src/api.ts`"), "{seen:?}");
