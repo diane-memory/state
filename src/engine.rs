@@ -3,10 +3,13 @@
 //! to the reactor, whose derived events (conflicts, notifications, invalidations) join the same
 //! transaction. Reads are served from memory.
 
+use crate::housekeeping;
 use crate::index::Index;
 use crate::model::*;
 use crate::settings::number;
-use crate::store::{Log, TraceDb};
+use crate::store::Log;
+pub use crate::traces::TraceRow;
+use crate::traces::TraceDb;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -46,11 +49,6 @@ pub const OVERLAP_WINDOW: Ms = 2 * 3600 * 1000;
 pub const READ_DEDUP: Ms = 30 * 60 * 1000;
 pub const WRITE_DEDUP: Ms = 10 * 60 * 1000;
 
-/// A lease's length in words.
-fn span(ms: Ms) -> String {
-    if ms < 120_000 { format!("{} s", ms / 1000) } else { format!("{} min", ms / 60_000) }
-}
-
 /// How long a lock outlives its owner's last sign of life (`STATE_LEASE_S`, default 15 min).
 pub fn lease_ms() -> Ms {
     number::<i64>("STATE_LEASE_S", 15 * 60).clamp(30, 24 * 3600) * 1000
@@ -65,14 +63,6 @@ pub fn locks_block() -> bool {
     }
 }
 
-/// How long an agent holds a task before it is asked whether to split it (`STATE_TASK_NUDGE_MIN`,
-/// default 10).
-pub fn task_nudge_ms() -> Ms {
-    ((number("STATE_TASK_NUDGE_MIN", 10.0) * 60_000.0) as Ms).max(60_000)
-}
-
-pub const IDLE_AFTER: Ms = 15 * 60 * 1000;
-pub const ENDED_AFTER: Ms = 3 * 3600 * 1000;
 const SNAPSHOT_EVERY: usize = 2000;
 /// A snapshot is due once the events since the last one outweigh it: writing one costs its size,
 /// not having it costs the replay of those events at the next start (about 10 µs each). At this
@@ -81,13 +71,6 @@ const SNAPSHOT_EVERY: usize = 2000;
 const SNAPSHOT_BYTES_PER_EVENT: usize = 2000;
 /// How many reactions one event may set off, directly or through others.
 const REACTIONS_MAX: usize = 500;
-
-/// How long the state keeps what sessions that ended left behind: unread messages, the files they
-/// read and changed, problems among them (`STATE_KEEP_DAYS`, default 7; 0 keeps all of it). The
-/// log always has everything.
-fn keep_ms() -> Ms {
-    (number("STATE_KEEP_DAYS", 7.0) * 86_400_000.0) as Ms
-}
 
 /// The second copy of the state (`survey`) is given up when nobody has looked at it for this long.
 const COPY_IDLE: Ms = 10 * 60 * 1000;
@@ -135,18 +118,6 @@ pub struct Metrics {
     pub dup_done: AtomicU64,
     /// what the file watcher cannot watch, and what to do about it; empty when all is well
     pub watch_problem: Mutex<String>,
-}
-
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct TraceRow {
-    pub ts: Ms,
-    pub agent: String,
-    pub hook: String,
-    pub tool: String,
-    pub target: String,
-    pub status: String,
-    pub detail: String,
-    pub raw_bytes: usize,
 }
 
 #[derive(Default, Clone, serde::Serialize)]
@@ -412,9 +383,9 @@ impl Engine {
             follower: Mutex::new(None),
             clock: Default::default(),
         });
-        let tdb = TraceDb::open(dir)?;
+        let traces = TraceDb::open(dir)?;
         let e2 = engine.clone();
-        std::thread::Builder::new().name("trace-writer".into()).spawn(move || trace_writer(e2, tdb, traces_rx))?;
+        std::thread::Builder::new().name("trace-writer".into()).spawn(move || traces.write(&e2.metrics, traces_rx))?;
         let e2 = engine.clone();
         std::thread::Builder::new().name("snapshot-writer".into()).spawn(move || while snapshot_rx.recv().is_ok() {
             // (asked for again while the last one was being written)
@@ -905,7 +876,7 @@ impl Engine {
         }
     }
 
-    /// Periodic housekeeping: expire claims, mark idle agents.
+    /// What time alone brings about (`housekeeping`), every few seconds.
     pub fn tick(&self) {
         crate::callers::bury(self);
         self.tick_at(now_ms())
@@ -918,97 +889,13 @@ impl Engine {
             }
         }
         let bodies = self.read(|s| {
-            let mut b = Vec::new();
-            for c in s.claims.values() {
-                if c.expires > 0 && c.expires < now {
-                    let reason = if c.lease_ms > 0 { format!("expired: no sign of life from its owner for {}", span(c.lease_ms)) } else { "expired".into() };
-                    b.push(Body::ClaimReleased { id: c.id.clone(), by: "system".into(), reason, resource: c.resource.clone() });
-                }
-            }
-            // notes nobody stands behind any more leave the working set (they stay in the log and
-            // can be restored): wrong ones after 14 days, outdated ones nobody re-confirmed after 30
-            let days = |var: &str, d: i64| number(var, d) * 86_400_000;
-            let (invalid_after, stale_after) = (days("STATE_ARCHIVE_INVALID_DAYS", 14), days("STATE_ARCHIVE_STALE_DAYS", 30));
-            for m in s.memories.values() {
-                let reason = match m.status.as_str() {
-                    "invalid" if m.updated < now - invalid_after => "marked wrong or replaced, and nobody restored it",
-                    "stale" if m.updated < now - stale_after => "outdated, and nobody confirmed it was still true",
-                    _ => continue,
-                };
-                b.push(Body::MemoryStatus { id: m.id.clone(), status: "archived".into(), reason: reason.into(), anchors: None });
-            }
-            // "same file changed" clears by itself once it no longer holds
-            for c in s.conflicts.values().filter(|c| c.status == "open" && c.kind == "overlap" && c.agents.iter().any(|a| s.agents.get(a).is_some_and(|a| a.worktree.is_some()))) {
-                if !crate::overlap::overlap_stands(s, c, now) {
-                    b.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: "At most one copy of this file, and one session in it, still has a change.".into() });
-                }
-            }
-            // so does a dependency on a changed API whose own copy was removed: nothing is left to adapt
-            for c in s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency") {
-                let (Some(user), Some(file)) = (c.agents.get(1), c.resources.get(1)) else { continue };
-                if crate::overlap::folder_gone(s, user, file, now) {
-                    b.push(Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: "The worktree with the code that depended on it was removed.".into() });
-                }
-            }
-            // a task is a lease too: its agent (or its subagents) must keep working on it. One that
-            // waits for other tasks may wait; one its agent marked blocked may not wait for an
-            // agent that is gone
-            let lease = lease_ms();
-            // (when each session family was last heard of: gathered once, for the first task held)
-            let families: std::cell::OnceCell<HashMap<String, Ms>> = Default::default();
-            let last_seen = |a: &str| {
-                let all = families.get_or_init(|| {
-                    let mut last: HashMap<String, Ms> = HashMap::new();
-                    for x in s.agents.values() {
-                        let seen = last.entry(s.family_key(&x.id)).or_default();
-                        *seen = (*seen).max(x.last_seen);
-                    }
-                    last
-                });
-                all.get(&s.family_key(a)).copied().unwrap_or(0)
-            };
-            for t in s.tasks.values() {
-                let ready = || crate::backlog::undone(s, &t.deps).is_empty();
-                let Some(a) = t.holder().filter(|_| t.status == "claimed" || t.status == "blocked" && ready()) else { continue };
-                if crate::reactor::is_operator(a) || !s.agents.contains_key(a) {
-                    continue;
-                }
-                let seen = last_seen(a);
-                let taken = t.taken.unwrap_or(t.updated);
-                // alive but on it for long: a task bigger than it looked holds up whoever needs it.
-                // (Asked in the two minutes after; `key`: once.)
-                let long = task_nudge_ms();
-                let key = format!("task-long:{}:{a}", t.id);
-                let waiting = || s.tasks.values().filter(|x| x.deps.contains(&t.id) && x.status != "done" && x.status != "cancelled").count();
-                if t.status == "claimed" && seen >= now - lease && (now - long - 120_000..now - long).contains(&taken) && waiting() > 0 && !s.notifications.values().any(|n| n.key == key && n.agent == a) {
-                    b.push(crate::reactor::notify(a, "task_long", "high", format!("You have held task {} ({}) for over {} min, and {} wait{} for it. If it is bigger than it looked, push what is done, mark the task done with a note saying what is left, and create a task for the rest (state_task action=create) so another agent can take it.", t.id, crate::words::quote(&t.title), long / 60_000, if waiting() == 1 { "another task".into() } else { format!("{} other tasks", waiting()) }, if waiting() == 1 { "s" } else { "" }), vec![], key));
-                }
-                if seen < now - lease && taken < now - lease {
-                    b.push(crate::reactor::given_back(t, format!("{} did nothing for {}", s.agent_label(a), span(lease))));
-                    b.push(crate::reactor::notify(a, "task_lost", "high", format!("Your task {} ({}) is free for others to take, after {} without activity. If you are still on it, claim it again (state_task action=claim) before going on.", t.id, crate::words::quote(&t.title), span(lease)), vec![], format!("task-lost:{}", t.id)));
-                }
-            }
-            for a in s.agents.values() {
-                if a.status == "active" && a.last_seen < now - IDLE_AFTER {
-                    b.push(Body::AgentState { agent: a.id.clone(), status: "idle".into() });
-                } else if a.status == "idle" && a.last_seen < now - ENDED_AFTER {
-                    // a session whose subagents still work has not ended: it waits for them
-                    if !a.is_subagent() && s.agents.values().any(|x| x.is_subagent() && x.last_seen >= now - ENDED_AFTER && x.status != "ended" && s.same_family(&x.id, &a.id)) {
-                        continue;
-                    }
-                    // sessions killed without SessionEnd must not hold claims or receive notifications forever
-                    b.push(Body::AgentState { agent: a.id.clone(), status: "ended".into() });
-                }
-            }
-            // once a day, and after a start: what ended sessions left behind long ago
-            let keep = keep_ms();
-            if keep > 0 && now - self.forgot.load(Relaxed) > 86_400_000 {
+            let mut due = housekeeping::due(s, now);
+            // once a day, and after a start
+            if now - self.forgot.load(Relaxed) > housekeeping::DAY {
                 self.forgot.store(now, Relaxed);
-                if s.has_past(now - keep) {
-                    b.push(Body::Forgotten { before: now - keep });
-                }
+                due.extend(housekeeping::left_behind(s, now));
             }
-            b
+            due
         });
         if !bodies.is_empty() {
             let _ = self.commit("system", None, bodies);
@@ -1022,50 +909,6 @@ impl Engine {
             base + wal
         };
         json!({"state_db": size("state.db"), "traces_db": size("traces.db")})
-    }
-}
-
-fn trace_writer(engine: Arc<Engine>, db: TraceDb, rx: mpsc::Receiver<TraceRow>) {
-    // consecutive identical (agent, tool, target, status) within 30 s merge into one row with a count
-    let mut last: HashMap<String, (String, i64, Ms)> = HashMap::new();
-    let mut pruned_at = now_ms();
-    while let Ok(first) = rx.recv() {
-        let mut batch = vec![first];
-        while batch.len() < 1000 {
-            match rx.try_recv() {
-                Ok(r) => batch.push(r),
-                Err(_) => break,
-            }
-        }
-        let Ok(tx) = db.conn.unchecked_transaction() else { continue };
-        for r in batch {
-            let key = format!("{}\u{1}{}\u{1}{}\u{1}{}", r.hook, r.tool, r.target, r.status);
-            if let Some((k, id, ts)) = last.get(&r.agent) {
-                if *k == key && r.ts - *ts < 30_000 {
-                    let _ = tx.execute("UPDATE traces SET count=count+1, last_ts=?1 WHERE id=?2", rusqlite::params![r.ts, id]);
-                    engine.metrics.traces_merged.fetch_add(1, Relaxed);
-                    let id = *id;
-                    last.insert(r.agent.clone(), (key, id, r.ts));
-                    continue;
-                }
-            }
-            let res = tx.execute(
-                "INSERT INTO traces(ts,last_ts,agent,hook,tool,target,status,detail,raw_bytes) VALUES(?1,?1,?2,?3,?4,?5,?6,?7,?8)",
-                rusqlite::params![r.ts, r.agent, r.hook, r.tool, r.target, r.status, r.detail, r.raw_bytes as i64],
-            );
-            if res.is_ok() {
-                let id = tx.last_insert_rowid();
-                engine.metrics.traces_written.fetch_add(1, Relaxed);
-                engine.metrics.trace_bytes.fetch_add((r.target.len() + r.detail.len() + r.tool.len() + 48) as u64, Relaxed);
-                last.insert(r.agent.clone(), (key, id, r.ts));
-            }
-        }
-        let _ = tx.commit();
-        // retention: 200k rows
-        if now_ms() - pruned_at > 60_000 {
-            pruned_at = now_ms();
-            let _ = db.conn.execute("DELETE FROM traces WHERE id < (SELECT MAX(id) FROM traces) - 200000", []);
-        }
     }
 }
 

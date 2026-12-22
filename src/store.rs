@@ -1,8 +1,6 @@
 //! Durable storage. The coordination log (events + snapshots) lives in SQLite (`state.db`, the
 //! default: one file, zero setup) or in Postgres (`DATABASE_URL`, for servers without a local
 //! disk and for shared hosting; many workspaces share one database, keyed by workspace id).
-//! Raw telemetry always goes to a separate local `traces.db`, so high-volume activity never
-//! competes with authoritative writes.
 //!
 //! The engine is the single writer of a workspace: it assigns sequence numbers in memory and
 //! appends each step as one atomic batch.
@@ -183,7 +181,8 @@ pub fn wal(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn tune(conn: &Connection) -> rusqlite::Result<()> {
+/// How State opens a SQLite file of its own.
+pub fn tune(conn: &Connection) -> rusqlite::Result<()> {
     wal(conn)?;
     conn.execute_batch(
         "PRAGMA synchronous=NORMAL;
@@ -402,35 +401,5 @@ impl PgLog {
 
     fn count_after(&mut self, seq: Seq) -> i64 {
         self.client.query_one("SELECT COUNT(*) FROM state_events WHERE ws=$1 AND seq>$2", &[&self.ws, &(seq as i64)]).map(|r| r.get(0)).unwrap_or(0)
-    }
-}
-
-// ---------------------------------------------------------------- traces
-
-pub struct TraceDb {
-    pub conn: Connection,
-}
-
-impl TraceDb {
-    pub fn open(dir: &Path) -> rusqlite::Result<TraceDb> {
-        let conn = Connection::open(dir.join("traces.db"))?;
-        tune(&conn)?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS traces(
-                id INTEGER PRIMARY KEY,
-                ts INTEGER NOT NULL,
-                last_ts INTEGER NOT NULL,
-                agent TEXT NOT NULL,
-                hook TEXT NOT NULL,
-                tool TEXT NOT NULL,
-                target TEXT NOT NULL,
-                status TEXT NOT NULL,
-                detail TEXT NOT NULL,
-                raw_bytes INTEGER NOT NULL,
-                count INTEGER NOT NULL DEFAULT 1
-             );
-             CREATE INDEX IF NOT EXISTS traces_agent ON traces(agent, id);",
-        )?;
-        Ok(TraceDb { conn })
     }
 }
