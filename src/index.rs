@@ -1466,8 +1466,11 @@ impl Index {
     fn led_to(&self, package: &str, mut names: BTreeSet<String>, back: bool) -> BTreeSet<String> {
         let files = self.packages.get(package).into_iter().flat_map(|m| m.keys());
         let lines = files.flat_map(|r| self.any_version(r)).flat_map(|f| &f.exports);
-        let words = |l: &str| l.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| w.starts_with(|c: char| c.is_uppercase())).map(String::from).collect::<BTreeSet<String>>();
-        let mut lines: Vec<(&str, BTreeSet<String>)> = lines.filter_map(|l| Some((exported_name(l)?, words(l)))).collect();
+        let lines: Vec<(&str, &String)> = lines.filter_map(|l| Some((exported_name(l)?, l))).collect();
+        // (also an unexported type: `func New() *store`)
+        let known: HashSet<&str> = lines.iter().map(|(n, _)| *n).chain(names.iter().map(|n| n.as_str())).collect();
+        let words = |l: &str| crate::contracts::words(l).filter(|w| known.contains(w)).map(String::from).collect::<BTreeSet<String>>();
+        let mut lines: Vec<(&str, BTreeSet<String>)> = lines.iter().map(|(n, l)| (*n, words(l))).collect();
         loop {
             let before = lines.len();
             lines.retain(|(name, words)| {
@@ -2162,6 +2165,9 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
             ("api/store/size.go", "package store\n\nfunc Size() int { return 0 }\n"),
             ("api/store/size_test.go", "package store\n\nfunc TestSize(t *testing.T) { Size() }\n"),
             ("api/main.go", "package main\n\nimport (\n\t\"fmt\"\n\tdb \"example.com/api/store\"\n\t\"example.com/lib/v2\"\n)\n\nfunc main() { fmt.Println(db.New().Get(\"1\").Name); lib.Log(\"x\") }\n"),
+            ("api/pool/pool.go", "package pool\n\ntype pool struct{}\n\nfunc New() *pool { return nil }\n\nfunc Size() int { return 0 }\n\nfunc (p *pool) Take(id string) int { return 0 }\n"),
+            ("api/take.go", "package main\n\nimport \"example.com/api/pool\"\n\nvar t = pool.New().Take(\"1\")\n"),
+            ("api/count.go", "package main\n\nimport \"example.com/api/pool\"\n\nvar s = pool.Size()\n"),
             ("api/dots.go", "package main\n\nimport . \"example.com/api/store\"\n\nvar n = Size()\n"),
         ];
         let idx = index_of("go", &files);
@@ -2173,6 +2179,7 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         let of = |rel: &str, line: &str| links(idx.dependents_of_change(&format!("file:shop/{rel}"), &[line.to_string()], &[]));
         assert_eq!(of("api/store/types.go", "type User struct.Name string"), ["imports through api/store/ api/dots.go", "imports through api/store/ api/main.go", "imports through api/store/ api/store/store.go"]);
         assert_eq!(of("api/store/size.go", "func Size() int"), ["imports through api/store/ api/dots.go", "imports through api/store/ api/store/size_test.go"]);
+        assert_eq!(of("api/pool/pool.go", "func (p *pool) Take(id string) int"), ["imports through api/pool/ api/take.go"], "by a type that is not exported");
         assert_eq!(idx.used_removed("file:shop/api/main.go", "file:shop/api/store/store.go", &["func New() *Store".into()]), Some("imports through api/store/".into()));
     }
 
