@@ -5,6 +5,7 @@
 
 use crate::engine::Engine;
 use crate::model::{Agent, Body, Ms};
+use crate::params::ps;
 use crate::sessions;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -88,10 +89,6 @@ pub fn is_kind(kind: &str) -> bool {
     !crate::identities::reserved(kind) && kind.len() <= 32 && kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn text<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
-    p.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
-}
-
 /// A hook of this session came from `process`. (Not in the cloud: process numbers mean something
 /// on one machine only, and there a token says who calls.)
 pub fn seen(engine: &Engine, kind: &str, session: &str, process: &str) {
@@ -158,10 +155,10 @@ pub fn session_agent(engine: &Engine, id: &str) -> String {
 /// Resolve who is calling: explicit `agent`, or `{kind, cwd, process, ancestors, tool_use}` (all an
 /// MCP server knows).
 pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
-    if let Some(a) = text(p, "agent") {
+    if let Some(a) = ps(p, "agent") {
         return Ok(a.to_string());
     }
-    let kind = text(p, "kind").unwrap_or("agent");
+    let kind = ps(p, "kind").unwrap_or("agent");
     // a supervisor (or a human through an assistant) is never mistaken for the worker whose
     // worktree it happens to sit in
     if kind == "supervisor" || kind == "human" {
@@ -170,13 +167,13 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
     let process = calling_process(engine, kind, p);
     // Claude Code named the step this call is, and its hook of that step said who takes it: a
     // subagent shares its parent's process and MCP server, and only this tells the two apart
-    if let Some(id) = text(p, "tool_use").and_then(|t| engine.live.lock().unwrap().steps.get(t).map(|(id, _)| id.clone())) {
+    if let Some(id) = ps(p, "tool_use").and_then(|t| engine.live.lock().unwrap().steps.get(t).map(|(id, _)| id.clone())) {
         if let Some(pr) = process {
             bind(engine, &session_agent(engine, &id), kind, pr, true);
         }
         return Ok(id);
     }
-    let folder = text(p, "cwd").unwrap_or("");
+    let folder = ps(p, "cwd").unwrap_or("");
     let mut call = Call { engine, kind, process, cwd: engine.ns(folder), worktree: engine.git_info(folder).map(|i| i.toplevel), others: vec![] };
     if let Some(id) = call.in_the_same_process() {
         return Ok(id);
@@ -186,7 +183,7 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
         return Ok(id);
     }
     if call.cwd.is_empty() {
-        return Ok(text(p, "kind").map(|k| format!("{k}-anon")).unwrap_or_else(|| "human".into()));
+        return Ok(ps(p, "kind").map(|k| format!("{k}-anon")).unwrap_or_else(|| "human".into()));
     }
     call.first_contact()
 }
@@ -194,7 +191,7 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
 /// The process that started the MCP server or, when that is a launcher (`doppler run --`, `npx`),
 /// the nearest one above it that some session's hooks named.
 fn calling_process<'a>(engine: &Engine, kind: &str, p: &'a Value) -> Option<&'a str> {
-    let first = text(p, "process").filter(|_| !engine.remote)?;
+    let first = ps(p, "process").filter(|_| !engine.remote)?;
     let above = p.get("ancestors").and_then(|a| a.as_array()).into_iter().flatten().filter_map(|v| v.as_str());
     let live = engine.live.lock().unwrap();
     let known = |pr: &&str| live.processes.values().any(|b| b.kind == kind && b.process == **pr);
@@ -321,9 +318,9 @@ impl Call<'_> {
 /// The client closed its MCP server: an agent known only through it is over. Returns whether there
 /// was one.
 pub fn closed(engine: &Engine, p: &Value) -> Result<bool, String> {
-    let kind = text(p, "kind").unwrap_or("agent");
-    let cwd = engine.ns(text(p, "cwd").unwrap_or(""));
-    let process = text(p, "process").filter(|_| !engine.remote);
+    let kind = ps(p, "kind").unwrap_or("agent");
+    let cwd = engine.ns(ps(p, "cwd").unwrap_or(""));
+    let process = ps(p, "process").filter(|_| !engine.remote);
     let plain = sessions::agent_id(kind, &mcp_session(&cwd, None));
     let mut ids = vec![];
     if let Some(pr) = process {

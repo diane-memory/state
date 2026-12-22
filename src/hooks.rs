@@ -332,6 +332,10 @@ impl Step<'_> {
         let mut live = self.engine.live.lock().unwrap();
         let fresh = live.warned.get(&key).is_none_or(|t| now - t > every);
         if fresh {
+            // (a daemon runs for weeks, and nothing is kept quiet for a day)
+            if live.warned.len() > 10_000 {
+                live.warned.retain(|_, t| now - *t < crate::housekeeping::DAY);
+            }
             live.warned.insert(key, now);
         }
         fresh
