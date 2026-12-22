@@ -874,8 +874,8 @@ impl Configs {
             let text: String = ["go.mod", "go.work"].iter().filter_map(|f| self.read(&join_rel(&cur, f))).collect();
             let named = text.split_whitespace().filter(|w| w.starts_with("./") || w.starts_with("../")).map(|d| normalize_path(&join_rel(&cur, d)));
             for dir in std::iter::once(cur.clone()).chain(named) {
-                let toml = self.read(&join_rel(&dir, "go.mod")).unwrap_or_default();
-                let Some(module) = toml.lines().find_map(|l| l.trim().strip_prefix("module ")) else { continue };
+                let manifest = self.read(&join_rel(&dir, "go.mod")).unwrap_or_default();
+                let Some(module) = manifest.lines().find_map(|l| l.trim().strip_prefix("module ")) else { continue };
                 let Some(rest) = path.strip_prefix(module.trim().trim_matches('"')).filter(|r| r.is_empty() || r.starts_with('/')) else { continue };
                 let folder = normalize_path(&join_rel(&dir, rest));
                 return self.root.join(&folder).is_dir().then(|| format!("{folder}/"));
@@ -1097,7 +1097,7 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
                 let found = resolve_js(rel, spec, exists, js);
                 for (_, name, path) in fx.api_through.iter().filter(|(i, ..)| *i == at) {
                     let base = found.as_ref().and_then(|p| js?.base_url(p, name)).unwrap_or_default();
-                    api_used.push(crate::syntax::join_route(&base, path));
+                    api_used.push(join_route(&base, path));
                 }
                 match found {
                     Some(p) => {
@@ -1707,8 +1707,9 @@ impl Index {
 
     /// Whether a text that `has` names uses the name `n` of `res`, maybe under the one a file that
     /// hands it on gives it (`export { load as get } from './user'`), or calls the route `n`. `n` as
-    /// `contracts::names` writes it: `load`, `load(`, `User{`, `impl User`. A name that `file`, the text's own,
-    /// imports from elsewhere is not that of `res`, unless the text reaches into something for it.
+    /// `contracts::names` writes it: `load`, `load(`, `User{`, `impl User`. A name that `file`, the
+    /// text's own, imports from elsewhere is not that of `res`, unless the text reaches into something
+    /// for it.
     pub fn uses_name(&self, res: &str, file: Option<&FileInfo>, n: &str, has: &dyn Fn(&str) -> bool) -> bool {
         if n.starts_with('/') {
             return file.is_some_and(|f| self.calls(f, res, n));
@@ -1766,9 +1767,9 @@ impl Index {
         out
     }
 
-    /// How `res` used something that this change of the file `changed` took away: a route it calls,
-    /// a name of a Go package. Nobody offers it any more, so the index has no link left between
-    /// the two.
+    /// How `res` used something that this change of the file `changed` took away and that the index
+    /// has no link for: a route it calls or a name of a Go package, which nobody offers any more, or
+    /// a type it has from a file in between.
     pub fn used_removed(&self, res: &str, changed: &str, removed: &[String]) -> Option<String> {
         if let Some(p) = package_of(path_of(changed)) {
             let took = |n: &str| self.any_version(res).any(|f| f.uses.get(&p).is_some_and(|u| u.contains(n)));
