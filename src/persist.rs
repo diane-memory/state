@@ -36,7 +36,7 @@ const MAX_GROUP: usize = 5_000;
 
 impl Persister {
     pub fn start(url: &str, ws: &str, epoch: i64, durable: Seq) -> Result<Arc<Persister>, String> {
-        let mut client = crate::store::pg_connect(url)?;
+        let client = crate::store::pg_connect(url)?;
         let (tx, rx) = mpsc::channel::<Job>();
         let p = Arc::new(Persister {
             tx: Mutex::new(tx),
@@ -50,11 +50,8 @@ impl Persister {
             last_error: Mutex::new(String::new()),
         });
         let me = p.clone();
-        let ws = ws.to_string();
-        std::thread::Builder::new()
-            .name(format!("persist-{ws}"))
-            .spawn(move || me.run(&mut client, &ws, epoch, rx))
-            .map_err(|e| e.to_string())?;
+        let db = Db { client, url: url.to_string(), ws: ws.to_string(), epoch };
+        std::thread::Builder::new().name(format!("persist-{ws}")).spawn(move || me.run(db, rx)).map_err(|e| e.to_string())?;
         Ok(p)
     }
 
@@ -81,106 +78,109 @@ impl Persister {
         *g >= seq
     }
 
-    fn run(&self, client: &mut postgres::Client, ws: &str, epoch: i64, rx: mpsc::Receiver<Job>) {
-        let mut pending_snapshot: Option<(Seq, Vec<u8>)> = None;
-        while let Ok(first) = rx.recv() {
-            let mut batch: Vec<Event> = Vec::new();
-            let take = |job: Job, batch: &mut Vec<Event>, snap: &mut Option<(Seq, Vec<u8>)>| match job {
-                Job::Batch(evs) => batch.extend(evs),
-                Job::Snapshot(v, data) => *snap = Some((v, data)),
-            };
-            take(first, &mut batch, &mut pending_snapshot);
-            while batch.len() < MAX_GROUP {
-                match rx.try_recv() {
-                    Ok(j) => take(j, &mut batch, &mut pending_snapshot),
-                    Err(_) => break,
+    fn run(&self, mut db: Db, jobs: mpsc::Receiver<Job>) {
+        let mut snapshot: Option<(Seq, Vec<u8>)> = None;
+        while let Ok(first) = jobs.recv() {
+            // whatever has queued up goes with it
+            let mut group: Vec<Event> = Vec::new();
+            let mut next = Some(first);
+            while let Some(job) = next {
+                match job {
+                    Job::Batch(events) => group.extend(events),
+                    Job::Snapshot(version, data) => snapshot = Some((version, data)),
                 }
+                next = if group.len() < MAX_GROUP { jobs.try_recv().ok() } else { None };
             }
-            if !batch.is_empty() {
-                let mut backoff = 100u64;
-                loop {
-                    if self.fenced.load(Relaxed) {
-                        break;
-                    }
-                    match flush(client, ws, epoch, &batch) {
-                        Ok(true) => {
-                            let top = batch.last().map(|e| e.seq).unwrap_or(0);
-                            self.flushes.fetch_add(1, Relaxed);
-                            self.flushed_events.fetch_add(batch.len() as u64, Relaxed);
-                            self.queued.fetch_sub(batch.len() as u64, Relaxed);
-                            let mut d = self.durable.lock().unwrap();
-                            *d = (*d).max(top);
-                            self.cv.notify_all();
-                            break;
-                        }
-                        Ok(false) => {
-                            eprintln!("state: workspace {ws} was opened by another server; this writer stops");
-                            self.fenced.store(true, Relaxed);
-                            self.cv.notify_all();
-                            break;
-                        }
-                        Err(e) => {
-                            self.errors.fetch_add(1, Relaxed);
-                            *self.last_error.lock().unwrap() = e.clone();
-                            eprintln!("state: writing {} event(s) of {ws} failed, retrying: {e}", batch.len());
-                            std::thread::sleep(Duration::from_millis(backoff));
-                            backoff = (backoff * 2).min(5_000);
-                            // the connection may be dead: reconnect lazily
-                            if client.is_closed() {
-                                if let Ok(url) = std::env::var("DATABASE_URL") {
-                                    if let Ok(c) = crate::store::pg_connect(&url) {
-                                        *client = c;
-                                    }
-                                }
-                            }
-                        }
-                    }
+            if !group.is_empty() {
+                self.write(&mut db, &group);
+            }
+            // a snapshot waits until the log has everything it covers
+            if let Some((version, data)) = snapshot.take_if(|(version, _)| self.durable() >= *version && !self.fenced.load(Relaxed)) {
+                let _ = crate::store::pg_put_snapshot(&mut db.client, &db.ws, version, &data);
+            }
+        }
+    }
+
+    /// Write a group, however long it takes; only another server that took the workspace ends it.
+    fn write(&self, db: &mut Db, group: &[Event]) {
+        let mut backoff = 100u64;
+        while !self.fenced.load(Relaxed) {
+            match db.append(group) {
+                Ok(true) => {
+                    let (n, top) = (group.len() as u64, group.last().map(|e| e.seq).unwrap_or(0));
+                    self.flushes.fetch_add(1, Relaxed);
+                    self.flushed_events.fetch_add(n, Relaxed);
+                    self.queued.fetch_sub(n, Relaxed);
+                    let mut durable = self.durable.lock().unwrap();
+                    *durable = (*durable).max(top);
+                    self.cv.notify_all();
+                    return;
                 }
-            }
-            // snapshots are written off the writer lock, once the log has everything they cover
-            if let Some((version, data)) = pending_snapshot.take() {
-                if self.durable() >= version && !self.fenced.load(Relaxed) {
-                    let (v, ts) = (version as i64, crate::model::now_ms());
-                    let _ = client.execute(
-                        "INSERT INTO state_snapshots(ws,seq,ts,data) VALUES($1,$2,$3,$4) ON CONFLICT (ws, seq) DO UPDATE SET data=EXCLUDED.data",
-                        &[&ws, &v, &ts, &data],
-                    );
-                    let _ = client.execute("DELETE FROM state_snapshots WHERE ws=$1 AND seq NOT IN (SELECT seq FROM state_snapshots WHERE ws=$1 ORDER BY seq DESC LIMIT 3)", &[&ws]);
-                } else {
-                    pending_snapshot = Some((version, data));
+                Ok(false) => {
+                    eprintln!("state: workspace {} was opened by another server; this writer stops", db.ws);
+                    self.fenced.store(true, Relaxed);
+                    self.cv.notify_all();
+                }
+                Err(e) => {
+                    self.errors.fetch_add(1, Relaxed);
+                    eprintln!("state: writing {} event(s) of {} failed, retrying: {e}", group.len(), db.ws);
+                    *self.last_error.lock().unwrap() = e;
+                    std::thread::sleep(Duration::from_millis(backoff));
+                    backoff = (backoff * 2).min(5_000);
+                    db.reconnect_if_closed();
                 }
             }
         }
     }
 }
 
-/// One transaction: check the epoch, insert the whole group with a single statement.
-/// Ok(false) means this writer is fenced.
-fn flush(client: &mut postgres::Client, ws: &str, epoch: i64, batch: &[Event]) -> Result<bool, String> {
-    let mut tx = client.transaction().map_err(|e| e.to_string())?;
-    let current: i64 = tx.query_opt("SELECT epoch FROM state_ws WHERE ws=$1 FOR UPDATE", &[&ws]).map_err(|e| e.to_string())?.map(|r| r.get(0)).unwrap_or(epoch);
-    if current != epoch {
-        return Ok(false);
+/// The writer's own connection, and what it writes for.
+struct Db {
+    client: postgres::Client,
+    url: String,
+    ws: String,
+    epoch: i64,
+}
+
+impl Db {
+    fn reconnect_if_closed(&mut self) {
+        if self.client.is_closed() {
+            if let Ok(client) = crate::store::pg_connect(&self.url) {
+                self.client = client;
+            }
+        }
     }
-    let seqs: Vec<i64> = batch.iter().map(|e| e.seq as i64).collect();
-    let tss: Vec<i64> = batch.iter().map(|e| e.ts).collect();
-    let vs: Vec<i32> = batch.iter().map(|e| e.v as i32).collect();
-    // Postgres text cannot hold NUL: one such byte would fail every retry of the whole group
-    let clean = |s: &str| if s.contains('\0') { s.replace('\0', "") } else { s.to_string() };
-    let actors: Vec<String> = batch.iter().map(|e| clean(&e.actor)).collect();
-    let kinds: Vec<&str> = batch.iter().map(|e| e.body.kind()).collect();
-    let idems: Vec<Option<String>> = batch.iter().map(|e| e.idem.as_deref().map(clean)).collect();
-    let causes: Vec<Option<i64>> = batch.iter().map(|e| e.cause.map(|c| c as i64)).collect();
-    let bodies: Vec<String> = batch.iter().map(|e| serde_json::to_string(&e.body).unwrap_or_default()).collect();
-    tx.execute(
-        "INSERT INTO state_events(ws,seq,ts,v,actor,kind,idem,cause,body)
-         SELECT $1, * FROM unnest($2::bigint[], $3::bigint[], $4::int[], $5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[])
-         ON CONFLICT DO NOTHING",
-        &[&ws, &seqs, &tss, &vs, &actors, &kinds, &idems, &causes, &bodies],
-    )
-    .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(true)
+
+    /// One transaction: check the epoch, insert the whole group with a single statement.
+    /// Ok(false) means this writer is fenced.
+    fn append(&mut self, group: &[Event]) -> Result<bool, String> {
+        let text = |e: postgres::Error| e.to_string();
+        let ws = &self.ws;
+        let mut tx = self.client.transaction().map_err(text)?;
+        let current: i64 = tx.query_opt("SELECT epoch FROM state_ws WHERE ws=$1 FOR UPDATE", &[ws]).map_err(text)?.map(|r| r.get(0)).unwrap_or(self.epoch);
+        if current != self.epoch {
+            return Ok(false);
+        }
+        let seqs: Vec<i64> = group.iter().map(|e| e.seq as i64).collect();
+        let tss: Vec<i64> = group.iter().map(|e| e.ts).collect();
+        let vs: Vec<i32> = group.iter().map(|e| e.v as i32).collect();
+        // Postgres text cannot hold NUL: one such byte would fail every retry of the whole group
+        let clean = |s: &str| s.replace('\0', "");
+        let actors: Vec<String> = group.iter().map(|e| clean(&e.actor)).collect();
+        let kinds: Vec<&str> = group.iter().map(|e| e.body.kind()).collect();
+        let idems: Vec<Option<String>> = group.iter().map(|e| e.idem.as_deref().map(clean)).collect();
+        let causes: Vec<Option<i64>> = group.iter().map(|e| e.cause.map(|c| c as i64)).collect();
+        let bodies: Vec<String> = group.iter().map(crate::store::body_json).collect();
+        tx.execute(
+            "INSERT INTO state_events(ws,seq,ts,v,actor,kind,idem,cause,body)
+             SELECT $1, * FROM unnest($2::bigint[], $3::bigint[], $4::int[], $5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[])
+             ON CONFLICT DO NOTHING",
+            &[ws, &seqs, &tss, &vs, &actors, &kinds, &idems, &causes, &bodies],
+        )
+        .map_err(text)?;
+        tx.commit().map_err(text)?;
+        Ok(true)
+    }
 }
 
 /// Claim the workspace for this process: bump and return its epoch.

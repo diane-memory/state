@@ -515,8 +515,12 @@ impl Engine {
             return Err("this workspace is now served by another server".into());
         }
         if let Some(k) = &idem {
-            let seen = g.idems.contains(k) || (self.persister.is_none() && g.log.seq_for_idem(k)?.is_some());
-            if seen {
+            let logged = || match &g.log {
+                Log::Sqlite(log) => log.has_idem(k).map_err(|e| e.to_string()),
+                // (not asked: that would hold the writer lock for a round trip)
+                Log::Postgres(_) => Ok(false),
+            };
+            if g.idems.contains(k) || logged()? {
                 return Ok(Committed { events: vec![], duplicate: true });
             }
         }
@@ -565,7 +569,7 @@ impl Engine {
         match &self.persister {
             Some(p) => p.submit(events.clone()),
             None => {
-                self.metrics.event_bytes.fetch_add(g.log.append(&events)? as u64, Relaxed);
+                self.metrics.event_bytes.fetch_add(g.log.file()?.append(&events).map_err(|e| e.to_string())? as u64, Relaxed);
             }
         }
         self.remember(g, &events);
@@ -826,7 +830,7 @@ impl Engine {
                 p.snapshot(version, data);
                 true
             }
-            None => g.log.put_snapshot(version, &data).is_ok(),
+            None => g.log.file().is_ok_and(|log| log.put_snapshot(version, &data).is_ok()),
         };
         if saved {
             self.metrics.snapshots.fetch_add(1, Relaxed);

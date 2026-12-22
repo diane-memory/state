@@ -44,18 +44,12 @@ impl Log {
         }
     }
 
-    pub fn seq_for_idem(&mut self, idem: &str) -> Res<Option<Seq>> {
+    /// The log as a file, which the engine writes itself. One in Postgres is written behind the
+    /// engine, by `persist.rs`.
+    pub fn file(&self) -> Res<&SqliteLog> {
         match self {
-            Log::Sqlite(l) => l.seq_for_idem(idem).map_err(e),
-            Log::Postgres(l) => l.seq_for_idem(idem),
-        }
-    }
-
-    /// Append a batch atomically: all events or none. Returns the bytes written.
-    pub fn append(&mut self, events: &[Event]) -> Res<usize> {
-        match self {
-            Log::Sqlite(l) => l.append(events).map_err(e),
-            Log::Postgres(l) => l.append(events),
+            Log::Sqlite(l) => Ok(l),
+            Log::Postgres(_) => Err("a log in Postgres is written by its persister".into()),
         }
     }
 
@@ -70,14 +64,6 @@ impl Log {
         match self {
             Log::Sqlite(l) => l.events_before(before, limit).map_err(e),
             Log::Postgres(l) => l.events_before(before, limit),
-        }
-    }
-
-    /// Keep `data`, the state at `version` as JSON, for the next start.
-    pub fn put_snapshot(&mut self, version: Seq, data: &[u8]) -> Res<()> {
-        match self {
-            Log::Sqlite(l) => l.save_snapshot(version, data).map_err(e),
-            Log::Postgres(l) => l.save_snapshot(version, data),
         }
     }
 
@@ -146,7 +132,7 @@ impl Log {
     }
 }
 
-fn body_json(ev: &Event) -> String {
+pub fn body_json(ev: &Event) -> String {
     serde_json::to_string(&ev.body).expect("serialize body")
 }
 
@@ -232,11 +218,13 @@ impl SqliteLog {
         self.conn.query_row("SELECT COALESCE(MAX(seq),0) FROM events", [], |r| r.get::<_, i64>(0)).map(|v| v as Seq)
     }
 
-    fn seq_for_idem(&self, idem: &str) -> rusqlite::Result<Option<Seq>> {
-        self.conn.query_row("SELECT seq FROM events WHERE idem=?1", [idem], |r| r.get::<_, i64>(0)).optional().map(|o| o.map(|v| v as Seq))
+    /// Whether a step with this idempotency key was recorded.
+    pub fn has_idem(&self, idem: &str) -> rusqlite::Result<bool> {
+        self.conn.prepare_cached("SELECT 1 FROM events WHERE idem=?1")?.exists([idem])
     }
 
-    fn append(&self, events: &[Event]) -> rusqlite::Result<usize> {
+    /// Append a batch atomically: all events or none. Returns the bytes written.
+    pub fn append(&self, events: &[Event]) -> rusqlite::Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
         let mut bytes = 0;
         {
@@ -267,7 +255,8 @@ impl SqliteLog {
         self.rows("SELECT seq,ts,v,actor,idem,body,cause FROM events WHERE seq<?1 ORDER BY seq DESC LIMIT ?2", before.min(i64::MAX as u64) as i64, limit as i64)
     }
 
-    fn save_snapshot(&self, version: Seq, data: &[u8]) -> rusqlite::Result<()> {
+    /// Keep `data`, the state at `version` as JSON, for the next start.
+    pub fn put_snapshot(&self, version: Seq, data: &[u8]) -> rusqlite::Result<()> {
         self.conn.execute("INSERT OR REPLACE INTO snapshots(seq,ts,data) VALUES(?1,?2,?3)", params![version as i64, crate::model::now_ms(), data])?;
         // keep the last three
         self.conn.execute("DELETE FROM snapshots WHERE seq NOT IN (SELECT seq FROM snapshots ORDER BY seq DESC LIMIT 3)", [])?;
@@ -281,6 +270,7 @@ impl SqliteLog {
 
 // ---------------------------------------------------------------- Postgres
 
+/// The log of a workspace in Postgres, to read. `persist.rs` writes it.
 pub struct PgLog {
     client: postgres::Client,
     ws: String,
@@ -333,6 +323,15 @@ pub fn pg_schema(client: &mut postgres::Client) -> Res<()> {
     )
 }
 
+/// Keep `data`, the state of `ws` at `version` as JSON, for the next start.
+pub fn pg_put_snapshot(client: &mut postgres::Client, ws: &str, version: Seq, data: &[u8]) -> Res<()> {
+    let (seq, ts) = (version as i64, crate::model::now_ms());
+    client.execute("INSERT INTO state_snapshots(ws,seq,ts,data) VALUES($1,$2,$3,$4) ON CONFLICT (ws, seq) DO UPDATE SET data=EXCLUDED.data", &[&ws, &seq, &ts, &data]).map_err(e)?;
+    // keep the last three
+    client.execute("DELETE FROM state_snapshots WHERE ws=$1 AND seq NOT IN (SELECT seq FROM state_snapshots WHERE ws=$1 ORDER BY seq DESC LIMIT 3)", &[&ws]).map_err(e)?;
+    Ok(())
+}
+
 impl PgLog {
     pub fn open(url: &str, ws: &str) -> Res<PgLog> {
         let mut client = pg_connect(url)?;
@@ -343,25 +342,6 @@ impl PgLog {
     fn last_seq(&mut self) -> Res<Seq> {
         let row = self.client.query_one("SELECT COALESCE(MAX(seq),0) FROM state_events WHERE ws=$1", &[&self.ws]).map_err(e)?;
         Ok(row.get::<_, i64>(0) as Seq)
-    }
-
-    fn seq_for_idem(&mut self, idem: &str) -> Res<Option<Seq>> {
-        let row = self.client.query_opt("SELECT seq FROM state_events WHERE ws=$1 AND idem=$2", &[&self.ws, &idem]).map_err(e)?;
-        Ok(row.map(|r| r.get::<_, i64>(0) as Seq))
-    }
-
-    fn append(&mut self, events: &[Event]) -> Res<usize> {
-        let mut tx = self.client.transaction().map_err(e)?;
-        let st = tx.prepare("INSERT INTO state_events(ws,seq,ts,v,actor,kind,idem,cause,body) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").map_err(e)?;
-        let mut bytes = 0;
-        for ev in events {
-            let body = body_json(ev);
-            bytes += body.len();
-            let (seq, v, cause) = (ev.seq as i64, ev.v as i32, ev.cause.map(|c| c as i64));
-            tx.execute(&st, &[&self.ws, &seq, &ev.ts, &v, &ev.actor, &ev.body.kind(), &ev.idem, &cause, &body]).map_err(e)?;
-        }
-        tx.commit().map_err(e)?;
-        Ok(bytes)
     }
 
     fn decode_rows(rows: Vec<postgres::Row>) -> Vec<Event> {
@@ -377,17 +357,6 @@ impl PgLog {
         let before = before.min(i64::MAX as u64) as i64;
         let rows = self.client.query("SELECT seq,ts,v,actor,idem,body,cause FROM state_events WHERE ws=$1 AND seq<$2 ORDER BY seq DESC LIMIT $3", &[&self.ws, &before, &(limit as i64)]).map_err(e)?;
         Ok(Self::decode_rows(rows))
-    }
-
-    fn save_snapshot(&mut self, version: Seq, data: &[u8]) -> Res<()> {
-        let (v, ts) = (version as i64, crate::model::now_ms());
-        self.client
-            .execute("INSERT INTO state_snapshots(ws,seq,ts,data) VALUES($1,$2,$3,$4) ON CONFLICT (ws, seq) DO UPDATE SET data=EXCLUDED.data, ts=EXCLUDED.ts", &[&self.ws, &v, &ts, &data])
-            .map_err(e)?;
-        self.client
-            .execute("DELETE FROM state_snapshots WHERE ws=$1 AND seq NOT IN (SELECT seq FROM state_snapshots WHERE ws=$1 ORDER BY seq DESC LIMIT 3)", &[&self.ws])
-            .map_err(e)?;
-        Ok(())
     }
 
     fn latest_snapshot(&mut self) -> Res<Option<Vec<u8>>> {
