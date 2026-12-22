@@ -33,35 +33,41 @@ pub fn post(url: &str, path: &str, headers: &str, body: &[u8], ms: u64) -> Optio
     request.extend_from_slice(body);
     s.write_all(&request).ok()?;
     let mut answer = Vec::new();
-    // (an error at the end does not matter when the whole answer was there before it)
-    let _ = s.read_to_end(&mut answer);
-    parse(&answer)
+    // (an error at the end does not matter when the answer says itself that it is whole)
+    let ended = s.read_to_end(&mut answer).is_ok();
+    parse(&answer, ended)
 }
 
-fn parse(answer: &[u8]) -> Option<Answer> {
+/// `ended`: the server closed the connection, which is the end of an answer that does not say its
+/// length.
+fn parse(answer: &[u8], ended: bool) -> Option<Answer> {
     let end = answer.windows(4).position(|w| w == b"\r\n\r\n")?;
     let (head, body) = (String::from_utf8_lossy(&answer[..end]).to_ascii_lowercase(), &answer[end + 4..]);
     let status = head.strip_prefix("http/1.1 ")?.get(..3)?.parse().ok()?;
-    let length: Option<usize> = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|n| n.trim().parse().ok());
-    if length.is_some_and(|n| body.len() < n) {
+    let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|n| n.trim().parse::<usize>().ok());
+    let body = if head.contains("transfer-encoding: chunked") {
+        dechunk(body)?
+    } else if length.map_or(ended, |n| n <= body.len()) {
+        body.to_vec()
+    } else {
         return None;
-    }
-    let body = String::from_utf8_lossy(body);
-    Some(Answer { status, body: if head.contains("transfer-encoding: chunked") { dechunk(&body) } else { body.to_string() } })
+    };
+    Some(Answer { status, body: String::from_utf8_lossy(&body).into() })
 }
 
-fn dechunk(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
-        if n == 0 || after.len() < n {
-            break;
+/// The chunks joined; None when the last one, of size 0, is missing.
+fn dechunk(mut rest: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let line = rest.windows(2).position(|w| w == b"\r\n")?;
+        let size = usize::from_str_radix(std::str::from_utf8(&rest[..line]).ok()?.trim(), 16).ok()?;
+        if size == 0 {
+            return Some(out);
         }
-        out.push_str(&after[..n]);
-        rest = after[n..].trim_start_matches("\r\n");
+        rest = &rest[line + 2..];
+        out.extend_from_slice(rest.get(..size)?);
+        rest = rest[size..].strip_prefix(b"\r\n")?;
     }
-    out
 }
 
 #[cfg(test)]
@@ -70,14 +76,18 @@ mod tests {
 
     #[test]
     fn an_answer_is_whole_or_none() {
-        let of = |s: &str| parse(s.as_bytes()).map(|a| (a.status, a.body));
+        let of = |s: &str| parse(s.as_bytes(), true).map(|a| (a.status, a.body));
         assert_eq!(of("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"), Some((200, "{}".into())));
         assert_eq!(of("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"), Some((200, String::new())));
         assert_eq!(of("HTTP/1.1 404 Not Found\r\n\r\nno"), Some((404, "no".into())));
         assert_eq!(of("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"), Some((200, "abcde".into())));
-        for cut in ["", "HTTP/1.1 200 OK\r\nContent-Le", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{\"hookS", "SSH-2.0\r\n\r\n"] {
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        for cut in ["", "HTTP/1.1 200 OK\r\nContent-Le", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{\"hookS", "SSH-2.0\r\n\r\n", chunked, &format!("{chunked}3\r\nabc\r\n"), &format!("{chunked}3\r\nabc\r\n9\r\n{{\"hookS")] {
             assert_eq!(of(cut), None, "{cut}");
         }
+        // one that does not say its length ends with the connection
+        assert!(parse(b"HTTP/1.1 200 OK\r\n\r\n{\"hookS", false).is_none());
+        assert!(parse(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", false).is_some());
         assert_eq!(split("http://127.0.0.1:7777/w/shop/"), ("127.0.0.1:7777".into(), "/w/shop".into()));
         assert_eq!(split("http://127.0.0.1:7777"), ("127.0.0.1:7777".into(), String::new()));
     }
