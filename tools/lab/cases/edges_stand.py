@@ -10,6 +10,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -17,7 +18,7 @@ import urllib.request
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from labkit import BIN, Daemon, Session, clean_env, free_port, rpc  # noqa: E402
 
-RUNS = pathlib.Path(os.environ.get("EDGES_RUNS", "/tmp/claude-23215/s/961343341534/scratchpad/lab/runs/edges"))
+RUNS = pathlib.Path(os.environ.get("EDGES_RUNS") or tempfile.mkdtemp(prefix="edges-"))
 CTRL = str(BIN / "state")
 
 
