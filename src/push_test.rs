@@ -151,7 +151,7 @@ fn an_edge_pushes_only_its_own_machines_facts() {
             let b = random_body(&mut r);
             let want = statement(&engine, prefix, &fresh_new, &b);
             let old = allowed_from_edge(&b) && body_ok(&engine, prefix, &mut fresh_old, &b);
-            let new = crate::edge::admitted(&engine, prefix, &mut fresh_new, &b);
+            let new = crate::intake::admitted(&engine, prefix, &mut fresh_new, &b);
             assert_eq!(new, old, "new and old checks differ on {b:?}");
             assert_eq!(new, want, "the check isn't the statement on {b:?}");
             total += 1;
@@ -161,7 +161,7 @@ fn an_edge_pushes_only_its_own_machines_facts() {
     assert!(admitted > 2_000 && admitted < 15_000, "{admitted} of {total} admitted");
 }
 
-/// `edge::push` keeps the git facts and index entries of its own machine's worktrees only, and
+/// `intake::push` keeps the git facts and index entries of its own machine's worktrees only, and
 /// `manifest` and `files` describe only those: `<edge>:beside:/…` is on the machine
 /// `<edge>:beside`, and `<edge>:r` on none.
 #[test]
@@ -172,16 +172,16 @@ fn an_edge_keeps_only_its_own_worktrees() {
     let file = json!({"hash": "h", "contract": null, "exports": [], "imports": [], "api_used": [], "api_provided": []});
     let git: Vec<_> = paths.iter().map(|p| json!({"cwd": p, "info": {"toplevel": p, "repo": "shop~1", "branch": "main", "common": ""}})).collect();
     let index: Vec<_> = paths.iter().map(|p| json!({"wt": p, "repo": "shop~1", "rel": "a.rs", "info": file})).collect();
-    crate::edge::push(&engine, "m1", &json!({"batches": [{"seq": 1, "actor": "git", "bodies": [], "git": git, "index": index}]})).unwrap();
+    crate::intake::push(&engine, "m1", &json!({"batches": [{"seq": 1, "actor": "git", "bodies": [], "git": git, "index": index}]})).unwrap();
     let kept: Vec<String> = engine.remote_git.lock().unwrap().keys().cloned().collect();
     assert_eq!(kept, vec!["m1:/r".to_string()], "git facts kept");
     let res = crate::index::file_res("shop~1", "a.rs");
     for p in paths {
         let own = p == "m1:/r";
         assert_eq!(engine.index.read().unwrap().get(&res, p).is_some(), own, "index entry for {p}");
-        assert_eq!(crate::edge::manifest(&engine, "m1", &json!({"wt": p, "repo": "shop~1", "entries": []})).is_ok(), own, "manifest of {p}");
-        assert_eq!(crate::edge::files(&engine, "m1", &json!({"wt": p, "repo": "shop~1", "files": []})).is_ok(), own, "files of {p}");
+        assert_eq!(crate::intake::manifest(&engine, "m1", &json!({"wt": p, "repo": "shop~1", "entries": []})).is_ok(), own, "manifest of {p}");
+        assert_eq!(crate::intake::files(&engine, "m1", &json!({"wt": p, "repo": "shop~1", "files": []})).is_ok(), own, "files of {p}");
     }
-    assert!(crate::edge::manifest(&engine, "m1", &json!({"wt": "m1:/r", "repo": "", "entries": []})).is_err(), "a worktree of no repository");
+    assert!(crate::intake::manifest(&engine, "m1", &json!({"wt": "m1:/r", "repo": "", "entries": []})).is_err(), "a worktree of no repository");
     drop(engine);
 }

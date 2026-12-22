@@ -25,7 +25,7 @@ fn rattle_copy_of_the_identities_is_verbatim() {
     assert!(cloud.contains("use crate::identities::{edge_of, reserved};"));
     assert!(!cloud.contains("fn reserved(") && !cloud.contains("fn edge_of("));
     // every place that builds an edge's prefix uses `machine`
-    let edge = include_str!("edge.rs");
+    let edge = concat!(include_str!("edge.rs"), include_str!("intake.rs"));
     assert!(!edge.contains("format!(\"{edge}:\")") && !edge.contains("format!(\"{}:\", self.name)"));
     assert_eq!(edge.matches("crate::identities::machine(").count(), 4);
     assert_eq!(edge.matches("crate::push::describes(").count(), 2);

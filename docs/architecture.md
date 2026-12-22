@@ -77,8 +77,8 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `backlog.rs` | the shared task list (`task.*`): what a task says, the notes on it, what can be claimed; `tasks.rs` decides who may change one |
 | `mcp.rs` | MCP stdio server: a thin proxy to RPC that attaches fresh notifications to every response |
 | `routing.rs`, `locktable.rs`, `access.rs`, `identities.rs`, `families.rs`, `tasks.rs`, `deadlock.rs`, `push.rs`, `wakes.rs`, `words.rs`, `secrets.rs` | the rules proved in Rattle, each a few small functions the rest of State asks (see [Guarantees](guarantees.md)) |
-| `hub.rs`, `edge.rs` | one daemon for the local state and every workspace the machine is connected to; an edge: the copy of its workspace, the outbox, what is withheld |
-| `cloud.rs`, `accounts.rs`, `cloud_api.rs`, `auth.rs`, `persist.rs` | the server: its workspaces and who may do what in them; workspaces, tokens and people in a database; the way in over HTTP; sign-in; the log in Postgres written behind |
+| `hub.rs`, `edge.rs`, `withhold.rs` | one daemon for the local state and every workspace the machine is connected to; an edge: the copy of its workspace and the outbox; what the machine keeps to itself |
+| `cloud.rs`, `accounts.rs`, `cloud_api.rs`, `intake.rs`, `auth.rs`, `persist.rs` | the server: its workspaces and who may do what in them; workspaces, tokens and people in a database; the way in over HTTP; what it takes from an edge; sign-in; the log in Postgres written behind |
 | `serve.rs`, `connect.rs` | `state serve`, as a daemon, an edge or a server for many; `state login`, `join` and `logout` |
 | `up.rs`, `daemon.rs`, `wiring.rs` | `state up`, `down` and `status`; the daemon as a login service or a background process; State's hooks and servers in the agents' configs |
 | `localauth.rs` | the human's key |

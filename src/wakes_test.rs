@@ -89,7 +89,7 @@ fn an_edge_starts_a_cli_only_on_a_persons_request() {
     assert!(started > 200 && started < total / 4, "{started} of {total} started");
     // and an edge can't push one: a request is the cloud's to record, from an operator's call
     let req = Body::WakeRequested(crate::wakes::Request { agent: "claude-a".into(), by: crate::wakes::Operator::check("human").unwrap(), text: "go".into() });
-    assert!(!crate::edge::admitted(&e, "m1:", &mut Default::default(), &req));
+    assert!(!crate::intake::admitted(&e, "m1:", &mut Default::default(), &req));
 }
 
 /// The types: a request names an `Operator`, and so does every start of a CLI (`wake::wake`). An

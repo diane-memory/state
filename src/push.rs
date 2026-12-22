@@ -1,5 +1,5 @@
 //! What a machine's edge may push into a cloud workspace: facts about its own agents and
-//! worktrees, never about another machine's, and no interventions. `edge::push` gathers what
+//! worktrees, never about another machine's, and no interventions. `intake::push` gathers what
 //! State knows about each event into a `Pushed` and asks `admits`. These functions are proved in
 //! Rattle (`verified/guarantees/pushing`); `src/push_test.rs` checks that the copy there is this
 //! one, character for character.

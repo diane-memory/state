@@ -217,8 +217,8 @@ async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, Stri
     let failed = if what == "push" && body["batches"].is_array() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::BAD_REQUEST };
     let done = tokio::task::spawn_blocking(move || match what.as_str() {
         "push" => push(&c, &e, &ws, &info, body),
-        "manifest" => crate::edge::manifest(&e, &info.name, &body),
-        "files" => crate::edge::files(&e, &info.name, &body),
+        "manifest" => crate::intake::manifest(&e, &info.name, &body),
+        "files" => crate::intake::files(&e, &info.name, &body),
         _ => Err("unknown edge call".to_string()),
     });
     done.await.map_err(|_| panicked())?.map(ok).map_err(refuse(failed))
@@ -226,7 +226,7 @@ async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, Stri
 
 fn push(c: &Cloud, e: &Engine, ws: &str, info: &TokenInfo, mut body: Value) -> Result<Value, String> {
     let dropped = family_filter(c, ws, &info.name, &mut body);
-    let mut said = crate::edge::push(e, &info.name, &body)?;
+    let mut said = crate::intake::push(e, &info.name, &body)?;
     if dropped > 0 {
         said["refused"] = json!(said["refused"].as_u64().unwrap_or(0) + dropped as u64);
     }

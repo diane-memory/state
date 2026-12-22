@@ -950,7 +950,7 @@ fn tokens_can_be_revoked_and_expire() {
 #[test]
 fn a_machine_can_keep_goals_plans_commits_and_api_to_itself() {
     use crate::model::*;
-    let w = crate::edge::Withhold::parse("goals, api");
+    let w = crate::withhold::Withhold::parse("goals, api");
     let mut b = Body::Intention { agent: "a".into(), text: "refactor the billing secret sauce".into(), resources: vec![], source: "prompt".into(), plan: vec![PlanItem { text: "step text".into(), status: "pending".into(), ..Default::default() }] };
     w.body(&mut b);
     let Body::Intention { text, plan, .. } = &b else { unreachable!() };
@@ -961,9 +961,9 @@ fn a_machine_can_keep_goals_plans_commits_and_api_to_itself() {
     assert!(removed[0].starts_with("api#") && !removed[0].contains("pay") && contract.as_deref() == Some("t1:x"));
     // the same line gives the same fingerprint on every machine
     assert_eq!(crate::analyze::api_line("export function pay(x: Card)"), removed[0]);
-    let all = crate::edge::Withhold::parse("all");
+    let all = crate::withhold::Withhold::parse("all");
     assert!(all.goals && all.plans && all.commits && all.api);
-    assert!(!crate::edge::Withhold::parse("").any());
+    assert!(!crate::withhold::Withhold::parse("").any());
 }
 
 #[test]

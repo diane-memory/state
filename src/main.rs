@@ -66,6 +66,7 @@ mod identities;
 mod imports;
 mod impact;
 mod index;
+mod intake;
 mod keepjson;
 mod knowledge;
 mod mcp;
@@ -104,6 +105,7 @@ mod view;
 mod watch;
 mod wake;
 mod wiring;
+mod withhold;
 mod words;
 #[cfg(test)]
 mod scratch;
