@@ -1606,7 +1606,7 @@ function webmcpTools() {
        const r = action === "wake" ? await rpc("agent.wake", {by: "human", id: a.id, text: text || "Continue where you left off."}) : await rpc("agent.control", {by: "human", id: a.id, paused: action === "pause", reason: text});
        said(`${action} ${who(a.id)}`); schedule(); return textOut((r && r.text) || "Done."); }},
     {name: "freeze_files", title: "Freeze files", annotations: {...ACTS, destructiveHint: true},
-     description: "Freeze files or folders (trailing *) so no agent edits them until unlocked. Only when the human asked.",
+     description: "Freeze files or folders (trailing *) so no agent edits them, for 4 hours or until unlocked. Only when the human asked.",
      inputSchema: {type: "object", properties: {paths: {type: "array", items: {type: "string"}}, reason: {type: "string"}}, required: ["paths", "reason"]},
      execute: async ({paths, reason}) => { await whenLoaded(); const r = await rpc("lock.freeze", {by: "human", resources: paths, reason}); await navigate("#work"); said("froze " + paths.join(", ")); return textOut(r.granted === false ? "Some paths are locked by an agent: " + JSON.stringify(r.denied) : "Frozen."); }},
   ];

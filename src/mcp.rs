@@ -66,8 +66,8 @@ fn operator_tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"id": s("agent id or unique part of its name"), "reason": s("optional note")}, "required": ["id"]}},
         {"name": "state_wake", "description": "Start a quiet agent again with a message: resumes its own session if possible, otherwise starts a new session in its worktree with a hand-over. Spends tokens; use only when the user asks or an attention item calls for it.",
          "inputSchema": {"type": "object", "properties": {"id": s("agent id or unique part of its name"), "text": s("what it should do")}, "required": ["id", "text"]}},
-        {"name": "state_freeze", "description": "Freeze files so no agent edits them (agents with hooks are blocked) until unlocked. Give a reason.",
-         "inputSchema": {"type": "object", "properties": {"resources": a("repo-relative paths or ids; a trailing * freezes a folder"), "reason": s("why"), "ttl_s": {"type": "integer"}}, "required": ["resources", "reason"]}}
+        {"name": "state_freeze", "description": "Freeze files so no agent edits them (agents with hooks are blocked), for 4 hours or until unlocked. Give a reason.",
+         "inputSchema": {"type": "object", "properties": {"resources": a("repo-relative paths or ids; a trailing * freezes a folder"), "reason": s("why"), "ttl_s": {"type": "integer", "description": "how many seconds it lasts (default 4 hours, at most a day)"}}, "required": ["resources", "reason"]}}
     ])
 }
 

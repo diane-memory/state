@@ -244,10 +244,10 @@ Start a quiet agent again with a message: resumes its own session if possible, o
 
 ### `state_freeze`
 
-Freeze files so no agent edits them (agents with hooks are blocked) until unlocked. Give a reason.
+Freeze files so no agent edits them (agents with hooks are blocked), for 4 hours or until unlocked. Give a reason.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `reason` | string | yes | why |
 | `resources` | string[] | yes | repo-relative paths or ids; a trailing * freezes a folder |
-| `ttl_s` | integer |  |  |
+| `ttl_s` | integer |  | how many seconds it lasts (default 4 hours, at most a day) |
