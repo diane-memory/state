@@ -94,6 +94,11 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
         // told only to "go on", it went on with what an earlier session was asked: without those
         // words the third session undoes what the human wanted as a mistake
         out.push(format!("- the human asked this of {} {}, and has said nothing different here since: {}", st.agent_label(&a.id), ago(now - a.last_seen), words(a)));
+    } else if last.intention.as_ref().is_some_and(|i| i.source == "prompt" && i.text.chars().count() < 60) {
+        // the same where the job was one line, which the goal holds alone. ("Continue the work in this
+        // repository" says nothing; whether a prompt does is not for State to tell, but it is short)
+        let earlier = before.iter().filter(|a| a.last_seen <= last.last_seen && worked(a)).filter_map(|a| Some((a, &a.intention.as_ref()?.text)));
+        out.extend(earlier.into_iter().find(|(_, job)| !job.is_empty() && **job != goal).map(|(a, job)| format!("- before it, {} was on: {}", st.agent_label(&a.id), quote_to(job, 240))));
     }
     if !plan.is_empty() {
         out.push(plan);
