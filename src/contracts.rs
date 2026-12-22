@@ -196,9 +196,32 @@ fn part(mut p: &str) -> Part<'_> {
     Part { name: name.trim_end_matches('?'), ty: ty.trim_start_matches(':').trim(), optional }
 }
 
+/// The pieces of a type as it is written: names, each with the path in front of it, and what stands
+/// between them.
+fn pieces(mut s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    while let Some(c) = s.chars().next() {
+        let mut end = named(s).0.len().max(c.len_utf8());
+        while let Some(more) = s[end..].strip_prefix("::").or(s[end..].strip_prefix('.')).filter(|r| word(c) && r.starts_with(char::is_alphabetic)) {
+            end = s.len() - more.len() + named(more).0.len();
+        }
+        out.push(&s[..end]);
+        s = &s[end..];
+    }
+    out
+}
+
+/// Whether two types are written the same, or one with the path in front of a name that the other
+/// has imported: `serde_json::Value`, `Value`. (Of `Error` and `Result` every other module has its own.)
+fn same_type(old: &str, new: &str) -> bool {
+    let longer = |a: &str, b: &str| a.strip_suffix(b).is_some_and(|path| path.ends_with([':', '.'])) && !matches!(b, "Error" | "Result");
+    let (o, n) = (pieces(old), pieces(new));
+    old == new || o.len() == n.len() && o.iter().zip(&n).all(|(o, n)| o == n || longer(o, n) || longer(n, o))
+}
+
 /// Whether what fitted the type `old` fits `new`: the same, or a shape that gained optional fields.
 fn widened(old: &str, new: &str) -> bool {
-    old == new || matches!((bracket(old, '{'), bracket(new, '{')), (Some(("", o, x)), Some(("", n, y))) if x == y && fields(o, n).is_empty())
+    same_type(old, new) || matches!((bracket(old, '{'), bracket(new, '{')), (Some(("", o, x)), Some(("", n, y))) if x == y && fields(o, n).is_empty())
 }
 
 /// How the fields of a shape changed: (name, what it asks).
@@ -237,7 +260,7 @@ fn call(old: &Line, new: &Line) -> Option<What> {
     let (Some((b0, p0, a0)), Some((b1, p1, a1))) = (bracket(old.rest, '('), bracket(new.rest, '(')) else { return Some(What::Fit) };
     let has = |k: &str| old.kind.contains(&k);
     // a return type written down where there was none, or left to be inferred, changes nothing
-    if b0 != b1 || a0 != a1 && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
+    if b0 != b1 || !same_type(a0, a1) && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
         return Some(What::Fit);
     }
     let (mut before, mut after) = (split(p0, &[',']), split(p1, &[',']));
@@ -372,7 +395,7 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
             _ => ask(leading_to(t, now), What::Fit),
         };
     }
-    if fits && (old.rest == new.rest || new.rest.strip_suffix(MORE) == Some(old.rest) || new.rest.strip_suffix(DEFAULT) == Some(old.rest)) {
+    if fits && (same_type(old.rest, new.rest) || new.rest.strip_suffix(MORE) == Some(old.rest) || new.rest.strip_suffix(DEFAULT) == Some(old.rest)) {
         return vec![];
     }
     match old.owner {
