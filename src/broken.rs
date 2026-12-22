@@ -212,26 +212,28 @@ fn mended<'a>(s: &'a State, repo: &'a str, f: &Run) -> Option<(&'a Worktree, &'a
     known(s, repo).find(|(_, r)| r.ok && !r.open && r.ts >= f.ts && covers(&r.command, &f.command) && known(s, repo).any(|(_, o)| !o.ok && same(o, f) && r.mends.contains(&o.commit)))
 }
 
-/// Whether the folder's HEAD has `commit`. Asked of git once, until HEAD moves.
-fn has(engine: &Engine, root: &str, commit: &str) -> bool {
-    let (key, moved) = (format!("{root}\u{1}{commit}"), head_moved(root));
-    let was = engine.live.lock().unwrap().reach.get(&key).copied();
-    if let Some((_, yes)) = was.filter(|(at, _)| Some(*at) == moved) {
-        return yes;
-    }
-    let yes = contains(root, "HEAD", commit);
-    if let Some(at) = moved {
-        let mut live = engine.live.lock().unwrap();
-        if live.reach.len() > 1000 {
-            live.reach.clear();
+/// Which of `commits` the history of `head` has. Asked of git once, HEAD's again when it moved.
+fn reached(engine: &Engine, root: &str, head: &str, commits: BTreeSet<&str>) -> BTreeSet<String> {
+    let (key, moved) = (format!("{root}\u{1}{head}"), if head == "HEAD" { head_moved(root) } else { Some(0) });
+    let (_, mut known) = engine.live.lock().unwrap().reach.get(&key).filter(|(at, _)| Some(*at) == moved).cloned().unwrap_or_default();
+    // (a commit's id comes from other machines, too)
+    let ask: Vec<&str> = commits.iter().copied().filter(|c| !known.contains_key(*c) && c.len() >= 40 && c.bytes().all(|b| b.is_ascii_hexdigit())).collect();
+    if !ask.is_empty() {
+        let list = |how: &[&str], of: &[&str]| git(root, &[&["rev-list"], how, of].concat());
+        let here = list(&["--ignore-missing", "--no-walk"], &ask).unwrap_or_default();
+        let here: Vec<&str> = here.lines().collect();
+        // (None: `head` itself is not here)
+        let beyond = if here.is_empty() { None } else { list(&[&format!("^{head}")], &here) };
+        known.extend(ask.iter().map(|c| (c.to_string(), here.contains(c) && beyond.as_ref().is_some_and(|b| b.lines().all(|x| x != *c)))));
+        if let Some(at) = moved {
+            let mut live = engine.live.lock().unwrap();
+            if live.reach.len() > 1000 {
+                live.reach.clear();
+            }
+            live.reach.insert(key, (at, known.clone()));
         }
-        live.reach.insert(key, (at, yes));
     }
-    yes
-}
-
-fn contains(root: &str, head: &str, commit: &str) -> bool {
-    head == commit || git(root, &["merge-base", "--is-ancestor", commit, head]).is_some()
+    commits.into_iter().filter(|c| known.get(*c) == Some(&true)).map(str::to_string).collect()
 }
 
 /// The runs a worktree keeps after a scan that found it at `head`: those it had, and what ran there
@@ -253,7 +255,7 @@ pub fn runs(engine: &Engine, at: &GitInfo, had: &[Run], head: &str, clean: bool,
         let mut run = Run { command: o.command, commit: head.to_string(), ok: o.ok, open: !clean, error: o.error, by: o.agent, ts: o.ts, mends: vec![] };
         if run.ok {
             let failed: BTreeSet<String> = engine.read(|s| known(s, &at.repo).filter(|(_, f)| !f.ok && covers(&run.command, &f.command) && mended(s, &at.repo, f).is_none()).map(|(_, f)| f.commit.clone()).collect());
-            run.mends = failed.into_iter().filter(|c| contains(&at.root, head, c)).collect();
+            run.mends = reached(engine, &at.root, head, failed.iter().map(String::as_str).collect()).into_iter().collect();
             // (changes that mend nothing are nobody's news)
             if run.open && run.mends.is_empty() {
                 continue;
@@ -288,13 +290,13 @@ struct Broken {
     hand: String,
 }
 
-fn seen_by(s: &State, repo: &str, agent: &str, now: Ms) -> Vec<Broken> {
+/// The failures at the commits an agent has (`have`), the first one first.
+fn seen_by(s: &State, repo: &str, agent: &str, now: Ms, have: &BTreeSet<String>) -> Vec<Broken> {
     let mut failed: Vec<&Run> = known(s, repo).map(|(_, r)| r).filter(|r| !r.ok && r.ts > now - OVERLAP_WINDOW).collect();
     failed.sort_by_key(|r| r.ts);
-    let doubtful: Vec<&Run> = failed.iter().copied().filter(|f| either_way(s, repo, f)).collect();
     let mut out = Vec::new();
-    for f in &failed {
-        if doubtful.iter().any(|d| same(d, f)) {
+    for f in failed.iter().filter(|f| have.contains(&f.commit)) {
+        if failed.iter().any(|d| same(d, f) && either_way(s, repo, d)) {
             continue;
         }
         let (mine, others): (Vec<&Run>, Vec<&Run>) = failed.iter().filter(|o| same(o, f)).partition(|o| s.same_family(&o.by, agent));
@@ -323,7 +325,7 @@ fn seen_by(s: &State, repo: &str, agent: &str, now: Ms) -> Vec<Broken> {
 }
 
 fn short(commit: &str) -> &str {
-    &commit[..commit.len().min(7)]
+    commit.get(..7).unwrap_or(commit)
 }
 
 /// Who else says it is on a broken commit: it names it in what it announced, or in its task.
@@ -348,7 +350,13 @@ pub fn also_on_it(s: &State, agent: &str, text: &str) -> Vec<String> {
 /// line for a break, and one when it passed again if the agent met it itself. `ran`: the test or
 /// build that this step was.
 pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -> Option<String> {
-    let all = engine.read(|s| seen_by(s, &at.repo, agent, now_ms()));
+    let failures: BTreeSet<String> = engine.read(|s| known(s, &at.repo).filter(|(_, r)| !r.ok).map(|(_, r)| r.commit.clone()).collect());
+    let have = |commits: BTreeSet<&str>| if commits.is_empty() { BTreeSet::new() } else { reached(engine, &at.root, "HEAD", commits) };
+    let broken = have(failures.iter().map(String::as_str).collect());
+    if broken.is_empty() {
+        return None;
+    }
+    let all = engine.read(|s| seen_by(s, &at.repo, agent, now_ms(), &broken));
     let key = |what: &str, f: &Run| format!("{agent}\u{1}{what}\u{1}{}\u{1}{}", f.commit, program(&f.command));
     let was = |what: &str, f: &Run| engine.live.lock().unwrap().warned.contains_key(&key(what, f));
     let now = |what: &str, f: &Run| {
@@ -367,7 +375,7 @@ pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -
         if let Some((there, passed)) = &b.passed {
             let again = failed.is_some_and(|o| !o.error.is_empty() && o.error == f.error);
             let met = b.mine || was("met", f) || again;
-            if met && !was("passed", f) && has(engine, &at.root, &f.commit) && !has(engine, &at.root, there) {
+            if met && !was("passed", f) && have([there.as_str()].into()).is_empty() {
                 now("passed", f);
                 let known = b.mine || was("told", f);
                 said.push(if known { format!("{command}, which failed at commit {commit}, {passed}.") } else { format!("{failure} It {passed}.") });
@@ -375,11 +383,11 @@ pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -
             continue;
         }
         // one break at a time for a program: what fails after it may follow from it
-        if open.contains(program(&f.command)) || !has(engine, &at.root, &f.commit) {
+        if open.contains(program(&f.command)) {
             continue;
         }
         if !b.mine && !was("told", f) {
-            if b.maybe.iter().any(|c| contains(&at.root, c, &f.commit)) {
+            if b.maybe.iter().any(|c| !reached(engine, &at.root, c, [f.commit.as_str()].into()).is_empty()) {
                 continue;
             }
             now("told", f);

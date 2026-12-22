@@ -342,3 +342,30 @@ fn a_mistyped_command_or_a_killed_compiler_is_no_break() {
     let said = t.ran("ben", "ls", 0, "");
     assert!(said.contains("cargo test --manifest-path Cargo.toml") && !said.contains(&root), "{said}");
 }
+
+/// A step that finds nothing new asks git nothing: it cannot, here.
+#[test]
+fn git_is_asked_once_what_a_commit_has() {
+    let t = team("once", &["ana", "ben", "cleo"]);
+    t.push("ana", "one");
+    t.git("ben", &["pull", "-q"]);
+    t.push("ben", "two");
+    t.ran("ben", "cargo test", 0, FINE);
+    t.ran("ana", "cargo test", 101, BROKEN);
+    t.git("cleo", &["pull", "-q"]);
+    assert_eq!(t.ran("cleo", "ls", 0, ""), "", "it passes in what she has");
+    std::fs::rename(t.tmp.join("cleo/.git/objects"), t.tmp.join("cleo/.git/kept")).unwrap();
+    assert_eq!(t.hook("cleo", "PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""}})), "");
+}
+
+/// A commit's name comes from other machines, too.
+#[test]
+fn a_commit_that_is_none_breaks_no_hook() {
+    let t = team("name", &["ana", "ben"]);
+    t.push("ana", "one");
+    let mut wt = t.engine.read(|s| s.worktrees.values().next().unwrap().clone());
+    wt.runs = vec![crate::model::Run { command: "cargo test".into(), commit: "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".into(), error: "x".into(), by: "claude-x".into(), ts: crate::model::now_ms(), ..Default::default() }];
+    t.engine.commit("git", None, vec![crate::model::Body::WorktreeState { wt }]).unwrap();
+    assert_eq!(t.ran("ben", "ls", 0, ""), "");
+    crate::rpc::call(&t.engine, "intent.set", &json!({"agent": crate::hooks::agent_id("claude", "ben"), "text": "x"})).unwrap();
+}
