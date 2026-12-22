@@ -7,7 +7,7 @@ PASS, FAIL, SKIP or NOT COVERED for each requirement id of the spec (`LOG-1`, `L
 
 ```bash
 # a local server (the operator key unlocks the operator checks)
-python3 conformance/run.py --url http://127.0.0.1:7777 --operator-key-file ~/.local/share/state/operator.token
+python3 conformance/run.py --url http://127.0.0.1:7777 --operator-key-file ~/.state/operator.token
 
 # a cloud workspace (an admin token; a token of another workspace for AUTH-C1)
 python3 conformance/run.py --url https://state.example.com/w/team --token-file admin.token --other-token st_...

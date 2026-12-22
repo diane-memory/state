@@ -102,7 +102,7 @@ Create tokens on the server with `state cloud token <workspace> <name> agent`. S
 
 | Way | When it applies |
 |---|---|
-| Hooks | The agent runs with hooks (Claude Code, Codex). News is added to its context on session start, on each prompt and after or before tool calls. |
+| Hooks | The agent runs with hooks (Claude Code, Codex, Antigravity, Grok Build). News is added to its context on session start, on each prompt and after or before tool calls. |
 | Any MCP reply | The agent has no hooks, or ignores them. Every reply from a `state_*` tool carries fresh news (for an agent with hooks, only what is urgent or about the files the call names), except `state_sync`, `state_overview` and `state_report`, which return it themselves. |
 | Channels | Claude Code only, opt-in. News is pushed into the running session without waiting for a tool call. |
 | Wake | The agent is quiet or finished. A human or supervisor starts it again with a message. |
@@ -113,7 +113,7 @@ State adds news to the agent's context as `additionalContext`. At most 6 items c
 
 ### Any MCP reply
 
-When a worker calls any `state_*` tool, State appends what changed since the last sync to the reply. An agent that never has hooks still sees news this way, as long as it calls a tool.
+An agent without hooks sees news this way, as long as it calls a `state_*` tool: the reply ends with what changed since its last one. An agent with hooks gets there what any other step would bring.
 
 ### Channels
 
@@ -157,7 +157,7 @@ Items arrive under a line that begins with `[state] News`.
 They are checked in the `PreToolUse` hook, before the tool runs. The hook answers with a deny and a reason, and the agent sees the reason.
 
 - **Pause.** A paused agent, and every subagent of a paused session, is denied any file write and any shell command until it is resumed. The reason names who paused it and why, and tells the agent to report where it is and wait.
-- **Freeze.** A file frozen by a human or supervisor cannot be edited by any agent. The edit is denied with the reason.
+- **Freeze.** A file frozen by a human or supervisor cannot be edited by any agent. The edit is denied with the reason. A freeze ends by itself, after 4 hours unless another time was given.
 - **Locks held by other agents.** A lock keeps others out only of what git cannot merge: numbered migrations, lockfiles, generated and binary files, paths listed in `STATE_SERIAL`, and resources that are not files (`db:test`, `env:staging`). An edit to such a file another session locked is denied with who holds it, why, and for how long; a migration is locked by its number, so whoever claimed `migrations/0007` holds every file named `0007_…` there; the agent hears when the lock frees, or can wait for it with `state_claim` and `wait_s` (up to 600 seconds). A lock someone waits for is no longer renewed by its holder's activity, and the holder is told. Locks on ordinary code are advisory: git merges code line by line, so such a claim tells the others who works there and stops nobody. A task marked done or reopened releases its agent's locks. A session's own subagents share its locks. With `STATE_LOCKS=warn` a denied edit goes through with a warning instead (at most once per file every ten minutes) and opens a problem for both agents; `STATE_LOCKS=all` makes locks on code binding too.
 - **Shell commands.** The same checks apply to files a shell command visibly writes (`>`, `tee`, `sed -i`, `mv`, `cp`, `rm` and similar, also inside `bash -c`). A program that writes files on its own (`python gen.py`) is not seen in advance; its writes are caught by the file watcher and opened as a problem.
 
@@ -167,7 +167,7 @@ An agent's lock is a lease, and so is a task it holds: every step of its session
 
 `state_tell` sends a message to one agent or to all of them. It is shown as coming from the agent that sent it: State cannot tell whether that agent's human asked for it, so only the dashboard and operator tokens speak for the human. A message to one agent, or from a human, reaches it on its next step; an agent's message to everyone arrives as news at the next pause.
 
-- **The human's key.** Pausing, waking, freezing and speaking as the human need the operator key (see [Security](security.md#the-local-daemon)). A shell command or a file read that reaches for it (`operator.token`, `state open`, `state mcp operator`) is denied.
+- **The human's key.** Pausing, waking, freezing and speaking as the human need the operator key (see [Security](security.md#the-local-daemon)). A shell command that reaches for it (`operator.token`, `state open`, `state mcp operator`) is denied.
 
 In the Claude Code settings written by `state up`, the `PreToolUse` hook covers the file-editing tools, `Bash` and State's own tools (so that a subagent's calls are its own). Codex's hook has no tool filter. Agents without hooks are not blocked.
 

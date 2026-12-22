@@ -14,8 +14,8 @@ conventions and a decision by the human halfway through, the team with State pas
 checks twice, where the team without it passed 55 both times. That comparison is in
 [State against no State](#state-against-no-state).
 
-Measured on 2026-12-15 on one Linux machine (24 cores, 125 GB RAM). Every number here can be
-reproduced with the commands below.
+Measured on 2026-12-15, just before release 0.1.0, on one Linux machine (24 cores, 125 GB RAM);
+a number from a later build says so. The commands below run each test again.
 
 ## What we wanted to know
 

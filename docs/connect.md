@@ -38,7 +38,7 @@ One `state` binary works in three roles:
 
 ### Speed
 
-Measured on an M-series machine with everything on one host and Postgres 17.
+Measured before release 0.1.0 on an M-series machine with everything on one host and Postgres 17.
 
 | | |
 |---|---|
@@ -216,4 +216,4 @@ its log. After a crash or restart the edge first resends the remainder, and batc
 reused (they are idempotency keys in the cloud). This is checked by `demo/outbox_kill_test.sh`:
 the cloud is down, the edge accepts hooks, the edge is killed with SIGKILL, and after it comes
 back every step arrived exactly once. When the cloud cannot store a step or another server is taking over,
-it says so (503) and the edge keeps the step and sends it again. Hook latency did not change: 0.13 ms p50.
+it says so (503) and the edge keeps the step and sends it again.

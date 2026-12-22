@@ -78,7 +78,7 @@ A session that never looks over the agents is a worker like any other and gets n
 | `state_file` | One file across agents and branches: who edits it, who depends on it, its API, versions per branch, history. |
 | `state_branch` | One branch: who works on it, whether it looks safe to merge and why not, commits, what it misses from the base, what is not committed. |
 | `state_pause`, `state_resume` | Stop an agent from editing (enforced where it has hooks), or let it continue. |
-| `state_freeze` | Freeze files or folders (a trailing `*`) so no agent edits them, with an optional `ttl_s`. |
+| `state_freeze` | Freeze files or folders (a trailing `*`) so no agent edits them, for 4 hours unless `ttl_s` says otherwise (at most a day). |
 | `state_wake` | Start a quiet agent again with a message. Spends tokens. |
 | `state_watch` | Wait until something changes after a given version, up to 55 seconds, then report. Use it in a loop instead of polling. |
 

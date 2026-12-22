@@ -56,7 +56,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `git.rs` | worktrees, branches, commits, dirty files; `observe_write` with a base from persistent state, or from `HEAD` on first encounter |
 | `knowledge.rs` | recording, finding and announcing decisions and notes; what each session was already shown |
 | `memory.rs` | notes in the style of the Diane core: dedup, BM25, priorities (importance, confirmations, freshness, status) |
-| `hooks.rs` | Claude Code / Codex hook adapter (one JSON protocol), lock enforcement before writes (edit tools and the files a shell command visibly writes), lease renewal, briefing at session start, notification delivery |
+| `hooks.rs` | hook adapter (Claude Code's and Codex's JSON; Antigravity's and Grok Build's translated into it), lock enforcement before writes (edit tools and the files a shell command visibly writes), lease renewal, briefing at session start, notification delivery |
 | `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process (or to the subagent whose hook announced the call), and ends a session whose process is gone. The table is `processes.json` beside the log |
 | `handover.rs` | what the last session in a folder leaves to the next (goal, the human's words, plan, task, uncommitted files), and what a subagent hears when it starts |
 | `steps.rs` | whose work a change on disk is: when each session's commands ran, and what fits a file or a commit made then |
@@ -200,16 +200,13 @@ agent, which State encourages, or an OS sandbox.
 
 **Rust.** A hook runs on every tool call an agent makes, so process startup and latency matter.
 A native binary responds in milliseconds, Node in tens of milliseconds. The daemon keeps state in
-memory without GC pauses and uses a few megabytes. For an MVP, Rust is not overkill: thanks to the
-event model and the single writer, the code stays small (about 15k lines of Rust, tests
-included, plus the UI). Go would give similar speed but types the event schema more weakly. TypeScript is better for
+memory without GC pauses. Go would give similar speed but types the event schema more weakly. TypeScript is better for
 the UI but loses on the hot path.
 
 **SQLite + in-memory State instead of a "real" event store.** WAL with `synchronous=NORMAL`
 survives a process crash. On power loss the last transaction may be lost, which is acceptable for
-a coordination layer. Reads come from memory. Later the `Log` interface can be replaced with a
-distributed log (Postgres, FoundationDB, NATS JetStream) without changing the reactor, because the
-reactor is a pure function `(State, Index, Event) → [Body]`.
+a coordination layer. Reads come from memory. A server can keep the same log in Postgres instead:
+the reactor does not notice, because it is a pure function `(State, Index, Event) → [Body]`.
 
 **Derived events live in the log.** Notifications and conflicts are events too, so replay is
 deterministic, and the reactor does not run during replay. Cost: the log is a bit larger. Gain: a
@@ -218,7 +215,8 @@ complete history of "why agent X learned Y".
 **The code index is a derived cache outside the log.** It can be rebuilt from git, so it does not
 bloat the log. The base contract version used for comparison is stored in `State.files`
 (persistently); otherwise a daemon restart or a race between a hook and the scanner would lose
-changes (found by the advisor in review).
+changes.
+
 Python modules resolve from every folder above the importing file that is not a package, and its
 `src/`; Rust paths through `mod`, `use` and the crates of the Cargo workspace; TypeScript through
 tsconfig `paths` and workspace packages. An import keeps the names it takes, so a re-exporting
@@ -231,9 +229,9 @@ that declare what they take or a type it leads to (`New()` gives a `Store`, whos
 but about a change to its export surface or routes. A route path may be put together from
 several files: the router's (`GET /list`), those that mount it (`app.use('/api/users', users)`, a line
 `route MOUNT` of their surface), and the caller's client (`axios.create({ baseURL })`); the index joins them
-when it looks for callers. Regexes cover TS/JS (exports, interfaces,
-Express/Hono/Next routes, `fetch`/`axios`), Python (def/class, FastAPI/Flask, `requests`/`httpx`),
-Rust, and Go (public signatures). The next step is tree-sitter. LSP is overkill for this.
+when it looks for callers. Tree-sitter reads TypeScript and JavaScript (Express, Hono and Next
+routes, `fetch`, `axios`), Python (FastAPI, Flask, `requests`, `httpx`), Rust and Go. LSP is
+overkill for this.
 
 **Scanner on filesystem events.** `notify` (FSEvents on macOS, inotify on Linux) watches every
 worktree and its git directory: on Linux folder by folder, leaving out what git ignores, since a
@@ -252,8 +250,8 @@ removes its row, its files and its index entries, and what was open only because
 agents see, and no C build is needed. The cost is about 5–10 ms per process; the scanner runs in
 the background.
 
-**LLM via `claude -p`, not via an API key in the daemon.** The daemon needs no TLS stack and no key
-storage: it uses the already authorized CLI. Off by default (privacy by default). The transcript
+**LLM via `claude -p`, not via an API key in the daemon.** The daemon stores no key: it uses the
+already authorized CLI. Off by default (privacy by default). The transcript
 is truncated and passes through secret redaction, and the text itself is stored nowhere.
 
 **Agent identity** is a hash of the full `session_id` (Codex ids start with a timestamp, so the

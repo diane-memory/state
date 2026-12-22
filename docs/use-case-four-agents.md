@@ -71,7 +71,7 @@ A last review then made the page flat and quiet, turned the clues into one short
 
 1. Start State and wire your agents once: `state up` (see [Quickstart](quickstart.md)).
 2. Give every agent its own worktree and branch: `git worktree add ../app-chart -b feature-chart`.
-3. Write one shared contract and one short task per worktree. Name the file each agent owns, and ask it to record shared choices with `state_decide` and to lock files with `state_claim`.
+3. Write one shared contract and one short task per worktree. Name the file each agent owns, and ask it to record shared choices with `state_decide` and to say what it will change with `state_intend`.
 4. Start the agents. These headless runs worked well, each on the cheapest model:
 
 ```bash
@@ -82,7 +82,7 @@ grok-build agent -p --model grok-4.7-low --force --sandbox enabled --approve-mcp
 
 For Antigravity, open the folder in the app and send the same sentence.
 
-5. Follow along on the dashboard (`state open`, Agents tab), or ask your own assistant "what needs me?". Send changes back as new tasks.
+5. Follow along on the dashboard (`state open`, Agents page), or ask your own assistant "what needs me?". Send changes back as new tasks.
 6. If an agent stops halfway, release its locks with a reason, post the rest as a task, and tell the next agent to find it in State.
 
 ## In numbers

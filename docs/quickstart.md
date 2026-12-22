@@ -20,7 +20,7 @@ It does everything in one go and prints what it did:
   Claude Code, Codex, Antigravity and Grok Build (the editor previously called Cursor) get hooks and the MCP server
   `state`; your own Claude Code and Codex also get `state-operator`;
 - scans the repository (all its worktrees) and shows a few links it already understands, such as
-  `web/src/LoginForm.tsx → POST /api/auth/login → server/auth.ts`.
+  `web/src/LoginForm.tsx → /api/auth/login → server/auth.ts`.
 
 It only adds its own entries to agent configs (other hooks and MCP servers stay) and keeps a
 `.before-state` copy of each file the first time it changes it. Codex asks you once to approve the

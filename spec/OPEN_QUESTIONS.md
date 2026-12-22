@@ -2,7 +2,7 @@
 
 Places where what State did and what a protocol other servers implement should say parted ways.
 Q1, Q2 and Q4–Q17 are closed: State now does what the specification requires, each with a
-conformance check (see the commits "Qn closed" on this branch). One remains, decided.
+conformance check. One remains, decided.
 
 ## Q3. Reads are workspace-wide (decided)
 

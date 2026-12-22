@@ -99,7 +99,7 @@ commands to register your own agent as operator and Codex's MCP server.
 
 ### `state mcp KIND`
 
-The MCP server over stdio. `KIND` names the agent: `claude`, `codex`, `cursor` or any other word for
+The MCP server over stdio. `KIND` names the agent: `claude`, `codex`, `grok` or any other word for
 a working agent; `operator` for your own assistant acting as you; `supervisor` for an autonomous
 supervisor with its own identity. See [MCP reference](mcp.md).
 
@@ -110,7 +110,7 @@ codex mcp add state -- state mcp codex
 
 ### `state hook KIND` and `state-hook KIND`
 
-The hook command for Claude Code (`claude`) and Codex (`codex`): reads the hook payload on stdin and
+The hook command, for `claude`, `codex`, `antigravity` and `grok`: reads the hook payload on stdin and
 prints what the agent should see. `state install` uses `state-hook`, which starts in about a
 millisecond; both talk to `$STATE_URL` (default `http://127.0.0.1:7777`). With an `https://` URL,
 `state-hook` hands over to `state hook`. A daemon that is down or slow never blocks the agent.
@@ -136,7 +136,7 @@ Lists the workspaces on this server.
 ### `state cloud tokens WORKSPACE`, `state cloud revoke WORKSPACE ID|NAME`
 
 Lists a workspace's tokens (id, name, role, created, last used, expiry; never the token itself)
-and revokes one by id or name, at once. A token unused for `STATE_TOKEN_IDLE_DAYS` (default 90)
+and revokes one by id or name; a running server stops taking it within a minute. A token unused for `STATE_TOKEN_IDLE_DAYS` (default 90)
 stops working by itself.
 
 ## Inspecting
