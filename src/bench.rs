@@ -228,7 +228,7 @@ pub fn scale(files: usize, worktrees: usize, agents: usize, ops: usize) {
     println!("  -> {} events, {n} notifications, {c} conflicts", engine.version());
     {
         let t = Instant::now();
-        let a = crate::attention::attention(&engine);
+        let a = crate::attention::queue(&engine);
         println!("  attention: {} items in {:?}", a.len(), t.elapsed());
         let t = Instant::now();
         let im = engine.survey(|s| crate::impact::impact(&engine.index, s, &crate::view::display_labels(s)));

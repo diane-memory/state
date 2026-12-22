@@ -83,7 +83,7 @@ fn a_blocked_task_does_not_stay_with_an_agent_that_is_gone() {
     blocked(&a);
     let list = crate::backlog::list_text(&f.engine, &codex);
     assert!(list.contains("Marked blocked") && list.contains("needs the API key") && !list.split("Marked blocked").next().unwrap().contains(&a), "a blocked task is not listed as claimable: {list}");
-    assert!(crate::attention::attention(&f.engine).iter().any(|x| x["kind"] == "Blocked task" && x["detail"].as_str().unwrap().contains("needs the API key")), "the human reads why");
+    assert!(crate::attention::queue(&f.engine).iter().any(|x| x["kind"] == "Blocked task" && x["detail"].as_str().unwrap().contains("needs the API key")), "the human reads why");
     assert_eq!(rpc(&f, "task.claim", json!({"agent": codex, "id": a}))["claimed"], json!(false), "its agent is there");
     f.engine.commit(&claude, None, vec![Body::AgentState { agent: claude.clone(), status: "ended".into() }]).unwrap();
     let t = task(&f, &a);

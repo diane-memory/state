@@ -237,7 +237,7 @@ pub fn snapshot(engine: &Engine) -> Value {
         let mut memories: Vec<&Memory> = s.memories.values().filter(|m| m.status != "archived").collect();
         memories.sort_by_key(|m| (match m.status.as_str() { "stale" => 0, "active" => 1, _ => 2 }, std::cmp::Reverse(m.updated)));
         let labels = display_labels(s);
-        let att = crate::attention::queue(engine, s, &labels);
+        let att = crate::attention::queue_in(engine, s, &labels);
         json!({
             "version": s.version,
             "agents": agents,
@@ -277,7 +277,7 @@ pub fn agent_view(engine: &Engine, id: &str) -> Value {
     engine.survey(|s| {
         let Some(a) = s.agents.get(id) else { return json!({"error": "no such agent"}) };
         let labels = display_labels(s);
-        let attention: Vec<Value> = crate::attention::items(engine, s, &labels).into_iter().filter(|a| a["agents"].as_array().map(|x| x.iter().any(|v| v == id)).unwrap_or(false)).collect();
+        let attention: Vec<Value> = crate::attention::items_in(engine, s, &labels).into_iter().filter(|a| a["agents"].as_array().map(|x| x.iter().any(|v| v == id)).unwrap_or(false)).collect();
         let me = labels.get(id).cloned().unwrap_or(id.to_string());
         let mine: Vec<&Event> = evs.iter().filter(|e| crate::history::event_agent(e).as_deref() == Some(id) && !matches!(e.body, Body::Notified { .. } | Body::Acked { .. })).map(|e| e.as_ref()).collect();
         let timeline: Vec<Value> = mine.iter().take(60).map(|e| json!({"seq": e.seq, "ts": e.ts, "kind": e.body.kind(), "text": crate::history::describe(s, e)})).collect();

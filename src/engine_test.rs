@@ -427,7 +427,7 @@ fn a_log_of_weeks_takes() {
         ms("lock  what waits for an agent", &|| { e.read(|s| s.pending_for(&me).len()); });
         ms("lock  a step", &|| drop(e.commit(&me, None, vec![Body::Note { from: me.clone(), to: Some(me.clone()), text: "x".into() }])));
         ms("      the dashboard", &|| drop(crate::view::snapshot(&e)));
-        ms("      the queue", &|| drop(crate::attention::attention(&e)));
+        ms("      the queue", &|| drop(crate::attention::queue(&e)));
         ms("lock  a tick", &|| e.tick());
         ms("      a snapshot saved", &|| e.snapshot_now());
     }

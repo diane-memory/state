@@ -323,7 +323,7 @@ fn wait(engine: &Arc<Engine>, p: &Value) -> R {
         std::thread::sleep(Duration::from_millis(100));
     }
     let c = history::changes(engine, p)?;
-    Ok(json!({"version": engine.durable_seq(), "changes": c["changes"], "total": c["total"], "attention": crate::attention::attention(engine).len()}))
+    Ok(json!({"version": engine.durable_seq(), "changes": c["changes"], "total": c["total"], "attention": crate::attention::queue(engine).len()}))
 }
 
 /// What an operator seat has not heard yet (feed.rs): `mode` "all" when its human just wrote,
@@ -512,7 +512,7 @@ fn digest(engine: &Engine, p: &Value) -> R {
 fn attention(engine: &Engine, p: &Value) -> R {
     // `all`: what work that stopped left behind item by item, not one line per repository
     let all = p["all"] == true;
-    let items = if all { crate::attention::attention_items(engine) } else { crate::attention::attention(engine) };
+    let items = if all { crate::attention::all_items(engine) } else { crate::attention::queue(engine) };
     if ps(p, "format") == Some("text") {
         return Ok(json!({"text": crate::replies::attention(&items, all, &dashboard_url()), "count": items.len()}));
     }
