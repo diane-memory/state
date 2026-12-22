@@ -695,13 +695,14 @@ fn js_mount(n: Node, b: &[u8], decls: &HashMap<String, Node>, locals: &Locals, f
     let option = |o: &Node| named(*o).into_iter().find(|p| p.kind() == "pair" && field(*p, "key").is_some_and(|k| text(k, b) == "prefix")).and_then(|p| built_string(field(p, "value")?, b));
     let prefix = args.first().and_then(|a| built_string(*a, b)).or_else(|| args.iter().filter(|a| a.kind() == "object").find_map(option)).unwrap_or_default();
     for a in args {
-        // require('./users'), users.routes()
+        // require('./users'), users.routes(), usersRouter(db)
         if let Some(spec) = (a.kind() == "call_expression").then(|| js_required(a, b)).flatten() {
             let import = f.imports.iter().position(|i| i.from == Module::Js(spec.clone()));
             f.mounts.push(Mount { prefix: prefix.clone(), import, name: "*".into(), member: String::new() });
             continue;
         }
-        let a = if a.kind() == "call_expression" { field(a, "function").filter(|x| field(*x, "property").is_some_and(|p| text(p, b) == "routes")).and_then(|x| field(x, "object")).unwrap_or(a) } else { a };
+        let made = field(a, "function").filter(|_| a.kind() == "call_expression").unwrap_or(a);
+        let a = field(made, "object").filter(|_| field(made, "property").is_some_and(|p| text(p, b) == "routes")).unwrap_or(made);
         let (name, member) = match a.kind() {
             "identifier" => (text(a, b), ""),
             "member_expression" => (field(a, "object").map(|o| text(o, b)).unwrap_or(""), field(a, "property").map(|p| text(p, b)).unwrap_or("")),

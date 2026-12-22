@@ -2125,7 +2125,9 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         let files = [
             ("server/app.ts", "import express from 'express';\nimport { v1 } from './v1';\nimport { auth } from './auth';\nconst app = express();\napp.use('/api', auth, v1);\nconst own = express.Router();\nown.get('/', h);\napp.use('/own', own);\n"),
             ("server/auth.ts", "export function auth(req, res, next) {}\n"),
-            ("server/v1/index.ts", "import { Router } from 'express';\nimport users from './users';\nexport const v1 = Router();\nv1.use('/users', users);\nv1.use('/orders', require('./orders'));\n"),
+            ("server/v1/index.ts", "import { Router } from 'express';\nimport users from './users';\nimport { cartsRouter } from './carts';\nexport const v1 = Router();\nv1.use('/users', users);\nv1.use('/orders', require('./orders'));\nv1.use('/carts', cartsRouter(db));\n"),
+            ("server/v1/carts.ts", "import { Router } from 'express';\nexport function cartsRouter(db) {\n  const router = Router();\n  router.get('/:id', h);\n  return router;\n}\n"),
+            ("web/cart.ts", "fetch(`/api/carts/${id}`);\n"),
             ("server/v1/users.ts", "import { Router } from 'express';\nconst router = Router();\nrouter.get('/', h);\nrouter.get('/:id', h);\nexport default router;\n"),
             ("server/v1/orders.js", "const router = require('express').Router();\nrouter.get('/:id', h);\nmodule.exports = router;\n"),
             ("web/http.ts", "import axios from 'axios';\nexport const http = axios.create({ baseURL: process.env.API || 'http://localhost/api' });\n"),
@@ -2139,8 +2141,9 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         assert_eq!(of("server/v1/users.ts", "route GET /"), ["calls /api/users web/list.ts"]);
         assert_eq!(of("server/v1/users.ts", "route GET /*"), ["calls /api/users/* web/one.ts"]);
         assert_eq!(of("server/v1/orders.js", "route GET /*"), ["calls /api/orders/* web/order.ts"]);
+        assert_eq!(of("server/v1/carts.ts", "route GET /*"), ["calls /api/carts/* web/cart.ts"], "a function makes the router");
         assert_eq!(of("server/v1/index.ts", "route MOUNT /users/** = default from server/v1/users.ts"), ["calls /api/users web/list.ts", "calls /api/users/* web/one.ts"]);
-        assert_eq!(of("server/app.ts", "route MOUNT /api/** = v1 from server/v1/index.ts").len(), 3);
+        assert_eq!(of("server/app.ts", "route MOUNT /api/** = v1 from server/v1/index.ts").len(), 4);
         assert_eq!(of("server/app.ts", "route MOUNT /api/** = auth from server/auth.ts"), Vec::<String>::new());
         assert_eq!(of("server/app.ts", "route MOUNT /own/** = own from server/app.ts"), ["calls /own web/own.ts"]);
         assert_eq!(links(idx.dependencies("file:shop/web/one.ts")), ["calls /api/users/* server/v1/users.ts"]);
