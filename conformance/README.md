@@ -78,11 +78,11 @@ event schema.
 | Locks (§4, guarantee 2) | eight agents racing for one resource, overlapping patterns, all or nothing, families and subagents, shared and exclusive, code files advisory and serial files binding, release, `claim_blocked`, leases and their clamps, operator claims, freezes, lock lost and lock free, the overlap relation over every pair of a pattern set, random concurrent claims and releases checked at every step of the log, renewals only while live, expiry | both |
 | Methods | intentions, tasks (incl. a race of eight for one task), decisions, memory, edges, notes, notifications, conflicts, pause, secret redaction, caller resolution | both |
 | Hooks (§9) | agent ids, subagents, session life, always an answer, the key guard, delivery acknowledged once, edits refused under a binding claim | both; edits need `--shared-fs` |
-| Who hears of a change (guarantee 3) | ten sessions around one file: exactly the dependent's editor, the reader, the planner and the claim holder are told; not the author, its subagent, an ended reader or unrelated ones; a follow-up edit tells nobody again; a later reader is told once | local with `--shared-fs` |
+| Who hears of a change (guarantee 3) | a dozen sessions around one file: exactly the dependent's editor and reader, the reader in the author's copy, the planner and the claim holder are told; not the author, its subagent, an ended reader or unrelated ones; a follow-up that asks nothing is told to nobody, one that asks more once; a later reader is told once | local with `--shared-fs` |
 | MCP, edges (§8, §10) | handshake, tools, tool calls (an agent is not routed to operator methods), notifications; an edge speaks only for its machine | cloud |
 
-On State at this commit, 127 of the 130 requirements pass in at least one profile (local: 100
-pass, 29 skip as cloud-only; cloud: 114 pass, 15 skip as local-only). Not covered:
+On State every requirement passes in at least one profile (the other skips what is not its own),
+except three that are not covered:
 
 - **HOOK-2** (the hook command never blocks the agent): a property of the command an agent's
   tool runs, not of the server; State's `state-hook` is tested in its own crate.
