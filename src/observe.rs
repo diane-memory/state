@@ -1,12 +1,12 @@
 //! What an agent read and wrote, and what a scan found changed, as events: a touch, a change of the
 //! file's contract against what the log last knew of it, a verdict on a conflict it is part of.
 
+use crate::credit::worktree_agent;
 use crate::engine::{Engine, READ_DEDUP, WRITE_DEDUP};
 use crate::git::{base_branch, git, git_busy, head_moves, GitInfo};
-use crate::credit::worktree_agent;
 use crate::index::{self, file_res, FileInfo};
 use crate::model::*;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
@@ -73,98 +73,39 @@ pub fn unsee(engine: &Engine, info: &GitInfo, seen: Held) {
     }
 }
 
+// ---------------------------------------------------------------- the first look at a worktree
+
 /// First sight of a worktree: index every tracked code file. Serialized by a lock so
 /// a concurrent observer never sees a half-built index. Returns contract changes that happened
 /// while nobody was watching (the persisted baseline disagrees with the files on disk).
 pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
-    if engine.index.read().unwrap().scanned.contains(&info.toplevel) {
+    let scanned = || engine.index.read().unwrap().scanned.contains(&info.toplevel);
+    if engine.remote || info.root.is_empty() || scanned() {
         return vec![];
     }
     let _guard = engine.scan_lock.lock().unwrap();
-    if engine.index.read().unwrap().scanned.contains(&info.toplevel) {
+    if scanned() {
         return vec![];
     }
-    let (t0, began) = (std::time::Instant::now(), std::time::SystemTime::now());
-    // The baseline is what is committed (HEAD): a file already modified when we first look must
-    // still count as changed, and an untracked file as new. `ls-files -s` gives each tracked
-    // file's blob id, so a version already analysed for another worktree is reused, not re-parsed.
-    if engine.remote || info.root.is_empty() {
-        return vec![];
-    }
-    let listing = git(&info.root, &["ls-files", "-s"]).unwrap_or_default();
-    let modified: HashSet<String> = git(&info.root, &["diff", "--name-only", "HEAD"]).unwrap_or_default().lines().map(|l| l.to_string()).collect();
-    let root = Path::new(&info.root);
-    let exists = |r: &str| root.join(r).is_file();
-    // edited while this runs, after git looked
-    let late = |r: &str| std::fs::metadata(root.join(r)).and_then(|m| m.modified()).is_ok_and(|t| t >= began);
-    // tsconfig paths, workspace packages and crates, read once for this scan
-    let js = index::Configs::new(root);
-    let mut batch: Vec<(String, String, Arc<FileInfo>)> = Vec::new();
-    let mut fresh: Vec<(String, Arc<FileInfo>)> = Vec::new();
-    let mut todo: Vec<(String, String, String)> = Vec::new();
-    for line in listing.lines() {
-        let Some((meta, rel)) = line.split_once('\t') else { continue };
-        if !index::is_code(rel) {
-            continue;
-        }
-        let blob = meta.split_whitespace().nth(1).unwrap_or("");
-        let res = file_res(&info.repo, rel);
-        let key = format!("{res}@{blob}");
-        let cached = engine.index.read().unwrap().blobs.get(&key).cloned();
-        match cached {
-            Some(a) => batch.push((rel.to_string(), res, a)),
-            None => todo.push((rel.to_string(), res, key)),
-        }
-    }
-    // parse what is new on every core; reading HEAD blobs stays serial (one git process each)
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
-    let chunk = todo.len().div_ceil(threads).max(1);
-    let parsed: Vec<(String, String, String, Arc<FileInfo>)> = std::thread::scope(|sc| {
-        let handles: Vec<_> = todo
-            .chunks(chunk)
-            .map(|part| {
-                let exists = &exists;
-                let js = &js;
-                let (modified, late) = (&modified, &late);
-                sc.spawn(move || {
-                    part.iter()
-                        .filter_map(|(rel, res, key)| {
-                            let read = if modified.contains(rel) { None } else { std::fs::read_to_string(root.join(rel)).ok().filter(|_| !late(rel)) };
-                            let content = read.or_else(|| git(&info.root, &["show", &format!("HEAD:{rel}")]))?;
-                            Some((rel.clone(), res.clone(), key.clone(), Arc::new(index::analyze(rel, &content, exists, Some(js)))))
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-    });
-    for (rel, res, key, a) in parsed {
-        // (what is staged, or was committed meanwhile, has another blob than the text that was read)
-        if !modified.contains(&rel) && !late(&rel) {
-            fresh.push((key, a.clone()));
-        }
-        batch.push((rel, res, a));
-    }
-    let baseline: HashMap<String, FileVer> = engine.read(|s| {
-        s.files.iter().filter_map(|(r, m)| m.get(&info.toplevel).filter(|f| !f.exports.is_empty()).map(|f| (r.clone(), f.clone()))).collect()
-    });
+    let t0 = std::time::Instant::now();
+    let files = committed_files(engine, info);
     let agent = worktree_agent(engine, &info.toplevel);
-    let mut out = Vec::new();
+    // (of a file with edits, this is the committed version: the scan looks at what is there)
+    let missed = engine.read(|s| {
+        let changed = |f: &Committed| {
+            let base = s.files.get(&f.res)?.get(&info.toplevel).filter(|b| !b.exports.is_empty())?;
+            let other = base.contract != f.said.contract && index::comparable(&base.contract, &f.said.contract);
+            other.then(|| contract_body(agent.as_deref(), &f.res, &info.toplevel, &base.exports.iter().cloned().collect(), &f.said))
+        };
+        files.iter().filter(|f| !f.edited && !is_test(&f.res)).filter_map(changed).collect()
+    });
     {
         let mut idx = engine.index.write().unwrap();
-        for (k, a) in fresh {
-            idx.blobs.insert(k, a);
-        }
-        for (rel, res, fi) in batch {
-            // (of a file with edits, this is the committed version: the scan looks at what is there)
-            if let Some(base) = baseline.get(&res).filter(|_| !modified.contains(&rel)) {
-                if !is_test(&res) && base.contract != fi.contract && crate::index::comparable(&base.contract, &fi.contract) {
-                    let old: BTreeSet<String> = base.exports.iter().cloned().collect();
-                    out.push(contract_body(agent.as_deref(), &res, &info.toplevel, &old, &fi));
-                }
+        for f in files {
+            if let Some(blob) = f.blob {
+                idx.blobs.insert(blob, f.said.clone());
             }
-            idx.put(res, &info.toplevel, fi);
+            idx.put(f.res, &info.toplevel, f.said);
         }
         idx.scanned.insert(info.toplevel.clone());
         idx.scan_ms.insert(info.toplevel.clone(), t0.elapsed().as_millis());
@@ -174,8 +115,65 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
     if let Some(f) = engine.follower.lock().unwrap().clone() {
         f.announce(info);
     }
+    missed
+}
+
+/// A tracked code file as it is committed.
+struct Committed {
+    res: String,
+    /// it has changes that are not committed
+    edited: bool,
+    said: Arc<FileInfo>,
+    /// its key in `Index::blobs`, when it was parsed just now
+    blob: Option<String>,
+}
+
+/// Every code file of a worktree at HEAD: a file already modified when we first look must still
+/// count as changed, and an untracked file as new. `ls-files -s` gives each tracked file's blob id,
+/// so a version already analysed for another worktree is reused, not parsed again.
+fn committed_files(engine: &Engine, info: &GitInfo) -> Vec<Committed> {
+    let began = std::time::SystemTime::now();
+    let root = Path::new(&info.root);
+    let mut out: Vec<Committed> = Vec::new();
+    let mut todo: Vec<(&str, String, String)> = Vec::new();
+    let listing = git(&info.root, &["ls-files", "-s"]).unwrap_or_default();
+    let edits = git(&info.root, &["diff", "--name-only", "HEAD"]).unwrap_or_default();
+    let edits: HashSet<&str> = edits.lines().collect();
+    for line in listing.lines() {
+        let Some((meta, rel)) = line.split_once('\t').filter(|(_, rel)| index::is_code(rel)) else { continue };
+        let res = file_res(&info.repo, rel);
+        let blob = format!("{res}@{}", meta.split_whitespace().nth(1).unwrap_or(""));
+        let known = engine.index.read().unwrap().blobs.get(&blob).cloned();
+        match known {
+            Some(said) => out.push(Committed { res, edited: edits.contains(rel), said, blob: None }),
+            None => todo.push((rel, res, blob)),
+        }
+    }
+    let exists = |r: &str| root.join(r).is_file();
+    // tsconfig paths, workspace packages and crates, read once for this scan
+    let cfg = index::Configs::new(root);
+    // edited while this runs, after git looked
+    let late = |r: &str| std::fs::metadata(root.join(r)).and_then(|m| m.modified()).is_ok_and(|t| t >= began);
+    let read = |(rel, res, blob): &(&str, String, String)| {
+        let edited = edits.contains(rel);
+        let on_disk = if edited { None } else { std::fs::read_to_string(root.join(rel)).ok().filter(|_| !late(rel)) };
+        let text = on_disk.or_else(|| git(&info.root, &["show", &format!("HEAD:{rel}")]))?;
+        let said = Arc::new(index::analyze(rel, &text, &exists, Some(&cfg)));
+        // (what is staged, or was committed meanwhile, has another blob than the text that was read)
+        let blob = Some(blob.clone()).filter(|_| !edited && !late(rel));
+        Some(Committed { res: res.clone(), edited, said, blob })
+    };
+    // parse what is new on every core
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    let work = |part: &[(&str, String, String)]| part.iter().filter_map(read).collect::<Vec<_>>();
+    std::thread::scope(|sc| {
+        let parts: Vec<_> = todo.chunks(todo.len().div_ceil(threads).max(1)).map(|part| sc.spawn(|| work(part))).collect();
+        out.extend(parts.into_iter().flat_map(|p| p.join().unwrap_or_default()));
+    });
     out
 }
+
+// ---------------------------------------------------------------- what a file was, and what it is
 
 /// On an edge: what this machine sent but the replica may not show yet.
 pub fn overlay(engine: &Engine, agent: &str, action: &str, res: &str) -> Ms {
@@ -193,16 +191,33 @@ fn aligned(old: &BTreeSet<String>, new: &BTreeSet<String>) -> BTreeSet<String> {
 }
 
 fn contract_body(agent: Option<&str>, res: &str, wt: &str, old: &BTreeSet<String>, new: &FileInfo) -> Body {
-    let new = &FileInfo { exports: aligned(old, &new.exports), ..new.clone() };
+    let exports = aligned(old, &new.exports);
     Body::ContractChanged {
         agent: agent.map(|a| a.to_string()),
         resource: res.to_string(),
         worktree: Some(wt.to_string()),
-        removed: old.difference(&new.exports).cloned().collect(),
-        added: new.exports.difference(old).cloned().collect(),
+        removed: old.difference(&exports).cloned().collect(),
+        added: exports.difference(old).cloned().collect(),
         contract: new.contract.clone(),
-        exports: new.exports.iter().cloned().collect(),
+        exports: exports.into_iter().collect(),
     }
+}
+
+/// `agent` did this to a file, which is now as `file` says.
+pub fn touched(agent: &str, res: &str, info: &GitInfo, action: &str, file: Option<&FileInfo>, via: &str) -> Body {
+    Body::Touched { agent: agent.to_string(), resource: res.to_string(), action: action.to_string(), worktree: Some(info.toplevel.clone()), file: file.map(filever), via: via.to_string() }
+}
+
+fn filever(f: &FileInfo) -> FileVer {
+    FileVer { hash: f.hash.clone(), contract: f.contract.clone(), exports: f.exports.iter().cloned().collect() }
+}
+
+/// What a text says that is to be the file `rel`; only its hash when it is no code.
+pub fn analyze_text(root: &Path, rel: &str, text: &str) -> FileInfo {
+    if !index::is_code(rel) {
+        return FileInfo { hash: index::hash_hex(text.as_bytes()), ..Default::default() };
+    }
+    index::analyze(rel, text, &|r| root.join(r).is_file(), None)
 }
 
 fn analyze_any(root: &Path, rel: &str) -> Option<FileInfo> {
@@ -218,9 +233,83 @@ fn analyze_any(root: &Path, rel: &str) -> Option<FileInfo> {
     Some(FileInfo { hash: index::hash_hex(&data), ..Default::default() })
 }
 
-pub fn filever(f: &FileInfo) -> FileVer {
-    FileVer { hash: f.hash.clone(), contract: f.contract.clone(), exports: f.exports.iter().cloned().collect() }
+/// On an edge: the cloud's index learns of this file, too.
+fn ship(engine: &Engine, info: &GitInfo, rel: &str, now: Option<&FileInfo>) {
+    if let Some(f) = engine.follower.lock().unwrap().clone() {
+        f.index_delta(crate::edge::IndexDelta { wt: info.toplevel.clone(), repo: info.repo.clone(), rel: rel.to_string(), info: now.cloned() });
+    }
 }
+
+/// Reads a file again into the index: what it says now (None: it is gone), and what the index had.
+/// None at all when it is there and cannot be read, or is too big to look at: that is not deleted.
+fn reread(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> Option<(Option<Arc<FileInfo>>, Option<Arc<FileInfo>>)> {
+    let root = Path::new(&info.root);
+    let mut new = analyze_any(root, rel);
+    if new.is_none() && root.join(rel).is_file() {
+        return None;
+    }
+    // half-written, or half-merged with conflict markers in it: an export that cannot be read is
+    // not one removed, so the file keeps what it last was (after a restart only the log knows)
+    // until it parses again
+    let whole = |f: &&FileVer| !f.exports.is_empty() && !f.exports.iter().any(|l| index::withheld(l));
+    let logged = new.as_ref().filter(|n| n.broken).and_then(|_| engine.read(|s| s.files.get(res)?.get(&info.toplevel).filter(whole).cloned()));
+    let mut idx = engine.index.write().unwrap();
+    if let (Some(n), Some(o)) = (new.as_mut().filter(|n| n.broken), idx.get(res, &info.toplevel).filter(|o| !o.broken)) {
+        let (contract, exports) = logged.map(|f| (f.contract, f.exports.into_iter().collect())).unwrap_or_else(|| (o.contract.clone(), o.exports.clone()));
+        if !exports.is_subset(&n.exports) {
+            *n = FileInfo { hash: std::mem::take(&mut n.hash), contract, exports, ..o.clone() };
+        }
+    }
+    let new = new.map(Arc::new);
+    let old = match &new {
+        Some(n) => idx.put(res.to_string(), &info.toplevel, n.clone()),
+        None => idx.remove(res, &info.toplevel),
+    };
+    drop(idx);
+    if old.as_ref().map(|o| &o.hash) != new.as_ref().map(|n| &n.hash) {
+        ship(engine, info, rel, new.as_deref());
+    }
+    Some((new, old))
+}
+
+/// A file that was imported before it was there: whoever did depends on it from now on.
+fn link_waiting(engine: &Engine, info: &GitInfo, res: &str) {
+    let waiting = engine.index.read().unwrap().waiting_for(res, &info.toplevel);
+    // (a hundred: `utils` or `types` may be missing in every file, and a hook waits for this)
+    for rel in waiting.into_iter().take(100) {
+        let Some(again) = index::analyze_path(Path::new(&info.root), &rel).filter(|f| !f.broken).map(Arc::new) else { continue };
+        {
+            let mut idx = engine.index.write().unwrap();
+            let importer = file_res(&info.repo, &rel);
+            if idx.get(&importer, &info.toplevel).is_none_or(|f| f.hash != again.hash) {
+                continue; // it changed too, which is looked at on its own
+            }
+            idx.put(importer, &info.toplevel, again.clone());
+        }
+        ship(engine, info, &rel, Some(&again));
+    }
+}
+
+/// What a file was before: as the log last recorded it for this worktree, else as the index had it.
+struct Before {
+    hash: Option<String>,
+    contract: Option<String>,
+    exports: BTreeSet<String>,
+}
+
+impl Before {
+    fn of(logged: Option<&FileVer>, indexed: Option<&FileInfo>) -> Before {
+        let hash = logged.map(|b| &b.hash).or(indexed.map(|o| &o.hash)).cloned();
+        let (contract, exports) = match (logged.filter(|b| b.contract.is_some() || !b.exports.is_empty()), indexed) {
+            (Some(b), _) => (b.contract.clone(), b.exports.iter().cloned().collect()),
+            (None, Some(o)) => (o.contract.clone(), o.exports.clone()),
+            (None, None) => (None, BTreeSet::new()),
+        };
+        Before { hash, contract, exports }
+    }
+}
+
+// ---------------------------------------------------------------- writes and reads
 
 /// A file may have changed in a worktree: re-index it and return the coordination events that
 /// change implies (a deduplicated touch, a contract change). The contract baseline is the
@@ -232,246 +321,101 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     }
     let mut out = index_worktree(engine, info);
     let res = file_res(&info.repo, rel);
-    let root = Path::new(&info.root);
-    let mut new = analyze_any(root, rel);
-    if new.is_none() && root.join(rel).is_file() {
-        return out; // it is there and cannot be read (or is too big to look at): not deleted
+    let Some((new, indexed)) = reread(engine, info, rel, &res) else { return out };
+    if indexed.is_none() && new.is_some() {
+        link_waiting(engine, info, &res);
     }
-    // half-written, or half-merged with conflict markers in it: an export that cannot be read is
-    // not one removed, so the file keeps what it last was (after a restart only the log knows)
-    // until it parses again
-    let broken = new.as_ref().is_some_and(|n| n.broken);
-    let logged = broken.then(|| engine.read(|s| s.files.get(&res)?.get(&info.toplevel).filter(|f| !f.exports.is_empty() && !f.exports.iter().any(|l| index::withheld(l))).cloned())).flatten();
-    let old_idx = {
-        let mut idx = engine.index.write().unwrap();
-        if let (true, Some(n), Some(o)) = (broken, &mut new, idx.get(&res, &info.toplevel).filter(|o| !o.broken)) {
-            let (contract, exports) = logged.map(|f| (f.contract, f.exports.into_iter().collect())).unwrap_or_else(|| (o.contract.clone(), o.exports.clone()));
-            if !exports.is_subset(&n.exports) {
-                *n = FileInfo { hash: n.hash.clone(), contract, exports, ..o.clone() };
-            }
-        }
-        match &new {
-            Some(n) => idx.put(res.clone(), &info.toplevel, Arc::new(n.clone())),
-            None => idx.remove(&res, &info.toplevel),
-        }
-    };
-    let changed_on_disk = old_idx.as_ref().map(|o| Some(&o.hash) != new.as_ref().map(|n| &n.hash)).unwrap_or(new.is_some());
-    if changed_on_disk {
-        if let Some(f) = engine.follower.lock().unwrap().clone() {
-            f.index_delta(crate::edge::IndexDelta { wt: info.toplevel.clone(), repo: info.repo.clone(), rel: rel.to_string(), info: new.clone() });
-        }
-    }
-    // a file that was imported before it was there: whoever did depends on it from now on
-    if old_idx.is_none() && new.is_some() {
-        let waiting = engine.index.read().unwrap().waiting_for(&res, &info.toplevel);
-        // (a hundred: `utils` or `types` may be missing in every file, and a hook waits for this)
-        for rel in waiting.into_iter().take(100) {
-            let Some(again) = index::analyze_path(root, &rel).filter(|f| !f.broken) else { continue };
-            {
-                let mut idx = engine.index.write().unwrap();
-                let importer = file_res(&info.repo, &rel);
-                if idx.get(&importer, &info.toplevel).is_none_or(|f| f.hash != again.hash) {
-                    continue; // it changed too, which is looked at on its own
-                }
-                idx.put(importer, &info.toplevel, Arc::new(again.clone()));
-            }
-            if let Some(f) = engine.follower.lock().unwrap().clone() {
-                f.index_delta(crate::edge::IndexDelta { wt: info.toplevel.clone(), repo: info.repo.clone(), rel, info: Some(again) });
-            }
-        }
-    }
-    let (base, recent, contested, shared) = engine.read(|s| {
-        let base = s.files.get(&res).and_then(|m| m.get(&info.toplevel)).cloned();
-        let recent = agent.and_then(|a| s.touches.get(&res).and_then(|m| m.get(a)).map(|t| t.last_write)).unwrap_or(0).max(overlay(engine, agent.unwrap_or(""), "write", &res));
-        let contested = s.conflicts.values().any(|c| c.status == "open" && c.resources.contains(&res));
-        // someone else has this file too: every write matters for whether the copies still match
-        let shared = s.touches.get(&res).map(|m| m.iter().any(|(o, t)| Some(o.as_str()) != agent && t.last_write > 0)).unwrap_or(false);
-        (base, recent, contested, shared)
-    });
-    // baseline: what the log last recorded for this worktree, else what the index had
-    let old_hash = base.as_ref().map(|b| b.hash.clone()).or_else(|| old_idx.as_ref().map(|o| o.hash.clone()));
-    let (old_contract, old_exports): (Option<String>, BTreeSet<String>) = match (&base, &old_idx) {
-        (Some(b), _) if b.contract.is_some() || !b.exports.is_empty() => (b.contract.clone(), b.exports.iter().cloned().collect()),
-        (_, Some(o)) => (o.contract.clone(), o.exports.clone()),
-        (Some(b), None) => (b.contract.clone(), BTreeSet::new()),
-        (None, None) => (None, BTreeSet::new()),
-    };
-    let existed = old_hash.is_some();
-    let unchanged = match (&old_hash, &new) {
-        (Some(h), Some(n)) => *h == n.hash,
-        (None, None) => true,
-        _ => false,
-    };
-    if unchanged {
+    let logged = engine.read(|s| s.files.get(&res)?.get(&info.toplevel).cloned());
+    let before = Before::of(logged.as_ref(), indexed.as_deref());
+    if before.hash.as_ref() == new.as_ref().map(|n| &n.hash) {
         return out;
     }
-    let new_contract = new.as_ref().and_then(|n| n.contract.clone());
-    // nothing builds on the names in a test file (shared helpers have other names)
-    // (a file that a change here deleted or emptied, and that is written again, had one)
-    let had_api = old_contract.is_some() || existed && engine.read(|s| s.changes_of(&res).any(|c| c.worktree.as_deref() == Some(info.toplevel.as_str()) && !c.removed.is_empty()));
-    let contract_changed = !is_test(rel) && existed && had_api && old_contract != new_contract && crate::index::comparable(&old_contract, &new_contract);
     if via == "sync" {
         // the new baseline, contract included, without a contract-change notice: whoever made
         // the change was reported when they made it
-        if let Some(agent) = agent {
-            out.push(Body::Touched { agent: agent.to_string(), resource: res.clone(), action: if new.is_none() { "delete".into() } else { "write".into() }, worktree: Some(info.toplevel.clone()), file: new.as_ref().map(filever), via: via.into() });
-        }
-        // but a change that was made here and is gone (checkout --, reset --hard, a revert pulled
-        // in) is over; one made on another branch than the one checked out now is still there, and
-        // one that was stashed is set aside
+        out.extend(agent.map(|a| touched(a, &res, info, if new.is_none() { "delete" } else { "write" }, new.as_deref(), via)));
         if let Some(n) = new.as_ref().filter(|_| !is_test(rel)) {
-            let gone: Vec<Body> = engine.read(|s| {
-                let here = |c: &&crate::model::ContractChange| c.worktree.as_deref() == Some(info.toplevel.as_str()) && ["", info.branch.as_str()].contains(&crate::reactor::branch_now(s, &res, c).as_str());
-                s.changes_of(&res)
-                    .filter(here)
-                    .filter_map(|c| {
-                        let (removed, added) = c.undone_by(&aligned(&c.removed.iter().chain(&c.added).cloned().collect(), &n.exports));
-                        (!removed.is_empty() || !added.is_empty()).then(|| Body::ContractChanged { agent: c.agent.clone(), resource: res.clone(), worktree: c.worktree.clone(), removed, added, contract: n.contract.clone(), exports: aligned(&old_exports, &n.exports).into_iter().collect() })
-                    })
-                    .collect()
-            });
-            // (the index saw the last edits of a body, the log may not have them)
-            let was = [old_hash.as_deref(), old_idx.as_ref().map(|o| o.hash.as_str())];
-            let stashed = || git(&info.root, &["show", &format!("refs/stash:{rel}")]).is_some_and(|t| was.contains(&Some(index::hash_hex(t.as_bytes()).as_str())));
-            if !gone.is_empty() && !stashed() {
-                out.extend(gone);
+            out.extend(taken_back(engine, info, rel, &res, n, &before, indexed.as_deref()));
+        }
+    } else {
+        let changed = contract_changed(engine, info, &res, &before, new.as_deref());
+        if let Some(agent) = agent {
+            if new.is_some() && logged.is_some() && !changed && said_already(engine, agent, &res) {
+                engine.metrics.coalesced.fetch_add(1, Relaxed);
+            } else {
+                let action = if new.is_none() { "delete" } else if migration(&res).is_some() && on_base(engine, info, rel) { "edit" } else { "write" };
+                out.push(touched(agent, &res, info, action, new.as_deref(), via));
             }
         }
-        out.extend(check_dependents(engine, info, &res));
-        return out;
-    }
-    if let Some(agent) = agent {
-        // (it may use now what others changed in a file it builds on: that is looked at with the edit)
-        let builds_on_a_change = || {
-            let on = engine.index.read().unwrap().dependencies(&res);
-            engine.read(|s| on.iter().any(|d| s.contract_changes.contains_key(&d.resource)))
-        };
-        if now_ms() - recent < WRITE_DEDUP && !contract_changed && new.is_some() && !contested && !shared && base.is_some() && !builds_on_a_change() {
-            engine.metrics.coalesced.fetch_add(1, Relaxed);
-        } else {
-            out.push(Body::Touched {
-                agent: agent.to_string(),
-                resource: res.clone(),
-                action: if new.is_none() { "delete" } else if crate::model::migration(&res).is_some() && on_base(engine, info, rel) { "edit" } else { "write" }.into(),
-                worktree: Some(info.toplevel.clone()),
-                file: new.as_ref().map(filever),
-                via: via.into(),
-            });
+        if changed {
+            out.extend(contract_change(engine, agent, info, &res, &before.exports, &new.unwrap_or_default()));
         }
     }
-    let mut change = None;
-    if contract_changed {
-        let n = new.unwrap_or_default();
-        let now_exports = aligned(&old_exports, &n.exports);
-        if old_exports.difference(&now_exports).next().is_some() || now_exports.difference(&old_exports).next().is_some() || new_contract.is_none() {
-            let mut body = contract_body(agent, &res, &info.toplevel, &old_exports, &n);
-            if let Body::ContractChanged { removed, added, .. } = &mut body {
-                // in the middle of a merge or a rebase the file also takes in what others changed
-                if git_busy(&info.root) {
-                    engine.read(|s| {
-                        let others = |c: &&crate::model::ContractChange| c.agent.as_deref() != agent;
-                        removed.retain(|l| !s.changes_of(&res).filter(others).any(|c| c.removed.contains(l)));
-                        added.retain(|l| !s.files.get(&res).map(|m| m.iter().any(|(w, f)| *w != info.toplevel && f.exports.contains(l))).unwrap_or(false));
-                    });
-                }
-            }
-            change = Some(body).filter(|b| !matches!(b, Body::ContractChanged { removed, added, .. } if removed.is_empty() && added.is_empty()));
-        }
-    }
-    let checked = check_dependents(engine, info, &res);
-    out.extend(change);
-    out.extend(checked);
+    out.extend(check_dependents(engine, info, &res));
     out
 }
 
-/// Whether a file holds tests, by its name: test_x.py, x_test.go, x.test.ts, x.spec.ts.
-fn is_test(rel: &str) -> bool {
-    let name = rel.rsplit('/').next().unwrap_or(rel);
-    let stem = name.split('.').next().unwrap_or(name);
-    stem.starts_with("test_") || stem.ends_with("_test") || name.contains(".test.") || name.contains(".spec.")
-}
-
-/// This file is one side of open dependency conflicts in this worktree: check the text of the
-/// dependent file against each contract change and log the verdict (only when it changed since the
-/// last check).
-fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
-    use crate::contracts::{asks, check, names, Uses};
-    type Open = (String, String, Vec<String>, ContractChange, Option<BTreeSet<String>>, Option<String>);
-    let open: Vec<Open> = engine.read(|s| {
-        s.conflicts
-            .values()
-            .filter(|c| c.status == "open" && c.kind == "dependency" && c.resources.len() == 2 && c.resources.iter().any(|r| r == res))
-            .filter_map(|c| {
-                let agent = c.agents.get(1)?.clone();
-                // the dependent agent's copy is the one that matters
-                if s.agents.get(&agent).and_then(|a| a.worktree.as_deref()) != Some(info.toplevel.as_str()) {
-                    return None;
-                }
-                let cc = s.changes_of(&c.resources[0]).find(|cc| cc.agent == c.agents.first().cloned())?;
-                Some((c.id.clone(), agent, c.resources.clone(), cc.clone(), crate::reactor::changed_copy(s, &c.resources[0], cc), c.check.clone()))
-            })
-            .collect()
+/// Whether another write of this file by this agent tells nobody anything: it wrote it just now, no
+/// copy of someone else has to be compared with it, and it builds on nothing that others changed
+/// (which it may use since this edit).
+fn said_already(engine: &Engine, agent: &str, res: &str) -> bool {
+    let (last, matters) = engine.read(|s| {
+        let touches = s.touches.get(res);
+        let contested = s.conflicts.values().any(|c| c.status == "open" && c.resources.iter().any(|r| r == res));
+        let shared = touches.is_some_and(|m| m.iter().any(|(o, t)| o != agent && t.last_write > 0));
+        (touches.and_then(|m| m.get(agent)).map(|t| t.last_write).unwrap_or(0), contested || shared)
     });
-    let mut out = Vec::new();
-    for (id, agent, sides, mut cc, now, last) in open {
-        let (changed, dep) = (&sides[0], &sides[1]);
-        let rel = |r: &str| r.strip_prefix(&file_res(&info.repo, "")).unwrap_or(r).to_string();
-        let source = rel(changed);
-        // what the change is by now: its author or another may have gone on, in the edit that is
-        // being looked at too (the index has it, the log not yet)
-        let here = cc.worktree.as_deref() == Some(info.toplevel.as_str());
-        let now = if here { engine.index.read().unwrap().get(changed, &info.toplevel).map(|f| f.exports.clone()) } else { now };
-        if let Some(now) = now.filter(|_| !cc.removed.iter().chain(&cc.added).any(|l| index::withheld(l))) {
-            (cc.removed, cc.added) = cc.as_it_is(&now, &agent);
-            cc.exports = now.into_iter().collect();
-        }
-        let asks = asks(&cc.removed, &cc.added, &cc.exports);
-        let (mine, file, imports, linked, asks) = {
-            let idx = engine.index.read().unwrap();
-            let get = |r: &str| idx.get(r, &info.toplevel);
-            let (mine, file) = (get(changed).cloned(), get(dep).cloned());
-            // it imports the file, directly or through others, or calls a route it has or had
-            let imports = |f: &FileInfo| f.imports.contains(&source);
-            let imported = file.as_ref().is_some_and(|f| imports(f) || f.imports.iter().any(|i| get(&file_res(&info.repo, i)).is_some_and(imports)) || idx.takes_through(f, changed, &info.toplevel));
-            let routes = asks.iter().flat_map(|a| &a.users).filter(|u| u.starts_with('/')).chain(mine.iter().flat_map(|m| &m.api_provided));
-            let linked = imported || file.as_ref().is_none_or(|f| routes.into_iter().any(|p| idx.calls(f, changed, p)));
-            let asks = match &file {
-                Some(f) => idx.without_replaced(changed, f, asks, &cc.exports),
-                None => asks,
-            };
-            (mine, file, imported, linked, asks)
-        };
-        let linked = linked || engine.read(|s| s.edges.iter().any(|e| e.from == *dep && e.to == *changed));
-        // the copy came to have the change (a pull, a merge)
-        let pulled = !here && match &mine {
-            Some(f) => cc.added.iter().all(|l| f.exports.contains(l)) && !cc.removed.iter().any(|l| f.exports.contains(l)),
-            None => cc.exports.is_empty(),
-        };
-        let (verdict, evidence) = if changed == dep {
-            if !pulled {
-                continue;
-            }
-            ("ok".to_string(), "it has the new version now".to_string())
-        } else {
-            let text = std::fs::read_to_string(Path::new(&info.root).join(rel(dep))).unwrap_or_default();
-            let mut has: BTreeSet<String> = BTreeSet::new();
-            names(&text, &mut |n| {
-                has.insert(n.to_string());
-            });
-            let idx = engine.index.read().unwrap();
-            let uses = Uses { has: &|n| if file.is_none() && n.starts_with('/') { text.contains(n) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, imports };
-            match check(&asks, &text, &uses) {
-                (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
-                (v, _) if v != "ok" && !linked && mine.is_some() => ("ok".into(), "it no longer uses that file".into()),
-                found => found,
-            }
-        };
-        if last.as_deref() == Some(format!("{verdict}: {evidence}").as_str()) && verdict != "ok" {
-            continue;
-        }
-        out.push(Body::ConflictChecked { id, agent, verdict, evidence });
+    if matters || now_ms() - last.max(overlay(engine, agent, "write", res)) >= WRITE_DEDUP {
+        return false;
     }
-    out
+    let on = engine.index.read().unwrap().dependencies(res);
+    !engine.read(|s| on.iter().any(|d| s.contract_changes.contains_key(&d.resource)))
+}
+
+/// Whether what a file offers is another than before, for anyone to build on. Nothing builds on the
+/// names in a test file (shared helpers have other names).
+fn contract_changed(engine: &Engine, info: &GitInfo, res: &str, before: &Before, new: Option<&FileInfo>) -> bool {
+    let contract = new.and_then(|n| n.contract.clone());
+    if is_test(res) || before.hash.is_none() || before.contract == contract || !index::comparable(&before.contract, &contract) {
+        return false;
+    }
+    // (a file that a change here deleted or emptied, and that is written again, had one)
+    before.contract.is_some() || engine.read(|s| s.changes_of(res).any(|c| c.worktree.as_deref() == Some(info.toplevel.as_str()) && !c.removed.is_empty()))
+}
+
+/// What a file offers now that it did not, and the other way round; None when that is nothing.
+fn contract_change(engine: &Engine, agent: Option<&str>, info: &GitInfo, res: &str, old: &BTreeSet<String>, new: &FileInfo) -> Option<Body> {
+    let mut body = contract_body(agent, res, &info.toplevel, old, new);
+    let Body::ContractChanged { removed, added, .. } = &mut body else { return None };
+    // in the middle of a merge or a rebase the file also takes in what others changed
+    if git_busy(&info.root) {
+        engine.read(|s| {
+            let others = |c: &&ContractChange| c.agent.as_deref() != agent;
+            removed.retain(|l| !s.changes_of(res).filter(others).any(|c| c.removed.contains(l)));
+            added.retain(|l| !s.files.get(res).is_some_and(|m| m.iter().any(|(w, f)| *w != info.toplevel && f.exports.contains(l))));
+        });
+    }
+    let nothing = removed.is_empty() && added.is_empty();
+    (!nothing).then_some(body)
+}
+
+/// A change that was made here and is gone (checkout --, reset --hard, a revert pulled in) is over;
+/// one made on another branch than the one checked out now is still there, and one that was stashed
+/// is set aside.
+fn taken_back(engine: &Engine, info: &GitInfo, rel: &str, res: &str, new: &FileInfo, before: &Before, indexed: Option<&FileInfo>) -> Vec<Body> {
+    let gone: Vec<Body> = engine.read(|s| {
+        let here = |c: &&ContractChange| c.worktree.as_deref() == Some(info.toplevel.as_str()) && ["", info.branch.as_str()].contains(&crate::reactor::branch_now(s, res, c).as_str());
+        let undone = |c: &ContractChange| {
+            let (removed, added) = c.undone_by(&aligned(&c.removed.iter().chain(&c.added).cloned().collect(), &new.exports));
+            let exports = aligned(&before.exports, &new.exports).into_iter().collect();
+            (!removed.is_empty() || !added.is_empty()).then(|| Body::ContractChanged { agent: c.agent.clone(), resource: res.to_string(), worktree: c.worktree.clone(), removed, added, contract: new.contract.clone(), exports })
+        };
+        s.changes_of(res).filter(here).filter_map(undone).collect()
+    });
+    // (the index saw the last edits of a body, the log may not have them)
+    let was = [before.hash.as_deref(), indexed.map(|o| o.hash.as_str())];
+    let stashed = || git(&info.root, &["show", &format!("refs/stash:{rel}")]).is_some_and(|t| was.contains(&Some(index::hash_hex(t.as_bytes()).as_str())));
+    if gone.is_empty() || stashed() { vec![] } else { gone }
 }
 
 pub fn observe_read(engine: &Engine, agent: &str, info: &GitInfo, rel: &str) -> Vec<Body> {
@@ -485,9 +429,15 @@ pub fn observe_read(engine: &Engine, agent: &str, info: &GitInfo, rel: &str) -> 
         engine.metrics.coalesced.fetch_add(1, Relaxed);
         return out;
     }
-    let file = engine.index.read().unwrap().get(&res, &info.toplevel).map(filever);
-    out.push(Body::Touched { agent: agent.into(), resource: res, action: "read".into(), worktree: Some(info.toplevel.clone()), file, via: "hook".into() });
+    out.push(touched(agent, &res, info, "read", engine.index.read().unwrap().get(&res, &info.toplevel), "hook"));
     out
+}
+
+/// Whether a file holds tests, by its name: test_x.py, x_test.go, x.test.ts, x.spec.ts.
+fn is_test(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let stem = name.split('.').next().unwrap_or(name);
+    stem.starts_with("test_") || stem.ends_with("_test") || name.contains(".test.") || name.contains(".spec.")
 }
 
 /// Whether the branch work is merged into has this file already: a change to it creates nothing.
@@ -505,4 +455,106 @@ fn on_base(engine: &Engine, info: &GitInfo, rel: &str) -> bool {
         Some(head_moves(root, &seen, &line(&["rev-parse", "HEAD"])?, at)?.iter().any(|m| m.made && m.to == added))
     };
     !seen.and_then(committed_here).unwrap_or(false)
+}
+
+// ---------------------------------------------------------------- conflicts it is part of
+
+/// An open dependency conflict whose dependent file is this worktree's.
+struct Open {
+    id: String,
+    /// who works on the dependent file
+    agent: String,
+    changed: String,
+    dep: String,
+    change: ContractChange,
+    /// what the changed file offers by now where it was changed
+    now: Option<BTreeSet<String>>,
+    /// what the last check said
+    last: Option<String>,
+}
+
+fn open_on(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Open> {
+    engine.read(|s| {
+        let open = |c: &Conflict| {
+            let [changed, dep] = c.resources.as_slice() else { return None };
+            if c.status != "open" || c.kind != "dependency" || changed != res && dep != res {
+                return None;
+            }
+            let agent = c.agents.get(1)?.clone();
+            // the dependent agent's copy is the one that matters
+            if s.agents.get(&agent)?.worktree.as_deref() != Some(info.toplevel.as_str()) {
+                return None;
+            }
+            let change = s.changes_of(changed).find(|cc| cc.agent == c.agents.first().cloned())?;
+            Some(Open { id: c.id.clone(), agent, changed: changed.clone(), dep: dep.clone(), change: change.clone(), now: crate::reactor::changed_copy(s, changed, change), last: c.check.clone() })
+        };
+        s.conflicts.values().filter_map(open).collect()
+    })
+}
+
+/// This file is one side of open dependency conflicts in this worktree: check the text of the
+/// dependent file against each contract change and log the verdict (only when it changed since the
+/// last check).
+fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
+    let mut out = Vec::new();
+    for mut o in open_on(engine, info, res) {
+        let Some((verdict, evidence)) = judge(engine, info, &mut o) else { continue };
+        if verdict == "ok" || o.last != Some(format!("{verdict}: {evidence}")) {
+            out.push(Body::ConflictChecked { id: o.id, agent: o.agent, verdict, evidence });
+        }
+    }
+    out
+}
+
+/// Whether the dependent file still has to change, and what says so. None: nothing to say yet.
+fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, String)> {
+    use crate::contracts::{asks, check, names, Uses};
+    let (changed, dep, cc) = (&o.changed, &o.dep, &mut o.change);
+    let rel = |r: &str| r.strip_prefix(&file_res(&info.repo, "")).unwrap_or(r).to_string();
+    let source = rel(changed);
+    // what the change is by now: its author or another may have gone on, in the edit that is
+    // being looked at too (the index has it, the log not yet)
+    let here = cc.worktree.as_deref() == Some(info.toplevel.as_str());
+    let now = if here { engine.index.read().unwrap().get(changed, &info.toplevel).map(|f| f.exports.clone()) } else { o.now.take() };
+    if let Some(now) = now.filter(|_| !cc.removed.iter().chain(&cc.added).any(|l| index::withheld(l))) {
+        (cc.removed, cc.added) = cc.as_it_is(&now, &o.agent);
+        cc.exports = now.into_iter().collect();
+    }
+    let asks = asks(&cc.removed, &cc.added, &cc.exports);
+    let (mine, file, imports, linked, asks) = {
+        let idx = engine.index.read().unwrap();
+        let get = |r: &str| idx.get(r, &info.toplevel);
+        let (mine, file) = (get(changed).cloned(), get(dep).cloned());
+        // it imports the file, directly or through others, or calls a route it has or had
+        let imports = |f: &FileInfo| f.imports.contains(&source);
+        let imported = file.as_ref().is_some_and(|f| imports(f) || f.imports.iter().any(|i| get(&file_res(&info.repo, i)).is_some_and(imports)) || idx.takes_through(f, changed, &info.toplevel));
+        let routes = asks.iter().flat_map(|a| &a.users).filter(|u| u.starts_with('/')).chain(mine.iter().flat_map(|m| &m.api_provided));
+        let linked = imported || file.as_ref().is_none_or(|f| routes.into_iter().any(|p| idx.calls(f, changed, p)));
+        let asks = match &file {
+            Some(f) => idx.without_replaced(changed, f, asks, &cc.exports),
+            None => asks,
+        };
+        (mine, file, imported, linked, asks)
+    };
+    let linked = linked || engine.read(|s| s.edges.iter().any(|e| e.from == *dep && e.to == *changed));
+    // the copy came to have the change (a pull, a merge)
+    let pulled = !here && match &mine {
+        Some(f) => cc.added.iter().all(|l| f.exports.contains(l)) && !cc.removed.iter().any(|l| f.exports.contains(l)),
+        None => cc.exports.is_empty(),
+    };
+    if changed == dep {
+        return pulled.then(|| ("ok".into(), "it has the new version now".into()));
+    }
+    let text = std::fs::read_to_string(Path::new(&info.root).join(rel(dep))).unwrap_or_default();
+    let mut has: BTreeSet<String> = BTreeSet::new();
+    names(&text, &mut |n| {
+        has.insert(n.to_string());
+    });
+    let idx = engine.index.read().unwrap();
+    let uses = Uses { has: &|n| if file.is_none() && n.starts_with('/') { text.contains(n) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, imports };
+    Some(match check(&asks, &text, &uses) {
+        (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
+        (v, _) if v != "ok" && !linked && mine.is_some() => ("ok".into(), "it no longer uses that file".into()),
+        found => found,
+    })
 }

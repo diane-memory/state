@@ -5,9 +5,9 @@
 use crate::credit::{committer, session, worktree_agent, working_in, writer};
 use crate::engine::Engine;
 use crate::git::*;
-use crate::index::{self, file_res, FileInfo};
+use crate::index::{self, file_res};
 use crate::model::*;
-use crate::observe::{filever, held, index_worktree, observe_write, unsee, Held};
+use crate::observe::{analyze_text, held, index_worktree, observe_write, touched, unsee, Held};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
@@ -179,9 +179,8 @@ pub fn scan_one(engine: &Engine, w: &mut WtScan) {
             let theirs = under.as_ref().and_then(|c| git(&root, &["show", &format!("{c}:{rel}")]));
             match (theirs, &agent) {
                 (Some(text), Some(agent)) => {
-                    let exists = |r: &str| Path::new(&root).join(r).is_file();
-                    let file = if index::is_code(&rel) { index::analyze(&rel, &text, &exists, None) } else { FileInfo { hash: index::hash_hex(text.as_bytes()), ..Default::default() } };
-                    bodies.push(Body::Touched { agent: agent.clone(), resource: file_res(&w.info.repo, &rel), action: "write".into(), worktree: Some(dir.clone()), file: Some(filever(&file)), via: "sync".into() });
+                    let file = analyze_text(Path::new(&root), &rel, &text);
+                    bodies.push(touched(agent, &file_res(&w.info.repo, &rel), &w.info, "write", Some(&file), "sync"));
                 }
                 _ => {
                     own.remove(&rel);
