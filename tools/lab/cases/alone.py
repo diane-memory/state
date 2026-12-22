@@ -4,7 +4,8 @@ come out the same? The jobs are four of the features of branches.py, with their 
   STATE_LAB_BIN=... tools/lab/withkeys python3 tools/lab/cases/alone.py --arm state|none --out DIR
       [--only invoice,report] [--rounds 3] [--budget 0.03]
       [--second 20]    another session starts in a second worktree so many seconds after the first:
-                       is the first told, and what does it do then?
+                       what does the first do once it is told? (The hook's line is not in the
+                       transcript; a plan declared with state_intend is, and in the log)
 
 Prints one JSON scorecard (also in DIR/score.json). `first_tokens` is the size of the first request,
 `only_for_state` counts requests in which the agent called State's tools and nothing else."""
@@ -24,7 +25,7 @@ PROMPT = "{task}\n\nWhen `python3 -m unittest` passes, commit your work and stop
 
 def spent(log):
     """What the transcript of a run says it took."""
-    first, requests, calls, only, told = None, set(), [], 0, []
+    first, requests, calls, only = None, set(), [], 0
     by_request = {}
     for line in open(log):
         try:
@@ -37,13 +38,11 @@ def spent(log):
             if first is None:
                 first = sum(u.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
             by_request.setdefault(i, []).extend(c["name"] for c in m["message"]["content"] if c.get("type") == "tool_use")
-        elif "here too now" in line:
-            told.append(len(requests))
     for names in by_request.values():
         states = [n for n in names if "state" in n or n == "ToolSearch"]
         calls += states
         only += bool(names) and len(states) == len(names)
-    return {"first_tokens": first, "requests": len(requests), "state_calls": calls, "only_for_state": only, "told_of_the_other_at_request": told[:1]}
+    return {"first_tokens": first, "requests": len(requests), "state_calls": calls, "only_for_state": only}
 
 
 def one(folder, name, o, ledger):

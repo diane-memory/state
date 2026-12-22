@@ -155,8 +155,9 @@ Build of wave 3 (7f62502; the second contracts run with State and the ones witho
   (one and two agents were stopped), because they spent more. With State one run took 11 minutes, the
   other three 3 to 4: agents wait for each other.
 - **Where it does not:** one small job. After the six branches were merged, one agent repaired the
-  tree to 24 of 24 in every run, with State and without; with it the repair cost a third more
-  ($0.014 against $0.010). Branches that nobody merges yet break at the merge as before: State says
+  tree to 24 of 24 in every run, with State and without. (First written here: "with it the repair cost
+  a third more". That was three runs per arm, $0.012 to 0.016 against $0.007 to 0.013; the twelve per
+  arm below say 1%.) Branches that nobody merges yet break at the merge as before: State says
   so, says that nothing is to be done until then, and agents believe it.
 - **The task nobody finished.** In the first run the eight failed checks were one task, a change
   across every store. One agent did it (23 files), could not land it because main had moved on, and
@@ -193,6 +194,34 @@ Build of wave 3 (7f62502; the second contracts run with State and the ones witho
 - **Why:** a problem was compared with the code only when somebody edited the file, "still uses `push`"
   meant that the word stood somewhere, and a copy counted as unmerged while its branch was ahead of main.
 - **Now:** on the same log 59 items became 8. The corpus of breaks lost nothing (132 of 133 heard).
+
+## 2026-12-22: one agent, one small job, nobody else there
+
+- **Asked:** what does State cost an agent that works alone, and does it get in the way?
+- **Ran:** `cases/alone.py`, Haiku 5.5, four small features three times each per arm, $0.20 in all.
+- **Got:** the same work in every arm (48 of 48 hidden checks). It costs next to nothing, but in
+  half of the runs the agent asked "is there news?" with nobody there to make any.
+
+| | Without State | Before | Quiet mode |
+|---|---|---|---|
+| Dollars per job (range) | 0.00515 (0.0039 to 0.0061) | 0.00521 (0.0046 to 0.0059) | 0.00498 (0.0042 to 0.0062) |
+| Calls of State's tools in 12 runs | 0 | 13 | 0 |
+| Requests per job | 7.6 | 6.8 | 6.2 |
+| Tokens of the first request | 19,132 | 19,774 | 19,786 |
+
+- **Now:** a session that starts alone in its repository hears just that, and hears in one line when
+  another comes. Live, once: the second agent began after 7.8 s, the first said what it was changing
+  4 s later, which none of the 12 lone ones did. The dollars of the three arms are within their spread.
+- **What it nearly broke:** four reviewers with skeptics found nine ways in which the first version was
+  wrong, all repaired. It hid from the session that merges finished branches that one breaks the
+  other (git merges them cleanly); it said "nothing to lock" above another repository's lock on the
+  shared database; a restart of the daemon lost the promise "you will hear when that changes".
+- **Found on the way, older:** an edit that brings a caller in line with a changed API was told, with
+  that very edit, "[act] update it to match". And the third session of a relay did not hear what the
+  first was asked when that was one line. Both repaired.
+- **Why only 3 of 6 followed the human's message:** the order cancelled the job their own prompt gave
+  them, and it came beside the result of a Read. Those who refused said so: "it contradicts your
+  request; if it is really from you, tell me". Not tried: orders that do not contradict the prompt.
 
 ## Stories worth a field study
 
