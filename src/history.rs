@@ -5,7 +5,7 @@ use crate::callers::caller;
 use crate::engine::{short, Engine};
 use crate::model::*;
 use crate::reactor::{because, clip, is_operator, summarize_diff};
-use crate::replies::{rows, some};
+use crate::replies::{gathered, rows, some};
 use crate::rpc::{about, dashboard_url, one_agent, ps, R};
 use crate::words::{line, name, quote, quote_to};
 use serde_json::{json, Value};
@@ -246,13 +246,9 @@ pub fn search(engine: &Engine, p: &Value) -> R {
 
 /// Lines of what happened, with the same news to several agents told once: "Told a, b and 27 more: …".
 fn told_once(lines: &[String]) -> Vec<String> {
-    let mut out: Vec<(Vec<String>, &str)> = Vec::new();
-    for l in lines {
-        let (who, text) = l.strip_prefix("Told ").and_then(|t| t.split_once(": ")).unwrap_or(("", l));
-        match out.iter_mut().find(|o| !who.is_empty() && !o.0.is_empty() && o.1 == text) {
-            Some(o) => o.0.push(who.to_string()),
-            None => out.push((if who.is_empty() { vec![] } else { vec![who.to_string()] }, text)),
-        }
-    }
-    out.into_iter().map(|(who, text)| if who.is_empty() { text.to_string() } else { format!("Told {}: {text}", some(&who, 3)) }).collect()
+    let parts = lines.iter().enumerate().map(|(i, l)| match l.strip_prefix("Told ").and_then(|t| t.split_once(": ")) {
+        Some((who, text)) => ((text, None), who.to_string()),
+        None => ((l.as_str(), Some(i)), String::new()),
+    });
+    gathered(parts).into_iter().map(|((text, line), who)| if line.is_some() { text.to_string() } else { format!("Told {}: {text}", some(&who, 3)) }).collect()
 }
