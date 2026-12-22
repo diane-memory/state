@@ -104,6 +104,12 @@ pub fn stop(command: &str, why: &str) -> ! {
     std::process::exit(2)
 }
 
+/// A command that was asked right and cannot do it.
+pub fn fail(why: impl std::fmt::Display) -> ! {
+    eprintln!("{why}");
+    std::process::exit(1)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

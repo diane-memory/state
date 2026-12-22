@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::address;
+use crate::connect;
 use crate::daemon::{self, exe, run, Found};
 
 struct Opts {
@@ -502,7 +503,6 @@ pub fn up(args: &[String]) {
     if let Some(url) = &o.url {
         let base = before.find_workspace(url).unwrap_or_else(|| url.split('#').next().unwrap_or(url).trim_end_matches('/').to_string());
         if !o.dry {
-            std::env::set_var("STATE_UP", "1");
             if before.workspaces.contains_key(&base) {
                 // already connected: only say what is shared
                 let mut cfg = before.clone();
@@ -512,9 +512,9 @@ pub fn up(args: &[String]) {
                 }
                 let _ = cfg.save();
             } else if url.contains("#token=") {
-                crate::join(url.clone(), o.all);
+                connect::join(url, o.all);
             } else {
-                crate::login(Some(base.clone()), o.all);
+                connect::login(&base, o.all);
             }
         }
     } else if o.local && !o.dry {
