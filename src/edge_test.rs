@@ -167,7 +167,7 @@ fn a_session_that_goes_on_elsewhere_is_still_seen_and_bound() {
     let (a, _) = edge(&url, &c, "laptop");
     let (b, fb) = edge(&url, &c, "devbox");
     let (here, there) = (repo(tmp("elsewhere-a")), repo(tmp("elsewhere-b")));
-    let agent = crate::hooks::agent_id("claude", "s1");
+    let agent = crate::sessions::agent_id("claude", "s1");
     hook(&a, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
     until("devbox to know the session", || b.read(|s| s.agents.contains_key(&agent)));
     let res = format!("file:{}/price.ts", b.git_info(&there).unwrap().repo);
@@ -259,7 +259,7 @@ fn a_machine_whose_token_stopped_says_it_is_cut_off() {
 fn a_wake_up_asked_of_a_machine_that_was_away_is_answered() {
     let (url, c) = cloud("wakes");
     let e = c.engine("team").unwrap();
-    let agent = crate::hooks::agent_id("claude", "s1");
+    let agent = crate::sessions::agent_id("claude", "s1");
     // an ended session of the laptop, and requests made while no edge of it runs
     let seen = |ago: i64| {
         let s = json!({"type": "agent_seen", "agent": agent, "kind": "claude", "name": "claude", "session": "s1", "cwd": "laptop:/gone", "repo": null, "worktree": null, "branch": null});
@@ -368,7 +368,7 @@ fn an_edge_knows_a_new_session_at_once_and_a_killed_one() {
         crate::callers::seen(&e, "claude", "s1", &p.id().to_string());
         hook(&e, &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
     }
-    let agent = crate::hooks::agent_id("claude", "s1");
+    let agent = crate::sessions::agent_id("claude", "s1");
     until("the session to be known", || e.read(|s| s.agents.contains_key(&agent)));
     f.decide("task.create", json!({"agent": agent, "title": "Prices in cents"})).unwrap();
     until("the task to arrive", || e.read(|s| !s.tasks.is_empty()));
@@ -389,7 +389,7 @@ fn an_unanswered_lock_or_pause_is_decided_again_when_asked_again() {
     let (_, c) = cloud("again");
     let e = c.engine("team").unwrap();
     let agent = |name: &str| {
-        let id = crate::hooks::agent_id("claude", name);
+        let id = crate::sessions::agent_id("claude", name);
         let seen = json!({"type": "agent_seen", "agent": id, "kind": "claude", "name": "claude", "session": name, "cwd": format!("{name}:/shop"), "repo": "shop~1", "worktree": format!("{name}:/shop"), "branch": "main"});
         e.commit(&id, None, vec![serde_json::from_value(seen).unwrap()]).unwrap();
         id
@@ -578,7 +578,7 @@ fn a_field_two_files_away_is_no_news_where_the_text_is_not_known() {
     let team = c.engine("team").unwrap();
     until("the team to know who works on what", || team.read(|s| s.touches.keys().any(|r| r.ends_with("log.ts")) && s.touches.keys().any(|r| r.ends_with("direct.ts"))));
     edit("ana", "user.ts", "export interface User {\n  id: string;\n  full: string;\n}\n");
-    let told = |who: &str| team.read(|s| s.notifications.values().filter(|n| n.agent == crate::hooks::agent_id("claude", who) && n.kind == "contract_changed" && n.text.contains("name")).map(|n| n.text.clone()).collect::<Vec<_>>());
+    let told = |who: &str| team.read(|s| s.notifications.values().filter(|n| n.agent == crate::sessions::agent_id("claude", who) && n.kind == "contract_changed" && n.text.contains("name")).map(|n| n.text.clone()).collect::<Vec<_>>());
     until("the one that imports the type to be told", || !told("cy").is_empty());
     assert_eq!(told("ben"), Vec::<String>::new());
 }
@@ -597,7 +597,7 @@ fn a_shared_folder_on_a_connected_machine_hears_what_a_merge_replaced() {
     hook_of(&e, "ben", &here, "SessionStart", json!({}));
     scan.scan(&e, &here);
     hook_of(&e, "ben", &here, "PostToolUse", json!({"tool_name": "Read", "tool_use_id": "r", "tool_input": {"file_path": format!("{here}/price.ts")}}));
-    let ben = crate::hooks::agent_id("claude", "ben");
+    let ben = crate::sessions::agent_id("claude", "ben");
     until("the team to know what ben read", || e.read(|s| s.touches.values().any(|m| m.contains_key(&ben)) && s.agents.len() == 2));
     let step = json!({"tool_name": "Bash", "tool_use_id": "m", "tool_input": {"command": "git merge -q other"}});
     hook_of(&e, "ana", &here, "PreToolUse", step.clone());
@@ -648,7 +648,7 @@ fn an_edit_on_a_connected_machine_brings_who_else_changes_the_file() {
     edit(&a, "ana", &here, 1);
     until("the desk to have the edit", || b.read(|s| s.touches.values().any(|t| t.values().any(|t| t.last_write > 0))));
     edit(&b, "ben", &there, 1);
-    let me = crate::hooks::agent_id("claude", "ana");
+    let me = crate::sessions::agent_id("claude", "ana");
     until("the news", || a.read(|s| !s.pending_for(&me).is_empty()));
     crate::model::TEST_NOW.with(|t| t.set(Some(crate::model::now_ms() + 60_000)));
     let said = edit(&a, "ana", &here, 2);

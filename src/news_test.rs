@@ -34,7 +34,7 @@ fn commit(wt: &str, msg: &str) {
 
 /// An agent by its session name, `s-claude` (in `a`), `s-codex` (in `u`) or another.
 fn id(sid: &str) -> String {
-    crate::hooks::agent_id("claude", sid)
+    crate::sessions::agent_id("claude", sid)
 }
 
 fn step(f: &Fixture, sid: &str, wt: &str, tool: &str, input: serde_json::Value) -> String {

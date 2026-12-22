@@ -228,7 +228,7 @@ fn pages(engine: &Arc<Engine>) {
     println!("  impact: {} links, {} files in {:?}", len("links"), len("files"), t.elapsed());
     println!("  memory at most: {} MB", rig::rss_mb(std::process::id()));
     stats("digest (24 h)", timed(5, |_| crate::digest::digest(engine, &json!({"period": "today"}))));
-    stats("agent page", timed(5, |_| crate::view::agent_view(engine, &hooks::agent_id("claude", "s0"))));
+    stats("agent page", timed(5, |_| crate::view::agent_view(engine, &crate::sessions::agent_id("claude", "s0"))));
     stats("events (3000)", timed(5, |_| call(engine, "events", &json!({"limit": 3000})).unwrap()));
     println!("dashboard snapshot size {} KB", crate::view::snapshot(engine).to_string().len() / 1024);
     stats("dashboard snapshot", timed(5, |_| crate::view::snapshot(engine)));

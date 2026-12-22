@@ -45,7 +45,7 @@ fn stress(rounds: usize) -> (Vec<Event>, std::sync::Arc<crate::engine::Engine>) 
         let mut agents = Vec::new();
         for k in 0..7 {
             let session = format!("r{round}-s{k}");
-            let id = crate::hooks::agent_id("claude", &session);
+            let id = crate::sessions::agent_id("claude", &session);
             engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree: (k % 2 == 0).then(|| format!("/w/{round}-{k}")), branch: None }]).unwrap();
             agents.push(id);
         }

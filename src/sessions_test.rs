@@ -38,7 +38,7 @@ fn step(e: &Arc<Engine>, sid: &str, cwd: &str, process: &str, body: Value) -> St
 fn begin(e: &Arc<Engine>, sid: &str, cwd: &str, process: &str, prompt: &str) -> (String, String) {
     let brief = step(e, sid, cwd, process, json!({"hook_event_name": "SessionStart"}));
     step(e, sid, cwd, process, json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}));
-    (crate::hooks::agent_id("claude", sid), brief)
+    (crate::sessions::agent_id("claude", sid), brief)
 }
 
 fn status(e: &Arc<Engine>, id: &str) -> String {
@@ -85,7 +85,7 @@ fn a_killed_session_is_over_at_once_and_frees_its_task() {
 fn a_process_that_is_not_the_agents_ends_nobody() {
     let f = fixture("wrappers");
     let e = &f.engine;
-    let one = crate::hooks::agent_id("claude", "one");
+    let one = crate::sessions::agent_id("claude", "one");
     for ev in ["SessionStart", "Stop"] {
         let mut wrapper = Proc::new();
         step(e, "one", &f.a, &wrapper.id(), json!({"hook_event_name": ev}));
@@ -191,7 +191,7 @@ fn a_paused_leads_subagents_write_nothing() {
     pause(&lead, false);
     assert!(!write(Some("s1"), "x.ts").contains("deny"));
     // one subagent on its own can still be paused
-    pause(&crate::hooks::agent_id("claude", "lead/s1"), true);
+    pause(&crate::sessions::agent_id("claude", "lead/s1"), true);
     assert!(write(Some("s1"), "x.ts").contains("You are paused") && !write(None, "x.ts").contains("deny") && !write(Some("new"), "y.ts").contains("deny"));
 }
 
@@ -204,7 +204,7 @@ fn an_mcp_shell_is_held_like_any_other() {
         assert!(run(tool, "cat ~/.state/operator.token").contains("deny"), "{tool} reads the human's key");
         assert!(!run(tool, "touch x.ts").contains("deny"));
     }
-    crate::rpc::call(&f.engine, "agent.control", &json!({"kind": "human", "id": crate::hooks::agent_id("codex", "s-codex"), "paused": true})).unwrap();
+    crate::rpc::call(&f.engine, "agent.control", &json!({"kind": "human", "id": crate::sessions::agent_id("codex", "s-codex"), "paused": true})).unwrap();
     for tool in ["Bash", "mcp__shell__exec"] {
         assert!(run(tool, "touch x.ts").contains("deny"), "{tool} runs in a paused session");
     }
@@ -221,7 +221,7 @@ fn a_subagent_goes_by_its_sessions_name() {
         ids.push(begin(e, lead, &f.a, lead, "Lead a part").0);
         for sub in ["s1", "s2"] {
             step(e, lead, &f.a, lead, json!({"hook_event_name": "SubagentStart", "agent_id": sub, "agent_type": "general-purpose"}));
-            ids.push(crate::hooks::agent_id("claude", &format!("{lead}/{sub}")));
+            ids.push(crate::sessions::agent_id("claude", &format!("{lead}/{sub}")));
         }
     }
     let labels: Vec<String> = e.read(|s| ids.iter().map(|a| s.agent_label(a)).collect());
@@ -269,7 +269,7 @@ fn the_next_session_hears_what_the_last_one_left() {
     }
     // the job is done and committed: nothing is left of it a day later
     e.read(|s| {
-        let me = &Agent { intention: None, ..s.agents[&crate::hooks::agent_id("claude", "two")].clone() };
+        let me = &Agent { intention: None, ..s.agents[&crate::sessions::agent_id("claude", "two")].clone() };
         let mut s = s.clone();
         s.tasks.clear();
         s.worktrees.clear();
@@ -356,7 +356,7 @@ fn a_subagents_calls_are_its_own() {
         b.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
         step(e, "lead", &f.a, "p1", b)
     };
-    let ids: Vec<String> = ["s1", "s2"].iter().map(|x| crate::hooks::agent_id("claude", &format!("lead/{x}"))).collect();
+    let ids: Vec<String> = ["s1", "s2"].iter().map(|x| crate::sessions::agent_id("claude", &format!("lead/{x}"))).collect();
     let tool = |id: &str, use_id: &str, m: &str, mut p: Value| {
         sub(id, json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__state__x", "tool_use_id": use_id}));
         p["tool_use"] = json!(use_id);
@@ -401,7 +401,7 @@ fn a_subagent_that_waits_for_a_lock_hears_that_it_is_free() {
     assert_eq!(call(&f, "p1", "claim.acquire", json!({"resources": ["package-lock.json"], "tool_use": "u1"}))["granted"], json!(false));
     codex("claim.release");
     let told = |a: &str| e.read(|s| s.pending_for(a).iter().any(|n| n.kind == "lock_free"));
-    assert_eq!((told(&crate::hooks::agent_id("claude", "lead/s1")), told(&lead)), (true, false));
+    assert_eq!((told(&crate::sessions::agent_id("claude", "lead/s1")), told(&lead)), (true, false));
 }
 
 /// An agent without hooks says what it will change by claiming a task or stating a plan: it hears

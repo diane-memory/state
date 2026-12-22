@@ -69,7 +69,7 @@ impl Shop {
     }
     /// Everything not delivered yet.
     fn pending(&self, sid: &str) -> Vec<String> {
-        let me = crate::hooks::agent_id("codex", sid);
+        let me = crate::sessions::agent_id("codex", sid);
         self.engine.read(|s| s.pending_for(&me).iter().map(|n| n.text.clone()).collect())
     }
 }
@@ -195,7 +195,7 @@ fn others_unfinished_edits_are_named_before_a_commit_takes_them() {
     s.edit("cleo", "w1", "src/new.js", "// cleo");
     scan.scan(&s.engine, &s.dir("shop"));
     scan.scan(&s.engine, &s.dir("w1"));
-    let ben = s.engine.read(|st| st.agent_label(&crate::hooks::agent_id("codex", "ben")));
+    let ben = s.engine.read(|st| st.agent_label(&crate::sessions::agent_id("codex", "ben")));
     assert!(!s.sh("ana", "shop", "ls src").contains("Uncommitted"));
     let said = s.sh("ana", "shop", "git status --short");
     assert!(said.contains(&format!("Uncommitted in this folder and not yours: src/list.js ({ben}, ")), "{said}");
@@ -252,7 +252,7 @@ fn a_reader_hears_once_that_its_file_changed_until_it_reads_it_again() {
     s.start("ben", "shop");
     let read = |sid: &str| s.hook(sid, "shop", "PostToolUse", json!({"tool_name": "Read", "tool_input": {"file_path": s.tmp.join("shop/src/app.js").to_string_lossy()}, "tool_response": {}}));
     let made = || {
-        let me = crate::hooks::agent_id("codex", "ben");
+        let me = crate::sessions::agent_id("codex", "ben");
         s.engine.read(|st| st.notifications.values().filter(|n| n.agent == me && n.kind == "changed").count())
     };
     read("ben");
@@ -264,7 +264,7 @@ fn a_reader_hears_once_that_its_file_changed_until_it_reads_it_again() {
     let app = s.engine.read(|st| st.touches.keys().find(|r| r.ends_with("app.js")).cloned()).unwrap();
     let touch = |sid: &str, action: &str| {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let agent = crate::hooks::agent_id("codex", sid);
+        let agent = crate::sessions::agent_id("codex", sid);
         s.engine.commit(&agent, None, vec![crate::model::Body::Touched { agent: agent.clone(), resource: app.clone(), action: action.into(), worktree: Some(s.dir("shop")), file: None, via: "hook".into() }]).unwrap();
     };
     touch("ana", "write");
@@ -280,7 +280,7 @@ fn a_plan_in_one_folder_is_not_told_to_pull_and_an_overlap_says_what_for() {
     s.start("ana", "shop");
     s.start("ben", "shop");
     s.start("cleo", "w1");
-    let id = |sid: &str| crate::hooks::agent_id("codex", sid);
+    let id = |sid: &str| crate::sessions::agent_id("codex", sid);
     let intend = |sid: &str, text: &str| crate::rpc::call(&s.engine, "intent.set", &json!({"agent": id(sid), "text": text, "resources": ["src/list.js"]})).unwrap();
     s.edit("ana", "shop", "src/list.js", "// ana");
     intend("ben", "sort the list");
@@ -304,7 +304,7 @@ fn subagents_with_worktrees_of_their_own_hear_of_each_other() {
         s.hook("lead", folder, event, json!({"agent_id": sub, "agent_type": "coder", "tool_name": tool, "tool_input": {"file_path": p.to_string_lossy()}, "tool_response": {}}))
     };
     let told = |sub: &str, kind: &str| {
-        let me = crate::hooks::agent_id("codex", &format!("lead/{sub}"));
+        let me = crate::sessions::agent_id("codex", &format!("lead/{sub}"));
         s.engine.read(|st| st.notifications.values().filter(|n| n.agent == me && n.kind == kind).map(|n| n.text.clone()).collect::<Vec<_>>())
     };
     s.start("lead", "shop");
@@ -343,7 +343,7 @@ fn an_edit_that_takes_out_anothers_new_export_is_told_at_once() {
         s.hook("lead", "shop", "PostToolUse", json!({"agent_id": sub, "agent_type": "coder", "tool_name": "Write", "tool_input": {"file_path": p.to_string_lossy()}, "tool_response": {}}))
     };
     let told = |sub: &str| {
-        let me = crate::hooks::agent_id("codex", &format!("lead/{sub}"));
+        let me = crate::sessions::agent_id("codex", &format!("lead/{sub}"));
         s.engine.read(|st| st.notifications.values().filter(|n| n.agent == me && n.kind == "lost_work").map(|n| n.text.clone()).collect::<Vec<_>>())
     };
     // two subagents write the file from one reading: the second write drops what the first added
@@ -397,7 +397,7 @@ fn many_files_changed_in_copies_of_one_branch_are_one_line() {
         s.edit("c1", "c1", f, "// one");
         s.edit("c2", "c2", f, "// two");
     }
-    let me = crate::hooks::agent_id("codex", "c1");
+    let me = crate::sessions::agent_id("codex", "c1");
     let said = s.hook("c1", "c1", "UserPromptSubmit", json!({"prompt": "go on"}));
     assert_eq!(said.matches("not pushed yet").count(), 1, "{said}");
     assert!(["src/list.js", "src/app.js", "src/new.js"].iter().all(|f| said.contains(f)) && said.contains("git pull --rebase"), "{said}");
@@ -435,7 +435,7 @@ fn files_changed_on_other_branches_are_one_line_and_once() {
     assert_eq!(s.pending("ana").len(), 1, "{:?}", s.pending("ana"));
     let said = s.edit("ana", "w1", "src/list.js", "// ana again");
     assert!(!said.contains("list.js"), "{said}");
-    let said = crate::rpc::call(&s.engine, "state.sync", &json!({"agent": crate::hooks::agent_id("codex", "ana")})).unwrap();
+    let said = crate::rpc::call(&s.engine, "state.sync", &json!({"agent": crate::sessions::agent_id("codex", "ana")})).unwrap();
     assert!(said["text"].as_str().unwrap().contains("removed `export const list`"), "{said}");
 }
 
@@ -444,7 +444,7 @@ fn what_state_cannot_tell_is_no_news() {
     use crate::model::{Body, Conflict};
     let s = shop("unknown");
     s.start("ana", "w1");
-    let me = crate::hooks::agent_id("codex", "ana");
+    let me = crate::sessions::agent_id("codex", "ana");
     let c = Conflict { id: String::new(), key: "dep:x".into(), kind: "dependency".into(), severity: "high".into(), title: "x".into(), detail: String::new(), agents: vec![String::new(), me.clone()], resources: vec!["file:r/a.js".into(), "file:r/b.js".into()], refs: vec![], status: "open".into(), created: 0, resolved_by: None, resolution: None, resolved_at: None, check: None };
     s.engine.commit("test", None, vec![Body::ConflictOpened { conflict: c }]).unwrap();
     let id = s.engine.read(|st| st.conflicts.keys().next().cloned()).unwrap();

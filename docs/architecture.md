@@ -62,7 +62,8 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `premerge.rs`, `trial.rs` | would the work in each worktree still merge into its base: in the background, and `state check` |
 | `knowledge.rs` | recording, finding and announcing decisions and notes; what each session was already shown |
 | `memory.rs` | notes in the style of the Diane core: dedup, BM25, priorities (importance, confirmations, freshness, status) |
-| `hooks.rs` | what happens at each step of a session: start, prompt, before a tool call (locks and pauses are enforced here, for the edit tools and for the files a shell command visibly writes), after it, end; lease renewal |
+| `hooks.rs` | what happens at each step of a session: start, prompt, before a tool call (locks and pauses are enforced here, for the edit tools and for the files a shell command visibly writes), after it, end |
+| `sessions.rs` | which agent a session or a subagent is, and that it is alive: its steps keep its locks and its task |
 | `dialects.rs` | Antigravity's and Grok Build's hooks, translated to and from the JSON that Claude Code and Codex speak |
 | `shell.rs` | what a shell line does, as far as it can be seen without running it: its commands, the files they read and write |
 | `goals.rs` | a session's goal, from its prompt, and its plan, from its own task list |

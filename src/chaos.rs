@@ -29,7 +29,7 @@ fn session(i: usize) -> String {
 }
 
 fn agent(i: usize) -> String {
-    crate::hooks::agent_id("claude", &session(i))
+    crate::sessions::agent_id("claude", &session(i))
 }
 
 fn hook(url: &str, i: usize, wt: &Path, event: &str, extra: Value) -> (u64, Option<Answer>) {

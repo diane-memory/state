@@ -137,7 +137,7 @@ fn state_tells_exactly_whom_the_statement_says() {
         let mut agents: Vec<String> = Vec::new();
         for k in 0..9 {
             let session = if k < 7 { format!("r{round}-s{k}") } else { format!("r{round}-s0/sub{k}") };
-            let id = crate::hooks::agent_id("claude", &session);
+            let id = crate::sessions::agent_id("claude", &session);
             let worktree = (k % 2 == 0).then(|| format!("/w/{round}-{k}"));
             engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: None }]).unwrap();
             agents.push(id);
@@ -262,7 +262,7 @@ fn a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family() {
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let res = "file:/r/server/auth.ts".to_string();
     let id = |kind: &str, session: &str, worktree: &str| {
-        let a = crate::hooks::agent_id(kind, session);
+        let a = crate::sessions::agent_id(kind, session);
         engine.commit(&a, None, vec![Body::AgentSeen { agent: a.clone(), kind: kind.into(), name: kind.into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: Some(worktree.into()), branch: None }]).unwrap();
         a
     };
@@ -381,7 +381,7 @@ fn a_nul_in_a_kind_makes_no_one_family() {
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let mut ids = Vec::new();
     for (kind, session) in [("claude", "x\0y"), ("claude\0x", "y")] {
-        let a = crate::hooks::agent_id(kind, session);
+        let a = crate::sessions::agent_id(kind, session);
         engine.commit(&a, None, vec![Body::AgentSeen { agent: a.clone(), kind: kind.into(), name: "claude".into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
         ids.push(a);
     }
@@ -409,7 +409,7 @@ fn a_claim_that_ran_out_or_a_quiet_plan_links_no_one() {
     let dep = "file:/r/web/login.tsx".to_string();
     engine.commit("human", None, vec![Body::EdgeSet { edge: Edge { from: dep.clone(), rel: "depends_on".into(), to: res.clone(), by: "human".into() }, removed: false }]).unwrap();
     let id = |session: &str| {
-        let a = crate::hooks::agent_id("claude", session);
+        let a = crate::sessions::agent_id("claude", session);
         engine.commit(&a, None, vec![Body::AgentSeen { agent: a.clone(), kind: "claude".into(), name: "claude".into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
         a
     };

@@ -4,8 +4,8 @@
 //! also when several sessions of one agent work in one folder.
 
 use crate::engine::Engine;
-use crate::hooks;
 use crate::model::{Agent, Body, Ms};
+use crate::sessions;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -99,7 +99,7 @@ pub fn seen(engine: &Engine, kind: &str, session: &str, process: &str) {
         return;
     }
     // a subagent runs in its parent's process and shares its MCP server
-    let id = hooks::agent_id(kind, session.split('/').next().unwrap_or(session));
+    let id = sessions::agent_id(kind, session.split('/').next().unwrap_or(session));
     bind(engine, &id, kind, process, false);
 }
 
@@ -150,7 +150,7 @@ pub fn step(engine: &Engine, agent: &str, tool_use: &str) {
 /// their own.
 pub fn session_agent(engine: &Engine, id: &str) -> String {
     engine.read(|s| {
-        let lead = s.agents.get(id).filter(|a| a.is_subagent()).map(|a| hooks::agent_id(&a.kind, a.family()));
+        let lead = s.agents.get(id).filter(|a| a.is_subagent()).map(|a| sessions::agent_id(&a.kind, a.family()));
         lead.filter(|l| s.agents.contains_key(l)).unwrap_or_else(|| id.to_string())
     })
 }
@@ -250,13 +250,13 @@ impl Call<'_> {
 
     /// One of `others`, or a subagent of one.
     fn is_other(&self, a: &Agent) -> bool {
-        !self.others.is_empty() && self.others.contains(&hooks::agent_id(self.kind, a.session.split('/').next().unwrap_or(&a.session)))
+        !self.others.is_empty() && self.others.contains(&sessions::agent_id(self.kind, a.session.split('/').next().unwrap_or(&a.session)))
     }
 
     /// The latest session of this kind in this folder, but none that is known to call from another
     /// process.
     fn in_the_same_folder(&self) -> Option<String> {
-        let own = self.process.map(|pr| hooks::agent_id(self.kind, &mcp_session(&self.cwd, Some(pr))));
+        let own = self.process.map(|pr| sessions::agent_id(self.kind, &mcp_session(&self.cwd, Some(pr))));
         if let Some(own) = own.filter(|id| self.at_work(id)) {
             return Some(own);
         }
@@ -306,10 +306,10 @@ impl Call<'_> {
     fn first_contact(&self) -> Result<String, String> {
         let plain = mcp_session(&self.cwd, None);
         let session = match self.process {
-            Some(pr) if self.others.contains(&hooks::agent_id(self.kind, &plain)) => mcp_session(&self.cwd, Some(pr)),
+            Some(pr) if self.others.contains(&sessions::agent_id(self.kind, &plain)) => mcp_session(&self.cwd, Some(pr)),
             _ => plain,
         };
-        let (id, _, bodies) = hooks::ensure_agent(self.engine, self.kind, &session, &self.cwd);
+        let (id, _, bodies) = sessions::ensure_agent(self.engine, self.kind, &session, &self.cwd);
         if !self.engine.stage_caller(&id, bodies.clone()) {
             self.engine.commit(&id, None, bodies)?;
         }
@@ -324,10 +324,10 @@ pub fn closed(engine: &Engine, p: &Value) -> Result<bool, String> {
     let kind = text(p, "kind").unwrap_or("agent");
     let cwd = engine.ns(text(p, "cwd").unwrap_or(""));
     let process = text(p, "process").filter(|_| !engine.remote);
-    let plain = hooks::agent_id(kind, &mcp_session(&cwd, None));
+    let plain = sessions::agent_id(kind, &mcp_session(&cwd, None));
     let mut ids = vec![];
     if let Some(pr) = process {
-        ids.push(hooks::agent_id(kind, &mcp_session(&cwd, Some(pr))));
+        ids.push(sessions::agent_id(kind, &mcp_session(&cwd, Some(pr))));
         // the folder's name may be another client's
         let theirs = engine.live.lock().unwrap().processes.get(&plain).map(|b| b.process != pr).unwrap_or(false);
         if !theirs {

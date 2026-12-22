@@ -80,7 +80,7 @@ fn states_table_keeps_the_invariant() {
     // the human and the supervisor (who are no agents), and an agent State hasn't seen
     let mut agents = Vec::new();
     for (kind, session) in [("claude", "s1"), ("claude", "s1/sub9"), ("claude", "s2"), ("codex", "s1"), ("codex", "s3")] {
-        let id = crate::hooks::agent_id(kind, session);
+        let id = crate::sessions::agent_id(kind, session);
         engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: kind.into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
         agents.push(id);
     }
@@ -216,7 +216,7 @@ fn a_table_the_steps_could_not_build_is_not_taken() {
     let now: i64 = 1_900_000_000_000;
     crate::model::TEST_NOW.with(|c| c.set(Some(now)));
     let engine = crate::engine::Engine::open(&dir).unwrap();
-    let (a, b) = (crate::hooks::agent_id("claude", "s1"), crate::hooks::agent_id("claude", "s2"));
+    let (a, b) = (crate::sessions::agent_id("claude", "s1"), crate::sessions::agent_id("claude", "s2"));
     for (id, session) in [(&a, "s1"), (&b, "s2")] {
         engine.commit(id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
     }

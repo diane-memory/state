@@ -16,7 +16,7 @@
 //! would. `--setup DIR` only creates the test repository (for mixing in real agents), `--repo`
 //! and `--url` use an existing repository and daemon.
 
-use crate::hooks::agent_id;
+use crate::sessions::agent_id;
 use crate::rig::{self, git, make_repo, pct, pct_ms, rpc, rss_mb, worktree, Rng, Server, HOT};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

@@ -176,7 +176,7 @@ async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>,
     let agent = match crate::dialects::session_of(&kind, &body) {
         Some(session) => {
             c.bind_family(&ws, &info.name, &kind, &session).map_err(refuse(StatusCode::FORBIDDEN))?;
-            let agent = crate::hooks::agent_id(&kind, &session);
+            let agent = crate::sessions::agent_id(&kind, &session);
             c.bind_agent(&e, &ws, &info.name, &agent).map_err(refuse(StatusCode::FORBIDDEN))?;
             Some(agent)
         }
@@ -282,7 +282,7 @@ async fn mcp(AxState(c): AxState<St>, Path(ws): Path<String>, headers: HeaderMap
         let agent = if operator {
             format!("human via {}", info.name)
         } else {
-            let (id, _, bodies) = crate::hooks::ensure_agent(&e, &kind, &format!("remote:{}", info.name), "");
+            let (id, _, bodies) = crate::sessions::ensure_agent(&e, &kind, &format!("remote:{}", info.name), "");
             if c.bind_agent(&e, &ws, &info.name, &id).is_err() {
                 return Some(json!({"jsonrpc": "2.0", "id": msg["id"].clone(), "error": {"code": -32001, "message": "this agent belongs to another token"}}));
             }

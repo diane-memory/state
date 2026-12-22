@@ -107,6 +107,7 @@ mod tasks;
 mod wakes;
 mod semantic;
 mod serve;
+mod sessions;
 mod settings;
 mod shell;
 mod steps;

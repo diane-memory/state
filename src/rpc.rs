@@ -584,7 +584,7 @@ pub(crate) fn pending_text(engine: &Engine, agent: &str) -> Vec<String> {
 /// Compact picture for an agent: who else is here and doing what, what is claimed, open work.
 fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
-    hooks::alive(engine, &agent);
+    crate::sessions::alive(engine, &agent);
     // reading must not consume anyone's messages
     let text = crate::briefing::briefing_sized(engine, &agent, crate::briefing::OVERVIEW_ROWS, 16_000);
     // the first line tells a new session how to work with State; whoever asks has read it
@@ -597,7 +597,7 @@ fn overview(engine: &Arc<Engine>, p: &Value) -> R {
 /// it last looked. Token-cheap: plain lines.
 fn sync(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
-    hooks::alive(engine, &agent);
+    crate::sessions::alive(engine, &agent);
     let since = p["since"].as_u64();
     // `resources`: news that goes with another answer. An agent with hooks gets what a step on these
     // files brings, the rest comes as its digest; one without hooks has no other step to get it on

@@ -89,7 +89,7 @@ impl Team {
         self.ran(w, "git pull -q --rebase", 0, "")
     }
     fn label(&self, w: &str) -> String {
-        self.engine.read(|s| s.agent_label(&crate::hooks::agent_id("claude", w)))
+        self.engine.read(|s| s.agent_label(&crate::sessions::agent_id("claude", w)))
     }
 }
 
@@ -121,7 +121,7 @@ fn who_is_on_it_is_said_and_that_it_passes_again() {
         t.git(w, &["pull", "-q"]);
     }
     t.ran("ben", "cargo test 2>&1 | tail", 0, BROKEN);
-    let on = |w: &str| crate::rpc::call(&t.engine, "intent.set", &json!({"agent": crate::hooks::agent_id("claude", w), "text": format!("repair {}: steps twice", &bad[..7])})).unwrap()["about"].to_string();
+    let on = |w: &str| crate::rpc::call(&t.engine, "intent.set", &json!({"agent": crate::sessions::agent_id("claude", w), "text": format!("repair {}: steps twice", &bad[..7])})).unwrap()["about"].to_string();
     assert_eq!(on("ben"), "[]");
     let said = t.ran("cleo", "cargo test", 101, BROKEN);
     assert!(said.contains(&format!("{} said 0 s ago that it is on it: \"repair {}: steps twice\"", t.label("ben"), &bad[..7])), "{said}");
@@ -496,5 +496,5 @@ fn a_commit_that_is_none_breaks_no_hook() {
     wt.runs = vec![crate::model::Run { command: "cargo test".into(), commit: "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".into(), error: "x".into(), by: "claude-x".into(), ts: crate::model::now_ms(), ..Default::default() }];
     t.engine.commit("git", None, vec![crate::model::Body::WorktreeState { wt }]).unwrap();
     assert_eq!(t.ran("ben", "ls", 0, ""), "");
-    crate::rpc::call(&t.engine, "intent.set", &json!({"agent": crate::hooks::agent_id("claude", "ben"), "text": "x"})).unwrap();
+    crate::rpc::call(&t.engine, "intent.set", &json!({"agent": crate::sessions::agent_id("claude", "ben"), "text": "x"})).unwrap();
 }

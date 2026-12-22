@@ -37,7 +37,7 @@ fn run(dir: &Path, cmd: &str) {
 }
 
 fn id(sid: &str) -> String {
-    crate::hooks::agent_id("claude", sid)
+    crate::sessions::agent_id("claude", sid)
 }
 
 impl Lab {

@@ -23,7 +23,7 @@ fn task(f: &Fixture, id: &str) -> Task {
     f.engine.read(|s| s.tasks[id].clone())
 }
 fn ids() -> (String, String) {
-    (crate::hooks::agent_id("claude", "s-claude"), crate::hooks::agent_id("codex", "s-codex"))
+    (crate::sessions::agent_id("claude", "s-claude"), crate::sessions::agent_id("codex", "s-codex"))
 }
 
 #[test]

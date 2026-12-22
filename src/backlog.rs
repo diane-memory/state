@@ -288,7 +288,7 @@ fn nothing_to_claim(s: &State, me: &str) -> &'static str {
 /// waiting agent would otherwise get only when the wait is over.
 pub fn ready(engine: &Engine, p: &Value) -> R {
     let me = caller(engine, p)?;
-    crate::hooks::alive(engine, &me);
+    crate::sessions::alive(engine, &me);
     let heard = engine.follower.lock().unwrap().as_ref().map(|f| f.delivered.lock().unwrap().clone()).unwrap_or_default();
     Ok(engine.read(|s| {
         json!({

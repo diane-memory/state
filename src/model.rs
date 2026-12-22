@@ -1432,7 +1432,7 @@ impl State {
 
     /// The session a subagent works for, if State knows it.
     pub fn lead_of(&self, a: &Agent) -> Option<&Agent> {
-        a.is_subagent().then(|| self.agents.get(&crate::hooks::agent_id(&a.kind, a.family()))).flatten()
+        a.is_subagent().then(|| self.agents.get(&crate::sessions::agent_id(&a.kind, a.family()))).flatten()
     }
 
     pub fn agent_label(&self, id: &str) -> String {
