@@ -880,6 +880,29 @@ impl Configs {
         is
     }
 
+    /// The folder of a Go package of this repository, as `package_of` names it: by an import path
+    /// under the name of the module `rel` is in, of one its go.mod replaces with a folder, or of
+    /// another in the go.work above; an empty path is the package of `rel` itself.
+    fn go_package(&self, rel: &str, path: &str) -> Option<String> {
+        if path.is_empty() {
+            return Some(format!("{}/", parent_dir(rel)?));
+        }
+        let mut at = parent_dir(rel);
+        while let Some(cur) = at {
+            let text: String = ["go.mod", "go.work"].iter().filter_map(|f| self.read(&join_rel(&cur, f))).collect();
+            let named = text.split_whitespace().filter(|w| w.starts_with("./") || w.starts_with("../")).map(|d| normalize_path(&join_rel(&cur, d)));
+            for dir in std::iter::once(cur.clone()).chain(named) {
+                let toml = self.read(&join_rel(&dir, "go.mod")).unwrap_or_default();
+                let Some(module) = toml.lines().find_map(|l| l.trim().strip_prefix("module ")) else { continue };
+                let Some(rest) = path.strip_prefix(module.trim().trim_matches('"')).filter(|r| r.is_empty() || r.starts_with('/')) else { continue };
+                let folder = normalize_path(&join_rel(&dir, rest));
+                return self.root.join(&folder).is_dir().then(|| format!("{folder}/"));
+            }
+            at = parent_dir(&cur);
+        }
+        None
+    }
+
     /// A bare specifier through the nearest tsconfig (`paths`, `baseUrl`), then workspace packages.
     fn resolve(&self, from_rel: &str, spec: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
         let dir = parent_dir(from_rel).unwrap_or_default();
@@ -1112,6 +1135,11 @@ fn from_syntax(rel: &str, content: &str, fx: crate::syntax::Facts, exists: &dyn 
                     }
                 }
             }
+            Module::Go(path) => {
+                if let Some(p) = js.and_then(|c| c.go_package(rel, path)).filter(|_| !i.names.is_empty()) {
+                    info.import(p, i.names.into_keys(), []);
+                }
+            }
             Module::Rs(_) => {}
         }
     }
@@ -1280,6 +1308,8 @@ pub struct Index {
     api_providers: HashMap<String, HashMap<String, u32>>,
     /// a name that some file imports and no file has -> those files
     waiting: HashMap<String, HashMap<String, u32>>,
+    /// a Go package (`package_of`) -> its files
+    packages: HashMap<String, HashMap<String, u32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1302,6 +1332,13 @@ fn repo_of(res: &str) -> &str {
 /// The path inside the repository of a `file:` resource.
 fn path_of(res: &str) -> &str {
     res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|x| x.1).unwrap_or(res)
+}
+
+/// What stands for the package of a Go file among imports: its folder, with a slash at the end.
+/// Tests offer others nothing.
+fn package_of(path: &str) -> Option<String> {
+    let go = path.ends_with(".go") && !path.ends_with("_test.go");
+    go.then(|| format!("{}/", parent_dir(path).unwrap_or_default()))
 }
 
 /// Of `names` in a module, those a re-export offers, by the name it gives them.
@@ -1367,6 +1404,9 @@ impl Index {
         for name in &info.missing {
             bump(&mut self.waiting, format!("{repo}/{name}"), res, up);
         }
+        if let Some(p) = package_of(path_of(res)) {
+            bump(&mut self.packages, file_res(&repo, &p), res, up);
+        }
     }
 
     pub fn put(&mut self, res: String, wt: &str, info: Arc<FileInfo>) -> Option<Arc<FileInfo>> {
@@ -1416,6 +1456,30 @@ impl Index {
         self.any_version(res).flat_map(|f| f.exports.iter().filter_map(|l| exported_name(l))).collect()
     }
 
+    /// The names of a Go package that `names` lead to by the types in their declarations, or, with
+    /// `back`, those that lead to them: `New` gives a `Store`, whose `Get` gives a `User`.
+    fn led_to(&self, package: &str, mut names: BTreeSet<String>, back: bool) -> BTreeSet<String> {
+        let files = self.packages.get(package).into_iter().flat_map(|m| m.keys());
+        let lines = files.flat_map(|r| self.any_version(r)).flat_map(|f| &f.exports);
+        let words = |l: &str| l.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| w.starts_with(|c: char| c.is_uppercase())).map(String::from).collect::<BTreeSet<String>>();
+        let mut lines: Vec<(&str, BTreeSet<String>)> = lines.filter_map(|l| Some((exported_name(l)?, words(l)))).collect();
+        loop {
+            let before = lines.len();
+            lines.retain(|(name, words)| {
+                let met = if back { !words.is_disjoint(&names) } else { names.contains(*name) };
+                match (met, back) {
+                    (true, true) => names.extend([name.to_string()]),
+                    (true, false) => names.extend(words.iter().cloned()),
+                    _ => {}
+                }
+                !met
+            });
+            if lines.len() == before {
+                return names;
+            }
+        }
+    }
+
     /// Resources (in any worktree) that depend on `res`: importers, and users of the HTTP routes it serves.
     pub fn dependents(&self, res: &str) -> BTreeSet<Dependent> {
         self.dependents_of_change(res, &[], &[])
@@ -1443,7 +1507,15 @@ impl Index {
             }
             let mut names = self.defines(res);
             names.extend(removed.iter().filter_map(|l| exported_name(l)));
-            self.through(res, names.into_iter().map(String::from).collect(), &mut out);
+            let mut names: BTreeSet<String> = names.into_iter().map(String::from).collect();
+            // an importer of a Go package has nothing to do with most of its files: it counts for
+            // the names that changed, and what leads to them
+            if let Some(p) = package_of(path_of(res)) {
+                let changed: BTreeSet<&str> = lines().filter_map(|l| exported_name(l)).collect();
+                names.retain(|n| changed.is_empty() || changed.contains(n.as_str()));
+                names = self.led_to(&file_res(repo, &p), names, true);
+            }
+            self.through(res, names, &mut out);
         }
         let mut routes = routes_of(removed.iter());
         routes.extend(self.any_version(res).flat_map(|f| f.api_provided.iter().map(|p| p.as_str())));
@@ -1477,6 +1549,8 @@ impl Index {
     /// Every file that offers one of `names` of `res`, itself first, and under which names.
     fn offered(&self, res: &str, names: BTreeSet<String>) -> HashMap<String, BTreeSet<String>> {
         let mut out = HashMap::from([(res.to_string(), names.clone())]);
+        // (who imports a Go package takes from all its files)
+        out.extend(package_of(path_of(res)).map(|p| (file_res(repo_of(res), &p), names.clone())));
         let mut todo = vec![(res.to_string(), names)];
         while let Some((file, names)) = todo.pop() {
             for r in self.importers.get(&file).into_iter().flat_map(|m| m.keys()).filter(|r| *r != res) {
@@ -1499,6 +1573,12 @@ impl Index {
         while let Some((path, names)) = todo.pop() {
             let names = unseen(&mut out, &path, names);
             let file = file_res(repo, &path);
+            if let Some(files) = self.packages.get(&file).filter(|_| !names.is_empty()) {
+                let names = self.led_to(&file, names, false);
+                let has = |r: &&String| names.contains("*") || self.defines(r).iter().any(|n| names.contains(*n));
+                todo.extend(files.keys().filter(has).map(|r| (path_of(r).to_string(), names.clone())));
+                continue;
+            }
             let copies: Vec<&FileInfo> = match wt {
                 Some(wt) => self.get(&file, wt).into_iter().collect(),
                 None => self.any_version(&file).collect(),
@@ -1515,7 +1595,8 @@ impl Index {
 
     /// Whether `file`, in the worktree `wt`, takes something of `res` from a file that hands it on.
     pub fn takes_through(&self, file: &FileInfo, res: &str, wt: &str) -> bool {
-        file.uses.iter().any(|(p, names)| self.sources(repo_of(res), p, names.clone(), Some(wt)).contains_key(path_of(res)))
+        // (a Go file imports the package, also one that has nothing of what it takes any more)
+        package_of(path_of(res)).is_some_and(|p| file.uses.contains_key(&p)) || file.uses.iter().any(|(p, names)| self.sources(repo_of(res), p, names.clone(), Some(wt)).contains_key(path_of(res)))
     }
 
     /// Whether `res`, as the worktree `wt` has it, still offers what this line of its surface said:
@@ -1556,7 +1637,7 @@ impl Index {
         }
         let repo = repo_of(res);
         for f in self.any_version(res) {
-            for i in &f.imports {
+            for i in f.imports.iter().filter(|i| !i.ends_with('/')) {
                 out.insert(Dependent { resource: file_res(repo, i), via: "imports".into() });
             }
             // the files that define the names taken from a file that hands them on
@@ -1581,9 +1662,16 @@ impl Index {
         out
     }
 
-    /// Whether `res` calls a route that this change of another file took away: nobody serves it
-    /// any more, so the index has no link left between the two.
-    pub fn calls_removed(&self, res: &str, removed: &[String]) -> Option<String> {
+    /// How `res` used something that this change of the file `changed` took away: a route it calls,
+    /// a name of a Go package. Nobody offers it any more, so the index has no link left between
+    /// the two.
+    pub fn used_removed(&self, res: &str, changed: &str, removed: &[String]) -> Option<String> {
+        if let Some(p) = package_of(path_of(changed)) {
+            let took = |n: &str| self.any_version(res).any(|f| f.uses.get(&p).is_some_and(|u| u.contains(n)));
+            if res != changed && removed.iter().filter_map(|l| exported_name(l)).any(took) {
+                return Some(format!("imports through {p}"));
+            }
+        }
         let gone = |p: &str| self.any_version(res).any(|f| f.api_used.contains(p));
         removed.iter().filter_map(|l| route_path(l)).find(|p| gone(p)).map(|p| format!("calls {p}"))
     }
@@ -1899,6 +1987,32 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
 
     /// Two barrels that each hand on a part of one file, behind a third.
     #[test]
+    fn a_go_package_is_all_its_files() {
+        let files = [
+            ("go.work", "go 1.22\n\nuse (\n\t./api\n\t./lib/v2\n)\n"),
+            ("api/go.mod", "module example.com/api\n\ngo 1.22\n"),
+            ("lib/v2/go.mod", "module example.com/lib/v2\n"),
+            ("lib/v2/lib.go", "package lib\n\nfunc Log(s string) {}\n"),
+            ("api/store/store.go", "package store\n\nfunc New() *Store { return open() }\n\nfunc (s *Store) Get(id string) User { return User{} }\n"),
+            ("api/store/types.go", "package store\n\ntype Store struct{}\n\ntype User struct {\n\tName string\n}\n"),
+            ("api/store/size.go", "package store\n\nfunc Size() int { return 0 }\n"),
+            ("api/store/size_test.go", "package store\n\nfunc TestSize(t *testing.T) { Size() }\n"),
+            ("api/main.go", "package main\n\nimport (\n\t\"fmt\"\n\tdb \"example.com/api/store\"\n\t\"example.com/lib/v2\"\n)\n\nfunc main() { fmt.Println(db.New().Get(\"1\").Name); lib.Log(\"x\") }\n"),
+            ("api/dots.go", "package main\n\nimport . \"example.com/api/store\"\n\nvar n = Size()\n"),
+        ];
+        let idx = index_of("go", &files);
+        let on = |rel: &str| links(idx.dependencies(&format!("file:shop/{rel}")));
+        assert_eq!(on("api/main.go"), ["imports through api/store/ api/store/store.go", "imports through api/store/ api/store/types.go", "imports through lib/v2/ lib/v2/lib.go"]);
+        assert_eq!(on("api/dots.go").len(), 3, "a dot import may take anything");
+        assert_eq!(on("api/store/store.go"), ["imports through api/store/ api/store/types.go"]);
+        assert_eq!(on("api/store/size_test.go"), ["imports through api/store/ api/store/size.go"]);
+        let of = |rel: &str, line: &str| links(idx.dependents_of_change(&format!("file:shop/{rel}"), &[line.to_string()], &[]));
+        assert_eq!(of("api/store/types.go", "type User struct.Name string"), ["imports through api/store/ api/dots.go", "imports through api/store/ api/main.go", "imports through api/store/ api/store/store.go"]);
+        assert_eq!(of("api/store/size.go", "func Size() int"), ["imports through api/store/ api/dots.go", "imports through api/store/ api/store/size_test.go"]);
+        assert_eq!(idx.used_removed("file:shop/api/main.go", "file:shop/api/store/store.go", &["func New() *Store".into()]), Some("imports through api/store/".into()));
+    }
+
+    #[test]
     fn each_name_is_followed_through_every_file_that_hands_it_on() {
         let files = [
             ("res.ts", "export function load(a) {}\nexport function save(a) {}\n"),
@@ -1946,7 +2060,7 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         assert_eq!(hit(&["route GET /api/orders"], &["route POST /api/orders"]), ["calls /api/orders order.ts"]);
         // gone from every copy of the file: the callers are still known
         assert_eq!(hit(&["route POST /api/login"], &[]), ["calls /api/login login.ts"]);
-        assert_eq!(idx.calls_removed("file:shop/login.ts", &lines(&["route POST /api/login"])).as_deref(), Some("calls /api/login"));
+        assert_eq!(idx.used_removed("file:shop/login.ts", "file:shop/server.ts", &lines(&["route POST /api/login"])).as_deref(), Some("calls /api/login"));
         assert_eq!(hit(&["export const PORT"], &[]), ["imports main.ts"]);
         assert_eq!(links(idx.dependents("file:shop/app.ts")), ["imports main.ts", "calls /api/orders order.ts", "calls /api/users/* user.ts"]);
     }

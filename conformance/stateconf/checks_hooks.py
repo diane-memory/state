@@ -515,6 +515,10 @@ def a_change_reaches_the_code_that_uses_it(srv):
         "lib/all.ts": "export * from './index';\n",
         "server/routes.ts": "app.get('/api/users/:id', h);\napp.get('/api/orders', h);\n",
         "server/orders.ts": "app.get('/api/list', (req, res) => {\n  res.json([]);\n});\n",
+        "go.mod": "module example.com/shop\n",
+        "pkg/user/user.go": "package user\n\ntype User struct {\n\tName string\n}\n",
+        "pkg/user/store.go": "package user\n\nfunc Get() User { return User{} }\n",
+        "pkg/user/size.go": "package user\n\nfunc Size() int { return 0 }\n",
     }
     repo = Repo(srv, ["a", "u"], files)
     try:
@@ -526,12 +530,16 @@ def a_change_reaches_the_code_that_uses_it(srv):
             "calls a user": "fetch('/api/users/' + id);\n",
             "calls orders": "fetch('/api/orders');\n",
             "calls the list": "fetch('/api/list');\n",
+            "takes a Go user": 'package web\n\nimport "example.com/shop/pkg/user"\n\nvar n = user.Get().Name\n',
+            "takes a Go size": 'package web\n\nimport "example.com/shop/pkg/user"\n\nvar s = user.Size()\n',
+            "takes a Go user in its package": "package user\n\nvar who = Get().Name\n",
         }
         who = {}
         for i, (name, text) in enumerate(users.items()):
             S = repo.agent("codex", "u")
-            repo.write("u", f"web/src/u{i}.ts", text)
-            S.hook("PostToolUse", tool_name="Write", tool_use_id=f"w{i}", tool_input={"file_path": repo.path("u", f"web/src/u{i}.ts")})
+            path = f"{'pkg/user' if text.startswith('package user') else 'web/src'}/u{i}.{'go' if text.startswith('package') else 'ts'}"
+            repo.write("u", path, text)
+            S.hook("PostToolUse", tool_name="Write", tool_use_id=f"w{i}", tool_input={"file_path": repo.path("u", path)})
             who[S.id] = name
 
         def told(path, old, new):
@@ -546,6 +554,12 @@ def a_change_reaches_the_code_that_uses_it(srv):
         expect(got == ["takes order"], f"told of a function a barrel renames: {got}")
         got = told("server/routes.ts", "/api/users/", "/api/people/")
         expect(got == ["calls a user"], f"told of a renamed route: {got}")
+
+        # a Go package is all its files: who uses what one of them declares, by its types too
+        got = told("pkg/user/user.go", "Name string", "Full string")
+        expect(got == ["takes a Go user", "takes a Go user in its package"], f"told of a field of a Go type: {got}")
+        got = told("pkg/user/size.go", "Size()", "Size(all bool)")
+        expect(got == ["takes a Go size"], f"told of a function of a Go package: {got}")
 
         # an import written before the file it names
         files["lib/late.ts"] = "export function late(id: string) {}\n"

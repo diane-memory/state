@@ -39,7 +39,7 @@ dependency map to the most important parts, a scanner built on `notify` (FSEvent
    `state install` should print this instruction. An alternative is to read Codex sessions
    (`~/.codex/sessions/*.jsonl`) as a source of traces.
 2. **The tree-sitter index, further:** router mounting (`app.use('/api/auth', router)`), axios
-   `baseURL`, Go package imports, `tsconfig` `extends` that names an npm package. (Contracts,
+   `baseURL`, `tsconfig` `extends` that names an npm package. (Contracts,
    imports and routes already come from tree-sitter for TypeScript/JavaScript, Python, Rust and
    Go; TypeScript `paths`, `baseUrl` and npm or pnpm workspace packages resolve.)
 3. **An inverted index for memory** (BM25 currently computes df on every query: 1.3 ms for 400 notes)

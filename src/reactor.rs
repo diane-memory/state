@@ -207,10 +207,10 @@ fn late_arrival(s: &State, idx: &Index, agent: &str, resource: &String, how: &st
         }
     }
     deps.insert((resource.clone(), "self".into()));
-    // a route it calls that nobody serves any more: only the change that took it away knows
+    // a route or a name it uses that nobody offers any more: only the change that took it away knows
     for r in s.contract_changes.keys().filter(|r| crate::index::same_repo(r, resource)) {
         for cc in s.changes_of(r).filter(|cc| cc.ts >= now - OVERLAP_WINDOW) {
-            deps.extend(idx.calls_removed(resource, &cc.removed).map(|via| (r.clone(), via)));
+            deps.extend(idx.used_removed(resource, r, &cc.removed).map(|via| (r.clone(), via)));
         }
     }
     for (r, via) in deps {
@@ -1080,6 +1080,10 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
             format!("{whose} calls {}, which that file serves", name(api, 200))
         } else if let Some(api) = via.strip_prefix("serves ") {
             format!("You plan to work on {}, which that file serves", name(api, 200))
+        } else if via.starts_with("imports through ") && via.ends_with('/') {
+            // a Go package: another file of it, or one that imports it
+            let folder = |r: &str| r.rfind('/').map(|i| r[..i].to_string());
+            format!("{whose} {} that file", if folder(dep) == folder(res) { "is in one package with" } else { "imports the package of" })
         } else if via.starts_with("imports") {
             // "imports", or "imports through src/lib/index.ts"
             format!("{whose} {}", crate::replies::via(via).replacen("imports", "imports that file", 1))

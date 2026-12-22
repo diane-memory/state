@@ -43,6 +43,8 @@ pub enum Module {
     Py { dots: String, module: String, whole: bool },
     /// `use crate::user::load` → the whole path
     Rs(Vec<String>),
+    /// `import "example.com/shop/user"`; empty: the package of the file itself
+    Go(String),
 }
 
 /// One import: from where, which names, and which of them this file hands on.
@@ -1497,6 +1499,7 @@ fn go(root: Node, b: &[u8], f: &mut Facts) {
             _ => {}
         }
     }
+    go_imports(root, b, f);
     each(root, |n| {
         if n.kind() != "call_expression" {
             return;
@@ -1536,6 +1539,39 @@ fn go(root: Node, b: &[u8], f: &mut Facts) {
             _ => {}
         }
     });
+}
+
+/// The packages a Go file imports, with the names it takes from each, and its own package, whose
+/// other files it uses without an import.
+fn go_imports(root: Node, b: &[u8], f: &mut Facts) {
+    let mut members: Members = HashMap::new();
+    let mut own: BTreeSet<&str> = BTreeSet::new();
+    let mut specs = Vec::new();
+    each(root, |n| match n.kind() {
+        "import_spec" => specs.push(n),
+        "selector_expression" | "qualified_type" => {
+            let (o, m) = (field(n, "operand").or(field(n, "package")), field(n, "field").or(field(n, "name")));
+            if let (Some(o), Some(m)) = (o, m) {
+                members.entry(text(o, b).to_string()).or_default().insert(text(m, b).to_string());
+            }
+        }
+        "identifier" | "type_identifier" if exported(text(n, b)) && n.parent().is_none_or(|p| p.kind() != "qualified_type") => {
+            own.insert(text(n, b));
+        }
+        _ => {}
+    });
+    for s in specs {
+        let Some(path) = field(s, "path").and_then(|p| string_value(p, b)) else { continue };
+        let version = |p: &&str| p.strip_prefix('v').is_some_and(|v| v.parse::<u32>().is_ok());
+        let local = field(s, "name").map(|n| text(n, b)).or(path.rsplit('/').find(|p| !version(p))).unwrap_or("");
+        // (a package may have another name than its folder)
+        let any = || BTreeSet::from(["*".to_string()]);
+        let names = if local == "_" { BTreeSet::new() } else { members.get(local).cloned().unwrap_or_else(any) };
+        f.imports.push(Import::of(Module::Go(path.clone()), names.iter().map(|n| n.as_str())));
+    }
+    let here: BTreeSet<&str> = f.exports.iter().filter_map(|l| crate::index::exported_name(l)).collect();
+    let own = Import::of(Module::Go(String::new()), own.into_iter().filter(|n| !here.contains(n)));
+    f.imports.push(own);
 }
 
 #[cfg(test)]

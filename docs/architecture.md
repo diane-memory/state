@@ -210,6 +210,9 @@ Python modules resolve from every folder above the importing file that is not a 
 `src/`; Rust paths through `mod`, `use` and the crates of the Cargo workspace; TypeScript through
 tsconfig `paths` and workspace packages. An import keeps the names it takes, so a re-exporting
 file (a barrel, an `__init__.py`, `pub use`) links its users to the file that defines the name.
+A Go import names a package (through `go.mod`, `go.work` and local `replace`): the index keeps the
+package as its folder, and links the importer, and the other files of the package, to the files
+that declare what they take or a type it leads to (`New()` gives a `Store`, whose `Get` a `User`).
 
 **"Contract" instead of "any edit".** Dependent agents care not about every change to `auth.ts`,
 but about a change to its export surface or routes. Regexes cover TS/JS (exports, interfaces,

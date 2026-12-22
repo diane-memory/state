@@ -473,9 +473,18 @@ case("rs-private", "no API change", RS, sub("src/user.rs", ("fn secret(a: u8)", 
 
 GO = {"go.mod": "module example.com/shop\n\ngo 1.22\n", "user/user.go": "package user\n\ntype User struct {\n\tID string\n}\n\nfunc Load(id string) User {\n\treturn User{ID: id}\n}\n\nfunc secret(a int) int { return a }\n", "user/cache.go": 'package user\n\nfunc Warm() User {\n\treturn Load("1")\n}\n', "web/page.go": 'package web\n\nimport "example.com/shop/user"\n\nfunc Page() string {\n\treturn user.Load("1").ID\n}\n', "src/other.ts": OTHER}
 GSIG = ("func Load(id string)", "func Load(id string, tenant string)")
-case("go-import", "imports", GO, sub("user/user.go", GSIG), dep="web/page.go", says="tenant", known="roadmap 2", why='import "example.com/shop/user"')
-case("go-same-package", "imports", GO, sub("user/user.go", GSIG), dep="user/cache.go", says="tenant", known="roadmap 2", why="files of one package need no import")
+case("go-import", "imports", GO, sub("user/user.go", GSIG), dep="web/page.go", says="tenant", why='import "example.com/shop/user"')
+case("go-same-package", "imports", GO, sub("user/user.go", GSIG), dep="user/cache.go", says="tenant", why="files of one package need no import")
 case("go-private", "no API change", GO, sub("user/user.go", ("secret(a int)", "secret(a int64)")), dep="web/page.go", want="no")
+GOT = {**GO, "user/types.go": "package user\n\ntype User struct {\n\tID   string\n\tName string\n}\n\ntype Store struct{}\n\ntype Page struct {\n\tSize int\n}\n", "user/user.go": 'package user\n\nfunc New() *Store { return &Store{} }\n\nfunc (s *Store) Get(id string) User { return User{ID: id} }\n\nfunc Count() int { return 0 }\n', "user/cache.go": "package user\n\nfunc Size(p Page) int { return p.Size }\n", "web/page.go": 'package web\n\nimport users "example.com/shop/user"\n\nfunc Page() string {\n\treturn users.New().Get("1").Name\n}\n', "web/size.go": 'package web\n\nimport "example.com/shop/user"\n\nfunc Total() int {\n\treturn user.Count()\n}\n'}
+case("go-field-of-a-result", "imports", GOT, sub("user/types.go", ("\tName string", "\tFull string")), dep="web/page.go", says="Name", why="users.New().Get(id).Name: the type is in another file than what gives it")
+case("go-method-of-a-result", "imports", GOT, sub("user/user.go", ("Get(id string)", "Get(id string, tenant string)")), dep="web/page.go", says="tenant")
+case("go-removed", "imports", GO, sub("user/user.go", ("func Load(", "func Fetch(")), dep="web/page.go", says="Fetch")
+case("go-late-reader", "imports", GO, lambda x: (sub("user/user.go", ("func Load(", "func Fetch("))(x), x.settle(), x.b.read("web/page.go")), dep="web/page.go", link="none", says="Fetch", why="B opens the dependent after the function is gone")
+case("go-other-name-of-package", "unused symbol", GOT, sub("user/user.go", ("func Count()", "func Count(all bool)")), dep="web/page.go", want="no", why="B takes New from the same file of the package")
+case("go-other-file-of-package", "unused symbol", GOT, sub("user/cache.go", ("Size(p Page)", "Size(p Page, x int)")), dep="web/page.go", want="no", why="B imports the package and takes nothing of that file")
+case("go-other-file-of-own-package", "unused symbol", GOT, sub("user/cache.go", ("Size(p Page)", "Size(p Page, x int)")), dep="user/user.go", want="no", why="one package, and nothing of that file is used")
+case("go-field-nobody-reaches", "unused symbol", GOT, sub("user/types.go", ("\tName string", "\tFull string")), dep="web/size.go", want="no", why="B imports the package, and calls what has nothing to do with the type")
 GOWEB = {"go.mod": GO["go.mod"], "api/main.go": 'package main\n\nimport "net/http"\n\nfunc main() {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc("GET /api/users/{id}", nil)\n}\n', "web/user.ts": "export const user = (id: string) => fetch(`/api/users/${id}`);\n", "src/other.ts": OTHER}
 case("go-route-param", "routes", GOWEB, sub("api/main.go", ("/api/users/{id}", "/api/people/{id}")), dep="web/user.ts", says="people", why='Go 1.22 "GET /api/users/{id}"')
 

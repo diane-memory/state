@@ -444,6 +444,35 @@ fn whoever_uses_an_addition_hears_that_it_changed_or_went() {
     }
 }
 
+/// The same export of someone else's, changed and then renamed: heard of each time, or of both at once.
+#[test]
+fn whoever_uses_an_addition_hears_of_every_change_to_it() {
+    for (how, hears_between, wt) in [("each", true, 'a'), ("both", false, 'a'), ("each-far", true, 'u'), ("both-far", false, 'u')] {
+        let f = shop(&format!("addition-twice-{how}"));
+        let mut scan = crate::git::TestScanner::new();
+        scan.scan(&f.engine, &f.a);
+        scan.scan(&f.engine, &f.u);
+        let at = if wt == 'a' { &f.a } else { &f.u };
+        edit(&f, "near", at, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+        let api = |text: &str| format!("{BASE}{text}");
+        edit(&f, "ab", &f.a, "src/api.ts", &api("export function send(to) {}\n"));
+        let said = prompt(&f, "near", at);
+        assert!(said.contains("added `export function send(to)`"), "{how}: {said} {:?}", told(&f, "near"));
+        edit(&f, "near", at, "src/use.ts", "import { send } from './api';\nsend(1);\n");
+        edit(&f, "ab", &f.a, "src/api.ts", &api("export function send(to, body) {}\n"));
+        if hears_between {
+            let said = prompt(&f, "near", at);
+            assert!(said.contains("`export function send(to)` is now `export function send(to, body)`"), "{how}: {said}");
+            edit(&f, "near", at, "src/use.ts", "import { send } from './api';\nsend(1, 2);\n");
+        }
+        edit(&f, "ab", &f.a, "src/api.ts", &api("export function post(to, body) {}\n"));
+        let n = news(&f, "near");
+        let was = if hears_between { "removed `export function send(to, body)`" } else { "removed `export function send(to" };
+        assert!(n.len() == 1 && n[0].0 == if wt == 'a' { "high" } else { "warn" } && n[0].1.contains(was) && n[0].1.contains("post(to, body)"), "{how}: {n:?}");
+        assert_eq!(problems(&f), 1, "{how}");
+    }
+}
+
 /// A copy that pulled a break and was adapted to it hears that its author went back on it, also
 /// when nobody there was ever told of the break.
 #[test]
@@ -692,6 +721,28 @@ fn a_break_behind_several_barrels_is_told_and_stays_open() {
     edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './three';\nlogin(1);\n// more\n");
     assert_eq!(problems(&f), 1);
     edit(&f, "ua", &f.u, "src/use.ts", "// nothing of it\n");
+    assert_eq!(problems(&f), 0);
+}
+
+/// Go: a file takes from a package, whichever of its files has the function.
+#[test]
+fn a_break_in_a_go_package_stays_open_until_its_user_is_adapted() {
+    let f = shop("go-package");
+    let page = |call: &str| format!("package web\n\nimport \"example.com/shop/user\"\n\nvar name = user.{call}\n");
+    for (sid, wt) in [("ab", &f.a), ("ua", &f.u)] {
+        for dir in ["user", "web"] {
+            std::fs::create_dir_all(Path::new(wt).join(dir)).unwrap();
+        }
+        std::fs::write(Path::new(wt).join("go.mod"), "module example.com/shop\n").unwrap();
+        edit(&f, sid, wt, "user/user.go", "package user\n\nfunc Load(id string) string { return id }\n");
+        edit(&f, sid, wt, "web/page.go", &page("Load(\"1\")"));
+    }
+    edit(&f, "ab", &f.a, "user/user.go", "package user\n\nfunc Fetch(id string) string { return id }\n");
+    let n = told(&f, "ua");
+    assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("removed `func Load(id string) string`") && n[0].1.contains("Your web/page.go imports the package of that file"), "{n:?}");
+    edit(&f, "ua", &f.u, "web/page.go", &format!("{}// more\n", page("Load(\"1\")")));
+    assert_eq!(problems(&f), 1);
+    edit(&f, "ua", &f.u, "web/page.go", &page("Fetch(\"1\")"));
     assert_eq!(problems(&f), 0);
 }
 
