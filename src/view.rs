@@ -437,8 +437,6 @@ fn act(label: &str, method: &str, params: Value) -> Value {
     json!({"label": label, "method": method, "params": params})
 }
 
-/// One queue of everything a human or a supervisor should look at, most urgent first. Every item
-/// carries the exact API calls that resolve it, so a supervisor agent can act on it directly.
 /// How long every agent involved in a problem must have been silent before it stops counting.
 const DORMANT_MS: Ms = 6 * 3600_000;
 
@@ -494,7 +492,8 @@ pub(crate) fn fold_leftovers(items: Vec<Value>) -> Vec<Value> {
     out
 }
 
-/// Every item on its own, most urgent first.
+/// Everything a human or a supervisor should look at, each item on its own, most urgent first. An
+/// item carries the exact API calls that resolve it, so a supervisor agent can act on it directly.
 pub fn attention_items(engine: &Engine) -> Vec<Value> {
     engine.survey(|s| items(engine, s, &display_labels(s)))
 }

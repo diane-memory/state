@@ -44,6 +44,7 @@ pub const BROKEN: &str = "State failed on this step (a bug in State; its log say
 pub const OVERLAP_WINDOW: Ms = 2 * 3600 * 1000;
 pub const READ_DEDUP: Ms = 30 * 60 * 1000;
 pub const WRITE_DEDUP: Ms = 10 * 60 * 1000;
+
 /// A lease's length in words.
 fn span(ms: Ms) -> String {
     if ms < 120_000 { format!("{} s", ms / 1000) } else { format!("{} min", ms / 60_000) }
@@ -72,12 +73,14 @@ pub fn task_nudge_ms() -> Ms {
 pub const IDLE_AFTER: Ms = 15 * 60 * 1000;
 pub const ENDED_AFTER: Ms = 3 * 3600 * 1000;
 const SNAPSHOT_EVERY: usize = 2000;
-const REACTIONS_MAX: usize = 500;
 /// A snapshot is due once the events since the last one outweigh it: writing one costs its size,
 /// not having it costs the replay of those events at the next start (about 10 µs each). At this
 /// many bytes an event, a start replays for well under a second and a large state is not
 /// rewritten all day.
 const SNAPSHOT_BYTES_PER_EVENT: usize = 2000;
+/// How many reactions one event may set off, directly or through others.
+const REACTIONS_MAX: usize = 500;
+
 /// How long the state keeps what sessions that ended left behind: unread messages, the files they
 /// read and changed, problems among them (`STATE_KEEP_DAYS`, default 7; 0 keeps all of it). The
 /// log always has everything.

@@ -540,7 +540,6 @@ impl Cloud {
         }
     }
 
-    /// Token check with a short cache (a hook must not pay a database round trip).
     /// Only what is already in memory: a token checked in the last minute, an open workspace.
     fn cached(&self, token: &str, ws: &str) -> Option<(Arc<Engine>, TokenInfo)> {
         let info = match self.tokens.lock().unwrap().get(&cred_key(token, ws)) {
@@ -570,6 +569,7 @@ impl Cloud {
         Some(t)
     }
 
+    /// Token check with a short cache (a hook must not pay a database round trip).
     pub fn auth(&self, token: &str) -> Option<TokenInfo> {
         let now = crate::model::now_ms();
         if let Some((t, at)) = self.tokens.lock().unwrap().get(token) {
@@ -775,9 +775,6 @@ impl Cloud {
         }
     }
 
-    /// The one authorization step for every way in (RPC, remote MCP): the token's role decides
-    /// which methods it may call, and an agent token's identity comes from the token, never from
-    /// what the request claims.
     /// Mark an agent as belonging to the person behind the token it came through.
     pub fn own(&self, e: &Engine, info: &TokenInfo, agent: &str) {
         let (Some(o), Some(n)) = (&info.owner, &info.owner_name) else { return };
@@ -786,6 +783,9 @@ impl Cloud {
         }
     }
 
+    /// The one authorization step for every way in (RPC, remote MCP): the token's role decides
+    /// which methods it may call, and an agent token's identity comes from the token, never from
+    /// what the request claims.
     pub fn authorize(&self, e: &Engine, ws: &str, info: &TokenInfo, method: &str, params: &mut Value) -> Result<(), String> {
         if !params.is_object() {
             *params = json!({});

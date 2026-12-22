@@ -30,12 +30,12 @@ pub fn now_ms() -> Ms {
         .unwrap_or(0)
 }
 
-/// Short, stable, sortable ids: prefix + base36(seq).
 /// Inverse of `make_id`: the log position an id was created at.
 pub fn id_seq(id: &str) -> Option<Seq> {
     u64::from_str_radix(id.get(1..)?, 36).ok()
 }
 
+/// Short, stable, sortable ids: prefix + base36(seq).
 pub fn make_id(prefix: &str, seq: Seq) -> String {
     const D: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut n = seq;
@@ -214,15 +214,15 @@ pub enum Body {
         by: String,
         note: String,
     },
-    /// The machine that has a dependent file checked it against the contract change behind a
-    /// dependency conflict. verdict: "ok" (matches), "missing" (still uses removed parts or lacks
-    /// new required ones), "unknown" (the change has nothing checkable). Logged, so replay is pure.
     /// Set by the cloud from the token an agent came through: whose agent it is.
     AgentOwner {
         agent: String,
         owner: String,
         owner_name: String,
     },
+    /// The machine that has a dependent file checked it against the contract change behind a
+    /// dependency conflict. verdict: "ok" (matches), "missing" (still uses removed parts or lacks
+    /// new required ones), "unknown" (the change has nothing checkable). Logged, so replay is pure.
     ConflictChecked {
         id: String,
         agent: String,
@@ -233,11 +233,11 @@ pub enum Body {
         id: String,
         agent: String,
     },
-    /// An agent's CLI was started again with a message (see wake.rs).
     /// A wake-up asked of an agent's machine, by an operator (`wakes::Request`): its edge starts the
     /// agent's CLI. Logs from before 0.2.0 have the request as a `wake` in phase `requested`, which
     /// starts nothing now.
     WakeRequested(crate::wakes::Request),
+    /// An agent's CLI was started again with a message (see wake.rs).
     Wake {
         agent: String,
         by: String,
@@ -1375,7 +1375,7 @@ impl State {
         Some(self)
     }
 
-    /// Rebuild what is derived from the agents (a snapshot written before `owners` existed).
+    /// Rebuild what is derived from the rest, and what a snapshot of an older State lacks.
     pub fn reindex(&mut self) {
         self.owners = self.agents.values().filter_map(|a| a.owner.clone()).collect();
         self.unacked = unacked_by_key(&self.notifications);
@@ -1437,13 +1437,12 @@ impl State {
     pub fn blocking_claim_for(&self, agent: &str, kind: &str, session: &str, res: &str, now: Ms) -> Option<&Claim> {
         let family = session.split('/').next().unwrap_or(session);
         let mine = |owner: &str| owner == agent || self.same_family(owner, agent) || (!family.is_empty() && self.in_family(owner, kind, family));
-        let operator = |id: &str| id == "human" || id.starts_with("human ") || id.starts_with("supervisor");
         self.claims
             .values()
             .filter(|c| c.expires > now && lock_covers(&c.resource, res) && lock_binds(c, res) && !mine(&c.agent))
-            .filter(|c| operator(&c.agent) || self.agents.get(&c.agent).map(|a| a.status != "ended").unwrap_or(false))
+            .filter(|c| crate::reactor::is_operator(&c.agent) || self.agents.get(&c.agent).map(|a| a.status != "ended").unwrap_or(false))
             // a freeze first: it is never negotiable
-            .min_by_key(|c| (!operator(&c.agent), c.created))
+            .min_by_key(|c| (!crate::reactor::is_operator(&c.agent), c.created))
     }
 
     /// The session a subagent works for, if State knows it.
