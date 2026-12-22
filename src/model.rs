@@ -6,7 +6,7 @@
 //! by the reactor and simply re-applied on replay.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const SCHEMA_VERSION: u16 = 1;
 pub type Seq = u64;
@@ -747,7 +747,7 @@ pub struct State {
     pub version: Seq,
     /// the people agents belong to (AgentOwner), kept so labels need not scan every agent
     #[serde(default)]
-    pub owners: std::collections::BTreeSet<String>,
+    pub owners: BTreeSet<String>,
     pub agents: BTreeMap<String, Agent>,
     /// The lock table: it changes only through its proved steps (`locktable::LockTable`).
     pub claims: crate::locktable::LockTable,
@@ -778,30 +778,38 @@ pub struct State {
     /// agents waiting for them. Not part of the persisted state.
     #[serde(skip)]
     pub released: BTreeMap<String, Claim>,
+    /// Whether the three below are there. They are derived from the rest, so not persisted: the
+    /// first `apply` after the state is made or loaded builds them, and until then what asks them
+    /// scans instead.
+    #[serde(skip)]
+    pub indexed: bool,
     /// The unacknowledged notifications by (agent, key): what waits for an agent, and what a new
-    /// notification replaces, without a scan of every notification. Derived from `notifications`, so not persisted;
-    /// built on first use after the state is made or loaded (`unacked_built`).
+    /// notification replaces.
     #[serde(skip)]
-    pub unacked: BTreeMap<(String, String), std::collections::BTreeSet<String>>,
-    #[serde(skip)]
-    pub unacked_built: bool,
+    pub unacked: BTreeMap<(String, String), BTreeSet<String>>,
     /// The open conflicts by key: the reactor asks for one on every overlapping touch, claim and
-    /// change, and the conflicts, resolved ones included, only grow. Derived from `conflicts`, so
-    /// not persisted; built by the first `apply` after the state is made or loaded
-    /// (`open_built`), and until then `open_conflict_by_key` scans.
+    /// change, and the conflicts, resolved ones included, only grow.
     #[serde(skip)]
-    pub open: BTreeMap<String, std::collections::BTreeSet<String>>,
-    #[serde(skip)]
-    pub open_built: bool,
+    pub open: BTreeMap<String, BTreeSet<String>>,
     /// The agents by name, in order of appearance: labels number those that share one, and every
-    /// line State writes has a label. Derived from `agents` and built with `open`.
+    /// line State writes has a label.
     #[serde(skip)]
-    pub named: BTreeMap<String, std::collections::BTreeSet<(Ms, String)>>,
+    pub named: BTreeMap<String, BTreeSet<(Ms, String)>>,
+}
+
+/// Take an id out of `State::open` or `State::unacked`.
+fn unindex<K: Ord>(index: &mut BTreeMap<K, BTreeSet<String>>, key: &K, id: &str) {
+    if let Some(ids) = index.get_mut(key) {
+        ids.remove(id);
+        if ids.is_empty() {
+            index.remove(key);
+        }
+    }
 }
 
 /// `State::open`, from the conflicts.
-fn open_by_key(conflicts: &BTreeMap<String, Conflict>) -> BTreeMap<String, std::collections::BTreeSet<String>> {
-    let mut out: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+fn open_by_key(conflicts: &BTreeMap<String, Conflict>) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for c in conflicts.values().filter(|c| c.status == "open") {
         out.entry(c.key.clone()).or_default().insert(c.id.clone());
     }
@@ -809,8 +817,8 @@ fn open_by_key(conflicts: &BTreeMap<String, Conflict>) -> BTreeMap<String, std::
 }
 
 /// `State::named`, from the agents.
-fn agents_by_name(agents: &BTreeMap<String, Agent>) -> BTreeMap<String, std::collections::BTreeSet<(Ms, String)>> {
-    let mut out: BTreeMap<String, std::collections::BTreeSet<(Ms, String)>> = BTreeMap::new();
+fn agents_by_name(agents: &BTreeMap<String, Agent>) -> BTreeMap<String, BTreeSet<(Ms, String)>> {
+    let mut out: BTreeMap<String, BTreeSet<(Ms, String)>> = BTreeMap::new();
     for a in agents.values() {
         out.entry(a.name.clone()).or_default().insert((a.first_seen, a.id.clone()));
     }
@@ -818,8 +826,8 @@ fn agents_by_name(agents: &BTreeMap<String, Agent>) -> BTreeMap<String, std::col
 }
 
 /// `State::unacked`, from the notifications.
-fn unacked_by_key(notifications: &BTreeMap<String, Notification>) -> BTreeMap<(String, String), std::collections::BTreeSet<String>> {
-    let mut out: BTreeMap<(String, String), std::collections::BTreeSet<String>> = BTreeMap::new();
+fn unacked_by_key(notifications: &BTreeMap<String, Notification>) -> BTreeMap<(String, String), BTreeSet<String>> {
+    let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for n in notifications.values().filter(|n| !n.acked) {
         out.entry((n.agent.clone(), n.key.clone())).or_default().insert(n.id.clone());
     }
@@ -829,13 +837,13 @@ fn unacked_by_key(notifications: &BTreeMap<String, Notification>) -> BTreeMap<(S
 /// The sessions that ended and were last heard of before `before`. They stay in the state (who was
 /// here, and their numbers in labels); what they read, were told and quarrelled about goes with
 /// `Body::Forgotten`.
-fn over_since(agents: &BTreeMap<String, Agent>, before: Ms) -> std::collections::BTreeSet<String> {
+fn over_since(agents: &BTreeMap<String, Agent>, before: Ms) -> BTreeSet<String> {
     agents.values().filter(|a| a.status == "ended" && a.last_seen < before).map(|a| a.id.clone()).collect()
 }
 
 /// Whether nobody has a use for a conflict any more: closed before `before`, or open since before
 /// it among sessions that are all over.
-fn conflict_over(c: &Conflict, over: &std::collections::BTreeSet<String>, before: Ms) -> bool {
+fn conflict_over(c: &Conflict, over: &BTreeSet<String>, before: Ms) -> bool {
     if c.status != "open" {
         return c.resolved_at.unwrap_or(c.created) < before;
     }
@@ -844,7 +852,7 @@ fn conflict_over(c: &Conflict, over: &std::collections::BTreeSet<String>, before
 
 /// The edits an open problem that stays is about, by (session, resource): what tells whether it
 /// still stands, also when one of its sessions is over.
-fn still_open(conflicts: &BTreeMap<String, Conflict>, over: &std::collections::BTreeSet<String>, before: Ms) -> std::collections::BTreeSet<(String, String)> {
+fn still_open(conflicts: &BTreeMap<String, Conflict>, over: &BTreeSet<String>, before: Ms) -> BTreeSet<(String, String)> {
     let open = conflicts.values().filter(|c| c.status == "open" && !conflict_over(c, over, before));
     open.flat_map(|c| c.agents.iter().filter(|a| over.contains(*a)).flat_map(|a| c.resources.iter().map(|r| (a.clone(), r.clone())))).collect()
 }
@@ -972,10 +980,11 @@ impl State {
     pub fn apply(&mut self, ev: &Event) {
         self.version = ev.seq;
         let ts = ev.ts;
-        if !self.open_built {
+        if !self.indexed {
+            self.unacked = unacked_by_key(&self.notifications);
             self.open = open_by_key(&self.conflicts);
             self.named = agents_by_name(&self.agents);
-            self.open_built = true;
+            self.indexed = true;
         }
         match &ev.body {
             Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch } => {
@@ -1211,12 +1220,7 @@ impl State {
             }
             Body::ConflictOpened { conflict } => {
                 if let Some(old) = self.conflicts.insert(conflict.id.clone(), conflict.clone()) {
-                    if let Some(ids) = self.open.get_mut(&old.key) {
-                        ids.remove(&old.id);
-                        if ids.is_empty() {
-                            self.open.remove(&old.key);
-                        }
-                    }
+                    unindex(&mut self.open, &old.key, &old.id);
                 }
                 if conflict.status == "open" {
                     self.open.entry(conflict.key.clone()).or_default().insert(conflict.id.clone());
@@ -1253,12 +1257,7 @@ impl State {
             }
             Body::ConflictResolved { id, by, note } => {
                 if let Some(c) = self.conflicts.get_mut(id) {
-                    if let Some(ids) = self.open.get_mut(&c.key) {
-                        ids.remove(&c.id);
-                        if ids.is_empty() {
-                            self.open.remove(&c.key);
-                        }
-                    }
+                    unindex(&mut self.open, &c.key, &c.id);
                     c.status = "resolved".into();
                     c.resolved_by = Some(by.clone());
                     c.resolution = Some(note.clone());
@@ -1266,10 +1265,6 @@ impl State {
                 }
             }
             Body::Notified { n } => {
-                if !self.unacked_built {
-                    self.unacked = unacked_by_key(&self.notifications);
-                    self.unacked_built = true;
-                }
                 if !n.key.is_empty() {
                     // the unacknowledged ones with this agent and key, from the index
                     let stale = self.unacked.remove(&(n.agent.clone(), n.key.clone())).unwrap_or_default();
@@ -1290,9 +1285,7 @@ impl State {
                 // a withdrawal only takes back what was not delivered yet
                 if n.kind != "withdrawn" {
                     if let Some(old) = self.notifications.insert(n.id.clone(), n.clone()) {
-                        if let Some(ids) = self.unacked.get_mut(&(old.agent.clone(), old.key.clone())) {
-                            ids.remove(&old.id);
-                        }
+                        unindex(&mut self.unacked, &(old.agent.clone(), old.key.clone()), &old.id);
                     }
                     if !n.acked {
                         self.unacked.entry((n.agent.clone(), n.key.clone())).or_default().insert(n.id.clone());
@@ -1304,10 +1297,6 @@ impl State {
                 if let Some(a) = self.agents.get_mut(agent).filter(|_| ids.is_empty()) {
                     a.last_seen = a.last_seen.max(ts);
                 }
-                if !self.unacked_built {
-                    self.unacked = unacked_by_key(&self.notifications);
-                    self.unacked_built = true;
-                }
                 for id in ids {
                     if let Some(n) = self.notifications.get_mut(id) {
                         if let Some(r) = n.refs.first().filter(|_| n.kind == "contract_changed" && !n.acked) {
@@ -1317,13 +1306,11 @@ impl State {
                             }
                         }
                         n.acked = true;
-                        if let Some(ids) = self.unacked.get_mut(&(n.agent.clone(), n.key.clone())) {
-                            ids.remove(id);
-                        }
+                        unindex(&mut self.unacked, &(n.agent.clone(), n.key.clone()), id);
                     }
                 }
-                let mut acked: Vec<(Ms, String)> = self.notifications.values().filter(|n| n.acked).map(|n| (n.created, n.id.clone())).collect();
-                if acked.len() > MAX_ACKED_NOTIFICATIONS {
+                if self.notifications.values().filter(|n| n.acked).count() > MAX_ACKED_NOTIFICATIONS {
+                    let mut acked: Vec<(Ms, String)> = self.notifications.values().filter(|n| n.acked).map(|n| (n.created, n.id.clone())).collect();
                     acked.sort();
                     for (_, id) in acked.iter().take(acked.len() - MAX_ACKED_NOTIFICATIONS) {
                         self.notifications.remove(id);
@@ -1340,7 +1327,6 @@ impl State {
                     !by.is_empty()
                 });
                 self.unacked = unacked_by_key(&self.notifications);
-                self.unacked_built = true;
                 self.open = open_by_key(&self.conflicts);
             }
             Body::Note { from, to, text } => {
@@ -1379,10 +1365,9 @@ impl State {
     pub fn reindex(&mut self) {
         self.owners = self.agents.values().filter_map(|a| a.owner.clone()).collect();
         self.unacked = unacked_by_key(&self.notifications);
-        self.unacked_built = true;
         self.open = open_by_key(&self.conflicts);
         self.named = agents_by_name(&self.agents);
-        self.open_built = true;
+        self.indexed = true;
         // a task from before notes were a list has one, and nobody knows whose
         for t in self.tasks.values_mut().filter(|t| t.notes.is_empty()) {
             t.notes.extend(t.note.iter().map(|n| TaskNote { by: "someone".into(), ts: t.updated, text: n.clone() }));
@@ -1485,7 +1470,7 @@ impl State {
 
     /// The agents that share `a`'s name, itself included, in order of appearance.
     fn namesakes(&self, a: &Agent) -> Vec<&Agent> {
-        if self.open_built {
+        if self.indexed {
             return self.named.get(&a.name).into_iter().flatten().filter_map(|(_, id)| self.agents.get(id)).collect();
         }
         let mut same: Vec<&Agent> = self.agents.values().filter(|o| o.name == a.name).collect();
@@ -1494,7 +1479,7 @@ impl State {
     }
 
     pub fn open_conflict_by_key(&self, key: &str) -> Option<&Conflict> {
-        if !self.open_built {
+        if !self.indexed {
             return self.conflicts.values().find(|c| c.key == key && c.status == "open");
         }
         self.open.get(key).and_then(|ids| ids.first()).and_then(|id| self.conflicts.get(id))
@@ -1507,14 +1492,14 @@ impl State {
 
     /// What `agent` has not seen yet under this coalescing key.
     pub fn undelivered(&self, agent: &str, key: &str) -> Option<&Notification> {
-        if !self.unacked_built {
+        if !self.indexed {
             return self.notifications.values().find(|n| !n.acked && n.agent == agent && n.key == key);
         }
         self.unacked.get(&(agent.to_string(), key.to_string())).and_then(|ids| ids.first()).and_then(|id| self.notifications.get(id))
     }
 
     pub fn pending_for(&self, agent: &str) -> Vec<&Notification> {
-        let mut v: Vec<&Notification> = if self.unacked_built {
+        let mut v: Vec<&Notification> = if self.indexed {
             self.unacked.range((agent.to_string(), String::new())..).take_while(|((a, _), _)| a == agent).flat_map(|(_, ids)| ids).filter_map(|id| self.notifications.get(id)).collect()
         } else {
             self.notifications.values().filter(|n| n.agent == agent && !n.acked).collect()

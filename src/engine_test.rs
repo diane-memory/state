@@ -133,7 +133,7 @@ fn what_waits_for_an_agent_is_found_without_a_look_at_the_rest() {
     e.commit("claude-1", None, vec![Body::Acked { agent: "claude-1".into(), ids: vec![first] }]).unwrap();
     let ids = |s: &State| -> Vec<Vec<String>> { ["claude-1", "claude-2", "claude"].iter().map(|a| s.pending_for(a).iter().map(|n| n.id.clone()).collect()).collect() };
     let mut scanned = e.read(|s| s.clone());
-    scanned.unacked_built = false;
+    scanned.indexed = false;
     assert_eq!(e.read(&ids), ids(&scanned));
     assert!(e.read(&ids).iter().take(2).all(|v| v.len() > 3));
 }
@@ -407,7 +407,7 @@ fn labels_come_from_the_names() {
     let labels = |e: &Engine| e.read(|s| (1..=4).map(|i| s.agent_label(&format!("claude-{i}"))).collect::<Vec<_>>());
     let scan = |e: &Engine| {
         let mut s = e.read(|s| s.clone());
-        s.open_built = false;
+        s.indexed = false;
         (1..=4).map(|i| s.agent_label(&format!("claude-{i}"))).collect::<Vec<_>>()
     };
     assert_eq!(labels(&e), scan(&e));
