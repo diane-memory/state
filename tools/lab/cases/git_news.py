@@ -631,6 +631,15 @@ case("second-break-unheard", "second change", TS, lambda x: (sub(U, SIG)(x), x.s
 case("break-by-another", "second change", TS, lambda x: x.c.edit(U, "  name: string;\n", ""), before=heard(sub(U, SIG)), says="name", why="a second author", others_act=True)
 case("same-change-by-both", "second change", TS, sub(U, SIG), before=lambda x: x.b.edit(U, *SIG), want="no", why="B's copy already has it", others_act=True)
 
+# ---------------------------------------------------------------- what looks unused or unchanged, and is not
+
+GOPKG = {"go.mod": "module shop\n\ngo 1.21\n", "store/store.go": "package store\n\nimport \"database/sql\"\n\nfunc Get(id string) *sql.Row {\n\treturn nil\n}\n", "store/row.go": "package store\n\ntype Row struct{}\n", "cmd/main.go": "package main\n\nimport \"shop/store\"\n\nfunc main() {\n\tstore.Get(\"1\").Scan()\n}\n", "src/other.ts": OTHER}
+case("go-result-of-another-package", "near names", GOPKG, sub("store/store.go", ("*sql.Row", "*Row")), dep="cmd/main.go", says="Row", why="the Row of the package itself has no Scan")
+case("ts-literal-type-shortened", "near names", {"src/bus.ts": "export function emit(kind: 'user.created'): void {}\n", "src/page.ts": "import { emit } from './bus';\nemit('user.created');\n", "src/other.ts": OTHER}, sub("src/bus.ts", ("'user.created'", "'created'")), says="created")
+case("ts-handed-on-and-another-used", "near names", {**TS, "src/index.ts": 'import { countUsers } from "./user";\nexport { loadUser } from "./user";\nexport const none = countUsers([]);\n'}, sub(U, ("function loadUser(", "function fetchUser(")), dep="src/index.ts", says="fetchUser")
+DEEP = {"src/main.rs": "mod git;\nmod page;\nfn main() {}\n", "src/git.rs": "pub mod deep {\n    pub fn low(a: u8) -> u8 { a }\n}\n", "src/page.rs": "use crate::git;\npub fn f() -> u8 { git::deep::low(1) }\n", "src/other.ts": OTHER}
+case("rust-module-inside-a-file", "near names", DEEP, sub("src/git.rs", ("fn low(", "fn lower(")), dep="src/page.rs", says="lower")
+
 # ---------------------------------------------------------------- one file, two agents
 
 LONG = "".join(f"export function part{i}(): number {{\n  return {i};\n}}\n\n" for i in range(30))
