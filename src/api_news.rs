@@ -645,7 +645,14 @@ pub fn checked(s: &State, idx: &Index, id: &String, agent: &str, verdict: &str, 
     let writers = s.touches.get(&dep).into_iter().flatten().filter(|(a, t)| t.last_write > 0 && place(a) == place(agent));
     let by = writers.max_by_key(|(_, t)| t.last_write).map(|(a, _)| a.as_str()).unwrap_or(agent);
     match verdict {
-        "ok" => out.push(Body::ConflictResolved { id: id.clone(), by: by.to_string(), note: format!("{} adapted {}: {evidence}", s.agent_label(by), short(&dep)) }),
+        "ok" => {
+            // what was asked of the file and still waits to be said is done
+            let key = s.changes_of(&res).find(|cc| cc.agent.as_ref() == c.agents.first()).map(|cc| cc.key(&res)).unwrap_or_default();
+            if s.pending_for(agent).iter().any(|n| n.key == key && n.refs.get(1) == Some(&dep)) {
+                out.push(notify(agent, "withdrawn", "info", String::new(), vec![], key));
+            }
+            out.push(Body::ConflictResolved { id: id.clone(), by: by.to_string(), note: format!("{} adapted {}: {evidence}", s.agent_label(by), short(&dep)) });
+        }
         "missing" => {
             // a change that is not in its copy: what is missing is for the merge
             let elsewhere = s.changes_of(&res).find(|cc| cc.agent.as_ref() == c.agents.first()).filter(|cc| !same_copy(s, cc, agent) && news_to(s, idx, &res, cc, agent, None) != (vec![], vec![]));

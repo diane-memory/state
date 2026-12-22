@@ -277,10 +277,15 @@ impl Step<'_> {
             eprintln!("hook {} {} {} paths={:?} info={} bodies={}", self.kind, self.hook, self.tool, self.paths, self.place.is_some(), bodies.iter().map(|b| b.kind()).collect::<Vec<_>>().join(","));
         }
         let once = self.payload["tool_use_id"].as_str().map(|id| format!("{}:{}:{}:{id}", self.kind, self.session, self.hook));
-        if let (Err(_), Some(i)) = (engine.commit(&self.agent, once, bodies), &self.place) {
-            // (the scan finds the edit once the log takes it)
-            unsee(engine, i, seen);
-            engine.request_scan(&i.toplevel);
+        let recorded = engine.commit(&self.agent, once, bodies);
+        if let Some(i) = &self.place {
+            if recorded.is_ok() {
+                crate::observe::met_at_once(engine, i, &seen.iter().map(|(res, _)| res.clone()).collect::<Vec<_>>());
+            } else {
+                // (the scan finds the edit once the log takes it)
+                unsee(engine, i, seen);
+                engine.request_scan(&i.toplevel);
+            }
         }
         if self.hold { String::new() } else { self.news_after(checked.as_ref()) }
     }

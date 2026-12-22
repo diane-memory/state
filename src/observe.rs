@@ -533,6 +533,18 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
     out
 }
 
+/// The problems that an edit of these files opened, and met: a caller changed in one step to what a
+/// file it uses offers by now is not to hear that it has to be. Called when the edit is in the log.
+pub fn met_at_once(engine: &Engine, info: &GitInfo, written: &[String]) {
+    let mut found = Vec::new();
+    for mut o in written.iter().flat_map(|res| open_on(engine, info, res)).filter(|o| o.last.is_none()) {
+        if let Some((verdict, evidence)) = judge(engine, info, &mut o).filter(|(verdict, _)| verdict == "ok") {
+            found.push(Body::ConflictChecked { id: o.id, agent: o.agent, verdict, evidence });
+        }
+    }
+    let _ = engine.commit("git", None, found);
+}
+
 /// Open problems are looked at again now and then, and closed where nothing is left to adapt: the file
 /// may have changed while no State was there, and a newer build may read it better than the one that
 /// said it does not match.
