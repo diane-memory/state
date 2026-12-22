@@ -399,7 +399,9 @@ fn real_looking(r: &mut Rand) -> String {
 #[test]
 fn redact_hides_at_least_what_the_regular_expressions_hid() {
     let mut r = Rand(0xd1ff_5ec2);
-    let n: usize = std::env::var("STATE_DIFF_N").ok().and_then(|v| v.parse().ok()).unwrap_or(60_000);
+    // (all of them take 15 s in a debug build; CI tests a release build)
+    let all = if cfg!(debug_assertions) { 10_000 } else { 60_000 };
+    let n: usize = std::env::var("STATE_DIFF_N").ok().and_then(|v| v.parse().ok()).unwrap_or(all);
     // per generator: inputs, inputs that differ, inputs where the scanner keeps a byte they hid
     let mut seen = std::collections::BTreeMap::<&str, (usize, usize, usize)>::new();
     let show = std::env::var("STATE_SHOW_DIFF").is_ok();
