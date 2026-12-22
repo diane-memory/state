@@ -393,7 +393,7 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
         let has = |k: &str| old.kind.contains(&k);
         if fits && has("struct") && (old.rest.strip_suffix(MORE) == Some(new.rest) || new.rest.strip_suffix(MORE) == Some(old.rest)) {
             // its first private field: nobody else can build one now
-            return if new.rest.ends_with(MORE) { ask(vec![format!("{t}{{")], What::Fit) } else { vec![] };
+            return if new.rest.ends_with(MORE) { ask(vec![format!("{t}{{"), format!("{t}{{..")], What::Fit) } else { vec![] };
         }
         let shapes = (bracket(old.rest, '{'), bracket(new.rest, '{'));
         return match shapes {
@@ -539,10 +539,17 @@ pub fn asks_nothing(removed: &[String], added: &[String], now: &[String]) -> boo
     !(removed.is_empty() && added.is_empty()) && asks(removed, added, now).is_empty()
 }
 
+/// Whether the record of `t` that begins in `text` takes the fields it does not name from another
+/// one (`T { id, ..Default::default() }`): a new field asks nothing of it.
+fn takes_the_rest(t: &str, text: &str) -> bool {
+    let near = text.char_indices().nth(2_000).map_or(text, |(i, _)| &text[..i]);
+    t.starts_with(char::is_uppercase) && near.contains("..") && bracket(near, '{').is_some_and(|(_, fields, _)| split(fields, &[',']).iter().any(|f| f.starts_with("..")))
+}
+
 /// The names a file uses: its words, `f(` where one is called or built, `T{` where a record of it
-/// is written out, `impl T` where a type names it as what it implements or extends, and, to tell
-/// its own things from others' of the same name, `own f` where it declares one and `.f` where it
-/// reaches into something for one.
+/// is written out (`T{..` where only in part), `impl T` where a type names it as what it implements
+/// or extends, and, to tell its own things from others' of the same name, `own f` where it declares
+/// one and `.f` where it reaches into something for one.
 pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
     // the words since `impl` or `class`, and the last word
     let (mut heads, mut last): (Vec<&str>, &str) = (Vec::new(), "");
@@ -584,7 +591,8 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
         }
         let declares = own || next == Some('{') && (last == "impl" || last == "for" || before.ends_with("->"));
         if let Some(open @ ('(' | '{')) = next.filter(|_| !declares) {
-            found(&format!("{w}{open}"));
+            let rest = if open == '{' && takes_the_rest(w, &text[at..]) { ".." } else { "" };
+            found(&format!("{w}{open}{rest}"));
         }
         last = w;
     }
@@ -713,6 +721,7 @@ pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
         let (verb, user) = match a.users.first().map(|u| u.as_str()).unwrap_or("") {
             u if u.starts_with("impl ") => ("implement", &u[5..]),
             u if u.ends_with(['(', '{']) => ("build", &u[..u.len() - 1]),
+            u if u.ends_with("{..") => ("build", &u[..u.len() - 3]),
             u => ("use", u),
         };
         match &a.what {

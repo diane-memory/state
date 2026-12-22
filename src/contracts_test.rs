@@ -332,3 +332,17 @@ fn a_type_from_a_file_in_between_asks_only_what_the_text_shows() {
         assert!(!concerned(&required, text), "{text}");
     }
 }
+
+/// A record that takes what it does not name from another one has every new field already; that a
+/// field became private it feels all the same.
+#[test]
+fn a_new_field_asks_nothing_of_a_record_that_takes_the_rest() {
+    let more = asked("rs", "pub struct Login { pub email: String }", "pub struct Login { pub email: String, pub tenant: String }");
+    let v = |text: &str| verdict(&more, text, true);
+    assert_eq!(v("let l = Login { email };").0, "missing");
+    let (verdict_, why, concerned) = v("let l = Login { email: f(a, b), ..Default::default() };");
+    assert!(verdict_ == "ok" && !concerned, "{why}");
+    assert_eq!(v("let l = Login { email, ..base }; let m = Login { email };").0, "missing", "one of the two lacks it");
+    let private = asked("rs", "pub struct Login { pub email: String }", "pub struct Login { pub email: String, tenant: String }");
+    assert!(verdict(&private, "let l = Login { email, ..base };", true).2, "nobody else can build one now");
+}
