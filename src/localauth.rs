@@ -83,8 +83,8 @@ pub fn reaches_for_key(cmd: &str) -> Option<String> {
     let c = cmd.to_ascii_lowercase();
     // what the command runs, not what it mentions: "open state" in a commit message or a search
     // is ordinary text
-    let segments = crate::shell::shell_segments(&crate::shell::strip_heredocs(&c));
-    let state_calls: Vec<&[String]> = segments.iter().filter_map(|s| state_args(s)).collect();
+    let segments = crate::shell::commands(&crate::shell::without_heredocs(&c));
+    let state_calls: Vec<&[String]> = segments.iter().filter_map(|c| state_args(&c.words)).collect();
     let as_human = state_calls.iter().any(|a| match a {
         [open, ..] if open == "open" => true,
         [mcp, who, ..] if mcp == "mcp" => ["operator", "supervisor", "human"].contains(&who.as_str()),
@@ -93,8 +93,8 @@ pub fn reaches_for_key(cmd: &str) -> Option<String> {
     // hiding that the shell is an agent's, to make the CLI use the key
     const MARKS: &[&str] = &["claudecode", "codex_sandbox", "codex_thread_id", "gemini_cli", "cursor_agent", "state_agent"];
     let changes_env = |s: &[String]| s.iter().any(|w| ["env", "unset", "export"].contains(&w.as_str()));
-    let hides = |s: &Vec<String>| s.iter().any(|w| MARKS.iter().any(|m| w.starts_with(m)) && (w.contains('=') || changes_env(s)));
-    let unmasks = !state_calls.is_empty() && segments.iter().any(hides);
+    let hides = |s: &[String]| s.iter().any(|w| MARKS.iter().any(|m| w.starts_with(m)) && (w.contains('=') || changes_env(s)));
+    let unmasks = !state_calls.is_empty() && segments.iter().any(|c| hides(&c.words));
     // the key itself, not every name with "op_" in it (shop_api)
     let the_key = c.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_').any(|w| w.starts_with("op_") && w.len() > 40);
     if as_human || unmasks || the_key || c.contains("operator.token") || c.contains("state_op=") {

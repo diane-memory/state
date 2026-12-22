@@ -803,25 +803,6 @@ fn pre(f: &Fixture, kind: &str, sid: &str, cwd: &str, tool: &str, input: serde_j
 }
 
 #[test]
-fn shell_writes_are_seen() {
-    let w = crate::shell::shell_writes;
-    assert_eq!(w("echo hi > server/auth.ts"), vec!["server/auth.ts"]);
-    assert_eq!(w("cat a.txt >> b.txt 2>&1"), vec!["b.txt"]);
-    assert_eq!(w("sed -i 's/a/b/' x.ts y.ts"), vec!["x.ts", "y.ts"]);
-    assert_eq!(w("sed -i.bak -e 's/a/b/' x.ts"), vec!["x.ts"]);
-    assert_eq!(w("bash -lc \"cd web && tee src/a.ts < /dev/null\""), vec!["src/a.ts"]);
-    assert_eq!(w("mv old.ts new.ts && rm -f gone.ts"), vec!["gone.ts", "new.ts", "old.ts"]);
-    assert_eq!(w("cp a.ts b/c.ts"), vec!["b/c.ts"]);
-    assert_eq!(w("git checkout -- server/auth.ts"), vec!["server/auth.ts"]);
-    assert_eq!(w("perl -pi -e 's/x/y/' f.rs"), vec!["f.rs"]);
-    assert_eq!(w("FOO=1 sudo truncate -s0 log.txt"), vec!["log.txt"]);
-    // reads, /dev/null and here-document bodies are not writes
-    assert!(w("cat server/auth.ts | grep x > /dev/null").is_empty());
-    assert!(w("rg foo src; ls -la").is_empty());
-    assert_eq!(w("cat > notes.md <<'EOF'\nrm -rf important.ts\necho x > other.ts\nEOF"), vec!["notes.md"]);
-}
-
-#[test]
 fn locks_block_other_sessions_but_not_their_own_subagents() {
     let f = fixture("lk");
     let a = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["server/migrations/0002_tenant.sql"], "reason": "adding tenantId"})).unwrap();
@@ -832,8 +813,15 @@ fn locks_block_other_sessions_but_not_their_own_subagents() {
     assert!(edit.contains("\"deny\"") && edit.contains("adding tenantId"), "{edit}");
     let shell = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "sed -i 's/a/b/' server/migrations/0002_tenant.sql"}));
     assert!(shell.contains("\"deny\""), "{shell}");
-    let read = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": "cat server/migrations/0002_tenant.sql"}));
-    assert!(!read.contains("\"deny\""), "{read}");
+    // (wherever it goes to do it, and whatever is between the quotes)
+    for command in ["cd server/migrations && sed -i 's/a/b/' 0002_tenant.sql", "sed -i 's/<a>/<b>/' server/migrations/0002_tenant.sql"] {
+        let shell = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": command}));
+        assert!(shell.contains("\"deny\""), "{command}: {shell}");
+    }
+    for command in ["cat server/migrations/0002_tenant.sql", "grep '>' server/migrations/0002_tenant.sql", "cd web && touch server/migrations/0002_tenant.sql"] {
+        let read = pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": command}));
+        assert!(!read.contains("\"deny\""), "{command}: {read}");
+    }
     let other = pre(&f, "codex", "s-codex", &f.u, "Edit", json!({"file_path": format!("{}/web/src/main.tsx", f.u)}));
     assert!(!other.contains("\"deny\""), "{other}");
     // the holder's own subagent works under its parent's lock

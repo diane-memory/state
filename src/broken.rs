@@ -10,7 +10,7 @@ use crate::git::{changed_at, git, head_moved, GitInfo};
 use crate::model::*;
 use crate::overlap::ago;
 use crate::reactor::{clip, few};
-use crate::shell::{commands_in, runs_code};
+use crate::shell::{base, commands_in, runs_code, Command};
 use crate::words::quote_to;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -38,38 +38,30 @@ const QUIET: &[&str] = &["-q", "--quiet", "-v", "--verbose", "--no-fail-fast"];
 const WIDER: &[&str] = &["--workspace", "--all", "--all-targets", "--all-features", "--features", "--release", "-race", "./..."];
 
 /// The command, if it tests or builds the code, without what does not change its result.
-fn check(seg: &[String]) -> Option<String> {
-    let mut words = Vec::new();
-    let mut seg = runs_code(seg)?.iter();
-    while let Some(w) = seg.next() {
-        if w.contains(['>', '<']) {
-            seg.next();
-        } else {
-            words.push(w.as_str());
-        }
-    }
+fn check(command: &Command) -> Option<String> {
+    let words: Vec<&str> = runs_code(&command.words)?.iter().map(String::as_str).collect();
     let says = |w: &&str| w.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|t| CHECKS.contains(&t));
     // (code given on the command line is not the project's, nor is a package that is fetched)
-    let runs = |w: &str| ["python", "node", "deno", "bun"].iter().any(|p| w.rsplit('/').next().unwrap_or(w).starts_with(p));
+    let runs = |w: &str| ["python", "node", "deno", "bun"].iter().any(|p| base(w).starts_with(p));
     let inline = words.windows(2).any(|w| runs(w[0]) && matches!(w[1], "-c" | "-e" | "-" | "-p"));
     let fetches = matches!(words.get(1), Some(&("install" | "i" | "add" | "pip")));
     (!inline && !fetches && words.iter().any(says)).then(|| crate::secrets::redact(&words.join(" ")))
 }
 
 /// Whether a command after a check may have put back the code that was checked, or moved HEAD.
-fn moves_on(seg: &[String], ok: bool) -> bool {
-    let has = |w: &str| seg.iter().any(|s| s == w);
-    match seg[0].as_str() {
+fn moves_on(command: &Command, ok: bool) -> bool {
+    let has = |w: &str| command.words.iter().any(|s| s == w);
+    match command.program() {
         "git" => ["checkout", "switch", "restore", "stash", "reset"].iter().any(|v| has(v)) || !ok && ["pull", "merge", "rebase"].iter().any(|v| has(v)),
-        "sed" => seg.iter().any(|s| s.starts_with("-i")),
+        "sed" => command.words.iter().any(|s| s.starts_with("-i")),
         first => matches!(first, "cp" | "mv" | "patch"),
     }
 }
 
 /// Whether a command names another folder to run in.
-fn elsewhere(seg: &[String], dir: &std::path::Path, root: &str) -> bool {
+fn elsewhere(command: &Command, dir: &std::path::Path, root: &str) -> bool {
     let real = |p: std::path::PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
-    seg.windows(2).any(|w| matches!(w[0].as_str(), "-C" | "--prefix" | "--cwd" | "--manifest-path") && !real(dir.join(&w[1])).starts_with(root))
+    command.words.windows(2).any(|w| matches!(w[0].as_str(), "-C" | "--prefix" | "--cwd" | "--manifest-path") && !real(dir.join(&w[1])).starts_with(root))
 }
 
 /// Whether a line counts something that is not zero: `3 failed, 1 passed`. The title of a test may
@@ -117,7 +109,7 @@ fn error_line(out: &str, root: &str) -> String {
 /// build, or several, or when its result cannot be told.
 pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value, resp: &Value) -> Option<Outcome> {
     let ran = commands_in(cmd, cwd);
-    let mut checks = ran.iter().enumerate().filter_map(|(i, (dir, seg))| Some((i, dir, check(seg)?)));
+    let mut checks = ran.iter().enumerate().filter_map(|(i, (dir, c))| Some((i, dir, check(c)?)));
     let (i, dir, command) = checks.next().filter(|_| checks.next().is_none())?;
     let background = input["run_in_background"] == true || !resp["backgroundTaskId"].is_null() || cmd.trim_end().ends_with('&');
     if background || resp["interrupted"] == true {
@@ -131,7 +123,7 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
     // (Claude Code tells of a command that failed in a hook of its own)
     let exit = exit.or((resp["stdout"].is_string() && resp["error"].is_null()).then_some(0));
     let last = i + 1 == ran.len();
-    let alone = ran.iter().enumerate().all(|(j, (_, seg))| i == j || matches!(seg[0].as_str(), "export" | "source" | "." | "set" | "echo"));
+    let alone = ran.iter().enumerate().all(|(j, (_, c))| i == j || matches!(c.program(), "export" | "source" | "." | "set" | "echo" | ""));
     let ok = match exit {
         // killed, timed out, not found: nothing the code did
         Some(n) if !(0..124).contains(&n) => return None,
@@ -139,7 +131,7 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
         Some(n) if n != 0 && last && alone => false,
         _ => verdict(&command, &out)?,
     };
-    if ran[i + 1..].iter().any(|(_, seg)| moves_on(seg, ok)) {
+    if ran[i + 1..].iter().any(|(_, c)| moves_on(c, ok)) {
         return None;
     }
     let at = engine.git_info(&dir.to_string_lossy()).filter(|i| !i.root.is_empty())?;
@@ -166,7 +158,7 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
 fn sealed(command: &str, error: &str) -> (String, String) {
     let print = |t: &str| format!("#{}", &crate::index::hash_hex(t.as_bytes())[..8]);
     let known = |w: &str| CHECKS.contains(&w) || QUIET.contains(&w) || WIDER.contains(&w) || w == "run";
-    let words: Vec<String> = command.split(' ').enumerate().map(|(i, w)| if i == 0 { w.rsplit('/').next().unwrap_or(w).to_string() } else if known(w) { w.to_string() } else { print(w) }).collect();
+    let words: Vec<String> = command.split(' ').enumerate().map(|(i, w)| if i == 0 { base(w).to_string() } else if known(w) { w.to_string() } else { print(w) }).collect();
     (words.join(" "), if error.is_empty() || sums_up(error) { String::new() } else { print(error) })
 }
 

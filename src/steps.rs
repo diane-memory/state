@@ -113,15 +113,15 @@ impl Steps {
 /// file that changes meanwhile is not their doing.
 fn only_looks(command: &str) -> bool {
     const LOOK: &[&str] = &["cat", "head", "tail", "less", "ls", "tree", "grep", "rg", "wc", "sort", "uniq", "cut", "diff", "cmp", "stat", "file", "jq", "echo", "printf", "pwd", "cd", "sleep", "true", "test", "[", "date", "which", "ps", "pytest", "vitest", "jest"];
-    let segments = crate::shell::shell_segments(command);
+    let segments = crate::shell::commands(command);
     !segments.is_empty()
-        && crate::shell::shell_writes(command).is_empty()
-        && segments.iter().all(|s| {
+        && crate::shell::writes(command).is_empty()
+        && segments.iter().map(|c| &c.words).all(|s| {
             // what is run, without the words before it: `env CI=1 timeout 60 npx vitest`, `npm run test`
             let before = |w: &&str| matches!(*w, "env" | "time" | "timeout" | "npx" | "uv" | "poetry" | "run") || w.starts_with(|c: char| c.is_ascii_digit());
             let words: Vec<&str> = s.iter().map(|w| w.as_str()).filter(|w| !w.contains('=')).skip_while(before).filter(|w| *w != "run").collect();
             let arg = words.get(1).copied().unwrap_or("");
-            match words.first().map(|w| w.rsplit('/').next().unwrap_or(w)) {
+            match words.first().map(|w| crate::shell::base(w)) {
                 None => true,
                 Some("git") => matches!(arg, "status" | "log" | "diff" | "show" | "fetch" | "push" | "rev-parse" | "ls-files" | "blame" | "add"),
                 Some("find") => !s.iter().any(|w| w == "-delete" || w.starts_with("-exec")),

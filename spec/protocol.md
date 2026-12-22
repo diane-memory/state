@@ -618,7 +618,10 @@ agent news, or, for `PreToolUse`,
   input has a `command`) while the agent, or the top-level session it works
   for, is paused by an operator (`agent_control`). Pausing a subagent pauses it alone.
 - **[HOOK-7]** `PreToolUse` MUST be refused for a write to a resource that a claim of another
-  family binds (LOCK-6), and the server appends `claim_blocked` for the claim it waits for.
+  family binds (LOCK-6), and the server appends `claim_blocked` for the claim it waits for. The
+  writes of a shell command are the files it visibly writes (a redirection, `tee`, `sed -i`, `mv`,
+  `cp`, `rm`…), named from the folder it has gone to (`cd db && rm x`); what stands in quotes is text,
+  also a `>`.
 - **[HOOK-8]** `PreToolUse` MUST be refused for a shell command or a file path that reaches for
   the operator key (the key file, the cookie, `state open`, starting an operator MCP server, or
   unmasking the variables that mark an agent's shell). What counts is the program a command runs:

@@ -13,7 +13,7 @@ use crate::model::*;
 use crate::observe::{held, observe, unsee, Held};
 use crate::params::ps;
 use crate::reactor::{because, clip};
-use crate::shell::{commands_in, runs_code, shell_reads, shell_segments, shell_writes};
+use crate::shell::{self, commands_in, runs_code};
 use crate::words::{line, name};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering::Relaxed;
@@ -252,7 +252,7 @@ impl Step<'_> {
         if let Some(i) = &self.place {
             // (a call that failed read and wrote no file)
             let named = self.paths.iter().filter(|_| !failed_call).cloned();
-            let read = self.command.as_deref().map(shell_reads).unwrap_or_default().into_iter().map(|p| (p, false));
+            let read = self.command.as_deref().map(shell::reads).unwrap_or_default().into_iter().map(|p| (p, false));
             let files: Vec<(String, bool)> = named.chain(read).filter_map(|(p, w)| Some((git::rel_path(i, &p, self.cwd)?, w))).collect();
             seen.extend(files.iter().filter(|(_, write)| *write).map(|(rel, _)| held(engine, i, rel)));
             bodies.extend(observe(engine, &self.agent, i, files));
@@ -374,7 +374,7 @@ impl Step<'_> {
     /// writes (redirections, sed -i, mv, rm, tee…).
     fn would_write(&self) -> Vec<String> {
         let named = self.paths.iter().filter(|(_, write)| *write).map(|(p, _)| p.clone());
-        let by_shell = self.command.as_deref().map(shell_writes).unwrap_or_default();
+        let by_shell = self.command.as_deref().map(shell::writes).unwrap_or_default();
         named.chain(by_shell).filter_map(|p| self.resource(&p)).collect()
     }
 
@@ -383,8 +383,8 @@ impl Step<'_> {
     fn news(&self) -> String {
         let mut paths: Vec<String> = self.paths.iter().map(|(p, _)| p.clone()).collect();
         if let Some(c) = &self.command {
-            paths.extend(shell_writes(c));
-            paths.extend(shell_reads(c));
+            paths.extend(shell::writes(c));
+            paths.extend(shell::reads(c));
         }
         let focus: Vec<String> = paths.iter().filter_map(|p| self.resource(p)).collect();
         deliver_for(self.engine, &self.agent, 4, Some(&focus))
@@ -591,8 +591,8 @@ fn tool_failed(resp: &Value) -> Option<String> {
 /// The worktrees a command goes to by itself: `cd ../shop && git merge x`, `git -C ../shop merge x`.
 fn worktrees_entered(engine: &Engine, cmd: &str, cwd: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for seg in shell_segments(cmd) {
-        let to = if seg[0] == "cd" { seg.get(1) } else { seg.iter().position(|w| w == "-C").and_then(|i| seg.get(i + 1)) };
+    for c in shell::commands(cmd) {
+        let to = if c.program() == "cd" { c.words.get(1) } else { c.words.iter().position(|w| w == "-C").and_then(|i| c.words.get(i + 1)) };
         let Some(dir) = to.map(|d| std::path::Path::new(cwd).join(d)).filter(|d| d.is_dir()) else { continue };
         out.extend(engine.git_info(&dir.to_string_lossy()).map(|i| i.toplevel));
     }
@@ -602,8 +602,8 @@ fn worktrees_entered(engine: &Engine, cmd: &str, cwd: &str) -> Vec<String> {
 /// The git command in a shell line that shows, takes or throws away what is changed in a folder:
 /// its verb and that folder (`cd ../shop && git commit`, `git -C ../shop commit`).
 fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
-    for (dir, seg) in commands_in(cmd, cwd) {
-        let mut words = seg.iter().skip_while(|w| w.contains('=')).map(|w| w.as_str());
+    for (dir, c) in commands_in(cmd, cwd) {
+        let mut words = c.words.iter().skip_while(|w| w.contains('=')).map(|w| w.as_str());
         if words.next() != Some("git") {
             continue;
         }
@@ -624,7 +624,7 @@ fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
 /// The folder where a command runs the project's code or checks it, so that it can fail for what
 /// is in it.
 fn code_run(engine: &Engine, cmd: &str, cwd: &str) -> Option<String> {
-    let (dir, _) = commands_in(cmd, cwd).into_iter().find(|(_, seg)| runs_code(seg).is_some())?;
+    let (dir, _) = commands_in(cmd, cwd).into_iter().find(|(_, c)| runs_code(&c.words).is_some())?;
     Some(engine.git_info(&dir.to_string_lossy())?.toplevel)
 }
 
