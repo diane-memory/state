@@ -557,6 +557,32 @@ fn a_broken_commit_is_told_on_another_machine() {
     assert!(said.contains("passed again for"), "{said}");
 }
 
+/// The cloud does not have the names in a file's text, so it cannot tell who reads a field two files
+/// away: it tells nobody, not everybody.
+#[test]
+fn a_field_two_files_away_is_no_news_where_the_text_is_not_known() {
+    let (url, c) = cloud("far-field");
+    let (e, _) = edge(&url, &c, "laptop");
+    let here = repo(tmp("far-field-w"));
+    let edit = |who: &str, rel: &str, text: &str| {
+        std::fs::write(PathBuf::from(&here).join(rel), text).unwrap();
+        hook_of(&e, who, &here, "PostToolUse", json!({"tool_name": "Edit", "tool_use_id": format!("{who}{rel}{}", text.len()), "tool_input": {"file_path": format!("{here}/{rel}")}}));
+    };
+    for who in ["ana", "ben", "cy"] {
+        hook_of(&e, who, &here, "SessionStart", json!({}));
+    }
+    edit("ana", "user.ts", "export interface User {\n  id: string;\n  name: string;\n}\n");
+    edit("ana", "session.ts", "import { User } from './user';\nexport function current(): User {}\n");
+    edit("ben", "log.ts", "import { current } from './session';\nlog(current());\n");
+    edit("cy", "direct.ts", "import { User } from './user';\nexport const f = (u: User) => u.name;\n");
+    let team = c.engine("team").unwrap();
+    until("the team to know who works on what", || team.read(|s| s.touches.keys().any(|r| r.ends_with("log.ts")) && s.touches.keys().any(|r| r.ends_with("direct.ts"))));
+    edit("ana", "user.ts", "export interface User {\n  id: string;\n  full: string;\n}\n");
+    let told = |who: &str| team.read(|s| s.notifications.values().filter(|n| n.agent == crate::hooks::agent_id("claude", who) && n.kind == "contract_changed" && n.text.contains("name")).map(|n| n.text.clone()).collect::<Vec<_>>());
+    until("the one that imports the type to be told", || !told("cy").is_empty());
+    assert_eq!(told("ben"), Vec::<String>::new());
+}
+
 /// What a merge replaced under a session of a connected machine is told on that machine: the cloud
 /// takes no notices from it, and the new signatures may be withheld from it.
 #[test]

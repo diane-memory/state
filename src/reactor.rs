@@ -1174,13 +1174,16 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
 #[allow(clippy::too_many_arguments)]
 fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: Vec<crate::contracts::Ask>, now: &[String]) -> Vec<crate::contracts::Ask> {
     let wt = s.agents.get(recipient).and_then(|a| a.worktree.clone()).unwrap_or_default();
-    let Some(f) = idx.get(dep, &wt) else { return asks };
+    let file = idx.get(dep, &wt);
     if let Some(m) = via.strip_prefix(crate::index::TYPE_BETWEEN) {
+        // (the text of a file on another machine shows nothing)
+        let Some(f) = file.filter(|f| !f.names.is_empty()) else { return vec![] };
         let between = res.split_once('/').and_then(|(repo, _)| idx.get(&format!("{repo}/{m}"), &wt));
         // (`view::snapshot`: a name it takes from a file is no member of the type)
         let taken = |n: &str| n.strip_prefix('.').is_some_and(|n| f.uses.values().any(|u| u.contains(n)));
         return crate::contracts::of_type_between(asks, now, &between.iter().flat_map(|f| &f.exports).collect::<Vec<_>>(), &|n| f.has(n) && !taken(n));
     }
+    let Some(f) = file else { return asks };
     let imports = via.starts_with("imports") || f.imports.iter().any(|i| res.split_once('/').is_some_and(|(_, p)| p == i));
     crate::contracts::concerning(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), imports })
 }
