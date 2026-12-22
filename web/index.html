@@ -448,11 +448,12 @@ async function load() {
   if (before) notifyNew(before);
   render();
 }
-// one load at a time: changes that arrive during it ask for one more after it
+// one load at a time: changes that arrive during it ask for one more after it. (An answer that
+// never comes, as after a night's sleep of the machine, holds the next one up for 30 s, not for good)
 let pending = null, again = false;
 function schedule() {
   if (pending) { again = true; return; }
-  pending = setTimeout(() => { again = false; load().catch(() => {}).finally(() => { pending = null; if (again) schedule(); }); }, 150);
+  pending = setTimeout(() => { again = false; Promise.race([load(), new Promise(r => setTimeout(r, 30000))]).catch(() => {}).finally(() => { pending = null; if (again) schedule(); }); }, 150);
 }
 let ES = null;
 function connect() {
