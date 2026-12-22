@@ -1078,6 +1078,9 @@ fn a_file_the_scanner_saw_first_is_its_writers() {
     hook(&f.engine, "claude", "uo", &f.u, json!({"hook_event_name": "SessionStart"}));
     std::fs::write(Path::new(&f.u).join("src/page.ts"), "import { login } from './api';\nlogin(2);\n").unwrap();
     scan.scan(&f.engine, &f.u);
+    // (and the other one commits something of its own meanwhile)
+    std::fs::write(Path::new(&f.u).join("notes.md"), "x\n").unwrap();
+    assert!(git(&f.u, &["add", "notes.md"]) && git(&f.u, &["commit", "-qm", "notes"]));
     step(&f, "ua", &f.u, "Write", json!({"file_path": Path::new(&f.u).join("src/page.ts").to_string_lossy()}));
     // a write that left a file as it is committed is none
     step(&f, "uo", &f.u, "Write", json!({"file_path": Path::new(&f.u).join("src/use.ts").to_string_lossy()}));

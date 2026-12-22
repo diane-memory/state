@@ -333,9 +333,11 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     let wrote = || if new.is_none() { "delete" } else if migration(&res).is_some() && on_base(engine, info, rel) { "edit" } else { "write" };
     if before.hash.as_ref() == new.as_ref().map(|n| &n.hash) {
         // (the scanner may have read what the agent wrote before its hook came to say so: it is the
-        // agent's all the same. Git is asked only of a file that changed since HEAD last moved)
+        // agent's all the same. Git is asked only of a file that the last scan found changed, or that
+        // changed since HEAD last moved)
+        let listed = || engine.read(|s| s.worktrees.get(&info.toplevel).is_some_and(|w| w.dirty.iter().any(|d| d.path == rel)));
         let changed_since = || head_moved(&info.root).is_none_or(|t| changed_at(&info.root, rel) >= t);
-        let unsaid = via == "hook" && logged.is_none() && new.is_some() && changed_since() && git(&info.root, &["status", "--porcelain", "--", rel]).is_some_and(|s| !s.is_empty());
+        let unsaid = via == "hook" && logged.is_none() && new.is_some() && (listed() || changed_since()) && git(&info.root, &["status", "--porcelain", "--", rel]).is_some_and(|s| !s.is_empty());
         out.extend(agent.filter(|_| unsaid).map(|a| touched(a, &res, info, wrote(), new.as_deref(), via)));
         return out;
     }
