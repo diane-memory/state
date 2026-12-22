@@ -1017,3 +1017,51 @@ fn an_export_that_came_and_went_elsewhere_is_no_loss_to_another_copy() {
     assert!(n.len() == 1 && n[0].1.contains("was taken back"), "{n:?}");
     assert_eq!(problems(&f), 0);
 }
+
+/// A change that is news no more, or the agent's own, is no reason to write every edit down.
+#[test]
+fn an_edit_is_looked_at_again_only_for_a_change_that_is_news() {
+    for (who, hours) in [("ab", 0), ("near", 3)] {
+        let f = shop(&format!("no-news-{who}"));
+        edit(&f, "ab", &f.a, "src/api.ts", &format!("{BASE}export function send(to) {{}}\n"));
+        let mut now = crate::model::now_ms() + hours * 3_600_000;
+        let mut change = |n: usize| {
+            now += 1000;
+            crate::model::TEST_NOW.with(|t| t.set(Some(now)));
+            edit(&f, who, &f.a, "src/use.ts", &format!("import {{ login }} from './api';\nlogin(2);\n// {n}\n"));
+            f.engine.read(|s| s.version)
+        };
+        let first = change(0);
+        let last = (1..5).map(&mut change).last();
+        crate::model::TEST_NOW.with(|t| t.set(None));
+        assert_eq!(last, Some(first), "{who}");
+    }
+}
+
+/// Code that starts to use, with its second edit in ten minutes, what was removed while nobody used it:
+/// no file offers that any more, so only the change knows where it was.
+#[test]
+fn an_edit_that_begins_to_use_what_is_gone_hears_so() {
+    let mut f = fixture("begins-to-use");
+    let dir = Path::new(&f.a).to_path_buf();
+    std::fs::create_dir_all(dir.join("store")).unwrap();
+    let write = |rel: &str, text: &str| std::fs::write(dir.join(rel), text).unwrap();
+    let route = "app.get('/api/users', (req, res) => res.json([]));\n";
+    write("go.mod", "module shop\n");
+    write("routes.ts", &format!("{route}app.get('/api/x', (req, res) => res.json([]));\n"));
+    write("store/store.go", "package store\n\nfunc Get(id string) int { return 1 }\n\nfunc Put(id string) int { return 1 }\n");
+    write("page.ts", "\n");
+    write("main.go", "package main\n");
+    commit(&f.a, "a shop");
+    f.engine = crate::engine::Engine::open(&dir.parent().unwrap().join("data-begins")).unwrap();
+    crate::scan::TestScanner::new().scan(&f.engine, &f.a);
+    edit(&f, "near", &f.a, "page.ts", "// a page\n");
+    edit(&f, "near", &f.a, "main.go", "package main\n\n// a program\n");
+    edit(&f, "ab", &f.a, "routes.ts", "app.get('/api/x', (req, res) => res.json([]));\n");
+    edit(&f, "ab", &f.a, "store/store.go", "package store\n\nfunc Get(id string) int { return 1 }\n");
+    assert_eq!(told(&f, "near"), vec![]);
+    let said = edit(&f, "near", &f.a, "page.ts", "fetch('/api/users');\n");
+    assert!(said.contains("[act]") && said.contains("removed `route GET /api/users`"), "{said}");
+    let said = edit(&f, "near", &f.a, "main.go", "package main\n\nimport \"shop/store\"\n\nfunc main() { store.Put(\"a\") }\n");
+    assert!(said.contains("[act]") && said.contains("removed `func Put(id string) int`"), "{said}");
+}

@@ -197,24 +197,30 @@ pub(crate) fn given_back(t: &Task, why: String) -> Body {
     Body::TaskChanged { id: t.id.clone(), status, assignee: Some(String::new()), note: Some(note), edit: None, by: "system".into() }
 }
 
-/// `agent` starts to work on `resource` (`how`: "read", "edits", "plans to change"): what changed
-/// lately in the API it builds on, as if it had been there when it changed.
-fn late_arrival(s: &State, idx: &Index, agent: &str, resource: &String, how: &str, now: Ms, out: &mut Vec<Body>) {
+/// The files `resource` builds on, itself among them, and how: also those that lost since `since`
+/// what it uses.
+pub(crate) fn builds_on(s: &State, idx: &Index, resource: &str, since: Ms) -> BTreeSet<(String, String)> {
     let mut deps: BTreeSet<(String, String)> = idx.dependencies(resource).into_iter().map(|d| (d.resource, d.via)).collect();
     for e in &s.edges {
         if e.from == *resource && (e.rel == "depends_on" || e.rel == "uses") {
             deps.insert((e.to.clone(), "declared".into()));
         }
     }
-    deps.insert((resource.clone(), "self".into()));
+    deps.insert((resource.to_string(), "self".into()));
     // a route or a name it uses that nobody offers any more: only the change that took it away knows
     let far = idx.two_away(resource);
     for r in s.contract_changes.keys().filter(|r| crate::index::same_repo(r, resource)) {
-        for cc in s.changes_of(r).filter(|cc| cc.ts >= now - OVERLAP_WINDOW) {
+        for cc in s.changes_of(r).filter(|cc| cc.ts >= since) {
             deps.extend(idx.used_removed(resource, &far, r, &cc.removed).map(|via| (r.clone(), via)));
         }
     }
-    for (r, via) in deps {
+    deps
+}
+
+/// `agent` starts to work on `resource` (`how`: "read", "edits", "plans to change"): what changed
+/// lately in the API it builds on, as if it had been there when it changed.
+fn late_arrival(s: &State, idx: &Index, agent: &str, resource: &String, how: &str, now: Ms, out: &mut Vec<Body>) {
+    for (r, via) in builds_on(s, idx, resource, now - OVERLAP_WINDOW) {
         for cc in s.changes_of(&r).filter(|cc| cc.ts >= now - OVERLAP_WINDOW) {
             let dep = if r == *resource { r.clone() } else { resource.clone() };
             contract_notice(s, idx, &r, cc, agent, &dep, &[&via], how, out);

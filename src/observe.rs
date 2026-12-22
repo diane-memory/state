@@ -3,7 +3,7 @@
 
 use crate::analyze::{analyze, analyze_path, api_line, comparable, is_code, withheld, FileInfo};
 use crate::credit::worktree_agent;
-use crate::engine::{Engine, READ_DEDUP, WRITE_DEDUP};
+use crate::engine::{Engine, OVERLAP_WINDOW, READ_DEDUP, WRITE_DEDUP};
 use crate::git::{base_branch, git, git_busy, head_moves, merged_in, GitInfo};
 use crate::imports::Configs;
 use crate::index::{self, file_res};
@@ -342,7 +342,9 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     } else {
         let changed = contract_changed(engine, info, &res, &before, new.as_deref());
         if let Some(agent) = agent {
-            if new.is_some() && logged.is_some() && !changed && said_already(engine, agent, &res) {
+            // (an edit that brings no new word begins to use nothing)
+            let same_words = indexed.as_ref().zip(new.as_ref()).is_some_and(|(o, n)| o.hash != n.hash && (&o.names, &o.uses, &o.api_used) == (&n.names, &n.uses, &n.api_used));
+            if new.is_some() && logged.is_some() && !changed && said_already(engine, agent, &res, same_words) {
                 engine.metrics.coalesced.fetch_add(1, Relaxed);
             } else {
                 let action = if new.is_none() { "delete" } else if migration(&res).is_some() && on_base(engine, info, rel) { "edit" } else { "write" };
@@ -359,8 +361,8 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
 
 /// Whether another write of this file by this agent tells nobody anything: it wrote it just now, no
 /// copy of someone else has to be compared with it, and it builds on nothing that others changed
-/// (which it may use since this edit).
-fn said_already(engine: &Engine, agent: &str, res: &str) -> bool {
+/// lately (which it may use since this edit, unless that left it the `same_words`).
+fn said_already(engine: &Engine, agent: &str, res: &str, same_words: bool) -> bool {
     let (last, matters) = engine.read(|s| {
         let touches = s.touches.get(res);
         let contested = s.conflicts.values().any(|c| c.status == "open" && c.resources.iter().any(|r| r == res));
@@ -370,8 +372,13 @@ fn said_already(engine: &Engine, agent: &str, res: &str) -> bool {
     if matters || now_ms() - last.max(overlay(engine, agent, "write", res)) >= WRITE_DEDUP {
         return false;
     }
-    let on = engine.index.read().unwrap().dependencies(res);
-    !engine.read(|s| on.iter().any(|d| s.contract_changes.contains_key(&d.resource)))
+    if same_words {
+        return true;
+    }
+    let since = now_ms() - OVERLAP_WINDOW;
+    let others = |s: &State, r: &str| s.changes_of(r).any(|c| c.ts >= since && c.agent.as_deref() != Some(agent));
+    let idx = engine.index.read().unwrap();
+    !engine.read(|s| crate::reactor::builds_on(s, &idx, res, since).iter().any(|(r, _)| others(s, r)))
 }
 
 /// Whether what a file offers is another than before, for anyone to build on. Nothing builds on the
