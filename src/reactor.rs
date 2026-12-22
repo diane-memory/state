@@ -70,7 +70,7 @@ pub fn is_operator(id: &str) -> bool {
 /// its own, so copies on several branches are not a merge conflict.
 fn private_file(s: &State, res: &str) -> bool {
     let Some(rel) = res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|x| x.1) else { return false };
-    if crate::index::is_code(rel) {
+    if crate::analyze::is_code(rel) {
         return false;
     }
     let mut seen = false;
@@ -971,11 +971,11 @@ pub(crate) fn changed_copy(s: &State, res: &str, cc: &ContractChange) -> Option<
 fn news_to(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &str, after: Option<Seq>) -> (Vec<String>, Vec<String>) {
     let now = changed_copy(s, res, cc);
     // a machine that withholds its API sends fingerprints of the lines: compare like with like
-    let hidden = |l: &String| crate::index::withheld(l);
+    let hidden = |l: &String| crate::analyze::withheld(l);
     let withheld = cc.removed.iter().chain(&cc.added).any(hidden);
     let mine = if same_copy(s, cc, recipient) { None } else { view_of(s, idx, res, recipient) };
     let mine: Option<BTreeSet<String>> = match mine {
-        Some(m) if withheld => Some(m.iter().map(|l| if hidden(l) { l.clone() } else { crate::index::api_line(l) }).collect()),
+        Some(m) if withheld => Some(m.iter().map(|l| if hidden(l) { l.clone() } else { crate::analyze::api_line(l) }).collect()),
         Some(m) if m.iter().any(hidden) => None,
         m => m,
     };
@@ -1074,7 +1074,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
         let Some(f) = s.agents.get(recipient).and_then(|a| idx.get(dep, a.worktree.as_deref()?)) else { return false };
         let takes = |n: &str| f.uses.iter().any(|(p, names)| names.contains(n) || names.contains("*") && res.ends_with(&format!("/{p}")));
         let known = |a: &String| removed.iter().any(|r| crate::changes::subject(r) == crate::changes::subject(a));
-        let brought: Vec<String> = added.iter().filter(|a| !known(a) && crate::index::exported_name(a).is_none_or(takes)).cloned().collect();
+        let brought: Vec<String> = added.iter().filter(|a| !known(a) && crate::analyze::exported_name(a).is_none_or(takes)).cloned().collect();
         !asked_of(s, idx, res, dep, via, recipient, crate::contracts::asks(&brought, &[], &[]), &cc.exports).is_empty()
     };
     let ready = asks.is_empty() && dep != res && ahead();

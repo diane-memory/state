@@ -960,7 +960,7 @@ fn a_machine_can_keep_goals_plans_commits_and_api_to_itself() {
     let Body::ContractChanged { removed, contract, .. } = &c else { unreachable!() };
     assert!(removed[0].starts_with("api#") && !removed[0].contains("pay") && contract.as_deref() == Some("t1:x"));
     // the same line gives the same fingerprint on every machine
-    assert_eq!(crate::index::api_line("export function pay(x: Card)"), removed[0]);
+    assert_eq!(crate::analyze::api_line("export function pay(x: Card)"), removed[0]);
     let all = crate::edge::Withhold::parse("all");
     assert!(all.goals && all.plans && all.commits && all.api);
     assert!(!crate::edge::Withhold::parse("").any());

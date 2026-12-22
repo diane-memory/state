@@ -1,10 +1,12 @@
 //! What an agent read and wrote, and what a scan found changed, as events: a touch, a change of the
 //! file's contract against what the log last knew of it, a verdict on a conflict it is part of.
 
+use crate::analyze::{analyze, analyze_path, api_line, comparable, is_code, withheld, FileInfo};
 use crate::credit::worktree_agent;
 use crate::engine::{Engine, READ_DEDUP, WRITE_DEDUP};
 use crate::git::{base_branch, git, git_busy, head_moves, GitInfo};
-use crate::index::{self, file_res, FileInfo};
+use crate::imports::Configs;
+use crate::index::{self, file_res};
 use crate::model::*;
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -94,7 +96,7 @@ pub fn index_worktree(engine: &Engine, info: &GitInfo) -> Vec<Body> {
     let missed = engine.read(|s| {
         let changed = |f: &Committed| {
             let base = s.files.get(&f.res)?.get(&info.toplevel).filter(|b| !b.exports.is_empty())?;
-            let other = base.contract != f.said.contract && index::comparable(&base.contract, &f.said.contract);
+            let other = base.contract != f.said.contract && comparable(&base.contract, &f.said.contract);
             other.then(|| contract_body(agent.as_deref(), &f.res, &info.toplevel, &base.exports.iter().cloned().collect(), &f.said))
         };
         files.iter().filter(|f| !f.edited && !is_test(&f.res)).filter_map(changed).collect()
@@ -140,7 +142,7 @@ fn committed_files(engine: &Engine, info: &GitInfo) -> Vec<Committed> {
     let edits = git(&info.root, &["diff", "--name-only", "HEAD"]).unwrap_or_default();
     let edits: HashSet<&str> = edits.lines().collect();
     for line in listing.lines() {
-        let Some((meta, rel)) = line.split_once('\t').filter(|(_, rel)| index::is_code(rel)) else { continue };
+        let Some((meta, rel)) = line.split_once('\t').filter(|(_, rel)| is_code(rel)) else { continue };
         let res = file_res(&info.repo, rel);
         let blob = format!("{res}@{}", meta.split_whitespace().nth(1).unwrap_or(""));
         let known = engine.index.read().unwrap().blobs.get(&blob).cloned();
@@ -151,14 +153,14 @@ fn committed_files(engine: &Engine, info: &GitInfo) -> Vec<Committed> {
     }
     let exists = |r: &str| root.join(r).is_file();
     // tsconfig paths, workspace packages and crates, read once for this scan
-    let cfg = index::Configs::new(root);
+    let cfg = Configs::new(root);
     // edited while this runs, after git looked
     let late = |r: &str| std::fs::metadata(root.join(r)).and_then(|m| m.modified()).is_ok_and(|t| t >= began);
     let read = |(rel, res, blob): &(&str, String, String)| {
         let edited = edits.contains(rel);
         let on_disk = if edited { None } else { std::fs::read_to_string(root.join(rel)).ok().filter(|_| !late(rel)) };
         let text = on_disk.or_else(|| git(&info.root, &["show", &format!("HEAD:{rel}")]))?;
-        let said = Arc::new(index::analyze(rel, &text, &exists, Some(&cfg)));
+        let said = Arc::new(analyze(rel, &text, &exists, Some(&cfg)));
         // (what is staged, or was committed meanwhile, has another blob than the text that was read)
         let blob = Some(blob.clone()).filter(|_| !edited && !late(rel));
         Some(Committed { res: res.clone(), edited, said, blob })
@@ -183,8 +185,8 @@ pub fn overlay(engine: &Engine, agent: &str, action: &str, res: &str) -> Ms {
 /// The new export lines in the same form as the baseline: fingerprints when the baseline came
 /// back from a cloud this machine withholds its API from.
 fn aligned(old: &BTreeSet<String>, new: &BTreeSet<String>) -> BTreeSet<String> {
-    if old.iter().any(|l| index::withheld(l)) {
-        new.iter().map(|l| index::api_line(l)).collect()
+    if old.iter().any(|l| withheld(l)) {
+        new.iter().map(|l| api_line(l)).collect()
     } else {
         new.clone()
     }
@@ -214,15 +216,15 @@ fn filever(f: &FileInfo) -> FileVer {
 
 /// What a text says that is to be the file `rel`; only its hash when it is no code.
 pub fn analyze_text(root: &Path, rel: &str, text: &str) -> FileInfo {
-    if !index::is_code(rel) {
+    if !is_code(rel) {
         return FileInfo { hash: index::hash_hex(text.as_bytes()), ..Default::default() };
     }
-    index::analyze(rel, text, &|r| root.join(r).is_file(), Some(&index::Configs::new(root)))
+    analyze(rel, text, &|r| root.join(r).is_file(), Some(&Configs::new(root)))
 }
 
 fn analyze_any(root: &Path, rel: &str) -> Option<FileInfo> {
-    if index::is_code(rel) {
-        return index::analyze_path(root, rel);
+    if is_code(rel) {
+        return analyze_path(root, rel);
     }
     let p = root.join(rel);
     let meta = std::fs::metadata(&p).ok()?;
@@ -251,7 +253,7 @@ fn reread(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> Option<(Opti
     // half-written, or half-merged with conflict markers in it: an export that cannot be read is
     // not one removed, so the file keeps what it last was (after a restart only the log knows)
     // until it parses again
-    let whole = |f: &&FileVer| !f.exports.is_empty() && !f.exports.iter().any(|l| index::withheld(l));
+    let whole = |f: &&FileVer| !f.exports.is_empty() && !f.exports.iter().any(|l| withheld(l));
     let logged = new.as_ref().filter(|n| n.broken).and_then(|_| engine.read(|s| s.files.get(res)?.get(&info.toplevel).filter(whole).cloned()));
     let mut idx = engine.index.write().unwrap();
     if let (Some(n), Some(o)) = (new.as_mut().filter(|n| n.broken), idx.get(res, &info.toplevel).filter(|o| !o.broken)) {
@@ -277,7 +279,7 @@ fn link_waiting(engine: &Engine, info: &GitInfo, res: &str) {
     let waiting = engine.index.read().unwrap().waiting_for(res, &info.toplevel);
     // (a hundred: `utils` or `types` may be missing in every file, and a hook waits for this)
     for rel in waiting.into_iter().take(100) {
-        let Some(again) = index::analyze_path(Path::new(&info.root), &rel).filter(|f| !f.broken).map(Arc::new) else { continue };
+        let Some(again) = analyze_path(Path::new(&info.root), &rel).filter(|f| !f.broken).map(Arc::new) else { continue };
         {
             let mut idx = engine.index.write().unwrap();
             let importer = file_res(&info.repo, &rel);
@@ -376,7 +378,7 @@ fn said_already(engine: &Engine, agent: &str, res: &str) -> bool {
 /// names in a test file (shared helpers have other names).
 fn contract_changed(engine: &Engine, info: &GitInfo, res: &str, before: &Before, new: Option<&FileInfo>) -> bool {
     let contract = new.and_then(|n| n.contract.clone());
-    if is_test(res) || before.hash.is_none() || before.contract == contract || !index::comparable(&before.contract, &contract) {
+    if is_test(res) || before.hash.is_none() || before.contract == contract || !comparable(&before.contract, &contract) {
         return false;
     }
     // (a file that a change here deleted or emptied, and that is written again, had one)
@@ -516,7 +518,7 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
     // being looked at too (the index has it, the log not yet)
     let here = cc.worktree.as_deref() == Some(info.toplevel.as_str());
     let now = if here { engine.index.read().unwrap().get(changed, &info.toplevel).map(|f| f.exports.clone()) } else { o.now.take() };
-    if let Some(now) = now.filter(|_| !cc.removed.iter().chain(&cc.added).any(|l| index::withheld(l))) {
+    if let Some(now) = now.filter(|_| !cc.removed.iter().chain(&cc.added).any(|l| withheld(l))) {
         (cc.removed, cc.added) = cc.as_it_is(&now, &o.agent);
         cc.exports = now.into_iter().collect();
     }

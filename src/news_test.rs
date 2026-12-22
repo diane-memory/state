@@ -375,7 +375,7 @@ fn a_withheld_api_is_compared_by_its_fingerprints() {
     let f = shop("withheld");
     let res = f.engine.read(|s| crate::index::file_res(s.agents[&id("ab")].repo.as_deref().unwrap(), "src/api.ts"));
     edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
-    let hide = |l: &[&str]| l.iter().map(|l| crate::index::api_line(l)).collect::<Vec<_>>();
+    let hide = |l: &[&str]| l.iter().map(|l| crate::analyze::api_line(l)).collect::<Vec<_>>();
     let change = |removed: &[&str], added: &[&str]| Body::ContractChanged { agent: Some(id("ab")), resource: res.clone(), worktree: Some("elsewhere".into()), removed: hide(removed), added: hide(added), contract: Some("t1:x".into()), exports: hide(added) };
     let (old, new) = ("export function login(a)", "export function login(a, b)");
     f.engine.commit(&id("ab"), None, vec![change(&["export function never(x)"], &["export function list()"])]).unwrap();
@@ -882,7 +882,7 @@ fn a_withheld_answer_is_news_for_callers_only() {
     hook(&f.engine, "claude", "up", &f.u, json!({"hook_event_name": "SessionStart"}));
     edit(&f, "uo", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
     edit(&f, "up", &f.u, "src/page.ts", "fetch('/api/users');\n");
-    let hide = |l: &str| vec![crate::index::api_line(l)];
+    let hide = |l: &str| vec![crate::analyze::api_line(l)];
     let (old, new) = ("answer GET /api/users: []", "answer GET /api/users: { items: [] }");
     assert!(!hide(new)[0].contains("users") && !hide(new)[0].contains("items"));
     f.engine.commit(&id("ab"), None, vec![Body::ContractChanged { agent: Some(id("ab")), resource: res, worktree: Some("elsewhere".into()), removed: hide(old), added: hide(new), contract: Some("t2:x".into()), exports: hide(new) }]).unwrap();
