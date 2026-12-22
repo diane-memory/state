@@ -6,16 +6,17 @@
 use crate::housekeeping;
 use crate::index::Index;
 use crate::model::*;
+use crate::persist;
 use crate::settings::number;
-use crate::store::Log;
-pub use crate::traces::TraceRow;
+use crate::store::{Log, StoreCfg};
+use crate::sync::{Mutex, RwLock};
 use crate::traces::TraceDb;
+pub use crate::traces::TraceRow;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use crate::sync::{Mutex, RwLock};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
 use tokio::sync::broadcast;
 
@@ -211,6 +212,13 @@ pub struct Inner {
 }
 
 impl Inner {
+    fn new(mut log: Log, state: State, replayed: usize) -> Inner {
+        let mut recent: VecDeque<Arc<Event>> = log.events_before(u64::MAX / 2, RECENT_MAX).unwrap_or_default().into_iter().map(Arc::new).collect();
+        recent.make_contiguous().reverse();
+        let idems = idems(&recent);
+        Inner { state, log, since_snapshot: replayed, snapshot_bytes: 0, recent, idems }
+    }
+
     fn snapshot_due(&self) -> bool {
         self.since_snapshot >= SNAPSHOT_EVERY.max(self.snapshot_bytes / SNAPSHOT_BYTES_PER_EVENT)
     }
@@ -230,9 +238,9 @@ pub struct Engine {
     copy: Mutex<(Option<State>, Ms)>,
     /// the log again, on a connection of its own: long reads of old events hold nobody up
     past: Mutex<Option<Log>>,
-    cfg: crate::store::StoreCfg,
+    cfg: StoreCfg,
     /// when the tick last looked for something to forget
-    forgot: std::sync::atomic::AtomicI64,
+    forgot: AtomicI64,
     /// asks the snapshot writer for one
     snapshot_tx: mpsc::SyncSender<()>,
     pub index: RwLock<Index>,
@@ -249,7 +257,7 @@ pub struct Engine {
     pub scan_tx: Mutex<Option<tokio::sync::mpsc::Sender<String>>>,
     pub semantic_tx: Mutex<Option<tokio::sync::mpsc::Sender<crate::semantic::Job>>>,
     /// Another session's lock refuses the edit (the default), or only warns (`STATE_LOCKS=warn`).
-    pub locks_block: std::sync::atomic::AtomicBool,
+    pub locks_block: AtomicBool,
     pub scan_lock: Mutex<()>,
     /// the last merge into the base tried for each worktree
     pub trials: Mutex<HashMap<String, crate::premerge::TrialRun>>,
@@ -262,12 +270,12 @@ pub struct Engine {
     /// cloud mode: the agents' machines are elsewhere; facts about their files come from edges
     pub remote: bool,
     pub remote_git: Mutex<HashMap<String, crate::git::GitInfo>>,
-    pub persister: Option<Arc<crate::persist::Persister>>,
+    pub persister: Option<Arc<persist::Persister>>,
     /// edge mode: this machine's name (prefixes its worktree ids) and the link to the cloud
     pub edge: Option<String>,
     pub follower: Mutex<Option<Arc<crate::edge::Follower>>>,
     /// what to add to this machine's clock to get the cloud's (0 where State is not shared)
-    pub clock: std::sync::atomic::AtomicI64,
+    pub clock: AtomicI64,
 }
 
 pub struct Committed {
@@ -322,27 +330,27 @@ pub fn bare(res: &str) -> String {
 
 impl Engine {
     pub fn open(dir: &Path) -> anyhow_lite::Result<Arc<Engine>> {
-        Self::open_cfg(dir, &crate::store::StoreCfg::Sqlite, false)
+        Self::open_cfg(dir, &StoreCfg::Sqlite, false)
     }
 
     /// `remote`: this engine serves machines it cannot see (cloud mode): no local git, no disk
     /// reads of agents' files — facts arrive from edge daemons.
-    pub fn open_cfg(dir: &Path, cfg: &crate::store::StoreCfg, remote: bool) -> anyhow_lite::Result<Arc<Engine>> {
+    pub fn open_cfg(dir: &Path, cfg: &StoreCfg, remote: bool) -> anyhow_lite::Result<Arc<Engine>> {
         Self::open_full(dir, cfg, remote, None)
     }
 
     /// An edge of a cloud workspace: this machine's paths are named "<machine>:<path>" there.
     pub fn open_edge(dir: &Path, machine: &str) -> anyhow_lite::Result<Arc<Engine>> {
-        Self::open_full(dir, &crate::store::StoreCfg::Sqlite, false, Some(machine.to_string()))
+        Self::open_full(dir, &StoreCfg::Sqlite, false, Some(machine.to_string()))
     }
 
-    fn open_full(dir: &Path, cfg: &crate::store::StoreCfg, remote: bool, edge: Option<String>) -> anyhow_lite::Result<Arc<Engine>> {
+    fn open_full(dir: &Path, cfg: &StoreCfg, remote: bool, edge: Option<String>) -> anyhow_lite::Result<Arc<Engine>> {
         std::fs::create_dir_all(dir)?;
         // a remote log is written behind the engine by a persister that owns the workspace's
         // epoch; claim it before reading the log so an older server is fenced from then on
         let epoch = match cfg {
-            crate::store::StoreCfg::Postgres { url, workspace } => Some(crate::persist::acquire_epoch(url, workspace)?),
-            crate::store::StoreCfg::Sqlite => None,
+            StoreCfg::Postgres { url, workspace } => Some(persist::acquire_epoch(url, workspace)?),
+            StoreCfg::Sqlite => None,
         };
         let mut log = Log::open_cfg(dir, cfg)?;
         let (mut state, replayed, skipped) = log.recover_counted()?;
@@ -351,19 +359,14 @@ impl Engine {
         }
         state.reindex();
         let persister = match (cfg, epoch) {
-            (crate::store::StoreCfg::Postgres { url, workspace }, Some(epoch)) => Some(crate::persist::Persister::start(url, workspace, epoch, state.version)?),
+            (StoreCfg::Postgres { url, workspace }, Some(epoch)) => Some(persist::Persister::start(url, workspace, epoch, state.version)?),
             _ => None,
         };
         let (bus, _) = broadcast::channel(1024);
         let (traces_tx, traces_rx) = mpsc::sync_channel::<TraceRow>(20_000);
         let (snapshot_tx, snapshot_rx) = mpsc::sync_channel::<()>(1);
         let engine = Arc::new(Engine {
-            inner: Mutex::new({
-                let mut recent: VecDeque<Arc<Event>> = log.events_before(u64::MAX / 2, RECENT_MAX).unwrap_or_default().into_iter().map(Arc::new).collect();
-                recent.make_contiguous().reverse();
-                let idems = idems(&recent);
-                Inner { state, log, since_snapshot: replayed, snapshot_bytes: 0, recent, idems }
-            }),
+            inner: Mutex::new(Inner::new(log, state, replayed)),
             copy: Mutex::new((None, 0)),
             past: Mutex::new(None),
             cfg: cfg.clone(),
@@ -382,7 +385,7 @@ impl Engine {
             scan_tx: Mutex::new(None),
             trials: Default::default(),
             semantic_tx: Mutex::new(None),
-            locks_block: std::sync::atomic::AtomicBool::new(locks_block()),
+            locks_block: AtomicBool::new(locks_block()),
             scan_lock: Mutex::new(()),
             snap_cache: Mutex::new(None),
             wakes: Mutex::new(Default::default()),

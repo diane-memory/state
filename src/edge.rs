@@ -16,10 +16,10 @@ use crate::engine::Engine;
 use crate::git::GitInfo;
 use crate::analyze::FileInfo;
 use crate::model::*;
+use crate::sync::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
-use crate::sync::Mutex;
 use std::sync::{Arc, Condvar};
 use std::time::Duration;
 

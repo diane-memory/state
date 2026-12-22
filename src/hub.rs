@@ -5,10 +5,10 @@
 //! (`~/.state/config.json`), or the local engine when it is shared with none.
 
 use crate::engine::Engine;
+use crate::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use crate::sync::Mutex;
 use std::path::PathBuf;
 use std::sync::Arc;
 

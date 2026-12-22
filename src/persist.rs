@@ -9,8 +9,8 @@
 //! stops: the engine refuses further writes instead of forking the log.
 
 use crate::model::{Event, Seq};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use crate::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Condvar};
 use std::time::Duration;
 
