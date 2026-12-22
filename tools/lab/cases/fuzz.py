@@ -12,8 +12,10 @@ something, to be sent again by hand."""
 import argparse
 import collections
 import json
+import os
 import pathlib
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -36,8 +38,8 @@ shutil.rmtree(OUT, ignore_errors=True)
 (OUT / "repo/src").mkdir(parents=True)
 REPO = OUT / "repo"
 SCHEMAS = {f.name[: -len(".json")]: json.loads(f.read_text()) for f in (ROOT / "spec/schemas/methods").glob("*.json")}
-# these wait on purpose, stop the server's own agents or would start a real one
-LEFT_OUT = {"state.wait", "feed.take", "agent.wake"}
+# these wait on purpose, would start a real agent, or are the cloud's
+LEFT_OUT = {"state.wait", "feed.take", "agent.wake", "token.create", "token.list", "token.revoke"}
 METHODS = sorted(m for m in SCHEMAS if m not in LEFT_OUT)
 HOOKS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStart", "SubagentStop", "SessionEnd", "Notification", "PreCompact", "Nonsense"]
 TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "Read", "Grep", "Glob", "apply_patch", "Task", "Agent", "mcp__state__state_decide", "", "日本語"]
@@ -70,18 +72,20 @@ def anything(r, depth=0):
     return {r.choice(WORDS[:12] + ["id", "text", "file_path", "type", "resource"]): anything(r, depth + 1) for _ in range(r.randrange(5))}
 
 
-def fitting(r, s, name=""):
-    """A value the schema allows, with this repository's names where a name fits."""
+def fitting(r, s, name="", of=""):
+    """A value the schema allows, with this repository's names where a name fits; `of` is how the
+    ids of the method's own things begin."""
     if "enum" in s:
         return r.choice(s["enum"])
     for k in ("anyOf", "oneOf"):
         if k in s:
-            return fitting(r, r.choice(s[k]), name)
+            return fitting(r, r.choice(s[k]), name, of)
     t = s.get("type")
     t = r.choice(t) if isinstance(t, list) else t
     if t == "string":
         if name in ("agent", "id", "to", "about"):
-            return r.choice(SEEN) if SEEN and r.random() < 0.8 else r.choice(WORDS)
+            own = [i for i in SEEN[-400:] if of and i.startswith(of)]
+            return r.choice(own or SEEN) if SEEN and r.random() < 0.8 else r.choice(WORDS)
         if name in ("cwd", "worktree"):
             return r.choice([str(REPO), str(REPO / "src"), "/", "/nowhere", ""])
         if name in ("resource", "file", "path") or "resource" in name:
@@ -92,9 +96,9 @@ def fitting(r, s, name=""):
     if t == "boolean":
         return r.random() < 0.5
     if t == "array":
-        return [fitting(r, s.get("items", {}), name) for _ in range(r.choice([0, 1, 2, 30]))]
+        return [fitting(r, s.get("items", {}), name, of) for _ in range(r.choice([0, 1, 2, 30]))]
     if t == "object" or "properties" in s:
-        return {k: fitting(r, v, k) for k, v in s.get("properties", {}).items() if r.random() < 0.7}
+        return {k: fitting(r, v, k, of) for k, v in s.get("properties", {}).items() if r.random() < 0.7}
     return anything(r)
 
 
@@ -115,7 +119,8 @@ def post(path, body, headers=None):
     except urllib.error.HTTPError as e:
         code, text = e.code, e.read()
     except OSError as e:
-        code, text = 0, str(e).encode()
+        # (a body over the limit is refused before it is read to its end)
+        code, text = (413 if len(body) > 1_000_000 else 0), str(e).encode()
     ms = (time.time() - t) * 1000
     with LOCK:
         CODES[code] += 1
@@ -123,14 +128,8 @@ def post(path, body, headers=None):
             BROKEN.append({"path": path, "code": code, "answer": text[:300].decode(errors="replace"), "body": body[:1500].decode(errors="replace")})
         if ms > 1500:
             SLOW.append({"path": path, "ms": round(ms), "body": body[:300].decode(errors="replace")})
-        if len(SEEN) < 3000 and code == 200:
-            try:
-                d = json.loads(text).get("result")
-                for x in d if isinstance(d, list) else [d]:
-                    if isinstance(x, dict) and isinstance(x.get("id"), str):
-                        SEEN.append(x["id"])
-            except (ValueError, AttributeError):
-                pass
+        if len(SEEN) < 20_000 and code == 200:
+            SEEN.extend(re.findall(r'"id":"([^"]{1,80})"', text[:200_000].decode(errors="replace"))[:20])
     return code, text
 
 
@@ -147,13 +146,15 @@ def one(r):
         body = json.dumps(h).encode()
         return post(f"/v1/hook/{r.choice(['claude', 'claude', 'codex', 'gemini', 'human', '..', 'x' * 100])}", body[: r.randrange(len(body))] if r.random() < 0.03 else body)
     m = r.choice(METHODS)
-    q = fitting(r, params_schema(m)) or {}
+    q = fitting(r, params_schema(m), of={"decision": "d", "task": "t", "conflict": "x", "memory": "m", "notify": "n"}.get(m.split(".")[0], "")) or {}
     if isinstance(q, dict):
         q.setdefault("kind", "claude"), q.setdefault("cwd", str(REPO))
         for k in r.sample(sorted(q), min(len(q), r.choice([0, 0, 1, 2]))):
             q[k] = anything(r)
     if r.random() < 0.05:
         q = anything(r)
+    if r.random() < 0.01:
+        return post("/v1/rpc", json.dumps(anything(r)).encode())
     code, text = post("/v1/rpc", json.dumps({"method": m if r.random() < 0.98 else r.choice(WORDS), "params": q}).encode(), {"x-state-operator": KEY} if r.random() < 0.4 else None)
     with LOCK:
         (ANSWERED if code == 200 else REFUSED)[m] += 1
@@ -166,12 +167,17 @@ def worker(n):
 
 
 def strip(v):
-    """The state without what a clock or a restart moves."""
+    """What the log must give again: no clock, no counters of a running server."""
     if isinstance(v, dict):
-        return {k: strip(x) for k, x in v.items() if k not in ("now", "metrics", "last_seen", "status", "uptime", "started", "stats", "traces")}
+        return {k: strip(x) for k, x in v.items() if k not in ("now", "metrics", "last_seen", "status", "uptime", "started", "stats", "traces", "attention", "attention_total")}
     return [strip(x) for x in v] if isinstance(v, list) else v
 
 
+def snapshot():
+    return strip(rpc(D.url, "state.snapshot", {"kind": "human"}, {"x-state-operator": KEY}))
+
+
+os.chdir(OUT)  # a relative folder in a call is read from where the server runs
 D = Daemon(OUT / "daemon")
 KEY = (D.dir / "data/operator.token").read_text().strip()
 t0 = time.time()
@@ -186,8 +192,11 @@ if alive:
     ok = post("/v1/hook/claude", json.dumps({"hook_event_name": "SessionStart", "session_id": "normal", "cwd": str(REPO), "source": "startup"}).encode())[0] == 200
     d = rpc(D.url, "decision.record", {"kind": "claude", "cwd": str(REPO), "title": "After the storm"})
     ok = ok and isinstance(d, dict) and bool(d.get("id"))
-    time.sleep(3)
-    before = strip(rpc(D.url, "state.snapshot", {"kind": "human"}, {"x-state-operator": KEY}))
+    quiet, version = 0, None  # until the last scan of the files has said what it found
+    while quiet < 5:
+        time.sleep(1)
+        quiet, version = (quiet + 1, version) if health()["version"] == version else (0, health()["version"])
+    before = snapshot()
     D.stop()
     # the snapshots go: the state is folded again from the log alone
     import sqlite3
@@ -196,7 +205,12 @@ if alive:
     [db.execute(f"DELETE FROM {t}") for t in tables if "snap" in t]
     db.commit(), db.close()
     D.start()
-    after, h2 = strip(rpc(D.url, "state.snapshot", {"kind": "human"}, {"x-state-operator": KEY})), health()
+    after, h2 = snapshot(), health()
+    for _ in range(20):  # what follows from the files is there once they are read again
+        if after == before:
+            break
+        time.sleep(0.5)
+        after = snapshot()
 log = (D.dir / "daemon.log").read_text(errors="replace")
 differs = [k for k in (before or {}) if before[k] != (after or {}).get(k)]
 card = {"calls": sum(CODES.values()), "seconds": round(spent, 1), "answers": dict(CODES), "server_errors": len(BROKEN), "slow": len(SLOW), "panics": log.count("panicked"), "alive": alive, "failed_steps": h1.get("failed_steps"), "events": h1.get("version"),
