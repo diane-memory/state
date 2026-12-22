@@ -103,6 +103,7 @@ mod usage;
 mod view;
 mod watch;
 mod wake;
+mod wiring;
 mod words;
 #[cfg(test)]
 mod scratch;
