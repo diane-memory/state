@@ -5,7 +5,7 @@
 
 use crate::engine::Engine;
 use crate::hooks;
-use crate::model::{Body, Ms};
+use crate::model::{Agent, Body, Ms};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -167,14 +167,7 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
     if kind == "supervisor" || kind == "human" {
         return Ok(kind.to_string());
     }
-    // the process that started the MCP server or, when that is a launcher (`doppler run --`, `npx`),
-    // the nearest one above it that some session's hooks named
-    let above = p.get("ancestors").and_then(|a| a.as_array()).into_iter().flatten().filter_map(|v| v.as_str());
-    let process = text(p, "process").filter(|_| !engine.remote).map(|first| {
-        let live = engine.live.lock().unwrap();
-        let known = |pr: &&str| live.processes.values().any(|b| b.kind == kind && b.process == **pr);
-        std::iter::once(first).chain(above).find(known).unwrap_or(first)
-    });
+    let process = calling_process(engine, kind, p);
     // Claude Code named the step this call is, and its hook of that step said who takes it: a
     // subagent shares its parent's process and MCP server, and only this tells the two apart
     if let Some(id) = text(p, "tool_use").and_then(|t| engine.live.lock().unwrap().steps.get(t).map(|(id, _)| id.clone())) {
@@ -183,95 +176,146 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
         }
         return Ok(id);
     }
-    let cwd_raw = text(p, "cwd").unwrap_or("");
-    let wt = engine.git_info(cwd_raw).map(|i| i.toplevel);
-    let cwd_ns = engine.ns(cwd_raw);
-    let cwd = cwd_ns.as_str();
-    let ended = |id: &str| engine.read(|s| s.agents.get(id).map(|a| a.status == "ended").unwrap_or(false));
-    let here = |id: &str| engine.read(|s| s.agents.get(id).map(|a| a.cwd == cwd || (wt.is_some() && a.worktree == wt)).unwrap_or(false));
+    let folder = text(p, "cwd").unwrap_or("");
+    let mut call = Call { engine, kind, process, cwd: engine.ns(folder), worktree: engine.git_info(folder).map(|i| i.toplevel), others: vec![] };
+    if let Some(id) = call.in_the_same_process() {
+        return Ok(id);
+    }
+    call.others = call.from_another_process();
+    if let Some(id) = call.in_the_same_folder().or_else(|| call.outside_any_repository()).or_else(|| call.not_in_the_replica_yet()) {
+        return Ok(id);
+    }
+    if call.cwd.is_empty() {
+        return Ok(text(p, "kind").map(|k| format!("{k}-anon")).unwrap_or_else(|| "human".into()));
+    }
+    call.first_contact()
+}
 
-    // 1. the session whose hooks run in the same process. An app may run many sessions in one
-    //    process: then the one in this folder, then the one whose hook came last.
-    let mut others: Vec<String> = Vec::new();
-    if let Some(pr) = process {
-        let (mine, taken): (Vec<(String, Ms)>, Vec<(String, String)>) = {
-            let live = engine.live.lock().unwrap();
-            let mine = live.processes.iter().filter(|(_, b)| b.kind == kind && b.process == pr).map(|(id, b)| (id.clone(), b.at)).collect();
-            (mine, live.processes.iter().filter(|(_, b)| b.kind == kind && b.process != pr && b.calls).map(|(id, b)| (id.clone(), b.process.clone())).collect())
-        };
-        if let Some((id, _)) = mine.into_iter().filter(|(id, _)| !ended(id)).max_by_key(|(id, at)| (here(id), *at)) {
-            bind(engine, &id, kind, pr, true);
-            return Ok(id);
+/// The process that started the MCP server or, when that is a launcher (`doppler run --`, `npx`),
+/// the nearest one above it that some session's hooks named.
+fn calling_process<'a>(engine: &Engine, kind: &str, p: &'a Value) -> Option<&'a str> {
+    let first = text(p, "process").filter(|_| !engine.remote)?;
+    let above = p.get("ancestors").and_then(|a| a.as_array()).into_iter().flatten().filter_map(|v| v.as_str());
+    let live = engine.live.lock().unwrap();
+    let known = |pr: &&str| live.processes.values().any(|b| b.kind == kind && b.process == **pr);
+    Some(std::iter::once(first).chain(above).find(known).unwrap_or(first))
+}
+
+/// What is known of a call that does not say whose it is.
+struct Call<'a> {
+    engine: &'a Engine,
+    kind: &'a str,
+    process: Option<&'a str>,
+    cwd: String,
+    worktree: Option<String>,
+    /// the sessions here that are known to call from another process: this call is not theirs
+    others: Vec<String>,
+}
+
+impl Call<'_> {
+    fn bind(&self, id: &str) {
+        if let Some(pr) = self.process {
+            bind(self.engine, id, self.kind, pr, true);
         }
-        others = taken.into_iter().filter(|(id, theirs)| here(id) && crate::process::alive(theirs)).map(|(id, _)| id).collect();
     }
 
-    // a session known to call from another process, or a subagent of one
-    let elsewhere = |a: &crate::model::Agent| !others.is_empty() && others.contains(&hooks::agent_id(kind, a.session.split('/').next().unwrap_or(&a.session)));
+    fn is_here(&self, a: &Agent) -> bool {
+        a.cwd == self.cwd || (self.worktree.is_some() && a.worktree == self.worktree)
+    }
 
-    // 2. the latest session of this kind in this folder, but none that is known to call from
-    //    another process
-    let own = process.map(|pr| hooks::agent_id(kind, &mcp_session(cwd, Some(pr)))).filter(|id| engine.read(|s| s.agents.contains_key(id)) && !ended(id));
-    let found = own.or_else(|| {
-        engine.read(|s| {
+    fn at_work(&self, id: &str) -> bool {
+        self.engine.read(|s| s.agents.get(id).is_some_and(|a| a.status != "ended"))
+    }
+
+    /// The session whose hooks run in the same process. An app may run many sessions in one
+    /// process: then the one in this folder, then the one whose hook came last.
+    fn in_the_same_process(&self) -> Option<String> {
+        let process = self.process?;
+        let same: Vec<(String, Ms)> = self.engine.live.lock().unwrap().processes.iter().filter(|(_, b)| b.kind == self.kind && b.process == process).map(|(id, b)| (id.clone(), b.at)).collect();
+        let (id, _) = self.engine.read(|s| {
+            let ended = |id: &str| s.agents.get(id).is_some_and(|a| a.status == "ended");
+            same.into_iter().filter(|(id, _)| !ended(id)).max_by_key(|(id, at)| (s.agents.get(id).is_some_and(|a| self.is_here(a)), *at))
+        })?;
+        self.bind(&id);
+        Some(id)
+    }
+
+    fn from_another_process(&self) -> Vec<String> {
+        let Some(process) = self.process else { return vec![] };
+        let calling = |b: &Bound| b.kind == self.kind && b.process != process && b.calls;
+        let theirs: Vec<(String, String)> = self.engine.live.lock().unwrap().processes.iter().filter(|(_, b)| calling(b)).map(|(id, b)| (id.clone(), b.process.clone())).collect();
+        let here = |id: &str| self.engine.read(|s| s.agents.get(id).is_some_and(|a| self.is_here(a)));
+        theirs.into_iter().filter(|(id, process)| here(id) && crate::process::alive(process)).map(|(id, _)| id).collect()
+    }
+
+    /// One of `others`, or a subagent of one.
+    fn is_other(&self, a: &Agent) -> bool {
+        !self.others.is_empty() && self.others.contains(&hooks::agent_id(self.kind, a.session.split('/').next().unwrap_or(&a.session)))
+    }
+
+    /// The latest session of this kind in this folder, but none that is known to call from another
+    /// process.
+    fn in_the_same_folder(&self) -> Option<String> {
+        let own = self.process.map(|pr| hooks::agent_id(self.kind, &mcp_session(&self.cwd, Some(pr))));
+        if let Some(own) = own.filter(|id| self.at_work(id)) {
+            return Some(own);
+        }
+        let (id, mcp) = self.engine.read(|s| {
             s.agents
                 .values()
-                .filter(|a| a.kind == kind && a.status != "ended" && (a.cwd == cwd || (wt.is_some() && a.worktree == wt)) && !elsewhere(a))
-                // a session named after another process is that client's (`own` found ours)
+                .filter(|a| a.kind == self.kind && a.status != "ended" && self.is_here(a) && !self.is_other(a))
+                // a session named after another process is that client's (ours was looked for above)
                 .filter(|a| !(a.session.starts_with("mcp") && a.session.contains('-')))
                 // an MCP server belongs to the session that started it, never to one of its subagents
                 .max_by_key(|a| (!a.is_subagent(), a.last_seen))
                 .map(|a| (a.id.clone(), a.session.starts_with("mcp")))
-        })
-        .map(|(id, mcp)| {
-            // an agent known only through MCP has no hooks to say which process it is
-            if let (true, Some(pr)) = (mcp, process) {
-                bind(engine, &id, kind, pr, true);
-            }
-            id
-        })
-    });
-    if let Some(a) = found {
-        return Ok(a);
+        })?;
+        // an agent known only through MCP has no hooks to say which process it is
+        if mcp {
+            self.bind(&id);
+        }
+        Some(id)
     }
-    // 3. an MCP server started outside any repository (Antigravity starts it in "/"): it belongs
-    //    to the agent of this kind that is working right now, not to a second identity
-    if wt.is_none() {
+
+    /// An MCP server started outside any repository (Antigravity starts it in "/"): it belongs to
+    /// the agent of this kind that is working right now, not to a second identity.
+    fn outside_any_repository(&self) -> Option<String> {
+        if self.worktree.is_some() {
+            return None;
+        }
         // only this machine's agents: an edge's replica also holds every other machine's
-        let root = engine.ns("/");
-        let live = engine.read(|s| {
+        let root = self.engine.ns("/");
+        self.engine.read(|s| {
             s.agents
                 .values()
-                .filter(|a| a.kind == kind && a.status != "ended" && a.worktree.is_some() && a.cwd.starts_with(&root) && !a.session.starts_with("mcp") && !a.is_subagent() && !elsewhere(a))
+                .filter(|a| a.kind == self.kind && a.status != "ended" && a.worktree.is_some() && a.cwd.starts_with(&root) && !a.session.starts_with("mcp") && !a.is_subagent() && !self.is_other(a))
                 .max_by_key(|a| a.last_seen)
                 .map(|a| a.id.clone())
-        });
-        if let Some(a) = live {
-            return Ok(a);
+        })
+    }
+
+    /// On an edge: a session that started here and that the cloud has not sent back yet.
+    fn not_in_the_replica_yet(&self) -> Option<String> {
+        let follower = self.engine.follower.lock().unwrap().clone()?;
+        let id = follower.local_agents.lock().unwrap().get(&(self.kind.to_string(), self.cwd.clone())).cloned();
+        id.filter(|a| !self.others.contains(a))
+    }
+
+    /// First contact over MCP before any hook: register a session keyed by the folder, or by the
+    /// folder and the process when another client holds the folder's name.
+    fn first_contact(&self) -> Result<String, String> {
+        let plain = mcp_session(&self.cwd, None);
+        let session = match self.process {
+            Some(pr) if self.others.contains(&hooks::agent_id(self.kind, &plain)) => mcp_session(&self.cwd, Some(pr)),
+            _ => plain,
+        };
+        let (id, _, bodies) = hooks::ensure_agent(self.engine, self.kind, &session, &self.cwd);
+        if !self.engine.stage_caller(&id, bodies.clone()) {
+            self.engine.commit(&id, None, bodies)?;
         }
+        self.bind(&id);
+        Ok(id)
     }
-    let local = engine.follower.lock().unwrap().as_ref().and_then(|f| f.local_agents.lock().unwrap().get(&(kind.to_string(), cwd.to_string())).cloned());
-    if let Some(a) = local.filter(|a| !others.contains(a)) {
-        return Ok(a);
-    }
-    if cwd.is_empty() {
-        return Ok(text(p, "kind").map(|k| format!("{k}-anon")).unwrap_or_else(|| "human".into()));
-    }
-    // 4. first contact over MCP before any hook: register a session keyed by the folder, or by the
-    //    folder and the process when another client holds the folder's name
-    let plain = mcp_session(cwd, None);
-    let session = match process {
-        Some(pr) if others.contains(&hooks::agent_id(kind, &plain)) => mcp_session(cwd, Some(pr)),
-        _ => plain,
-    };
-    let (id, _, bodies) = hooks::ensure_agent(engine, kind, &session, cwd);
-    if !engine.stage_caller(&id, bodies.clone()) {
-        engine.commit(&id, None, bodies)?;
-    }
-    if let Some(pr) = process {
-        bind(engine, &id, kind, pr, true);
-    }
-    Ok(id)
 }
 
 /// The client closed its MCP server: an agent known only through it is over. Returns whether there
