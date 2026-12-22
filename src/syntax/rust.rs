@@ -106,86 +106,58 @@ fn rs_use_tree(n: Node, b: &[u8], before: &[String], out: &mut Vec<(Vec<String>,
 fn rs_items(container: Node, b: &[u8], path: &str, f: &mut Facts) {
     for n in named(container) {
         let vis = rs_vis(n, b);
-        match n.kind() {
-            "function_item" | "function_signature_item" if vis.is_some() => {
-                f.exports.insert(format!("{path}{}", head(n, b)));
-            }
-            "struct_item" | "union_item" if vis.is_some() => {
-                let name = field(n, "name").map(|x| text(x, b)).unwrap_or("");
-                match field(n, "body") {
-                    Some(body) if body.kind() == "field_declaration_list" => {
-                        // who cannot see all of its fields cannot build one
-                        let private = named(body).into_iter().any(|x| x.kind() == "field_declaration" && rs_vis(x, b).is_none());
-                        f.exports.insert(format!("{path}{}{}", sig_until(n, b, body.start_byte()), if private { " { .. }" } else { "" }));
-                        for fd in named(body).into_iter().filter(|x| x.kind() == "field_declaration") {
-                            if rs_vis(fd, b).is_some() {
-                                let fname = field(fd, "name").map(|x| text(x, b)).unwrap_or("");
-                                let ty = field(fd, "type").map(|x| whole(x, b)).unwrap_or_default();
-                                f.exports.insert(format!("{path}struct {name}.{fname}: {ty}"));
-                            }
-                        }
-                    }
-                    _ => {
-                        f.exports.insert(format!("{path}{}", whole(n, b)));
-                    }
-                }
-            }
-            "enum_item" | "type_item" | "const_item" | "static_item" if vis.is_some() => {
-                // a const's value is not its contract
-                let line = match (n.kind(), field(n, "value")) {
-                    ("const_item" | "static_item", Some(v)) => sig_until(n, b, v.start_byte()).trim_end_matches('=').trim().to_string(),
-                    _ => whole(n, b),
-                };
-                f.exports.insert(format!("{path}{line}"));
-            }
-            "trait_item" if vis.is_some() => {
-                f.exports.insert(format!("{path}{}", head(n, b)));
-                let tname = field(n, "name").map(|x| text(x, b)).unwrap_or("");
-                if let Some(body) = field(n, "body") {
-                    for m in named(body) {
-                        if matches!(m.kind(), "function_item" | "function_signature_item" | "associated_type" | "const_item") {
-                            // a function with a body need not be implemented
-                            f.exports.insert(format!("{path}trait {tname}: {}{}", head(m, b), if field(m, "body").is_some() { " { .. }" } else { "" }));
-                        }
-                    }
-                }
-            }
-            "impl_item" => {
-                let ty = field(n, "type").map(|x| whole(x, b)).unwrap_or_default();
-                match field(n, "trait") {
-                    // which traits a type implements is part of what callers may rely on
-                    Some(t) => {
-                        f.exports.insert(format!("{path}impl {} for {ty}", whole(t, b)));
-                    }
-                    None => {
-                        if let Some(body) = field(n, "body") {
-                            for m in named(body) {
-                                if m.kind() == "function_item" && rs_vis(m, b).is_some() {
-                                    f.exports.insert(format!("{path}impl {ty}: {}", head(m, b)));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        let name = field(n, "name").map(|x| text(x, b)).unwrap_or("");
+        let lines = match n.kind() {
+            "function_item" | "function_signature_item" if vis.is_some() => vec![head(n, b)],
+            "struct_item" | "union_item" if vis.is_some() => rs_struct(n, name, b),
+            // a const's value is not its contract
+            "const_item" | "static_item" if vis.is_some() => match field(n, "value") {
+                Some(v) => vec![sig_until(n, b, v.start_byte()).trim_end_matches('=').trim().to_string()],
+                None => vec![whole(n, b)],
+            },
+            "enum_item" | "type_item" if vis.is_some() => vec![whole(n, b)],
+            "trait_item" if vis.is_some() => rs_trait(n, name, b),
+            "impl_item" => rs_impl(n, b),
             "mod_item" if vis.is_some() => {
-                if let (Some(body), Some(name)) = (field(n, "body"), field(n, "name")) {
-                    rs_items(body, b, &format!("{path}{}::", text(name, b)), f);
+                if let Some(body) = field(n, "body") {
+                    rs_items(body, b, &format!("{path}{name}::"), f);
                 }
+                continue;
             }
-            "use_declaration" if vis.as_deref() == Some("pub") => {
-                f.exports.insert(format!("{path}{}", whole(n, b)));
-            }
-            "macro_definition" => {
-                // #[macro_export] makes a macro_rules! public
-                let exported = n.prev_named_sibling().map(|p| p.kind() == "attribute_item" && text(p, b).contains("macro_export")).unwrap_or(false);
-                if exported {
-                    f.exports.insert(format!("{path}macro {}!", field(n, "name").map(|x| text(x, b)).unwrap_or("")));
-                }
-            }
-            _ => {}
-        }
+            "use_declaration" if vis.as_deref() == Some("pub") => vec![whole(n, b)],
+            // #[macro_export] makes a macro_rules! public
+            "macro_definition" if n.prev_named_sibling().is_some_and(|p| p.kind() == "attribute_item" && text(p, b).contains("macro_export")) => vec![format!("macro {name}!")],
+            _ => continue,
+        };
+        f.exports.extend(lines.into_iter().map(|line| format!("{path}{line}")));
     }
+}
+
+fn rs_struct(n: Node, name: &str, b: &[u8]) -> Vec<String> {
+    let Some(body) = field(n, "body").filter(|body| body.kind() == "field_declaration_list") else { return vec![whole(n, b)] };
+    let (public, private): (Vec<Node>, Vec<Node>) = named(body).into_iter().filter(|x| x.kind() == "field_declaration").partition(|x| rs_vis(*x, b).is_some());
+    // who cannot see all of its fields cannot build one
+    let mut out = vec![format!("{}{}", sig_until(n, b, body.start_byte()), if private.is_empty() { "" } else { " { .. }" })];
+    let part = |x: Node, name: &str| field(x, name).map(|x| whole(x, b)).unwrap_or_default();
+    out.extend(public.into_iter().map(|x| format!("struct {name}.{}: {}", part(x, "name"), part(x, "type"))));
+    out
+}
+
+fn rs_trait(n: Node, name: &str, b: &[u8]) -> Vec<String> {
+    let members = field(n, "body").map(named).unwrap_or_default().into_iter().filter(|m| matches!(m.kind(), "function_item" | "function_signature_item" | "associated_type" | "const_item"));
+    // a function with a body need not be implemented
+    let line = |m: Node| format!("trait {name}: {}{}", head(m, b), if field(m, "body").is_some() { " { .. }" } else { "" });
+    std::iter::once(head(n, b)).chain(members.map(line)).collect()
+}
+
+fn rs_impl(n: Node, b: &[u8]) -> Vec<String> {
+    let ty = field(n, "type").map(|x| whole(x, b)).unwrap_or_default();
+    // which traits a type implements is part of what callers may rely on
+    if let Some(t) = field(n, "trait") {
+        return vec![format!("impl {} for {ty}", whole(t, b))];
+    }
+    let methods = field(n, "body").map(named).unwrap_or_default().into_iter().filter(|m| m.kind() == "function_item" && rs_vis(*m, b).is_some());
+    methods.map(|m| format!("impl {ty}: {}", head(m, b))).collect()
 }
 
 #[cfg(test)]

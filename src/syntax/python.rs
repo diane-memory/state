@@ -23,110 +23,83 @@ fn constant(name: &str) -> bool {
     name.chars().any(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
-pub fn read(root: Node, b: &[u8], f: &mut Facts) {
-    // `__all__` names the public surface when present
-    let mut all: Option<BTreeSet<String>> = None;
-    // router variables with their prefixes: router = APIRouter(prefix="/users")
-    let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
-    let mut routers: BTreeSet<&str> = BTreeSet::new();
-    for n in named(root) {
-        if n.kind() != "expression_statement" {
-            continue;
-        }
-        for a in named(n).into_iter().filter(|x| x.kind() == "assignment") {
+/// What the assignments at the top of a module say of the rest.
+#[derive(Default)]
+struct Top<'t> {
+    /// `__all__` names the public surface when present
+    all: Option<BTreeSet<String>>,
+    /// variables that hold a router
+    routers: BTreeSet<&'t str>,
+    /// and their prefixes: router = APIRouter(prefix="/users")
+    prefixes: BTreeMap<String, String>,
+}
+
+impl Top<'_> {
+    fn of<'t>(root: Node, b: &'t [u8]) -> Top<'t> {
+        let mut m = Top::default();
+        for a in named(root).into_iter().filter(|n| n.kind() == "expression_statement").flat_map(assignments) {
             let (Some(left), Some(right)) = (field(a, "left"), field(a, "right")) else { continue };
-            let l = text(left, b);
-            if l == "__all__" && matches!(right.kind(), "list" | "tuple") {
-                all = Some(named(right).into_iter().filter_map(|x| string_value(x, b)).collect());
+            let name = text(left, b);
+            if name == "__all__" && matches!(right.kind(), "list" | "tuple") {
+                m.all = Some(named(right).into_iter().filter_map(|x| string_value(x, b)).collect());
             } else if right.kind() == "call" && left.kind() == "identifier" {
                 if field(right, "function").is_some_and(|f| text(f, b).ends_with("Router") || text(f, b).ends_with("Blueprint")) {
-                    routers.insert(l);
+                    m.routers.insert(name);
                 }
-                let p = py_kwarg(right, b, "prefix").into_iter().chain(py_kwarg(right, b, "url_prefix")).next();
-                if let Some(p) = p {
-                    prefixes.insert(l.to_string(), p);
-                }
+                m.prefixes.extend(py_prefix(right, b).map(|p| (name.to_string(), p)));
             }
+        }
+        m
+    }
+
+    fn public(&self, name: &str) -> bool {
+        match &self.all {
+            Some(all) => all.contains(name),
+            None => !name.starts_with('_'),
         }
     }
-    let public = |name: &str| match &all {
-        Some(a) => a.contains(name),
-        None => !name.starts_with('_'),
-    };
+}
+
+fn assignments(statement: Node) -> impl Iterator<Item = Node> {
+    named(statement).into_iter().filter(|x| x.kind() == "assignment")
+}
+
+/// The path FastAPI and Flask put a router at.
+fn py_prefix(call: Node, b: &[u8]) -> Option<String> {
+    py_kwarg(call, b, "prefix").into_iter().chain(py_kwarg(call, b, "url_prefix")).next()
+}
+
+pub fn read(root: Node, b: &[u8], f: &mut Facts) {
+    let module = Top::of(root, b);
     for n in named(root) {
-        let (def, decorators) = match n.kind() {
-            "decorated_definition" => (field(n, "definition"), named(n).into_iter().filter(|x| x.kind() == "decorator").collect::<Vec<_>>()),
-            "function_definition" | "class_definition" => (Some(n), vec![]),
+        match n.kind() {
+            "decorated_definition" => {
+                let Some(def) = field(n, "definition") else { continue };
+                for d in named(n).into_iter().filter(|x| x.kind() == "decorator") {
+                    py_route(d, def, b, &module.prefixes, f);
+                }
+                py_definition(def, b, &module, f);
+            }
+            "function_definition" | "class_definition" => py_definition(n, b, &module, f),
             "type_alias_statement" => {
                 f.exports.insert(whole(n, b));
-                continue;
             }
+            // module constants: X: int = 1 with its type, LIMIT = 10 by name
             "expression_statement" => {
-                // module constants: X: int = 1 with its type, LIMIT = 10 by name
-                for a in named(n).into_iter().filter(|x| x.kind() == "assignment") {
-                    let Some(l) = field(a, "left").filter(|l| l.kind() == "identifier") else { continue };
-                    let name = text(l, b);
-                    if !public(name) || name == "__all__" {
-                        continue;
-                    }
+                for a in assignments(n) {
+                    let Some(name) = field(a, "left").filter(|l| l.kind() == "identifier").map(|l| text(l, b)).filter(|n| module.public(n) && *n != "__all__") else { continue };
                     match field(a, "type") {
                         Some(t) => f.exports.insert(format!("{name}: {}", whole(t, b))),
-                        None if constant(name) || all.is_some() => f.exports.insert(name.to_string()),
+                        None if constant(name) || module.all.is_some() => f.exports.insert(name.to_string()),
                         None => continue,
                     };
-                }
-                continue;
-            }
-            _ => continue,
-        };
-        let Some(def) = def else { continue };
-        let name = field(def, "name").map(|x| text(x, b)).unwrap_or("");
-        for d in &decorators {
-            py_route(*d, def, b, &prefixes, f);
-        }
-        if !public(name) {
-            continue;
-        }
-        match def.kind() {
-            "function_definition" => {
-                f.exports.insert(head(def, b));
-            }
-            "class_definition" => {
-                f.exports.insert(head(def, b));
-                if let Some(body) = field(def, "body") {
-                    for m in named(body) {
-                        let mark = if m.kind() == "decorated_definition" && named(m).iter().any(|d| d.kind() == "decorator" && text(*d, b).ends_with("abstractmethod")) { "@abstractmethod " } else { "" };
-                        let Some(m) = (if m.kind() == "decorated_definition" { field(m, "definition") } else { Some(m) }) else { continue };
-                        match m.kind() {
-                            "function_definition" => {
-                                let mn = field(m, "name").map(|x| text(x, b)).unwrap_or("");
-                                if !mn.starts_with('_') || matches!(mn, "__init__" | "__call__") {
-                                    f.exports.insert(format!("class {name}.{mark}{}", head(m, b)));
-                                }
-                            }
-                            // dataclass / pydantic / TypedDict fields: the shape of a request or record
-                            "expression_statement" => {
-                                for a in named(m).into_iter().filter(|x| x.kind() == "assignment") {
-                                    if let (Some(l), Some(t)) = (field(a, "left"), field(a, "type")) {
-                                        let fname = text(l, b);
-                                        if !fname.starts_with('_') {
-                                            let default = if field(a, "right").is_some_and(|v| py_default(v, b)) { " = ..." } else { "" };
-                                            f.exports.insert(format!("class {name}.{fname}: {}{default}", whole(t, b)));
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
                 }
             }
             _ => {}
         }
     }
     let mut members: Members = HashMap::new();
-    let mut imported: Vec<Node> = Vec::new();
-    let mut mounts: Vec<Node> = Vec::new();
+    let (mut imported, mut calls): (Vec<Node>, Vec<Node>) = (vec![], vec![]);
     each(root, |n| match n.kind() {
         "import_from_statement" | "import_statement" => imported.push(n),
         "attribute" => {
@@ -134,41 +107,77 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
                 members.entry(text(o, b).to_string()).or_default().insert(text(a, b).to_string());
             }
         }
-        "call" => {
-            let Some(func) = field(n, "function").filter(|x| x.kind() == "attribute") else { return };
-            let (Some(obj), Some(attr)) = (field(func, "object"), field(func, "attribute")) else { return };
-            let (o, a) = (text(obj, b), text(attr, b));
-            if matches!(a, "include_router" | "register_blueprint") {
-                mounts.push(n);
-            }
-            let client = matches!(o, "requests" | "httpx" | "client" | "session" | "async_client" | "http" | "aiohttp" | "s") || o.ends_with("client") || o.ends_with("session");
-            if !client {
-                return;
-            }
-            let url = match a {
-                "get" | "post" | "put" | "patch" | "delete" | "head" => arg_string(n, b, 0),
-                "request" => arg_string(n, b, 1),
-                _ => None,
-            };
-            if let Some(u) = url {
-                f.api_used.push(u);
-            }
-        }
+        "call" => calls.push(n),
         _ => {}
     });
     for n in imported {
         py_import(n, b, &members, f);
     }
-    for n in mounts {
-        let Some(router) = field(n, "arguments").and_then(|a| named(a).into_iter().find(|x| matches!(x.kind(), "identifier" | "attribute"))) else { continue };
-        let (name, member) = text(router, b).split_once('.').unwrap_or((text(router, b), ""));
-        let prefix = py_kwarg(n, b, "prefix").into_iter().chain(py_kwarg(n, b, "url_prefix")).next().unwrap_or_default();
-        let there = |i: &Import| i.passes.get(name).cloned().or_else(|| i.names.contains_key(name).then(|| name.to_string()));
-        let import = f.imports.iter().enumerate().find_map(|(i, m)| Some((i, there(m)?)));
-        if import.is_some() || routers.contains(name) {
-            let (import, name) = import.map(|(i, n)| (Some(i), n)).unwrap_or((None, name.to_string()));
-            f.mounts.push(Mount { prefix, import, name, member: member.to_string() });
+    for n in calls {
+        let Some(func) = field(n, "function").filter(|x| x.kind() == "attribute") else { continue };
+        let (Some(object), Some(method)) = (field(func, "object"), field(func, "attribute")) else { continue };
+        match text(method, b) {
+            "include_router" | "register_blueprint" => py_mount(n, b, &module, f),
+            "get" | "post" | "put" | "patch" | "delete" | "head" if is_client(text(object, b)) => f.api_used.extend(arg_string(n, b, 0)),
+            "request" if is_client(text(object, b)) => f.api_used.extend(arg_string(n, b, 1)),
+            _ => {}
         }
+    }
+}
+
+/// `requests`, `httpx`, `self.client`: its `.get("/x")` calls an API.
+fn is_client(name: &str) -> bool {
+    matches!(name, "requests" | "httpx" | "client" | "session" | "async_client" | "http" | "aiohttp" | "s") || name.ends_with("client") || name.ends_with("session")
+}
+
+/// `app.include_router(users.router, prefix="/api")`
+fn py_mount(call: Node, b: &[u8], module: &Top, f: &mut Facts) {
+    let Some(router) = field(call, "arguments").and_then(|a| named(a).into_iter().find(|x| matches!(x.kind(), "identifier" | "attribute"))) else { return };
+    let (name, member) = text(router, b).split_once('.').unwrap_or((text(router, b), ""));
+    let prefix = py_prefix(call, b).unwrap_or_default();
+    let there = |i: &Import| i.passes.get(name).cloned().or_else(|| i.names.contains_key(name).then(|| name.to_string()));
+    let import = f.imports.iter().enumerate().find_map(|(i, m)| Some((i, there(m)?)));
+    if import.is_some() || module.routers.contains(name) {
+        let (import, name) = import.map(|(i, n)| (Some(i), n)).unwrap_or((None, name.to_string()));
+        f.mounts.push(Mount { prefix, import, name, member: member.to_string() });
+    }
+}
+
+/// A function's signature, or a class with its public members.
+fn py_definition(def: Node, b: &[u8], module: &Top, f: &mut Facts) {
+    let name = field(def, "name").map(|x| text(x, b)).unwrap_or("");
+    if !module.public(name) || !matches!(def.kind(), "function_definition" | "class_definition") {
+        return;
+    }
+    f.exports.insert(head(def, b));
+    if def.kind() == "class_definition" {
+        for m in field(def, "body").map(named).unwrap_or_default() {
+            f.exports.extend(py_members(m, b).into_iter().map(|line| format!("class {name}.{line}")));
+        }
+    }
+}
+
+/// What one statement in the body of a class offers.
+fn py_members(m: Node, b: &[u8]) -> Vec<String> {
+    let decorated = m.kind() == "decorated_definition";
+    let mark = if decorated && named(m).iter().any(|d| d.kind() == "decorator" && text(*d, b).ends_with("abstractmethod")) { "@abstractmethod " } else { "" };
+    let Some(m) = (if decorated { field(m, "definition") } else { Some(m) }) else { return vec![] };
+    match m.kind() {
+        "function_definition" => {
+            let name = field(m, "name").map(|x| text(x, b)).unwrap_or("");
+            let public = !name.starts_with('_') || matches!(name, "__init__" | "__call__");
+            public.then(|| format!("{mark}{}", head(m, b))).into_iter().collect()
+        }
+        // dataclass / pydantic / TypedDict fields: the shape of a request or record
+        "expression_statement" => {
+            let line = |a: Node| {
+                let (name, ty) = (text(field(a, "left")?, b), field(a, "type")?);
+                let default = if field(a, "right").is_some_and(|v| py_default(v, b)) { " = ..." } else { "" };
+                (!name.starts_with('_')).then(|| format!("{name}: {}{default}", whole(ty, b)))
+            };
+            assignments(m).filter_map(line).collect()
+        }
+        _ => vec![],
     }
 }
 

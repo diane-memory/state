@@ -9,109 +9,83 @@ fn exported(name: &str) -> bool {
 pub fn read(root: Node, b: &[u8], f: &mut Facts) {
     for n in named(root) {
         match n.kind() {
-            "function_declaration" => {
-                if field(n, "name").map(|x| exported(text(x, b))).unwrap_or(false) {
-                    f.exports.insert(head(n, b));
-                }
+            // (methods of unexported types, too: they are reachable through interfaces)
+            "function_declaration" | "method_declaration" if field(n, "name").is_some_and(|x| exported(text(x, b))) => {
+                f.exports.insert(head(n, b));
             }
-            "method_declaration" => {
-                let name_ok = field(n, "name").map(|x| exported(text(x, b))).unwrap_or(false);
-                // methods of unexported types are reachable only through interfaces: keep them too
-                if name_ok {
-                    f.exports.insert(head(n, b));
-                }
-            }
-            "type_declaration" => {
-                for spec in named(n).into_iter().filter(|x| matches!(x.kind(), "type_spec" | "type_alias")) {
-                    let name = field(spec, "name").map(|x| text(x, b)).unwrap_or("");
-                    if !exported(name) {
-                        continue;
-                    }
-                    match field(spec, "type") {
-                        Some(t) if t.kind() == "struct_type" => {
-                            f.exports.insert(format!("type {name} struct"));
-                            let list = named(t).into_iter().find(|x| x.kind() == "field_declaration_list");
-                            for fd in list.map(named).unwrap_or_default().into_iter().filter(|x| x.kind() == "field_declaration") {
-                                let ty = field(fd, "type").map(|x| whole(x, b)).unwrap_or_default();
-                                let tag = field(fd, "tag").map(|x| format!(" {}", text(x, b))).unwrap_or_default();
-                                let mut c = fd.walk();
-                                let names: Vec<String> = fd.children_by_field_name("name", &mut c).map(|x| text(x, b).to_string()).collect();
-                                if names.is_empty() {
-                                    // embedded field
-                                    f.exports.insert(format!("type {name} struct.{ty}"));
-                                }
-                                for fname in names.into_iter().filter(|x| exported(x)) {
-                                    f.exports.insert(format!("type {name} struct.{fname} {ty}{tag}"));
-                                }
-                            }
-                        }
-                        _ => {
-                            f.exports.insert(format!("type {}", whole(spec, b)));
-                        }
-                    }
-                }
-            }
-            "const_declaration" | "var_declaration" => {
-                let kw = if n.kind() == "const_declaration" { "const" } else { "var" };
-                let mut specs = Vec::new();
-                each(n, |x| {
-                    if matches!(x.kind(), "const_spec" | "var_spec") {
-                        specs.push(x);
-                    }
-                });
-                for spec in specs {
-                    let ty = field(spec, "type").map(|x| format!(" {}", whole(x, b))).unwrap_or_default();
-                    let mut c = spec.walk();
-                    for name in spec.children_by_field_name("name", &mut c) {
-                        if exported(text(name, b)) {
-                            f.exports.insert(format!("{kw} {}{ty}", text(name, b)));
-                        }
-                    }
-                }
-            }
+            "type_declaration" => named(n).into_iter().filter(|x| matches!(x.kind(), "type_spec" | "type_alias")).for_each(|spec| go_type(spec, b, f)),
+            "const_declaration" => go_values(n, "const", b, f),
+            "var_declaration" => go_values(n, "var", b, f),
             _ => {}
         }
     }
     go_imports(root, b, f);
     each(root, |n| {
-        if n.kind() != "call_expression" {
-            return;
-        }
-        let Some(func) = field(n, "function") else { return };
-        let (obj, name) = match func.kind() {
-            "selector_expression" => (field(func, "operand").map(|x| text(x, b)).unwrap_or(""), field(func, "field").map(|x| text(x, b)).unwrap_or("")),
-            _ => return,
-        };
-        let client = obj == "http" || obj.to_ascii_lowercase().ends_with("client");
-        match name {
-            "Get" | "Post" | "Head" | "PostForm" if client => {
-                if let Some(u) = arg_string(n, b, 0) {
-                    f.api_used.push(u);
-                }
-            }
-            "NewRequest" | "NewRequestWithContext" if obj == "http" => {
-                let idx = if name == "NewRequest" { 1 } else { 2 };
-                if let Some(u) = arg_string(n, b, idx) {
-                    f.api_used.push(u);
-                }
-            }
-            "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "Get" | "Post" | "Put" | "Patch" | "Delete" | "HandleFunc" | "Handle" | "Any" | "Group" => {
-                let Some(p) = arg_string(n, b, 0) else { return };
-                if name == "Group" {
-                    return;
-                }
-                // Go 1.22 patterns: "POST /users/{id}"
-                let (m, p) = match p.split_once(' ') {
-                    Some((m, rest)) if m.chars().all(|c| c.is_ascii_uppercase()) && rest.starts_with('/') => (m.to_string(), rest.to_string()),
-                    _ => (if matches!(name, "HandleFunc" | "Handle" | "Any") { "ANY".to_string() } else { name.to_ascii_uppercase() }, p),
-                };
-                if p.starts_with('/') {
-                    f.routes.push((m, p));
-                }
-            }
-            _ => {}
+        if n.kind() == "call_expression" {
+            go_call(n, b, f);
         }
     });
+}
+
+/// A type; of a struct each exported field is a line of its own.
+fn go_type(spec: Node, b: &[u8], f: &mut Facts) {
+    let name = field(spec, "name").map(|x| text(x, b)).unwrap_or("");
+    if !exported(name) {
+        return;
+    }
+    let Some(fields) = field(spec, "type").filter(|t| t.kind() == "struct_type") else {
+        f.exports.insert(format!("type {}", whole(spec, b)));
+        return;
+    };
+    f.exports.insert(format!("type {name} struct"));
+    let list = named(fields).into_iter().find(|x| x.kind() == "field_declaration_list");
+    for fd in list.map(named).unwrap_or_default().into_iter().filter(|x| x.kind() == "field_declaration") {
+        let ty = field(fd, "type").map(|x| whole(x, b)).unwrap_or_default();
+        let tag = field(fd, "tag").map(|x| format!(" {}", text(x, b))).unwrap_or_default();
+        let mut c = fd.walk();
+        let names: Vec<&str> = fd.children_by_field_name("name", &mut c).map(|x| text(x, b)).collect();
+        if names.is_empty() {
+            // embedded field
+            f.exports.insert(format!("type {name} struct.{ty}"));
+        }
+        f.exports.extend(names.into_iter().filter(|x| exported(x)).map(|fname| format!("type {name} struct.{fname} {ty}{tag}")));
+    }
+}
+
+/// The exported names of a `const` or `var` declaration, with their types.
+fn go_values(declaration: Node, kw: &str, b: &[u8], f: &mut Facts) {
+    each(declaration, |spec| {
+        if !matches!(spec.kind(), "const_spec" | "var_spec") {
+            return;
+        }
+        let ty = field(spec, "type").map(|x| format!(" {}", whole(x, b))).unwrap_or_default();
+        let mut c = spec.walk();
+        f.exports.extend(spec.children_by_field_name("name", &mut c).map(|x| text(x, b)).filter(|x| exported(x)).map(|name| format!("{kw} {name}{ty}")));
+    });
+}
+
+/// A request (`http.Get`), or a route (`r.GET("/x", h)`, `mux.HandleFunc("POST /x", h)`).
+fn go_call(n: Node, b: &[u8], f: &mut Facts) {
+    let Some(func) = field(n, "function").filter(|x| x.kind() == "selector_expression") else { return };
+    let (obj, name) = (field(func, "operand").map(|x| text(x, b)).unwrap_or(""), field(func, "field").map(|x| text(x, b)).unwrap_or(""));
+    let client = obj == "http" || obj.to_ascii_lowercase().ends_with("client");
+    match name {
+        "Get" | "Post" | "Head" | "PostForm" if client => f.api_used.extend(arg_string(n, b, 0)),
+        "NewRequest" if obj == "http" => f.api_used.extend(arg_string(n, b, 1)),
+        "NewRequestWithContext" if obj == "http" => f.api_used.extend(arg_string(n, b, 2)),
+        "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "Get" | "Post" | "Put" | "Patch" | "Delete" | "HandleFunc" | "Handle" | "Any" => {
+            let Some(p) = arg_string(n, b, 0) else { return };
+            // Go 1.22 patterns: "POST /users/{id}"
+            let (m, p) = match p.split_once(' ') {
+                Some((m, rest)) if m.chars().all(|c| c.is_ascii_uppercase()) && rest.starts_with('/') => (m.to_string(), rest.to_string()),
+                _ => (if matches!(name, "HandleFunc" | "Handle" | "Any") { "ANY".to_string() } else { name.to_ascii_uppercase() }, p),
+            };
+            if p.starts_with('/') {
+                f.routes.push((m, p));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The packages a Go file imports, with the names it takes from each, and its own package, whose

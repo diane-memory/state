@@ -50,13 +50,8 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
         }
         "class_declaration" | "abstract_class_declaration" | "class" => {
             // NestJS: @Controller('users') on the class
-            for d in decorators_of(n) {
-                if let Some((name, arg)) = decorator_call(d, b) {
-                    if name == "Controller" {
-                        controllers.push((n, arg.unwrap_or_default()));
-                    }
-                }
-            }
+            let on = decorators_of(n).into_iter().filter_map(|d| decorator_call(d, b)).filter(|(name, _)| name == "Controller");
+            controllers.extend(on.map(|(_, arg)| (n, arg.unwrap_or_default())));
         }
         _ => {}
     });
@@ -81,25 +76,26 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
         }
     }
     for (class, prefix) in controllers {
-        let Some(body) = field(class, "body") else { continue };
-        let mut pending: Vec<Node> = Vec::new();
-        for m in named(body) {
-            if m.kind() == "decorator" {
-                pending.push(m);
+        controller_routes(class, &prefix, b, &decls, f);
+    }
+}
+
+/// The routes of a NestJS controller: its methods with `@Get(':id')` and the like.
+fn controller_routes(class: Node, prefix: &str, b: &[u8], decls: &HashMap<String, Node>, f: &mut Facts) {
+    let mut pending: Vec<Node> = Vec::new();
+    for m in field(class, "body").map(named).unwrap_or_default() {
+        if m.kind() == "decorator" {
+            pending.push(m);
+            continue;
+        }
+        let own = named(m).into_iter().filter(|x| x.kind() == "decorator");
+        for (name, arg) in std::mem::take(&mut pending).into_iter().chain(own).filter_map(|d| decorator_call(d, b)) {
+            if !HTTP.contains(&name.to_ascii_lowercase().as_str()) {
                 continue;
             }
-            let mut ds = std::mem::take(&mut pending);
-            ds.extend(named(m).into_iter().filter(|x| x.kind() == "decorator"));
-            for d in ds {
-                if let Some((name, arg)) = decorator_call(d, b) {
-                    let method = name.to_ascii_lowercase();
-                    if HTTP.contains(&method.as_str()) {
-                        let path = join_route(&format!("/{}", prefix.trim_start_matches('/')), &arg.unwrap_or_default());
-                        f.answers.extend(js_answer(m, b, &decls).map(|a| (method.to_uppercase(), path.clone(), a)));
-                        f.routes.push((method.to_uppercase(), path));
-                    }
-                }
-            }
+            let path = join_route(&format!("/{}", prefix.trim_start_matches('/')), &arg.unwrap_or_default());
+            f.answers.extend(js_answer(m, b, decls).map(|a| (name.to_uppercase(), path.clone(), a)));
+            f.routes.push((name.to_uppercase(), path));
         }
     }
 }
