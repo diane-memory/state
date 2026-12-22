@@ -197,10 +197,23 @@ Result `{text}`: the task list as short lines for an agent (informative). Asked 
 changed, State says so in one line, with what can be claimed.
 
 ### `task.ready` — caller
+Params: `landed` (bool), `resources` (list), `seen` (list of strings).
+
 Result `{claimable: bool, others_work: bool, news: bool}`, for an agent that waits (State's MCP
-server asks it every 2 s for `state_task` list and `state_claim` with `wait_s`): whether a task can
-be claimed, whether another family holds one, and whether the caller has undelivered news of
-severity `high`, on which it should stop waiting. A sign of life.
+server asks it every 2 s for `state_task` list, `state_claim` and `state_sync` with `wait_s`):
+whether a task can be claimed, whether another family holds one, and whether the caller has
+undelivered news of severity `high`, on which it should stop waiting. A sign of life.
+
+With `landed: true`, for one that waits for the others, also:
+
+| Field | | |
+|---|---|---|
+| `any_news` | bool | undelivered news of any severity |
+| `landed` | list of strings | a line for each commit at the head of another copy of the project that the caller can have now and its copy lacks: pushed to the branch the caller's copy tracks or, in a worktree of the same repository, committed since the first call of this wait. With `resources`, only where one of these files differs from the version the caller's copy started from |
+| `seen` | list of strings | to be passed back as `seen` in the next call of the same wait: these commits are not reported again. Absent in the first call |
+| `alone` | bool | no agent of another family works in the caller's repository |
+
+A server that does not know `landed` answers without these fields.
 
 ## 4. Decisions
 

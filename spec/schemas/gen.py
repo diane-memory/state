@@ -215,7 +215,8 @@ METHODS = {
     "task.get": m({"id": S}, None, obj({**TASK_FULL[0], "status": S, "created_by": S}, {**TASK_FULL[1], "holder": opt(S)}), caller=True),
     "task.list": m(None, {"status": S}, arr(ref("Task"))),
     "task.text": m(result=TEXT, caller=True),
-    "task.ready": m(result=obj({"claimable": B, "others_work": B, "news": B}), caller=True),
+    "task.ready": m(None, {"landed": B, "resources": LIST, "seen": LIST},
+                    obj({"claimable": B, "others_work": B, "news": B}, {"any_news": B, "landed": LIST, "seen": LIST, "alone": B}), caller=True),
     # decisions
     "decision.record": m({"title": S}, {"rationale": S, "topic": S, "choice": S, "scope": LIST, "evidence": LIST, "supersedes": S},
                          {"anyOf": [obj({"id": opt(S), "conflicts": arr()}), obj({"id": S, "duplicate": {"const": True}}, {"superseded": S})]}, caller=True),

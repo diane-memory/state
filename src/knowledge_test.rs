@@ -218,10 +218,10 @@ fn a_declared_link_is_a_dependency() {
 fn a_message_to_who_has_left_says_where_it_is_read() {
     let t = Team::new("left");
     let (a, b) = (t.agent("a", "lab", true), t.agent("b", "cents", true));
-    assert_eq!(t.call(&a, "note.send", json!({"to": "cents", "text": "is it done?"}))["text"], json!("Sent to claude · cents."));
+    assert_eq!(t.call(&a, "note.send", json!({"to": "cents", "text": "is it done?"}))["text"], json!("Sent to claude · cents. If you can only wait for its answer or its push: state_sync with wait_s=300 returns when it is there (a sleep does not)."));
     crate::hooks::handle(&t.e, "claude", json!({"hook_event_name": "SessionEnd", "session_id": "b", "cwd": t.dir.join("cents")}).to_string().as_bytes());
     let sent = t.call(&a, "note.send", json!({"to": "cents", "text": "report.py reads Order.total"}));
-    assert!(sent["text"].as_str().unwrap().contains("session ended 0 min ago") && sent["text"].as_str().unwrap().contains("state_remember"), "{sent}");
+    assert!(sent["text"].as_str().unwrap().contains("session ended 0 min ago") && !sent["text"].as_str().unwrap().contains("wait_s") && sent["text"].as_str().unwrap().contains("state_remember"), "{sent}");
     assert!(t.e.read(|s| s.pending_for(&b).iter().any(|n| n.text.contains("Order.total"))), "it waits for the session to be resumed");
     assert!(t.ask(&a, "note.send", json!({"to": "nobody", "text": "x"})).unwrap_err().contains("Working now"));
 }

@@ -87,6 +87,9 @@ mod index;
 mod intake;
 mod keepjson;
 mod knowledge;
+mod landed;
+#[cfg(test)]
+mod landed_test;
 mod mcp;
 mod memory;
 mod model;

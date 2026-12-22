@@ -18,8 +18,8 @@ fn a(description: &str) -> Value {
 /// The tools of a working agent.
 fn tools() -> Value {
     json!([
-        {"name": "state_sync", "description": "What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Where State has hooks it comes with your steps: call this before you finish, if others work here. Without hooks also at the start of a task and before editing shared code.",
-         "inputSchema": {"type": "object", "properties": {"since": {"type": "integer", "description": "version from a previous sync, to also list changes since then"}}}},
+        {"name": "state_sync", "description": "What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Where State has hooks it comes with your steps: call this before you finish, if others work here. Without hooks also at the start of a task and before editing shared code. To wait for another agent's answer or push, call it with wait_s instead of a sleep: it returns as soon as there is something.",
+         "inputSchema": {"type": "object", "properties": {"since": {"type": "integer", "description": "version from a previous sync, to also list changes since then"}, "wait_s": {"type": "integer", "description": "wait up to this many seconds (max 600) for news, or for others' work to be there to pull; use it when you have nothing else to do"}, "resources": a("with wait_s: the files you wait for; then other work does not end the wait")}}},
         {"name": "state_digest", "description": "What was done in a period, per agent, in a few lines: files changed, public API changes, decisions, commits, tasks finished, problems. Answers questions like 'what happened today?' or 'what did codex do in the last hour?'.",
          "inputSchema": {"type": "object", "properties": {"period": {"type": "string", "enum": ["hour", "today", "week"]}, "agent": s("optional agent id to focus on")}}},
         {"name": "state_overview", "description": "The workspace as it concerns you: who else is working here and on what, what is claimed, open tasks, conflicts, active decisions and key knowledge.",
@@ -308,6 +308,49 @@ impl Daemon<'_> {
         Ok(answer)
     }
 
+    /// `state_sync` with `wait_s`: news as soon as there is some, or the work of others as soon as it
+    /// is there to pull. With `resources` only work on those files ends the wait, and news that asks
+    /// for something.
+    fn sync(&self, mut p: Value) -> Result<Value, String> {
+        let wait = wait_s(&p);
+        // (what `state.sync` calls resources is something else: the files of the step it goes with)
+        let wanted = p.as_object_mut().and_then(|o| o.remove("resources")).unwrap_or(json!([]));
+        if wait.is_zero() {
+            return self.ask("state.sync", p);
+        }
+        let any = wanted.as_array().is_none_or(Vec::is_empty);
+        let until = Instant::now() + wait;
+        let mut look = json!({"landed": true, "resources": wanted});
+        let came = loop {
+            let r = self.ask("task.ready", look.clone())?;
+            let landed: Vec<&str> = r["landed"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !landed.is_empty() {
+                break landed.join("\n");
+            }
+            if r["news"] == true || any && r["any_news"] == true {
+                let news = self.ask("state.sync", p.clone())?;
+                // (what waited may have settled by itself meanwhile)
+                if !news["text"].as_str().unwrap_or("").starts_with(NO_NEWS) {
+                    return Ok(news);
+                }
+            }
+            if r["alone"] == true {
+                break "Not waited: nobody is left whose work or answer could come.".into();
+            }
+            if Instant::now() >= until {
+                break format!("Waited {}s: nothing came.", wait.as_secs());
+            }
+            look["seen"] = if r["seen"].is_array() { r["seen"].clone() } else { json!([]) };
+            std::thread::sleep(POLL.min(until.saturating_duration_since(Instant::now())));
+        };
+        let mut answer = self.ask("state.sync", p)?;
+        answer["text"] = match answer["text"].as_str().unwrap_or("") {
+            none if none.starts_with(NO_NEWS) => json!(came),
+            news => json!(format!("{came}\n{news}")),
+        };
+        Ok(answer)
+    }
+
     /// One cause can have many problems (state_attention lists them as one): their ids in one call.
     fn close_all(&self, ids: &[&str], p: &Value) -> Result<String, String> {
         let close = |id: &&str| {
@@ -333,9 +376,12 @@ impl Daemon<'_> {
             self.ask("state.sync", json!({"resources": if resources.is_array() { resources.clone() } else { json!([]) }}))
         };
         let news = news.ok()?["text"].as_str()?.to_string();
-        (!news.is_empty() && !news.starts_with("No new changes")).then_some(news)
+        (!news.is_empty() && !news.starts_with(NO_NEWS)).then_some(news)
     }
 }
+
+/// How `state.sync` begins when it has nothing.
+const NO_NEWS: &str = "No new changes";
 
 /// How often a call that waits looks again.
 const POLL: Duration = Duration::from_secs(2);
@@ -364,6 +410,7 @@ fn call_tool(name: &str, args: &Value, daemon: &Daemon) -> Result<String, String
             daemon.ask(&method, p)?
         }
         "claim.acquire" => daemon.claim(p)?,
+        "state.sync" => daemon.sync(p)?,
         "task.list" => {
             // when every task left waits on tasks others are doing, an agent can wait for one to
             // become claimable instead of stopping
