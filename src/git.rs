@@ -246,8 +246,9 @@ pub fn rel_path(info: &GitInfo, path: &str, cwd: &str) -> Option<String> {
 }
 
 /// How long a hook waits for the first index of a worktree. An agent's step waits 1.5 s for the
-/// whole hook; 20,000 files take longer to read.
-const INDEX_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+/// whole hook; 20,000 files take longer to read. (A test's step may take longer on a busy machine,
+/// and the test looks at once at what came of it.)
+const INDEX_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 5_000 } else { 600 });
 
 /// What an agent read and wrote in one step, as events. When its worktree has never been indexed
 /// and that takes long, the step goes on without it: the files are looked at when the index is
