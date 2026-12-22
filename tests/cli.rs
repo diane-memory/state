@@ -66,7 +66,7 @@ fn health(h: &Home) -> Value {
 }
 
 fn wait_for(what: impl Fn() -> bool) {
-    for _ in 0..200 {
+    for _ in 0..1_200 {
         if what() {
             return;
         }

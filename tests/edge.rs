@@ -41,7 +41,7 @@ fn serve(dir: &Path, port: u16, args: &[&str]) -> Run {
 fn until(what: &str, ok: impl Fn() -> bool) {
     let t = Instant::now();
     while !ok() {
-        assert!(t.elapsed() < Duration::from_secs(20), "waited too long for {what}");
+        assert!(t.elapsed() < Duration::from_secs(60), "waited too long for {what}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }

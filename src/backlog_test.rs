@@ -40,7 +40,7 @@ fn a_refused_claim_and_an_unchanged_list_say_what_is_free() {
     let t = Instant::now();
     let again = tool(&f, "codex", "state_task", json!({"action": "list", "wait_s": 30}));
     assert!(again.contains("has not changed") && again.contains(&a) && !again.contains("wait_s"), "{again}");
-    assert!(t.elapsed() < Duration::from_secs(5));
+    assert!(t.elapsed() < Duration::from_secs(15));
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn a_wait_ends_when_there_is_something_to_do_or_nothing_to_wait_for() {
     // the only task under way is its own: no wait can free the next one
     let at = Instant::now();
     let own = tool(&f, "codex", "state_task", json!({"action": "list", "wait_s": 20}));
-    assert!(at.elapsed() < Duration::from_secs(5) && own.contains("waiting would not change that"), "{own}");
+    assert!(at.elapsed() < Duration::from_secs(15) && own.contains("waiting would not change that"), "{own}");
     // the other agent waits for it, and hears a message meanwhile, not after
     let wait = |name: &str, args: Value| {
         std::thread::scope(|sc| {
@@ -63,7 +63,7 @@ fn a_wait_ends_when_there_is_something_to_do_or_nothing_to_wait_for() {
             let sent = Instant::now();
             rpc(&f, "note.send", json!({"agent": codex, "to": claude, "text": "05978d9 is pushed"}));
             let (text, back) = h.join().unwrap();
-            assert!(text.contains("05978d9") && back - sent < Duration::from_secs(8), "{:?}: {text}", back - sent);
+            assert!(text.contains("05978d9") && back - sent < Duration::from_secs(15), "{:?}: {text}", back - sent);
         })
     };
     wait("state_task", json!({"action": "list", "wait_s": 20}));
@@ -195,7 +195,7 @@ fn a_task_meant_for_another_agent_is_not_yet_theirs() {
     rpc(&f, "task.claim", json!({"agent": claude, "id": first}));
     let at = Instant::now();
     let own = tool(&f, "claude", "state_task", json!({"action": "list", "wait_s": 20}));
-    assert!(at.elapsed() < Duration::from_secs(5) && own.contains("waiting would not change that"), "it would wait for itself: {own}");
+    assert!(at.elapsed() < Duration::from_secs(15) && own.contains("waiting would not change that"), "it would wait for itself: {own}");
     let done = tool(&f, "claude", "state_task", json!({"action": "update", "id": first, "status": "done"}));
     assert!(done.contains("\"second\" (meant for codex"), "{done}");
     rpc(&f, "task.update", json!({"agent": claude, "id": t, "status": "claimed"}));

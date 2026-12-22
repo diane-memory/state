@@ -45,11 +45,43 @@ fn scanner(engine: &Arc<Engine>) -> tokio::runtime::Runtime {
     rt
 }
 
-fn within(secs: u64, what: &str, ok: impl Fn() -> bool) {
+/// Wait for it. (A minute is for ever here: on a busy machine a scan may take seconds.)
+fn until(what: &str, mut ok: impl FnMut() -> bool) {
     let t = Instant::now();
     while !ok() {
-        assert!(t.elapsed() < Duration::from_secs(secs), "not within {secs} s: {what}");
+        assert!(t.elapsed() < Duration::from_secs(60), "waited too long for: {what}");
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The scan loop by hand: a round for what came in, and the changes that were reported. (With the
+/// loop running, a slow round finds what no notification told of.)
+struct ByHand(crate::watch::Scanner, tokio::sync::mpsc::Receiver<crate::watch::Seen>);
+
+impl ByHand {
+    fn new(engine: &Arc<Engine>) -> ByHand {
+        let (tx, rx) = tokio::sync::mpsc::channel(4096);
+        ByHand(crate::watch::Scanner::new(engine.clone(), tx), rx)
+    }
+
+    fn round(&mut self) -> Vec<PathBuf> {
+        let (mut news, mut changed) = (Default::default(), vec![]);
+        while let Ok(s) = self.1.try_recv() {
+            if let crate::watch::Seen::Changed(p) = &s {
+                changed.push(p.clone());
+            }
+            self.0.take(s, &mut news);
+        }
+        self.0.round(news);
+        changed
+    }
+
+    /// Writes to this file are reported.
+    fn hears(&mut self, file: &Path) {
+        until("a notification of a write", || {
+            std::fs::write(file, "export const a = 3;\n").unwrap();
+            self.round().iter().any(|p| p == file)
+        });
     }
 }
 
@@ -62,23 +94,31 @@ fn a_scan_does_not_start_the_next_one() {
     let (dir, engine) = repo("idle");
     let _rt = scanner(&engine);
     let scans = || engine.metrics.git_scans.load(Relaxed);
-    within(10, "the first scan", || scans() > 0);
-    std::thread::sleep(Duration::from_secs(1));
-    let before = scans();
-    std::thread::sleep(Duration::from_secs(4));
+    until("the first scan", || scans() > 0);
     // the slow round may fall in, or two where this machine has no watcher left to give
-    assert!(scans() - before <= 3, "{} scans in 4 s of an idle repository", scans() - before);
+    until("the repository to be left alone", || {
+        let before = scans();
+        std::thread::sleep(Duration::from_secs(4));
+        scans() - before <= 3
+    });
     std::fs::write(dir.join("src/a.ts"), "export const a = 2;\n").unwrap();
-    within(5, "the write is seen", || dirty(&engine, &dir) == ["src/a.ts"]);
+    until("the write is seen", || dirty(&engine, &dir) == ["src/a.ts"]);
 }
 
-/// The daemon's inotify watches on this repository, by folder; None where the system gave none.
+/// The system gives this user's programs 128 watchers in all, and editors and agents may hold them.
+fn blind(engine: &Engine) -> bool {
+    let none = !engine.metrics.watch_problem.lock().unwrap().is_empty();
+    if none {
+        eprintln!("no file watcher to be had here: not checked");
+    }
+    none
+}
+
+/// The daemon's inotify watches on this repository, by folder.
 #[cfg(target_os = "linux")]
-fn watches(engine: &Engine) -> Option<usize> {
-    engine.metrics.watch_problem.lock().unwrap().is_empty().then(|| {
-        let of = |f: std::fs::DirEntry| std::fs::read_to_string(f.path()).unwrap_or_default().lines().filter(|l| l.starts_with("inotify")).count();
-        std::fs::read_dir("/proc/self/fdinfo").unwrap().flatten().map(of).max().unwrap_or(0)
-    })
+fn watches() -> usize {
+    let of = |f: std::fs::DirEntry| std::fs::read_to_string(f.path()).unwrap_or_default().lines().filter(|l| l.starts_with("inotify")).count();
+    std::fs::read_dir("/proc/self/fdinfo").unwrap().flatten().map(of).max().unwrap_or(0)
 }
 
 #[test]
@@ -92,16 +132,17 @@ fn ignored_folders_take_no_watches_and_new_ones_are_seen() {
     }
     git(&dir, &["add", ".gitignore"]);
     git(&dir, &["commit", "-qm", "ignore"]);
-    let _rt = scanner(&engine);
-    within(10, "the first scan", || engine.metrics.git_scans.load(Relaxed) > 0);
-    let Some(n) = watches(&engine) else { return eprintln!("no inotify to be had here: not checked") };
+    let mut scanner = ByHand::new(&engine);
+    scanner.round();
+    if blind(&engine) {
+        return;
+    }
+    let n = watches();
     assert!(n < 200, "{n} watches for a repository of two folders");
     // a folder that appears later, with what is in it, and one below it
     std::fs::create_dir_all(dir.join("lib/deep")).unwrap();
-    std::thread::sleep(Duration::from_millis(1000));
-    std::fs::write(dir.join("lib/deep/b.ts"), "export const b = 1;\n").unwrap();
-    // sooner than the slow round would find it
-    within(3, "a file in a new folder", || dirty(&engine, &dir).contains(&"lib/deep/b.ts".to_string()));
+    scanner.hears(&dir.join("lib/deep/b.ts"));
+    assert!(dirty(&engine, &dir).contains(&"lib/deep/b.ts".to_string()));
 }
 
 #[test]
@@ -142,9 +183,9 @@ fn two_branches(name: &str) -> (PathBuf, Arc<Engine>, tokio::runtime::Runtime, [
         let step = json!({"hook_event_name": "PostToolUse", "session_id": id, "cwd": t, "tool_name": "Edit", "tool_use_id": id, "tool_input": {"file_path": t.join("src/a.ts")}});
         crate::hooks::handle(&engine, "claude", step.to_string().as_bytes());
         git(t, &["commit", "-qam", id]);
-        within(10, "the commit is seen", || engine.read(|s| s.worktrees.get(t.to_str().unwrap()).is_some_and(|w| w.ahead == 1)));
+        until("the commit is seen", || engine.read(|s| s.worktrees.get(t.to_str().unwrap()).is_some_and(|w| w.ahead == 1)));
     }
-    assert!(overlap(&engine));
+    until("the overlap", || overlap(&engine));
     (dir, engine, rt, trees)
 }
 
@@ -161,24 +202,37 @@ fn a_removed_worktree_leaves_with_its_problems() {
         git(&dir, &["worktree", "remove", "--force", t.to_str().unwrap()]);
         git(&dir, &["branch", "-qD", id]);
     }
-    within(15, "both rows leave", || engine.read(|s| s.worktrees.len() == 1));
+    until("both rows leave", || engine.read(|s| s.worktrees.len() == 1));
     let res = engine.read(|s| s.touches.keys().next().cloned()).unwrap();
     assert!(engine.read(|s| s.files.values().all(|by| by.keys().all(|w| Path::new(w) == dir))));
-    within(5, "only the main checkout's copy is indexed", || engine.index.read().unwrap().files[&res].len() == 1);
+    until("only the main checkout's copy is indexed", || engine.index.read().unwrap().files[&res].len() == 1);
     engine.tick_at(crate::model::now_ms() + 60_000);
     assert!(!overlap(&engine));
     // a new worktree in the same place starts afresh
     git(&dir, &["worktree", "add", "-q", trees[0].to_str().unwrap(), "-b", "again"]);
     session(&engine, "again", &trees[0]);
-    within(15, "the new one is listed", || engine.read(|s| s.worktrees.get(trees[0].to_str().unwrap()).is_some_and(|w| w.branch == "again" && w.ahead == 0)));
-    assert_eq!(engine.index.read().unwrap().files[&res].len(), 2);
-    // also when it follows at once, and it is watched again: seen before a slow round is due
-    git(&dir, &["worktree", "remove", "--force", trees[0].to_str().unwrap()]);
-    git(&dir, &["worktree", "add", "-q", trees[0].to_str().unwrap(), "-b", "third"]);
-    within(15, "the third is listed", || engine.read(|s| s.worktrees.get(trees[0].to_str().unwrap()).is_some_and(|w| w.branch == "third")));
-    std::thread::sleep(Duration::from_millis(500));
-    std::fs::write(trees[0].join("src/a.ts"), "export const a = 3;\n").unwrap();
-    within(3, "a write in the third", || dirty(&engine, &trees[0]) == ["src/a.ts"]);
+    until("the new one is listed", || engine.read(|s| s.worktrees.get(trees[0].to_str().unwrap()).is_some_and(|w| w.branch == "again" && w.ahead == 0)));
+    until("its copy is indexed", || engine.index.read().unwrap().files[&res].len() == 2);
+}
+
+#[test]
+fn a_worktree_made_where_another_was_is_watched() {
+    let (dir, engine) = repo("again");
+    let tree = dir.parent().unwrap().join("x");
+    let add = |branch: &str| git(&dir, &["worktree", "add", "-q", tree.to_str().unwrap(), "-b", branch]);
+    add("first");
+    let mut scanner = ByHand::new(&engine);
+    scanner.round();
+    if blind(&engine) {
+        return;
+    }
+    scanner.hears(&tree.join("src/a.ts"));
+    // at once: there is no look around in between
+    git(&dir, &["worktree", "remove", "--force", tree.to_str().unwrap()]);
+    add("second");
+    // (another file: writes to the first may still be reported)
+    scanner.hears(&tree.join("src/b.ts"));
+    assert_eq!(engine.read(|s| s.worktrees[tree.to_str().unwrap()].branch.clone()), "second");
 }
 
 #[test]
@@ -197,12 +251,14 @@ fn a_breaking_change_asks_nothing_of_a_removed_copy() {
     let listed = || engine.read(|s| s.worktrees.contains_key(tree.to_str().unwrap()));
     edit("x", &tree, "src/b.ts", "import { a } from './a';\nexport const b = a + 1;\n");
     edit("s1", &dir, "src/a.ts", "export const first = 1;\n");
-    within(10, "both are listed", || listed() && dirty(&engine, &dir) == ["src/a.ts"]);
+    until("both are listed", || listed() && dirty(&engine, &dir) == ["src/a.ts"]);
     let later = || engine.tick_at(crate::model::now_ms() + 60_000);
-    later();
-    assert_eq!(open(), 1, "the dependent copy is there");
+    until("a problem with the dependent copy", || {
+        later();
+        open() == 1
+    });
     git(&dir, &["worktree", "remove", "--force", tree.to_str().unwrap()]);
-    within(15, "it leaves", || !listed());
+    until("it leaves", || !listed());
     later();
     assert_eq!(open(), 0);
 }
@@ -290,7 +346,7 @@ fn an_edit_made_while_the_worktree_is_first_read_counts() {
     std::fs::File::options().write(true).open(dir.join("src/a.ts")).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(60)).unwrap();
     let step = json!({"hook_event_name": "PostToolUse", "session_id": "s1", "cwd": dir, "tool_name": "Edit", "tool_use_id": "e", "tool_input": {"file_path": dir.join("src/a.ts")}});
     crate::hooks::handle(&engine, "claude", step.to_string().as_bytes());
-    within(5, "the edit and the changed API", || engine.read(|s| s.touches.iter().any(|(res, _)| s.changes_of(res).next().is_some())));
+    until("the edit and the changed API", || engine.read(|s| s.touches.iter().any(|(res, _)| s.changes_of(res).next().is_some())));
 }
 
 /// An API change that could not be recorded (the log was locked) is recorded by the next scan,

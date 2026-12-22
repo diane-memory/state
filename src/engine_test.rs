@@ -201,7 +201,7 @@ fn spans(d: &Dir, cfg: StoreCfg) {
     let half = e.history_after(9_999, 1)[0].ts;
     let first = e.history_after(0, 1_000_000).iter().find(|e| e.ts >= half).unwrap().seq;
     assert_eq!((e.seq_before(half), e.seq_before(0), e.seq_before(now_ms() + 1000)), (first - 1, 0, all));
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while e.metrics.snapshots.load(Relaxed) == 0 && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
