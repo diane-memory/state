@@ -3,6 +3,7 @@
 
 use crate::callers::{caller, session_agent};
 use crate::engine::{bare, Engine};
+use crate::locktable::{admits, held, keeps_out, Held};
 use crate::model::*;
 use crate::reactor::is_operator;
 use crate::rpc::{list, pending_text, ps, res_list, R};
@@ -24,31 +25,29 @@ pub fn acquire(engine: &Arc<Engine>, p: &Value) -> R {
     if resources.is_empty() {
         return Err("missing 'resources'".into());
     }
-    let mode = ps(p, "mode").unwrap_or("exclusive").to_string();
+    let mode = ps(p, "mode").unwrap_or("exclusive");
     if mode != "exclusive" && mode != "shared" {
         return Err("mode must be exclusive|shared".into());
     }
     // an agent's lock is a lease renewed by its own activity; a human's freeze runs its time
     let operator = is_operator(&agent);
     let ttl = p["ttl_s"].as_i64().unwrap_or(if operator { 4 * 3600 } else { crate::engine::lease_ms() / 1000 }).clamp(30, 24 * 3600);
-    let force = p["force"] == true;
-    let reason = ps(p, "reason").unwrap_or("").to_string();
+    let wanted = Wanted { agent: &agent, resources: &resources, mode, ttl, force: p["force"] == true, reason: ps(p, "reason").unwrap_or(""), now: now_ms() };
     // all-or-nothing: check and append under the writer lock
-    let mut denied = Vec::new();
-    let mut waits = Vec::new();
-    let result = engine.commit_if(&agent, |s| bodies(s, &agent, &resources, &mode, ttl, operator, force, &reason, now_ms(), &mut denied, &mut waits))?;
-    if !denied.is_empty() {
+    let mut kept_out = Vec::new();
+    let result = engine.commit_if(&agent, |s| claim_bodies(s, &wanted).unwrap_or_else(|by| {
+        kept_out = by;
+        vec![]
+    }))?;
+    if !kept_out.is_empty() {
         // remember who waits: they hear when it frees, and a cycle of waits is reported (once,
         // not on every retry of a waiting claim)
         if p.get("retry").is_none() {
             // (the subagent that asked waits, not its session: it is the one that was promised news)
-            for w in &mut waits {
-                if let Body::ClaimBlocked { agent, .. } = w {
-                    *agent = asker.clone();
-                }
-            }
+            let waits = kept_out.iter().map(|k| Body::ClaimBlocked { agent: asker.clone(), claim: k.claim.clone(), resource: k.resource.clone() }).collect();
             let _ = engine.commit(&asker, None, waits);
         }
+        let denied: Vec<Value> = kept_out.into_iter().map(|k| k.says).collect();
         return Ok(json!({"granted": false, "denied": denied, "next": "Work on something else meanwhile: you will be told when it frees. If there is nothing else to do, call state_claim again with wait_s (up to 600) to wait for it. If you cannot proceed without it, ask its holder with state_tell, or tell your human."}));
     }
     let ids: Vec<String> = result.iter().filter_map(|e| if let Body::ClaimAcquired { claim } = &e.body { Some(claim.id.clone()) } else { None }).collect();
@@ -61,43 +60,59 @@ pub fn acquire(engine: &Arc<Engine>, p: &Value) -> R {
     Ok(out)
 }
 
-/// The events of a claim by `agent` on `resources` at `now`, all or nothing: none if a claim that
-/// another session holds keeps any of them out (`locktable::blocks`), unless `force`. Each refusal
-/// goes to `denied`, and the claim it waits for to `waits`.
-#[allow(clippy::too_many_arguments)]
-pub fn bodies(s: &State, agent: &str, resources: &[String], mode: &str, ttl: i64, operator: bool, force: bool, reason: &str, now: Ms, denied: &mut Vec<Value>, waits: &mut Vec<Body>) -> Vec<Body> {
-    let mut bodies = Vec::new();
+/// A claim as it is asked for.
+pub struct Wanted<'a> {
+    pub agent: &'a str,
+    pub resources: &'a [String],
+    /// exclusive or shared
+    pub mode: &'a str,
+    /// seconds
+    pub ttl: i64,
+    /// whoever holds it (a human's freeze)
+    pub force: bool,
+    pub reason: &'a str,
+    pub now: Ms,
+}
+
+/// A claim of another session that is in the way.
+pub struct KeptOut {
+    pub claim: String,
+    pub resource: String,
+    /// for the answer
+    says: Value,
+}
+
+/// The events of a claim, all or nothing: none if a claim that another session holds keeps any of
+/// it out (`locktable::blocks`), unless `force`.
+pub fn claim_bodies(s: &State, w: &Wanted) -> Result<Vec<Body>, Vec<KeptOut>> {
+    let (mut bodies, mut kept_out) = (Vec::new(), Vec::new());
+    let operator = is_operator(w.agent);
+    let expires = w.now + w.ttl * 1000;
     // the table as the check sees it: each claim with its holder's family; the agent's own
     // subagents (and its parent) share its locks; on code git merges, a lock tells the others who
     // works there and stops nobody
     let families = s.claims.families(|a| s.family_key(a));
-    let table: Vec<crate::locktable::Held> = families.iter().map(|(c, f)| crate::locktable::held(c, f)).collect();
-    let mine = s.family_key(agent);
-    for r in resources {
-        let claim = crate::locktable::Held { family: &mine, resource: lock_key(r), mode, serial: serial(r), operator, expires: now + ttl * 1000 };
+    let table: Vec<Held> = families.iter().map(|(c, f)| held(c, f)).collect();
+    let mine = s.family_key(w.agent);
+    for r in w.resources {
+        let claim = Held { family: &mine, resource: lock_key(r), mode: w.mode, serial: serial(r), operator, expires };
         // the decision is `admits`; who keeps it out is only for the answer
-        if !crate::locktable::admits(&table, &claim, now) && !force {
-            let blockers = families.iter().zip(&table).filter(|(_, held)| crate::locktable::keeps_out(held, &claim, now)).map(|((c, _), _)| *c);
-            for b in blockers {
-                let mins = ((b.expires - now) / 60_000).max(1);
-                denied.push(json!({"resource": r, "held_by": s.agent_label(&b.agent), "claim": b.id, "mode": b.mode, "reason": b.reason, "expires_in_min": mins, "renewed_while_active": b.lease_ms > 0}));
-                waits.push(Body::ClaimBlocked { agent: agent.to_string(), claim: b.id.clone(), resource: r.clone() });
+        if !admits(&table, &claim, w.now) && !w.force {
+            for ((b, _), _) in families.iter().zip(&table).filter(|(_, held)| keeps_out(held, &claim, w.now)) {
+                let mins = ((b.expires - w.now) / 60_000).max(1);
+                let says = json!({"resource": r, "held_by": s.agent_label(&b.agent), "claim": b.id, "mode": b.mode, "reason": b.reason, "expires_in_min": mins, "renewed_while_active": b.lease_ms > 0});
+                kept_out.push(KeptOut { claim: b.id.clone(), resource: r.clone(), says });
             }
             continue;
         }
         // refresh my own claim on the same resource instead of stacking
-        for c in s.claims.values() {
-            if c.agent == agent && c.resource == *r {
-                bodies.push(Body::ClaimReleased { id: c.id.clone(), by: agent.to_string(), reason: "renewed".into(), resource: c.resource.clone() });
-            }
+        for c in s.claims.values().filter(|c| c.agent == w.agent && c.resource == *r) {
+            bodies.push(Body::ClaimReleased { id: c.id.clone(), by: w.agent.to_string(), reason: "renewed".into(), resource: c.resource.clone() });
         }
-        let lease_ms = if operator { 0 } else { ttl * 1000 };
-        bodies.push(Body::ClaimAcquired { claim: Claim { id: String::new(), agent: agent.to_string(), resource: r.clone(), mode: mode.to_string(), reason: reason.to_string(), created: now, expires: now + ttl * 1000, lease_ms, waiters: Default::default() } });
+        let lease_ms = if operator { 0 } else { w.ttl * 1000 };
+        bodies.push(Body::ClaimAcquired { claim: Claim { id: String::new(), agent: w.agent.to_string(), resource: r.clone(), mode: w.mode.to_string(), reason: w.reason.to_string(), created: w.now, expires, lease_ms, waiters: Default::default() } });
     }
-    if !denied.is_empty() {
-        return Vec::new();
-    }
-    bodies
+    if kept_out.is_empty() { Ok(bodies) } else { Err(kept_out) }
 }
 
 pub fn release(engine: &Arc<Engine>, p: &Value) -> R {
@@ -106,17 +121,20 @@ pub fn release(engine: &Arc<Engine>, p: &Value) -> R {
     let resources = res_list(engine, &agent, p, "resources");
     let all = ids.is_empty() && resources.is_empty();
     // a human (dashboard) or an operator acting through its own agent may release anyone's claims
-    let human = ps(p, "by").is_some() || p["others"] == true;
-    if human && ps(p, "by").is_none() && ps(p, "reason").is_none() {
+    let by = ps(p, "by");
+    let others = by.is_some() || p["others"] == true;
+    if others && by.is_none() && ps(p, "reason").is_none() {
         return Err("releasing another agent's lock needs a 'reason'".into());
     }
+    let named = |c: &Claim| ids.contains(&c.id) || resources.iter().any(|r| lock_key(r) == lock_key(&c.resource));
+    let let_go = |s: &State, c: &Claim| match (others, all) {
+        // operators must name what to release
+        (true, true) => by.is_some(),
+        (true, false) => named(c),
+        (false, _) => s.same_family(&c.agent, &agent) && (all || named(c)),
+    };
     let bodies: Vec<Body> = engine.read(|s| {
-        s.claims
-            .values()
-            .filter(|c| (human || s.same_family(&c.agent, &agent)) && (all || ids.contains(&c.id) || resources.iter().any(|r| lock_key(r) == lock_key(&c.resource))))
-            .filter(|_| !(human && all && ps(p, "by").is_none())) // operators must name what to release
-            .map(|c| Body::ClaimReleased { id: c.id.clone(), by: ps(p, "by").unwrap_or(&agent).to_string(), reason: ps(p, "reason").unwrap_or("released").to_string(), resource: c.resource.clone() })
-            .collect()
+        s.claims.values().filter(|c| let_go(s, c)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: by.unwrap_or(&agent).to_string(), reason: ps(p, "reason").unwrap_or("released").to_string(), resource: c.resource.clone() }).collect()
     });
     let n = bodies.len();
     engine.commit(&agent, None, bodies)?;

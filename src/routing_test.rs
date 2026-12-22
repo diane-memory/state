@@ -390,8 +390,9 @@ fn a_nul_in_a_kind_makes_no_one_family() {
     let now = crate::model::now_ms();
     let mut denied = Vec::new();
     for a in &ids {
-        let (mut d, mut w) = (Vec::new(), Vec::new());
-        engine.commit_if(a, |s| crate::claims::bodies(s, a, std::slice::from_ref(&migration), "exclusive", 300, false, false, "", now, &mut d, &mut w)).unwrap();
+        let mut d = Vec::new();
+        let wanted = crate::claims::Wanted { agent: a, resources: std::slice::from_ref(&migration), mode: "exclusive", ttl: 300, force: false, reason: "", now };
+        engine.commit_if(a, |s| crate::claims::claim_bodies(s, &wanted).unwrap_or_else(|by| { d = by; vec![] })).unwrap();
         denied.push(!d.is_empty());
     }
     assert_eq!(denied, [false, true], "the second family is kept out of the first's migration");
