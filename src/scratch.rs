@@ -40,7 +40,8 @@ pub fn port() -> u16 {
     static N: AtomicUsize = AtomicUsize::new(0);
     loop {
         let port = 20_000 + ((std::process::id() as usize * 20 + N.fetch_add(1, Relaxed)) % 12_000) as u16;
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        // (not by binding it: a program another test starts at that moment would hold it a little longer)
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
             return port;
         }
     }
