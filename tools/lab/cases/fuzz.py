@@ -192,8 +192,10 @@ if alive:
     ok = post("/v1/hook/claude", json.dumps({"hook_event_name": "SessionStart", "session_id": "normal", "cwd": str(REPO), "source": "startup"}).encode())[0] == 200
     d = rpc(D.url, "decision.record", {"kind": "claude", "cwd": str(REPO), "title": "After the storm"})
     ok = ok and isinstance(d, dict) and bool(d.get("id"))
-    quiet, version = 0, None  # until the last scan of the files has said what it found
-    while quiet < 5:
+    # until the last scan of the files has said what it found (without inotify that is a look every
+    # few seconds)
+    quiet, version = 0, None
+    while quiet < 10:
         time.sleep(1)
         quiet, version = (quiet + 1, version) if health()["version"] == version else (0, health()["version"])
     before = snapshot()
@@ -212,7 +214,9 @@ if alive:
         time.sleep(0.5)
         after = snapshot()
 log = (D.dir / "daemon.log").read_text(errors="replace")
-differs = [k for k in (before or {}) if before[k] != (after or {}).get(k)]
+went_on = (after or {}).get("version", 0) - (before or {}).get("version", 0)
+# (a lease that ran out meanwhile, a file found by a later scan: then the two are not the same moment)
+differs = [k for k in before or {} if before[k] != (after or {}).get(k)] if went_on == 0 else f"not compared: {went_on} events later"
 card = {"calls": sum(CODES.values()), "seconds": round(spent, 1), "answers": dict(CODES), "server_errors": len(BROKEN), "slow": len(SLOW), "panics": log.count("panicked"), "alive": alive, "failed_steps": h1.get("failed_steps"), "events": h1.get("version"),
         "methods that never succeeded": [m for m in METHODS if not ANSWERED[m]], "normal session afterwards": alive and ok, "skipped after the restart": alive and h2.get("skipped_events"), "differs after the restart": differs}
 (OUT / "broken.json").write_text(json.dumps({"broken": BROKEN[:200], "slow": SLOW[:50], "before": before, "after": after}, indent=1, ensure_ascii=False))
