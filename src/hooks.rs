@@ -1213,7 +1213,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             let _ = engine.commit(&agent, None, bodies);
             let tp = s(&v, "transcript_path");
             if !tp.is_empty() {
-                engine.submit_semantic(crate::semantic::Job::TurnEnded { agent: agent.clone(), transcript: tp.to_string(), cwd: cwd.clone() });
+                engine.submit_semantic(crate::semantic::Job { agent: agent.clone(), transcript: tp.to_string() });
             }
         }
         "SessionEnd" => {
