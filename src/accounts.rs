@@ -128,8 +128,11 @@ fn user_code() -> String {
 }
 
 pub fn hash(token: &str) -> String {
-    let d = Sha256::digest(token.as_bytes());
-    d.iter().map(|b| format!("{b:02x}")).collect()
+    hex(&Sha256::digest(token.as_bytes()))
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn new_token() -> String {
@@ -137,7 +140,7 @@ pub fn new_token() -> String {
     use std::io::Read;
     // a token we cannot make random must never be issued
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).expect("no randomness for tokens (/dev/urandom)");
-    format!("st_{}", buf.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    format!("st_{}", hex(&buf))
 }
 
 pub fn valid_ws(id: &str) -> bool {

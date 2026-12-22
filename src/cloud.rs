@@ -246,12 +246,12 @@ impl Cloud {
         }
     }
 
-    /// Mark an agent as belonging to the person behind the token it came through.
-    pub fn own(&self, e: &Engine, info: &TokenInfo, agent: &str) {
-        let (Some(o), Some(n)) = (&info.owner, &info.owner_name) else { return };
-        if e.read(|s| s.agents.get(agent).map(|a| a.owner.as_deref() != Some(o.as_str())).unwrap_or(false)) {
-            let _ = e.commit("system", None, vec![Body::AgentOwner { agent: agent.to_string(), owner: o.clone(), owner_name: n.clone() }]);
-        }
+    /// Mark agents as belonging to the person behind the token they came through.
+    pub fn own(&self, e: &Engine, info: &TokenInfo, agents: impl IntoIterator<Item = String>) {
+        let (Some(owner), Some(owner_name)) = (&info.owner, &info.owner_name) else { return };
+        let others = |agent: &String| e.read(|s| s.agents.get(agent).is_some_and(|a| a.owner.as_ref() != Some(owner)));
+        let owned = agents.into_iter().filter(others).map(|agent| Body::AgentOwner { agent, owner: owner.clone(), owner_name: owner_name.clone() }).collect();
+        let _ = e.commit("system", None, owned);
     }
 
     /// The one authorization step for every way in (RPC, remote MCP): the token's role decides

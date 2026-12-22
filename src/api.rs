@@ -5,7 +5,7 @@ use crate::engine::Engine;
 use axum::{
     body::Bytes,
     extract::{Path, State as AxState},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{
         sse::{Event as SseEvent, KeepAlive, Sse},
         Html, IntoResponse, Response,
@@ -17,6 +17,7 @@ use futures_util::stream::Stream;
 use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::sync::Arc;
+use tokio::sync::broadcast::error::RecvError;
 
 pub const INDEX: &str = include_str!("../web/index.html");
 
@@ -26,11 +27,30 @@ type Hb = Arc<crate::hub::Hub>;
 /// The version of the State protocol this server speaks (spec/README.md), reported by its health checks.
 pub const PROTOCOL: &str = "0.1";
 
-fn hv<'a>(h: &'a axum::http::HeaderMap, k: &str) -> Option<&'a str> {
-    h.get(k).and_then(|v| v.to_str().ok())
+pub fn header_text<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    h.get(name).and_then(|v| v.to_str().ok())
 }
 
-async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> Response {
+/// What a call returned (spec HTTP-1).
+pub fn ok(result: Value) -> Response {
+    Json(json!({"ok": true, "result": result})).into_response()
+}
+
+/// The answer when the thread that worked on a request hit a bug.
+pub fn panicked() -> Response {
+    crate::errors::answer(StatusCode::INTERNAL_SERVER_ERROR, "panic")
+}
+
+/// Make a call on a thread that may block, and answer with what it returned.
+async fn answer(call: impl FnOnce() -> Result<Value, String> + Send + 'static) -> Response {
+    match tokio::task::spawn_blocking(call).await {
+        Ok(Ok(v)) => ok(v),
+        Ok(Err(msg)) => crate::errors::answer(StatusCode::BAD_REQUEST, msg),
+        Err(_) => panicked(),
+    }
+}
+
+async fn rpc(AxState(hub): AxState<Hb>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     // this API can start agents: refuse requests a random web page could forge
     if headers.get("x-state").is_none() {
         return crate::errors::answer(StatusCode::FORBIDDEN, "missing x-state header");
@@ -48,8 +68,8 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(bod
         return Json(json!({"ok": true, "result": hub.list()})).into_response();
     }
     // which workspace: named by the dashboard, or the repository the caller works in
-    let cwd = hv(&headers, "x-state-cwd").map(|s| s.to_string()).or_else(|| body["params"]["cwd"].as_str().map(|s| s.to_string()));
-    let ws = hv(&headers, "x-state-workspace").map(|s| s.to_string());
+    let cwd = header_text(&headers, "x-state-cwd").map(|s| s.to_string()).or_else(|| body["params"]["cwd"].as_str().map(|s| s.to_string()));
+    let ws = header_text(&headers, "x-state-workspace").map(|s| s.to_string());
     let kind = body["params"]["kind"].as_str().map(|s| s.to_string());
     let hub2 = hub.clone();
     let e = tokio::task::spawn_blocking(move || hub2.pick_for(ws.as_deref(), cwd.as_deref(), kind.as_deref())).await.unwrap_or_else(|_| hub.local.clone());
@@ -66,7 +86,7 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap, Json(bod
 /// A page in a browser: agents, hooks and the CLI send neither header, and a page can change
 /// neither. (Browsers leave the first out on plain http under a name other than localhost, and the
 /// second out of a plain GET.)
-fn from_browser(h: &axum::http::HeaderMap) -> bool {
+fn from_browser(h: &HeaderMap) -> bool {
     h.contains_key("sec-fetch-site") || h.contains_key("origin")
 }
 
@@ -89,7 +109,7 @@ fn host_of(address: &str) -> &str {
 /// server and keeps nothing back; but the request still names the page's host. So: an address, a
 /// name no web page can have (localhost, `devbox`, `host.docker.internal`), or one this daemon was
 /// given (`ours`); and from no other origin.
-fn meant_for_us(h: &axum::http::HeaderMap, ours: &[String]) -> bool {
+fn meant_for_us(h: &HeaderMap, ours: &[String]) -> bool {
     let known = |a: &str| {
         let host = host_of(a).to_ascii_lowercase();
         let private = !host.is_empty() && !host.contains('.') || host.ends_with(".localhost") || host.ends_with(".internal");
@@ -118,12 +138,12 @@ fn signed_out() -> Response {
 
 /// Whether the human is calling: the operator key in `X-State-Operator`, or the cookie
 /// `state open` gave the dashboard.
-fn is_operator(hub: &Hb, h: &axum::http::HeaderMap) -> bool {
+fn is_operator(hub: &Hb, h: &HeaderMap) -> bool {
     let key = &hub.operator_key;
-    if hv(h, "x-state-operator").map(|k| crate::localauth::same(k.trim(), key)).unwrap_or(false) {
+    if header_text(h, "x-state-operator").map(|k| crate::localauth::same(k.trim(), key)).unwrap_or(false) {
         return true;
     }
-    hv(h, "cookie").map(|c| c.split(';').filter_map(|kv| kv.trim().split_once('=')).any(|(k, v)| k == crate::localauth::COOKIE && crate::localauth::same(v, key))).unwrap_or(false)
+    header_text(h, "cookie").map(|c| c.split(';').filter_map(|kv| kv.trim().split_once('=')).any(|(k, v)| k == crate::localauth::COOKIE && crate::localauth::same(v, key))).unwrap_or(false)
 }
 
 /// A call without the operator key: what an agent may do. It cannot call the human's methods
@@ -161,8 +181,8 @@ fn agent_only(body: &mut Value) -> Result<(), String> {
 
 /// `state open` hands the dashboard the operator key in the link; the page trades it for a
 /// cookie, so the key leaves the address bar at once.
-async fn session(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap) -> Response {
-    let given = hv(&headers, "authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("");
+async fn session(AxState(hub): AxState<Hb>, headers: HeaderMap) -> Response {
+    let given = header_text(&headers, "authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("");
     if headers.get("x-state").is_none() || !crate::localauth::same(given.trim(), &hub.operator_key) {
         return crate::errors::answer(StatusCode::FORBIDDEN, "wrong key: run `state open` again");
     }
@@ -172,7 +192,7 @@ async fn session(AxState(hub): AxState<Hb>, headers: axum::http::HeaderMap) -> R
 
 /// Sign out: this browser forgets the key and the dashboard asks to sign in. The key itself
 /// stays valid for other browsers and the terminal.
-async fn end_session(headers: axum::http::HeaderMap) -> Response {
+async fn end_session(headers: HeaderMap) -> Response {
     if headers.get("x-state").is_none() {
         return crate::errors::answer(StatusCode::FORBIDDEN, "missing x-state header");
     }
@@ -181,83 +201,65 @@ async fn end_session(headers: axum::http::HeaderMap) -> Response {
 }
 
 /// The RPC dispatcher shared by the local daemon and every cloud workspace.
-pub async fn rpc_body(e: St, body: Value) -> Response {
-    let method = body.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
-    let mut params = body.get("params").cloned().unwrap_or(json!({}));
-    // long-poll: hold the request until the log moves past `since` (or the timeout), then answer
-    // with what changed. Lets a supervisor watch without polling.
-    if method == "state.wait" {
-        let since = params.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
-        let timeout = params.get("timeout_s").and_then(|v| v.as_u64()).unwrap_or(25).min(55);
-        let mut rx = e.bus.subscribe();
-        if e.version() <= since {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(timeout), async {
-                loop {
-                    match rx.recv().await {
-                        Ok(_) if e.version() > since => break,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                        _ => {}
-                    }
+pub async fn rpc_body(e: St, mut body: Value) -> Response {
+    let method = body["method"].as_str().unwrap_or("").to_string();
+    let params = body.get_mut("params").map(Value::take).unwrap_or_else(|| json!({}));
+    match method.as_str() {
+        "state.wait" => wait(e, params).await,
+        "state.snapshot" => {
+            let body = tokio::task::spawn_blocking(move || crate::view::snapshot_body(&e)).await.unwrap_or_default();
+            ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+        }
+        _ => answer(move || crate::rpc::call(&e, &method, &params)).await,
+    }
+}
+
+/// Long-poll: hold the request until the log moves past `since` (or the timeout), then answer with
+/// what changed. Lets a supervisor watch without polling.
+async fn wait(e: St, mut params: Value) -> Response {
+    let since = params["since"].as_u64().unwrap_or(0);
+    let timeout = std::time::Duration::from_secs(params["timeout_s"].as_u64().unwrap_or(25).min(55));
+    // an edge wants the events themselves, in the same answer (one round trip per step)
+    let events = params["events"] == json!(true);
+    let mut rx = e.bus.subscribe();
+    if e.version() <= since {
+        let moved = async {
+            loop {
+                match rx.recv().await {
+                    Ok(_) if e.version() > since => break,
+                    Err(RecvError::Closed) => break,
+                    _ => {}
                 }
-            })
-            .await;
-            // let a burst settle so one answer carries the whole step (an edge's replica wants
-            // the events themselves as soon as possible)
-            let settle = if params["events"] == json!(true) { 3 } else { 60 };
-            tokio::time::sleep(std::time::Duration::from_millis(settle)).await;
-        }
-        params["since"] = json!(since);
-        // edges: the events themselves, in the same answer (one round trip per step)
-        if params["events"] == json!(true) {
-            let e2 = e.clone();
-            let res = tokio::task::spawn_blocking(move || {
-                e2.wait_durable(e2.version(), 2_000);
-                crate::rpc::call(&e2, "log.after", &params)
-            })
-            .await;
-            return match res {
-                Ok(Ok(v)) => Json(json!({"ok": true, "result": v})).into_response(),
-                Ok(Err(m)) => crate::errors::answer(StatusCode::BAD_REQUEST, m),
-                Err(_) => crate::errors::answer(StatusCode::INTERNAL_SERVER_ERROR, "panic"),
-            };
-        }
-        let e2 = e.clone();
-        let res = tokio::task::spawn_blocking(move || {
-            // the version answered is one the log holds (spec LOG-10)
-            e2.wait_durable(e2.version(), 2_000);
-            let version = e2.durable_seq();
-            let changes = crate::rpc::call(&e2, "state.changes", &params)?;
-            let attention = crate::attention::queue(&e2);
-            Ok::<Value, String>(json!({"version": version, "changes": changes["changes"], "total": changes["total"], "attention": attention.len()}))
-        })
-        .await;
-        return match res {
-            Ok(Ok(v)) => Json(json!({"ok": true, "result": v})).into_response(),
-            Ok(Err(m)) => crate::errors::answer(StatusCode::BAD_REQUEST, m),
-            Err(_) => crate::errors::answer(StatusCode::INTERNAL_SERVER_ERROR, "panic"),
+            }
         };
+        let _ = tokio::time::timeout(timeout, moved).await;
+        // let a burst settle so one answer carries the whole step (an edge's replica wants it as
+        // soon as possible)
+        tokio::time::sleep(std::time::Duration::from_millis(if events { 3 } else { 60 })).await;
     }
-    if method == "state.snapshot" {
-        let body = tokio::task::spawn_blocking(move || crate::view::snapshot_body(&e)).await.unwrap_or_default();
-        return ([(header::CONTENT_TYPE, "application/json")], body).into_response();
-    }
-    let res = tokio::task::spawn_blocking(move || crate::rpc::call(&e, &method, &params)).await;
-    match res {
-        Ok(Ok(v)) => Json(json!({"ok": true, "result": v})).into_response(),
-        Ok(Err(msg)) => crate::errors::answer(StatusCode::BAD_REQUEST, msg),
-        Err(_) => crate::errors::answer(StatusCode::INTERNAL_SERVER_ERROR, "panic"),
-    }
+    params["since"] = json!(since);
+    answer(move || {
+        // the version answered is one the log holds (spec LOG-10)
+        e.wait_durable(e.version(), 2_000);
+        if events {
+            return crate::rpc::call(&e, "log.after", &params);
+        }
+        let version = e.durable_seq();
+        let changes = crate::rpc::call(&e, "state.changes", &params)?;
+        Ok(json!({"version": version, "changes": changes["changes"], "total": changes["total"], "attention": crate::attention::queue(&e).len()}))
+    })
+    .await
 }
 
 /// Whether a hook call may come from this request. Hook clients (`state-hook`, `state hook`)
 /// send JSON; a web page can't: a cross-site POST without a CORS preflight may only be
 /// `text/plain`, a form or multipart, and a browser marks its requests with `Sec-Fetch-Site`.
-fn hook_allowed(h: &axum::http::HeaderMap) -> bool {
-    let json = hv(h, "content-type").map(|t| t.trim().to_ascii_lowercase().starts_with("application/json")).unwrap_or(false);
+fn hook_allowed(h: &HeaderMap) -> bool {
+    let json = header_text(h, "content-type").map(|t| t.trim().to_ascii_lowercase().starts_with("application/json")).unwrap_or(false);
     json && !from_browser(h)
 }
 
-async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, headers: axum::http::HeaderMap, body: Bytes) -> Response {
+async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
     if !hook_allowed(&headers) {
         return crate::errors::answer(StatusCode::FORBIDDEN, "hooks are JSON from a hook client");
     }
@@ -265,7 +267,7 @@ async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, headers: axum
     if !crate::callers::is_kind(&kind) {
         return crate::errors::answer(StatusCode::BAD_REQUEST, "unknown agent kind");
     }
-    let process = hv(&headers, "x-state-process").map(|s| s.to_string());
+    let process = header_text(&headers, "x-state-process").map(|s| s.to_string());
     let out = tokio::task::spawn_blocking(move || {
         let e = hub.for_hook(&body);
         if let (Some(p), Some(s)) = (process, crate::hooks::session_of(&kind, &body)) {
@@ -280,7 +282,7 @@ async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, headers: axum
     ([(header::CONTENT_TYPE, "application/json")], out).into_response()
 }
 
-async fn stream(AxState(hub): AxState<Hb>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>, headers: axum::http::HeaderMap) -> Response {
+async fn stream(AxState(hub): AxState<Hb>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>, headers: HeaderMap) -> Response {
     if from_browser(&headers) && !is_operator(&hub, &headers) {
         return signed_out();
     }
@@ -301,7 +303,7 @@ pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
                     }
                     return Some((Ok(SseEvent::default().data(msg)), (rx, e)));
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(RecvError::Lagged(_)) => continue,
                 Err(_) => return None,
             }
         }
@@ -329,6 +331,7 @@ pub fn router(hub: Hb) -> Router {
 
 #[cfg(test)]
 mod tests {
+    use axum::http::HeaderMap;
     use serde_json::json;
 
     /// Without the operator key, a call can't skip the lock check (`force`) or act in
@@ -381,7 +384,7 @@ mod tests {
         let key = format!("op_{}", "k".repeat(40));
         let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&dir).unwrap(), spaces: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: key.clone() });
         let call = |browser: bool, cookie: Option<String>, method: &str| {
-            let mut h = axum::http::HeaderMap::new();
+            let mut h = HeaderMap::new();
             h.insert("x-state", "1".parse().unwrap());
             if browser {
                 h.insert("sec-fetch-site", "same-origin".parse().unwrap());
@@ -404,7 +407,7 @@ mod tests {
 
     #[tokio::test]
     async fn signing_out_clears_the_dashboards_cookie() {
-        let mut h = axum::http::HeaderMap::new();
+        let mut h = HeaderMap::new();
         assert_eq!(super::end_session(h.clone()).await.status(), 403, "a web page cannot sign the human out");
         h.insert("x-state", "1".parse().unwrap());
         let r = super::end_session(h).await;

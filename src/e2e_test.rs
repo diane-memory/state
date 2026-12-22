@@ -658,7 +658,7 @@ fn in_a_shared_workspace_agents_belong_to_people_and_only_owners_stop_them() {
     // one agent on each machine
     for (kind, sid, who) in [("claude", "s-a", &artem), ("codex", "s-d", &dana)] {
         crate::hooks::handle(&e, kind, json!({"hook_event_name": "SessionStart", "session_id": sid, "cwd": "/tmp"}).to_string().as_bytes());
-        c.own(&e, who, &crate::hooks::agent_id(kind, sid));
+        c.own(&e, who, [crate::hooks::agent_id(kind, sid)]);
     }
     let a = crate::hooks::agent_id("claude", "s-a");
     let d = crate::hooks::agent_id("codex", "s-d");
