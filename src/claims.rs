@@ -5,8 +5,9 @@ use crate::callers::{caller, session_agent};
 use crate::engine::{bare, Engine};
 use crate::locktable::{admits, held, keeps_out, Held};
 use crate::model::*;
+use crate::params::{list, ps, res_list, R};
 use crate::reactor::is_operator;
-use crate::rpc::{list, pending_text, ps, res_list, R};
+use crate::rpc::pending_text;
 use serde_json::{json, Value};
 use std::sync::Arc;
 

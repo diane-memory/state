@@ -1,10 +1,11 @@
 //! The shared task list: `task.*`. Who may change a task is decided in `tasks` (proved); here is
 //! what a task says, and what the next agent to take it is told.
 
+use crate::callers::caller;
 use crate::engine::Engine;
 use crate::model::*;
+use crate::params::{list, ps, req, res_list, R};
 use crate::reactor::is_operator;
-use crate::rpc::{caller, list, ps, req, res_list, R};
 use crate::tasks::{allows, Asked};
 use crate::words::{line, quote, quote_to};
 use serde_json::{json, Value};

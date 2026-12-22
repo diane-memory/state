@@ -3,8 +3,9 @@
 //! folder is on.
 
 use crate::engine::{bare, Engine};
+use crate::params::{about, ps, req, R};
 use crate::replies::{arr, by_cause, rows, str};
-use crate::rpc::{about, dashboard_url, ps, req, resolve_agents, R};
+use crate::rpc::{dashboard_url, resolve_agents};
 use crate::words::{name, quote};
 use serde_json::{json, Value};
 use std::sync::Arc;

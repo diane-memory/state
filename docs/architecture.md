@@ -70,7 +70,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `broken.rs` | which commit does not build or pass its tests, from runs in folders with nothing uncommitted: who is told, who is on it, where it passed again |
 | `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
-| `rpc.rs` | internal API shared by HTTP, MCP, and CLI |
+| `rpc.rs`, `params.rs` | internal API shared by HTTP, MCP, and CLI: the table of methods; what a call carries, and the files and ids it names |
 | `claims.rs` | taking and giving back claims (`claim.*`); `locktable.rs` decides what keeps whom out |
 | `history.rs` | what happened, told in sentences: one event as a line, the changes since a version, the activity list, a search in it |
 | `branches.rs` | a branch for the people who look after it (`branch.*`): is it safe to merge, its commits, what is not committed; and the first look at a repository (`repo.scan`) |

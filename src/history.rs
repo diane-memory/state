@@ -4,9 +4,10 @@
 use crate::callers::caller;
 use crate::engine::{short, Engine};
 use crate::model::*;
+use crate::params::{about, ps, R};
 use crate::reactor::{because, clip, is_operator, summarize_diff};
 use crate::replies::{gathered, rows, some};
-use crate::rpc::{about, dashboard_url, one_agent, ps, R};
+use crate::rpc::{dashboard_url, one_agent};
 use crate::words::{line, name, quote, quote_to};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};

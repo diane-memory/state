@@ -74,6 +74,7 @@ mod memory;
 mod model;
 mod observe;
 mod overlap;
+mod params;
 mod persist;
 mod premerge;
 mod process;

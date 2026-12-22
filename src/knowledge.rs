@@ -1,11 +1,12 @@
 //! Decisions and notes as agents use them: recording one, finding them again, and hearing of
 //! those the others wrote. What makes two of them the same, and the search, are in `memory.rs`.
 
+use crate::callers::caller;
 use crate::engine::{bare, Engine};
 use crate::memory;
 use crate::model::*;
+use crate::params::{list, ps, req, res_list, R};
 use crate::reactor::{clip, colleagues, is_operator};
-use crate::rpc::{caller, list, ps, req, res_list, R};
 use crate::words::quote;
 use serde_json::{json, Value};
 use std::collections::HashMap;
