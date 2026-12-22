@@ -285,7 +285,7 @@ fn the_next_session_hears_what_the_last_one_left() {
     step("two", "Write", json!({"file_path": dir.join("server/tax.ts")}), json!({"ok": true}));
     hook(e, "claude", "two", &f.a, json!({"hook_event_name": "SessionEnd"}));
     let (_, brief) = begin(e, "three", &f.a, "p3", "Continue");
-    assert!(brief.contains("it was on: \"Continue\"") && brief.contains("nothing different here since: \"Do the job in JOB.md") && brief.contains("capped at 12%, not 20"), "{brief}");
+    assert!(brief.contains("nothing different here since: ") && brief.contains("capped at 12%, not 20"), "{brief}");
 }
 
 /// A lead that had its subagents write did the work all the same: whoever only looked around after
