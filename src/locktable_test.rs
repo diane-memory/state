@@ -74,8 +74,7 @@ fn statement_admits(s: &State, agent: &str, resource: &str, mode: &str, now: i64
 
 #[test]
 fn states_table_keeps_the_invariant() {
-    let dir = std::env::temp_dir().join(format!("state-locktable-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("locktable");
     let engine = crate::engine::Engine::open(&dir).unwrap();
     // two sessions of one kind, a subagent of the first, the same session id under another kind,
     // the human and the supervisor (who are no agents), and an agent State hasn't seen
@@ -108,7 +107,9 @@ fn states_table_keeps_the_invariant() {
     let mut now: i64 = 1_900_000_000_000;
     let (mut granted, mut refused, mut advisory, mut renewed, mut not_revived) = (0, 0, 0, 0, 0);
     let (mut frozen_over, mut written_in, mut turned_away, mut loaded) = (0, 0, 0, 0);
-    for step in 0..4000 {
+    // (all of them take 10 s in a debug build; CI tests a release build)
+    let steps = if cfg!(debug_assertions) { 800 } else { 4000 };
+    for step in 0..steps {
         now += rand(90_000) as i64;
         crate::model::TEST_NOW.with(|c| c.set(Some(now)));
         match rand(10) {
@@ -201,9 +202,8 @@ fn states_table_keeps_the_invariant() {
         });
     }
     crate::model::TEST_NOW.with(|c| c.set(None));
-    assert!(granted > 1000 && refused > 300 && advisory > 100 && renewed > 50 && not_revived > 20, "granted {granted}, refused {refused}, advisory {advisory}, renewed {renewed}, not revived {not_revived}");
-    assert!(frozen_over > 20 && written_in > 100 && turned_away > 50 && loaded == 400, "frozen over {frozen_over}, written in {written_in}, turned away {turned_away}, loaded {loaded}");
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(granted > steps / 4 && refused > steps / 14 && advisory > steps / 40 && renewed > steps / 80 && not_revived > steps / 200, "granted {granted}, refused {refused}, advisory {advisory}, renewed {renewed}, not revived {not_revived}");
+    assert!(frozen_over > steps / 200 && written_in > steps / 40 && turned_away > steps / 80 && loaded == steps / 10, "frozen over {frozen_over}, written in {written_in}, turned away {turned_away}, loaded {loaded}");
 }
 
 /// A snapshot whose lock table State's steps could not have built is not taken: two sessions on
@@ -211,8 +211,7 @@ fn states_table_keeps_the_invariant() {
 /// the start, through the steps; the table it builds is taken from a snapshot as it is.
 #[test]
 fn a_table_the_steps_could_not_build_is_not_taken() {
-    let dir = std::env::temp_dir().join(format!("state-loads-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("loads");
     let now: i64 = 1_900_000_000_000;
     crate::model::TEST_NOW.with(|c| c.set(Some(now)));
     let engine = crate::engine::Engine::open(&dir).unwrap();
@@ -255,7 +254,6 @@ fn a_table_the_steps_could_not_build_is_not_taken() {
     let again = crate::engine::Engine::open(&dir).unwrap();
     assert_eq!(again.read(|s| s.claims.keys().cloned().collect::<Vec<_>>()), vec![first], "the log, folded from its start");
     crate::model::TEST_NOW.with(|c| c.set(None));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Every place State reads a state from a snapshot (the store on start, an edge from the cloud)

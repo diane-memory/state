@@ -48,8 +48,7 @@ fn statement(e: &Engine, ev: &Event) -> bool {
 /// edge of `m1` starts a CLI for exactly those the statement names.
 #[test]
 fn an_edge_starts_a_cli_only_on_a_persons_request() {
-    let dir = std::env::temp_dir().join(format!("state-wakes-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("wakes");
     let e = Engine::open(&dir).unwrap();
     for (id, cwd) in [("claude-a", "m1:/r"), ("codex-b", "m1:/r/b"), ("claude-c", "m2:/r"), ("claude-d", "/r"), ("claude-e", "m10:/r")] {
         e.commit(id, None, vec![Body::AgentSeen { agent: id.into(), kind: "claude".into(), name: id.into(), session: id.into(), cwd: cwd.into(), repo: None, worktree: None, branch: None }]).unwrap();
@@ -91,7 +90,6 @@ fn an_edge_starts_a_cli_only_on_a_persons_request() {
     // and an edge can't push one: a request is the cloud's to record, from an operator's call
     let req = Body::WakeRequested(crate::wakes::Request { agent: "claude-a".into(), by: crate::wakes::Operator::check("human").unwrap(), text: "go".into() });
     assert!(!crate::edge::admitted(&e, "m1:", &mut Default::default(), &req));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The types: a request names an `Operator`, and so does every start of a CLI (`wake::wake`). An
@@ -122,8 +120,7 @@ fn a_request_and_a_start_name_an_operator_by_type() {
 /// else is refused and writes nothing; in the cloud, one that isn't writes one request.
 #[test]
 fn agent_wake_asks_for_an_operator() {
-    let dir = std::env::temp_dir().join(format!("state-wake-call-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("wake-call");
     let e = Engine::open_cfg(&dir, &crate::store::StoreCfg::Sqlite, true).unwrap();
     e.commit("claude-a", None, vec![Body::AgentSeen { agent: "claude-a".into(), kind: "claude".into(), name: "a".into(), session: "s".into(), cwd: "m1:/r".into(), repo: None, worktree: None, branch: None }]).unwrap();
     for by in ["claude-a", "humane", "Human", "supervisr"] {
@@ -136,7 +133,6 @@ fn agent_wake_asks_for_an_operator() {
     let mut log = crate::store::Log::open_cfg(&dir, &crate::store::StoreCfg::Sqlite).unwrap();
     let new: Vec<Event> = log.events_after(before, 100).unwrap();
     assert!(matches!(&new[..], [Event { body: Body::WakeRequested(r), actor, .. }] if r.by.as_str() == "human Ada" && actor == "human Ada" && r.agent == "claude-a"), "{new:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What starts an agent's CLI is `wake::wake`, and State calls it in two places only: `agent.wake`,

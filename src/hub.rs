@@ -306,8 +306,7 @@ mod tests {
     /// shares it under the name it had goes on sharing it.
     #[test]
     fn a_clone_is_the_same_project_however_it_was_cloned() {
-        let d = std::env::temp_dir().join(format!("state-hub-forms-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::scratch::dir("hub-forms");
         let clone = |name: &str, remote: &str, url: &str| {
             let at = d.join(name);
             std::fs::create_dir_all(&at).unwrap();
@@ -330,6 +329,5 @@ mod tests {
         assert_eq!(c.workspace_for(Some(&c.project(&short))), Some("https://s/w/team"));
         c.share(Some("https://s/w/team"), d.join("b0").to_str().unwrap(), false);
         assert_eq!(c.projects.keys().collect::<Vec<_>>(), vec![&short.repo], "listed once, under its name now");
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

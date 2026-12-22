@@ -114,8 +114,7 @@ fn should_hear(a: &str, w: &Work, family: impl Fn(&str) -> String, author: &str,
 
 #[test]
 fn state_tells_exactly_whom_the_statement_says() {
-    let dir = std::env::temp_dir().join(format!("state-routing-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("routing");
     let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut rand = |n: u64| {
         seed ^= seed << 13;
@@ -247,7 +246,6 @@ fn state_tells_exactly_whom_the_statement_says() {
         }
     }
     assert!(told_total > 300 && checked > 1500 && told_late > 10, "told {told_total} of {checked} at the change, {told_late} later");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A change to a file reaches whoever reads it, plans to change it, claims it, or edits it in
@@ -255,8 +253,7 @@ fn state_tells_exactly_whom_the_statement_says() {
 /// author's own subagents.
 #[test]
 fn a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family() {
-    let dir = std::env::temp_dir().join(format!("state-routing-file-links-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("routing-file-links");
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let res = "file:/r/server/auth.ts".to_string();
     let mut id = |kind: &str, session: &str, worktree: &str| {
@@ -285,7 +282,6 @@ fn a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family() {
     for (who, says) in [(&claimer, "You claimed this file"), (&editor, "You edit this file too")] {
         assert!(texts.iter().any(|t| t.starts_with(who.as_str()) && t.contains(says)), "{who}: {texts:#?}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `tells` compares session families as strings: `State::family_key` is equal for two agents
@@ -371,8 +367,7 @@ fn an_id_keeps_what_it_kept() {
 /// it a migration that family held. Now it is a family of its own.
 #[test]
 fn a_nul_in_a_kind_makes_no_one_family() {
-    let dir = std::env::temp_dir().join(format!("state-family-nul-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("family-nul");
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let mut ids = Vec::new();
     for (kind, session) in [("claude", "x\0y"), ("claude\0x", "y")] {
@@ -391,15 +386,13 @@ fn a_nul_in_a_kind_makes_no_one_family() {
     }
     assert_eq!(denied, [false, true], "the second family is kept out of the first's migration");
     assert_eq!(engine.read(|s| s.claims.len()), 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// One rule for what links an agent to a change. A read or an edit counts for two hours; a claim
 /// while it lives (not once its lease ran out, though the tick hasn't freed it yet); a stated plan until it is replaced or its session goes quiet (idle).
 #[test]
 fn a_claim_that_ran_out_or_a_quiet_plan_links_no_one() {
-    let dir = std::env::temp_dir().join(format!("state-routing-time-rule-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("routing-time-rule");
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let res = "file:/r/server/auth.ts".to_string();
     let dep = "file:/r/web/login.tsx".to_string();
@@ -423,6 +416,5 @@ fn a_claim_that_ran_out_or_a_quiet_plan_links_no_one() {
     engine.commit(&author, None, vec![Body::ContractChanged { agent: Some(author.clone()), resource: res.clone(), worktree: None, removed: vec!["export function login(user)".into()], added: new.clone(), contract: Some(new.join(";")), exports: new }]).unwrap();
     let told: BTreeSet<String> = engine.read(|s| s.contract_changes[&res].notified.clone());
     assert_eq!(told, [holds.clone(), planning.clone()].into_iter().collect::<BTreeSet<_>>(), "ran out {ran_out}, quiet {quiet}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 

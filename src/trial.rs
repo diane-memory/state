@@ -471,8 +471,7 @@ mod tests {
     /// Both ways to merge say the same (with git before 2.38 there is only the second one).
     #[test]
     fn an_older_git_merges_the_same() {
-        let repo = std::env::temp_dir().join(format!("state-trial-old-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&repo);
+        let repo = crate::scratch::dir("trial-old");
         std::fs::create_dir_all(repo.join("lib")).unwrap();
         let write = |f: &str, t: &str| std::fs::write(repo.join(f), t).unwrap();
         let ten: String = (1..=10).map(|i| format!("line {i}\n")).collect();
@@ -508,13 +507,11 @@ mod tests {
             assert!(way(&g, "main", "stranger").is_err());
         }
         drop(g);
-        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]
     fn finds_the_order_the_collisions_and_what_is_already_there() {
-        let tmp = std::env::temp_dir().join(format!("state-trial-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = crate::scratch::dir("trial");
         let repo = tmp.join("shop");
         std::fs::create_dir_all(&repo).unwrap();
         let write = |d: &Path, f: &str, t: &str| std::fs::write(d.join(f), t).unwrap();

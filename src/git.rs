@@ -1366,9 +1366,7 @@ mod tests {
     /// walks the whole history for it, is asked once.
     #[test]
     fn the_id_from_before_costs_one_walk_of_the_history() {
-        let d = std::env::temp_dir().join(format!("state-git-former-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::scratch::dir("git-former");
         for a in [&["init", "-q"][..], &["remote", "add", "github", "git@github.com:me/other.git"], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init", "--allow-empty"]] {
             assert!(std::process::Command::new("git").arg("-C").arg(&d).args(a).status().unwrap().success());
         }
@@ -1376,7 +1374,6 @@ mod tests {
         let first = super::former_id(&i);
         std::fs::remove_dir_all(d.join(".git/objects")).unwrap();
         assert!(first.is_some() && super::former_id(&i) == first);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// What one machine's ssh or git makes of a name everybody writes does not split the team.

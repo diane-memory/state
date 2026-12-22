@@ -20,8 +20,7 @@ pub(crate) struct Fixture {
 }
 
 pub(crate) fn fixture(name: &str) -> Fixture {
-    let tmp = std::env::temp_dir().join(format!("state-e2e-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir(&format!("e2e-{name}"));
     let repo = tmp.join("shop");
     std::fs::create_dir_all(repo.join("server")).unwrap();
     std::fs::create_dir_all(repo.join("web/src")).unwrap();
@@ -299,7 +298,7 @@ fn leftovers_of_stopped_work_are_one_line() {
 fn postgres_log_round_trip() {
     let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
     let ws = format!("test-{}", crate::model::now_ms());
-    let dir = std::env::temp_dir().join(format!("state-pg-{ws}"));
+    let dir = crate::scratch::dir("pg");
     let cfg = crate::store::StoreCfg::Postgres { url: url.clone(), workspace: ws.clone() };
     let engine = crate::engine::Engine::open_cfg(&dir, &cfg, true).unwrap();
     crate::rpc::call(&engine, "task.create", &json!({"agent": "human", "title": "one"})).unwrap();
@@ -322,10 +321,10 @@ fn postgres_second_server_fences_the_first() {
     let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
     let ws = format!("fence-{}", crate::model::now_ms());
     let cfg = crate::store::StoreCfg::Postgres { url, workspace: ws.clone() };
-    let a = crate::engine::Engine::open_cfg(&std::env::temp_dir().join(format!("{ws}-a")), &cfg, true).unwrap();
+    let a = crate::engine::Engine::open_cfg(&crate::scratch::dir("pg-a"), &cfg, true).unwrap();
     crate::rpc::call(&a, "task.create", &json!({"agent": "human", "title": "before"})).unwrap();
     // a deploy overlap: a second server takes the workspace
-    let b = crate::engine::Engine::open_cfg(&std::env::temp_dir().join(format!("{ws}-b")), &cfg, true).unwrap();
+    let b = crate::engine::Engine::open_cfg(&crate::scratch::dir("pg-b"), &cfg, true).unwrap();
     assert_eq!(b.read(|s| s.tasks.len()), 1, "the new owner sees what the old one wrote");
     // the old owner can no longer get anything durable...
     let r = crate::rpc::call(&a, "task.create", &json!({"agent": "human", "title": "stale writer"}));
@@ -341,10 +340,7 @@ fn wrong_notes_are_archived_and_leave_search() {
     let call = |m: &str, p: serde_json::Value| crate::rpc::call(&f.engine, m, &p).unwrap();
     let id = call("memory.remember", json!({"agent": "claude-x", "title": "Payments retry three times", "body": "The billing worker retries a failed charge three times with backoff.", "kind": "fact"}))["id"].as_str().unwrap().to_string();
     call("memory.status", json!({"agent": "human", "id": id, "status": "invalid", "reason": "wrong"}));
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    std::env::set_var("STATE_ARCHIVE_INVALID_DAYS", "0");
-    f.engine.tick();
-    std::env::remove_var("STATE_ARCHIVE_INVALID_DAYS");
+    f.engine.tick_at(crate::model::now_ms() + 15 * 24 * 3_600_000);
     assert_eq!(f.engine.read(|s| s.memories[&id].status.clone()), "archived");
     let hits = call("memory.recall", json!({"query": "billing retries charge"}));
     assert!(hits["memories"].as_array().unwrap().iter().all(|m| m["id"] != json!(id)), "archived note must not be recalled");
@@ -615,8 +611,7 @@ fn agents_are_nudged_to_record_decisions_they_did_not() {
 
 #[test]
 fn in_a_shared_workspace_agents_belong_to_people_and_only_owners_stop_them() {
-    let tmp = std::env::temp_dir().join(format!("state-e2e-owners-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir("e2e-owners");
     let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
     let (ws, admin) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
     let person = |uid: &str, name: &str| crate::auth::Person { uid: uid.into(), email: format!("{uid}@x"), name: name.into() };
@@ -653,7 +648,6 @@ fn in_a_shared_workspace_agents_belong_to_people_and_only_owners_stop_them() {
     // notes still go to anyone
     let mut p = json!({"to": d, "text": "careful with auth.ts"});
     assert!(c.authorize(&e, &ws, &artem, "note.send", &mut p).is_ok());
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
@@ -738,8 +732,7 @@ fn quieter_coordination_and_mcp_sessions_that_end() {
 #[test]
 fn review_fixes_hold() {
     // two machines called "laptop" never share an identity
-    let tmp = std::env::temp_dir().join(format!("state-e2e-names-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir("e2e-names");
     let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
     let mut acc = c.accounts.lock().unwrap();
     let (ws, _) = acc.create_workspace("team").unwrap();
@@ -749,7 +742,6 @@ fn review_fixes_hold() {
     assert_eq!(na, "laptop");
     assert_ne!(na, nb, "the second laptop gets its own name");
     drop(acc);
-    let _ = std::fs::remove_dir_all(&tmp);
 
     // a goal never reads files outside the agent's folder
     let f = fixture("review");
@@ -900,8 +892,7 @@ fn warn_mode_lets_the_edit_through() {
 
 #[test]
 fn tokens_can_be_revoked_and_expire() {
-    let dir = std::env::temp_dir().join(format!("state-tokens-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("tokens");
     let mut acc = crate::cloud::Accounts::open(&dir, None).unwrap();
     let (ws, admin) = acc.create_workspace("team").unwrap();
     let laptop = acc.create_token(&ws, "laptop", "agent").unwrap();
@@ -1174,8 +1165,7 @@ fn a_task_assigned_by_label_belongs_to_that_agent() {
 
 #[test]
 fn clones_of_one_branch_are_told_to_pull_not_to_negotiate() {
-    let tmp = std::env::temp_dir().join(format!("state-e2e-trunk-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir("e2e-trunk");
     let seed = tmp.join("seed");
     std::fs::create_dir_all(seed.join("src")).unwrap();
     std::fs::write(seed.join("src/api.js"), "export function a() {}\nexport function b() {}\n").unwrap();
@@ -1680,8 +1670,7 @@ fn a_token_works_by_one_rule() {
 /// a revoked, an expired, an idle and an unknown token.
 #[test]
 fn check_and_token_is_dead_agree() {
-    let dir = std::env::temp_dir().join(format!("state-token-rule-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("token-rule");
     let mut acc = crate::cloud::Accounts::open(&dir, None).unwrap();
     let (ws, _) = acc.create_workspace("team").unwrap();
     let fresh = acc.create_token(&ws, "fresh", "agent").unwrap();
@@ -1701,7 +1690,6 @@ fn check_and_token_is_dead_agree() {
         assert_eq!(acc.token_is_dead(&ws, name), !works, "{name}: token_is_dead");
     }
     assert!(!acc.token_is_dead(&ws, "never-made"), "a name no token has is not dead");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Several sessions of one agent in one folder: a tool call belongs to the session whose hooks run

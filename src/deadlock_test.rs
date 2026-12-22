@@ -110,8 +110,7 @@ fn told_are_exactly_those_in_a_cycle_with_the_new_wait() {
 /// three are told, once, and the fourth isn't.
 #[test]
 fn a_cycle_of_three_is_told_and_a_bystander_is_not() {
-    let dir = std::env::temp_dir().join(format!("state-deadlock-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("deadlock");
     let e = Engine::open(&dir).unwrap();
     let agents = ["claude-a", "claude-b", "claude-c", "claude-d"];
     for (i, id) in agents.iter().enumerate() {
@@ -131,5 +130,4 @@ fn a_cycle_of_three_is_told_and_a_bystander_is_not() {
     assert_eq!(t, ["claude-a", "claude-b", "claude-c"]);
     wait("claude-c", 0); // c asks again: nobody is told twice
     assert_eq!(told().len(), 3);
-    let _ = std::fs::remove_dir_all(&dir);
 }

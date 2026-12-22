@@ -18,8 +18,7 @@ fn git(dir: &str, args: &[&str]) {
 
 /// A repository on main with worktrees `w1` and `w2` on branches of the same names.
 fn shop(name: &str) -> Shop {
-    let tmp = std::env::temp_dir().join(format!("state-overlap-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir(&format!("overlap-{name}"));
     std::fs::create_dir_all(tmp.join("shop/src")).unwrap();
     let tmp = std::fs::canonicalize(&tmp).unwrap();
     let repo = tmp.join("shop").to_string_lossy().to_string();
@@ -72,12 +71,6 @@ impl Shop {
     fn pending(&self, sid: &str) -> Vec<String> {
         let me = crate::hooks::agent_id("codex", sid);
         self.engine.read(|s| s.pending_for(&me).iter().map(|n| n.text.clone()).collect())
-    }
-}
-
-impl Drop for Shop {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.tmp);
     }
 }
 

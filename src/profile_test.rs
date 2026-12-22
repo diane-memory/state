@@ -31,9 +31,8 @@ fn react_by_kind(events: &[Event], idx: &crate::index::Index) -> (Duration, Vec<
 }
 
 /// The stress workload: `rounds` rounds through the engine; returns its log.
-fn stress(rounds: usize) -> (Vec<Event>, std::sync::Arc<crate::engine::Engine>, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("state-reactor-profile-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn stress(rounds: usize) -> (Vec<Event>, std::sync::Arc<crate::engine::Engine>) {
+    let dir = crate::scratch::dir("reactor-profile");
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut rand = |n: u64| {
@@ -82,7 +81,7 @@ fn stress(rounds: usize) -> (Vec<Event>, std::sync::Arc<crate::engine::Engine>, 
     }
     let mut log = crate::store::Log::open_cfg(&dir, &crate::store::StoreCfg::Sqlite).unwrap();
     let events = log.events_after(0, 10_000_000).unwrap();
-    (events, engine, dir)
+    (events, engine)
 }
 
 #[test]
@@ -102,7 +101,7 @@ fn reactor_profile() {
     }
     let rounds = std::env::var("ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
     let t = Instant::now();
-    let (events, engine, dir) = stress(rounds);
+    let (events, engine) = stress(rounds);
     let live = t.elapsed();
     let (claims, conflicts) = engine.read(|s| (s.claims.len(), s.conflicts.len()));
     let idx = engine.index.read().unwrap();
@@ -115,5 +114,4 @@ fn reactor_profile() {
     println!("stress {rounds} rounds: {} events, {claims} claims, {conflicts} conflicts; live run {live:?}, reactor {total:?}; slowest {top:?}", events.len());
     drop(idx);
     drop(engine);
-    let _ = std::fs::remove_dir_all(&dir);
 }

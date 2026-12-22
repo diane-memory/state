@@ -1626,8 +1626,7 @@ mod tests {
 
     /// Write `files` under a fresh temp folder named for the test.
     fn temp_repo(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("state-index-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::scratch::dir(&format!("index-{name}"));
         for (rel, text) in files {
             let p = root.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1700,7 +1699,6 @@ export const Page = () => null;
         let js = Configs::new(&root);
         let exists = |r: &str| root.join(r).is_file();
         assert_eq!(analyze_regex("apps/web/src/app/page.tsx", page, &exists, Some(&js)).imports, want);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1719,7 +1717,6 @@ export const Page = () => null;
         );
         let f = analyze_path(&root, "src/a.ts").unwrap();
         assert_eq!(f.imports, ["src/b.ts", "src/c.ts"].map(String::from).into());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1814,7 +1811,6 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
     fn uses(name: &str, files: &[(&str, &str)], rel: &str) -> Vec<String> {
         let root = temp_repo(name, files);
         let f = analyze_path(&root, rel).unwrap();
-        let _ = std::fs::remove_dir_all(&root);
         assert!(f.imports.iter().eq(f.uses.keys()), "{f:?}");
         f.uses.iter().map(|(p, n)| format!("{p}: {}", n.iter().cloned().collect::<Vec<_>>().join(" "))).collect()
     }
@@ -1866,7 +1862,6 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         for (rel, _) in files {
             idx.put(file_res("shop", rel), "/w", Arc::new(analyze_path(&root, rel).unwrap()));
         }
-        let _ = std::fs::remove_dir_all(&root);
         idx
     }
 

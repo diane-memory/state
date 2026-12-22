@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "../src/scratch.rs"]
+mod scratch;
+
 struct Run(Child);
 
 impl Run {
@@ -48,11 +51,8 @@ fn post(url: &str, token: &str, body: Value) -> String {
 }
 
 fn folder(name: &str) -> (PathBuf, u16) {
-    let d = std::env::temp_dir().join(format!("state-team-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    (std::fs::canonicalize(d).unwrap(), port)
+    let d = scratch::dir(&format!("team-{name}"));
+    (std::fs::canonicalize(d).unwrap(), scratch::port())
 }
 
 #[test]
@@ -85,7 +85,4 @@ fn a_machine_that_starts_without_the_server_keeps_the_teams_freezes() {
     server.stop();
     let _daemon = serve(&home, port, &["serve"]);
     assert!(hook("PreToolUse").contains("release day"), "the freeze is gone after a restart without the server");
-    for d in [cloud, home] {
-        let _ = std::fs::remove_dir_all(d);
-    }
 }

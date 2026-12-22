@@ -107,8 +107,7 @@ pub fn reaches_for_key(cmd: &str) -> Option<String> {
 mod tests {
     #[test]
     fn the_key_is_private_and_guarded() {
-        let dir = std::env::temp_dir().join(format!("state-opkey-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::scratch::dir("opkey");
         let a = super::load_or_create(&dir);
         assert!(a.starts_with("op_") && a.len() > 40);
         assert_eq!(super::load_or_create(&dir), a, "made once");

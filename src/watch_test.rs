@@ -21,8 +21,7 @@ fn repo(name: &str) -> (PathBuf, Arc<Engine>) {
 
 /// The same with nobody in it yet.
 fn empty(name: &str) -> (PathBuf, Arc<Engine>) {
-    let tmp = std::env::temp_dir().join(format!("state-watch-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir(&format!("watch-{name}"));
     std::fs::create_dir_all(tmp.join("shop/src")).unwrap();
     let dir = std::fs::canonicalize(tmp.join("shop")).unwrap();
     std::fs::write(dir.join("src/a.ts"), "export const a = 1;\n").unwrap();
@@ -224,8 +223,7 @@ fn a_worktree_that_may_come_back_stays_for_a_day() {
 
 #[test]
 fn an_edge_speaks_only_of_its_own_worktrees() {
-    let tmp = std::env::temp_dir().join(format!("state-watch-edge-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir("watch-edge");
     let engine = Engine::open_edge(&tmp, "lap").unwrap();
     let row = |path: &str| crate::model::Body::WorktreeState { wt: crate::model::Worktree { path: path.into(), repo: "shop~1".into(), ahead: 1, updated: crate::model::now_ms(), ..Default::default() } };
     engine.commit("git", None, vec![row("lap:/nowhere/a"), row("desk:/nowhere/a"), row("lap:/nowhere/b")]).unwrap();

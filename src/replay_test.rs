@@ -72,8 +72,7 @@ fn fold(events: &[crate::model::Event], from: State) -> State {
 
 #[test]
 fn every_way_of_rebuilding_the_state_gives_the_same_state() {
-    let dir = std::env::temp_dir().join(format!("state-replay-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("replay");
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let mut seed: u64 = 0x5851_f42d_4c95_7f2d;
     let mut rand = |n: u64| {
@@ -162,7 +161,6 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
     // a second engine opened on the same log
     let again = crate::engine::Engine::open(&dir).unwrap();
     assert!(again.read(state_json) == live, "a reopened engine differs");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An event the log holds but can no longer read (a damaged row, or one written before
@@ -170,8 +168,7 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
 /// it, and the count reaches the dashboard's metrics (and the health check, from the same field).
 #[test]
 fn a_skipped_event_is_counted_and_shown() {
-    let dir = std::env::temp_dir().join(format!("state-skipped-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("skipped");
     {
         let engine = crate::engine::Engine::open(&dir).unwrap();
         for k in 0..5 {
@@ -187,7 +184,6 @@ fn a_skipped_event_is_counted_and_shown() {
     assert_eq!(engine.skipped, 1, "the unreadable event is counted");
     assert_eq!(engine.read(|s| s.tasks.len()), 4, "and its effect is missing");
     assert_eq!(crate::view::metrics(&engine)["skipped_on_start"], 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The recorded logs in `testdata/replay`, one folder per vintage, named by the version of the
@@ -296,8 +292,7 @@ fn record_the_replay_log() {
     let out = root.join(env!("CARGO_PKG_VERSION"));
     assert!(!out.exists(), "{} is recorded already: bump the version in Cargo.toml first", out.display());
     use crate::model::{Anchor, CommitRec, Worktree};
-    let dir = std::env::temp_dir().join(format!("state-record-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("record");
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let mut seed: u64 = 0x0dd_b1a5_e5_ca1e;
     let mut rand = |n: u64| {
@@ -390,5 +385,4 @@ fn record_the_replay_log() {
     std::fs::write(out.join("events.jsonl"), lines.join("\n") + "\n").unwrap();
     std::fs::write(out.join("state.json"), serde_json::to_string_pretty(&fold(&events, State::default())).unwrap() + "\n").unwrap();
     eprintln!("recorded {} events of {} kinds in {}", events.len(), kinds.len(), out.display());
-    let _ = std::fs::remove_dir_all(&dir);
 }

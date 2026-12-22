@@ -7,6 +7,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "../src/scratch.rs"]
+mod scratch;
+
 struct Home {
     dir: PathBuf,
     port: u16,
@@ -14,8 +17,7 @@ struct Home {
 
 impl Home {
     fn new(name: &str) -> Home {
-        let dir = std::env::temp_dir().join(format!("state-cli-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = scratch::dir(&format!("cli-{name}"));
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         for fake in ["systemctl", "launchctl", "claude", "codex", "cursor", "agy", "xdg-open", "open"] {
             let p = dir.join("bin").join(fake);
@@ -24,10 +26,7 @@ impl Home {
             std::fs::write(&p, format!("#!/bin/sh\necho {fake} \"$@\" >> \"$HOME/asked\"\nexit {}\n", if ok { 0 } else { 1 })).unwrap();
             std::fs::set_permissions(&p, PermissionsExt::from_mode(0o755)).unwrap();
         }
-        // below the ports the system hands out, so that nothing else gets it meanwhile
-        static N: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-        let port = 20_000 + (std::process::id() % 600) as u16 * 20 + N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Home { dir, port }
+        Home { dir, port: scratch::port() }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
@@ -79,7 +78,6 @@ fn wait_for(what: impl Fn() -> bool) {
 impl Drop for Home {
     fn drop(&mut self) {
         let _ = self.cmd(&["down"]).output();
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

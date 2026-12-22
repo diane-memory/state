@@ -66,9 +66,8 @@ fn speaks_for(engine: &Engine, prefix: &str, fresh: &HashSet<String>, agent: &st
 
 /// A workspace with agents on two machines and one State doesn't place, two claims (one of each
 /// machine) and the conflict between them.
-fn workspace() -> (std::sync::Arc<Engine>, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("state-push-rule-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn workspace() -> std::sync::Arc<Engine> {
+    let dir = crate::scratch::dir("push-rule");
     let engine = Engine::open(&dir).unwrap();
     for (id, cwd) in [("claude-a", "m1:/r"), ("codex-b", "m1:/r/b"), ("claude-c", "m2:/r"), ("codex-d", "/r")] {
         engine.commit(id, None, vec![Body::AgentSeen { agent: id.into(), kind: "claude".into(), name: id.into(), session: id.into(), cwd: cwd.into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
@@ -79,7 +78,7 @@ fn workspace() -> (std::sync::Arc<Engine>, std::path::PathBuf) {
     }
     let conflict: Conflict = serde_json::from_value(json!({"id": "k1", "key": "k", "kind": "contract", "severity": "warn", "title": "t", "detail": "d", "agents": ["claude-c", "claude-a"], "resources": [], "status": "open", "created": 0})).unwrap();
     engine.commit("reactor", None, vec![Body::ConflictOpened { conflict }]).unwrap();
-    (engine, dir)
+    engine
 }
 
 fn random_body(r: &mut impl FnMut(u64) -> u64) -> Body {
@@ -136,7 +135,7 @@ fn statement(engine: &Engine, prefix: &str, fresh: &HashSet<String>, b: &Body) -
 /// the old code did, and exactly what the statement says.
 #[test]
 fn an_edge_pushes_only_its_own_machines_facts() {
-    let (engine, dir) = workspace();
+    let engine = workspace();
     let mut seed: u64 = 0x5eed_0f_ed6e;
     let mut r = move |n: u64| {
         seed ^= seed << 13;
@@ -160,7 +159,6 @@ fn an_edge_pushes_only_its_own_machines_facts() {
         }
     }
     assert!(admitted > 2_000 && admitted < 15_000, "{admitted} of {total} admitted");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `edge::push` keeps the git facts and index entries of its own machine's worktrees only, and
@@ -168,8 +166,7 @@ fn an_edge_pushes_only_its_own_machines_facts() {
 /// `<edge>:beside`, and `<edge>:r` on none.
 #[test]
 fn an_edge_keeps_only_its_own_worktrees() {
-    let dir = std::env::temp_dir().join(format!("state-push-own-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("push-own");
     let engine = Engine::open(&dir).unwrap();
     let paths = ["m1:/r", "m1:beside:/r", "m2:/r", "m1:r", "/r"];
     let file = json!({"hash": "h", "contract": null, "exports": [], "imports": [], "api_used": [], "api_provided": []});
@@ -187,5 +184,4 @@ fn an_edge_keeps_only_its_own_worktrees() {
     }
     assert!(crate::edge::manifest(&engine, "m1", &json!({"wt": "m1:/r", "repo": "", "entries": []})).is_err(), "a worktree of no repository");
     drop(engine);
-    let _ = std::fs::remove_dir_all(&dir);
 }

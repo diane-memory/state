@@ -11,19 +11,10 @@ pub(crate) struct Dir(pub PathBuf);
 
 impl Dir {
     pub(crate) fn new(name: &str) -> Dir {
-        let d = std::env::temp_dir().join(format!("state-engine-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        Dir(d)
+        Dir(crate::scratch::dir(&format!("engine-{name}")))
     }
     fn engine(&self) -> Arc<Engine> {
         Engine::open(&self.0).unwrap()
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

@@ -17,8 +17,7 @@ const API: &str = "export function price(cents) {}\nexport function tax(cents) {
 
 /// A bare origin and a clone of it for each name.
 fn lab(name: &str, clones: &[&str]) -> Lab {
-    let tmp = std::env::temp_dir().join(format!("state-credit-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir(&format!("credit-{name}"));
     std::fs::create_dir_all(tmp.join("seed/src")).unwrap();
     let tmp = std::fs::canonicalize(tmp).unwrap();
     std::fs::write(tmp.join("seed/src/api.js"), API).unwrap();

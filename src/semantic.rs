@@ -229,8 +229,7 @@ mod tests {
     #[test]
     fn harness_notes_never_become_notes() {
         use std::io::Write;
-        let dir = std::env::temp_dir().join(format!("state-sem-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::scratch::dir("sem");
         let path = dir.join("t.jsonl");
         let reminder = "<system-reminder>\nNote: /repo/Cargo.toml changed on disk since you last read it. That's usually deliberate.\n</system-reminder>";
         let lines = [

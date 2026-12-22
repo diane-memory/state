@@ -12,16 +12,11 @@ struct Team {
     dir: std::path::PathBuf,
 }
 
-impl Drop for Team {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
 impl Team {
     fn new(name: &str) -> Team {
-        let dir = std::env::temp_dir().join(format!("state-knowledge-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::scratch::dir(&format!("knowledge-{name}"));
+        // no repository, also where the temporary folder lies in one
+        std::fs::write(dir.join(".git"), "").unwrap();
         Team { e: Engine::open(&dir.join("data")).unwrap(), dir }
     }
 

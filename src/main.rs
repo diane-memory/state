@@ -81,6 +81,8 @@ mod watch;
 mod wake;
 mod words;
 #[cfg(test)]
+mod scratch;
+#[cfg(test)]
 mod credit_test;
 #[cfg(test)]
 mod contracts_test;
