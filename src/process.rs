@@ -130,13 +130,13 @@ fn stat(pid: u32) -> Option<(String, u32)> {
     Some((s[open + 1..close].to_string(), ppid))
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 mod tests {
     #[test]
     fn the_process_tree_is_read() {
         let me = std::process::id();
-        let (_, up) = super::stat(me).unwrap();
-        assert_eq!(up, std::os::unix::process::parent_id());
+        let up = std::os::unix::process::parent_id();
+        assert!(!cfg!(target_os = "linux") || super::stat(me).unwrap().1 == up);
         assert!(super::alive(&me.to_string()) && super::alive("a-name") && !super::alive("999999999"));
         let born = super::birth(&me.to_string());
         assert!(born.is_some() && born == super::birth(&me.to_string()));
