@@ -521,17 +521,34 @@ impl Index {
         out
     }
 
+    /// What the files that `res` takes names from take names from, through whoever hands them on:
+    /// where a type may come from that `res` has and does not import. (Asked once for a file, and then
+    /// of every change there is: looking for each of them took most of a step.)
+    pub fn two_away(&self, res: &str) -> BTreeSet<&str> {
+        let version = |p: &str| self.files.get(&file_res(repo_of(res), p)).into_iter().flat_map(|m| m.values());
+        let between: BTreeSet<&str> = self.any_version(res).flat_map(|f| f.uses.keys()).map(String::as_str).collect();
+        let mut out = BTreeSet::new();
+        let mut todo: Vec<&str> = between.into_iter().flat_map(version).flat_map(|f| f.uses.keys()).map(String::as_str).collect();
+        while let Some(p) = todo.pop() {
+            if out.insert(p) {
+                todo.extend(version(p).flat_map(|f| f.passes.keys()).map(String::as_str));
+            }
+        }
+        out
+    }
+
     /// How `res` used something that this change of the file `changed` took away and that the index
     /// has no link for: a route it calls or a name of a Go package, which nobody offers any more, or
-    /// a type it has from a file in between.
-    pub fn used_removed(&self, res: &str, changed: &str, removed: &[String]) -> Option<String> {
+    /// a type it has from a file in between. `far`: `two_away(res)`.
+    pub fn used_removed(&self, res: &str, far: &BTreeSet<&str>, changed: &str, removed: &[String]) -> Option<String> {
         if let Some(p) = package_of(path_of(changed)) {
             let took = |n: &str| self.any_version(res).any(|f| f.uses.get(&p).is_some_and(|u| u.contains(n)));
             if res != changed && removed.iter().filter_map(|l| exported_name(l)).any(took) {
                 return Some(format!("imports through {p}"));
             }
         }
-        let types: BTreeSet<String> = removed.iter().filter_map(|l| type_of(l)).map(String::from).collect();
+        let near = far.contains(path_of(changed)) || package_of(path_of(changed)).is_some_and(|p| far.contains(p.as_str()));
+        let types: BTreeSet<String> = removed.iter().filter(|_| near).filter_map(|l| type_of(l)).map(String::from).collect();
         let direct = || self.any_version(res).any(|f| f.imports.contains(path_of(changed)));
         if let Some(via) = (!types.is_empty() && same_repo(res, changed) && !direct()).then(|| self.type_between(res, &self.offered(changed, types))).flatten() {
             return Some(via);
@@ -650,7 +667,7 @@ mod tests {
         assert_eq!(of("server/app.ts", "route MOUNT /api/** = auth from server/auth.ts"), Vec::<String>::new());
         assert_eq!(of("server/app.ts", "route MOUNT /own/** = own from server/app.ts"), ["calls /own web/own.ts"]);
         assert_eq!(links(idx.dependencies("file:shop/web/one.ts")), ["calls /api/users/* server/v1/users.ts"]);
-        assert_eq!(idx.used_removed("file:shop/web/one.ts", "file:shop/server/v1/users.ts", &["route GET /*".into()]), Some("calls /api/users/*".into()));
+        assert_eq!(idx.used_removed("file:shop/web/one.ts", &idx.two_away("file:shop/web/one.ts"), "file:shop/server/v1/users.ts", &["route GET /*".into()]), Some("calls /api/users/*".into()));
     }
 
     #[test]
@@ -680,7 +697,7 @@ mod tests {
         assert_eq!(of("api/store/types.go", "type User struct.Name string"), ["imports through api/store/ api/dots.go", "imports through api/store/ api/main.go", "imports through api/store/ api/store/store.go"]);
         assert_eq!(of("api/store/size.go", "func Size() int"), ["imports through api/store/ api/dots.go", "imports through api/store/ api/store/size_test.go"]);
         assert_eq!(of("api/pool/pool.go", "func (p *pool) Take(id string) int"), ["imports through api/pool/ api/take.go"], "by a type that is not exported");
-        assert_eq!(idx.used_removed("file:shop/api/main.go", "file:shop/api/store/store.go", &["func New() *Store".into()]), Some("imports through api/store/".into()));
+        assert_eq!(idx.used_removed("file:shop/api/main.go", &idx.two_away("file:shop/api/main.go"), "file:shop/api/store/store.go", &["func New() *Store".into()]), Some("imports through api/store/".into()));
     }
 
     /// Two barrels that each hand on a part of one file, behind a third.
@@ -732,7 +749,7 @@ mod tests {
         assert_eq!(hit(&["route GET /api/orders"], &["route POST /api/orders"]), ["calls /api/orders order.ts"]);
         // gone from every copy of the file: the callers are still known
         assert_eq!(hit(&["route POST /api/login"], &[]), ["calls /api/login login.ts"]);
-        assert_eq!(idx.used_removed("file:shop/login.ts", "file:shop/server.ts", &lines(&["route POST /api/login"])).as_deref(), Some("calls /api/login"));
+        assert_eq!(idx.used_removed("file:shop/login.ts", &idx.two_away("file:shop/login.ts"), "file:shop/server.ts", &lines(&["route POST /api/login"])).as_deref(), Some("calls /api/login"));
         assert_eq!(hit(&["export const PORT"], &[]), ["imports main.ts"]);
         assert_eq!(links(idx.dependents("file:shop/app.ts")), ["imports main.ts", "calls /api/orders order.ts", "calls /api/users/* user.ts"]);
     }

@@ -208,9 +208,10 @@ fn late_arrival(s: &State, idx: &Index, agent: &str, resource: &String, how: &st
     }
     deps.insert((resource.clone(), "self".into()));
     // a route or a name it uses that nobody offers any more: only the change that took it away knows
+    let far = idx.two_away(resource);
     for r in s.contract_changes.keys().filter(|r| crate::index::same_repo(r, resource)) {
         for cc in s.changes_of(r).filter(|cc| cc.ts >= now - OVERLAP_WINDOW) {
-            deps.extend(idx.used_removed(resource, r, &cc.removed).map(|via| (r.clone(), via)));
+            deps.extend(idx.used_removed(resource, &far, r, &cc.removed).map(|via| (r.clone(), via)));
         }
     }
     for (r, via) in deps {
