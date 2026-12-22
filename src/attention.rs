@@ -282,7 +282,7 @@ impl<'a> Desk<'a> {
         let files: Vec<String> = w.dirty.iter().take(5).map(|d| name(&d.path, 200)).collect();
         let branch = name(&w.branch, 100);
         Some(Item { rank: 2, since: a.last_seen, v: json!({"id": format!("dirty:{}", a.id), "kind": "Uncommitted work", "severity": "info",
-            "title": format!("{} stopped with {} uncommitted file{} on {branch}", self.label(&a.id), w.dirty.len() + w.more as usize, if w.dirty.len() == 1 { "" } else { "s" }),
+            "title": format!("{} stopped with {} on {branch}", self.label(&a.id), plural(w.dirty.len() + w.more as usize, "uncommitted file")),
             "detail": format!("{}. Commit it, or look at it first.{said}", files.join(", ")), "agents": [a.id], "resources": [], "since": a.last_seen,
             "actions": [wake_act("Wake it to commit", &a.id, &format!("You stopped with uncommitted changes on {branch}. Review them, commit with a clear message (or explain why not), then report what is left.")), open_act("See changes", "diff", &w.path)]}) })
     }
@@ -349,4 +349,20 @@ fn wake_act(label: &str, agent: &str, text: &str) -> Value {
 fn open_act(label: &str, page: &str, arg: &str) -> Value {
     // a navigation hint for the dashboard; supervisors can ignore it
     act(label, "ui.open", json!({"page": page, "arg": arg}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_that_are_not_listed_count_too() {
+        let e = Engine::open(&crate::scratch::dir("attention")).unwrap();
+        let long_ago = now_ms() - 3600_000;
+        let agent = Agent { id: "claude-1".into(), name: "claude · shop".into(), status: "idle".into(), last_seen: long_ago, worktree: Some("/w".into()), ..Default::default() };
+        let wt = Worktree { path: "/w".into(), branch: "main".into(), dirty: vec![DirtyFile { path: "a.ts".into(), ..Default::default() }], more: 2, ..Default::default() };
+        let s = State { agents: [(agent.id.clone(), agent)].into(), worktrees: [(wt.path.clone(), wt)].into(), ..Default::default() };
+        let items = items_in(&e, &s, &display_labels(&s));
+        assert_eq!(items[0]["title"], "claude · shop stopped with 3 uncommitted files on main");
+    }
 }
