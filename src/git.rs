@@ -128,6 +128,20 @@ pub fn base_branch(dir: &str) -> String {
     String::new()
 }
 
+/// How many commits `base` and HEAD have that the other has not.
+pub fn apart(root: &str, base: &str) -> (u32, u32) {
+    let counts = git(root, &["rev-list", "--left-right", "--count", &format!("{base}...HEAD")]).unwrap_or_default();
+    let mut counts = counts.split_whitespace().map(|n| n.parse().unwrap_or(0));
+    counts.next().zip(counts.next()).unwrap_or((0, 0))
+}
+
+/// Git is writing files (a checkout, a merge) and moves HEAD when it is done: until then its work
+/// looks like somebody's edits.
+pub fn git_writes(root: &str) -> bool {
+    let locked = || std::fs::metadata(git_dir(root)?.join("index.lock")).ok()?.modified().ok()?.elapsed().ok();
+    locked().is_some_and(|t| t.as_secs() < 30)
+}
+
 /// A rebase, merge or cherry-pick is in progress: what the files hold now is git's, half done.
 pub fn git_busy(root: &str) -> bool {
     git_dir(root).map(|d| ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"].iter().any(|f| d.join(f).exists())).unwrap_or(false)
