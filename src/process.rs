@@ -84,15 +84,19 @@ pub fn over(all: &[(&str, &str)]) -> Vec<bool> {
 }
 
 /// When each of these processes started, from one `ps` (a hook waits for it), where there is no
-/// `/proc`. Not in it: those that ended, also when nobody has taken notice.
+/// `/proc`. Not in it: those that ended, also when nobody has taken notice. This process is asked
+/// about too: an answer without it says nothing of the others (a Mac's `ps` gives none at all when
+/// one number is too large for it).
 fn begun(processes: &[&str]) -> std::io::Result<std::collections::HashMap<String, String>> {
-    let said = ps(&["pid=", "stat=", "lstart="], &processes.join(","))?;
+    let me = std::process::id().to_string();
+    let said = ps(&["pid=", "stat=", "lstart="], &[&[me.as_str()], processes].concat().join(","))?;
     let line = |l: &str| {
         let mut words = l.split_whitespace();
         let (pid, state) = (words.next()?, words.next()?);
         (!state.starts_with('Z')).then(|| (pid.to_string(), words.collect::<Vec<_>>().join(" ")))
     };
-    Ok(said.lines().filter_map(line).collect())
+    let all: std::collections::HashMap<String, String> = said.lines().filter_map(line).collect();
+    if all.contains_key(&me) { Ok(all) } else { Err(std::io::ErrorKind::InvalidData.into()) }
 }
 
 /// The start time in `/proc/<pid>/stat`. None for a process that ended and that its parent has not
@@ -161,10 +165,14 @@ mod tests {
         assert_eq!(super::parent_of(me), Some(up));
         let born = born.unwrap();
         let me = me.to_string();
-        assert_eq!(super::over(&[(&me, &born), (&me, "1"), ("999999999", &born), (&me, &born)]), [false, true, true, false]);
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        let dead = child.id().to_string();
+        assert_eq!(super::over(&[(&me, &born), (&me, "1"), (&dead, &born), (&me, &born)]), [false, true, true, false]);
         assert_eq!(super::over(&[("1\0", &born)]), [false], "what cannot be read proves nothing");
         // (what is done where there is no /proc, wherever this runs)
-        let now = super::begun(&[&me, "999999999"]).unwrap();
+        let now = super::begun(&[&dead]).unwrap();
         assert!(now.len() == 1 && now[&me].split(' ').count() == 5, "{now:?}");
+        assert!(!super::begun(&["999999999"]).is_ok_and(|now| !now.contains_key(&me)), "no answer is no end");
     }
 }
