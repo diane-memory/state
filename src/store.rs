@@ -22,16 +22,6 @@ pub enum StoreCfg {
     Postgres { url: String, workspace: String },
 }
 
-impl StoreCfg {
-    /// From the environment: Postgres when DATABASE_URL is set, otherwise SQLite in the data dir.
-    pub fn from_env(workspace: &str) -> StoreCfg {
-        match std::env::var("DATABASE_URL") {
-            Ok(url) if url.starts_with("postgres") => StoreCfg::Postgres { url, workspace: workspace.to_string() },
-            _ => StoreCfg::Sqlite,
-        }
-    }
-}
-
 pub enum Log {
     Sqlite(SqliteLog),
     Postgres(PgLog),
@@ -49,14 +39,7 @@ impl Log {
         }
     }
 
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Log::Sqlite(_) => "sqlite",
-            Log::Postgres(_) => "postgres",
-        }
-    }
-
-    pub fn last_seq(&mut self) -> Res<Seq> {
+    fn last_seq(&mut self) -> Res<Seq> {
         match self {
             Log::Sqlite(l) => l.last_seq().map_err(e),
             Log::Postgres(l) => l.last_seq(),

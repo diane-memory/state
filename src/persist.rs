@@ -85,7 +85,7 @@ impl Persister {
         let mut pending_snapshot: Option<(Seq, Vec<u8>)> = None;
         while let Ok(first) = rx.recv() {
             let mut batch: Vec<Event> = Vec::new();
-            let mut take = |job: Job, batch: &mut Vec<Event>, snap: &mut Option<(Seq, Vec<u8>)>| match job {
+            let take = |job: Job, batch: &mut Vec<Event>, snap: &mut Option<(Seq, Vec<u8>)>| match job {
                 Job::Batch(evs) => batch.extend(evs),
                 Job::Snapshot(v, data) => *snap = Some((v, data)),
             };
