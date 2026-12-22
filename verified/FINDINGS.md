@@ -55,6 +55,9 @@ measured before and after), and the proofs were rebuilt on the fixed code.
 | 26 | An invisible character inside a mark hid it | open to misuse | ba91f19 |
 | 27 | A sentence could stand as a name in State's own text | open to misuse | 9012341 |
 | 28 | A commit's subject, a plan's steps and files were shown as written | open to misuse | 9012341 |
+| 29 | A file that lost its whole API kept lines that "were added" to it | wrong result, news missed | f0bc737 |
+| 30 | A version in between that was back hid what else had gone | news missed | f0bc737 |
+| 31 | News of a file with thousands of changed exports took a third of a second per agent | speed | f0bc737 |
 
 ## The findings
 
@@ -446,6 +449,46 @@ news that a branch no longer merges, for the files. None tried on a model.
 
 *Fix.* `quote` and `name` in each (9012341), and `e2e_test::a_sentence_as_a_name_stands_in_quotes`
 goes through them.
+
+### 29. A file that lost its whole API kept lines that "were added" to it
+
+A record of a change is corrected by what the file has after each edit, because others may have
+changed the same lines in between. That was skipped when the edit came with no lines, meant for old
+logs, which do not say what the file has. But a file that was deleted or emptied has no lines either.
+The statement "every line called added is in the file" failed there.
+
+*Input.* `a` changes `f(a)` to `f(a, b)`; someone else in the same folder makes it `f(a, b, c)`; `a`
+deletes the file. The record said: removed `f(a)` and `f(a, b, c)`, added `f(a, b)`, in a file that
+is gone. Nobody was told that `f(a, b)` was added, since what is not there today is not told; but an
+export is told whole or not at all, so an agent whose copy still had `f(a)` was not told that `f` had
+gone (`changes::tests::a_file_without_an_api_has_nothing_that_was_added`).
+
+*Fix.* An edit after which the file has no API at all (it has no contract either) now says so; only one
+with a contract and no lines is an old log's (f0bc737). A log with such an edit folds to a corrected record;
+the recorded logs have none and fold to what they did.
+
+### 30. A version in between that was back hid what else had gone
+
+What an author brought and dropped again counts as removed for an agent whose copy has that version.
+If someone else had put it back since, State still counted it among the lines that went, found it in
+the file, took the change for undone there, and told nothing about that export at all.
+
+*Input.* `a` tries `f(x)` beside `f(a)`, then drops both; someone else puts `f(x)` back. An agent whose
+copy has both was not told that `f(a)` is gone. Rare: it takes two forms of one export, and two
+authors. Found by testing the converse of "nothing false": what an agent has and lost, it hears of
+(`changes::tests::a_version_in_between_that_is_back_hides_nothing`).
+
+*Fix.* A line that is in the changed copy today did not go (f0bc737). On 74 million random pieces of news
+27,448 say more than before, and none says less.
+
+### 31. News of a file with thousands of changed exports took a third of a second per agent
+
+For each export of a change, `news` went through all lines of the agent's copy to see whether it has
+that export. When a formatter or a generator rewrites a file with 3,000 exports, that was 347 ms for each
+agent told, and folding the edit 48 ms (up to 150 when the machine was busy), while State holds its lock.
+Measured while making sure that the proved functions are not slower.
+
+*Fix.* Lines are looked up in sets, and the exports a copy has are read once: 5 ms each (f0bc737).
 
 ## Smaller notes, no fix needed
 

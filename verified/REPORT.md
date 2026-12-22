@@ -8,7 +8,8 @@ rules ([fifth round](#fifth-round-five-more-of-states-rules)), then three parts 
 proved ([sixth round](#sixth-round-from-tested-to-proved)), then what feeds the proofs
 ([seventh](#seventh-round-what-fed-the-proofs) and
 [eighth round](#eighth-round-who-is-who-and-which-machine)), then what an agent is shown of
-another's words ([ninth round](#ninth-round-another-agents-words)). This report covers the
+another's words ([ninth round](#ninth-round-another-agents-words)), then what it is told was changed
+([tenth round](#tenth-round-what-was-changed)). This report covers the
 proofs; what proving found in State's code, and how it was fixed, is in [`FINDINGS.md`](FINDINGS.md).
 
 ## Why
@@ -461,6 +462,60 @@ writes the receipt `verified/PROVED`.
 - The first rewrite was slower on plain text (49 ns against 25). A check of all bytes without an
   early return, which the compiler turns into vector instructions, and room asked for once made it
   faster; both cost the proof nothing.
+
+## Tenth round: what was changed
+
+On 2026-12-22 an eleventh guarantee was proved, in the new crate `guarantees/changes`, on branch
+`rattle/tenth`: what State says an author changed in a file's API is the difference between the file
+before the author's first edit and after the last. The worst false news of the first long run with real
+agents was "X removed Y" where X had never had Y, or had put it back, and agents passed it on to their
+humans as fact.
+
+- **The code.** The two lists of a record were made by chains of `iter().filter()`, `retain` and
+  `extend` in the middle of `ContractChange::after`. They are now one function, `folded`, over plain
+  loops and sets, with one helper that makes either side of the record (`side`). The part of `news` that
+  decides what one agent hears of one export is a second one, `told`. State calls both; what is
+  around them takes the lines from the record and the edit and puts them back.
+- **The statement.** For every sequence of edits: if nobody else touched the file, `removed` is `V₀`
+  without `Vₙ` and `added` is `Vₙ` without `V₀`. If others did, nothing that is in the file is called
+  removed and nothing outside it added, every line is this author's doing and still so in every
+  version it left since, and a line is left out only for named reasons. No line comes twice.
+  Of what an agent is told: it is so in the changed copy today, it is no news it has already, and what
+  it has and lost it hears of.
+- **How.** The contract of `folded` is one step, for any lists at all, also ones no log has. The
+  theorems over whole histories are proofs by induction over that contract (`proofs/History.antt`), with
+  no code in them; so they hold for whatever keeps the contract.
+- **What it found.** "Every line called added is in the file" was false for a file that had lost its
+  whole API (finding 29). "What an agent has and lost, it hears of" was false when a version in between
+  was back (finding 30). And the comparison of speed showed that news of a rewritten file with 3,000 exports took 347 ms per
+  agent (finding 31).
+
+Rattle refuses 51 broken versions, and the tests catch all 51 (49 before a test of `told`'s own rule was
+added), and 14 of the code around the two functions. On 18,684,626 random edits and 74 million pieces of news the new
+code differs from the old one only where findings 29 and 30 changed the rule, and the recorded logs fold to
+the same state.
+
+`tools/prove.sh` builds all twelve crates of `guarantees/` and the locks crate, with no axioms, and
+writes the receipt `verified/PROVED`.
+
+**What it proves, and what stays tested.**
+
+| | Proved | Tested |
+|---|---|---|
+| 11 | the record's two lists after any number of edits, and what an agent is told of one export | that an edit is reported as it was; which record an edit goes on with; with which event a line came and what was tried in between; how `news` goes through the exports |
+
+**Where the plan was off.**
+
+- Strings were not too costly. Rattle's `BTreeSet<&str>` has contracts for `insert` and `contains`, and
+  one lemma (what a set holds after an insertion) carries every proof about them. No ids were needed.
+- The rule about an export that someone else took over compares exports, not lines. `subject`, which
+  names a line's export, reads the signatures of many languages, and stays out: `folded` takes each line
+  with its export, and the theorems hold for any function that names them.
+- The first version of the loop over added lines asked the set it was filling whether the edit had taken
+  a line out. With one text under two exports that forgot the second. State never makes such a pair, but
+  the contract was false, and the loop now asks the edit's own set.
+- A history is a list with the last edit first. The induction then has nothing to turn around, and each
+  theorem is a few lines.
 
 ## Next
 

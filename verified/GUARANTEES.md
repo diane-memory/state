@@ -15,11 +15,12 @@ What proving found in State's code along the way, and how it was fixed: [`FINDIN
 | 3 | [State tells whom a change of a public API affects](#3-who-hears-of-a-change) | Proved for the decisions, for how an agent's work links it to a file, for the claims it holds and for the session family keys; what else feeds them (the index's dependents, touch times, plans) tested; reaches direct dependents only |
 | 4 | [Replaying the log gives the same state](#4-replay-is-deterministic) | Tested, with a check of `apply`'s source and a recorded log of each vintage, renewed on each release that changes an event's shape; not proved |
 | 5 | [An edge pushes only its own machine's facts](#5-what-an-edge-may-push) | Proved, its git facts and index entries and the machine's prefix included, with the code that gathers its inputs tested |
-| 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Proved for every secret of the formats State knows, from the text's characters to the bytes hidden |
+| 6 | [Keys agents paste never enter the log](#6-secrets-never-enter-the-log) | Proved for every secret of the formats State knows, from the text's characters to the bytes hidden; a word that only looks random stays where a call names a file, folder, branch, resource or agent |
 | 7 | [A claimed task has one holder, and is done at most once](#7-tasks-one-holder-done-at-most-once) | Proved, with the code that gathers its inputs tested |
 | 8 | [Sessions stuck waiting for each other's locks are told, and nobody else](#8-deadlocks-those-stuck-are-told-and-nobody-else) | Proved, with the code that gathers the waits tested |
 | 9 | [An agent's CLI is started only on a request of the human or a supervisor](#9-wake-only-on-a-persons-request) | Proved for the edge's decision and the operator check; that a start and a request name an operator is held by the types; the local daemon's key tested |
 | 10 | [An agent's words can't pass for State's or the human's](#10-an-agents-words-cannot-pass-for-states) | Proved for the text the functions that show another's words and names give; that every place calls them is tested |
+| 11 | [What State says was changed adds up](#11-what-state-says-was-changed-adds-up) | Proved for the record of a change over any number of edits, and for what an agent is told of one export; that each edit is reported as it was, and the news around it, tested |
 
 ## 0. Lock overlap
 
@@ -569,8 +570,13 @@ the first line of what they run, their prompts, plans and error messages, and th
 A key of a format State knows, or one that looks random, is replaced by `[redacted]` on the
 agent's machine before any of it is stored, so it reaches neither the local log nor a team server.
 
-**Where.** [`secrets::redact`](../src/secrets.rs) on text, and `secrets::redact_json` on every
-string of an RPC call's parameters (`rpc::call`). The hooks call `redact` on each command, prompt,
+**Where.** [`secrets::redact`](../src/secrets.rs) on text, and `secrets::redact_json` on the
+strings of an RPC call's parameters (`rpc::call`), with one exception since 2026-12-22 (eb76c47,
+f4fb33b, a4db6e6): a parameter that names a folder, a file, a branch, another resource or an agent
+(`NAMES` in `secrets.rs`: `cwd`, `resources`, `branch`, `assignee`, …) goes through `redact` only
+if it holds a key of a known format, so a name that merely looks random stays, or a lock on
+`20261222120000_AddTenantToTheLoginForm.sql` would bind nothing. What a hook reports through the method
+`hook` is redacted where it is read, as over HTTP. The hooks call `redact` on each command, prompt,
 plan item and error they keep (`src/hooks.rs`), and `git` on commit subjects. Since the sixth
 round `redact` is a scanner over bytes, with no regular expressions: `reading` turns the text into
 the bytes the formats look at, `covered` marks the bytes of every secret, `hidden` maps the marks
@@ -632,7 +638,14 @@ to it and back:
 | `reading` | for any text, there are characters `cs` that spell it, and it gives `Read cs` and, for each byte read, where in the text its character's bytes start (`From 0 cs`), and the text's length last: ASCII as itself, `ſ` as 254, `K` as 253, other Unicode white space as a space (the `char::is_whitespace` table), every other character as its bytes |
 | `hidden` | marks exactly the bytes of the text that lie in a character with a byte read in a secret (`Source`, through `covered`'s `Hidden`), one mark per byte of the text |
 
-So no secret survives: every byte of every range that matches a format (or is a random-looking
+The theorems are about a text that `redact` is given. For the names among a call's parameters they
+still say this: `formats` marks a byte exactly when it is in a secret of some rule (`Taken`), and
+`redact_json` asks just that, so a name with a secret of any of the 63 rules goes through `redact`
+whole, and one kept as it is holds none. A random-looking word that is a name is not hidden, by
+design. Only tested, not proved: which parameters are names, that `redact_json` reaches every string
+of nested parameters, and that what the method `hook` skips is redacted by the hooks.
+
+So no secret survives in a text `redact` is given: every byte of every range that matches a format (or is a random-looking
 word) in the text as read is marked, every byte of the text that character came from is hidden,
 and `Assemble`, by its definition, keeps no marked byte. Like every proved
 function, these have no undefined behavior, never panic and always return.
@@ -673,8 +686,12 @@ ones kept.
   without its last dot, a key block's header and footer run together) comes out as the regular
   expressions wrote it, and the keys of finding 21 are hidden.
 - `generated_secrets_never_survive` and `ordinary_text_passes_unchanged`, from the fifth round:
-  20,000 keys of the 17 kinds leave no eight characters, and 5,000 lines of ordinary text pass
-  unchanged.
+  20,000 keys of the 17 kinds leave no eight characters, also as nested parameters of a call, and
+  5,000 lines of ordinary text pass unchanged.
+- `e2e_test::a_lock_on_a_file_with_a_long_name_binds` and
+  `an_agent_in_a_folder_with_a_long_name_is_found_by_its_name`: names that look random stay, and a
+  `ghp_` key in a claim's resource is hidden. That one format, not each of the 17, is tried in a
+  name; the conformance suite tries the names over HTTP ([RPC-4]).
 
 Of the 23 broken versions, the tests catch 20. Two change no output: a word looked for from its
 middle finds only what the word that holds it already hid, and a 31-byte word can't have the 32
@@ -1050,6 +1067,126 @@ told from a folder's name; it never has the space around it that State's have. A
 a repository whose name begins with a mark (`[state].tsx`) is shown as `(state).tsx`: without a
 folder before it, it can't be told from a forged mark.
 
+## 11. What State says was changed adds up
+
+**What it means.** State tells agents what another one changed in a file's API: "removed
+`login(user)`, added `login(user, org)`". An author edits a file many times, tries things and puts
+them back, and others edit it in between. In the first long run with real agents the worst false
+news was "X removed Y" where X had never had Y, or had put it back; agents passed it on to their
+humans as fact. What State says of a change is now the difference between the file before the
+author's first edit and after the last one, exactly.
+
+**Where.** [`changes::folded`](../src/changes.rs) takes the record of a change so far (the lines
+removed and added) and the next edit (the lines it took out, those it put in, and the file's lines
+after it), and gives the record after it. `State::apply` calls it for every edit in the log
+(`ContractChange::after`). `changes::told` decides what one agent is told of one export of a
+change; `ContractChange::news` asks it for each export. The proof is in
+[`guarantees/changes`](guarantees/changes).
+
+**The exact statement.** A **line** is one line of a file's API, as text. An author's edits
+`e₁ … eₙ` in one copy begin with an empty record; each reports the lines it took out (`gone`), those
+it put in (`new`), and the file's lines after it.
+
+If nobody else changed the file in between (each edit found it as the one before had left it), and
+each edit reported in full what it changed, then with `V₀` the file's lines before the first edit
+and `Vₙ` after the last:
+
+- the record's `removed` is exactly `V₀` without `Vₙ`, and its `added` is exactly `Vₙ` without `V₀`;
+- so a line that was never there, or that is there again, is not in `removed`, and no line is in
+  both. This holds for an older log too, which does not say what the file has after an edit.
+
+If others changed it in between, or an edit was reported in part (in the middle of a merge), and the
+log says what the file has after each edit:
+
+- no line that is in the file after the last edit is in `removed`, and every line in `added` is in
+  it; so no line is in both;
+- a line in `removed` was taken out by one of this author's edits, and is in no version the author
+  left since; one in `added` was put in by one, and is in every version the author left since. (It
+  need not have been in `V₀`: somebody else may have put it in before the author took it out.)
+- nothing is left out but for these reasons. At each edit, a line that was in `removed`, or that the
+  edit took out, is in `removed` after it, unless the file has it again, the change itself had put it
+  in, or someone else took out what the change had put in about the same export: what became of that
+  export is theirs then. A line that was in `added`, or that the edit put in, is in `added` after it,
+  unless the file does not have it, or the change itself had taken it out.
+
+In every case no line is in `removed` twice, nor in `added`.
+
+What an agent is told of one export, of whose lines `gone` went and `new` came:
+
+- where State knows what the changed copy has today, no line told as removed is in it, and every
+  line told as added is;
+- where it knows the agent's own copy, no line told as added is in that already; and a line told as
+  removed is in it, or that copy has the export and none of the lines that went (another version of
+  it), or it does not have the export and the agent had heard of the line while that lasted;
+- and it is told: if the change stands in the changed copy, and the agent's copy has not moved on to
+  a later version, then a line that went and that this copy has is told as removed.
+
+**Proved** (`bazel build //changes`, exit 0, no axioms):
+
+| Statement | |
+|---|---|
+| `folded` | the rule above for one edit, for any lists at all (`Folded`): what `removed` and `added` hold (`TakenOut`, `PutIn`), no line twice |
+| `adds_up` | over any number of edits with nobody else in between, `removed` and `added` are the two differences; `never_there`: a line that was never there or is there again is not in `removed` |
+| `nothing_false`, `not_both` | with others in between: nothing in the file is called removed, nothing outside it added |
+| `whose_it_is` | every line in the record is the author's doing, and still so in every version it left since |
+| `nothing_lost` | the only reasons for which a line is left out |
+| `once` | no line twice, after any number of edits |
+| `as_promised` | the contract of `folded` is the step these theorems are about, for lines each named by `subject` |
+| `side`, `texts`, `is_in`, `those` | what they give, against the spec's words |
+| `told` | the exact rule (`Told`), and of it `so_today`, `of_your_copy` and `not_kept_from_you`, the three points above |
+
+Like every proved function, these have no undefined behavior, never panic and always return.
+
+Refused on purpose (51), and each also caught by a test: in `folded`, what the edit put back, or a line
+that is there again, still told as removed; a line that is gone still told as added; an export someone
+else took over still the author's, or the author's own next edit making it someone else's; the lists or
+the sets swapped; only the last edit kept. In `side`, each of the checks left out, a line told twice, the
+change or the edit left out. In `told`, a line that is not so today, or that the copy has already; an
+old line to an agent that never had the export; an agent whose copy has moved on told anyway, or one
+that has not told nothing; the copy and what it heard of swapped. Some of these stop the proof by changing
+the facts it cites by name; that each fails a test that compares with the rule itself says that none
+meets the contract. The first run of the tests missed two of the 51, both of an export with several lines
+of which the copy had some, which led to the test of `told`'s rule below. Of 14 broken versions of the code
+around the two functions the tests missed one, a line in `undone` that is so again, and now catch it.
+
+**Tested** (`src/changes_test.rs`, `src/changes.rs`, `src/news_test.rs`):
+
+- `rattle_copy_is_verbatim`: the six functions, signatures included, and `Line` are State's, and the
+  crate has no other.
+- `a_record_is_what_changed_since_the_first_edit`: 4,000 histories of up to 8 edits through
+  `changes::record`, a sixth of them logged the old way: the two differences, no line twice.
+- `a_record_says_nothing_false_when_others_change_the_file_too`: 6,000 histories with others'
+  edits in between and edits reported in part, against every point of the second list.
+- `one_step_is_the_rule_whatever_the_lists_are`: `folded` on 30,000 sets of random lists, lines twice
+  and contradictions among them, against the rule written with sets.
+- `what_is_told_of_one_export_is_the_rule_whatever_the_copies_are`: `told` on 60,000 sets of random
+  lines and copies, against its rule written with sets.
+- `what_an_agent_is_told_is_so`: 20,000 changes through `ContractChange::news`, for agents with an
+  older version, one edited since, or in the changed copy, against the third list.
+- The replay of the recorded logs (guarantee 4) gives the same state as before.
+
+**Against the code before the proof.** On 18,684,626 random edits by two authors in two copies, on
+several branches and with others' edits in between, the new record is the same as the old one
+except where the file had just lost its whole API (118,081 edits): there the old one kept lines as added
+in a file that has none (finding 29). Of 74,266,180 pieces of news 27,448 differ, each because a version in
+between was back in the file, which hid what else had gone (finding 30); none says less than before.
+It is no slower for a file with thousands of exports: with 3,000, an edit of one or ten lines costs
+what it did (0.13 ms, most of it copying the lines), one that rewrites them all 5 ms instead of 48,
+and the news of that 5 ms per agent instead of 347. In a file of 30 lines an edit costs 1 to 25 µs more.
+
+**What stays trusted.** Rattle's contracts for `BTreeSet`, for `==` on text and for `to_vec`. That
+an edit is reported as it was: which lines a file's API has (`index.rs`), that the edit's two lists
+are the difference between what State saw in that copy before and after (`git::contract_body`), whose
+edit it was, and that `after` hands `folded` the lines of the record and the edit as they are and
+keeps what comes back. Which record an edit goes on with (the same author, copy and branch, not two
+hours later): a new one begins with `V₀` as it is then.
+
+**What it doesn't cover.** The rest of the record: with which event each line came (`since`), what was
+tried and dropped in between (`undone`), who was told. How `news` puts together what `told` is asked,
+export by export, and which lines are about the same export (`subject`): tested. Changes State did not
+see or saw as someone else's: an edit made by a script while no hook ran is somebody's edit in between.
+And how the news is worded, and to whom it goes (guarantee 3).
+
 ## Building the proofs
 
 You need what [`locks/README.md`](locks/README.md#reproducing-it) lists: a Rattle checkout,
@@ -1058,7 +1195,7 @@ bootstrapped. Then:
 ```sh
 cd verified/guarantees
 cp user.bazelrc.example user.bazelrc   # and point it at your rattle/rattle
-bazel build //isolation //locktable //routing //pushing //tasks //deadlocks //waking //redaction //words
+bazel build //isolation //locktable //routing //pushing //tasks //deadlocks //waking //redaction //words //changes
 ```
 
 Exit status 0 means every proof checked. `bazel run //isolation:isolation.dev` (or `//locktable:locktable.dev`) rechecks only what

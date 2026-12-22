@@ -22,6 +22,7 @@ those are proved; the code around them is tested.
 | Deadlocks | Sessions waiting for each other's locks are all told, and nobody else is | Proved; the code that gathers the waits is tested |
 | Wake | An agent's CLI is restarted only when you or a supervisor ask | Proved for the machine's decision and the check of who asks; that every start names you or a supervisor is held by the types |
 | Another agent's words | What one agent writes can't pass for State's word or yours when another agent is shown it | Proved for how the words are shown; that every place shows them so is tested |
+| What was changed | "Removed `login(user)`" means that it was there before the author's first edit and is not there now, whatever was tried and put back in between | Proved for the record of a change and for what an agent is told of each export; that each edit is read as it was is tested |
 
 Every proved function also has no undefined behavior, never panics and always returns.
 
@@ -198,6 +199,25 @@ text through messages, tasks, notes, reasons and names and look at the answers a
 An agent can still decide to do what a quotation says. What it knows is that another agent said
 it, and which one.
 
+## What was changed
+
+An agent that hears "claude removed `login(user)`" changes its code, or tells you so. In the first
+long run with real agents some of that was false: the line had never been there, or was back.
+
+State keeps one record for all edits an author makes to a file in one copy. This is proved of it, for
+any number of edits: if nobody else touched the file, what it calls removed is exactly what was there
+before the first edit and is not there after the last, and what it calls added is exactly the reverse. If others
+edited the file in between, nothing it calls removed is in the file and everything it calls added is, each line
+was taken out or put in by that author, and a line is left out only for stated reasons, such as that
+somebody else has changed the same export since.
+
+What one agent is then told of an export is proved too: where State knows the changed copy, it is so
+there today, it is nothing the agent's own copy has already, and a line that went and that the agent's
+copy has is not kept from it.
+
+What an API's lines are is read from the code, and whose edit it was from the hooks and git; that is
+tested, not proved.
+
 ## How Rattle improves State
 
 A theorem has to say what the code does for every input, including the ones no test tried. Writing
@@ -225,6 +245,9 @@ changed to match the rule, with the proof now covering it. What proving made exa
   `laptop:beside:/…`, which State reads as the machine `laptop:beside`.
 - An agent can't put State's `[act]` into a message by writing a `/` after it, or an invisible
   character inside it, nor a sentence by locking something with that sentence for a name.
+
+- A file that was deleted no longer has anything "added" to it, and whoever still builds on an older
+  version of what it had is told that it is gone.
 
 The large random runs that hold State to the proved models also pointed at the fold of the event
 log, which slowed down with many broad locks. It is now 66 times faster on an 81,908-event log.

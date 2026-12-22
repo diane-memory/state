@@ -114,8 +114,9 @@ State uses [Rattle](https://github.com/anthropics/rattle), Anthropic's verifying
 its own features on its own source. Proved: two locks conflict exactly when some file is covered by
 both; an agent's token can't act as the human, use the human's controls or speak for another
 machine's agent; two sessions never both hold a lock that binds, through every step State takes on
-its lock table; who is told of an API change follows a stated rule; and what one agent writes
-can't pass for State's word or yours when another is shown it. A test fails if the proved
+its lock table; who is told of an API change follows a stated rule, and what they are told was
+changed is what changed since before the author's first edit; and what one agent writes can't pass
+for State's word or yours when another is shown it. A test fails if the proved
 functions ever drift from State's code. Details, limits and what stays trusted:
 [docs/guarantees.md](docs/guarantees.md) and [verified/](verified/).
 

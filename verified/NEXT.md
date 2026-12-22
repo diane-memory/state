@@ -1,13 +1,14 @@
 # Rattle: next steps
 
-Where things stand on 2026-12-22: guarantees 0 to 3 and 5 to 10 are proved in Rattle on the
+Where things stand on 2026-12-22: guarantees 0 to 3 and 5 to 11 are proved in Rattle on the
 functions State runs (1 with who is reserved and which machine an agent is on; 2 for every step State takes on its lock table, a table read from a snapshot
 included; 3 from how a session's work and claims link it to a file to who is told, and which
 sessions are one family; 6 for every secret of the formats State knows, from the text's characters
-to the bytes hidden; 10 for all of `words.rs`); 4 (replay) is tested on a recorded log of each vintage. Every release reruns
+to the bytes hidden; 10 for all of `words.rs`; 11 for the record
+of a change and what an agent is told of one export); 4 (replay) is tested on a recorded log of each vintage. Every release reruns
 the proofs (`tools/prove.sh`, `verified/PROVED`, the release workflow), and State's protocol is
 written down in `spec/` with a conformance suite in `conformance/` that CI runs on both profiles.
-The sixth round was released in v0.2.0; the seventh to ninth rounds (`REPORT.md`) go into `dev`
+The sixth round was released in v0.2.0; the seventh to tenth rounds (`REPORT.md`) go into `dev`
 and out with the next release after v0.2.0. The steps below are in the order to take
 them; each says what done looks like.
 
@@ -90,9 +91,16 @@ property test: Rattle has no regular expressions), tasks, deadlocks and wake. Wh
   round found such places (finding 28), so this is the next step worth taking here. Not covered: characters that look like State's brackets, letters or
   quotes.
 
+- **What was changed** (guarantee 11): done in the tenth round for the two lists of a record and for
+  what an agent is told of one export. Left, and staying tested: with which event each line came and
+  what was tried in between (`since`, `undone` in `ContractChange::after`), maps keyed by text that
+  `news` reads to tell an agent only what came after what it knows. They could be proved the same way,
+  over Rattle's `BTreeMap`; worth it if a false "you were told already" turns up. That an edit is
+  reported as it was depends on parsing code in many languages and on git, and stays tested.
+
 ## 5. From guarantees to a standard (first version done)
 
-`spec/` is State protocol 0.1: 130 numbered requirements, every method and event kind, JSON
+`spec/` is State protocol 0.1: 175 numbered requirements, every method and event kind, JSON
 Schemas; `conformance/` checks any server against it over HTTP, and CI runs it against State.
 Left: a second implementation, or at least someone outside trying to build one from the
 specification and the suite alone; and a version 0.2 that drops what 0.1 marks deprecated.
