@@ -2,8 +2,8 @@
 //! the few lines an agent needs: names instead of internal ids, one line per cause instead of one
 //! per agent it touches, lists cut to a size with the number left out, and what to do next.
 
-use crate::engine::short;
-use crate::words::{line, quote, quote_to};
+use crate::engine::{short, short_to};
+use crate::words::{line, name, quote, quote_to};
 use serde_json::Value;
 
 /// Rows of a list before the rest is counted.
@@ -16,7 +16,11 @@ fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v[k].as_array().map(|a| a.as_slice()).unwrap_or(&[])
 }
 fn strs(v: &Value, k: &str) -> Vec<String> {
-    arr(v, k).iter().filter_map(|x| x.as_str().map(|s| line(&short(s), 300))).collect()
+    arr(v, k).iter().filter_map(|x| x.as_str().map(|s| line(s, 300))).collect()
+}
+/// Files and ids, as names in a text.
+fn files(v: &Value, k: &str) -> Vec<String> {
+    arr(v, k).iter().filter_map(|x| x.as_str().map(short)).collect()
 }
 pub fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
@@ -46,7 +50,9 @@ pub fn rows(lines: Vec<String>, max: usize) -> Vec<String> {
 pub fn by_cause(titles: &[&str]) -> Vec<(Vec<usize>, String)> {
     let mut groups: Vec<(&str, Vec<usize>, Vec<String>)> = Vec::new();
     for (i, t) in titles.iter().enumerate() {
-        let (cause, whom) = t.split_once(" may break ").unwrap_or((t, ""));
+        // (a file may have these words in its name: then they stand in quotes)
+        let at = t.match_indices(" may break ").map(|(at, _)| at).find(|at| t[..*at].matches('"').count() % 2 == 0);
+        let (cause, whom) = at.map(|at| (&t[..at], &t[at + 11..])).unwrap_or((t, ""));
         match groups.iter_mut().find(|g| !whom.is_empty() && g.0 == cause && !g.2[0].is_empty()) {
             Some(g) => {
                 g.1.push(i);
@@ -138,7 +144,7 @@ fn answer(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
         "state_remember" => format!("Saved as {}.", str(v, "id")),
         "state_recall" => recall(args, v),
         "state_deps" => deps(v),
-        "state_link" => format!("Recorded: {} {} {}.", line(str(args, "from"), 200), if str(args, "rel").is_empty() { "depends on".into() } else { line(&str(args, "rel").replace('_', " "), 40) }, line(str(args, "to"), 200)),
+        "state_link" => format!("Recorded: {} {} {}.", short_to(str(args, "from"), 200), if str(args, "rel").is_empty() { "depends on".into() } else { rel(str(args, "rel")) }, short_to(str(args, "to"), 200)),
         "state_resolve" => {
             let id = str(args, "id");
             match id.as_bytes().first() {
@@ -170,7 +176,7 @@ fn claim(args: &Value, v: &Value) -> String {
     if v["granted"] != true {
         let mut held: Vec<String> = arr(v, "denied").iter().map(|d| {
             let why = str(d, "reason");
-            format!("{} is held by {}{}, for {} more{}", line(&short(str(d, "resource")), 200), str(d, "held_by"), if why.is_empty() { String::new() } else { format!(" ({})", quote(why)) }, minutes(d["expires_in_min"].as_i64().unwrap_or(0)), if d["renewed_while_active"] == true { " and longer while it works" } else { "" })
+            format!("{} is held by {}{}, for {} more{}", short_to(str(d, "resource"), 200), str(d, "held_by"), if why.is_empty() { String::new() } else { format!(" ({})", quote(why)) }, minutes(d["expires_in_min"].as_i64().unwrap_or(0)), if d["renewed_while_active"] == true { " and longer while it works" } else { "" })
         }).collect();
         held.dedup();
         let holder = arr(v, "denied").first().map(|d| str(d, "held_by")).unwrap_or("");
@@ -185,17 +191,17 @@ fn claim(args: &Value, v: &Value) -> String {
     if !kept.is_empty() || code.is_empty() {
         // an operator's claim is no lease that ends with its work: it runs its time
         let until = if v["lease"] == false { format!("for {}, or until state_release", minutes(v["expires_in_s"].as_i64().unwrap_or(0) / 60)) } else { "until you finish your task, stop working or call state_release".into() };
-        out.push(format!("Yours: {} ({ids}), {until}.", kept.join(", ")));
+        out.push(format!("Yours: {} ({ids}), {until}.", kept.iter().map(|r| short(r)).collect::<Vec<_>>().join(", ")));
     }
     if !code.is_empty() {
-        out.push(format!("Noted that you work on {}{}. Git merges code, so this keeps nobody out and you need no lock: pull before you push.", code.join(", "), if kept.is_empty() { format!(" ({ids})") } else { String::new() }));
+        out.push(format!("Noted that you work on {}{}. Git merges code, so this keeps nobody out and you need no lock: pull before you push.", code.iter().map(|r| short(r)).collect::<Vec<_>>().join(", "), if kept.is_empty() { format!(" ({ids})") } else { String::new() }));
     }
     out.join("\n")
 }
 
 fn release(args: &Value, v: &Value) -> String {
     let n = v["released"].as_u64().unwrap_or(0) as usize;
-    let named: Vec<String> = strs(args, "ids").into_iter().chain(strs(args, "resources")).collect();
+    let named: Vec<String> = strs(args, "ids").into_iter().chain(files(args, "resources")).collect();
     match (n, named.is_empty()) {
         (0, true) => "You hold no claims.".into(),
         (0, false) => format!("Nothing released: {} {} not claimed{}.", named.join(", "), if named.len() == 1 { "is" } else { "are" }, if args["others"] == true { "" } else { " by you" }),
@@ -234,7 +240,7 @@ fn task(args: &Value, v: &Value) -> Result<String, String> {
                 out.push(quote_to(str(v, "detail"), usize::MAX));
             }
             let notes = |t: &Value| -> Vec<String> { arr(t, "notes").iter().map(|n| format!("{} ({} ago) {}", str(n, "by"), minutes(n["ago_min"].as_i64().unwrap_or(0)), quote_to(str(n, "text"), usize::MAX))).collect() };
-            let files = strs(v, "resources");
+            let files = files(v, "resources");
             if !files.is_empty() {
                 out.push(format!("Files: {}", some(&files, 12)));
             }
@@ -280,13 +286,13 @@ fn recall(args: &Value, v: &Value) -> String {
     let mut out = Vec::new();
     for d in decisions {
         let status = if ["", "active"].contains(&str(d, "status")) { String::new() } else { format!(", {}", str(d, "status").to_uppercase()) };
-        let scope = strs(d, "scope");
+        let scope = files(d, "scope");
         let topic = if str(d, "topic").is_empty() { String::new() } else { format!(", topic {}", quote_to(str(d, "topic"), 80)) };
         let choice = if str(d, "choice").is_empty() { String::new() } else { format!(", chosen {}", quote(str(d, "choice"))) };
         out.push(format!("{} decision{}{topic}{}{status}: {}{choice}{}{}", str(d, "id"), if scope.is_empty() { String::new() } else { format!(" on {}", some(&scope, 3)) }, by(d), quote(str(d, "title")), if str(d, "rationale").is_empty() { String::new() } else { format!(", because {}", quote_to(str(d, "rationale"), 1_200)) }, seen(d)));
     }
     for m in notes {
-        let files = strs(m, "anchors");
+        let files = files(m, "anchors");
         let status = match str(m, "status") {
             "" | "active" => String::new(),
             "stale" => format!(", STALE, check it first ({}): state_resolve id={} status=active if still true, invalid if not", line(str(m, "why_stale"), 200), str(m, "id")),
@@ -303,15 +309,32 @@ fn recall(args: &Value, v: &Value) -> String {
     out.join("\n")
 }
 
+/// How two files are linked, as somebody declared it (`rpc.rs` takes one word) or as the code shows
+/// it: `imports through src/lib/index.ts`, `calls /api/orders`.
+fn rel(s: &str) -> String {
+    match name(s, 40) {
+        word if word == s => word.replace('_', " "),
+        quoted => quoted,
+    }
+}
+
+pub(crate) fn via(s: &str) -> String {
+    match s.split_once(' ') {
+        Some(("calls" | "serves", api)) => format!("{} {}", &s[..s.len() - api.len() - 1], name(api, 200)),
+        Some(_) if s.starts_with("imports through ") => format!("imports through {}", short(&s[16..])),
+        _ => name(s, 200),
+    }
+}
+
 /// The files of a dependency list, gathered by how they are linked.
 fn linked(list: &[Value]) -> String {
     let mut by: Vec<(String, Vec<String>)> = Vec::new();
     for d in list {
         let via = match str(d, "by") {
-            "" => str(d, "via").to_string(),
-            who => format!("{}, says {who}", line(&str(d, "via").replace('_', " "), 40)),
+            "" => via(str(d, "via")),
+            who => format!("{}, says {who}", rel(str(d, "via"))),
         };
-        let file = line(&short(str(d, "resource")), 200);
+        let file = short_to(str(d, "resource"), 200);
         match by.iter_mut().find(|b| b.0 == via) {
             Some(b) => b.1.push(file),
             None => by.push((via, vec![file])),
@@ -321,7 +344,7 @@ fn linked(list: &[Value]) -> String {
 }
 
 fn deps(v: &Value) -> String {
-    let file = line(&short(str(v, "resource")), 200);
+    let file = short_to(str(v, "resource"), 200);
     let (uses, used) = (arr(v, "depends_on"), arr(v, "dependents"));
     let one = |n: usize, what: &str| if n == 0 { String::new() } else { format!(" {n} {what}") };
     if uses.is_empty() && used.is_empty() {
@@ -344,7 +367,7 @@ fn block(out: &mut Vec<String>, title: &str, lines: Vec<String>, max: usize) {
 fn agent(v: &Value) -> String {
     let st = &v["stats"];
     let min = |k: &str| st[k].as_i64().unwrap_or(0) / 60_000;
-    let mut out = vec![format!("{} [{}] on {}: session {} min, active {} min, quiet for {} min{}", str(v, "label"), str(v, "status"), v["branch"].as_str().unwrap_or("-"), min("session_ms"), min("active_ms"), min("quiet_for_ms"), if v["paused"].is_null() { "" } else { ", PAUSED" })];
+    let mut out = vec![format!("{} [{}] on {}: session {} min, active {} min, quiet for {} min{}", str(v, "label"), str(v, "status"), v["branch"].as_str().map(|b| name(b, 100)).unwrap_or("-".into()), min("session_ms"), min("active_ms"), min("quiet_for_ms"), if v["paused"].is_null() { "" } else { ", PAUSED" })];
     if let Some(t) = v["intention"]["text"].as_str().filter(|t| !t.is_empty()) {
         out.push(format!("Working on: {}", quote(t)));
     }
@@ -359,15 +382,15 @@ fn agent(v: &Value) -> String {
     let mut met: Vec<((&str, &str, &str), Vec<String>)> = Vec::new();
     for c in arr(v, "coupled") {
         let key = (str(c, "direction"), str(c, "file"), str(c, "state"));
-        let who = format!("{} ({})", str(c, "agent"), str(c, "dependent"));
+        let who = format!("{} ({})", str(c, "agent"), short(str(c, "dependent")));
         match met.iter_mut().find(|m| m.0 == key) {
             Some(m) => m.1.push(who),
             None => met.push((key, vec![who])),
         }
     }
-    let met = met.into_iter().map(|((dir, file, state), who)| format!("{dir} {} through {file}: {state}", some(&who, 6)));
+    let met = met.into_iter().map(|((dir, file, state), who)| format!("{dir} {} through {}: {state}", some(&who, 6), short(file)));
     block(&mut out, "Shares code with", met.collect(), 8);
-    block(&mut out, "Files changed", arr(v, "files").iter().map(|f| format!("{}{}", str(f, "file"), if f["uncommitted"] == true { " (uncommitted)" } else { "" })).collect(), 15);
+    block(&mut out, "Files changed", arr(v, "files").iter().map(|f| format!("{}{}", short(str(f, "file")), if f["uncommitted"] == true { " (uncommitted)" } else { "" })).collect(), 15);
     block(&mut out, "Commits", arr(v, "commits").iter().map(|c| quote(str(c, "subject"))).collect(), 8);
     block(&mut out, "Claims", arr(v, "locks").iter().map(|c| format!("{} {}{}", str(c, "id"), short(str(c, "resource")), if str(c, "reason").is_empty() { String::new() } else { format!(" ({})", quote(str(c, "reason"))) })).collect(), ROWS);
     block(&mut out, "Tasks", arr(v, "tasks").iter().filter(|t| str(t, "status") == "claimed" && t["assignee"] == v["id"]).map(|t| format!("{} {}", str(t, "id"), quote(str(t, "title")))).collect(), ROWS);
@@ -386,7 +409,7 @@ fn agent(v: &Value) -> String {
 /// One file's page.
 fn file(v: &Value) -> String {
     let s = &v["sheet"];
-    let mut out = vec![str(v, "res").to_string()];
+    let mut out = vec![short(str(v, "res"))];
     let mut say = |what: &str, items: Vec<String>, max: usize| {
         if !items.is_empty() {
             out.push(format!("{what}: {}", some(&items, max)));
@@ -399,11 +422,11 @@ fn file(v: &Value) -> String {
     if !s["change"].is_null() {
         say("API last changed", vec![format!("{}{}", str(&s["change"], "diff"), s["change"]["by"].as_str().map(|b| format!(", by {b}")).unwrap_or_default())], 1);
     }
-    say("Public API", strs(v, "api").into_iter().map(|a| format!("`{a}`")).collect(), 20);
+    say("Public API", strs(v, "api").into_iter().map(|a| crate::reactor::code(&a, 300)).collect(), 20);
     // the same API on several branches is one version
     let mut versions: Vec<(&Value, Vec<String>)> = Vec::new();
     for x in arr(v, "versions") {
-        let on = line(x["branch"].as_str().filter(|b| !b.is_empty()).unwrap_or(str(x, "worktree")), 100);
+        let on = name(x["branch"].as_str().filter(|b| !b.is_empty()).unwrap_or(str(x, "worktree")), 100);
         match versions.iter_mut().find(|g| g.0 == &x["api"]) {
             Some(g) => g.1.push(on),
             None => versions.push((&x["api"], vec![on])),
@@ -413,9 +436,9 @@ fn file(v: &Value) -> String {
         versions.sort_by_key(|g| g.1.len());
         say("Its API differs between branches", vec![versions.iter().map(|g| some(&g.1, 4)).collect::<Vec<_>>().join(" | ")], 1);
     }
-    let users: Vec<String> = arr(s, "dependents").iter().map(|d| format!("{}{}", str(d, "res"), if arr(d, "agents").is_empty() { String::new() } else { format!(" [{}]", some(&strs(d, "agents"), 2)) })).collect();
+    let users: Vec<String> = arr(s, "dependents").iter().map(|d| format!("{}{}", short(str(d, "res")), if arr(d, "agents").is_empty() { String::new() } else { format!(" [{}]", some(&strs(d, "agents"), 2)) })).collect();
     say(&format!("Used by {}", plural(users.len(), "file")), users, 12);
-    say("Depends on", arr(s, "dependencies").iter().map(|d| str(d, "res").to_string()).collect(), 20);
+    say("Depends on", arr(s, "dependencies").iter().map(|d| short(str(d, "res"))).collect(), 20);
     say("Decisions", arr(s, "decisions").iter().map(|d| format!("{} {}", str(d, "id"), quote(str(d, "title")))).collect(), 6);
     say("Notes", arr(s, "notes").iter().map(|m| format!("{} {}{}", str(m, "id"), quote(str(m, "title")), if str(m, "status") == "stale" { " (STALE)" } else { "" })).collect(), 6);
     let open: Vec<(&str, &str, &str)> = arr(s, "conflicts").iter().filter(|c| str(c, "status") == "open").map(|c| (str(c, "id"), str(c, "title"), "")).collect();
@@ -423,7 +446,7 @@ fn file(v: &Value) -> String {
     let history: Vec<&str> = arr(v, "history").iter().map(|h| str(h, "text")).collect();
     block(&mut out, "History, newest first", by_cause(&history).into_iter().map(|x| x.1).collect(), 12);
     if s.is_null() && arr(v, "history").is_empty() && arr(v, "versions").is_empty() {
-        return format!("State knows nothing about {}: no agent has touched it.", str(v, "res"));
+        return format!("State knows nothing about {}: no agent has touched it.", short(str(v, "res")));
     }
     out.join("\n")
 }
@@ -519,10 +542,10 @@ pub fn report(snap: &Value, recent: Vec<String>, url: &str) -> String {
         let done = plan.iter().filter(|p| p["status"] == "completed").count();
         let now = plan.iter().find(|p| p["status"] == "in_progress").map(|p| format!(", now: {}", quote_to(str(p, "text"), 100))).unwrap_or_default();
         let plan = if plan.is_empty() { String::new() } else { format!(" | plan {done}/{}{now}", plan.len()) };
-        let editing = strs(a, "editing");
+        let editing = files(a, "editing");
         let editing = if editing.is_empty() { String::new() } else { format!(" | editing {}", some(&editing, 4)) };
         let goal = a["intention"]["text"].as_str().filter(|t| !t.is_empty()).map(|t| quote_to(t, 120)).unwrap_or("no stated intention".into());
-        format!("{} [{}] on {}: {goal}{plan}{editing}", label(&a["id"]), str(a, "status"), a["branch"].as_str().unwrap_or("-"))
+        format!("{} [{}] on {}: {goal}{plan}{editing}", label(&a["id"]), str(a, "status"), a["branch"].as_str().map(|b| name(b, 100)).unwrap_or("-".into()))
     });
     section("Agents", agents.collect(), 16);
 
@@ -530,10 +553,10 @@ pub fn report(snap: &Value, recent: Vec<String>, url: &str) -> String {
     let mut said: Vec<String> = Vec::new();
     let mut met: Vec<(String, &Value, Vec<String>)> = Vec::new();
     for l in arr(&snap["impact"], "links") {
-        let head = format!("{} {} {}", str(l, "a"), str(l, "how_a"), str(l, "r"));
+        let head = format!("{} {} {}", str(l, "a"), str(l, "how_a"), short(str(l, "r")));
         let other = match l["same"] == true {
             true => format!("{} {}", str(l, "b"), if str(l, "via") == "read" { "has read it" } else { "edits it too" }),
-            false => format!("{} {} {} ({})", str(l, "b"), str(l, "how_b"), str(l, "d"), str(l, "via")),
+            false => format!("{} {} {} ({})", str(l, "b"), str(l, "how_b"), short(str(l, "d")), via(str(l, "via"))),
         };
         match met.iter_mut().find(|m| m.0 == head) {
             Some(m) => m.2.push(other),
@@ -559,7 +582,7 @@ pub fn report(snap: &Value, recent: Vec<String>, url: &str) -> String {
     section("Tasks not done", tasks.into_iter().map(|t| format!("{} [{}] {}{}", str(t, "id"), str(t, "status"), quote(str(t, "title")), t["assignee"].as_str().map(|_| format!(" → {}", label(&t["assignee"]))).unwrap_or_default())).collect(), ROWS);
     section("Decisions", arr(snap, "decisions").iter().filter(|d| d["status"] == "active").map(|d| format!("{} {}", str(d, "id"), quote(str(d, "title")))).collect(), ROWS);
     section("Notes to verify", arr(snap, "memories").iter().filter(|m| m["status"] == "stale").map(|m| format!("{} {} ({})", str(m, "id"), quote(str(m, "title")), line(str(m, "status_reason"), 200))).collect(), 6);
-    section("Uncommitted work", arr(snap, "worktrees").iter().filter(|w| !arr(w, "dirty").is_empty()).map(|w| format!("{} ({}): {}", str(w, "name"), str(w, "branch"), plural(arr(w, "dirty").len(), "file"))).collect(), ROWS);
+    section("Uncommitted work", arr(snap, "worktrees").iter().filter(|w| !arr(w, "dirty").is_empty()).map(|w| format!("{} ({}): {}", name(str(w, "name"), 100), name(str(w, "branch"), 100), plural(arr(w, "dirty").len(), "file"))).collect(), ROWS);
     section("Recent", recent, 10);
     out.push(format!("\nDashboard: {url}"));
     out.join("\n")

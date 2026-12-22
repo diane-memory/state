@@ -2,9 +2,9 @@
 //! Facts State already has (who worked here, on what, how far it got), in a few lines: a session
 //! that is told to "go on" otherwise starts from nothing, or does over what is half done.
 
-use crate::engine::{short, Engine};
+use crate::engine::{short_to, Engine};
 use crate::model::*;
-use crate::words::{line, quote_to};
+use crate::words::{name, quote_to};
 
 /// A session that ended longer ago says little about what to do next, unless it left work behind.
 const RECENT: Ms = 24 * 3_600_000;
@@ -73,7 +73,7 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
     if let Some(w) = me.worktree.as_ref().and_then(|w| st.worktrees.get(w)) {
         let shared = st.active_agents().any(|a| a.id != me.id && !st.same_family(&a.id, &me.id) && same_place(a));
         let edited = |path: &str| st.touches.get(&crate::index::file_res(&w.repo, path)).map(|t| t.iter().any(|(a, t)| t.last_write > 0 && theirs(a))).unwrap_or(false);
-        let files: Vec<String> = w.dirty.iter().filter(|d| !shared || edited(&d.path)).map(|d| line(&d.path, 160)).collect();
+        let files: Vec<String> = w.dirty.iter().filter(|d| !shared || edited(&d.path)).map(|d| name(&d.path, 160)).collect();
         if !files.is_empty() {
             left.push(format!("- not committed: {}", some(&files, 8)));
         }
@@ -121,7 +121,7 @@ pub fn for_a_subagent(engine: &Engine, id: &str, met: Option<&Agent>) -> String 
         let mut others: Vec<&Agent> = st.active_agents().filter(|a| a.status == "active" && !a.is_subagent() && !st.same_family(&a.id, id) && a.repo == me.repo).collect();
         others.sort_by_key(|a| (a.worktree != me.worktree, std::cmp::Reverse(a.last_seen)));
         section("Other sessions at work", others.iter().map(|a| format!("- {}{}{}", st.agent_label(&a.id), if a.worktree.is_some() && a.worktree == me.worktree { " in this same folder" } else { "" }, a.intention.as_ref().filter(|i| !i.text.is_empty()).map(|i| format!(": {}", quote_to(&i.text, 100))).unwrap_or_default())).collect());
-        section("Locked by others", st.claims.values().filter(|c| !st.same_family(&c.agent, id) && (!c.resource.starts_with("file:") || here(std::slice::from_ref(&c.resource), &[]))).map(|c| format!("- {} by {}", line(&short(&c.resource), 160), st.agent_label(&c.agent))).collect());
+        section("Locked by others", st.claims.values().filter(|c| !st.same_family(&c.agent, id) && (!c.resource.starts_with("file:") || here(std::slice::from_ref(&c.resource), &[]))).map(|c| format!("- {} by {}", short_to(&c.resource, 160), st.agent_label(&c.agent))).collect());
         if parts.is_empty() {
             return String::new();
         }

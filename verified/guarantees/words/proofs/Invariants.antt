@@ -3,13 +3,19 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from RattleGenerated.Prelude use Bool, List, Some, cond, false, true, length, take, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ℕ
 from native.List use get_elem?
-from Rattle.words.crate.given use cut-given, mark-given, plain-given, rendered-given, unmark-given
-from Rattle.words.specs use Between, Folder, InPath, Mark, Plain, Says, Seen, Spelled, Unmarked
+from Rattle.words.crate.given use cut-given, mark-given, one_word-given, plain-given, rendered-given, unmark-given
+from Rattle.words.specs use Between, Folder, InPath, Mark, OneWord, Plain, Says, Seen, Spelled, Unmarked
 
 -- What was read so far was plain.
 abbrev pub plain {𝓁} : plain-given {𝓁, _}
 plain = record {
   loop-c = λ st. (st.quote ≡ cond st.args.quoted 34 91) × ((st.ok && Plain st.args.quoted st.c-iterator) ≡ Plain st.args.quoted st.b.now);
+}
+
+-- What was read so far was one word.
+abbrev pub one_word {𝓁} : one_word-given {𝓁, _}
+one_word = record {
+  loop-c = λ st. (st.ok && OneWord st.c-iterator) ≡ OneWord st.b.now;
 }
 
 -- `out` is what was read so far, as it is shown.

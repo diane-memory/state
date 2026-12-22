@@ -1,7 +1,7 @@
 //! Decisions and notes as agents use them: recording one, finding them again, and hearing of
 //! those the others wrote. What makes two of them the same, and the search, are in `memory.rs`.
 
-use crate::engine::{short, Committed, Engine};
+use crate::engine::{bare, Committed, Engine};
 use crate::memory;
 use crate::model::*;
 use crate::reactor::{clip, colleagues, is_operator};
@@ -199,7 +199,7 @@ pub fn recall(engine: &Arc<Engine>, p: &Value) -> R {
     let answer = engine.read(|s| {
         let label = |a: &String| s.agent_label(a);
         let note = |m: &Memory, score: f64| {
-            let mut v = json!({"id": m.id, "title": m.title, "status": m.status, "why_stale": m.status_reason, "score": (score * 100.0).round() / 100.0, "by": m.provenance, "by_names": m.provenance.iter().map(label).collect::<Vec<_>>(), "anchors": m.anchors.iter().map(|a| short(&a.resource)).collect::<Vec<_>>()});
+            let mut v = json!({"id": m.id, "title": m.title, "status": m.status, "why_stale": m.status_reason, "score": (score * 100.0).round() / 100.0, "by": m.provenance, "by_names": m.provenance.iter().map(label).collect::<Vec<_>>(), "anchors": m.anchors.iter().map(|a| bare(&a.resource)).collect::<Vec<_>>()});
             if seen(&m.id) { v["seen"] = json!(true) } else { v["body"] = json!(m.body) }
             v
         };
@@ -211,7 +211,7 @@ pub fn recall(engine: &Arc<Engine>, p: &Value) -> R {
                 v["rationale"] = json!(d.rationale);
                 v["topic"] = json!(d.topic);
                 v["choice"] = json!(d.choice);
-                v["scope"] = json!(d.scope.iter().map(|r| short(r)).collect::<Vec<_>>());
+                v["scope"] = json!(d.scope.iter().map(|r| bare(r)).collect::<Vec<_>>());
             }
             v
         };

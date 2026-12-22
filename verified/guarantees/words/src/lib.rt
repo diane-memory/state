@@ -27,12 +27,34 @@ pub fn quote_to(text: &str, max: usize) -> String
     rendered(text, max, true)
 }
 
-/// Another's words on one line, without quotes: for names, paths and ids.
+/// Another's words on one line, without quotes: for text State made, and what `name` shows bare.
 #[total]
 pub fn line(text: &str, max: usize) -> String
     ensures { (cs : List ℕ) × (result ≡ specs.Spelled cs) × specs.Harmless max false cs × specs.Words max false text.now cs }
 {
     rendered(text, max, false)
+}
+
+/// Another's name for something (a path, an id, a folder, a branch). One word stands as it is; any
+/// other is a quotation, as a sentence could be written there too.
+#[total]
+pub fn name(text: &str, max: usize) -> String
+    ensures { (quoted : Bool) × (cs : List ℕ) × (result ≡ specs.Quoted quoted (specs.Spelled cs)) × specs.Harmless max quoted cs × specs.Words max quoted text.now cs × ((quoted ≡ true) ⊎ (specs.OneWord cs ≡ true)) }
+{
+    let bare = line(text, max);
+    if one_word(bare.as_bytes()) { bare } else { quote_to(text, max) }
+}
+
+/// Whether it is one word: visible ASCII only, no space and no double quote.
+#[total]
+pub fn one_word(b: &[u8]) -> bool
+    ensures { result ≡ specs.OneWord b.now }
+{
+    let mut ok = true;
+    for c in b {
+        ok = ok & (*c > 0x20) & (*c < 0x7f) & (*c != b'"');
+    }
+    ok
 }
 
 /// The words as they are shown: on one line, cut to `max` characters, without State's marks, and

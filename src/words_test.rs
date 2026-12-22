@@ -1,10 +1,10 @@
-//! Another's words cannot pass for State's or the human's. `words::line` and `words::quote_to` are
+//! Another's words cannot pass for State's or the human's. `words::line`, `quote_to` and `name` are
 //! proved in Rattle (`verified/guarantees/words`); these tests check that the proved copy is this
 //! one, the promise itself on random and mark-like text, and that the plain loops give what the
 //! same rules written with iterators and `replace` give.
 
 use crate::access_test::{body, item};
-use crate::words::{line, quote_to};
+use crate::words::{line, name, quote_to};
 
 const RATTLE: &str = include_str!("../verified/guarantees/words/src/lib.rt");
 const RUST: &str = include_str!("words.rs");
@@ -16,7 +16,7 @@ fn rattle_copy_is_verbatim() {
     let rust = &RUST[..RUST.find("#[cfg(test)]").unwrap()];
     let heads = |text: &'static str| -> Vec<&'static str> { text.lines().filter(|l| l.starts_with("pub ")).map(|l| l.trim_end_matches(" {")).collect() };
     let all = heads(rust);
-    assert_eq!(all.len(), 14, "{all:?}");
+    assert_eq!(all.len(), 16, "{all:?}");
     assert_eq!(heads(RATTLE), all);
     for f in all.iter().filter_map(|h| h.strip_prefix("pub fn ")) {
         let name = f.split('(').next().unwrap();
@@ -127,7 +127,7 @@ fn reference(text: &str, max: usize, quoted: bool) -> String {
 #[test]
 fn anothers_words_cannot_pass_for_states() {
     let mut r = Rand(0x9e37_79b9_7f4a_7c15);
-    let (mut kept, mut taken) = (0, 0);
+    let (mut kept, mut taken, mut bare) = (0, 0, 0);
     for _ in 0..300_000 {
         let t = text(&mut r);
         let max = [0, 1, 5, 20, 300][r.n(5)];
@@ -136,8 +136,13 @@ fn anothers_words_cannot_pass_for_states() {
         promised(q.strip_prefix('"').and_then(|q| q.strip_suffix('"')).unwrap_or_else(|| panic!("no quotes: {q:?}")), max, true);
         assert_eq!(l, reference(&t, max, false), "{t:?} {max}");
         assert_eq!(q, reference(&t, max, true), "{t:?} {max}");
+        // a name is one word, or a quotation
+        let word = l.chars().all(|c| c.is_ascii_graphic() && c != '"');
+        assert_eq!(name(&t, max), if word { l.clone() } else { q.clone() }, "{t:?} {max}");
+        bare += (word && !l.is_empty()) as usize;
         kept += marks(&l.chars().collect::<Vec<_>>()).len();
         taken += marks(&t.chars().collect::<Vec<_>>()).len();
     }
     assert!(kept > 1_000 && taken > 2 * kept, "the texts have marks of both kinds: {kept} kept of {taken}");
+    assert!(bare > 10_000 && bare < 250_000, "the texts are names of both kinds: {bare}");
 }

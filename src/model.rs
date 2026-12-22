@@ -1443,7 +1443,7 @@ impl State {
                 "human" => "the human".into(),
                 "supervisor" => "the supervisor".into(),
                 x if x.starts_with("human via ") => format!("the human ({})", &x[6..]),
-                x => x.to_string(),
+                x => crate::words::name(x, 120),
             };
         };
         // a subagent goes by its session's name: whose team it is on is what others need to know

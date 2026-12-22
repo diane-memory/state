@@ -135,3 +135,8 @@ Found cs i None = (j : ℕ) → Mark cs i j → ⊥
 
 abbrev pub Quoted : Bool → List ℕ → List ℕ
 Quoted q s = cond q (34 ∷ (s ++ [ 34 ])) s
+
+-- A name shown without quotes is one word: visible ASCII only, no space and no `"`.
+abbrev pub OneWord : List ℕ → Bool
+OneWord [] = true
+OneWord (c ∷ cs) = (leb 33 c && leb c 126 && not (eqb c 34)) && OneWord cs

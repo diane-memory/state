@@ -6,7 +6,7 @@ use crate::engine::{short, OVERLAP_WINDOW};
 use crate::index::Index;
 use crate::model::*;
 use crate::overlap::{ago, agent_branch, carries, folder, one_folder, one_party, overlap_news, same_branch, taken_out, unsettled};
-use crate::words::{line, quote, quote_to};
+use crate::words::{line, name, quote, quote_to};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn notify(agent: &str, kind: &str, severity: &str, text: String, refs: Vec<String>, key: String) -> Body {
@@ -49,11 +49,11 @@ pub(crate) fn few(names: &[String]) -> String {
 
 /// What to tell an agent whose branch no longer merges into its base.
 pub fn diverged(wt: &Worktree) -> String {
-    let files = wt.trial.as_ref().map(|t| t.files.clone()).unwrap_or_default();
+    let files: Vec<String> = wt.trial.iter().flat_map(|t| &t.files).map(|f| name(f, 200)).collect();
     // the agent may not be the one who decides when to commit or merge: say what is true and what
     // settles it, not "do it now"
     let dirty = if wt.dirty.is_empty() { "" } else { ", once your work is committed" };
-    format!("Branch {} does not merge cleanly into {}: both changed the same lines of {}. `git merge {}` settles it{dirty}, and it is easiest while the change is fresh. If committing or merging is not yours to decide, tell your human; leave others' changes alone.", wt.branch, wt.base, few(&files), wt.base)
+    format!("Branch {} does not merge cleanly into {}: both changed the same lines of {}. {} settles it{dirty}, and it is easiest while the change is fresh. If committing or merging is not yours to decide, tell your human; leave others' changes alone.", name(&wt.branch, 100), name(&wt.base, 100), few(&files), code(&format!("git merge {}", wt.base), 120))
 }
 
 fn live(s: &State, agent: &str) -> bool {
@@ -90,7 +90,7 @@ fn same_family(s: &State, a: &str, b: &str) -> bool {
 }
 
 fn branch_of(s: &State, wt: Option<&str>) -> String {
-    wt.and_then(|w| s.worktrees.get(w).map(|x| format!("on branch {}", x.branch)).or_else(|| Some(wt_name(w)))).unwrap_or_default()
+    wt.and_then(|w| s.worktrees.get(w).map(|x| format!("on branch {}", name(&x.branch, 100))).or_else(|| Some(wt_name(w)))).unwrap_or_default()
 }
 
 fn pair(a: &str, b: &str) -> (String, String) {
@@ -393,7 +393,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             // an edit that took out what someone else had just added there: whoever made it can put
             // it back at once (a family is no exception: nobody meant to lose the work)
             for (who, what, at) in worktree.as_ref().map(|w| taken_out(s, by, resource, w, removed, exports)).unwrap_or_default() {
-                let what: Vec<String> = what.iter().map(|w| format!("`{}`", line(w, 90))).collect();
+                let what: Vec<String> = what.iter().map(|w| code(w, 90)).collect();
                 let (what, file, refs, key) = (few(&what), short(resource), vec![resource.clone()], format!("lost:{resource}"));
                 if agent.is_some() {
                     out.push(notify(by, "lost_work", "high", format!("Your edit of {file} took out {what}, which {} added there {} and nobody has committed. If that was not meant, put it back.", s.agent_label(&who), ago(now - at)), refs.clone(), key.clone()));
@@ -763,7 +763,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                             agents.push(a.clone());
                             out.push(notify(a, "broken_dependency", "high", format!("Task {} ({}) waited for {id}, which was cancelled.", quote(&t.title), t.id), vec![t.id.clone(), id.clone()], format!("c:{key}")));
                         }
-                        out.push(conflict(key, "broken_dependency", "warn", format!("{} waits for a cancelled task", quote(&t.title)), line(&t.title, crate::words::SHORT), agents, t.resources.clone(), vec![t.id.clone(), id.clone()]));
+                        out.push(conflict(key, "broken_dependency", "warn", format!("{} waits for a cancelled task", quote(&t.title)), quote(&t.title), agents, t.resources.clone(), vec![t.id.clone(), id.clone()]));
                     }
                 }
             }
@@ -1064,7 +1064,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     };
     let by = cc.agent.as_deref().map(|a| s.agent_label(a)).unwrap_or("someone".into());
     let branch = branch_now(s, res, cc);
-    let place = if branch.is_empty() { branch_of(s, cc.worktree.as_deref()) } else { format!("on branch {branch}") };
+    let place = if branch.is_empty() { branch_of(s, cc.worktree.as_deref()) } else { format!("on branch {}", name(&branch, 100)) };
     let read = how == "read";
     let link = if dep == res {
         match how {
@@ -1077,12 +1077,12 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
     } else {
         let whose = if read { format!("{}, which you read,", short(dep)) } else { format!("Your {}", short(dep)) };
         if let Some(api) = via.strip_prefix("calls ") {
-            format!("{whose} calls {api}, which that file serves")
+            format!("{whose} calls {}, which that file serves", name(api, 200))
         } else if let Some(api) = via.strip_prefix("serves ") {
-            format!("You plan to work on {api}, which that file serves")
+            format!("You plan to work on {}, which that file serves", name(api, 200))
         } else if via.starts_with("imports") {
             // "imports", or "imports through src/lib/index.ts"
-            format!("{whose} {}", via.replacen("imports", "imports that file", 1))
+            format!("{whose} {}", crate::replies::via(via).replacen("imports", "imports that file", 1))
         } else {
             format!("{whose} depends on that file")
         }
@@ -1146,7 +1146,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, recip
                 "dependency",
                 "high",
                 format!("{by}'s change to {} may break {}'s {}", short(res), s.agent_label(recipient), short(dep)),
-                if dep == res { format!("{} changed {place}: {diff}", short(res)) } else { format!("{} {}, served by {} ({place}). Change: {diff}", short(dep), via.replace("calls ", "calls "), short(res)) },
+                if dep == res { format!("{} changed {place}: {diff}", short(res)) } else { format!("{} {}, served by {} ({place}). Change: {diff}", short(dep), crate::replies::via(via), short(res)) },
                 vec![author, recipient.to_string()],
                 vec![res.to_string(), dep.to_string()],
                 vec![],
@@ -1178,23 +1178,34 @@ fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (S
     } else if branch.is_empty() {
         "the two are merged".to_string()
     } else {
-        format!("{branch} is merged into yours")
+        format!("{} is merged into yours", name(&branch, 100))
     };
     let shown = match theirs {
-        Some(w) if w.branch != branch && apart => format!("It is in another clone, on {branch}"),
-        Some(w) if w.branch != branch => format!("See it: `git show {branch}:{rel}`"),
+        Some(w) if w.branch != branch && apart => format!("It is in another clone, on {}", name(&branch, 100)),
+        Some(w) if w.branch != branch => format!("See it: {}", git_show(&branch, rel)),
         Some(w) if w.updated >= cc.ts && !w.dirty.iter().any(|d| d.path == rel) => {
             if !w.upstream.is_empty() && w.unpushed == 0 {
-                format!("See it: `git fetch`, then `git show {}:{rel}`", w.upstream)
+                format!("See it: `git fetch`, then {}", git_show(&w.upstream, rel))
             } else if one_branch || apart {
                 "It is committed there and not pushed yet".to_string()
             } else {
-                format!("See it: `git show {branch}:{rel}`")
+                format!("See it: {}", git_show(&branch, rel))
             }
         }
         _ => "It is not committed there yet".to_string(),
     };
     (meets, shown)
+}
+
+/// The command that shows a file as a branch has it. An agent may run it as it is, so a name that a
+/// shell would read as more than a name is not put into one.
+fn git_show(branch: &str, rel: &str) -> String {
+    let what = format!("{branch}:{rel}");
+    match what.contains(|c: char| c == '\'' || c == '`' || c.is_control()) {
+        true => format!("git show of {} on {}", name(rel, 200), name(branch, 100)),
+        false if what.contains(|c: char| !(c.is_alphanumeric() || "/._-@+:".contains(c))) => format!("`git show '{what}'`"),
+        false => format!("`git show {what}`"),
+    }
 }
 
 /// The copy `wt` of `res` has a new version (a pull, an edit): news about changes elsewhere that
@@ -1261,12 +1272,32 @@ fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, taken: Vec
     }
 }
 
+/// A text of State's, cut to `n` characters. What was cut inside a quotation is closed, or the text
+/// after it would read as the quoted words.
 pub fn clip(s: &str, n: usize) -> String {
-    line(s, n)
+    let mut out = line(s, n);
+    if out.ends_with('…') {
+        let mut open = None;
+        for c in out.chars().filter(|c| matches!(c, '"' | '`')) {
+            open = if open == Some(c) { None } else { open.or(Some(c)) };
+        }
+        out.extend(open);
+    }
+    out
+}
+
+/// `GET /api/orders`: the method as it is, the path as a name.
+fn route_name(route: &str) -> String {
+    route.split_once(' ').map(|(method, path)| format!("{} {}", name(method, 20), name(path, 200))).unwrap_or_else(|| name(route, 200))
+}
+
+/// A line of code or a command, between backticks, with none inside.
+pub(crate) fn code(s: &str, n: usize) -> String {
+    format!("`{}`", line(s, n).replace('`', "'"))
 }
 
 fn wt_name(p: &str) -> String {
-    std::path::Path::new(p).file_name().and_then(|s| s.to_str()).map(|s| format!("in {s}")).unwrap_or_default()
+    std::path::Path::new(p).file_name().and_then(|s| s.to_str()).map(|s| format!("in {}", name(s, 100))).unwrap_or_default()
 }
 
 /// Compact human/agent-readable diff of two export surfaces: lines about the same thing are paired,
@@ -1294,31 +1325,31 @@ fn diff_lines(removed: &[String], added: &[String]) -> Vec<String> {
     let mut used = BTreeSet::new();
     for r in removed {
         let Some((i, a)) = added.iter().enumerate().find(|(i, a)| !used.contains(i) && same_thing(a, r)) else {
-            parts.push(format!("removed `{}`", clip(r, 90)));
+            parts.push(format!("removed {}", code(r, 90)));
             continue;
         };
         used.insert(i);
         let fields = match (shape(r), shape(a)) {
-            (Some((name, before, b)), Some((_, after, a))) if before == after => {
-                let lost = b.iter().filter(|x| !a.contains(x)).map(|x| format!("lost `{x}`"));
-                let gained = a.iter().filter(|x| !b.contains(x)).map(|x| format!("gained `{x}`"));
-                Some((name, lost.chain(gained).collect::<Vec<_>>().join(", "))).filter(|(_, f)| !f.is_empty())
+            (Some((of, before, b)), Some((_, after, a))) if before == after => {
+                let lost = b.iter().filter(|x| !a.contains(x)).map(|x| format!("lost {}", code(x, 90)));
+                let gained = a.iter().filter(|x| !b.contains(x)).map(|x| format!("gained {}", code(x, 90)));
+                Some((of, lost.chain(gained).collect::<Vec<_>>().join(", "))).filter(|(_, f)| !f.is_empty())
             }
             _ => None,
         };
         // `answer GET /api/orders: orders`
         if let Some(((route, was), (_, is))) = r.strip_prefix("answer ").and_then(|r| r.split_once(": ")).zip(a.split_once(": ")) {
-            parts.push(format!("{route} answers `{}` now, not `{}`", clip(is, 90), clip(was, 90)));
+            parts.push(format!("{} answers {} now, not {}", route_name(route), code(is, 90), code(was, 90)));
             continue;
         }
         parts.push(match fields {
-            Some((name, f)) => format!("{name} {}", clip(&f, 100)),
-            None => format!("`{}` is now `{}`", clip(r, 90), clip(a, 90)),
+            Some((of, f)) => format!("{} {}", name(of, 90), clip(&f, 100)),
+            None => format!("{} is now {}", code(r, 90), code(a, 90)),
         });
     }
     parts.extend(added.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, a)| match a.strip_prefix("answer ").and_then(|a| a.split_once(": ")) {
-        Some((route, is)) => format!("{route} answers `{}` now", clip(is, 90)),
-        None => format!("added `{}`", clip(a, 90)),
+        Some((route, is)) => format!("{} answers {} now", route_name(route), code(is, 90)),
+        None => format!("added {}", code(a, 90)),
     }));
     parts
 }

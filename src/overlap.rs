@@ -5,7 +5,7 @@
 use crate::engine::short;
 use crate::model::*;
 use crate::reactor::few;
-use crate::words::quote_to;
+use crate::words::{name, quote_to};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The folder (worktree) where `agent` works on `resource`.
@@ -116,7 +116,7 @@ pub fn overlap_news<S: AsRef<str>>(s: &State, to: &str, others: &[S], resource: 
         said.push(format!("{} also changed {file} in this same folder, not committed yet: you share that one file. Keep their edits when you write it, and mind them when you commit it.", names(&here)));
     }
     if !away.is_empty() && same_branch(s, to, &away) {
-        said.push(format!("{} also changed {file} in their copy of {}, not pushed yet. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", names(&away), agent_branch(s, to).unwrap_or_default()));
+        said.push(format!("{} also changed {file} in their copy of {}, not pushed yet. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", names(&away), name(&agent_branch(s, to).unwrap_or_default(), 100)));
     } else if !away.is_empty() {
         severity = "warn";
         said.push(format!("{} also changed {file} on another branch. Git combines changes to different lines; the same lines will conflict in the merge, so agree who changes those.", names(&away)));
@@ -136,7 +136,7 @@ pub fn copies_line(s: &State, agent: &str, news: &[&Notification]) -> String {
     let more = files.len().saturating_sub(10);
     files.truncate(10);
     let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-    format!("Others also changed files you changed, in their copies of {}, not pushed yet: {}{more}. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", agent_branch(s, agent).unwrap_or("your branch".into()), files.join(", "))
+    format!("Others also changed files you changed, in their copies of {}, not pushed yet: {}{more}. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", agent_branch(s, agent).map(|b| name(&b, 100)).unwrap_or("your branch".into()), files.join(", "))
 }
 
 /// "40 s ago", "12 min ago", "3 h ago".

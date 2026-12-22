@@ -3,13 +3,13 @@
 //! writer: checks and the append happen under one lock via `commit_if`.
 
 pub use crate::callers::caller;
-use crate::engine::{short, Engine};
+use crate::engine::{bare, short, Engine};
 use crate::hooks;
 use crate::index::{file_res, Dependent};
 use crate::knowledge::{self, anchor_now};
 use crate::model::*;
 use crate::reactor::because;
-use crate::words::{line, quote, quote_to};
+use crate::words::{line, name, quote, quote_to};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering::Relaxed;
@@ -87,6 +87,19 @@ fn names_only(method: &str, p: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The kind of a problem or of a link: State shows it as its own word, so it is one.
+fn a_word(s: &str, what: &str) -> Result<String, String> {
+    let plain = !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/'));
+    if plain && s.split('_').count() <= 4 { Ok(s.to_string()) } else { Err(format!("{what} is a short word such as depends_on, not {}", quote_to(s, 60))) }
+}
+
+fn one_of(p: &Value, k: &str, all: &[&str]) -> Result<(), String> {
+    match ps(p, k) {
+        Some(v) if !all.contains(&v) => Err(format!("{k} is one of {}, not {}", all.join(", "), quote_to(v, 60))),
+        _ => Ok(()),
+    }
 }
 
 /// Operations that must not be acknowledged before the log holds them.
@@ -213,10 +226,10 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                     links += 1;
                     if let Some(api) = d.via.strip_prefix("calls ") {
                         if examples.len() < 3 && d.resource.starts_with("file:") {
-                            examples.push(json!([short(r), api, short(&d.resource)]));
+                            examples.push(json!([bare(r), api, bare(&d.resource)]));
                         }
                     } else if imports.len() < 3 && d.resource.starts_with("file:") {
-                        imports.push(json!([short(r), "imports", short(&d.resource)]));
+                        imports.push(json!([bare(r), "imports", bare(&d.resource)]));
                     }
                 }
             }
@@ -337,7 +350,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let agent = caller(engine, p)?;
             let edge = Edge {
                 from: resolve_res(engine, &agent, req(p, "from")?),
-                rel: ps(p, "rel").unwrap_or("depends_on").to_string(),
+                rel: a_word(ps(p, "rel").unwrap_or("depends_on"), "rel")?,
                 to: resolve_res(engine, &agent, req(p, "to")?),
                 by: agent.clone(),
             };
@@ -381,8 +394,9 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         }
         "conflict.open" => {
             let agent = caller(engine, p)?;
+            one_of(p, "severity", &["info", "warn", "high"])?;
             let refs = list(p, "refs");
-            let kind = ps(p, "conflict_kind").or_else(|| ps(p, "kind")).unwrap_or("issue").to_string();
+            let kind = a_word(ps(p, "conflict_kind").or_else(|| ps(p, "kind")).unwrap_or("issue"), "conflict_kind")?;
             let key = format!("manual:{kind}:{}", refs.join(","));
             let mut agents = vec![agent.clone()];
             agents.extend(list(p, "agents"));
@@ -534,12 +548,12 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             };
             let w = &log["worktree"];
             let open: Vec<String> = engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && w["agent"].as_str().map(|a| c.agents.iter().any(|x| x == a)).unwrap_or(false)).map(|c| c.title.clone()).collect());
-            let dirty: Vec<String> = w["dirty"].as_array().map(|d| d.iter().filter_map(|x| x["path"].as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+            let dirty: Vec<String> = w["dirty"].as_array().map(|d| d.iter().filter_map(|x| x["path"].as_str().map(|s| name(s, 200))).collect()).unwrap_or_default();
             let behind = w["behind"].as_u64().unwrap_or(0);
             let mut why = Vec::new();
             if !dirty.is_empty() { why.push(format!("{} uncommitted file(s): {}", dirty.len(), dirty.join(", "))); }
-            let trial = w["trial"]["files"].as_array().map(|f| f.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>());
-            let base = log["base"].as_str().unwrap_or("base");
+            let trial = w["trial"]["files"].as_array().map(|f| f.iter().filter_map(|x| x.as_str().map(|s| name(s, 200))).collect::<Vec<_>>());
+            let base = name(log["base"].as_str().unwrap_or("base"), 100);
             match &trial {
                 Some(f) if !f.is_empty() => why.push(format!("collides with {base} on {}", f.join(", "))),
                 // tried, and git can merge it: being behind is no reason to wait
@@ -549,13 +563,13 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             }
             let titles: Vec<&str> = open.iter().map(String::as_str).collect();
             why.extend(crate::replies::rows(crate::replies::by_cause(&titles).into_iter().map(|(_, t)| format!("open problem: {t}")).collect(), 6));
-            let commits = |k: &str| log[k].as_array().map(|a| a.iter().map(|c| format!("  {} {}", &c["sha"].as_str().unwrap_or("")[..7.min(c["sha"].as_str().unwrap_or("").len())], c["subject"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+            let commits = |k: &str| log[k].as_array().map(|a| a.iter().map(|c| format!("  {} {}", &c["sha"].as_str().unwrap_or("")[..7.min(c["sha"].as_str().unwrap_or("").len())], quote(c["subject"].as_str().unwrap_or("")))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
             let agent = w["agent"].as_str().map(|a| engine.read(|s| s.agent_label(a))).unwrap_or("nobody".into());
             let text = format!(
                 "Branch {} (folder {}, agent {}) — {}\n{} commit(s) ahead of {}, {} behind.{}{}{}\nOpen in the dashboard: {}/#branch/{}",
-                w["branch"].as_str().unwrap_or(""), w["name"].as_str().unwrap_or(""), agent,
+                name(w["branch"].as_str().unwrap_or(""), 100), name(w["name"].as_str().unwrap_or(""), 100), agent,
                 if why.is_empty() { "looks safe to merge".to_string() } else { format!("check before merging: {}", why.join("; ")) },
-                w["ahead"], log["base"].as_str().unwrap_or("base"), behind,
+                w["ahead"], base, behind,
                 if log["ahead"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { format!("\nIts commits:\n{}", commits("ahead")) } else { String::new() },
                 if log["behind"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { format!("\nMissing from it:\n{}", commits("behind")) } else { String::new() },
                 if dirty.is_empty() { String::new() } else { format!("\nNot committed: {}", dirty.join(", ")) },
@@ -743,23 +757,30 @@ fn pause_targets(engine: &Engine, p: &Value, id: &str) -> Vec<String> {
     }
 }
 
+/// A label as it is typed: a folder with a space in its name stands in quotes in it (`words::name`),
+/// and who asks for it may leave them out.
+fn spoken(label: &str) -> String {
+    label.replace(['"', '\''], "").to_lowercase()
+}
+
 pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
     let q = q.to_lowercase();
     engine.read(|s| {
         if s.agents.contains_key(&q) {
             return vec![q.clone()];
         }
-        let exact: Vec<String> = s.active_agents().filter(|a| s.agent_label(&a.id).to_lowercase() == q).map(|a| a.id.clone()).collect();
+        let q = spoken(&q);
+        let exact: Vec<String> = s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)) == q).map(|a| a.id.clone()).collect();
         if !exact.is_empty() {
             return exact;
         }
-        s.active_agents().filter(|a| s.agent_label(&a.id).to_lowercase().contains(&q)).map(|a| a.id.clone()).collect()
+        s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)).contains(&q)).map(|a| a.id.clone()).collect()
     })
 }
 
 /// The agent that a question is about: by id, by the name of one at work, or of one that ended.
 fn one_agent(engine: &Engine, q: &str) -> Result<String, String> {
-    let ended = |s: &State| s.agents.values().filter(|a| a.id == q || s.agent_label(&a.id).to_lowercase().contains(&q.to_lowercase())).max_by_key(|a| a.last_seen).map(|a| a.id.clone());
+    let ended = |s: &State| s.agents.values().filter(|a| a.id == q || spoken(&s.agent_label(&a.id)).contains(&spoken(q))).max_by_key(|a| a.last_seen).map(|a| a.id.clone());
     resolve_agents(engine, q).into_iter().next().or_else(|| engine.read(ended)).ok_or_else(|| format!("no agent matches '{q}'. Working now: {}", working(engine)))
 }
 
@@ -849,7 +870,7 @@ fn claim_acquire(engine: &Arc<Engine>, p: &Value) -> R {
     let code: Vec<&String> = resources.iter().filter(|r| !crate::model::serial(r)).collect();
     let mut out = json!({"granted": true, "claims": ids, "expires_in_s": ttl, "lease": !operator, "notes": pending_text(engine, &agent), "about": crate::knowledge::about(engine, &asker, &resources)});
     if !code.is_empty() && !operator {
-        out["advisory"] = json!(code.iter().map(|r| crate::engine::short(r)).collect::<Vec<_>>());
+        out["advisory"] = json!(code.iter().map(|r| bare(r)).collect::<Vec<_>>());
         out["note"] = json!("These are code files git merges line by line: your claim tells the others you work there, and it does not stop them or you. You do not need a lock to edit code: pull (git pull --rebase) before you push. Locks keep others out only of what git cannot merge, such as migrations, lockfiles and generated files.");
     }
     Ok(out)
@@ -954,7 +975,7 @@ pub fn describe(s: &State, ev: &Event) -> String {
     let conflict = |id: &str| quote(s.conflicts.get(id).map(|c| c.title.as_str()).unwrap_or(id));
     let note = |id: &str| quote(s.memories.get(id).map(|m| m.title.as_str()).unwrap_or(id));
     match &ev.body {
-        Body::AgentSeen { agent, branch, .. } => format!("{} started{}", who(agent), branch.as_ref().map(|b| format!(" on branch {b}")).unwrap_or_default()),
+        Body::AgentSeen { agent, branch, .. } => format!("{} started{}", who(agent), branch.as_ref().map(|b| format!(" on branch {}", name(b, 100))).unwrap_or_default()),
         Body::AgentState { agent, status } => match status.as_str() {
             "idle" => format!("{} went quiet", who(agent)),
             "ended" => format!("{}'s session ended", who(agent)),
@@ -997,8 +1018,8 @@ pub fn describe(s: &State, ev: &Event) -> String {
             }
         }
         Body::EdgeSet { edge, removed } => format!("{} {} {}{}", short(&edge.from), if *removed { "no longer depends on" } else { "depends on" }, short(&edge.to), if edge.by.is_empty() { String::new() } else { format!(" (said {})", who(&edge.by)) }),
-        Body::WorktreeState { wt } => format!("{} ({}): {} uncommitted file(s)", wt.name, wt.branch, wt.dirty.len() + wt.more as usize),
-        Body::Commit { commit } => format!("{} committed on {}: {}", commit.agent.as_deref().map(who).unwrap_or(commit.author.clone()), commit.branch, quote(&commit.subject)),
+        Body::WorktreeState { wt } => format!("{} ({}): {} uncommitted file(s)", name(&wt.name, 100), name(&wt.branch, 100), wt.dirty.len() + wt.more as usize),
+        Body::Commit { commit } => format!("{} committed on {}: {}", commit.agent.as_deref().map(who).unwrap_or_else(|| name(&commit.author, 100)), name(&commit.branch, 100), quote(&commit.subject)),
         Body::ConflictOpened { conflict } => format!("Problem: {}", line(&conflict.title, crate::words::SHORT)),
         Body::ConflictJoined { id, agent } => format!("{} joined the problem {}", who(agent), conflict(id)),
         Body::AgentOwner { agent, owner_name, .. } => format!("{} runs on {owner_name}'s machine", who(agent)),

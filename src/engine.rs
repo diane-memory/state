@@ -310,11 +310,24 @@ fn assign_ids(body: &mut Body, seq: Seq) {
     }
 }
 
-/// A resource as people read it: a file by its path in the repository. For showing only: a name
-/// is someone's words too (`words.rs`), so it stays one line of a sensible length.
+fn within(res: &str) -> &str {
+    res.strip_prefix("file:").map(|rest| rest.split_once('/').map(|x| x.1).unwrap_or(rest)).unwrap_or(res)
+}
+
+/// A resource in a text: a file by its path in the repository. A name is someone's words too
+/// (`words.rs`): one that is not a single word stands in quotes.
 pub fn short(res: &str) -> String {
-    let name = res.strip_prefix("file:").map(|rest| rest.split_once('/').map(|x| x.1).unwrap_or(rest)).unwrap_or(res);
-    crate::words::line(name, crate::words::SHORT)
+    short_to(res, crate::words::SHORT)
+}
+
+pub fn short_to(res: &str, max: usize) -> String {
+    crate::words::name(within(res), max)
+}
+
+/// A resource as a value in an answer's data, for the dashboard and for `replies.rs`, which shows
+/// it with `short`: never part of a text.
+pub fn bare(res: &str) -> String {
+    crate::words::line(within(res), crate::words::SHORT)
 }
 
 impl Engine {

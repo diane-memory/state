@@ -6,7 +6,7 @@ use crate::engine::{short, Engine, TraceRow};
 use crate::git::{self, GitInfo};
 use crate::model::*;
 use crate::reactor::{because, because_to, clip};
-use crate::words::{line, quote_to};
+use crate::words::{line, name, quote_to};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
@@ -75,13 +75,11 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
     let wt = info.as_ref().map(|i| i.toplevel.clone());
     let branch = info.as_ref().map(|i| i.branch.clone());
     let place = wt.as_deref().or(Some(cwd)).and_then(|p| std::path::Path::new(p).file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let name = if place.is_empty() { kind.to_string() } else { format!("{kind} · {place}") };
-    // (a folder's name is someone's words too)
-    let name = line(&name, 100);
-    let name = match role.filter(|r| !r.is_empty()) {
-        Some(r) => format!("{name} · {}", clip(r, 32)),
-        None => name,
-    };
+    // (a folder's name is someone's words too, and a role's)
+    let mut called = line(kind, 40);
+    for part in [(place.as_str(), 90), (role.unwrap_or(""), 32)].into_iter().filter(|(p, _)| !p.is_empty()) {
+        called = format!("{called} · {}", name(part.0, part.1));
+    }
     let mut bodies = Vec::new();
     if let Some(f) = engine.follower.lock().unwrap().clone() {
         if let Some(i) = info.as_ref() {
@@ -96,7 +94,7 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
         None => (false, String::new(), 0),
     });
     if !known {
-        bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()), worktree: wt, branch });
+        bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: called, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()), worktree: wt, branch });
     } else {
         bodies.extend(sign_of_life(&id, &status, seen));
     }
@@ -1037,7 +1035,7 @@ fn handle_native(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
             if let Some((p, own)) = paused {
                 if writes {
                     let who = if own { "You are" } else { "The session you work for is" };
-                    let text = format!("[state] {who} paused by {}{}. Do not change anything until you are resumed; report where you are and wait.", if crate::reactor::is_operator(&p.by) { "your human".to_string() } else { line(&p.by, 100) }, because(&p.reason));
+                    let text = format!("[state] {who} paused by {}{}. Do not change anything until you are resumed; report where you are and wait.", if crate::reactor::is_operator(&p.by) { "your human".to_string() } else { name(&p.by, 100) }, because(&p.reason));
                     engine.live.lock().unwrap().record_latency(t0.elapsed().as_micros() as u64);
                     return json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": text}}).to_string();
                 }
@@ -1293,7 +1291,7 @@ fn unfinished_note(engine: &Engine, agent: &str, place: &str, reason: &str) -> O
     if all.is_empty() {
         return None;
     }
-    let mut list: Vec<String> = all.iter().take(5).map(|(file, who, at, mine)| format!("{} ({who}, {}{})", crate::words::line(file, 200), crate::overlap::ago(now - at), if *mine { "; you edited it too" } else { "" })).collect();
+    let mut list: Vec<String> = all.iter().take(5).map(|(file, who, at, mine)| format!("{} ({who}, {}{})", name(file, 200), crate::overlap::ago(now - at), if *mine { "; you edited it too" } else { "" })).collect();
     if all.len() > 5 {
         list.push(format!("and {} more", all.len() - 5));
     }
@@ -1443,7 +1441,7 @@ fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, 
                 let rank = if wt.is_some() && a.worktree == wt { 0 } else if near { 1 } else if branch.is_some() && a.branch == branch { 2 } else { 3 };
                 let what = a.intention.as_ref().map(|i| format!(": {}", quote_to(&i.text, 100))).unwrap_or_default();
                 let quiet = if a.last_seen < now - 5 * 60_000 { format!(", last step {}", crate::handover::ago(now - a.last_seen)) } else { String::new() };
-                (rank, a.last_seen, format!("- {} [{}{}]{}{}", st.agent_label(&a.id), a.status, quiet, a.branch.as_ref().map(|b| format!(" on {b}")).unwrap_or_default(), what))
+                (rank, a.last_seen, format!("- {} [{}{}]{}{}", st.agent_label(&a.id), a.status, quiet, a.branch.as_ref().map(|b| format!(" on {}", name(b, 100))).unwrap_or_default(), what))
             })
             .collect();
         others.sort_by_key(|(rank, seen, _)| (*rank, std::cmp::Reverse(*seen)));
@@ -1462,7 +1460,7 @@ fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, 
         let mut claims: Vec<(bool, String)> = st.claims.values().filter(|c| c.agent != agent && !st.same_family(&c.agent, agent))
             // what is not a file (a database, a staging slot) is shared by every repository
             .filter(|c| !c.resource.starts_with("file:") || here(std::slice::from_ref(&c.resource), &[]))
-            .map(|c| (!mine.contains(&c.resource), format!("- {} {} by {}{}", line(&short(&c.resource), SHARE), c.mode, st.agent_label(&c.agent), because_to(&c.reason, SHARE)))).collect();
+            .map(|c| (!mine.contains(&c.resource), format!("- {} {} by {}{}", crate::engine::short_to(&c.resource, SHARE), c.mode, st.agent_label(&c.agent), because_to(&c.reason, SHARE)))).collect();
         claims.sort();
         if !claims.is_empty() {
             let n = claims.len();

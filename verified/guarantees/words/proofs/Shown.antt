@@ -15,9 +15,9 @@ from Rattle.core.specs.Text.Utf8 use IsFirst, Takes, encode
 from std.Bool use false≢true
 from std.List use append-nil, append_assoc
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.words.crate.needs use rendered-returns-goal, cut-loop-c-preserved-goal, rendered-loop-c-preserved-goal, rendered-split_at-allowed-goal
+from Rattle.words.crate.needs use name-returns-goal, rendered-returns-goal, cut-loop-c-preserved-goal, rendered-loop-c-preserved-goal, rendered-split_at-allowed-goal
 from Rattle.words.crate.proofs.Marks use folder_joined, length_app, unmarked_near
-from Rattle.words.specs use Bad, Breaks, Cut, DoubleQuote, Folder, Harmless, Hides, Mark, Plain, Quoted, Seen, Shown, Spelled, Unmarked, Words
+from Rattle.words.specs use Bad, Breaks, Cut, DoubleQuote, Folder, Harmless, Hides, Mark, OneWord, Plain, Quoted, Seen, Shown, Spelled, Unmarked, Words
 
 -- ---- A character at a time
 
@@ -295,3 +295,35 @@ rendered-returns known =
       ]
     , words.2
     , words.3 )
+
+-- ---- `name`
+
+-- A character beyond ASCII begins with a byte that is no part of a word.
+pub word_ascii : (c : ℕ) (rest : List ℕ) → OneWord (encode c ++ rest) ≡ true → c < 128
+word_ascii c rest w =
+    let cases : (c < 128) ⊎ (128 ≤ c) = omega in
+    elim cases [
+      | inl lt ↦ lt
+      | inr le ↦ absurd (grind (w, le))
+    ]
+
+-- Bytes that are one word spell characters that are.
+pub word_spelled : (cs : List ℕ) → OneWord (Spelled cs) ≡ true → OneWord cs ≡ true
+word_spelled [] w = refl
+word_spelled (c ∷ cs) w =
+    let small = word_ascii c (Spelled cs) w in
+    let here : OneWord (c ∷ Spelled cs) ≡ true = ap (λ l. OneWord (l ++ Spelled cs)) (sym (encode_ascii small)) ∙ w in
+    let one : (leb 33 c && leb c 126 && not (eqb c 34)) ≡ true = grind only (here) in
+    ap (λ b. b && OneWord cs) one ∙ word_spelled cs (grind only (here))
+
+pub name-returns {𝓁} : name-returns-goal {𝓁}
+name-returns known = elim known.if-one_word.branch [
+  | inl way ↦
+      let bare = known.line-bare.ensures.value in
+      let word : OneWord (Spelled bare.0) ≡ true =
+          ap OneWord (sym (known.as_bytes.ensures.same ∙ bare.1)) ∙ sym known.one_word.ensures.value ∙ way.if-one_word.is in
+      (false, bare.0, way.value-is ∙ bare.1, bare.2, bare.3, inr (word_spelled bare.0 word))
+  | inr way ↦
+      let words = way.quote_to.ensures.value in
+      (true, words.0, way.value-is ∙ words.1, words.2, words.3, inl refl)
+]

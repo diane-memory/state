@@ -627,9 +627,11 @@ agent news, or, for `PreToolUse`,
   ASCII between the brackets), and attributed to its author. Such a word stays as it is only where
   it is a folder's name inside a path (`app/[state]/page.tsx`): a `/` comes before it, with only
   visible ASCII characters in between, and after it comes the end of the text, or one of `/ . - _`
-  and then the end or a visible ASCII character. The log keeps what was written. (That the text shown is
-  such is proved in Rattle, guarantee 10: `verified/guarantees/words`, theorems `quote_to` and
-  `line`.)
+  and then the end or a visible ASCII character. A name an agent chose (a path, an id, a folder, a branch) MAY stand without quotes only
+  if it is one word: visible ASCII characters, no space and no double quote. Any other is quoted
+  like the rest, and a line of code stands between backticks with none inside. The log keeps what
+  was written. (That the text shown is such is proved in Rattle, guarantee 10:
+  `verified/guarantees/words`, theorems `quote_to`, `line` and `name`.)
 - **[HOOK-11]** Pending notifications are delivered in this order: those with `from` set (an
   operator's words: a message, a decision, and what an operator does to the agent, its task, lock
   or problem; the answer sets them apart from the rest); then by severity; within one
