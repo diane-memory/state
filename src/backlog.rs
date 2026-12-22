@@ -68,7 +68,7 @@ fn check_deps(s: &State, id: &str, deps: &[String]) -> Result<(), String> {
 
 /// Which of `deps` are not done yet.
 pub(crate) fn undone<'a>(s: &State, deps: &'a [String]) -> Vec<&'a str> {
-    deps.iter().filter(|d| s.tasks.get(*d).map(|x| x.status != "done").unwrap_or(false)).map(|d| d.as_str()).collect()
+    deps.iter().filter(|d| s.tasks.get(*d).is_some_and(|x| x.status != "done")).map(|d| d.as_str()).collect()
 }
 
 pub fn create(engine: &Arc<Engine>, p: &Value) -> R {
@@ -125,7 +125,7 @@ fn offer(s: &State, me: &str, t: &Task) -> Value {
 /// Whether another session works on something the caller might wait for. (A task meant for it that
 /// waits for others is not under way: it may wait for the caller's own.)
 fn others_work(s: &State, me: &str) -> bool {
-    s.tasks.values().any(|t| (t.status == "claimed" || t.status == "blocked" && undone(s, &t.deps).is_empty()) && t.holder().map(|h| !s.same_family(h, me)).unwrap_or(false))
+    s.tasks.values().any(|t| (t.status == "claimed" || t.status == "blocked" && undone(s, &t.deps).is_empty()) && t.holder().is_some_and(|h| !s.same_family(h, me)))
 }
 
 pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
@@ -138,7 +138,7 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
             return vec![];
         };
         // a task marked blocked is anyone's to take up again once nobody holds it
-        let free = t.status == "open" || t.status == "blocked" && t.holder().map(|h| h == agent).unwrap_or(true);
+        let free = t.status == "open" || t.status == "blocked" && t.holder().is_none_or(|h| h == agent);
         if !free {
             if t.status == "claimed" {
                 engine.metrics.task_races.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -193,7 +193,7 @@ pub fn json_list(engine: &Engine, p: &Value) -> R {
         v["holder"] = json!(t.holder().map(|a| s.agent_label(a)));
         v
     };
-    Ok(engine.read(|s| json!(s.tasks.values().filter(|t| st.map(|x| t.status == x).unwrap_or(true)).map(|t| row(s, t)).collect::<Vec<_>>())))
+    Ok(engine.read(|s| json!(s.tasks.values().filter(|t| st.is_none_or(|x| t.status == x)).map(|t| row(s, t)).collect::<Vec<_>>())))
 }
 
 /// What whoever takes the task needs: its text, the notes left on it, and the notes left on the

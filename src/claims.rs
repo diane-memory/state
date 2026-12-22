@@ -17,7 +17,7 @@ pub fn acquire(engine: &Arc<Engine>, p: &Value) -> R {
     // a claim holds for an operator or a live session (spec LOCK-11): one for an id no session
     // registered would keep the others out of nothing, since the edit check ignores it. A caller
     // met in this call (`kind` and `cwd`) counts: its registration goes in with the claim
-    let live = engine.read(|s| s.agents.get(&agent).map(|a| a.status != "ended").unwrap_or(false)) || engine.staged_place(&agent).is_some();
+    let live = engine.read(|s| s.agents.get(&agent).is_some_and(|a| a.status != "ended")) || engine.staged_place(&agent).is_some();
     if !is_operator(&agent) && !live {
         return Err(format!("unknown agent {agent}: no live session registered it, so its claims would hold nothing. Claim as a session State knows: its hooks or MCP server, or `kind` with your working directory as `cwd` (not `agent`)."));
     }

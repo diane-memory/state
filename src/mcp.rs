@@ -406,7 +406,7 @@ pub fn serve(kind: &str) {
     }
     // Claude Code "channels": push news into the session instead of waiting for a tool call.
     // Opt-in (STATE_CHANNEL=1) because an unregistered channel drops messages silently.
-    let channel = std::env::var("STATE_CHANNEL").map(|v| v == "1").unwrap_or(false);
+    let channel = std::env::var("STATE_CHANNEL").is_ok_and(|v| v == "1");
     let process = crate::process::server_process();
     let ctx = Ctx { kind: kind.to_string(), cwd: cwd.clone(), process: process.clone(), agent: None, operator, channel };
     let ancestors = crate::process::server_ancestors();

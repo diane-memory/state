@@ -128,7 +128,7 @@ fn relevant(s: &State, ev: &Event, agent: &str) -> bool {
         Body::Touched { agent: a, action, .. } => a != agent && action != "read",
         Body::AgentSeen { agent: a, .. } | Body::Intention { agent: a, .. } => a != agent,
         Body::ClaimAcquired { claim } => claim.agent != agent,
-        Body::Note { to, .. } => to.as_deref().map(|t| t == agent).unwrap_or(true),
+        Body::Note { to, .. } => to.as_deref().is_none_or(|t| t == agent),
         Body::ConflictOpened { conflict } => conflict.agents.iter().any(|a| a == agent),
         _ => ev.actor != agent || matches!(ev.body, Body::ContractChanged { .. }),
     };

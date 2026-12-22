@@ -1,7 +1,7 @@
 //! Decisions and notes as agents use them: recording one, finding them again, and hearing of
 //! those the others wrote. What makes two of them the same, and the search, are in `memory.rs`.
 
-use crate::engine::{bare, Committed, Engine};
+use crate::engine::{bare, Engine};
 use crate::memory;
 use crate::model::*;
 use crate::reactor::{clip, colleagues, is_operator};
@@ -73,9 +73,14 @@ pub fn decide(engine: &Arc<Engine>, p: &Value) -> R {
             None => json!({"id": id, "duplicate": true}),
         });
     }
-    let c = Committed { events, duplicate: false };
-    let id = c.first_id("decision");
-    let conflicts: Vec<String> = c.events.iter().filter_map(|e| if let Body::ConflictOpened { conflict } = &e.body { Some(format!("{} {}", conflict.id, conflict.title)) } else { None }).collect();
+    let (mut id, mut conflicts) = (None, Vec::new());
+    for e in events {
+        match e.body {
+            Body::DecisionRecorded { decision } => id = id.or(Some(decision.id)),
+            Body::ConflictOpened { conflict } => conflicts.push(format!("{} {}", conflict.id, conflict.title)),
+            _ => {}
+        }
+    }
     Ok(json!({"id": id, "conflicts": conflicts}))
 }
 
@@ -168,7 +173,8 @@ pub fn remember(engine: &Arc<Engine>, p: &Value) -> R {
         }]
     })?;
     let merged = known.is_some();
-    Ok(json!({"id": known.or_else(|| Committed { events, duplicate: false }.first_id("memory")), "merged": merged}))
+    let stored = events.into_iter().find_map(|e| if let Body::MemoryStored { memory } = e.body { Some(memory.id) } else { None });
+    Ok(json!({"id": known.or(stored), "merged": merged}))
 }
 
 /// What a session was shown of the team's knowledge, so that it is not shown it again. In memory

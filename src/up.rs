@@ -6,6 +6,7 @@
 use crate::daemon::{self, exe, Found, Health};
 use crate::git::GitInfo;
 use crate::hub::Config;
+use crate::replies::plural;
 use crate::usage::fail;
 use crate::wiring::{self, merge_mcp, wire_hooks, Plan, Wired};
 use crate::{address, client, connect};
@@ -275,7 +276,7 @@ pub fn status() {
                     m @ 1..=119 => format!("{m} min ago"),
                     m => format!("{} h ago", m / 60),
                 };
-                format!("{} agent{}, last {name}, {when}", seen.len(), if seen.len() == 1 { "" } else { "s" })
+                format!("{}, last {name}, {when}", plural(seen.len(), "agent"))
             }
             None => "nobody yet: agents show up with their next session".to_string(),
         });

@@ -214,7 +214,7 @@ fn redirect(name: &str, o: &mut Map<String, Value>) -> String {
         }
         // a worker that "reports" what it did is saying what it is doing: it is recorded as that,
         // instead of being answered with the whole project's state
-        "state_report" if ["text", "message", "summary", "report"].iter().any(|k| o.get(*k).map(|v| v.is_string()).unwrap_or(false)) => {
+        "state_report" if ["text", "message", "summary", "report"].iter().any(|k| o.get(*k).is_some_and(|v| v.is_string())) => {
             if let Some(v) = o.remove("report") {
                 o.entry("text").or_insert(v);
             }
@@ -425,10 +425,10 @@ mod tests {
         }
         for (t, e) in EXAMPLES {
             let args: Value = serde_json::from_str(e).unwrap();
-            assert!(read(&all, &all, t, &args).map(|c| c.unused.is_empty() && c.tool == *t).unwrap_or(false), "{t} {e}");
+            assert!(read(&all, &all, t, &args).is_ok_and(|c| c.unused.is_empty() && c.tool == *t), "{t} {e}");
         }
         for t in all.as_array().unwrap() {
-            let needs = !t["inputSchema"]["required"].as_array().map(|r| r.is_empty()).unwrap_or(true);
+            let needs = !t["inputSchema"]["required"].as_array().is_none_or(|r| r.is_empty());
             assert_eq!(needs, EXAMPLES.iter().any(|(n, _)| t["name"] == *n), "{}", t["name"]);
         }
     }

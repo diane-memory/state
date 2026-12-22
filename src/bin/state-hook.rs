@@ -48,7 +48,7 @@ fn main() {
     let mut body = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut body);
     let fb = fallback(&kind, &body);
-    let out = if std::env::var("STATE_DISABLE").map(|v| v == "1").unwrap_or(false) || body.is_empty() { None } else { run(&kind, body) };
+    let out = if std::env::var("STATE_DISABLE").is_ok_and(|v| v == "1") || body.is_empty() { None } else { run(&kind, body) };
     match out {
         Some(o) if !o.trim().is_empty() => print!("{o}"),
         _ => print!("{fb}"),

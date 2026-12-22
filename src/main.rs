@@ -255,7 +255,7 @@ fn value(days: f64) {
     }
     let hours = v["agent_hours"].as_f64().unwrap_or(0.0);
     let work = if hours < 0.1 { "a few minutes".to_string() } else { format!("{hours} agent-hours") };
-    println!("Last {days} days: {agents} agent{}, {work} of work.\n", if agents == 1 { "" } else { "s" });
+    println!("Last {days} days: {}, {work} of work.\n", replies::plural(agents as usize, "agent"));
     println!("What State caught");
     let rows = [
         ("API changes told to the agents that use them", n("api_changes_delivered"), format!("{} acted on within 30 min", n("api_changes_acted_on"))),
@@ -398,7 +398,7 @@ fn bench(args: &[String]) {
 
 /// Hook client: never blocks or breaks the agent. Daemon down or slow => silent no-op.
 fn hook(kind: &str) {
-    if std::env::var("STATE_DISABLE").map(|v| v == "1").unwrap_or(false) {
+    if std::env::var("STATE_DISABLE").is_ok_and(|v| v == "1") {
         return;
     }
     let mut buf = Vec::new();

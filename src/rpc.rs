@@ -56,7 +56,7 @@ pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
         let rel = r.trim_start_matches("./").trim_end_matches('*');
         let suffix = format!("/{rel}");
         let idx = engine.index.read().unwrap();
-        let hit = idx.files.keys().find(|k| k.starts_with("file:") && k.ends_with(&suffix) && k[5..].split_once('/').map(|x| x.1 == rel).unwrap_or(false)).cloned();
+        let hit = idx.files.keys().find(|k| k.starts_with("file:") && k.ends_with(&suffix) && k[5..].split_once('/').is_some_and(|x| x.1 == rel)).cloned();
         drop(idx);
         let hit = hit.or_else(|| engine.read(|s| s.touches.keys().chain(s.files.keys()).find(|k| k.ends_with(&suffix)).cloned()));
         return match hit {
@@ -149,7 +149,7 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     }
     // an agent the cloud has not heard of yet: its registration goes first
     if let Some(a) = ps(&q, "agent") {
-        if !engine.read(|s| s.agents.get(a).map(|x| x.status != "ended").unwrap_or(false)) {
+        if !engine.read(|s| s.agents.get(a).is_some_and(|x| x.status != "ended")) {
             f.settle(Duration::from_secs(2));
         }
     }
