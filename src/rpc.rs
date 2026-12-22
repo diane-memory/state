@@ -586,7 +586,7 @@ fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
     hooks::alive(engine, &agent);
     // reading must not consume anyone's messages
-    let text = hooks::briefing_sized(engine, &agent, hooks::OVERVIEW_ROWS, 16_000);
+    let text = crate::briefing::briefing_sized(engine, &agent, crate::briefing::OVERVIEW_ROWS, 16_000);
     // the first line tells a new session how to work with State; whoever asks has read it
     let rest = text.split_once('\n').map(|x| x.1).unwrap_or("Nobody else is working here, and nothing is claimed, planned or decided yet.");
     let me = if agent.is_empty() { String::new() } else { format!("You are {} ({agent}).\n", engine.read(|s| s.agent_label(&agent))) };
@@ -603,7 +603,7 @@ fn sync(engine: &Arc<Engine>, p: &Value) -> R {
     // files brings, the rest comes as its digest; one without hooks has no other step to get it on
     let hooked = engine.read(|s| s.agents.get(&agent).is_some_and(|a| !a.session.starts_with("mcp")));
     let step = p.get("resources").filter(|_| hooked).map(|_| res_list(engine, &agent, p, "resources"));
-    let notes = hooks::deliver_for(engine, &agent, if step.is_some() { 4 } else { 10 }, step.as_deref());
+    let notes = crate::delivery::deliver_for(engine, &agent, if step.is_some() { 4 } else { 10 }, step.as_deref());
     let mut text: Vec<String> = engine.cut_off().map(|c| format!("[state] {c}")).into_iter().collect();
     if !notes.is_empty() {
         text.push(notes);

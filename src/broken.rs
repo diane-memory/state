@@ -7,10 +7,10 @@
 
 use crate::engine::{Engine, OVERLAP_WINDOW};
 use crate::git::{changed_at, git, head_moved, GitInfo};
-use crate::hooks::{commands_in, runs_code};
 use crate::model::*;
 use crate::overlap::ago;
 use crate::reactor::{clip, few};
+use crate::shell::{commands_in, runs_code};
 use crate::words::quote_to;
 use serde_json::Value;
 use std::collections::BTreeSet;

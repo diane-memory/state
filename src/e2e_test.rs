@@ -260,13 +260,13 @@ fn a_briefing_is_about_the_agents_own_repository() {
     call("task.create", with(&blogger, json!({"title": "Write the about page"})));
     call("claim.acquire", with(&blogger, json!({"resources": ["post.ts", "db:staging"], "reason": "migrating"})));
     let agent = |sid: &str| f.engine.read(|s| s.agents.values().find(|a| a.session == sid).unwrap().id.clone());
-    let shop = crate::hooks::briefing_text(&f.engine, &agent("s-claude"));
+    let shop = crate::briefing::briefing_text(&f.engine, &agent("s-claude"));
     for gone in ["Posts are markdown", "about page", "post.ts"] {
         assert!(!shop.contains(gone), "{gone} belongs to the blog: {shop}");
     }
     assert!(shop.contains("Ship on Friday") && shop.contains("db:staging"), "what belongs to no repository is everyone's: {shop}");
     assert!(shop.contains("Other repositories in this workspace: 1 decision, 1 agent, 1 task"), "{shop}");
-    let own = crate::hooks::briefing_text(&f.engine, &agent("s-blog"));
+    let own = crate::briefing::briefing_text(&f.engine, &agent("s-blog"));
     assert!(own.contains("Posts are markdown") && own.contains("about page") && own.contains("Ship on Friday") && own.contains("Other repositories in this workspace: 2 agents ("), "{own}");
 }
 
@@ -578,7 +578,7 @@ fn antigravity_and_grok_build_hooks_speak_their_own_formats() {
 
 #[test]
 fn goals_never_come_from_harness_messages() {
-    use crate::hooks::prompt_goal;
+    use crate::goals::prompt_goal;
     assert_eq!(prompt_goal("Add tenant support to login").as_deref(), Some("Add tenant support to login"));
     assert_eq!(prompt_goal("<agent-message from=\"ac44127c6aee16cab\">\n[Subagent hand-back] all done\n</agent-message>"), None);
     assert_eq!(prompt_goal("<system-reminder>\nrules\n</system-reminder>\nFix the flaky test"), Some("Fix the flaky test".into()));
@@ -776,8 +776,8 @@ fn review_fixes_hold() {
 
     // a goal never reads files outside the agent's folder
     let f = fixture("review");
-    assert_eq!(crate::hooks::goal_from_file("Do the task in /etc/hosts", &f.a), "Do the task in /etc/hosts");
-    assert_eq!(crate::hooks::goal_from_file("Do the task in ../u/TASK.md", &f.a), "Do the task in ../u/TASK.md");
+    assert_eq!(crate::goals::goal_from_file("Do the task in /etc/hosts", &f.a), "Do the task in /etc/hosts");
+    assert_eq!(crate::goals::goal_from_file("Do the task in ../u/TASK.md", &f.a), "Do the task in ../u/TASK.md");
 
     // two agents editing one file in the same checkout still get an overlap
     let e = &f.engine;
@@ -804,7 +804,7 @@ fn pre(f: &Fixture, kind: &str, sid: &str, cwd: &str, tool: &str, input: serde_j
 
 #[test]
 fn shell_writes_are_seen() {
-    let w = crate::hooks::shell_writes;
+    let w = crate::shell::shell_writes;
     assert_eq!(w("echo hi > server/auth.ts"), vec!["server/auth.ts"]);
     assert_eq!(w("cat a.txt >> b.txt 2>&1"), vec!["b.txt"]);
     assert_eq!(w("sed -i 's/a/b/' x.ts y.ts"), vec!["x.ts", "y.ts"]);
@@ -975,30 +975,30 @@ fn news_is_urgent_once_and_otherwise_waits_for_the_step_it_concerns() {
         n: Notification { id: String::new(), agent: a.clone(), kind: kind.into(), severity: sev.into(), text: format!("{kind} about {res}"), refs: vec![res.into()], created: now_ms(), acked: false, key: key.into(), from: None },
     };
     // a task boundary (session start) delivers whatever is pending and starts the quiet period
-    crate::hooks::deliver(&f.engine, &a, 5);
+    crate::delivery::deliver(&f.engine, &a, 5);
     f.engine.commit("test", None, vec![n("overlap", "warn", "file:r/x.ts", "c:x"), n("decision", "info", "file:r/y.ts", "d:y"), n("lock_lost", "high", "file:r/z.ts", "lost:z")]).unwrap();
     // an unrelated step carries only the urgent one
-    let out = crate::hooks::deliver_for(&f.engine, &a, 4, Some(&["file:r/other.ts".to_string()]));
+    let out = crate::delivery::deliver_for(&f.engine, &a, 4, Some(&["file:r/other.ts".to_string()]));
     assert!(out.contains("lock_lost") && !out.contains("overlap") && !out.contains("decision"), "{out}");
     // the same subject is urgent once per quiet period: a second notice waits
     f.engine.commit("test", None, vec![n("lock_lost", "high", "file:r/z.ts", "lost:z")]).unwrap();
-    let out = crate::hooks::deliver_for(&f.engine, &a, 4, Some(&["file:r/other.ts".to_string()]));
+    let out = crate::delivery::deliver_for(&f.engine, &a, 4, Some(&["file:r/other.ts".to_string()]));
     assert!(out.is_empty(), "{out}");
     // a step on x.ts brings the news about x.ts
-    let out = crate::hooks::deliver_for(&f.engine, &a, 4, Some(&["file:r/x.ts".to_string()]));
+    let out = crate::delivery::deliver_for(&f.engine, &a, 4, Some(&["file:r/x.ts".to_string()]));
     assert!(out.contains("overlap about file:r/x.ts") && !out.contains("decision"), "{out}");
     // more news on x.ts within the quiet period waits, even about something else: the agent
     // knows x.ts is busy
     f.engine.commit("test", None, vec![n("overlap", "warn", "file:r/x.ts", "c:x"), n("contract_changed", "warn", "file:r/x.ts", "cc:x:2")]).unwrap();
-    let out = crate::hooks::deliver_for(&f.engine, &a, 4, Some(&["file:r/x.ts".to_string()]));
+    let out = crate::delivery::deliver_for(&f.engine, &a, 4, Some(&["file:r/x.ts".to_string()]));
     assert!(out.is_empty(), "{out}");
     // state_sync (or the next prompt) brings the rest
-    let out = crate::hooks::deliver(&f.engine, &a, 10);
+    let out = crate::delivery::deliver(&f.engine, &a, 10);
     assert!(out.contains("decision") && out.contains("lock_lost") && out.contains("overlap") && out.contains("contract_changed"), "{out}");
     // what asks for something now is not counted against the rest, which says how much of it waits
     let many = |kind: &str, sev: &str| (0..6).map(|i| n(kind, sev, &format!("file:r/{kind}{i}.ts"), &format!("{kind}{i}"))).collect::<Vec<_>>();
     f.engine.commit("test", None, [many("lock_free", "info"), many("check", "warn"), many("deadlock", "high")].concat()).unwrap();
-    let out = crate::hooks::deliver(&f.engine, &a, 5);
+    let out = crate::delivery::deliver(&f.engine, &a, 5);
     assert!((0..6).all(|i| out.contains(&format!("deadlock{i}.ts"))) && out.contains("… and 1 [check], 6 [fyi] more: call state_sync"), "{out}");
 }
 
@@ -1126,7 +1126,7 @@ fn a_problem_that_cleared_before_anyone_heard_of_it_is_taken_back() {
     let f = fixture("wd");
     let a = codex_id();
     crate::hooks::handle(&f.engine, "codex", json!({"hook_event_name": "SessionStart", "session_id": "s-codex", "cwd": f.u}).to_string().as_bytes());
-    crate::hooks::deliver(&f.engine, &a, 50);
+    crate::delivery::deliver(&f.engine, &a, 50);
     let c = Conflict { id: String::new(), key: "ov:x".into(), kind: "overlap".into(), severity: "warn".into(), title: "Same file changed on several branches: x".into(), detail: String::new(), agents: vec![a.clone()], resources: vec![], refs: vec![], status: "open".into(), created: now_ms(), resolved_by: None, resolution: None, resolved_at: None, check: None };
     f.engine.commit("test", None, vec![Body::ConflictOpened { conflict: c }, crate::reactor::notify(&a, "overlap", "warn", "expect a merge conflict".into(), vec![], "c:ov:x".into())]).unwrap();
     let id = f.engine.read(|s| s.conflicts.values().find(|c| c.key == "ov:x").map(|c| c.id.clone())).unwrap();

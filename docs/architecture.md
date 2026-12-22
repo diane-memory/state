@@ -61,7 +61,11 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `premerge.rs`, `trial.rs` | would the work in each worktree still merge into its base: in the background, and `state check` |
 | `knowledge.rs` | recording, finding and announcing decisions and notes; what each session was already shown |
 | `memory.rs` | notes in the style of the Diane core: dedup, BM25, priorities (importance, confirmations, freshness, status) |
-| `hooks.rs` | hook adapter (Claude Code's and Codex's JSON; Antigravity's and Grok Build's translated into it), lock enforcement before writes (edit tools and the files a shell command visibly writes), lease renewal, briefing at session start, notification delivery |
+| `hooks.rs` | what happens at each step of a session: start, prompt, before a tool call (locks and pauses are enforced here, for the edit tools and for the files a shell command visibly writes), after it, end; lease renewal |
+| `dialects.rs` | Antigravity's and Grok Build's hooks, translated to and from the JSON that Claude Code and Codex speak |
+| `shell.rs` | what a shell line does, as far as it can be seen without running it: its commands, the files they read and write |
+| `goals.rs` | a session's goal, from its prompt, and its plan, from its own task list |
+| `delivery.rs`, `briefing.rs` | which news goes out with a step and which waits for the digest; what a session hears when it starts |
 | `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process (or to the subagent whose hook announced the call), and ends a session whose process is gone. The table is `processes.json` beside the log |
 | `handover.rs` | what the last session in a folder leaves to the next (goal, the human's words, plan, task, uncommitted files), and what a subagent hears when it starts |
 | `steps.rs` | whose work a change on disk is: when each session's commands ran, and what fits a file or a commit made then |

@@ -83,7 +83,7 @@ pub fn reaches_for_key(cmd: &str) -> Option<String> {
     let c = cmd.to_ascii_lowercase();
     // what the command runs, not what it mentions: "open state" in a commit message or a search
     // is ordinary text
-    let segments = crate::hooks::shell_segments(&crate::hooks::strip_heredocs(&c));
+    let segments = crate::shell::shell_segments(&crate::shell::strip_heredocs(&c));
     let state_calls: Vec<&[String]> = segments.iter().filter_map(|s| state_args(s)).collect();
     let as_human = state_calls.iter().any(|a| match a {
         [open, ..] if open == "open" => true,

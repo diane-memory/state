@@ -296,7 +296,7 @@ async fn hook(AxState(hub): AxState<Hb>, Path(kind): Path<String>, headers: Head
     let process = header_text(&headers, "x-state-process").map(|s| s.to_string());
     let out = tokio::task::spawn_blocking(move || {
         let e = hub.for_hook(&body);
-        if let (Some(p), Some(s)) = (process, crate::hooks::session_of(&kind, &body)) {
+        if let (Some(p), Some(s)) = (process, crate::dialects::session_of(&kind, &body)) {
             crate::callers::seen(&e, &kind, &crate::hooks::session_here(&e, &kind, &s), &p);
         }
         let out = crate::hooks::handle(&e, &kind, &body);

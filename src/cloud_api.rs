@@ -173,7 +173,7 @@ async fn hook(AxState(c): AxState<St>, Path((ws, kind)): Path<(String, String)>,
         access::speaks_for(&info.name, Some(&m), None).map_err(|r| deny(StatusCode::FORBIDDEN, &refusal_text(r, &format!("{m}:"))))?;
     }
     // a payload State ignores (unreadable, no session) speaks for no agent and binds nothing
-    let agent = match crate::hooks::session_of(&kind, &body) {
+    let agent = match crate::dialects::session_of(&kind, &body) {
         Some(session) => {
             c.bind_family(&ws, &info.name, &kind, &session).map_err(refuse(StatusCode::FORBIDDEN))?;
             let agent = crate::hooks::agent_id(&kind, &session);

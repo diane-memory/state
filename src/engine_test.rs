@@ -150,7 +150,7 @@ fn parallel_hooks_of_one_agent_say_a_message_once() {
         let said: usize = std::thread::scope(|s| {
             let run = || {
                 start.wait();
-                crate::hooks::deliver_for(&e, "claude-1", 8, Some(&[])).contains(&format!("message <{n}>")) as usize
+                crate::delivery::deliver_for(&e, "claude-1", 8, Some(&[])).contains(&format!("message <{n}>")) as usize
             };
             let hooks: Vec<_> = (0..4).map(|_| s.spawn(run)).collect();
             hooks.into_iter().map(|h| h.join().unwrap()).sum()
@@ -441,7 +441,7 @@ fn a_log_of_weeks_takes() {
     for round in ["as it was", "after forgetting"] {
         eprintln!("-- {round}: {:.1} MB of state", e.survey(|s| serde_json::to_vec(s).unwrap().len()) as f64 / 1e6);
         ms("lock  the state cloned", &|| drop(e.read(|s| s.clone())));
-        ms("lock  a briefing", &|| drop(crate::hooks::briefing_sized(&e, &me, 16, 16_000)));
+        ms("lock  a briefing", &|| drop(crate::briefing::briefing_sized(&e, &me, 16, 16_000)));
         ms("lock  a label", &|| drop(e.read(|s| s.agent_label(&me))));
         ms("lock  what waits for an agent", &|| { e.read(|s| s.pending_for(&me).len()); });
         ms("lock  a step", &|| drop(e.commit(&me, None, vec![Body::Note { from: me.clone(), to: Some(me.clone()), text: "x".into() }])));

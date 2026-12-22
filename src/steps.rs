@@ -113,9 +113,9 @@ impl Steps {
 /// file that changes meanwhile is not their doing.
 fn only_looks(command: &str) -> bool {
     const LOOK: &[&str] = &["cat", "head", "tail", "less", "ls", "tree", "grep", "rg", "wc", "sort", "uniq", "cut", "diff", "cmp", "stat", "file", "jq", "echo", "printf", "pwd", "cd", "sleep", "true", "test", "[", "date", "which", "ps", "pytest", "vitest", "jest"];
-    let segments = crate::hooks::shell_segments(command);
+    let segments = crate::shell::shell_segments(command);
     !segments.is_empty()
-        && crate::hooks::shell_writes(command).is_empty()
+        && crate::shell::shell_writes(command).is_empty()
         && segments.iter().all(|s| {
             // what is run, without the words before it: `env CI=1 timeout 60 npx vitest`, `npm run test`
             let before = |w: &&str| matches!(*w, "env" | "time" | "timeout" | "npx" | "uv" | "poetry" | "run") || w.starts_with(|c: char| c.is_ascii_digit());
