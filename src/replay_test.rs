@@ -349,14 +349,22 @@ fn record_the_replay_log() {
     });
     let now = crate::model::now_ms();
     let wt = Worktree { path: "/w/0".into(), repo: "/r".into(), name: "w0".into(), branch: "b0".into(), head: "abc123".into(), subject: "start".into(), updated: now, base: "main".into(), runs: vec![crate::model::Run { command: "npm test".into(), commit: "abc123".into(), error: "no such file".into(), by: a0.clone(), ts: now, ..Default::default() }], ..Default::default() };
+    // what is written only where there is something to say: a merge that was tried, a test that
+    // passes again, files not listed, and a copy that was removed
+    let mended = crate::model::Run { command: "npm test".into(), commit: "def456".into(), ok: true, open: true, by: a1.clone(), ts: now, mends: vec!["abc123".into()], ..Default::default() };
+    let trial = Some(crate::model::Trial { files: vec!["server/auth.ts".into()], since: now });
+    let wt1 = Worktree { path: "/w/1".into(), name: "w1".into(), branch: "b1".into(), head: "def456".into(), trial, store: "/r/.git".into(), more: 3, runs: vec![mended], ..wt.clone() };
     let bodies = vec![
         Body::ClaimRenewed { id: claim.0.clone(), agent: a0.clone(), expires: now + 900_000 },
         Body::ClaimBlocked { agent: a1.clone(), claim: claim.0.clone(), resource: claim.1.clone() },
         Body::TaskChanged { id: task.clone(), status: Some("claimed".into()), assignee: Some(a1.clone()), note: None, edit: None, by: a1.clone() },
+        Body::TaskChanged { id: task.clone(), status: None, assignee: None, note: Some("the form is left".into()), edit: Some(crate::model::TaskEdit { title: Some("login with tenants".into()), detail: Some("both pages".into()), deps: Some(vec![]), resources: Some(vec![files[1].into()]) }), by: a1.clone() },
         Body::DecisionStatus { id: decision, status: "superseded".into(), by: Some("human".into()) },
         Body::MemoryConfirmed { id: memory.clone(), agent: a1.clone(), anchors: vec![Anchor { resource: files[0].into(), contract: None, hash: None }] },
         Body::MemoryStatus { id: memory, status: "stale".into(), reason: "the API changed".into(), anchors: None },
         Body::WorktreeState { wt },
+        Body::WorktreeState { wt: wt1.clone() },
+        Body::WorktreeState { wt: Worktree { gone: true, ..wt1 } },
         Body::Commit { commit: CommitRec { sha: "abc123".into(), repo: "/r".into(), worktree: "/w/0".into(), branch: "b0".into(), subject: "fix the login".into(), author: "dev".into(), ts: now, files: vec![files[0].into()], agent: Some(a0.clone()) } },
         Body::AgentOwner { agent: a0.clone(), owner: "u-1".into(), owner_name: "Dana".into() },
         Body::ConflictJoined { id: conflict.clone(), agent: agents[2].clone() },
@@ -368,12 +376,13 @@ fn record_the_replay_log() {
         Body::WakeRequested(crate::wakes::Request { agent: a1.clone(), by: crate::wakes::Operator::check("human").unwrap(), text: "go on".into() }),
         Body::Acked { agent: a0.clone(), ids: notes },
         Body::Note { from: "human".into(), to: Some(a0.clone()), text: "thanks".into() },
+        Body::Asked { agent: a0.clone(), text: "Add tenants to login.\nThe tenant comes first; keep logout as it is.".into() },
         Body::Forgotten { before: now - 7 * 86_400_000 },
         Body::AgentState { agent: agents[3].clone(), status: "ended".into() },
         Body::ClaimReleased { id: claim.0, by: a0.clone(), reason: "done".into(), resource: claim.1 },
     ];
-    for b in bodies {
-        engine.commit("human", None, vec![b]).unwrap();
+    for (i, b) in bodies.into_iter().enumerate() {
+        engine.commit("human", Some(format!("step-{i}")), vec![b]).unwrap();
     }
     let mut log = Log::open_cfg(&dir, &StoreCfg::Sqlite).unwrap();
     let events = log.events_after(0, 1_000_000).unwrap();
