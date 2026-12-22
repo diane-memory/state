@@ -22,12 +22,20 @@ pub fn contract_scheme(c: &str) -> &str {
 }
 
 /// An export line as a machine that withholds its API shares it: a stable fingerprint, so
-/// changes still show as lines removed and added, but not what they say.
+/// changes still show as lines removed and added, but not what they say. What a route answers
+/// stays apart from the rest, since it is no break: `answer * api#…: api#…`, the route and the answer.
 pub fn api_line(l: &str) -> String {
-    if l.starts_with("api#") {
-        return l.to_string();
+    let print = |l: &str| format!("api#{}", &hash_hex(l.as_bytes())[..12]);
+    match l.strip_prefix("answer ").and_then(|a| a.split_once(": ")) {
+        _ if withheld(l) => l.to_string(),
+        Some((route, answer)) => format!("answer * {}: {}", print(route), print(answer)),
+        None => print(l),
     }
-    format!("api#{}", &hash_hex(l.as_bytes())[..12])
+}
+
+/// Whether a surface line is such a fingerprint.
+pub fn withheld(l: &str) -> bool {
+    l.strip_prefix("answer * ").unwrap_or(l).starts_with("api#")
 }
 
 /// Whether two contract hashes can be compared at all (computed by the same scheme).
@@ -86,12 +94,13 @@ fn name_hash(n: &str) -> u32 {
 }
 
 impl FileInfo {
-    /// Whether the text has this name, or calls this path; in doubt (a file of another machine) yes.
+    /// Whether the text has this name, or calls this path; in doubt (a file of another machine,
+    /// a fingerprint) yes.
     pub fn has(&self, n: &str) -> bool {
         if n.starts_with('/') {
             return self.api_used.contains(n);
         }
-        self.names.is_empty() || self.names.binary_search(&name_hash(n)).is_ok()
+        n.starts_with("api#") || self.names.is_empty() || self.names.binary_search(&name_hash(n)).is_ok()
     }
 
     fn import(&mut self, path: String, names: impl IntoIterator<Item = String>, passes: impl IntoIterator<Item = (String, String)>) {
@@ -163,7 +172,7 @@ pub fn concerns<'a>(via: &str, lines: impl IntoIterator<Item = &'a String>) -> b
     }
     match via.strip_prefix("calls ").or_else(|| via.strip_prefix("serves ")) {
         // a machine that withholds its API sends fingerprints: any line may be the one
-        Some(path) => lines.any(|l| l.starts_with("api#") || route_path(l) == Some(path)),
+        Some(path) => lines.any(|l| withheld(l) || route_path(l) == Some(path)),
         None if via.starts_with("imports") => lines.any(|l| route_path(l).is_none()),
         // to who works on the file itself, another answer is another body of a function
         None => lines.any(|l| !l.starts_with("answer ")),

@@ -418,7 +418,7 @@ fn overlay(engine: &Engine, agent: &str, action: &str, res: &str) -> Ms {
 /// The new export lines in the same form as the baseline: fingerprints when the baseline came
 /// back from a cloud this machine withholds its API from.
 fn aligned(old: &BTreeSet<String>, new: &BTreeSet<String>) -> BTreeSet<String> {
-    if old.iter().any(|l| l.starts_with("api#")) {
+    if old.iter().any(|l| index::withheld(l)) {
         new.iter().map(|l| index::api_line(l)).collect()
     } else {
         new.clone()
@@ -474,7 +474,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     // not one removed, so the file keeps what it last was (after a restart only the log knows)
     // until it parses again
     let broken = new.as_ref().is_some_and(|n| n.broken);
-    let logged = broken.then(|| engine.read(|s| s.files.get(&res)?.get(&info.toplevel).filter(|f| !f.exports.is_empty() && !f.exports.iter().any(|l| l.starts_with("api#"))).cloned())).flatten();
+    let logged = broken.then(|| engine.read(|s| s.files.get(&res)?.get(&info.toplevel).filter(|f| !f.exports.is_empty() && !f.exports.iter().any(|l| index::withheld(l))).cloned())).flatten();
     let old_idx = {
         let mut idx = engine.index.write().unwrap();
         if let (true, Some(n), Some(o)) = (broken, &mut new, idx.get(&res, &info.toplevel).filter(|o| !o.broken)) {
@@ -649,7 +649,7 @@ fn check_dependents(engine: &Engine, info: &GitInfo, res: &str) -> Vec<Body> {
         // being looked at too (the index has it, the log not yet)
         let here = cc.worktree.as_deref() == Some(info.toplevel.as_str());
         let now = if here { engine.index.read().unwrap().get(changed, &info.toplevel).map(|f| f.exports.clone()) } else { now };
-        if let Some(now) = now.filter(|_| !cc.removed.iter().chain(&cc.added).any(|l| l.starts_with("api#"))) {
+        if let Some(now) = now.filter(|_| !cc.removed.iter().chain(&cc.added).any(|l| index::withheld(l))) {
             (cc.removed, cc.added) = cc.as_it_is(&now, &agent);
             cc.exports = now.into_iter().collect();
         }

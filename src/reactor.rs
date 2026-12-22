@@ -956,7 +956,7 @@ pub(crate) fn changed_copy(s: &State, res: &str, cc: &ContractChange) -> Option<
 fn news_to(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &str, after: Option<Seq>) -> (Vec<String>, Vec<String>) {
     let now = changed_copy(s, res, cc);
     // a machine that withholds its API sends fingerprints of the lines: compare like with like
-    let hidden = |l: &String| l.starts_with("api#");
+    let hidden = |l: &String| crate::index::withheld(l);
     let withheld = cc.removed.iter().chain(&cc.added).any(hidden);
     let mine = if same_copy(s, cc, recipient) { None } else { view_of(s, idx, res, recipient) };
     let mine: Option<BTreeSet<String>> = match mine {

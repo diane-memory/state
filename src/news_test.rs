@@ -714,3 +714,30 @@ fn whoever_imported_a_file_before_it_was_there_hears_of_its_changes() {
         assert!(n.len() == 1 && n[0].0 == "high" && n[0].1.contains(user), "{name}: {n:?}");
     }
 }
+
+/// Another answer of a route is no more than that from a machine that withholds its API.
+#[test]
+fn a_withheld_answer_is_news_for_callers_only() {
+    use crate::model::Body;
+    let f = shop("withheld-answer");
+    let res = f.engine.read(|s| crate::index::file_res(s.agents[&id("ab")].repo.as_deref().unwrap(), "src/api.ts"));
+    let api = |answer: &str| format!("{BASE}app.get('/api/users', (req, res) => res.json({answer}));\n");
+    for wt in [&f.a, &f.u] {
+        std::fs::write(Path::new(wt).join("src/api.ts"), api("[]")).unwrap();
+    }
+    for (sid, wt) in [("ab", &f.a), ("ua", &f.u)] {
+        step(&f, sid, wt, "Edit", json!({"file_path": Path::new(wt).join("src/api.ts")}));
+    }
+    hook(&f.engine, "claude", "uo", &f.u, json!({"hook_event_name": "SessionStart"}));
+    hook(&f.engine, "claude", "up", &f.u, json!({"hook_event_name": "SessionStart"}));
+    edit(&f, "uo", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    edit(&f, "up", &f.u, "src/page.ts", "fetch('/api/users');\n");
+    let hide = |l: &str| vec![crate::index::api_line(l)];
+    let (old, new) = ("answer GET /api/users: []", "answer GET /api/users: { items: [] }");
+    assert!(!hide(new)[0].contains("users") && !hide(new)[0].contains("items"));
+    f.engine.commit(&id("ab"), None, vec![Body::ContractChanged { agent: Some(id("ab")), resource: res, worktree: Some("elsewhere".into()), removed: hide(old), added: hide(new), contract: Some("t2:x".into()), exports: hide(new) }]).unwrap();
+    assert_eq!(told(&f, "uo"), vec![], "it imports the file and calls nothing");
+    let n: Vec<_> = told(&f, "up").into_iter().filter(|n| n.0 != "info").collect(); // (the route is new)
+    assert!(n.len() == 1 && n[0].0 == "warn" && n[0].1.contains("check what it reads from the answer"), "{n:?}");
+    assert_eq!(problems(&f), 0);
+}
