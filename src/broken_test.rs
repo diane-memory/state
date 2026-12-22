@@ -42,7 +42,7 @@ impl Team {
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
-    fn hook(&self, w: &str, event: &str, mut body: Value) -> String {
+    pub fn hook(&self, w: &str, event: &str, mut body: Value) -> String {
         let clone = w.split('/').next().unwrap();
         body["hook_event_name"] = json!(event);
         body["session_id"] = json!(w);

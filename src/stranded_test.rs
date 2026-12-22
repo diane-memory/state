@@ -35,7 +35,7 @@ fn work_that_never_arrived_is_named_to_who_takes_the_task() {
     assert!(!work("kim", "task.claim", &id).is_empty());
     call("kim", "task.update", json!({"id": id, "status": "open", "note": "no time"}));
     let told = work("ben", "task.claim", &id);
-    assert!(told.len() == 1 && told[0].contains("not on origin/main") && told[0].contains(&sha[..9]) && told[0].contains(&t.dir("ana")) && told[0].contains("\"Lists are paged 'now'\" (1 file)"), "{told:?}");
+    assert!(told.len() == 1 && told[0].contains("not on origin/main") && told[0].contains(&sha[..9]) && told[0].contains(&t.dir("ana")) && told[0].contains("\"Lists are paged 'now'\" (1 file)") && !told[0].contains("not committed"), "{told:?}");
     let shown = crate::replies::text("state_task", &json!({"action": "get", "id": id}), &call("ben", "task.get", json!({"id": id}))).unwrap();
     assert!(shown.contains(&told[0]), "{shown}");
 
@@ -68,4 +68,24 @@ fn other_work_of_an_earlier_holder_is_not_the_tasks() {
     if created / 1_000 > old / 1_000 + 1 {
         assert!(call("ben", "task.claim", json!({"id": id}))["work"].is_null());
     }
+}
+
+/// A session that was killed left no note and no commit: its files are named all the same.
+#[test]
+fn files_that_a_killed_session_did_not_commit_are_named() {
+    let t = team("stranded-files", &["ana", "ben"]);
+    let call = |w: &str, method: &str, mut p: Value| {
+        (p["kind"], p["cwd"]) = (json!("claude"), json!(t.dir(w)));
+        crate::rpc::call(&t.engine, method, &p).unwrap()
+    };
+    let id = call("ben", "task.create", json!({"title": "x"}))["id"].as_str().unwrap().to_string();
+    call("ana", "task.claim", json!({"id": id}));
+    let file = format!("{}/page.js", t.dir("ana"));
+    std::fs::write(&file, "export const page = 1;\n").unwrap();
+    t.hook("ana", "PostToolUse", json!({"tool_name": "Write", "tool_use_id": "1", "tool_input": {"file_path": file, "content": ""}, "tool_response": {}}));
+    t.look("ana");
+    t.hook("ana", "SessionEnd", json!({"reason": "exit"}));
+    let work = call("ben", "task.claim", json!({"id": id}))["work"].clone();
+    let said = work[0].as_str().unwrap_or_default();
+    assert!(work.as_array().is_some_and(|a| a.len() == 1) && said.contains("not committed: page.js") && said.contains(&t.dir("ana")) && !said.contains("cherry-pick"), "{work}");
 }

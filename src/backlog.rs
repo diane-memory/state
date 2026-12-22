@@ -133,6 +133,7 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p)?;
     let id = req(p, "id")?.to_string();
     let mut why = String::new();
+    let mut last = None;
     let ev = engine.commit_if(&agent, |s| {
         let Some(t) = s.tasks.get(&id) else {
             why = format!("no task {id}");
@@ -155,6 +156,7 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
             why = format!("waiting on {}", undone.join(", "));
             return vec![];
         }
+        last = t.left_by.clone();
         vec![Body::TaskChanged { id: id.clone(), status: Some("claimed".into()), assignee: Some(agent.clone()), note: ps(p, "note").map(str::to_string), edit: None, by: agent.clone() }]
     })?;
     if ev.is_empty() {
@@ -171,7 +173,7 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
     out["claimed"] = json!(true);
     let files = engine.read(|s| s.tasks.get(&id).map(|t| t.resources.clone())).unwrap_or_default();
     out["about"] = json!(crate::knowledge::about(engine, &agent, &files));
-    not_arrived(engine, &agent, &id, &mut out);
+    not_arrived(engine, &agent, &id, last.as_deref(), &mut out);
     Ok(out)
 }
 
@@ -187,14 +189,14 @@ pub fn get(engine: &Engine, p: &Value) -> R {
         Ok::<Value, String>(out)
     })?;
     if out["status"] != "done" {
-        not_arrived(engine, &caller(engine, p).unwrap_or_default(), id, &mut out);
+        not_arrived(engine, &caller(engine, p).unwrap_or_default(), id, None, &mut out);
     }
     Ok(out)
 }
 
-/// What earlier holders committed for the task and nobody else has (`stranded`).
-fn not_arrived(engine: &Engine, me: &str, id: &str, out: &mut Value) {
-    let work = crate::stranded::for_task(engine, me, id);
+/// What earlier holders did for the task and nobody else has (`stranded`).
+fn not_arrived(engine: &Engine, me: &str, id: &str, last: Option<&str>, out: &mut Value) {
+    let work = crate::stranded::for_task(engine, me, id, last);
     if !work.is_empty() {
         out["work"] = json!(work);
     }

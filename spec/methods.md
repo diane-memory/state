@@ -138,7 +138,8 @@ after?, about?, work?}` or `{claimed: false, reason: string, open?: [{id, title}
 claimed now (with `meant_for`, a label, when one is assigned to another agent). `notes` are those left on the task, the oldest
 first, each `{by, ago_min, text}` (`by`: a label; `State` for the server's own); `after` are the
 tasks it depends on, `{id, title, status, notes?}`. `work` (lines for an agent, informative) is what
-earlier holders committed for the task that is not on the branch they work towards, and where it lies.
+earlier holders committed for the task that is not on the branch they work towards, or did not commit, and
+where it lies.
 Appends `task_changed`.
 - **[M-TASK-2]** Of concurrent `task.claim` calls on one open task, exactly one answers
   `claimed: true`.

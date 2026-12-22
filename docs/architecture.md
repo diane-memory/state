@@ -82,7 +82,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `history.rs` | what happened, told in sentences: one event as a line, the changes since a version, the activity list, a search in it |
 | `branches.rs` | a branch for the people who look after it (`branch.*`): is it safe to merge, its commits, what is not committed; and the first look at a repository (`repo.scan`) |
 | `backlog.rs` | the shared task list (`task.*`): what a task says, the notes on it, what can be claimed; `tasks.rs` decides who may change one |
-| `stranded.rs` | what earlier holders of a task committed for it that never arrived, and the command that brings it |
+| `stranded.rs` | what earlier holders of a task did for it that never arrived: where it lies and the command that brings it |
 | `mcp.rs` | MCP stdio server: a thin proxy to RPC that attaches fresh notifications to every response |
 | `routing.rs`, `locktable.rs`, `access.rs`, `identities.rs`, `families.rs`, `tasks.rs`, `deadlock.rs`, `push.rs`, `wakes.rs`, `words.rs`, `secrets.rs` | the rules proved in Rattle, each a few small functions the rest of State asks (see [Guarantees](guarantees.md)) |
 | `hub.rs`, `edge.rs`, `withhold.rs` | one daemon for the local state and every workspace the machine is connected to; an edge: the copy of its workspace and the outbox; what the machine keeps to itself |
