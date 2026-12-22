@@ -46,8 +46,10 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | File | Responsibility |
 |---|---|
 | `model.rs` | event schema (every event has a version `v`), entities, `State::apply` |
-| `store.rs` | `state.db` (events, snapshots), `traces.db`; recovery: snapshot + replay; an event that can no longer be read is skipped and counted, the count logged at start and shown in `/v1/health` (`skipped_events`) and on the dashboard |
-| `engine.rs` | the single writer: `commit`, `commit_if` (check-and-append under one lock, which makes claims and task grabs atomic; a step that cannot be written or hits a bug is taken back whole and counted, `failed_steps` in `/v1/health`), `survey` (whatever looks at the whole workspace reads a second copy of the state, so no hook waits for a dashboard), snapshots written in the background, metrics, trace-writer, ticks (claim expiry, idle/ended, and once a day `forgotten`: what sessions that ended over `STATE_KEEP_DAYS` ago left behind leaves the state, not the log) |
+| `store.rs` | the log: `state.db` (events, snapshots) or Postgres; recovery: snapshot + replay; an event that can no longer be read is skipped and counted, the count logged at start and shown in `/v1/health` (`skipped_events`) and on the dashboard |
+| `engine.rs` | the single writer: `commit`, `commit_if` (check-and-append under one lock, which makes claims and task grabs atomic; a step that cannot be written or hits a bug is taken back whole and counted, `failed_steps` in `/v1/health`), `survey` (whatever looks at the whole workspace reads a second copy of the state, so no hook waits for a dashboard), snapshots written in the background, metrics |
+| `housekeeping.rs` | what time alone brings about: claims that ran out, idle and ended sessions, tasks given back, and once a day what sessions that ended over `STATE_KEEP_DAYS` ago left behind leaves the state, not the log |
+| `traces.rs` | `traces.db`, the raw tool calls: one thread writes it, and what it cannot keep up with is dropped |
 | `reactor.rs` | deterministic reactions (see below) |
 | `syntax.rs`, `syntax/*.rs` | tree-sitter parsing, a file per language (TypeScript/JavaScript, TSX, Vue/Svelte scripts, Python, Rust, Go): exports with their signatures, imports, HTTP routes served and called |
 | `analyze.rs` | what one file says: content hash, **contract** (export surface + HTTP routes, versioned so an upgrade of the extractor is not mistaken for an API change), imports, API calls; `linescan.rs` is the older scan by regular expressions (`STATE_INDEX=regex`) |
@@ -74,6 +76,11 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `branches.rs` | a branch for the people who look after it (`branch.*`): is it safe to merge, its commits, what is not committed; and the first look at a repository (`repo.scan`) |
 | `backlog.rs` | the shared task list (`task.*`): what a task says, the notes on it, what can be claimed; `tasks.rs` decides who may change one |
 | `mcp.rs` | MCP stdio server: a thin proxy to RPC that attaches fresh notifications to every response |
+| `routing.rs`, `locktable.rs`, `access.rs`, `identities.rs`, `families.rs`, `tasks.rs`, `deadlock.rs`, `push.rs`, `wakes.rs`, `words.rs`, `secrets.rs` | the rules proved in Rattle, each a few small functions the rest of State asks (see [Guarantees](guarantees.md)) |
+| `hub.rs`, `edge.rs` | one daemon for the local state and every workspace the machine is connected to; an edge: the copy of its workspace, the outbox, what is withheld |
+| `cloud.rs`, `auth.rs`, `persist.rs` | the server: workspaces, tokens and roles, sign-in, the log in Postgres written behind |
+| `up.rs`, `daemon.rs`, `localauth.rs` | `state up`, `down` and `status`: the login service and the agents' configs; the human's key |
+| `feed.rs`, `wake.rs` | what the human's own assistant hears about the others; starting a quiet agent's CLI again |
 | `semantic.rs` | slow path: `Decision:` / `Learned:` markers (not in a repository shared with a team); optionally `STATE_LLM=claude`, one Haiku call via `claude -p` per turn, with secret redaction |
 | `view.rs`, `web/index.html` | dashboard snapshot, graph, metrics; a no-build SPA embedded in the binary |
 | `swarm.rs` | `state bench swarm`: many simulated agents against a real daemon, for latency and context-load measurements (see [100 agents at once](scale.md)) |
