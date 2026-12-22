@@ -2181,3 +2181,16 @@ fn a_sentence_as_a_name_stands_in_quotes() {
     assert_eq!(crate::reactor::clip("a \"bcdef\" g", 5), "a \"bc…\"");
     assert_eq!(crate::reactor::clip("a `b\"cdef` g", 6), "a `b\"c…`");
 }
+
+/// Whose the words in quotes are is said with the first news of others, also when the human's word came before it.
+#[test]
+fn the_marks_are_explained_with_the_first_news() {
+    let f = fixture("marks");
+    let e = &f.engine;
+    let read = |id: &str| hook(e, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": id, "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.u)}}));
+    crate::rpc::call(e, "note.send", &json!({"by": "human", "to": codex_id(), "text": "STOP"})).unwrap();
+    assert!(read("r1").contains("STOP"));
+    crate::rpc::call(e, "note.send", &json!({"agent": crate::hooks::agent_id("claude", "s-claude"), "to": codex_id(), "text": "ping"})).unwrap();
+    let news = read("r2");
+    assert!(news.contains("ping") && news.contains("not your human's"), "{news}");
+}

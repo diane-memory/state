@@ -741,7 +741,8 @@ fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: 
             live.digest.insert(agent.to_string(), now);
         }
         if !lines.is_empty() {
-            told.extend(legend.then(|| "marks".to_string()));
+            // (the human's word is shown without them)
+            told.extend((legend && lines.iter().any(|(human, _)| !human)).then(|| "marks".to_string()));
             // what an agent heard longer ago than the quiet period no longer matters
             let quiet = quiet_ms();
             let heard = live.urgent.entry(agent.to_string()).or_default();
