@@ -354,8 +354,13 @@ impl Scanner {
         }
         let gone: Vec<Worktree> = gone(&e, &listed, &repos, now_ms()).into_iter().filter(|w| !self.dropped.contains(&w.path)).collect();
         for some in gone.chunks(50) {
-            if e.commit("git", None, some.iter().map(|w| Body::WorktreeState { wt: w.clone() }).collect()).is_ok() {
+            if e.commit("git", None, some.iter().map(|w| Body::WorktreeState { wt: Worktree { runs: vec![], ..w.clone() } }).collect()).is_ok() {
                 for w in some {
+                    // (a subagent's worktree goes when its work is merged)
+                    if let Some((_, k)) = self.known.iter_mut().filter(|(_, k)| !w.runs.is_empty() && k.scan.info.repo == w.repo).min_by(|a, b| a.0.cmp(b.0)) {
+                        crate::broken::inherit(&mut k.scan.runs, w.runs.clone());
+                        k.next = None;
+                    }
                     e.forget_worktree(&w.path);
                     self.dropped.insert(w.path.clone());
                 }
@@ -453,7 +458,7 @@ pub(crate) fn gone(engine: &Engine, listed: &HashSet<String>, repos: &HashSet<St
                 let unlisted = repos.contains(&w.repo) && !listed.contains(&w.path);
                 unlisted || s.agents.values().filter(|a| a.worktree.as_deref() == Some(w.path.as_str())).map(|a| a.last_seen).fold(w.updated, Ms::max) < now - DAY
             })
-            .map(|w| Worktree { gone: true, dirty: vec![], more: 0, ahead: 0, unpushed: 0, trial: None, runs: vec![], updated: now, ..w.clone() })
+            .map(|w| Worktree { gone: true, dirty: vec![], more: 0, ahead: 0, unpushed: 0, trial: None, updated: now, ..w.clone() })
             .collect()
     })
 }

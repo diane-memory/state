@@ -6,7 +6,7 @@
 //! that lacks something.
 
 use crate::engine::{Engine, OVERLAP_WINDOW};
-use crate::git::{git, head_moved, GitInfo};
+use crate::git::{changed_at, git, head_moved, GitInfo};
 use crate::hooks::{commands_in, runs_code};
 use crate::model::*;
 use crate::overlap::ago;
@@ -34,6 +34,8 @@ pub struct Outcome {
 const CHECKS: &[&str] = &["test", "tests", "check", "build", "lint", "spec", "e2e", "conformance", "clippy", "compile", "typecheck", "tsc", "vet", "verify", "vitest", "jest", "pytest", "unittest", "mypy", "ruff", "rspec", "phpunit", "ctest", "tox"];
 /// Arguments that do not change what passes.
 const QUIET: &[&str] = &["-q", "--quiet", "-v", "--verbose", "--no-fail-fast"];
+/// Arguments that ask for more than the command does without them; others choose a part of it.
+const WIDER: &[&str] = &["--workspace", "--all", "--all-targets", "--all-features", "--features", "--release", "-race", "./..."];
 
 /// The command, if it tests or builds the code, without what does not change its result.
 fn check(seg: &[String]) -> Option<String> {
@@ -163,9 +165,9 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
 /// by which two reports of one failure are still known as one.
 fn sealed(command: &str, error: &str) -> (String, String) {
     let print = |t: &str| format!("#{}", &crate::index::hash_hex(t.as_bytes())[..8]);
-    let known = |w: &str| CHECKS.contains(&w) || QUIET.contains(&w) || w == "run";
+    let known = |w: &str| CHECKS.contains(&w) || QUIET.contains(&w) || WIDER.contains(&w) || w == "run";
     let words: Vec<String> = command.split(' ').enumerate().map(|(i, w)| if i == 0 { w.rsplit('/').next().unwrap_or(w).to_string() } else if known(w) { w.to_string() } else { print(w) }).collect();
-    (words.join(" "), if error.is_empty() { String::new() } else { print(error) })
+    (words.join(" "), if error.is_empty() || sums_up(error) { String::new() } else { print(error) })
 }
 
 /// Terminal colours (`ESC [ … m`) would hide what a line starts with.
@@ -182,15 +184,17 @@ fn program(command: &str) -> &str {
 }
 
 /// Whether `failed` passes too when `passed` does: the same command, or a wider one (`cargo test`
-/// for `cargo test cart`). Tests of a compiled language that pass were built.
+/// for `cargo test cart`, not for `cargo test --workspace`). Tests of a compiled language that pass
+/// were built.
 fn covers(passed: &str, failed: &str) -> bool {
-    if passed == failed {
-        return true;
+    if passed == failed || program(passed) != program(failed) {
+        return passed == failed;
     }
     let args = |c: &str| c[program(c).len()..].split_whitespace().map(str::to_string).collect::<Vec<_>>();
-    let theirs = args(failed);
+    let (ours, theirs) = (args(passed), args(failed));
+    let more = theirs.iter().any(|w| WIDER.contains(&w.split('=').next().unwrap_or(w)) && !ours.contains(w));
     let built = matches!(program(failed).rsplit(' ').next(), Some("cargo" | "go" | "swift" | "zig" | "dotnet")) && theirs.iter().any(|w| w == "build" || w == "check");
-    program(passed) == program(failed) && args(passed).iter().all(|w| theirs.contains(w) || QUIET.contains(&w.as_str()) || built && w == "test")
+    !more && ours.iter().all(|w| theirs.contains(w) || QUIET.contains(&w.as_str()) || built && w == "test")
 }
 
 fn known<'a>(s: &'a State, repo: &'a str) -> impl Iterator<Item = (&'a Worktree, &'a Run)> {
@@ -199,7 +203,14 @@ fn known<'a>(s: &'a State, repo: &'a str) -> impl Iterator<Item = (&'a Worktree,
 
 /// Two reports of one break.
 fn same(a: &Run, b: &Run) -> bool {
-    a.commit == b.commit && a.command == b.command || !a.error.is_empty() && a.error == b.error
+    let alike = !a.error.is_empty() && a.error == b.error;
+    if a.commit == b.commit { alike || a.command == b.command } else { alike && !sums_up(&a.error) }
+}
+
+/// Two breaks: the errors say so, and so does the commit (what fails with another may follow from it).
+fn apart(a: &Run, b: &Run) -> bool {
+    let tells = |r: &Run| !r.error.is_empty() && !sums_up(&r.error);
+    a.commit != b.commit && tells(a) && tells(b) && a.error != b.error
 }
 
 /// Whether the same command passed at the very commit where it failed, there or anywhere.
@@ -237,17 +248,25 @@ fn reached(engine: &Engine, root: &str, head: &str, commits: BTreeSet<&str>) -> 
 }
 
 /// The runs a worktree keeps after a scan that found it at `head`: those it had, and what ran there
-/// since. `clean`: nothing is uncommitted; `committed`: HEAD moved here by a commit made here.
-pub fn runs(engine: &Engine, at: &GitInfo, had: &[Run], head: &str, clean: bool, committed: bool) -> Vec<Run> {
+/// since. `clean`: nothing was uncommitted at `seen`; `committed`: the commit last made here.
+pub fn runs(engine: &Engine, at: &GitInfo, had: &[Run], head: &str, clean: bool, seen: Ms, committed: Option<&str>) -> Vec<Run> {
     let mut runs = had.to_vec();
-    // what passed before it was committed is in this commit
-    if clean && committed {
+    // what passed before it was committed is in this commit, if nobody edited it in between (after
+    // a pull on top of it the files do not tell)
+    if let Some(made) = committed.filter(|_| clean) {
+        let edited = |r: &Run| made == head && git(&at.root, &["diff", "--name-only", "-z", "--no-renames", &r.commit, made]).is_some_and(|l| l.split('\0').any(|f| !f.is_empty() && changed_at(&at.root, f) > r.ts));
+        runs.retain(|r| !r.open || !edited(r));
         for r in runs.iter_mut().filter(|r| r.open) {
-            (r.open, r.commit) = (false, head.to_string());
+            (r.open, r.commit) = (false, made.to_string());
         }
     }
-    let ran = engine.live.lock().unwrap().checks.remove(&at.toplevel);
-    for o in ran.unwrap_or_default() {
+    let ran = engine.live.lock().unwrap().checks.remove(&at.toplevel).unwrap_or_default();
+    // (one that ended after git was asked is for the next scan, which it has asked for)
+    let (ran, later): (Vec<Outcome>, Vec<Outcome>) = ran.into_iter().partition(|o| o.ts <= seen);
+    if !later.is_empty() {
+        engine.live.lock().unwrap().checks.entry(at.toplevel.clone()).or_default().extend(later);
+    }
+    for o in ran {
         // (HEAD has left the commit it ran at)
         if head.is_empty() || !clean && !o.ok || head_moved(&at.root).is_some_and(|t| t > o.ts) {
             continue;
@@ -262,16 +281,24 @@ pub fn runs(engine: &Engine, at: &GitInfo, had: &[Run], head: &str, clean: bool,
             }
         }
         // again as before is no news: the first time says since when
-        let again = |r: &Run| r.ok == run.ok && r.command == run.command && if r.ok { r.commit == run.commit && r.open == run.open && r.mends == run.mends } else { same(r, &run) && engine.read(|s| mended(s, &at.repo, r).is_none()) };
+        let again = |r: &Run| r.ok == run.ok && r.command == run.command && if r.ok { !run.open && r.commit == run.commit && r.open == run.open && r.mends == run.mends } else { same(r, &run) && engine.read(|s| mended(s, &at.repo, r).is_none()) };
         if runs.iter().any(again) {
             continue;
         }
-        runs.retain(|r| r.ts > run.ts - OVERLAP_WINDOW && !(r.ok && run.ok && r.command == run.command));
+        runs.retain(|r| r.ts > run.ts - OVERLAP_WINDOW && !(r.ok && run.ok && r.command == run.command && (r.open || r.mends.is_empty())));
         runs.push(run);
         let more = runs.len().saturating_sub(KEPT);
         runs.drain(..more);
     }
     runs
+}
+
+/// Take over what a worktree that is gone knew: where a break was met, and where it was mended.
+pub fn inherit(runs: &mut Vec<Run>, theirs: Vec<Run>) {
+    runs.extend(theirs.into_iter().filter(|r| !r.open));
+    runs.sort_by_key(|r| r.ts);
+    let more = runs.len().saturating_sub(KEPT);
+    runs.drain(..more);
 }
 
 /// A failure as one agent sees it.
@@ -363,7 +390,7 @@ pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -
         engine.live.lock().unwrap().warned.insert(key(what, f), now_ms());
     };
     let failed = ran.filter(|o| !o.ok);
-    let mut open: BTreeSet<&str> = BTreeSet::new();
+    let mut open: Vec<&Run> = Vec::new();
     let mut said = Vec::new();
     for b in &all {
         let f = &b.run;
@@ -382,8 +409,9 @@ pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -
             }
             continue;
         }
-        // one break at a time for a program: what fails after it may follow from it
-        if open.contains(program(&f.command)) {
+        // one break at a time for a program, unless it is another one: what fails after it may
+        // follow from it
+        if open.iter().any(|o| program(&o.command) == program(&f.command) && !apart(o, f)) {
             continue;
         }
         if !b.mine && !was("told", f) {
@@ -397,7 +425,7 @@ pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -
         if failed.is_some_and(|o| program(&o.command) == program(&f.command)) {
             now("met", f);
         }
-        open.insert(program(&f.command));
+        open.push(f);
     }
     (!said.is_empty()).then(|| said.join(" "))
 }

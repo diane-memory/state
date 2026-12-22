@@ -725,7 +725,7 @@ pub(crate) struct WtScan {
     pub info: GitInfo,
     head: String,
     dirty: BTreeSet<String>,
-    runs: Vec<Run>,
+    pub runs: Vec<Run>,
 }
 
 fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
@@ -927,7 +927,7 @@ fn head_moves(root: &str, old: &str, new: &str, since: Ms) -> Option<Vec<Move>> 
 
 /// When this file last changed: its inode's time, which a rename moves too; for a file that is
 /// gone, its folder's.
-fn changed_at(root: &str, rel: &str) -> Ms {
+pub(crate) fn changed_at(root: &str, rel: &str) -> Ms {
     let p = Path::new(root).join(rel);
     let Some(m) = p.ancestors().find_map(|p| std::fs::symlink_metadata(p).ok()) else { return 0 };
     #[cfg(unix)]
@@ -1201,7 +1201,7 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
     let (gone, there): (Vec<&String>, Vec<&String>) = check.iter().partition(|rel| std::fs::symlink_metadata(Path::new(&root).join(rel)).is_err());
     let (known, new): (Vec<&String>, Vec<&String>) = there.into_iter().partition(|rel| gone.is_empty() || engine.index.read().unwrap().get(&file_res(&w.info.repo, rel), &dir).is_some());
     let told = new.len() + gone.len();
-    let committed = moves.as_ref().is_some_and(|m| m.first().is_some_and(|m| m.made));
+    let committed = moves.as_ref().and_then(|m| m.iter().find(|m| m.verb == "commit")).map(|m| m.to.clone());
     // in a shared folder: what git replaced under the other sessions, and who had it do so
     let shared = moved && working_in(engine, &dir).iter().filter(|a| !a.is_subagent()).count() > 1;
     let mut replaced: Vec<crate::under::Replaced> = Vec::new();
@@ -1292,7 +1292,7 @@ pub(crate) fn scan_one(engine: &Engine, w: &mut WtScan) {
             (None, before) => before,
         }
     };
-    let runs = crate::broken::runs(engine, &w.info, &w.runs, &head, files.is_empty() && !git_op, committed);
+    let runs = crate::broken::runs(engine, &w.info, &w.runs, &head, files.is_empty() && !git_op, started, committed.as_deref());
     let rest = |o: &Worktree| o.runs != runs || o.head != head || o.branch != branch || o.more != more || (agent.is_some() && o.agent != agent) || o.ahead != ahead || o.behind != behind || o.base != base || o.upstream != upstream || o.unpushed != unpushed || o.unpulled != unpulled || o.trial != trial;
     let changed = engine.read(|s| match s.worktrees.get(&dir) {
         // while someone types, the line counts of the same files are news once in a while

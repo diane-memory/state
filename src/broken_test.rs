@@ -297,6 +297,20 @@ fn options_of_the_common_tools_are_read() {
 }
 
 #[test]
+fn a_run_that_passes_is_no_word_on_a_wider_one() {
+    let t = team("wider", &["ana", "ben"]);
+    for (n, (narrow, wide)) in [("cargo test", "cargo test --workspace"), ("cargo build", "cargo build --all-features"), ("go test ./...", "go test -race ./..."), ("go build", "go build ./...")].iter().enumerate() {
+        t.push("ana", &format!("commit {n}"));
+        t.git("ben", &["pull", "-q"]);
+        t.ran("ana", narrow, 0, "");
+        t.ran("ana", wide, 1, &format!("error: wide {n}"));
+        assert!(t.ran("ben", "ls", 0, "").contains(wide), "{wide}");
+        t.push("ana", &format!("mended {n}"));
+        t.ran("ana", wide, 0, "");
+    }
+}
+
+#[test]
 fn what_a_summary_counts_is_read_and_a_title_is_not() {
     let t = team("counts", &["ana"]);
     for (n, (cmd, out, ok)) in [
@@ -343,6 +357,108 @@ fn a_mistyped_command_or_a_killed_compiler_is_no_break() {
     assert!(said.contains("cargo test --manifest-path Cargo.toml") && !said.contains(&root), "{said}");
 }
 
+#[test]
+fn what_was_edited_after_it_passed_did_not_pass() {
+    let t = team("after", &["ana", "ben", "cleo"]);
+    t.push("ana", "broken");
+    for w in ["ben", "cleo"] {
+        t.git(w, &["pull", "-q"]);
+    }
+    t.ran("ben", "cargo test", 101, BROKEN);
+    std::fs::write(t.tmp.join("ana/src.txt"), "mended").unwrap();
+    t.ran("ana", "cargo test", 0, FINE);
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    let bad = t.push("ana", "mended, and one thing more");
+    for w in ["ben", "cleo"] {
+        t.git(w, &["pull", "-q"]);
+    }
+    t.ran("ben", "cargo test", 101, "error[E0599]: another thing");
+    let said = t.ran("cleo", "ls", 0, "");
+    assert!(said.contains(&bad[..7]) && said.contains("E0599"), "{said}");
+}
+
+/// The last line of a test run is the same for many failures.
+#[test]
+fn failures_with_one_summary_are_not_one_failure() {
+    let t = team("summary", &["ana", "ben"]);
+    t.push("ana", "one");
+    t.ran("ana", "python3 -m unittest test_net", 0, "OK");
+    t.ran("ana", "python3 -m unittest test_net 2>&1 | tail -1", 0, "FAILED (errors=1)");
+    t.push("ana", "two");
+    t.ran("ana", "python3 -m unittest test_cart 2>&1 | tail -1", 0, "FAILED (errors=1)");
+    t.git("ben", &["pull", "-q"]);
+    assert!(t.ran("ben", "ls", 0, "").contains("test_cart"));
+}
+
+#[test]
+fn a_small_failure_does_not_hide_a_later_break() {
+    let t = team("hide", &["ana", "ben"]);
+    t.push("ana", "one");
+    t.git("ben", &["pull", "-q"]);
+    t.ran("ana", "cargo test cart", 101, "thread 'cart::sums' panicked at src/cart.rs:7:5:");
+    assert!(t.ran("ben", "ls", 0, "").contains("cart::sums"));
+    let bad = t.push("ana", "two");
+    t.ran("ana", "cargo build", 101, BROKEN);
+    let said = t.pull("ben");
+    assert!(said.contains(&bad[..7]) && said.contains("E0124") && !said.contains("cart::sums"), "{said}");
+}
+
+/// The worktree of a subagent goes when its work is merged; what it mended stays mended.
+#[test]
+fn a_repair_outlives_its_worktree() {
+    let t = team("outlive", &["ana", "cleo"]);
+    t.push("ana", "broken");
+    t.ran("ana", "cargo test", 101, BROKEN);
+    t.git("ana", &["worktree", "add", "-q", "-b", "fix", "../tree"]);
+    t.start("tree");
+    t.commit("tree", "mended");
+    t.ran("tree", "cargo test", 0, FINE);
+    let mut watch = crate::watch::Scanner::new(t.engine.clone(), tokio::sync::mpsc::channel(16).0);
+    watch.round(Default::default());
+    t.git("ana", &["merge", "-q", "--ff-only", "fix"]);
+    t.git("ana", &["worktree", "remove", "../tree"]);
+    t.git("ana", &["push", "-q"]);
+    let mut news = crate::watch::News::default();
+    assert!(watch.take(crate::watch::Seen::Changed(t.tmp.join("tree/src.txt")), &mut news));
+    watch.round(news);
+    assert_eq!(t.engine.read(|s| s.worktrees.len()), 2);
+    t.git("cleo", &["pull", "-q"]);
+    assert_eq!(t.ran("cleo", "ls", 0, ""), "", "it is mended in what she has");
+}
+
+#[test]
+fn a_repair_that_passes_again_further_on_is_still_told() {
+    let t = team("further", &["ana", "ben", "cleo"]);
+    let bad = t.push("ana", "broken");
+    for w in ["ben", "cleo"] {
+        t.git(w, &["pull", "-q"]);
+    }
+    t.ran("cleo", "cargo test", 101, BROKEN);
+    t.push("ben", "mended");
+    t.ran("ben", "cargo test", 0, FINE);
+    t.push("ben", "more");
+    t.ran("ben", "cargo test", 0, FINE);
+    let said = t.ran("cleo", "ls", 0, "");
+    assert!(said.contains(&format!("which failed at commit {}, passed again", &bad[..7])), "{said}");
+}
+
+/// Edits and tests by turns: the commit is of what passed last.
+#[test]
+fn a_repair_that_passed_twice_before_its_commit_is_one() {
+    let t = team("twice", &["ana", "ben"]);
+    t.push("ana", "broken");
+    t.git("ben", &["pull", "-q"]);
+    t.ran("ben", "cargo test", 101, BROKEN);
+    for text in ["mended", "mended better"] {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::write(t.tmp.join("ana/src.txt"), text).unwrap();
+        t.ran("ana", "cargo test", 0, FINE);
+    }
+    t.git("ana", &["commit", "-qam", "mended"]);
+    t.look("ana");
+    assert!(t.ran("ben", "ls", 0, "").contains("passed again"));
+}
+
 /// A step that finds nothing new asks git nothing: it cannot, here.
 #[test]
 fn git_is_asked_once_what_a_commit_has() {
@@ -356,6 +472,19 @@ fn git_is_asked_once_what_a_commit_has() {
     assert_eq!(t.ran("cleo", "ls", 0, ""), "", "it passes in what she has");
     std::fs::rename(t.tmp.join("cleo/.git/objects"), t.tmp.join("cleo/.git/kept")).unwrap();
     assert_eq!(t.hook("cleo", "PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""}})), "");
+}
+
+/// A scan asks git, and an agent edits a file and runs its tests before the scan is done.
+#[test]
+fn a_run_that_ended_after_the_scan_looked_is_for_the_next_one() {
+    let t = team("race", &["ana"]);
+    t.push("ana", "one");
+    let at = t.engine.git_info(&t.dir("ana")).unwrap();
+    let run = crate::broken::Outcome { agent: "claude-ana".into(), at: at.clone(), command: "cargo test".into(), ok: false, error: "x".into(), ts: crate::model::now_ms() + 5_000 };
+    t.engine.live.lock().unwrap().checks.insert(at.toplevel.clone(), vec![run]);
+    t.look("ana");
+    assert!(t.engine.read(|s| s.worktrees.values().all(|w| w.runs.is_empty())));
+    assert_eq!(t.engine.live.lock().unwrap().checks[&at.toplevel].len(), 1);
 }
 
 /// A commit's name comes from other machines, too.

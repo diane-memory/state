@@ -38,7 +38,8 @@ changed hands.
 A **Run** is `{command, commit, ok, open (opt false), error (opt ""), by, ts, mends (opt [])}`: how
 a command that tests or builds the code last went in that worktree ([HOOK-19](protocol.md#94-observing-edits)).
 `commit` is where HEAD was, with nothing uncommitted; one that passed with changes that are not
-committed yet is `open`, and once they are, `commit` is theirs. `error` is the first line of the
+committed yet is `open`, and once they are, unedited since, `commit` is theirs. When a worktree is
+removed, another one of the repository on that machine takes over its runs. `error` is the first line of the
 error; `mends` lists the commits in the history of `commit` where such a command had failed.
 
 **Commit** `{sha, repo, worktree, branch, subject, author, ts, files, agent (opt)}`.
