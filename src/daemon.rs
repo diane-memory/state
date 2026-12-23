@@ -101,6 +101,9 @@ pub fn look_at(url: &str) -> Found {
 /// true): the address remembered so far, or one that only its own shell knew. A folder has one daemon.
 pub fn find() -> (Found, bool) {
     let t0 = Instant::now();
+    // (one that is just starting has the log open before it answers: it asks each workspace's server
+    // first who it is there, for up to 5 s)
+    let patience = Duration::from_secs(5 + 5 * crate::hub::Config::load_checked().map_or(0, |c| c.workspaces.len() as u64));
     loop {
         let here = look();
         if !matches!(here, Found::Nothing) {
@@ -111,8 +114,7 @@ pub fn find() -> (Found, bool) {
             _ => {}
         }
         let Some(pid) = holder() else { return (Found::Nothing, false) };
-        // (one that is just starting has the log open before it answers)
-        if t0.elapsed() > Duration::from_secs(5) {
+        if t0.elapsed() > patience {
             return (Found::State(Health(json!({"pid": pid}))), true);
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -187,6 +189,7 @@ fn uid() -> String {
 /// connections are others now) or when it is another build than this command.
 pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String, String> {
     let restart = restart || now.as_ref().is_some_and(|h| !h.this_build());
+    let was = now.as_ref().filter(|_| restart).map(Health::pid);
     if let Some(h) = now.as_ref().filter(|h| h.by_hand()) {
         let pid = Some(h.pid()).filter(|p| !p.is_empty()).map(|p| format!(", pid {p}")).unwrap_or_default();
         let old = match restart {
@@ -206,7 +209,7 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
     if let Some(f) = service_file().filter(|_| service) {
         let started = if cfg!(target_os = "macos") { launchd(&f, &env, &log, now.is_some(), restart).map(Some) } else { systemd(&f, &env, now.as_ref().map(|h| h.started_by()), restart) };
         if let Some(said) = started? {
-            return wait(None, &log, said);
+            return wait(None, &log, said, was);
         }
     }
     // no service manager, or none wanted: a detached process
@@ -225,7 +228,7 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
         let _ = std::fs::write(pid_file(), c.id().to_string());
         child = Some(c);
     }
-    wait(child, &log, "runs in the background until you log out (state down stops it)")
+    wait(child, &log, "runs in the background until you log out (state down stops it)", was)
 }
 
 /// In a shell without the user's session (sudo, cron) `systemctl --user` answers nobody.
@@ -321,7 +324,8 @@ fn systemd(f: &Path, env: &[(&str, String)], running: Option<&str>, restart: boo
 }
 
 /// Until the daemon answers. A big log takes a moment to read; a process that ended will not answer.
-fn wait(mut child: Option<Child>, log: &Path, said: &str) -> Result<String, String> {
+/// `was`: the daemon that this one replaces.
+fn wait(mut child: Option<Child>, log: &Path, said: &str, was: Option<String>) -> Result<String, String> {
     let (t0, mut told) = (Instant::now(), false);
     while t0.elapsed() < Duration::from_secs(20) {
         let ended = child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some());
@@ -348,6 +352,10 @@ fn wait(mut child: Option<Child>, log: &Path, said: &str) -> Result<String, Stri
     }
     if let Found::State(h) = look() {
         return Err(format!("another build still answers on {} (pid {}): stop it and run `state up` again", address::call(), h.pid()));
+    }
+    // (one that a person started, where a login service is set up too, looks like the service's)
+    if let Some(pid) = holder().map(|p| p.to_string()).filter(|p| was.as_ref() == Some(p)) {
+        return Err(format!("the one that runs with this data folder on another address (pid {pid}) did not stop: stop it and run `state up` again"));
     }
     let why = if said.contains("systemd") { "journalctl --user -u state".to_string() } else { log.display().to_string() };
     Err(format!("it does not answer on {}; see {why}", address::call()))

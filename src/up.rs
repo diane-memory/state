@@ -285,7 +285,7 @@ pub fn status() {
         }
         Found::State(_) => (false, "  a State daemon with another data folder answers there".into()),
         Found::Other => (false, "  another program answers there".into()),
-        Found::Nothing => (false, daemon::holder().map(|pid| format!("  nothing answers there; a daemon with this data folder (pid {pid}) runs on another address")).unwrap_or("  nothing answers there".into())),
+        Found::Nothing => (false, daemon::holder().map(|pid| format!("  nothing answers there; a daemon with this data folder (pid {pid}) is just starting, or runs on another address")).unwrap_or("  nothing answers there".into())),
     };
     println!("{}", if up { "State is up." } else { "State is NOT running. Start it: state up" });
     line("daemon", &format!("http://{}{daemon}", address::call()));

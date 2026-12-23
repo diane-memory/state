@@ -949,3 +949,41 @@ fn a_daemon_in_a_container_is_known_by_the_folder_not_by_its_path() {
     let _ = same.wait();
     assert!(rc == 1 && !two && err.contains(&format!("pid {}", same.id())), "two daemons write one log: {out}{err}");
 }
+
+/// A daemon asks each workspace server who it is there before it answers, up to 5 s each: `state up`
+/// waits for it, and does not take it for one on another address.
+#[test]
+fn up_waits_for_a_daemon_whose_servers_do_not_answer() {
+    let h = Home::new("slow-start");
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = |w: &str| format!("http://{}/w/{w}", silent.local_addr().unwrap());
+    let conn = json!({"token": "st_x", "name": "laptop"});
+    h.write(".state/config.json", &json!({"machine": "laptop", "workspaces": {at("a"): conn, at("b"): conn}, "projects": {}}).to_string());
+    let mut own = h.cmd(&["serve"]).stderr(std::process::Stdio::null()).spawn().unwrap();
+    wait_for(|| h.dir.join(".state/state.db-shm").exists());
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    let _ = own.kill();
+    let _ = own.wait();
+    assert!(rc == 0 && out.contains(&format!("you started yourself, pid {}", own.id())), "{out}{err}");
+}
+
+/// The login service is set up but stopped, and a person runs `state serve` on an address of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_started_by_hand_beside_a_stopped_service_is_named() {
+    let h = Home::new("hand-service");
+    with_a_service_manager(&h);
+    assert_eq!(h.run(&["up"]).0, 0);
+    let stop = said(Command::new("sh").arg("-c").arg("kill $(cat svc); rm svc").current_dir(&h.dir).output().unwrap());
+    assert_eq!(stop.0, 0);
+    wait_for(|| health(&h).is_null());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let port = Home::new("hand-service-port").port;
+    let mut own = h.cmd(&["serve"]).env("STATE_ADDR", format!("127.0.0.1:{port}")).stderr(std::process::Stdio::null()).spawn().unwrap();
+    wait_for(|| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    let (rc, out, err) = h.run(&["up"]);
+    let runs = own.try_wait().unwrap().is_none();
+    let _ = own.kill();
+    let _ = own.wait();
+    assert!(rc == 1 && runs && err.contains(&format!("pid {}", own.id())), "{out}{err}");
+}
