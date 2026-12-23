@@ -359,7 +359,9 @@ fn call(old: &Line, new: &Line) -> Option<What> {
     let has = |k: &str| old.kind.contains(&k);
     let ((t0, a0, w0), (t1, a1, w1)) = if has("fn") { (bounds(b0, a0), bounds(b1, a1)) } else { ((vec![b0], a0, BTreeSet::new()), (vec![b1], a1, BTreeSet::new())) };
     // a return type written down where there was none, or left to be inferred, changes nothing
-    if t0 != t1 || !w1.is_subset(&w0) || !same_type(a0, a1) && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
+    // (and `impl Iterator` that is `Clone`, too, is one still)
+    let more = has("fn") && a0.starts_with(" -> impl ") && a1.strip_prefix(a0).is_some_and(|m| m.starts_with(" + "));
+    if t0 != t1 || !w1.is_subset(&w0) || !more && !same_type(a0, a1) && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
         return Some(What::Fit);
     }
     let (mut before, mut after) = (split(p0, &[',']), split(p1, &[',']));

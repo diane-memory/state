@@ -149,6 +149,7 @@ fn a_change_asks_something_exactly_when_it_breaks_who_used_the_old_api() {
         ("go: two of one type swapped", true, "go", "package p\nfunc F(from, to string) {}", "package p\nfunc F(to, from string) {}"),
         ("go: one more", true, "go", "package p\nfunc F(a, b string) {}", "package p\nfunc F(a, b, c string) {}"),
         ("go: any number more", false, "go", "package p\nfunc F(a string) {}", "package p\nfunc F(a string, o ...Option) {}"),
+        ("rust: an iterator that can be cloned, too", false, "rs", "pub fn f(a: u8) -> impl Iterator<Item = u8> {}", "pub fn f(a: u8) -> impl Iterator<Item = u8> + Clone {}"),
         ("rust: no longer const", true, "rs", "pub const fn f(a: u8) {}", "pub fn f(a: u8) {}"),
         ("rust: one more bound", true, "rs", "pub fn f<T: Clone>(a: T) {}", "pub fn f<T>(a: T) where T: Clone + Send {}"),
         ("rust: one bound less", false, "rs", "pub fn f<T: Clone + Send>(a: T) -> T {}", "pub fn f<T: Clone>(a: T) -> T {}"),
