@@ -716,3 +716,23 @@ fn a_place_is_of_one_log() {
     let e = d.engine();
     assert_eq!((e.read(State::place), said(&e)), (Some(p), [true, true, false, false]));
 }
+
+/// Two servers on one database for a moment (a new one takes over): the older one has not read the
+/// newer events, but they are in its log, and an edge that knows them is not told of another log.
+/// When STATE_TEST_PG points at a database.
+#[test]
+fn a_postgres_server_that_is_behind_has_the_same_log() {
+    let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
+    let cfg = StoreCfg::Postgres { url, workspace: format!("behind-{}", now_ms()) };
+    let (a, b) = (Dir::new("behind-a"), Dir::new("behind-b"));
+    let old = Engine::open_cfg(&a.0, &cfg, true).unwrap();
+    old.commit("claude-1", None, vec![seen(1)]).unwrap();
+    assert!(old.wait_durable(old.version(), 5_000));
+    let new = Engine::open_cfg(&b.0, &cfg, true).unwrap();
+    new.commit("claude-1", None, vec![seen(2)]).unwrap();
+    assert!(new.wait_durable(new.version(), 5_000));
+    let p = new.read(State::place).unwrap();
+    assert!(p.seq > old.version());
+    let other = [Place { ts: p.ts - 1, ..p }, Place { seq: p.seq + 1, ..p }].map(|p| old.holds(p));
+    assert_eq!((old.holds(p), other), (true, [false, false]));
+}

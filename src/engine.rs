@@ -822,6 +822,10 @@ impl Engine {
 
     /// Whether the log has this event. (One it has and cannot read is taken for it.)
     pub fn holds(&self, p: Place) -> bool {
+        // another server that takes over may have written on: this one is behind then, in the same log
+        if p.seq > self.version() && self.persister.is_some() {
+            return self.past(|log| log.events_before(p.seq + 1, 1)).first().is_some_and(|e| (e.seq, e.ts) == (p.seq, p.ts));
+        }
         p.seq <= self.version() && self.history_before(p.seq + 1, 1).first().is_none_or(|e| e.seq != p.seq || e.ts == p.ts)
     }
 
