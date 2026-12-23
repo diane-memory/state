@@ -512,3 +512,33 @@ fn what_was_told_is_not_counted_as_cut() {
     assert_eq!(e.read(|s| s.notifications.values().filter(|n| n.kind == "contract_changed").count()), 600);
     assert_eq!(e.metrics.reactions_cut.load(Relaxed), 0);
 }
+
+/// Overwrite the page of a stopped State's log that `is_it` finds (a bad block, a copy
+/// that went wrong).
+fn damage(d: &Dir, is_it: impl Fn(&[u8]) -> bool) {
+    let file = d.0.join("state.db");
+    rusqlite::Connection::open(&file).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    let mut all = std::fs::read(&file).unwrap();
+    let page = all.chunks(4096).skip(1).position(|p| is_it(p)).unwrap() + 1;
+    all[page * 4096..(page + 1) * 4096].fill(0xff);
+    std::fs::write(&file, all).unwrap();
+}
+
+fn holds(page: &[u8], text: &str) -> bool {
+    page.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+/// One bad page costs the events on it, not all that came after, and State says that they are missing.
+#[test]
+fn a_damaged_page_costs_what_was_on_it() {
+    let d = Dir::new("page");
+    let e = d.engine();
+    let task = |n: usize| crate::rpc::call(&e, "task.create", &serde_json::json!({"title": format!("task {n}."), "detail": "x".repeat(150), "by": "human"})).unwrap();
+    (0..300).for_each(|n| drop(task(n)));
+    drop(e);
+    damage(&d, |p| p[0] == 13 && holds(p, "task_created") && holds(p, "task 100."));
+    let e = d.engine();
+    let left = e.read(|s| s.tasks.values().map(|t| t.title.clone()).collect::<Vec<_>>());
+    assert!(e.skipped > 0, "{} of 300 tasks are gone and State counts {} events it could not read", 300 - left.len(), e.skipped);
+    assert!(left.contains(&"task 299.".into()), "every task after the bad page is gone: {} are left", left.len());
+}
