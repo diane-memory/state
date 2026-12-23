@@ -311,7 +311,13 @@ pub fn value(engine: &Engine, days: f64) -> Value {
             "urgent": urgent,
             "notes_per_agent_hour": per_hour(notes),
             "urgent_per_agent_hour": per_hour(urgent),
-            "context_share_pct": tenth(g(&m.context_bytes) as f64 / g(&m.raw_bytes).max(1) as f64 * 100.0),
+            "context_share_pct": context_share(engine),
         },
     })
+}
+
+/// What State says to the agents on this machine, in percent of what their tools report to it.
+pub fn context_share(engine: &Engine) -> f64 {
+    let m = &engine.metrics;
+    (m.context_bytes.load(Relaxed) as f64 / m.raw_bytes.load(Relaxed).max(1) as f64 * 1000.0).round() / 10.0
 }

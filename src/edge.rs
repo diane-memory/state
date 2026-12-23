@@ -77,6 +77,11 @@ const NO_ANSWER: &str = "No answer from the team's State server";
 /// the server itself failed on.
 const UNREACHABLE: &str = "The team's State server cannot be reached right now";
 
+/// Whether a call failed because the cloud did not answer it, and not because it refused.
+pub fn silent(e: &str) -> bool {
+    e.starts_with(NO_ANSWER) || e.starts_with(UNREACHABLE)
+}
+
 const OUTBOX_MAX: usize = 20_000;
 
 /// Most batches in one push.
@@ -165,16 +170,20 @@ pub struct Follower {
     /// overlays over the replica while it catches up with what this edge just sent
     recent_touch: Mutex<HashMap<(String, String), Ms>>,
     pub delivered: Mutex<HashSet<String>>,
-    /// (kind, cwd) → agent id this edge registered, until the replica has it
-    pub local_agents: Mutex<HashMap<(String, String), String>>,
+    /// (kind, cwd) → agent id this edge registered, until the replica has it, and when it last took a step
+    pub local_agents: Mutex<HashMap<(String, String), (String, Ms)>>,
     /// calls the cloud did not answer: (method and parameters) → (their `call_id`, when)
     unanswered: Mutex<HashMap<String, (String, Ms)>>,
     pub connected: AtomicBool,
     pub sent: AtomicU64,
     pub dropped: AtomicU64,
+    /// when a question last got no answer (`ask`)
+    unheard: AtomicI64,
     /// when the cloud last answered the downlink (0: not since this daemon started)
     heard: AtomicI64,
     started: Ms,
+    /// which start of the cloud answered last (0: none yet)
+    boot: AtomicI64,
     /// wake-ups up to this event have been seen to
     woke: AtomicU64,
     /// the cloud's last answer was that this machine's token doesn't work
@@ -204,8 +213,10 @@ impl Follower {
             connected: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
+            unheard: AtomicI64::new(0),
             heard: AtomicI64::new(0),
             started: now_ms(),
+            boot: AtomicI64::new(0),
             woke: AtomicU64::new(0),
             token_refused: AtomicBool::new(false),
         })
@@ -279,7 +290,7 @@ impl Follower {
         };
         params["call_id"] = json!(id);
         let r = self.rpc(method, params, CALL_WAIT);
-        let open = matches!(&r, Err(e) if e.starts_with(NO_ANSWER) || e.starts_with(UNREACHABLE) || crate::errors::code(axum::http::StatusCode::BAD_REQUEST, e) == "unavailable");
+        let open = matches!(&r, Err(e) if silent(e) || crate::errors::code(axum::http::StatusCode::BAD_REQUEST, e) == "unavailable");
         if !open {
             self.unanswered.lock().unwrap().remove(&what);
         }
@@ -312,6 +323,29 @@ impl Follower {
         } else {
             Err(v["error"].as_str().unwrap_or("error").to_string())
         }
+    }
+
+    /// A question about what the cloud knows and this machine does not. Not asked while the link is
+    /// down, nor right after one that got no answer: the answer from here may need the log too, and whoever
+    /// waits for it (`mcp::CALL_MS`) has waited once already.
+    pub fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
+        if self.cut_off().is_some() || now_ms() - self.unheard.load(Relaxed) < CALL_WAIT.as_millis() as Ms {
+            return Err(unreachable_text("no contact"));
+        }
+        let r = self.rpc(method, params, CALL_WAIT);
+        if r.as_ref().is_err_and(|e| silent(e)) {
+            self.unheard.store(now_ms(), Relaxed);
+        }
+        r
+    }
+
+    /// Up to `limit` events before `before` from the cloud's log, the oldest first; none when it
+    /// does not answer.
+    pub fn before(&self, before: Seq, limit: usize) -> Vec<Event> {
+        let limit = limit.min(5_000) as u64;
+        let since = before.saturating_sub(limit + 1);
+        let v = self.ask("log.after", json!({"since": since, "limit": limit.min(before.saturating_sub(1))})).unwrap_or_default();
+        v["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).filter(|e: &Event| e.seq < before).collect()
     }
 
     /// Queue a step for the cloud. Called instead of committing locally.
@@ -545,7 +579,11 @@ impl Follower {
             eprintln!("state edge: the cloud refused {k} event(s): they are about agents or folders it does not count as this machine's (\"{}\"), or it is older than this State, or failed on them (its log says where)", self.name);
         }
         // the cloud lost a worktree's index (restart): send it again
-        for wt in said["need_index"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+        self.index_again(engine, said["need_index"].as_array().into_iter().flatten().filter_map(|v| v.as_str()));
+    }
+
+    fn index_again<'a>(&self, engine: &Engine, worktrees: impl Iterator<Item = &'a str>) {
+        for wt in worktrees {
             self.announced.lock().unwrap().remove(wt);
             if let Some(info) = engine.git_info(&engine.real(wt)) {
                 self.announce(&info);
@@ -585,20 +623,38 @@ impl Follower {
         Ok(())
     }
 
-    /// The link is up; leases run by the server's clock, whatever this machine's says.
+    /// The link is up; leases run by the server's clock, whatever this machine's says. One that was
+    /// started again knows no file: it gets the index of every copy here, also where nobody edits now.
     fn answered(&self, engine: &Engine, v: &Value) {
+        if let Some(boot) = v["boot"].as_i64() {
+            let had = self.boot.swap(boot, Relaxed);
+            if had != 0 && had != boot {
+                let here: Vec<String> = engine.index.read().unwrap().scanned.iter().cloned().collect();
+                self.index_again(engine, here.iter().map(String::as_str));
+            }
+        }
         self.heard.store(now_ms(), Relaxed);
         if let Some(theirs) = v["now"].as_i64() {
             engine.clock.store(theirs - now_ms(), Relaxed);
         }
     }
 
+    /// Asked without waiting for news: whether the cloud is there, and still the same one. In a quiet
+    /// night a new one would show with the first event otherwise, which it could not react to as it should.
+    fn greet(&self, engine: &Engine) {
+        if let Ok(v) = self.rpc("log.after", json!({"since": engine.version(), "limit": 0}), CALL_WAIT) {
+            self.answered(engine, &v);
+        }
+    }
+
     /// The wake-ups asked while this machine did not listen: a snapshot holds no requests, so the
-    /// last events are read once after it.
+    /// last events are read once after it. They stay in memory: the human's assistant goes on from
+    /// where it was in the log.
     fn missed_wakes(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
         let since = engine.version().saturating_sub(2_000);
         if let Ok(v) = self.rpc("log.after", json!({"since": since, "limit": 2_000}), Duration::from_secs(60)) {
             let events: Vec<Event> = v["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+            engine.remember_older(&events);
             self.run_wakes(engine, rt, &events);
         }
     }
@@ -647,6 +703,7 @@ impl Follower {
             let since = engine.version();
             let Ok(v) = self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000}), Duration::from_secs(35)) else {
                 std::thread::sleep(Duration::from_secs(2));
+                self.greet(engine);
                 continue;
             };
             self.answered(engine, &v);
@@ -663,6 +720,9 @@ impl Follower {
             self.run_wakes(engine, rt, &events);
             engine.apply_remote(events);
             self.retire_overlays(engine);
+            if engine.version() == since {
+                self.greet(engine);
+            }
         }
     }
 

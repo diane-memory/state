@@ -41,6 +41,14 @@ pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
         return r.to_string();
     }
     let (repo, wt) = engine.read(|s| s.agents.get(agent).map(|a| (a.repo.clone(), a.worktree.clone()))).or_else(|| engine.staged_place(agent)).unwrap_or((None, None));
+    if let (Some(repo), None) = (&repo, &wt) {
+        // an agent on no machine works where it last named files, and may go on to another project's
+        let cwd = engine.read(|s| s.agents.get(agent).map(|a| a.cwd.clone())).filter(|c| !c.is_empty()).unwrap_or_else(|| "/".into());
+        let r = std::path::Path::new(r).strip_prefix(&cwd).ok().and_then(|p| p.to_str()).unwrap_or(r);
+        let (own, other) = (file_res(repo, r.trim_start_matches("./")), resolve_res(engine, "", r));
+        let known = |res: &String| engine.index.read().unwrap().files.contains_key(res) || engine.read(|s| s.touches.contains_key(res));
+        return if known(&other) && !known(&own) { other } else { own };
+    }
     let Some(repo) = repo else {
         // a human or supervisor has no worktree: find the file or folder among the known repositories
         let rel = r.trim_start_matches("./").trim_end_matches('*');
@@ -189,6 +197,22 @@ pub fn from_here(engine: &Engine, cwd: &str, r: &str) -> Option<String> {
     // the project they stand in, else the one around it, else it is a project itself
     let stands = Some(&cwd).filter(|_| !r.starts_with('/')).and_then(|d| of(d));
     stands.or_else(|| full.ancestors().skip(1).find(|d| d.is_dir()).and_then(of)).or_else(|| Some(&full).filter(|d| d.is_dir()).and_then(|d| of(d)))
+}
+
+/// The same as far as this machine knows for sure: which project a path is in that is given in full or
+/// from a folder in it, or by an agent that works in one. Another stays as it was typed: the cloud, which
+/// knows every machine's files, decides what it means, or that it could mean several.
+pub fn res_known(engine: &Engine, agent: &str, p: &Value, k: &str) -> Vec<String> {
+    let at_home = engine.read(|s| s.agents.get(agent).map(|a| a.repo.is_some())).or_else(|| engine.staged_place(agent).map(|(repo, _)| repo.is_some())).unwrap_or(false);
+    // (one the cloud knows and this machine does not yet names files from the top of its project, not
+    // from its folder as a human does)
+    let known = is_operator(agent) || engine.read(|s| s.agents.contains_key(agent));
+    let cwd = ps(p, "cwd").unwrap_or("");
+    let here = Some(cwd).filter(|c| !c.is_empty() && !at_home && known).and_then(|c| engine.git_info(c));
+    let stands = |r: &str| here.is_some() && !r.contains(':') || r.starts_with('/') && std::path::Path::new(r).ancestors().skip(1).find(|d| d.is_dir()).is_some_and(|d| engine.git_info(&d.to_string_lossy()).is_some());
+    let by = if at_home { agent } else { "human" };
+    let id = |r: &String| res_list(engine, by, &serde_json::json!({"cwd": cwd, "r": [r]}), "r").pop();
+    list(p, k).into_iter().map(|r| Some(&r).filter(|r| at_home || stands(r)).and_then(id).unwrap_or(r)).collect()
 }
 
 /// The files and ids a call names under `k`, as resource ids.

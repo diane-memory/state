@@ -198,6 +198,11 @@ pub fn forget(engine: &Engine, agent: &str) {
     }
 }
 
+/// The agent was just shown the decision or note `id`.
+pub fn shown(engine: &Engine, agent: &str, id: &str) {
+    knows(engine, agent, |k| k.full.insert(id.to_string(), now_ms()));
+}
+
 fn knows<T>(engine: &Engine, agent: &str, f: impl FnOnce(&mut Knows) -> T) -> T {
     let mut live = engine.live.lock().unwrap();
     if live.knows.len() > 4_000 && !live.knows.contains_key(agent) {

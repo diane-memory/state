@@ -943,6 +943,457 @@ fn a_freeze_on_a_connected_machine_is_of_the_folder_the_human_stands_in() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// "Release your claims (all, or the given resources)": the human's assistant that names nothing gives
+/// back what the human holds, on a connected machine too, and not what the agents of the whole team hold.
+#[test]
+fn the_humans_assistant_that_names_nothing_releases_only_its_own() {
+    use crate::mcp::{handle_message, Ctx};
+    let (url, c) = cloud("own-locks");
+    let (e, _) = edge(&url, &c, "laptop");
+    let local = Engine::open(&tmp("own-locks-local")).unwrap();
+    let shop = repo(tmp("own-locks-shop"));
+    for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
+        hook_of(e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "add a column"}));
+        let ana = crate::sessions::agent_id("claude", "ana");
+        crate::rpc::call(e, "claim.acquire", &json!({"agent": ana, "resources": ["migrations/1.sql"]})).unwrap();
+        until("the lock", || e.read(|s| !s.claims.is_empty()));
+        let ctx = Ctx { kind: "human".into(), cwd: shop.clone(), process: None, agent: None, operator: true, channel: false };
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "state_release", "arguments": {}}});
+        let said = handle_message(&msg, &ctx, &|m, p, _| crate::rpc::call(e, m, &p)).unwrap()["result"]["content"][0]["text"].to_string();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(e.read(|s| s.claims.values().any(|c| c.agent == ana)), "{where_}: ana's lock is gone: {said}");
+    }
+}
+
+/// The human freezes a file through their assistant, by its path from the folder they are in: "Frozen",
+/// says State, and on a connected machine too nobody may change it then. Tasks name files that way as well.
+#[test]
+fn a_file_the_human_freezes_from_its_folder_is_frozen_on_a_connected_machine() {
+    let (url, c) = cloud("freeze-here");
+    let (e, _) = edge(&url, &c, "laptop");
+    let local = Engine::open(&tmp("freeze-here-local")).unwrap();
+    let shop = repo(tmp("freeze-here-shop"));
+    for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
+        hook_of(e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+        until("the session", || e.read(|s| !s.agents.is_empty()));
+        let as_human = |method: &str, mut p: Value| {
+            (p["kind"], p["cwd"], p["via"]) = (json!("human"), json!(shop), json!("codex in shop"));
+            crate::rpc::call(e, method, &p).unwrap()
+        };
+        assert_eq!(as_human("lock.freeze", json!({"resources": ["price.ts"], "reason": "release day"}))["granted"], json!(true));
+        as_human("task.create", json!({"title": "Prices in cents", "resources": ["price.ts"]}));
+        until("the freeze and the task", || e.read(|s| !s.claims.is_empty() && !s.tasks.is_empty()));
+        let out = hook_of(e, "ana", &shop, "PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{shop}/price.ts")}}));
+        let (frozen, task) = e.read(|s| (s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>(), s.tasks.values().next().unwrap().resources.clone()));
+        assert!(out.contains("release day"), "{where_} ana may edit the frozen file: {out:?}; frozen is {frozen:?}, the task is about {task:?}");
+        assert_eq!(frozen, task);
+    }
+}
+
+/// Another clone of the team's shop, as each machine has one.
+fn clone_of_shop(name: &str) -> String {
+    let r = repo(tmp(name));
+    assert!(std::process::Command::new("git").args(["-C", &r, "remote", "add", "origin", "https://git.example/team/shop.git"]).status().unwrap().success());
+    r
+}
+
+/// An agent writes a file, and its hook says so.
+fn edit(e: &Arc<Engine>, who: &str, dir: &str, rel: &str, text: &str) {
+    let path = PathBuf::from(dir).join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    hook_of(e, who, dir, "PostToolUse", json!({"tool_name": "Edit", "tool_use_id": format!("{who}{rel}{}", text.len()), "tool_input": {"file_path": path}}));
+}
+
+/// The server at `url`, behind a line that can be led to another one: the server started again.
+fn line_to(url: &str, token: &str) -> (String, Arc<Mutex<String>>) {
+    let at = Arc::new(Mutex::new(url.to_string()));
+    let (to, token) = (at.clone(), token.to_string());
+    let line = stub(move |path, body| {
+        let url = to.lock().unwrap().clone();
+        match ureq::post(&format!("{url}{path}")).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").send_json(body) {
+            Ok(r) => (200, r.into_string().unwrap()),
+            Err(ureq::Error::Status(c, r)) => (c, r.into_string().unwrap()),
+            Err(_) => (502, String::new()),
+        }
+    });
+    (line, at)
+}
+
+/// `c` on a port of its own.
+fn serve(c: Arc<crate::cloud::Cloud>) -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/w/team", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(async move { axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), crate::cloud_api::router(c)).await.unwrap() });
+    });
+    url
+}
+
+/// An edge whose server can be started again: (its engine, its link, where the line leads).
+fn edge_on_a_line(url: &str, c: &crate::cloud::Cloud, name: &str) -> (Arc<Engine>, Arc<Follower>, Arc<Mutex<String>>) {
+    let token = c.accounts.lock().unwrap().create_token("team", name, "operator").unwrap();
+    let (line, at) = line_to(url, &token);
+    let (e, f) = (Engine::open_edge(&tmp(name), name).unwrap(), Follower::new(&line, "t", name));
+    *e.follower.lock().unwrap() = Some(f.clone());
+    let (f1, e1, f2, e2) = (f.clone(), e.clone(), f.clone(), e.clone());
+    std::thread::spawn(move || f1.uplink(e1));
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        f2.downlink(e2, rt.handle().clone());
+    });
+    (e, f, at)
+}
+
+/// A server, the data of which `again` opens a second time.
+fn cloud_in(dir: &std::path::Path) -> Arc<crate::cloud::Cloud> {
+    let c = crate::cloud::Cloud::open(dir.to_path_buf()).unwrap();
+    let _ = c.accounts.lock().unwrap().create_workspace("team");
+    c
+}
+
+/// A server that was started again (a new version, a new machine) knows no file any more. The edges
+/// have to send what they know of theirs, also those where nobody edits just then: else a change of an
+/// API is told to none of those who use it on other machines.
+#[test]
+fn a_server_started_again_still_knows_who_uses_a_file() {
+    a_change_after_a_restart("again", true);
+}
+
+/// The same when the change comes before the index does: who builds on it is told as soon as that is there.
+#[test]
+fn a_change_that_a_new_server_hears_of_too_early_is_told_later() {
+    a_change_after_a_restart("early", false);
+}
+
+fn a_change_after_a_restart(name: &str, settled: bool) {
+    let tmp = |what: &str| tmp(&format!("{name}-{what}"));
+    let dir = tmp("data");
+    let c = cloud_in(&dir);
+    let url = serve(c.clone());
+    let ((a, fa, la), (b, fb, lb)) = (edge_on_a_line(&url, &c, "laptop"), edge_on_a_line(&url, &c, "desk"));
+    let (here, there) = (clone_of_shop(&format!("{name}-a")), clone_of_shop(&format!("{name}-b")));
+    edit(&a, "ana", &here, "use.ts", "import { price } from './price';\nexport const twice = 2 * price;\n");
+    edit(&b, "ben", &there, "other.ts", "export const other = 1;\n");
+    until("the team to know both", || fa.queued() + fb.queued() == 0 && b.read(|s| s.touches.keys().any(|r| r.ends_with("use.ts"))));
+    let files = |c: &crate::cloud::Cloud| c.engine("team").unwrap().index.read().unwrap().files.values().map(|m| m.len()).sum::<usize>();
+    until("the index of both copies", || files(&c) == 4);
+    c.shutdown();
+    let again = cloud_in(&dir);
+    let url = serve(again.clone());
+    (*la.lock().unwrap(), *lb.lock().unwrap()) = (url.clone(), url);
+    // both machines are connected again, and Ben goes on
+    if settled {
+        until("both to follow the new server", || again.engine("team").unwrap().live.lock().unwrap().edges.len() == 2);
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    let known = files(&again);
+    edit(&b, "ben", &there, "price.ts", "export const cents = 1;\n");
+    let ana = crate::sessions::agent_id("claude", "ana");
+    let told = || again.engine("team").unwrap().read(|s| s.notifications.values().any(|n| n.agent == ana && n.kind == "contract_changed"));
+    let t = Instant::now();
+    while !told() && t.elapsed() < Duration::from_secs(if settled { 10 } else { 60 }) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(told(), "ana, whose use.ts imports the price that ben took away, heard nothing; of 4 files the server knew {known} when he did");
+}
+
+/// The human's assistant is kept posted on a connected machine also after the server was started again:
+/// the copy of the state is taken anew then, and the place the assistant had in the log is before it.
+#[test]
+fn the_humans_assistant_still_hears_after_the_server_was_started_again() {
+    let dir = tmp("posted-data");
+    let c = cloud_in(&dir);
+    let (e, _, line) = edge_on_a_line(&serve(c.clone()), &c, "laptop");
+    let shop = repo(tmp("posted-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    let ana = crate::sessions::agent_id("claude", "ana");
+    until("the session", || e.read(|s| s.agents.contains_key(&ana)));
+    let news = || crate::rpc::call(&e, "feed.take", &json!({"cwd": shop, "mode": "all"})).unwrap()["text"].as_str().unwrap().to_string();
+    let ask = |text: &str| {
+        let seq = e.version();
+        crate::rpc::call(&e, "note.send", &json!({"agent": ana, "to": "human", "text": text})).unwrap();
+        until("the message to arrive", || e.version() > seq);
+    };
+    news(); // (the assistant sits down)
+    ask("which currency?");
+    assert!(news().contains("which currency?"));
+    c.shutdown();
+    let again = cloud_in(&dir);
+    *line.lock().unwrap() = serve(again.clone());
+    until("the machine to follow the new server", || !again.engine("team").unwrap().live.lock().unwrap().edges.is_empty());
+    // (it sees with the first news that this is another server, and takes its copy anew)
+    ask("which rate?");
+    std::thread::sleep(Duration::from_secs(3));
+    let mut heard = news();
+    for text in ["which bank?", "which day?"] {
+        ask(text);
+        heard += &news();
+    }
+    let missed: Vec<&str> = ["which rate?", "which bank?", "which day?"].into_iter().filter(|t| !heard.contains(t)).collect();
+    assert!(missed.is_empty(), "ana asked the human, and the assistant never heard: {missed:?}");
+}
+
+/// Agents name files by their full path as often as from the repository. On a connected machine that is
+/// the same file, too: the lock keeps others out, and what the agent plans is known.
+#[test]
+fn a_path_in_full_is_the_same_file_on_a_connected_machine() {
+    let (url, c) = cloud("in-full");
+    let (e, _) = edge(&url, &c, "laptop");
+    let local = Engine::open(&tmp("in-full-local")).unwrap();
+    let shop = repo(tmp("in-full-shop"));
+    for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
+        for who in ["ana", "ben"] {
+            hook_of(e, who, &shop, "UserPromptSubmit", json!({"prompt": "add a column"}));
+        }
+        until("both sessions", || e.read(|s| s.agents.len() == 2));
+        let ana = crate::sessions::agent_id("claude", "ana");
+        let said = crate::rpc::call(e, "claim.acquire", &json!({"agent": ana, "resources": [format!("{shop}/migrations/1.sql")]})).unwrap();
+        assert_eq!(said["granted"], json!(true));
+        until("the lock", || e.read(|s| !s.claims.is_empty()));
+        let out = hook_of(e, "ben", &shop, "PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{shop}/migrations/1.sql")}}));
+        assert!(out.contains("is locked by"), "{where_} ben may write what ana holds: {out:?}; she holds {:?}", e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>()));
+        // also from an agent that nobody has met yet, in a link, and in a question
+        let codex = |method: &str, mut p: Value| {
+            (p["kind"], p["cwd"]) = (json!("codex"), json!(shop));
+            crate::rpc::call(e, method, &p).unwrap()
+        };
+        codex("claim.acquire", json!({"resources": [format!("{shop}/migrations/2.sql"), "/api/prices"]}));
+        codex("edge.add", json!({"from": format!("{shop}/price.ts"), "to": format!("{shop}/migrations/1.sql")}));
+        until("the lock and the link", || e.read(|s| s.claims.len() == 3 && !s.edges.is_empty()));
+        let ids = e.read(|s| (s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>(), s.edges.iter().map(|e| (e.from.clone(), e.to.clone())).collect::<Vec<_>>()));
+        assert!(!format!("{ids:?}").contains(&shop), "{where_}: {ids:?}");
+        let on = codex("deps.of", json!({"resource": format!("{shop}/migrations/1.sql")}));
+        assert!(on["dependents"].to_string().contains("price.ts"), "{where_}: {on}");
+    }
+}
+
+/// What happened is asked of a connected machine as of any other: a copy that was taken a moment ago (the
+/// daemon or the server was started again, the machine joined today) has the state and not the log, and
+/// must not say that nothing happened.
+#[test]
+fn a_connected_machine_knows_what_happened_before_its_copy_was_taken() {
+    let (url, c) = cloud("before");
+    let (a, _) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("before-shop"));
+    hook_of(&a, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    let ana = crate::sessions::agent_id("claude", "ana");
+    until("the session", || a.read(|s| s.agents.contains_key(&ana)));
+    crate::rpc::call(&a, "decision.record", &json!({"agent": ana, "title": "Prices are in cents", "rationale": "rounding"})).unwrap();
+    until("the decision", || a.read(|s| !s.decisions.is_empty()));
+    // the same machine after its daemon was started again
+    let (b, _, line) = edge_on_a_line(&url, &c, "desk");
+    until("the copy", || b.version() >= a.version());
+    std::thread::sleep(Duration::from_millis(500));
+    let ask = |e: &Arc<Engine>, method: &str, p: Value| crate::rpc::call(e, method, &p).unwrap()["text"].as_str().unwrap().to_string();
+    let all = [("state.sync", json!({"agent": "claude-ben", "since": 1})), ("events.search", json!({"period": "today", "query": "cents"})), ("digest", json!({"period": "today", "format": "text"}))];
+    for (method, p) in &all {
+        assert!(ask(&a, method, p.clone()).contains("Prices are in cents"), "{method}");
+    }
+    let wrong: Vec<String> = all.iter().map(|(m, p)| (m, ask(&b, m, p.clone()))).filter(|(_, t)| !t.contains("Prices are in cents")).map(|(m, t)| format!("{m}: {t}")).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(crate::rpc::call(&b, "events", &json!({"limit": 50})).unwrap().to_string().contains("Prices are in cents"), "the timeline of the dashboard");
+    // and when nobody answers it, it says that it does not know rather than that nothing happened
+    *line.lock().unwrap() = "http://127.0.0.1:9".into();
+    for (method, p) in &all {
+        let said = ask(&b, method, p.clone());
+        assert!(said.contains("State server does not answer now"), "{method}: {said}");
+    }
+}
+
+/// What an earlier holder of a task committed and never pushed lies on another machine: whoever claims the
+/// task hears that it is there, as on one machine, also when there is no command that brings it.
+#[test]
+fn commits_left_on_another_machine_are_told_with_the_task() {
+    let (url, c) = cloud("left-there");
+    let ((a, fa), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "desk"));
+    let local = Engine::open(&tmp("left-there-local")).unwrap();
+    let (ana, ben) = (crate::sessions::agent_id("claude", "ana"), crate::sessions::agent_id("claude", "ben"));
+    for (e, other, where_) in [(&local, &local, "on one machine"), (&a, &b, "from another machine")] {
+        let (here, there) = (clone_of_shop("left-there-a"), clone_of_shop("left-there-b"));
+        hook_of(e, "ana", &here, "UserPromptSubmit", json!({"prompt": "use the price"}));
+        hook_of(other, "ben", &there, "UserPromptSubmit", json!({"prompt": "help"}));
+        let mut scan = crate::scan::TestScanner::new();
+        scan.scan(e, &here);
+        until("both sessions", || [e, other].iter().all(|e| e.read(|s| s.agents.len() == 2)));
+        let id = crate::rpc::call(e, "task.create", &json!({"agent": ana, "title": "Use the price", "assignee": "me"})).unwrap()["id"].clone();
+        std::thread::sleep(Duration::from_millis(1200)); // (git keeps whole seconds)
+        edit(e, "ana", &here, "use.ts", "import { price } from './price';\nexport const twice = 2 * price;\n");
+        for args in [&["checkout", "-qb", "uses"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "twice the price"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&here).args(args).status().unwrap().success());
+        }
+        scan.scan(e, &here);
+        until("the commit to be known", || fa.queued() == 0 && other.read(|s| !s.commits.is_empty()));
+        crate::rpc::call(e, "task.update", &json!({"agent": ana, "id": id, "status": "open", "note": "half of it is there"})).unwrap();
+        until("the task to be free", || other.read(|s| s.tasks.values().any(|t| t.status == "open")));
+        let got = crate::rpc::call(other, "task.claim", &json!({"agent": ben, "id": id})).unwrap();
+        assert!(got["claimed"] == json!(true) && got["work"].to_string().contains("twice the price"), "{where_}: {got}");
+        if where_ == "on one machine" {
+            continue;
+        }
+        // there is nothing to run here, and it says where the work is
+        assert!(got["work"].to_string().contains("on the machine laptop") && !got["work"].to_string().contains("cherry-pick"), "{got}");
+        // an agent without a machine has nobody but the server to tell it
+        crate::rpc::call(other, "task.update", &json!({"agent": ben, "id": id, "status": "open"})).unwrap();
+        let bot = c.accounts.lock().unwrap().create_token("team", "ci", "agent").unwrap();
+        let said = remote_tool(&url, &bot, "state_task", json!({"action": "claim", "id": id}));
+        assert!(said.contains("twice the price"), "{said}");
+        // once it is pushed, it is left no more
+        crate::rpc::call(e, "task.update", &json!({"by": "human", "id": id, "status": "open"})).unwrap();
+        for args in [&["update-ref", "refs/remotes/origin/uses", "uses"][..], &["branch", "-q", "--set-upstream-to=origin/uses"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&here).args(args).status().unwrap().success());
+        }
+        scan.scan(e, &here);
+        until("the push to be known", || other.read(|s| s.worktrees.values().any(|w| w.upstream == "origin/uses" && w.unpushed == 0) && s.tasks.values().any(|t| t.status == "open")));
+        let got = crate::rpc::call(other, "task.claim", &json!({"agent": ben, "id": id})).unwrap();
+        assert!(got["claimed"] == json!(true) && got["work"].is_null(), "{got}");
+    }
+}
+
+/// "What depends on a file (across worktrees)": also what an agent on another machine built on it. The
+/// server knows; a connected machine that does not must not answer that there is nothing.
+#[test]
+fn what_is_built_on_a_file_on_another_machine_is_told() {
+    let (url, c) = cloud("deps-there");
+    let ((a, fa), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "desk"));
+    let local = Engine::open(&tmp("deps-there-local")).unwrap();
+    let ben = crate::sessions::agent_id("claude", "ben");
+    for (e, other, where_) in [(&local, &local, "on one machine"), (&a, &b, "from another machine")] {
+        let (here, there) = (clone_of_shop("deps-there-a"), clone_of_shop("deps-there-b"));
+        hook_of(other, "ben", &there, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+        crate::scan::TestScanner::new().scan(other, &there);
+        edit(e, "ana", &here, "use.ts", "import { price } from './price';\nexport const twice = 2 * price;\n");
+        until("the edit to be known", || fa.queued() == 0 && other.read(|s| s.agents.len() == 2 && s.touches.keys().any(|r| r.ends_with("use.ts"))));
+        let deps = crate::rpc::call(other, "deps.of", &json!({"agent": ben, "resource": "price.ts"})).unwrap()["dependents"].to_string();
+        let about = crate::rpc::call(other, "state.overview", &json!({"agent": ben, "about": "price.ts"})).unwrap()["text"].to_string();
+        assert!(deps.contains("use.ts") && about.contains("Built on it: use.ts"), "{where_}: state_deps {deps}, state_overview {about}");
+    }
+}
+
+/// A problem whose file fits already ends by itself a few minutes later, since State looks at open
+/// problems again. On a connected machine only that machine can look, and has to.
+#[test]
+fn a_connected_machine_looks_at_open_problems_again() {
+    let (url, c) = cloud("look-again");
+    // (started a while ago: the next tick looks)
+    crate::model::TEST_NOW.with(|t| t.set(Some(crate::model::now_ms() - 3_600_000)));
+    let e = Engine::open_edge(&tmp("look-again-e"), "desk").unwrap();
+    crate::model::TEST_NOW.with(|t| t.set(None));
+    let token = c.accounts.lock().unwrap().create_token("team", "desk", "operator").unwrap();
+    let f = Follower::new(&url, &token, "desk");
+    *e.follower.lock().unwrap() = Some(f.clone());
+    let (f1, e1, f2, e2) = (f.clone(), e.clone(), f.clone(), e.clone());
+    std::thread::spawn(move || f1.uplink(e1));
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        f2.downlink(e2, rt.handle().clone());
+    });
+    let (a, _) = edge(&url, &c, "laptop");
+    let (here, there) = (clone_of_shop("look-again-a"), clone_of_shop("look-again-b"));
+    for dir in [&here, &there] {
+        std::fs::write(PathBuf::from(dir).join("price.ts"), "export function price(cents: number) {}\n").unwrap();
+        assert!(std::process::Command::new("git").args(["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "price"]).status().unwrap().success());
+    }
+    edit(&a, "ana", &here, "price.ts", "export function price(cents: number, rate: number) {}\n");
+    until("the change to be known", || e.read(|s| s.contract_changes.keys().any(|r| r.ends_with("price.ts"))));
+    // ben's file is written for the new version from the start; the server cannot see that
+    edit(&e, "ben", &there, "use.ts", "import { price } from './price';\nprice(1, 2);\n");
+    let open = || e.read(|s| s.conflicts.values().filter(|c| c.kind == "dependency" && c.status == "open" && c.resources[1].ends_with("use.ts")).count());
+    until("the problem", || open() == 1);
+    // the daemon as `state serve` runs it
+    let hub = crate::hub::Hub {
+        local: Engine::open(&tmp("look-again-local")).unwrap(),
+        spaces: vec![crate::hub::Space { key: crate::hub::key(&url), url: url.clone(), machine: "desk".into(), engine: e.clone(), follower: f }],
+        cfg: Default::default(),
+        saved: Default::default(),
+        sessions: Default::default(),
+        operator_key: String::new(),
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    rt.block_on(async { crate::serve::start_background(&hub) });
+    let t = Instant::now();
+    while open() == 1 && t.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let left = open();
+    // what the daemon should have done
+    crate::observe::look_again(&e);
+    std::thread::sleep(Duration::from_secs(2));
+    rt.shutdown_background();
+    assert_eq!(left, 0, "the problem is still open after four ticks of the daemon; one look by hand leaves {}", open());
+}
+
+/// A tool call over the workspace's remote MCP endpoint, as an agent or an assistant without a machine makes it.
+fn remote_tool(url: &str, token: &str, name: &str, args: Value) -> String {
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let r = ureq::post(&format!("{url}/mcp")).set("Authorization", &format!("Bearer {token}")).set("X-State-Kind", "claude").send_json(msg).unwrap();
+    r.into_json::<Value>().unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+}
+
+/// An agent without a machine (in the cloud, in CI) works on files of a repository: to those who work
+/// there it is somebody. They are not told that nobody else is there, and what it decides for
+/// everyone reaches them, as theirs reaches it.
+#[test]
+fn an_agent_without_a_machine_is_somebody_where_it_works() {
+    let (url, c) = cloud("somebody");
+    let (e, _) = edge(&url, &c, "laptop");
+    let bot = c.accounts.lock().unwrap().create_token("team", "ci", "agent").unwrap();
+    let shop = repo(tmp("somebody-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    crate::scan::TestScanner::new().scan(&e, &shop);
+    let ana = crate::sessions::agent_id("claude", "ana");
+    let team = c.engine("team").unwrap();
+    until("the session and its files", || e.read(|s| s.agents.contains_key(&ana)) && !team.index.read().unwrap().files.is_empty());
+    remote_tool(&url, &bot, "state_intend", json!({"text": "round the prices", "resources": ["price.ts"]}));
+    until("ana's machine to know of it", || e.read(|s| s.agents.len() == 2));
+    let mut wrong = vec![];
+    let said = crate::rpc::call(&e, "state.sync", &json!({"agent": ana})).unwrap()["text"].as_str().unwrap().to_string();
+    if said.contains("no other agent works here") {
+        wrong.push(format!("ana hears: {said}"));
+    }
+    remote_tool(&url, &bot, "state_decide", json!({"title": "Prices are in cents", "rationale": "rounding"}));
+    crate::rpc::call(&e, "decision.record", &json!({"agent": ana, "title": "The currency is EUR", "rationale": "law"})).unwrap();
+    let told = |to: &str, what: &str| team.read(|s| s.notifications.values().any(|n| (n.agent == ana) == (to == "ana") && n.text.contains(what)));
+    for (to, what) in [("ana", "Prices are in cents"), ("the agent in the cloud", "The currency is EUR")] {
+        if !told(to, what) {
+            wrong.push(format!("{to} is not told of the decision for everyone: {what}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Two projects have a file of the same path, and the human names it from outside both, on a connected machine: they
+/// are asked which one they mean, and nothing is frozen. By the name the answer gives, the one they mean is, for the
+/// agents there, and the other project's file stays open.
+#[test]
+fn a_freeze_of_a_path_that_two_projects_have_is_asked_about_on_a_connected_machine() {
+    let (url, c) = cloud("which-one");
+    let (e, f) = edge(&url, &c, "laptop");
+    let dirs = ["shop", "blog"].map(|name| {
+        let at = tmp("which-one-repos").join(name);
+        std::fs::create_dir_all(&at).unwrap();
+        repo(at)
+    });
+    let edit = |i: usize| hook_of(&e, &format!("s{i}"), &dirs[i], "PreToolUse", json!({"tool_name": "Edit", "tool_input": {"file_path": format!("{}/price.ts", dirs[i])}}));
+    for (i, d) in dirs.iter().enumerate() {
+        hook_of(&e, &format!("s{i}"), d, "UserPromptSubmit", json!({"prompt": "go"}));
+    }
+    let repos = [0, 1].map(|i| e.git_info(&dirs[i]).unwrap().repo);
+    until("both to reach the team", || c.engine("team").unwrap().read(|s| repos.iter().all(|r| s.agents.values().any(|a| a.repo.as_ref() == Some(r)))));
+    let nowhere = tmp("which-one-nowhere").to_string_lossy().to_string();
+    let freeze = |path: &str| crate::rpc::call(&e, "lock.freeze", &json!({"kind": "human", "cwd": nowhere, "resources": [path], "reason": "audit"}));
+    let asked = freeze("price.ts").unwrap_err();
+    assert!(asked.contains("several projects") && repos.iter().all(|r| asked.contains(&format!("file:{r}/price.ts"))), "{asked}");
+    assert!(c.engine("team").unwrap().read(|s| s.claims.is_empty()), "nothing is frozen");
+    let blog = format!("file:{}/price.ts", repos[1]);
+    assert_eq!(freeze(&blog).unwrap()["resources"].as_array().map(|r| r.len()), Some(1));
+    f.settle(Duration::from_secs(10));
+    until("the freeze to arrive", || e.read(|s| s.claims.values().any(|c| c.resource == blog)));
+    assert_eq!([0, 1].map(|i| edit(i).contains("is frozen")), [false, true]);
+}
+
 /// A project gets its remote on one machine: the freeze set before holds there at every moment, and on the machine where
 /// it is cloned from that remote.
 #[test]
@@ -1028,4 +1479,365 @@ fn a_private_repository_a_session_visits_stays_private() {
     let known = e.read(|s| serde_json::to_string(s).unwrap());
     rt.shutdown_background();
     assert!(known.contains(&team) && !known.contains(&private), "the team knows of {private}: {known}");
+}
+
+/// `state_overview` with `about`: an agent without a machine asks about a file it is told of, and State,
+/// which knows the file and who changed it, does not say that there is no such file.
+#[test]
+fn an_agent_without_a_machine_can_look_at_a_file() {
+    let (url, c) = cloud("look-remote");
+    let (e, f) = edge(&url, &c, "laptop");
+    let bot = c.accounts.lock().unwrap().create_token("team", "ci", "agent").unwrap();
+    let shop = repo(tmp("look-remote-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    edit(&e, "ana", &shop, "price.ts", "export const price = 2;\n");
+    let team = c.engine("team").unwrap();
+    until("the edit to be known", || f.queued() == 0 && team.read(|s| s.touches.keys().any(|r| r.ends_with("price.ts"))));
+    let said = remote_tool(&url, &bot, "state_overview", json!({"about": "price.ts"}));
+    assert!(said.contains("changed by claude"), "{said}");
+}
+
+/// An agent without hooks gets its news with the answers to its calls, all of it. So does one over
+/// remote MCP, which has no hooks either.
+#[test]
+fn an_agent_over_remote_mcp_gets_its_news_with_each_answer() {
+    use crate::mcp::{handle_message, Ctx};
+    let (url, c) = cloud("remote-news");
+    let bot = c.accounts.lock().unwrap().create_token("team", "ci", "agent").unwrap();
+    let team = c.engine("team").unwrap();
+    let local = Engine::open(&tmp("remote-news-local")).unwrap();
+    let shop = repo(tmp("remote-news-shop"));
+    let here = |name: &str, args: Value| {
+        let ctx = Ctx { kind: "gemini".into(), cwd: shop.clone(), process: None, agent: None, operator: false, channel: false };
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        handle_message(&msg, &ctx, &|m, p, _| crate::rpc::call(&local, m, &p)).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    let there = |name: &str, args: Value| remote_tool(&url, &bot, name, args);
+    let both: [(&str, &Arc<Engine>, &dyn Fn(&str, Value) -> String); 2] = [("over MCP on one machine", &local, &here), ("over remote MCP", &team, &there)];
+    for (how, e, tool) in both {
+        tool("state_sync", json!({}));
+        crate::rpc::call(e, "note.send", &json!({"by": "supervisor", "from": "ana", "text": "the rates come from rates.ts now"})).unwrap();
+        let said = tool("state_recall", json!({"query": "rounding"}));
+        assert!(said.contains("rates.ts"), "{how}: {said}");
+    }
+}
+
+/// "Call state_attention once: from then on, news about the others comes to you on your own steps": the
+/// human's assistant is told so over remote MCP, too.
+#[test]
+fn the_humans_assistant_over_remote_mcp_is_kept_posted() {
+    let (url, c) = cloud("remote-posted");
+    let boss = c.accounts.lock().unwrap().create_token("team", "phone", "operator").unwrap();
+    let (e, _) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("remote-posted-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    let ana = crate::sessions::agent_id("claude", "ana");
+    until("the session", || e.read(|s| s.agents.contains_key(&ana)));
+    remote_tool(&url, &boss, "state_attention", json!({}));
+    crate::rpc::call(&e, "note.send", &json!({"agent": ana, "to": "human", "text": "which currency?"})).unwrap();
+    let said = remote_tool(&url, &boss, "state_recall", json!({"query": "price"}));
+    assert!(said.contains("which currency?"), "{said}");
+}
+
+/// An agent that `state_intend` told that nobody else is there hears when that is over, on a connected
+/// machine too.
+#[test]
+fn who_was_told_by_the_server_that_it_is_alone_hears_when_others_come() {
+    let (url, c) = cloud("alone-again");
+    let (e, _) = edge(&url, &c, "laptop");
+    let local = Engine::open(&tmp("alone-again-local")).unwrap();
+    let shop = repo(tmp("alone-again-shop"));
+    let ana = crate::sessions::agent_id("claude", "ana");
+    for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
+        let on_edge = where_.contains("connected");
+        let team = if on_edge { c.engine("team").unwrap() } else { e.clone() };
+        // ben was there first, so ana does not begin alone; then he goes
+        hook_of(e, "ben", &shop, "UserPromptSubmit", json!({"prompt": "lower the price"}));
+        until("ben", || e.read(|s| s.agents.len() == 1));
+        hook_of(e, "ana", &shop, "SessionStart", json!({}));
+        hook_of(e, "ben", &shop, "SessionEnd", json!({}));
+        until("ben to be gone", || [e, &team].iter().all(|e| e.read(|s| s.agents.contains_key(&ana) && s.agents.values().any(|a| a.status == "ended"))));
+        assert_eq!(crate::rpc::call(e, "intent.set", &json!({"agent": ana, "text": "raise it"})).unwrap()["alone"], json!(true));
+        hook_of(e, "cy", &shop, "UserPromptSubmit", json!({"prompt": "round the price"}));
+        until("cy", || e.read(|s| s.agents.len() == 3 && s.agents.values().any(|a| a.intention.as_ref().is_some_and(|i| i.text.contains("round")))));
+        let said = hook_of(e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "go on"}));
+        assert!(said.contains("works here too now"), "{where_}: {said:?}");
+    }
+}
+
+/// A session is over, and an agent of the same kind that has no hooks goes on in its folder: its calls are
+/// its own, not those of the session that is gone.
+#[test]
+fn a_call_after_a_session_ended_is_not_that_sessions() {
+    let (url, c) = cloud("after-end");
+    let (e, _) = edge(&url, &c, "laptop");
+    let local = Engine::open(&tmp("after-end-local")).unwrap();
+    let shop = repo(tmp("after-end-shop"));
+    let ana = crate::sessions::agent_id("claude", "ana");
+    for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
+        hook_of(e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "add a column"}));
+        hook_of(e, "ana", &shop, "SessionEnd", json!({}));
+        until("the session to be over", || e.read(|s| s.agents.get(&ana).is_some_and(|a| a.status == "ended")));
+        let r = crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": shop, "resources": ["migrations/1.sql"]}));
+        assert!(r.as_ref().is_ok_and(|r| r["granted"] == json!(true)), "{where_}: {r:?}");
+    }
+}
+
+/// "Open in the dashboard": a link in an answer of the server leads to the workspace, whose dashboard is
+/// at /w/<workspace>/, not to the server's front page.
+#[test]
+fn a_link_in_an_answer_of_the_server_leads_to_the_workspace() {
+    let (url, c) = cloud("links");
+    let boss = c.accounts.lock().unwrap().create_token("team", "phone", "operator").unwrap();
+    let (e, _) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("links-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    until("the session", || e.read(|s| !s.agents.is_empty()));
+    let link = |text: String| text.split_whitespace().find(|w| w.starts_with("http")).unwrap_or("none").to_string();
+    let agent = link(remote_tool(&url, &boss, "state_agent", json!({"id": "claude"})));
+    // (asked on a connected machine, the report is the server's)
+    let report = link(crate::rpc::call(&e, "state.report", &json!({"kind": "human", "cwd": shop})).unwrap()["text"].as_str().unwrap().to_string());
+    assert!(agent.contains("/w/team/") && report.contains("/w/team/"), "state_agent: {agent}, state_report: {report}");
+}
+
+/// A server that takes its time for a question must not cost the agent the answer: its MCP server waits
+/// `mcp::CALL_MS`, and by then what this machine knows has to be there.
+#[test]
+fn a_slow_server_does_not_cost_the_answer_from_here() {
+    let slow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (url, c) = cloud("slow");
+    let token = c.accounts.lock().unwrap().create_token("team", "laptop", "operator").unwrap();
+    let s = slow.clone();
+    let line = stub(move |path, body| {
+        let asked = body["method"].as_str().unwrap_or("").to_string();
+        if s.load(std::sync::atomic::Ordering::Relaxed) && !matches!(asked.as_str(), "state.wait" | "") {
+            std::thread::sleep(Duration::from_secs(20));
+        }
+        match ureq::post(&format!("{url}{path}")).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").send_json(body) {
+            Ok(r) => (200, r.into_string().unwrap()),
+            Err(_) => (502, String::new()),
+        }
+    });
+    let (e, f) = (Engine::open_edge(&tmp("slow-laptop"), "laptop").unwrap(), Follower::new(&line, "t", "laptop"));
+    *e.follower.lock().unwrap() = Some(f.clone());
+    let (f1, e1, f2, e2) = (f.clone(), e.clone(), f.clone(), e.clone());
+    std::thread::spawn(move || f1.uplink(e1));
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        f2.downlink(e2, rt.handle().clone());
+    });
+    let shop = repo(tmp("slow-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    until("the session", || e.read(|s| !s.agents.is_empty()));
+    std::thread::sleep(Duration::from_secs(1));
+    // (as after a new copy, before the last events are there)
+    e.replace_state(e.read(|s| s.clone()));
+    slow.store(true, std::sync::atomic::Ordering::Relaxed);
+    let ana = crate::sessions::agent_id("claude", "ana");
+    let mut late = vec![];
+    for (method, p) in [("events.search", json!({"query": "price"})), ("digest", json!({"period": "today", "format": "text"})), ("view.file", json!({"resource": "price.ts"})), ("deps.of", json!({"resource": "price.ts"})), ("state.overview", json!({"about": "price.ts"})), ("state.sync", json!({"since": 1}))] {
+        let mut p = p;
+        p["agent"] = json!(ana);
+        let t = Instant::now();
+        let said = crate::rpc::call(&e, method, &p).unwrap();
+        if t.elapsed() > Duration::from_secs(6) || !said.to_string().contains("does not answer now") {
+            late.push((method, t.elapsed(), said));
+        }
+    }
+    assert!(late.is_empty(), "the agent's MCP server gave up before, or it is not said: {late:?}");
+}
+
+/// Most machines join with a token for agents, and the human's assistant runs there too.
+#[test]
+fn the_humans_assistant_on_a_machine_with_an_agents_token_knows_what_happened() {
+    let (url, c) = cloud("agents-token");
+    let (a, _) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("agents-token-shop"));
+    edit(&a, "ana", &shop, "use.ts", "import { price } from './price';\nexport const twice = 2 * price;\n");
+    let ana = crate::sessions::agent_id("claude", "ana");
+    until("the session", || a.read(|s| s.agents.contains_key(&ana)));
+    crate::rpc::call(&a, "decision.record", &json!({"agent": ana, "title": "Prices are in cents", "rationale": "rounding"})).unwrap();
+    until("the decision and the index", || a.read(|s| !s.decisions.is_empty()) && c.engine("team").unwrap().index.read().unwrap().files.len() == 2);
+    let token = c.accounts.lock().unwrap().create_token("team", "desk", "agent").unwrap();
+    let (b, f) = (Engine::open_edge(&tmp("agents-token-desk"), "desk").unwrap(), Follower::new(&url, &token, "desk"));
+    *b.follower.lock().unwrap() = Some(f.clone());
+    let b2 = b.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        f.downlink(b2, rt.handle().clone());
+    });
+    until("the copy", || b.version() >= a.version());
+    std::thread::sleep(Duration::from_millis(500));
+    b.replace_state(b.read(|s| s.clone()));
+    let mut wrong = vec![];
+    for (method, p, want) in [("state.sync", json!({"since": 1}), "Prices are in cents"), ("events.search", json!({"query": "cents"}), "Prices are in cents"), ("digest", json!({"period": "today", "format": "text"}), "Prices are in cents"), ("deps.of", json!({"resource": "price.ts"}), "use.ts"), ("state.overview", json!({"about": "price.ts"}), "use.ts")] {
+        let mut p = p;
+        (p["kind"], p["cwd"]) = (json!("human"), json!("/"));
+        let said = crate::rpc::call(&b, method, &p).map(|v| v.to_string()).unwrap_or_else(|e| e);
+        if !said.contains(want) {
+            wrong.push(format!("{method}: {said}"));
+        }
+        b.replace_state(b.read(|s| s.clone()));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Events fetched from before a copy of the state, that arrive when a newer copy is there already, do not
+/// lead up to it: whoever goes on in the log from there would miss what is in between, and not be told.
+#[test]
+fn a_hole_in_the_log_is_not_taken_for_the_whole() {
+    use crate::model::Event;
+    let e = Engine::open_edge(&tmp("hole"), "laptop").unwrap();
+    let event = |seq| Event { seq, ts: 1, v: 1, actor: "a".into(), idem: None, cause: None, body: step(1).remove(0) };
+    e.replace_state(crate::model::State { version: 100, ..Default::default() });
+    e.remember_older(&(50..=60).map(event).collect::<Vec<_>>());
+    assert_eq!(e.forgotten(), 100, "it has {:?}", e.history_after(40, 100).iter().map(|e| e.seq).collect::<Vec<_>>());
+    e.remember_older(&(90..=100).map(event).collect::<Vec<_>>());
+    assert_eq!(e.forgotten(), 89);
+}
+
+/// Profile: a server is started again, and ten machines with 20,000 files each come back at once.
+#[test]
+#[ignore]
+fn profile_ten_machines_come_back() {
+    use crate::analyze::FileInfo;
+    let c = cloud_in(&tmp("herd"));
+    let team = c.engine("team").unwrap();
+    const FILES: usize = 20_000;
+    let rel = |i: usize| format!("src/m{}/f{i}.ts", i % 200);
+    let file = |i: usize| FileInfo { hash: format!("h{i}"), contract: Some(format!("t2:{i}")), exports: [format!("const f{i}: number"), format!("function g{i}(a: string)")].into(), imports: [rel(i / 2), rel(i / 3), rel(i % 50)].into(), uses: [(rel(i / 2), [format!("f{}", i / 2)].into()), (rel(i % 50), [format!("f{}", i % 50)].into())].into(), ..Default::default() };
+    for m in 0..10 {
+        let (me, wt) = (format!("claude-{m}"), format!("m{m}:/shop"));
+        let mut bodies = vec![Body::AgentSeen { agent: me.clone(), kind: "claude".into(), name: me.clone(), session: format!("s{m}"), cwd: wt.clone(), repo: Some("shop~1".into()), worktree: Some(wt.clone()), branch: Some("main".into()) }];
+        for i in 0..400 {
+            let n = (i * 37 + m * 1000) % FILES;
+            bodies.push(Body::Touched { agent: me.clone(), resource: format!("file:shop~1/{}", rel(n)), action: if i % 4 == 0 { "write" } else { "read" }.into(), file: None, worktree: Some(wt.clone()), via: String::new() });
+        }
+        for i in 0..30 {
+            let n = i + m * 5;
+            bodies.push(Body::ContractChanged { agent: Some(me.clone()), resource: format!("file:shop~1/{}", rel(n)), contract: Some(format!("t2:new{n}")), worktree: Some(wt.clone()), removed: vec![format!("const f{n}: number")], added: vec![], exports: vec![format!("function g{n}(a: string)")] });
+        }
+        team.commit(&me, None, bodies).unwrap();
+    }
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worst = Arc::new(Mutex::new(Duration::ZERO));
+    let (t2, s2, w2) = (team.clone(), stop.clone(), worst.clone());
+    let probe = std::thread::spawn(move || {
+        while !s2.load(std::sync::atomic::Ordering::Relaxed) {
+            let t = Instant::now();
+            t2.commit("claude-0", None, vec![Body::AgentState { agent: "claude-0".into(), status: "idle".into() }]).unwrap();
+            let mut w = w2.lock().unwrap();
+            *w = t.elapsed().max(*w);
+            drop(w);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let t = Instant::now();
+    let sent: usize = std::thread::scope(|s| {
+        (0..10).map(|m| {
+            let (team, rel, file) = (&team, &rel, &file);
+            s.spawn(move || {
+                let (edge, wt) = (format!("m{m}"), format!("m{m}:/shop"));
+                let entries: Vec<Value> = (0..FILES).map(|i| json!([rel(i), format!("h{i}")])).collect();
+                let q = json!({"wt": wt, "repo": "shop~1", "branch": "main", "entries": entries});
+                let mut sent = q.to_string().len();
+                crate::intake::manifest(team, &edge, &q).unwrap();
+                for from in (0..FILES).step_by(500) {
+                    let files: Vec<Value> = (from..from + 500).map(|i| json!({"rel": rel(i), "info": file(i)})).collect();
+                    let q = json!({"wt": wt, "repo": "shop~1", "files": files});
+                    sent += q.to_string().len();
+                    crate::intake::files(team, &edge, &q).unwrap();
+                }
+                sent
+            })
+        }).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).sum()
+    });
+    let (took, slowest) = (t.elapsed(), std::mem::take(&mut *worst.lock().unwrap()));
+    let t = Instant::now();
+    let done = |m: usize| crate::intake::files(&team, &format!("m{m}"), &json!({"wt": format!("m{m}:/shop"), "repo": "shop~1", "files": [], "done": true})).unwrap();
+    std::thread::scope(|s| (0..10).for_each(|m| drop(s.spawn({ let done = &done; move || done(m) }))));
+    let told = t.elapsed();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let news = |t: &Engine| t.read(|s| s.notifications.values().filter(|n| n.kind == "contract_changed").count());
+    probe.join().unwrap();
+    eprintln!("index: {took:?} for {} MB, slowest step of others meanwhile {slowest:?}; what was missed: {told:?}, {:?}; {} news", sent / 1_000_000, worst.lock().unwrap(), news(&team));
+    // and the next start tells nobody the same again
+    let v = team.version();
+    team.index.write().unwrap().scanned.clear();
+    (0..10).for_each(|m| drop(done(m)));
+    assert_eq!(team.version(), v);
+}
+
+/// Hooks that go straight to a server name a folder it cannot see. Its name says nothing for sure: `app`
+/// is a folder of the shop here, and a project of its own there.
+#[test]
+fn a_folder_is_not_taken_for_the_project_of_its_name() {
+    let (url, c) = cloud("names");
+    let bot = c.accounts.lock().unwrap().create_token("team", "runner", "agent").unwrap();
+    let (e, _) = edge(&url, &c, "laptop");
+    let mut ids = vec![];
+    for name in ["shop", "app"] {
+        let at = tmp("names-repos").join(name);
+        std::fs::create_dir_all(&at).unwrap();
+        let at = repo(at);
+        hook_of(&e, name, &at, "UserPromptSubmit", json!({"prompt": "go"}));
+        ids.push(e.git_info(&at).unwrap().repo);
+    }
+    let team = c.engine("team").unwrap();
+    until("both", || team.read(|s| s.agents.len() == 2));
+    let app = format!("file:{}/price.ts", ids[1]);
+    crate::rpc::call(&team, "lock.freeze", &json!({"by": "human", "resources": [app], "reason": "release day of the app"})).unwrap();
+    let hook = |event: &str, tool: Value| {
+        let mut v = json!({"session_id": "r1", "cwd": "/ci/shop/app", "hook_event_name": event});
+        v.as_object_mut().unwrap().extend(tool.as_object().unwrap().clone());
+        let r = ureq::post(&format!("{url}/v1/hook/claude")).set("Authorization", &format!("Bearer {bot}")).set("X-State", "1").send_string(&v.to_string());
+        r.unwrap().into_string().unwrap()
+    };
+    let start = hook("SessionStart", json!({}));
+    let write = hook("PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": "/ci/shop/app/price.ts"}}));
+    let repo = team.read(|s| s.agents[&crate::sessions::agent_id("claude", "r1")].repo.clone());
+    assert!(!write.contains("release day") && repo.is_none(), "the shop's agent is held for one of the app: {repo:?}, {start}, {write}");
+    assert!(start.contains("nothing keeps you from a file that is frozen or locked"), "{start}");
+    // nor does a path that both projects have; one that names its project does
+    let works_in = || team.read(|s| s.agents.values().find(|a| a.session == "remote:runner").unwrap().repo.clone());
+    remote_tool(&url, &bot, "state_intend", json!({"text": "round the prices", "resources": ["price.ts"]}));
+    assert_eq!(works_in(), None);
+    remote_tool(&url, &bot, "state_intend", json!({"text": "round the prices", "resources": [app]}));
+    assert_eq!(works_in().as_ref(), Some(&ids[1]));
+    // (a pause needs no path)
+    crate::rpc::call(&team, "agent.control", &json!({"by": "human", "id": crate::sessions::agent_id("claude", "r1"), "paused": true, "reason": "wait for me"})).unwrap();
+    assert!(hook("PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": "/ci/shop/app/price.ts"}})).contains("wait for me"));
+}
+
+/// A human who stands in no project freezes a path. Which project is meant this machine can only guess,
+/// and it sees its own files only: the server gets the path as it was typed, and says whose file it is, or
+/// refuses one that several projects have (M-FREEZE-2). So with a task, and with a lock given back.
+#[test]
+fn a_path_that_may_be_of_several_projects_goes_to_the_server_as_typed() {
+    let asked = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let a2 = asked.clone();
+    let line = stub(move |_, body| {
+        a2.lock().unwrap().push((body["method"].as_str().unwrap_or("").into(), body["params"].clone()));
+        (200, json!({"ok": true, "result": {}}).to_string())
+    });
+    let e = Engine::open_edge(&tmp("typed-laptop"), "laptop").unwrap();
+    let mut dirs = vec![];
+    for name in ["shop", "blog"] {
+        let at = tmp("typed-repos").join(name);
+        std::fs::create_dir_all(at.join("lib")).unwrap();
+        dirs.push(repo(at));
+        hook_of(&e, name, dirs.last().unwrap(), "UserPromptSubmit", json!({"prompt": "go"}));
+    }
+    *e.follower.lock().unwrap() = Some(Follower::new(&line, "t", "laptop"));
+    let blog = e.git_info(&dirs[1]).unwrap().repo;
+    let nowhere = tmp("typed-nowhere").to_string_lossy().to_string();
+    for (cwd, path, want) in [(&nowhere, "price.ts".to_string(), "price.ts".to_string()), (&nowhere, "lib/*".into(), "lib/*".into()), (&dirs[1], "price.ts".into(), format!("file:{blog}/price.ts")), (&nowhere, format!("{}/price.ts", dirs[1]), format!("file:{blog}/price.ts"))] {
+        for (method, k, more) in [("lock.freeze", "resources", json!({"reason": "audit"})), ("claim.release", "resources", json!({})), ("task.create", "resources", json!({"title": "Look at it"})), ("decision.record", "scope", json!({"title": "Prices are in cents"}))] {
+            let mut p = more;
+            (p["kind"], p["cwd"], p[k]) = (json!("human"), json!(cwd), json!([path]));
+            crate::rpc::call(&e, method, &p).unwrap();
+            let (m, got) = asked.lock().unwrap().pop().unwrap();
+            assert_eq!((m.as_str(), &got[k]), (method, &json!([want])), "{path} from {cwd}");
+        }
+    }
 }

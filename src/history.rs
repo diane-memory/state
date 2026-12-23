@@ -248,7 +248,7 @@ pub fn search(engine: &Engine, p: &Value) -> R {
         return Ok(json!({"text": "Nothing matches."}));
     }
     let found = format!("{} matching stor{} (newest first):", lines.len(), if lines.len() == 1 { "y" } else { "ies" });
-    Ok(json!({"text": format!("{found}\n{}\nOpen in the dashboard: {}/#activity", rows(lines, 20).join("\n"), dashboard_url())}))
+    Ok(json!({"text": format!("{found}\n{}\nOpen in the dashboard: {}/#activity", rows(lines, 20).join("\n"), dashboard_url(engine, p))}))
 }
 
 /// Lines of what happened, with the same news to several agents told once: "Told a, b and 27 more: …".

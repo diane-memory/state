@@ -227,9 +227,36 @@ pub fn files(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String>
         idx.blobs.insert(format!("{edge}|{res}#{}", a.hash), a.clone());
         idx.put(res, &wt, a);
     }
-    if body["done"] == json!(true) {
-        idx.scanned.insert(wt);
-    }
+    let new = body["done"] == json!(true) && idx.scanned.insert(wt.clone());
     engine.metrics.index_files.store(idx.file_count() as u64, Relaxed);
+    drop(idx);
+    if new {
+        missed(engine, &wt)?;
+    }
     Ok(json!({"ok": true}))
+}
+
+/// A copy whose files this server knows only now (it was started a moment ago, or the copy is new): what
+/// changed meanwhile in the APIs its agents build on is told to them, as if it had known them then.
+/// (File by file: after a restart all machines come at once, and nobody's step waits for all of it.)
+fn missed(engine: &Engine, wt: &str) -> Result<(), String> {
+    use crate::api_news::{late_arrival, plan_arrival};
+    let now = engine.now();
+    let lately = |at: Ms| at > now - crate::engine::OVERLAP_WINDOW;
+    let how = |t: &Touch| if lately(t.last_write) { Some("edits") } else { lately(t.last_read).then_some("read") };
+    let agents: Vec<(String, Vec<String>)> = engine.read(|s| s.active_agents().filter(|a| a.worktree.as_deref() == Some(wt)).map(|a| (a.id.clone(), a.intention.as_ref().map_or(vec![], |i| i.resources.clone()))).collect());
+    for (a, plans) in agents {
+        let files: Vec<(String, &str)> = engine.read(|s| s.touches.iter().filter_map(|(r, by)| Some((r.clone(), how(by.get(&a)?)?))).collect());
+        let mut news = Vec::new();
+        let look = |f: &mut dyn FnMut(&State, &crate::index::Index)| {
+            let idx = engine.index.read().unwrap();
+            engine.read(|s| f(s, &idx));
+        };
+        look(&mut |s, idx| plan_arrival(s, idx, &a, &plans, now, &mut news));
+        for (r, how) in &files {
+            look(&mut |s, idx| late_arrival(s, idx, &a, r, how, now, &mut news));
+        }
+        engine.commit("reactor", None, news)?;
+    }
+    Ok(())
 }

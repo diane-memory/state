@@ -388,6 +388,12 @@ impl Agent {
         self.session.contains('/')
     }
 
+    /// Whether news comes to it with its steps. One known only by its calls (`mcp…`, over remote MCP
+    /// `remote:<token>`) gets it with their answers.
+    pub fn has_hooks(&self) -> bool {
+        !self.session.starts_with("mcp") && !self.session.starts_with("remote:")
+    }
+
     /// A subagent's label: "claude · shop #1 ↳ Explore 2", the second of its session's by that role.
     pub fn team_label(&self, lead: &str, n: usize, of: usize) -> String {
         let role = self.name.rsplit(" · ").next().unwrap_or(&self.name);

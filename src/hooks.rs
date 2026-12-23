@@ -189,7 +189,7 @@ impl Step<'_> {
         crate::knowledge::forget(self.engine, &self.agent);
         let brief = briefing(self.engine, &self.agent, met.as_ref());
         let broken = self.place.as_ref().filter(|_| !self.hold).and_then(|i| crate::broken::news(self.engine, &self.agent, i, None));
-        match broken {
+        match broken.or_else(|| self.unseen()) {
             Some(news) => format!("{brief}\n[state] {news}"),
             None => brief,
         }
@@ -405,6 +405,15 @@ impl Step<'_> {
         places.sort();
         places.dedup();
         places
+    }
+
+    /// What a session has to know whose hooks go straight to a server, with no State beside it. (The
+    /// name of its folder says too little: `app` is a folder of one project and the name of another.)
+    fn unseen(&self) -> Option<String> {
+        if !self.engine.remote || self.place.is_some() || self.hold || crate::identities::edge_of(self.cwd).is_some() {
+            return None;
+        }
+        Some("Your hooks go straight to the team's server, which sees neither this folder nor its git. What you change is not recorded: say it with state_intend. It cannot tell which repository of the workspace this is, so nothing keeps you from a file that is frozen or locked: look at state_overview before you change one.".into())
     }
 
     /// The files this call would change: those the edit tools name, and what a shell command visibly

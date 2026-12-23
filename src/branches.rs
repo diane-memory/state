@@ -61,7 +61,7 @@ pub fn report(engine: &Engine, p: &Value) -> R {
     if !dirty.is_empty() {
         text.push(format!("Not committed: {}", dirty.join(", ")));
     }
-    text.push(format!("Open in the dashboard: {}/#branch/{}", dashboard_url(), urlenc(&wt)));
+    text.push(format!("Open in the dashboard: {}/#branch/{}", dashboard_url(engine, p), urlenc(&wt)));
     Ok(json!({"text": text.join("\n")}))
 }
 

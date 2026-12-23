@@ -47,7 +47,8 @@ last_seen, intention, writes, paused, owner, owner_name}`. Reads: agents.
 
 Result `{ok: true, notes: [string], about?: [string], alone: bool}` (up to 5 pending notifications, rendered;
 `alone`: no other agent works where the caller does).
-Appends `intention` (source `declared`). Errors: `text` missing.
+Appends `intention` (source `declared`), before it `agent_seen` for an agent on no machine whose
+repository this tells ([MCP-10]). Errors: `text` missing.
 - **[M-INTENT-2]** `about`, here and in the granted answers of `claim.acquire` and `task.claim`,
   names the active decisions whose scope overlaps the resources and the live notes anchored to
   them, that others made. A server MAY leave out what it showed the caller lately, and MAY cut a
@@ -102,14 +103,17 @@ missing or empty, or a pattern with a `*` before its end ([RES-6]); `mode` not `
 | `by` | string | An operator releasing anyone's claims (operators only, [AUTH-L4]) |
 
 Releases the matching claims of the caller's session family; with neither `ids` nor `resources`,
-all of them. With `others` or `by`, matching claims of anyone; `others` without `by` releases
-nothing unless `ids` or `resources` name what. Result `{released: n}`. Appends `claim_released`
+all of them. With `others` or `by`, matching claims of anyone, as long as `ids` or `resources` name
+them ([M-CLAIM-6]). Result `{released: n}`. Appends `claim_released`
 per claim (`by`: the caller or `by`; `reason` default `released`). Errors: `others` without
 `reason` or `by`.
 
 - **[M-CLAIM-4]** After `claim.release`, the released claims are gone from the table and the
   resources may be claimed by others.
 - **[M-CLAIM-5]** Without `others`/`by`, a caller releases only its own family's claims.
+- **[M-CLAIM-6]** A call that names neither `ids` nor `resources` MUST NOT release another's claim,
+  whatever `by` and `others` say: with `by` it releases what `by` or the caller holds, with `others`
+  nothing. (A cloud server adds `by` to every call of the human's assistant, [AUTH-C6].)
 
 ### `lock.freeze` — operator. Durable.
 Params: `resources` (required), `reason`, `ttl_s` (default 4 h), `as` (an agent whose worktree

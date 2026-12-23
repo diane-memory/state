@@ -30,6 +30,7 @@ pub fn acquire(engine: &Arc<Engine>, p: &Value) -> R {
     if let Some(r) = resources.iter().find(|r| r.starts_with("file:") && r.trim_end_matches('*').contains('*')) {
         return Err(format!("{} would hold nothing: a claim takes a * only at the end. Name the folder (src/), or the files one by one.", crate::words::quote_to(&bare(r), 120)));
     }
+    crate::sessions::works_on(engine, &agent, &list(p, "resources"), &resources);
     let mode = ps(p, "mode").unwrap_or("exclusive");
     if mode != "exclusive" && mode != "shared" {
         return Err("mode must be exclusive|shared".into());
@@ -180,10 +181,11 @@ pub fn release(engine: &Arc<Engine>, p: &Value) -> R {
         engine.read(|s| s.claims.values().filter(|c| named(c)).try_for_each(|c| lifts(engine, s, &agent, p, c)))?;
     }
     let let_go = |s: &State, c: &Claim| match (others, all) {
-        // operators must name what to release
-        (true, true) => by.is_some(),
+        // others' must be named; who names nothing means its own (a server says of each call of the
+        // human's assistant that it is `by` them)
+        (_, true) => p["others"] != true && (by == Some(c.agent.as_str()) || s.same_family(&c.agent, &agent)),
         (true, false) => named(c),
-        (false, _) => s.same_family(&c.agent, &agent) && (all || named(c)),
+        (false, false) => s.same_family(&c.agent, &agent) && named(c),
     };
     let bodies: Vec<Body> = engine.read(|s| {
         s.claims.values().filter(|c| let_go(s, c)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: by.unwrap_or(&agent).to_string(), reason: ps(p, "reason").unwrap_or("released").to_string(), resource: c.resource.clone() }).collect()

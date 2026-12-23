@@ -28,13 +28,20 @@ One `state` binary works in three roles:
   workspace.
 - **The edge answers hooks locally.** Pause, freeze, briefing and notifications come from the
   replica, so the network is not in the path of a tool call: a hook on the edge takes 0.13 ms.
+- **What only the cloud knows is asked there:** what happened before this machine took its copy
+  (`state_sync since=…`, `state_digest`, `state_search`, the timelines of the dashboard) and what the
+  code on other machines builds on (`state_deps`, `state_file`, `state_overview about=…`). Without the
+  server the answer is what this machine has, and says so.
 - **The edge reports what only its machine knows:** git status, commits, contract changes and the
   code index. The index is sent once as a manifest of content hashes, then only changes. Paths in
   the shared state get the machine as a prefix: `laptop:/Users/me/shop-auth`. The full list of
   what leaves a machine is in [Security and data](security.md).
 - **An agent without its own machine** does not need an edge. It connects to the remote MCP
   endpoint `https://…/w/<ws>/mcp` with its own token (see below). Hooks can also be sent straight
-  to the cloud: `STATE_URL=https://…/w/<ws>` and `STATE_TOKEN=…`.
+  to the cloud: `STATE_URL=https://…/w/<ws>` and `STATE_TOKEN=…`. The server then sees neither the
+  folder nor its git. Pauses and messages arrive as usual; freezes and locks do not bind there, since
+  the server cannot tell which repository the folder is, and the agent hears so when its session starts.
+  What it edits is not recorded: it says so itself with `state_intend`. For all the rest, run an edge.
 
 ### Speed
 
