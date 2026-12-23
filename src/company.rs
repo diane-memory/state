@@ -21,11 +21,15 @@ pub fn others<'a>(s: &'a State, me: &'a Agent) -> impl Iterator<Item = &'a Agent
     s.active_agents().filter(move |a| a.id != me.id && !s.same_family(&a.id, &me.id) && (beside(me, a) || below(a)))
 }
 
-/// Whether nobody else works where this agent does, for an answer that says so: from then on it is
-/// to hear when that is over. Never of an agent State does not know, nor while the team is out of
-/// reach.
+/// Whether nobody else works where this agent does. Never of an agent State does not know, nor while
+/// the team is out of reach.
+pub fn alone(engine: &Engine, agent: &str) -> bool {
+    engine.cut_off().is_none() && engine.read(|s| s.agents.get(agent).is_some_and(|me| others(s, me).next().is_none()))
+}
+
+/// The same for an answer that says so: from then on the agent is to hear when that is over.
 pub fn says_alone(engine: &Engine, agent: &str) -> bool {
-    let alone = engine.cut_off().is_none() && engine.read(|s| s.agents.get(agent).is_some_and(|me| others(s, me).next().is_none()));
+    let alone = alone(engine, agent);
     if alone {
         briefed(engine, agent, true);
     }

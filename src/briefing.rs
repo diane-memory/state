@@ -126,7 +126,7 @@ impl<'a> Picture<'a> {
             let place = if self.me.is_some_and(|me| me.repo.is_some()) { "in this repository" } else { "here" };
             format!("No other agent works {place} now: nothing to sync or announce, and you will hear when that changes. For later sessions leave what the code does not show (MCP server \"state\"): a choice to follow → state_decide (one line why); a durable fact → state_remember. Lock only what other repositories use too (a database, a staging slot) → state_claim.")
         } else {
-            "Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.".into()
+            "Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push. To wait for another's answer or push → state_sync with wait_s, not a sleep.".into()
         };
         self.parts.push(format!("[state] Shared workspace v{} — you are {name} ({}). {how}", self.s.version, self.agent));
     }

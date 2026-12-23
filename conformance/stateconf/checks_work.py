@@ -83,6 +83,8 @@ def task_dependencies_and_status(srv):
     st = srv.snapshot()["state"]["tasks"][t]["status"]
     expect(st == "open", f"a task whose dependencies are done is {st}, not open")
     expect(srv.ok("task.claim", {"id": t}, b)["claimed"], "the unblocked task could not be claimed")
+    r = srv.ok("task.ready", {"landed": True}, b)
+    expect("landed" not in r or r["landed"] == [] and isinstance(r["seen"], list) and isinstance(r["alone"], bool), f"task.ready with landed: {r}")
     r = srv.ok("task.claim", {"id": t}, a)
     expect(r["claimed"] is False, f"a claimed task was claimed again: {r}")
     lst = srv.ok("task.list", {"status": "claimed"}, srv.reader())

@@ -560,6 +560,56 @@ fn a_task_is_handed_over_between_machines() {
     assert!(!no.contains("Yours:") && team.read(|s| s.claims.values().count()) == 1, "{no}");
 }
 
+/// An agent waits on one machine for a file that an agent on another pushes.
+#[test]
+fn a_push_from_another_machine_ends_a_wait() {
+    use crate::mcp::{handle_message, Ctx};
+    let (url, c) = cloud("landed");
+    let ((a, _), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "desk"));
+    let seed = repo(tmp("landed-seed"));
+    let dir = tmp("landed-clones");
+    let at = |d: &str| dir.join(d).to_string_lossy().to_string();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["clone", "-q", "--bare", &seed, &at("origin.git")]);
+    let (here, there) = (at("here"), at("there"));
+    for d in [&here, &there] {
+        git(&["clone", "-q", &at("origin.git"), d]);
+    }
+    let mut scan = crate::scan::TestScanner::new();
+    hook_of(&a, "ana", &here, "SessionStart", json!({}));
+    hook_of(&b, "ben", &there, "SessionStart", json!({}));
+    let theirs = std::cell::RefCell::new(crate::scan::TestScanner::new());
+    scan.scan(&a, &here);
+    theirs.borrow_mut().scan(&b, &there);
+    until("each to know of the other", || a.read(|s| s.agents.len() == 2) && b.read(|s| s.agents.len() == 2));
+    let wait = || {
+        let ctx = Ctx { kind: "claude".into(), cwd: here.clone(), process: None, agent: None, operator: false, channel: false };
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "state_sync", "arguments": {"wait_s": 40, "resources": ["day.ts"]}}});
+        let said = handle_message(&msg, &ctx, &|m, p, _| crate::rpc::call(&a, m, &p)).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        said
+    };
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| (wait(), Instant::now()));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!h.is_finished(), "she did not wait: {}", h.join().unwrap().0);
+        let push = |file: &str, subject: &str| {
+            std::fs::write(format!("{there}/{file}"), "export const day = 6;\n").unwrap();
+            git(&["-C", &there, "add", "."]);
+            git(&["-C", &there, "commit", "-qm", subject]);
+            theirs.borrow_mut().scan(&b, &there);
+            git(&["-C", &there, "push", "-q", "origin", "HEAD"]);
+            theirs.borrow_mut().scan(&b, &there);
+        };
+        push("other.ts", "something else");
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(!h.is_finished(), "other work ended it: {}", h.join().unwrap().0);
+        push("day.ts", "days start at six");
+        let at = Instant::now();
+        let (text, back) = h.join().unwrap();
+        assert!(text.contains("days start at six") && back - at < Duration::from_secs(20), "{:?}: {text}", back - at);
+    });
+}
+
 /// A commit that does not build, found on one machine, is told on another that has it; the command
 /// and the error, which stay on their machine, are not.
 #[test]

@@ -300,20 +300,27 @@ fn nothing_to_claim(s: &State, me: &str) -> &'static str {
     }
 }
 
-/// For an agent that waits for a task or a lock (the MCP server asks every few seconds): whether a
-/// task can be claimed, whether any will without it, and whether it has news to act on, which a
-/// waiting agent would otherwise get only when the wait is over.
+/// For an agent that waits for a task, a lock or the others (the MCP server asks every few seconds):
+/// whether a task can be claimed, whether any will without it, and whether it has news to act on,
+/// which a waiting agent would otherwise get only when the wait is over. With `landed`, for one that
+/// waits for the others: any news at all, their work that came (`landed.rs`), and whether nobody
+/// is left to wait for.
 pub fn ready(engine: &Engine, p: &Value) -> R {
     let me = caller(engine, p)?;
     crate::sessions::alive(engine, &me);
     let heard = engine.follower.lock().unwrap().as_ref().map(|f| f.delivered.lock().unwrap().clone()).unwrap_or_default();
-    Ok(engine.read(|s| {
-        json!({
-            "claimable": s.tasks.values().any(|t| can_start(s, t)),
-            "others_work": others_work(s, &me),
-            "news": s.pending_for(&me).iter().any(|n| n.severity == "high" && !heard.contains(&n.id)),
-        })
-    }))
+    let waits = |urgent: bool| engine.read(|s| s.pending_for(&me).iter().any(|n| (n.severity == "high" || !urgent) && !heard.contains(&n.id)));
+    let mut answer = engine.read(|s| json!({"claimable": s.tasks.values().any(|t| can_start(s, t)), "others_work": others_work(s, &me)}));
+    answer["news"] = json!(waits(true));
+    if p["landed"] == true {
+        let seen = p["seen"].as_array().map(|_| list(p, "seen"));
+        let came = crate::landed::landed(engine, &me, &res_list(engine, &me, p, "resources"), seen.as_deref());
+        answer["any_news"] = json!(waits(false));
+        answer["landed"] = json!(came.news);
+        answer["seen"] = json!(came.seen);
+        answer["alone"] = json!(crate::company::alone(engine, &me));
+    }
+    Ok(answer)
 }
 
 /// What `task.update` asks for.
