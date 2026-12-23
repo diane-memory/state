@@ -169,7 +169,7 @@ pub fn facts(ext: &str, src: &str) -> Option<Facts> {
     let b = code.as_bytes();
     let mut f = Facts { broken: root.has_error(), ..Default::default() };
     match lang {
-        Lang::Ts | Lang::Tsx => js::read(root, b, &mut f),
+        Lang::Ts | Lang::Tsx => js::read(root, b, ext == "vue", &mut f),
         Lang::Py => python::read(root, b, &mut f),
         Lang::Rs => rust::read(root, b, &mut f),
         Lang::Go => go::read(root, b, &mut f),
@@ -203,6 +203,11 @@ fn is_comment(k: &str) -> bool {
 /// whitespace collapsed to single spaces, and without what else only formats it: the kind of
 /// quotes, and what separates the members of a type (`;`, `,` or a new line).
 fn sig_until(n: Node, b: &[u8], end: usize) -> String {
+    sig_without(n, b, end, &|_| false)
+}
+
+/// The same without the parts that `drop` picks.
+fn sig_without(n: Node, b: &[u8], end: usize, drop: &dyn Fn(Node) -> bool) -> String {
     let (start, end) = (n.start_byte(), end.min(n.end_byte()).max(n.start_byte()));
     let mut cuts: Vec<(usize, usize, &str)> = Vec::new();
     let mut stack = vec![n];
@@ -210,7 +215,7 @@ fn sig_until(n: Node, b: &[u8], end: usize) -> String {
         if x.start_byte() >= end || x.end_byte() <= start {
             continue;
         }
-        if is_comment(x.kind()) {
+        if is_comment(x.kind()) || drop(x) {
             cuts.push((x.start_byte().max(start), x.end_byte().min(end), " "));
             continue;
         }

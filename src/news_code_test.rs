@@ -153,6 +153,51 @@ fn a_type_that_an_export_names_is_part_of_it() {
     assert_eq!(told.map(|(_, n)| n), [1, 1, 1, 1], "{told:?}");
 }
 
+/// Next to each kind of news above, somebody whom the same change, or one like it, does not concern.
+#[test]
+fn who_has_nothing_to_adapt_hears_nothing() {
+    let button = |more: &str, sizes: &str| format!("interface Props {{ label: string{more} }}\nexport const sizes = [{sizes}];\nexport default function Button(props: Props) {{ return null }}\n");
+    let (one, required, optional, renamed) = (button("; size?: string", "1"), button("; size?: string; onPress: () => void", "1"), button("; size?: string; hint?: string", "1"), button("; big?: string", "1"));
+    let named = "import { sizes } from './m';\nconst label = 1, size = sizes[0];\nshow({ label, size });\n";
+    let handed_on = "import Button from './m';\nexport const B = (props) => <Button {...props} />;\n";
+    let given = "import Button from './m';\nexport const B = () => <Button label=\"a\" />;\n";
+    let order = |more: &str| format!("export interface Item {{ sku: string{more} }}\nexport interface Order {{ items: Item[] }}\nexport function create(o: Order) {{}}\nexport function last(): Order {{}}\n");
+    let auth = |args: &str| format!("export class Auth {{\n  login = async ({args}) => 1;\n}}\nexport const auth = new Auth();\n");
+    let zod = |more: &str| format!("import {{ z }} from 'zod';\nexport const Schema = z.object({{ name: z.string(){more} }});\nexport type User = z.infer<typeof Schema>;\n");
+    let vue = |props: &str| format!("<script setup lang=\"ts\">\ndefineProps<{{ {props} }}>()\n</script>\n");
+    let (model, other) = ("class Order(Model):\n    total = Field()\nclass Bill:\n    pass\n", "from shop.m import Bill\ntotal = 1\nprint(total, Bill)\n");
+    let kind = |more: &str| format!("export type Kind = 'a' | 'b'{more};\nexport function kind(): Kind {{ return 'a' }}\n");
+    let cases: &[(&str, &str, &str, &str, &str, usize)] = &[
+        ("props: takes something else from the file", "src/m.tsx", &one, &required, named, 0),
+        ("props: the same, and a prop is renamed", "src/m.tsx", &one, &renamed, named, 0),
+        ("props: hands on what it got", "src/m.tsx", &one, &required, handed_on, 0),
+        ("props: an optional one", "src/m.tsx", &one, &optional, given, 0),
+        ("props: it does not use the renamed one", "src/m.tsx", &one, &renamed, given, 0),
+        ("props: it writes them", "src/m.tsx", &one, &required, given, 1),
+        ("an item: reads the last order", "src/m.ts", &order(""), &order("; n: number"), "import { last } from './m';\nlast();\n", 0),
+        ("an item: has the order from elsewhere", "src/m.ts", &order(""), &order("; n: number"), "import { create } from './m';\ncreate(o);\n", 0),
+        ("a method: an optional parameter", "src/m.ts", &auth("a: string"), &auth("a: string, b?: string"), "import { auth } from './m';\nauth.login('a');\n", 0),
+        ("a schema: reads with it", "src/m.ts", &zod(""), &zod(", org: z.string()"), "import { Schema } from './m';\nshow(Schema.parse(x).name);\n", 0),
+        ("vue: an optional prop", "src/m.vue", &vue("title: string"), &vue("title: string; hint?: string"), "import Card from './m.vue';\nmount(Card, { props: { title: 'a' } });\n", 0),
+        ("vue: a prop it does not give", "src/m.vue", &vue("title: string; hint?: string"), &vue("title: string; note?: string"), "import Card from './m.vue';\nmount(Card, { props: { title: 'a' } });\n", 0),
+        ("python: an attribute more", "shop/m.py", model, "class Order(Model):\n    total = Field()\n    code = Field()\nclass Bill:\n    pass\n", "from shop.m import Order\nprint(Order().total)\n", 0),
+        ("python: an attribute of another class", "shop/m.py", model, "class Order(Model):\n    amount = Field()\nclass Bill:\n    pass\n", other, 0),
+        ("python: a name it does not import", "shop/m.py", "settings = Settings()\nconfig = Config()\n", "settings = Settings()\n", "from shop.m import settings\nconfig = settings.config\n", 0),
+        ("python: a variable of the module", "shop/m.py", "settings = Settings()\nlogger = get()\n", "settings = Settings()\nlog = get()\n", "from shop.m import settings\nlogger = settings\n", 0),
+        ("a union: takes one more", "src/m.ts", &kind(""), &kind(" | 'c'"), "import { kind } from './m';\nif (kind() === 'a') go();\n", 0),
+        ("a union: names them all", "src/m.ts", &kind(""), &kind(" | 'c'"), "import { kind } from './m';\nconst t = { a: 1, b: 2 }[kind()];\n", 1),
+    ];
+    let mut wrong = vec![];
+    for (i, (what, file, old, new, page, want)) in cases.iter().enumerate() {
+        let at = if file.ends_with(".py") { "shop/u.py" } else { "src/u.tsx" };
+        let told = news(&format!("twin-{i}"), &[("shop/__init__.py", ""), (file, old), (at, page)], at, &[(file, new)]);
+        if told.len() != *want {
+            wrong.push(format!("{what}: {told:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// `./user` leads to user.ts, then to user.tsx or user/index.ts: the importers need no edit, and go on
 /// depending on it.
 #[test]

@@ -15,8 +15,12 @@ const CODE_EXT: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"
 /// Contracts are hashed under a scheme: a contract computed by another scheme (an older State)
 /// is not comparable, so the first version seen under the new one becomes the baseline instead
 /// of a change everyone hears about. None: regular expressions; `t1`: syntax trees (tree-sitter);
-/// `t2`: with defaults, abstract members and private fields marked, and without formatting.
-const CONTRACT_SCHEME: &str = "t2";
+/// `t2`: with defaults, abstract members and private fields marked, and without formatting; `t3`: with
+/// the types of a file that its exports name, attributes of Python classes that have no annotation,
+/// the names taken out of an exported object, methods written as arrows, Vue's props, and without the
+/// bodies in a namespace. Where one of two machines still runs `t2`, a line that only one of them has
+/// is for the other a line that came or went with nobody using it.
+const CONTRACT_SCHEME: &str = "t3";
 
 fn contract_scheme(c: &str) -> &str {
     c.split_once(':').map(|x| x.0).unwrap_or("")

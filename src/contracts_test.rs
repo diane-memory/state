@@ -334,6 +334,26 @@ fn fingerprints_say_nothing_but_that_something_went() {
     assert!(!asks_nothing(&[], &[], &[]), "a change State cannot spell out");
 }
 
+/// A machine of the last release, or a log it wrote, knows some lines of a surface in another form, or not
+/// at all: a line it never had is not told as gone.
+#[test]
+fn a_line_the_last_release_did_not_write_is_no_break_for_it() {
+    let cases: &[(&str, &str, &str, &[&str])] = &[
+        ("py", "class Order(Model):\n    total = F()\n", "class Order(Model):\n    amount = F()\n", &["class Order(Model)"]),
+        ("ts", "interface P { a: string }\nexport function f(p: P) {}", "interface P { a: string; b: string }\nexport function f(p: P) {}", &["export function f(p: P)"]),
+        ("ts", "export const { a, b } = api", "export const { a } = api", &["export const { a, b }"]),
+        ("ts", "function B(p: P) {}\nexport default memo(B)", "function B(p: Q) {}\nexport default memo(B)", &["export default"]),
+    ];
+    for (ext, old, new, theirs) in cases {
+        let (removed, added, now) = diff(ext, old, new);
+        assert!(!removed.is_empty());
+        let cc = crate::changes::ContractChange { removed, added, exports: now.clone(), ..Default::default() };
+        let theirs: BTreeSet<String> = theirs.iter().map(|l| l.to_string()).collect();
+        let (gone, new) = cc.news(Some(&theirs), &BTreeSet::new(), Some(&now.iter().cloned().collect()), None);
+        assert!(asks(&gone, &new, &now).is_empty(), "{old}: {gone:?} {new:?}");
+    }
+}
+
 /// The check runs inside the hook of the edit: a long test file must not hold it up.
 #[test]
 fn a_long_file_is_checked_in_one_pass() {

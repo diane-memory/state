@@ -292,6 +292,12 @@ fn widened(old: &str, new: &str) -> bool {
     same_type(old, new) || matches!((bracket(old, '{'), bracket(new, '{')), (Some(("", o, x)), Some(("", n, y))) if x == y && fields(o, n).is_empty())
 }
 
+/// Whether a type that is one of several may be one more: `'a' | 'b'`, now `'a' | 'b' | 'c'`.
+fn one_more(old: &str, new: &str) -> bool {
+    let (old, new) = (split(old, &['|']), split(new, &['|']));
+    new.len() > old.len() && old.len() > 1 && old.iter().all(|o| new.contains(o))
+}
+
 /// How the fields of a shape changed: (name, what it asks).
 fn fields(old: &str, new: &str) -> Vec<(String, What)> {
     let parts = |s| -> Vec<Part> { split(s, &[';', ',']).into_iter().map(part).collect() };
@@ -564,6 +570,12 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
                 };
                 fields(o, n).into_iter().flat_map(field).collect()
             }
+            // `'a' | 'b'` that may be `'c'` now: who has something for each of them needs one more
+            _ if fits && old.rest.starts_with(" = ") && new.rest.starts_with(" = ") && one_more(&old.rest[3..], &new.rest[3..]) => {
+                let others = split(&old.rest[3..], &['|']).into_iter().flat_map(|m| words(m.split(['"', '\'']).nth(1).unwrap_or(m)).map(String::from)).collect();
+                let exports = now.iter().filter(|l| l.exported()).flat_map(|l| l.users()).chain([t.to_string()]).collect();
+                vec![Ask { record: Some(Record { exports, others, all: true }), ..Ask::of(leading_to(t, now, false), What::Fit) }]
+            }
             _ => vec![Ask { exports: old.default, ..Ask::of(if old.default { old.users() } else { leading_to(t, now, false) }, What::Fit) }],
         };
     }
@@ -621,6 +633,11 @@ fn declares(of: &[Line], t: &str) -> bool {
     of.iter().any(|l| l.is_type() && l.owner.is_none() && l.name == t)
 }
 
+/// Whether a record that zod describes must have this field: `: z.string()`, not `: z.string().optional()`.
+fn required(field: &str) -> bool {
+    field.starts_with(": z.") && ![".optional()", ".nullish()", ".default(", ".catch(", ".prefault("].iter().any(|o| field.contains(o))
+}
+
 /// The lines a change took out and put in, and all there are now.
 struct Change<'a> {
     gone: Vec<Line<'a>>,
@@ -666,6 +683,15 @@ impl Change<'_> {
                 What::Call(0, _) => vec![],
                 call => to_build(t, &self.all, call),
             },
+            // `export const UserSchema = z.object({ org: z.string() })`: who writes a `User`, the type of it
+            "const" if required(a.rest) => {
+                let others: Vec<String> = self.all.iter().filter(|l| l.owner == a.owner && l.name != a.name && required(l.rest)).map(|l| l.name.to_string()).collect();
+                let exports = self.all.iter().filter(|l| l.exported()).flat_map(|l| l.users()).collect();
+                let written = !others.is_empty();
+                // (who has only the schema reads with it)
+                let users = leading_to(t, &self.all, true).into_iter().filter(|u| u != t).collect();
+                written.then(|| Ask { record: Some(Record { exports, others, all: true }), ..Ask::of(users, give) }).into_iter().collect()
+            }
             // the field of a Python record
             "class" if a.record && !a.rest.ends_with(DEFAULT) && !a.rest.contains("NotRequired") && !of_t(&|l| l.constructor()) => to_build(t, &self.all, give),
             _ => vec![],
