@@ -162,6 +162,7 @@ damaged file.
   workspace) and leaves the file as it is.
 
 - **A machine's copy** of a workspace (`~/.state/edge/`) is made again from the server.
+- **`outbox.db`**, the steps that wait for the server: those that can be read are sent.
 - **`traces.db`**, the history of tool calls, begins anew. Nothing else needs it.
 
 Machines keep their own state: an edge has its own copy under `~/.state/edge/`, and the code

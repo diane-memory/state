@@ -805,11 +805,36 @@ fn a_step_the_disk_had_no_room_for_is_written_when_it_has() {
     // (as SQLite answers when the disk is full)
     db.execute_batch("CREATE TRIGGER full BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END").unwrap();
     f.enqueue("a", None, step(2));
-    std::thread::sleep(Duration::from_millis(500));
+    until("it to be said", || f.problems().iter().any(|p| p.contains("disk is full")));
     db.execute_batch("DROP TRIGGER full").unwrap();
     f.enqueue("a", None, step(3));
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(f.queued(), 3);
+    assert_eq!((f.queued(), f.problems()), (3, vec![]));
     let again = Follower::new("http://127.0.0.1:9", "t", "laptop");
     assert_eq!(again.attach_store(&d), Ok(3), "steps that a restart still has");
+}
+
+/// A damaged outbox costs what cannot be read of it: the rest is sent, and it is on disk again.
+#[test]
+fn a_damaged_outbox_keeps_what_can_be_read() {
+    let d = tmp("outbox");
+    let file = d.join("outbox.db");
+    let f = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    f.attach_store(&d).unwrap();
+    (0..400).for_each(|n| f.enqueue("a", None, step(n)));
+    let count = || rusqlite::Connection::open(&file).unwrap().query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap();
+    until("the steps to be on disk", || count() == 400);
+    drop(f);
+    rusqlite::Connection::open(&file).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    let mut all = std::fs::read(&file).unwrap();
+    let page = all.chunks(4096).position(|p| p[0] == 13 && String::from_utf8_lossy(p).contains("\"a200\"")).unwrap();
+    all[page * 4096..(page + 1) * 4096].fill(0xff);
+    std::fs::write(&file, all).unwrap();
+    let f = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    let left = f.attach_store(&d).unwrap();
+    assert!((300..400).contains(&left), "{left} of 400");
+    let said = f.problems().join("\n");
+    assert!(said.contains(&format!("{left} steps could be read")) && said.contains("outbox.db.damaged-"), "{said}");
+    f.enqueue("a", None, step(400));
+    until("the new step to be on disk", || count() == left as i64 + 1);
 }

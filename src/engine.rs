@@ -437,6 +437,8 @@ impl Engine {
         if failed > 0 {
             out.push(format!("{} could not be recorded since State started, so what an agent did or asked for then is missing (the last time: {}). If the disk is full, make room; State goes on by itself", crate::replies::plural(failed as usize, "step"), self.metrics.last_failed.lock().unwrap()));
         }
+        let follower = self.follower.lock().unwrap().clone();
+        out.extend(follower.into_iter().flat_map(|f| f.problems()));
         out
     }
 
