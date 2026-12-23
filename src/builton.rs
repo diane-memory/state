@@ -6,10 +6,10 @@
 
 use crate::analyze::FileInfo;
 use crate::contracts::{asks, words, Ask};
-use crate::engine::{short, OVERLAP_WINDOW};
+use crate::engine::{short, Engine, OVERLAP_WINDOW};
 use crate::groundwork::{is_open, FRESH, OVER};
 use crate::index::{file_res, path_of, Index};
-use crate::model::{Agent, Body, CommitRec, ContractChange, Ms, Notification, State, Touch, Worktree};
+use crate::model::{now_ms, Agent, Body, CommitRec, ContractChange, Ms, Notification, State, Touch, Worktree};
 use crate::overlap::{folder, says_it_changes};
 use crate::reactor::{by_name, few, few_files, live, notify};
 use crate::remains::{how_to_see, on};
@@ -240,9 +240,44 @@ fn label(w: &Worktree) -> String {
     name(if w.detached() { &w.name } else { &w.branch }, 60)
 }
 
-/// The branches of `repo` with work of the last day that is not merged and that nobody at work here is
-/// on: what an agent alone in the repository would take for nothing. As one line.
-pub fn waiting(s: &State, now: Ms, me: &Agent) -> Option<String> {
+/// How many of the branches that wait are looked at with git, and of how many files each.
+const LOOK: usize = 8;
+const LOOK_FILES: usize = 200;
+
+/// The branches of the agent's repository with work of the last day that is not merged and that nobody
+/// at work here is on: what an agent alone in the repository would take for nothing. As one line.
+/// Asks git, so not to be called with the state at hand.
+pub fn waiting(engine: &Engine, agent: &str, met: Option<&Agent>) -> Option<String> {
+    let mut found = engine.read(|s| s.agents.get(agent).or(met).map(|me| unmerged(s, now_ms(), me)).unwrap_or_default());
+    // (squashed or rebased, a branch counts as ahead for ever)
+    let mut looks = 0;
+    found.retain(|w| {
+        looks += 1;
+        looks > LOOK || !landed(engine, w)
+    });
+    let rows: Vec<String> = found.into_iter().map(|w| w.said).collect();
+    (!rows.is_empty()).then(|| format!("Committed in the last day and not merged: {}. You hear of it when it uses what you change.", few(&rows)))
+}
+
+struct Waits {
+    place: String,
+    base: String,
+    files: BTreeSet<String>,
+    said: String,
+}
+
+/// Whether the base has these files as the branch has them.
+fn landed(engine: &Engine, w: &Waits) -> bool {
+    if engine.remote || w.base.is_empty() || w.files.len() > LOOK_FILES {
+        return false;
+    }
+    // (names with brackets or stars are names)
+    let mut args = vec!["--literal-pathspecs", "diff", "--quiet", &w.base, "HEAD", "--"];
+    args.extend(w.files.iter().map(String::as_str));
+    crate::git::git(&engine.real(&w.place), &args).is_some()
+}
+
+fn unmerged(s: &State, now: Ms, me: &Agent) -> Vec<Waits> {
     let mut found: Vec<(&Worktree, &str, BTreeSet<&String>)> = Vec::new();
     let at_work = |w: &Worktree| s.active_agents().any(|a| a.worktree.as_ref() == Some(&w.path));
     for c in s.commits.iter().filter(|c| c.ts >= now - FRESH && Some(&c.repo) == me.repo.as_ref()) {
@@ -258,9 +293,6 @@ pub fn waiting(s: &State, now: Ms, me: &Agent) -> Option<String> {
             None => found.push((w, by, c.files.iter().collect())),
         }
     }
-    let rows: Vec<String> = found.iter().map(|(w, by, files)| {
-        let files: Vec<String> = files.iter().map(|f| name(f, 100)).collect();
-        format!("{} ({}: {})", label(w), s.agent_label(by), few(&files))
-    }).collect();
-    (!rows.is_empty()).then(|| format!("Committed in the last day and not merged: {}. You hear of it when it uses what you change.", few(&rows)))
+    let said = |w: &Worktree, by: &str, files: &BTreeSet<&String>| format!("{} ({}: {})", label(w), s.agent_label(by), few(&files.iter().map(|f| name(f, 100)).collect::<Vec<_>>()));
+    found.into_iter().map(|(w, by, files)| Waits { place: w.path.clone(), base: w.base.clone(), said: said(w, by, &files), files: files.into_iter().cloned().collect() }).collect()
 }

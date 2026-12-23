@@ -41,11 +41,11 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
 /// The text, and whether it says that nobody else works there.
 fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, max: usize) -> (String, bool) {
     let cut_off = engine.cut_off();
+    let waiting = crate::builton::waiting(engine, agent, met);
     engine.read(|s| {
         let me = s.agents.get(agent).or(met);
         // (while the team is out of reach, who works there is not known)
         let alone = cut_off.is_none() && me.is_some_and(|me| crate::company::others(s, me).next().is_none());
-        let waiting = me.and_then(|me| crate::builton::waiting(s, now_ms(), me));
         let mut p = Picture { s, agent, me, alone, idle: waiting.is_none(), rows, now: now_ms(), parts: vec![], elsewhere: vec![] };
         p.who_you_are();
         p.parts.extend(cut_off);

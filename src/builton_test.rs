@@ -418,3 +418,33 @@ fn an_agent_on_the_base_itself_hears_it() {
     let said = write(&s, "cleo", "shop", "src/count.js", &TWO.replace("total", "size"));
     assert!(said.contains(USED) && said.contains("which you removed or changed"), "{said}");
 }
+
+#[test]
+fn a_branch_that_landed_as_one_commit_does_not_wait_to_be_merged() {
+    let s = shop("briefing-squash");
+    s.hook("ben", "w2", "SessionEnd", json!({}));
+    leaves(&s, "ana", "w1", "src/sum.js", SUM);
+    let start = |sid: &str| s.hook(sid, "w2", "SessionStart", json!({}));
+    assert!(start("cleo").contains("not merged: w1"));
+    s.hook("cleo", "w2", "SessionEnd", json!({}));
+    git(&s.dir("shop"), &["merge", "-q", "--squash", "w1"]);
+    git(&s.dir("shop"), &["commit", "-qm", "sum (#1)"]);
+    put(&s, "shop", "src/other.js", "export const other = 1;\n");
+    git(&s.dir("shop"), &["add", "-A"]);
+    git(&s.dir("shop"), &["commit", "-qm", "other (#2)"]);
+    s.scan("w1");
+    let said = start("dan");
+    assert!(!said.contains("not merged") && said.contains("nothing to sync"), "{said}");
+}
+
+/// Landed as one new commit (squashed, or rebased), it still counts as ahead of the base for git.
+#[test]
+fn what_was_squashed_into_the_copy_is_no_news() {
+    let s = shop("squashed");
+    leaves(&s, "ana", "w1", "src/sum.js", SUM);
+    git(&s.dir("w2"), &["merge", "-q", "--squash", "w1"]);
+    git(&s.dir("w2"), &["commit", "-qm", "sum (#1)"]);
+    s.scan("w2");
+    let said = renames(&s);
+    assert!(!said.contains(USED), "{said}");
+}
