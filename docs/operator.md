@@ -100,6 +100,7 @@ The worker tools also work: for example `state_tell` sends a directive to one ag
 
 `state_attention` lists items like these:
 
+- what an agent wrote to you (`state_tell` to "human"), until you answer it or mark it as handled;
 - a problem between agents: a breaking change, the same file on several branches, an edit to a locked file, decisions that disagree, two locks on one file, a task waiting for a cancelled task;
 - an agent that is paused;
 - unread messages for an agent;

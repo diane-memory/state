@@ -516,7 +516,7 @@ fn to_act_on(item: &Value) -> String {
     let claims: Vec<String> = arr(item, "actions").iter().filter(|a| a["method"] == "claim.release").flat_map(|a| strs(&a["params"], "ids")).collect();
     match str(item, "id").split_once(':') {
         _ if !claims.is_empty() => claims.join(","),
-        Some(("problem" | "note" | "blocked" | "task", id)) => id.to_string(),
+        Some(("problem" | "note" | "blocked" | "task" | "asks", id)) => id.to_string(),
         _ => String::new(),
     }
 }
@@ -526,6 +526,7 @@ fn that_settle(list: &[&Value]) -> Vec<&'static str> {
     let any = |what: &str| list.iter().any(|i| str(i, "id").split(':').next() == Some(what));
     let quiet = list.iter().any(|i| arr(i, "actions").iter().any(|a| a["method"] == "agent.wake"));
     [
+        (any("asks"), "a message to them (q…): state_tell the agent their answer, or state_resolve id=q1 if it needs none"),
         (any("problem"), "a problem (x…): state_tell one of its agents, or state_resolve id=x1,x2 note=… once it is handled"),
         (any("note"), "a note (m…): state_resolve id=m1 status=active if it is still true, status=invalid if not"),
         (any("blocked") || any("task"), "a task (t…): state_task action=update id=t1 status=open or cancelled"),

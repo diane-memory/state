@@ -86,6 +86,7 @@ pub fn items_in(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -
     // (one that is only to know, as a file that copies of one branch change, asks nothing of anybody)
     let mut out: Vec<Item> = s.conflicts.values().filter(|c| c.status == "open" && c.severity != "info").map(|c| desk.problem(c)).collect();
     for a in s.agents.values() {
+        out.extend(desk.asks(a));
         out.extend(desk.paused(a));
         out.extend(desk.unread(a));
         if a.status != "active" {
@@ -122,6 +123,8 @@ struct Desk<'a> {
     latest_in: HashMap<&'a str, &'a Agent>,
     /// worktree -> who worked there in the last minutes
     busy_in: HashMap<&'a str, Vec<&'a str>>,
+    /// agent -> what it wrote to the human that waits, the oldest first
+    wrote: HashMap<&'a str, Vec<(Seq, &'a Question)>>,
     /// agent -> how many of its tool calls failed lately, and how the last one did
     errors: HashMap<String, (usize, String)>,
 }
@@ -150,7 +153,11 @@ impl<'a> Desk<'a> {
         for t in engine.live.lock().unwrap().traces.iter().filter(|t| t.status == "error" && now - t.ts < 15 * 60_000) {
             errors.entry(t.agent.clone()).or_insert((0, t.detail.clone())).0 += 1;
         }
-        Desk { engine, s, labels, now, holds, latest_in, busy_in, errors }
+        let mut wrote: HashMap<&str, Vec<(Seq, &Question)>> = HashMap::new();
+        for (seq, q) in &s.questions {
+            wrote.entry(&q.agent).or_default().push((*seq, q));
+        }
+        Desk { engine, s, labels, now, holds, latest_in, busy_in, wrote, errors }
     }
 
     fn label(&self, agent: &str) -> String {
@@ -219,6 +226,30 @@ impl<'a> Desk<'a> {
     fn paused(&self, a: &Agent) -> Option<Item> {
         let p = a.paused.as_ref()?;
         Some(Item { rank: 1, since: p.ts, v: json!({"id": format!("paused:{}", a.id), "kind": PAUSED, "severity": "warn", "title": format!("{} is paused", self.label(&a.id)), "detail": p.reason, "agents": [a.id], "resources": [], "since": p.ts, "actions": [act("Resume", "agent.control", json!({"id": a.id, "paused": false, "reason": ""}))]}) })
+    }
+
+    /// What an agent wrote to the human and they have not answered: a question only they can answer
+    /// waits also when the agent stopped to wait for them.
+    fn asks(&self, a: &Agent) -> Option<Item> {
+        let texts = self.wrote.get(a.id.as_str())?;
+        let (last, q) = texts.last()?;
+        let who = self.label(&a.id);
+        let title = match texts.len() {
+            1 => format!("{who} writes to you: {}", quote_to(&q.text, 160)),
+            n => format!("{who} wrote to you {n} times, last: {}", quote_to(&q.text, 160)),
+        };
+        // (the title has the last one, if it is short)
+        let shown = texts.len() == 1 && q.text.chars().count() <= 160;
+        let detail = if shown { String::new() } else { texts.iter().rev().take(5).map(|(_, q)| quote_to(&q.text, 600)).collect::<Vec<_>>().join(" · ") };
+        let mut actions = Vec::new();
+        if a.status != "ended" {
+            actions.push(act("Answer", "note.send", json!({"to": a.id, "text": ""})));
+        }
+        if a.status != "active" && matches!(a.kind.as_str(), "claude" | "codex") {
+            actions.push(wake_act("Wake it with your answer", &a.id, &format!("You wrote to your human: {}. Their answer: ", quote_to(&q.text, 300))));
+        }
+        actions.push(act("Mark as handled", "conflict.resolve", json!({"id": format!("q{last}"), "note": "read"})));
+        Some(Item { rank: 1, since: texts[0].1.ts, v: json!({"id": format!("asks:q{last}"), "kind": TO_YOU, "severity": "warn", "title": title, "detail": detail, "agents": [a.id], "resources": [], "since": texts[0].1.ts, "actions": actions}) })
     }
 
     fn unread(&self, a: &Agent) -> Option<Item> {
@@ -312,7 +343,7 @@ impl<'a> Desk<'a> {
         v["repo"] = json!(repo);
         if dormant {
             v["dormant"] = json!(true);
-            if item.rank < 2 && v["kind"] != PAUSED && v["kind"] != LOCK_LEFT {
+            if item.rank < 2 && ![PAUSED, LOCK_LEFT, TO_YOU].iter().any(|k| v["kind"] == *k) {
                 item.rank = 2;
                 v["severity"] = json!("info");
             }
@@ -322,6 +353,7 @@ impl<'a> Desk<'a> {
 
 /// Kinds that stay urgent however long their agent has been silent.
 const PAUSED: &str = "Paused";
+const TO_YOU: &str = "Message to you";
 const LOCK_LEFT: &str = "Lock held by a quiet agent";
 
 fn stopped(a: &Agent) -> &'static str {

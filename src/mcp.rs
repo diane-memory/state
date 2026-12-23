@@ -46,8 +46,8 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"resource": s("path or id")}, "required": ["resource"]}},
         {"name": "state_link", "description": "Declare a dependency the code does not show (e.g. a doc, a schema, a service).",
          "inputSchema": {"type": "object", "properties": {"from": s("dependent"), "to": s("dependency"), "rel": s("default depends_on")}, "required": ["from", "to"]}},
-        {"name": "state_resolve", "description": "Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked (the human's assistant only: an agent asks the human with state_tell).",
-         "inputSchema": {"type": "object", "properties": {"id": s("conflict, note or decision id; several conflicts: x1,x2"), "note": s("how it was resolved / why"), "status": {"type": "string", "enum": ["active", "stale", "invalid", "archived", "revoked", "superseded"], "description": "a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded"}}, "required": ["id"]}}
+        {"name": "state_resolve", "description": "Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid; for the human's assistant only: a decision (d…) as revoked, an agent's message to the human (q…) as read (an agent asks the human with state_tell).",
+         "inputSchema": {"type": "object", "properties": {"id": s("conflict, note, decision or message id; several conflicts: x1,x2"), "note": s("how it was resolved / why"), "status": {"type": "string", "enum": ["active", "stale", "invalid", "archived", "revoked", "superseded"], "description": "a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded"}}, "required": ["id"]}}
     ])
 }
 

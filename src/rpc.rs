@@ -298,11 +298,30 @@ fn ack(engine: &Engine, p: &Value) -> R {
 fn close_problem(engine: &Engine, p: &Value) -> R {
     let agent = caller(engine, p)?;
     let id = req(p, "id")?.to_string();
+    if let Some(seq) = id.strip_prefix('q').and_then(|n| n.parse::<Seq>().ok()) {
+        return heard(engine, &agent, seq);
+    }
     let open = engine.read(|s| s.conflicts.get(&id).map(|c| c.status == "open")).ok_or(format!("no conflict {id}"))?;
     if !open {
         return Ok(json!({"ok": true, "already": true}));
     }
     engine.commit(&agent, None, vec![Body::ConflictResolved { id, by: agent.clone(), note: ps(p, "note").unwrap_or("").to_string() }])?;
+    Ok(json!({"ok": true}))
+}
+
+/// The human is done with what an agent wrote to them, up to this message.
+fn heard(engine: &Engine, by: &str, message: Seq) -> R {
+    if !by.starts_with("human") {
+        return Err("it was written to the human, and only they say that it is settled".into());
+    }
+    let ids: Vec<String> = engine.read(|s| {
+        let of = s.questions.get(&message).map(|q| &q.agent);
+        s.questions.range(..=message).filter(|(_, q)| Some(&q.agent) == of).map(|(seq, _)| format!("q{seq}")).collect()
+    });
+    if ids.is_empty() {
+        return Ok(json!({"ok": true, "already": true}));
+    }
+    engine.commit(by, None, vec![Body::Acked { agent: by.to_string(), ids }])?;
     Ok(json!({"ok": true}))
 }
 

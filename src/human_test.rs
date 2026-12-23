@@ -90,6 +90,31 @@ fn a_question_to_the_human_needs_the_human() {
     assert!([&asked, &after, &next].iter().any(|t| t.contains("cents or in decimals")), "asked what needs them: {asked:?}; then {after:?}; then {next:?}");
 }
 
+/// It waits as long as the question does: over the end of the session that asked, until the human
+/// answers or says that it is settled, which no agent can.
+#[test]
+fn a_question_waits_until_the_human_answers_or_settles_it() {
+    let f = fixture("ask-until");
+    let (codex, claude) = (session(&f, "s-codex"), session(&f, "s-claude"));
+    let ask = |text: &str| { call(&f, "note.send", json!({"agent": codex, "to": "human", "text": text})); };
+    let items = || call(&f, "attention", json!({"kind": "human"}))["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "Message to you").cloned().collect::<Vec<_>>();
+    ask("Are totals in cents or in decimals?");
+    call(&f, "note.send", json!({"agent": claude, "to": codex, "text": "In cents, I think"}));
+    assert_eq!(items().len(), 1, "another agent's word is not the human's");
+    call(&f, "note.send", json!({"by": "human", "from": "human", "to": codex, "text": "In cents"}));
+    assert!(items().is_empty(), "answered: {:?}", items());
+    ask("May I drop the old table?");
+    ask("And the backup of it?");
+    hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "SessionEnd"}));
+    let [item] = &items()[..] else { panic!("one item for each agent: {:?}", items()) };
+    assert!(item["severity"] == "warn" && item["title"].as_str().unwrap().contains("the backup") && item["detail"].as_str().unwrap().contains("drop the old table"), "{item:#}");
+    let handled = item["actions"].as_array().unwrap().iter().find(|a| a["label"] == "Mark as handled").unwrap();
+    let as_ = |who: &str| { let mut p = handled["params"].clone(); p["agent"] = json!(who); crate::rpc::call(&f.engine, handled["method"].as_str().unwrap(), &p) };
+    assert!(as_(&claude).is_err() && items().len() == 1);
+    as_("human").unwrap();
+    assert!(items().is_empty(), "{:?}", items());
+}
+
 /// "Only what happened is listed": six edits of one API are one piece of news to one agent, who has not
 /// taken a step since and so heard nothing yet; and an agent's decision is not the human's.
 #[test]

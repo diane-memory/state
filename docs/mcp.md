@@ -156,11 +156,11 @@ Declare a dependency the code does not show (e.g. a doc, a schema, a service).
 
 ### `state_resolve`
 
-Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked (the human's assistant only: an agent asks the human with state_tell).
+Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid; for the human's assistant only: a decision (d…) as revoked, an agent's message to the human (q…) as read (an agent asks the human with state_tell).
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `id` | string | yes | conflict, note or decision id; several conflicts: x1,x2 |
+| `id` | string | yes | conflict, note, decision or message id; several conflicts: x1,x2 |
 | `note` | string |  | how it was resolved / why |
 | `status` | string (active \| stale \| invalid \| archived \| revoked \| superseded) |  | a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded |
 
