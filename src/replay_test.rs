@@ -441,6 +441,11 @@ fn record_the_replay_log() {
         Body::AgentState { agent: agents[3].clone(), status: "ended".into() },
         Body::ClaimReleased { id: claim.0, by: a0.clone(), reason: "done".into(), resource: claim.1 },
     ];
+    // what an agent writes only now and then: a lock that a subagent asked for, a report to the human
+    let lock = Claim { id: String::new(), agent: a1.clone(), resource: "db:staging".into(), mode: "exclusive".into(), reason: "x".into(), created: now, expires: now + 900_000, lease_ms: 900_000, waiters: Default::default(), asker: Some(format!("{a1}-sub")) };
+    for (i, b) in [Body::ClaimAcquired { claim: lock }, Body::Note { from: a1.clone(), to: Some("human".into()), text: "the login is done".into(), report: true }].into_iter().enumerate() {
+        engine.commit(&a1, Some(format!("own-{i}")), vec![b]).unwrap();
+    }
     for (i, b) in bodies.into_iter().enumerate() {
         engine.commit("human", Some(format!("step-{i}")), vec![b]).unwrap();
     }
