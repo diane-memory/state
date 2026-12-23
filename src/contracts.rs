@@ -837,10 +837,9 @@ fn takes_the_rest(t: &str, text: &str) -> bool {
 /// The names a file uses: its words, `f(` where one is called or built, `T{` where a record of it
 /// is written out (`T{..` where only in part), `impl T` where a type names it as what it implements
 /// or extends, and, to tell its own things from others' of the same name, `own f` where it declares
-/// one, `.f` where it reaches into something for one, and `{f` where it gives or takes the field of a
+/// one, `.f` where it reaches into something for one (also `card["f"]`), and `{f` where it gives or takes the field of a
 /// record, also by a name of its own: `login({ email, password })`, `Login { email, org: 1 }`,
-/// `<Card title="a">`, `Card(title="a")`, `card["title"]`, and
-/// where a Python class has a method of the name.
+/// `<Card title="a">`, `Card(title="a")`, `"title"`, and where a Python class has a method of the name.
 pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
     // the words since `impl` or `class`, and the last word
     let (mut heads, mut last): (Vec<&str>, &str) = (Vec::new(), "");
@@ -882,6 +881,11 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
         // (`Login { org: 1 }` gives it as much)
         let (left, right) = (text[..at - w.len()].chars().next_back().unwrap_or(' '), text[at..].chars().next().unwrap_or(' '));
         let named_in_text = matches!(left, '"' | '\'') && left == right;
+        // (`item["title"]`, `item.get("title")`: as good as `item.title`)
+        let of = text[..at - w.len()].strip_suffix(left).filter(|_| named_in_text).unwrap_or("");
+        if of.ends_with(".get(") || of.strip_suffix('[').is_some_and(|o| o.ends_with(|c: char| word(c) || matches!(c, ')' | ']'))) {
+            found(&format!(".{w}"));
+        }
         let set = right == '=' && matches!(left, ' ' | '\n' | '\t' | '(') && !text[at..].starts_with("==") && !text[at..].starts_with("=>");
         if (matches!(before, '{' | ',') || fresh) && open.last() == Some(&true) && text[at..].trim_start().starts_with([',', '}', ':']) || named_in_text || set || ["(self", "(cls"].iter().any(|m| text[at..].starts_with(m)) {
             found(&format!("{{{w}"));

@@ -486,4 +486,14 @@ fn a_member_is_used_where_something_has_it() {
     let uses = |text: &str| verdict(&py, &format!("from job import Job\n{text}"), true).2;
     assert!(uses("class Own(Job):\n    def run(self, a): pass\n") && uses("job.run(1)\n"));
     assert!(!uses("# a run of it\nrun = 1\nprint(run)\n"));
+    // of a record that came from elsewhere: nothing it imports leads to the type
+    let py = asked("py", "class Mark(TypedDict):\n    cite: str\ndef other(): pass\n", "class Mark(TypedDict):\n    pass\ndef other(): pass\n");
+    let uses = |text: &str| {
+        let mut all = BTreeSet::new();
+        names(text, &mut |n| {
+            all.insert(n.to_string());
+        });
+        !concerning(py.clone(), &Uses { has: &|n| all.contains(n), takes: &|n| Some(n == "other"), imports: true }).is_empty()
+    };
+    assert!(uses("item['cite']") && uses("item.get('cite')") && uses("item.cite") && !uses("[\"cite\", 1]") && !uses("# cite it"));
 }
