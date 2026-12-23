@@ -46,6 +46,25 @@ impl Index {
         rests.any(|rest| files.iter().any(|f| self.has_route(f, rest, 4)))
     }
 
+    /// Whether the route `path` of this line, which `res` had, is served at the same paths by other files of
+    /// the worktree `wt`, and by `res` no more.
+    pub(super) fn served_elsewhere(&self, res: &str, wt: &str, line: &str, path: &str) -> bool {
+        let there = |r: &str, line: &str| self.get(r, wt).is_some_and(|f| f.exports.contains(line));
+        if mount(path).is_some() {
+            return self.mounting.of(repo_of(res)).any(|r| r != res && there(r, line));
+        }
+        let method = line.split(' ').nth(1).unwrap_or("");
+        let serves = |r: &str, path: &str| there(r, &format!("route {method} {path}")) || there(r, &format!("route ANY {path}"));
+        let mut at = self.mounted_at(res);
+        if at.len() > 1 {
+            at.remove("");
+        }
+        // (a router says only the end of the path)
+        let ends = |full: &str| full.match_indices('/').map(|(i, _)| full[i..].to_string()).chain(["/".to_string()]).collect::<Vec<_>>();
+        let by_another = |full: String| ends(&full).iter().any(|p| self.api_providers.of(p).any(|r| r != res && repo_of(r) == repo_of(res) && serves(r, p) && self.mounted_at(r).iter().any(|q| join_route(q, p) == full)));
+        !serves(res, path) && at.iter().all(|q| by_another(join_route(q, path)))
+    }
+
     /// Whether `res`, or a router it mounts, has the route `path` (empty: `/`).
     fn has_route(&self, res: &str, path: &str, deep: u8) -> bool {
         let own = self.any_version(res).any(|f| f.api_provided.contains(if path.is_empty() { "/" } else { path }));

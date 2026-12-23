@@ -585,11 +585,15 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
         (cc.removed, cc.added) = cc.as_it_is(&now, &o.agent);
         cc.exports = now.into_iter().collect();
     }
-    let asks = asks(&cc.removed, &cc.added, &cc.exports);
     let text = std::fs::read_to_string(Path::new(&info.root).join(rel(dep))).unwrap_or_default();
     // a pull writes both files, and the index may have looked at one of them so far
     let known = engine.index.read().unwrap().get(dep, &info.toplevel).cloned();
     let file = known.map(|f| if f.hash == index::hash_hex(text.as_bytes()) { f } else { analyze_text(Path::new(&info.root), &rel(dep), &text) });
+    if let Some(wt) = cc.worktree.as_deref() {
+        let idx = engine.index.read().unwrap();
+        cc.removed.retain(|l| !idx.still_there(changed, wt, l));
+    }
+    let asks = asks(&cc.removed, &cc.added, &cc.exports);
     let (mine, imports, linked, mut asks) = {
         let idx = engine.index.read().unwrap();
         let get = |r: &str| idx.get(r, &info.toplevel);

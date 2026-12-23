@@ -184,14 +184,26 @@ fn an_import_that_leads_to_another_file_now_is_followed() {
 fn a_function_that_moved_inside_its_go_package_is_no_break() {
     let (load, other, rest) = ("func Load(id string) string { return id }\n", "package store\n\nfunc Other() {}\n", "package store\n\nfunc Rest() {}\n");
     let main = "package main\n\nimport \"example.com/shop/store\"\n\nfunc main() { println(store.Load(\"1\")) }\n";
-    let f = project("go-moved", &[("go.mod", "module example.com/shop\n"), ("store/a.go", &format!("{rest}\n{load}")), ("store/b.go", other), ("main.go", main)]);
-    write(&f, "user", &f.a, "main.go", &format!("{main}\n"));
-    write(&f, "author", &f.a, "store/b.go", &format!("{other}\n{load}"));
-    write(&f, "author", &f.a, "store/a.go", rest);
-    let told = asked(&f, "user");
-    write(&f, "user", &f.a, "main.go", &format!("{main}\n// on\n"));
-    let open = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency").count());
-    assert!(told.is_empty() && open == 0, "{open} open: {told:?}");
+    let files = [("go.mod", "module example.com/shop\n"), ("store/a.go", &format!("{rest}\n{load}")), ("store/b.go", other), ("main.go", main)];
+    let (there, gone) = (format!("{other}\n{load}"), format!("{main}\n// on\n"));
+    moved("go-moved", &files, ("main.go", &gone), ("store/a.go", rest), ("store/b.go", &there), ("store/b.go", &there.replace("id string)", "id string, org string)")));
+}
+
+/// Something goes from one file and is in the other, in either order: nobody has anything to do. When
+/// `broken` takes its place there, whoever uses it does.
+fn moved(name: &str, files: Files, user: (&str, &str), from: (&str, &str), to: (&str, &str), broken: (&str, &str)) {
+    let open = |f: &Fixture| f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency").count());
+    for (i, (steps, needed)) in [([to, from], false), ([from, to], false), ([broken, from], true)].iter().enumerate() {
+        let f = project(&format!("{name}-{i}"), files);
+        write(&f, "user", &f.a, user.0, &format!("{}\n", files.iter().find(|x| x.0 == user.0).unwrap().1));
+        steps.iter().for_each(|(rel, text)| write(&f, "author", &f.a, rel, text));
+        assert_eq!(!asked(&f, "user").is_empty(), *needed, "{name} {i}: {:?}", asked(&f, "user"));
+        assert_eq!(open(&f) > 0, *needed, "{name} {i}");
+        if !needed {
+            write(&f, "user", &f.a, user.0, user.1);
+            assert_eq!((asked(&f, "user"), open(&f)), (vec![], 0), "{name} {i}, after its next edit");
+        }
+    }
 }
 
 /// To whoever calls it the route is where it was.
@@ -199,14 +211,12 @@ fn a_function_that_moved_inside_its_go_package_is_no_break() {
 fn a_route_that_another_file_serves_now_is_no_break() {
     let router = |paths: &[&str]| format!("import {{ Router }} from 'express';\nconst r = Router();\n{}export default r;\n", paths.iter().map(|p| format!("r.get('{p}', (req, res) => res.json([]));\n")).collect::<String>());
     let page = "fetch('/api/users');\n";
-    let f = project("route-moved", &[("src/all.ts", &router(&["/api/users", "/api/x"])), ("src/users.ts", &router(&["/api/y"])), ("web/page.ts", page)]);
-    write(&f, "user", &f.a, "web/page.ts", &format!("{page}\n"));
-    write(&f, "author", &f.a, "src/users.ts", &router(&["/api/y", "/api/users"]));
-    write(&f, "author", &f.a, "src/all.ts", &router(&["/api/x"]));
-    let told = asked(&f, "user");
-    write(&f, "user", &f.a, "web/page.ts", &format!("{page}// on\n"));
-    let open = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency").count());
-    assert!(told.is_empty() && open == 0, "{open} open: {told:?}");
+    let files = [("src/all.ts", &*router(&["/api/users", "/api/x"])), ("src/users.ts", &router(&["/api/y"])), ("web/page.ts", page)];
+    moved("route-moved", &files, ("web/page.ts", &format!("{page}// on\n")), ("src/all.ts", &router(&["/api/x"])), ("src/users.ts", &router(&["/api/y", "/api/users"])), ("src/users.ts", &router(&["/api/y", "/api/user"])));
+    // at the same path by another way: a router of its own, mounted at the first part
+    let app = |own: &str, mounted: &str| format!("import express from 'express';\nimport users from './users';\nconst app = express();\n{own}app.use('/api/users', users);\n{mounted}");
+    let files = [("src/app.ts", &*app("app.get('/api/users', (req, res) => res.json([]));\n", "")), ("src/users.ts", &router(&["/:id"])), ("web/page.ts", page)];
+    moved("route-mounted", &files, ("web/page.ts", &format!("{page}// on\n")), ("src/app.ts", &app("", "")), ("src/users.ts", &router(&["/:id", "/"])), ("src/users.ts", &router(&["/:id", "/all"])));
 }
 
 /// `import { sizes } from './Button'` says that the component is not used there.

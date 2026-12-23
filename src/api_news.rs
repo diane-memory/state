@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// it may be outdated, and what it takes back of a change is taken back for who heard of it.
 pub fn changed(s: &State, idx: &Index, ev: &Event, out: &mut Vec<Body>) {
     let Body::ContractChanged { agent, resource, contract, worktree, removed, added, exports } = &ev.body else { return };
+    moved_here(s, idx, resource, worktree.as_deref(), out);
     let Some(cc) = s.contract_changes.get(resource) else { return };
     if let Some(w) = worktree {
         lost_work(s, ev.ts, agent.as_deref(), resource, w, removed, exports, out);
@@ -422,8 +423,8 @@ fn news_to(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &s
     };
     let past = mine.as_ref().map(|m| crate::changes::past(m, s.changes_of(res))).unwrap_or_default();
     let (mut removed, added) = cc.news(mine.as_ref(), &past, now.as_ref(), after);
-    // (what the file still offers through a re-export did not go)
-    removed.retain(|l| !cc.worktree.as_deref().is_some_and(|wt| idx.hands_on(res, wt, l)));
+    // (what is still to be had as before did not go)
+    removed.retain(|l| !cc.worktree.as_deref().is_some_and(|wt| idx.still_there(res, wt, l)));
     (removed, added)
 }
 
@@ -576,6 +577,36 @@ pub fn caught_up(s: &State, idx: &Index, res: &str, wt: Option<&str>, out: &mut 
         for a in cc.told.keys().filter(|a| s.agents.get(*a).and_then(|a| a.worktree.as_deref()) == Some(wt)) {
             if s.undelivered(a, &cc.key(res)).is_some() && news_to(s, idx, res, cc, a, None) == (vec![], vec![]) {
                 out.push(notify(a, "withdrawn", "info", String::new(), vec![], cc.key(res)));
+            }
+        }
+    }
+}
+
+/// The copy `wt` of `res` has a new version: what a change took out of another file there may be here
+/// now, and for whoever uses it be where it was (`Index::still_there`). News of that change that still
+/// waits is taken back when it asks nothing more, and the problem it made is closed.
+pub fn moved_here(s: &State, idx: &Index, res: &str, wt: Option<&str>, out: &mut Vec<Body>) {
+    let Some(wt) = wt else { return };
+    let others = s.contract_changes.keys().filter(|r| r.as_str() != res && crate::index::same_repo(r, res));
+    for (r, cc) in others.flat_map(|r| s.changes_of(r).map(move |cc| (r, cc))).filter(|(_, cc)| cc.worktree.as_deref() == Some(wt) && !cc.notified.is_empty()) {
+        if !cc.removed.iter().any(|l| idx.still_there(r, wt, l)) {
+            continue;
+        }
+        for a in cc.notified.iter().filter(|a| live(s, a)) {
+            let (waits, problem) = (s.undelivered(a, &cc.key(r)).is_some(), s.open_conflict_by_key(&format!("dep:{r}:{a}")).filter(|c| c.agents.first() == cc.agent.as_ref()));
+            if !waits && problem.is_none() {
+                continue;
+            }
+            let (removed, added) = news_to(s, idx, r, cc, a, None);
+            let asks = crate::contracts::asks(&removed, &added, &cc.exports);
+            let dep = problem.and_then(|c| c.resources.get(1));
+            let asks = match dep.filter(|d| *d != r) {
+                Some(dep) => asked_of(s, idx, r, dep, "imports", a, asks, &cc.exports),
+                None => asks,
+            };
+            if asks.is_empty() {
+                out.extend(waits.then(|| notify(a, "withdrawn", "info", String::new(), vec![], cc.key(r))));
+                out.extend(problem.map(|c| Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: format!("what went from {} is where its users find it again", short(r)) }));
             }
         }
     }

@@ -4,7 +4,7 @@
 
 use crate::analyze::{exported_name, withheld, FileInfo};
 use crate::contracts::{mount, route_path, type_of};
-use crate::imports::{module_name, package_of};
+use crate::imports::{module_name, package_of, same_place};
 use crate::syntax::join_route;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -421,6 +421,21 @@ impl Index {
         let (Some(f), Some(name)) = (self.get(res, wt), exported_name(line)) else { return false };
         let there = |p: &str| self.get(&file_res(repo_of(res), p), wt).is_some_and(|t| t.exports.contains(line));
         f.passes.iter().any(|(p, passes)| taken_from(passes, &[name.to_string()].into()).contains(name) && there(p))
+    }
+
+    /// Whether what this line of the surface of `res` said is where it was for whoever uses it, though
+    /// the worktree `wt` has another surface there: `res` hands it on, another file of its Go package has
+    /// it, another file serves the route, or the file that took its place (`user.ts`, now
+    /// `user/index.ts`) has it.
+    pub fn still_there(&self, res: &str, wt: &str, line: &str) -> bool {
+        let has = |r: &str, line: &str| r != res && self.get(r, wt).is_some_and(|f| f.exports.contains(line));
+        if let Some(path) = route_path(line) {
+            return self.served_elsewhere(res, wt, line, path);
+        }
+        let package = package_of(path_of(res)).map(|p| file_res(repo_of(res), &p));
+        self.hands_on(res, wt, line)
+            || package.is_some_and(|p| self.packages.of(&p).any(|r| has(r, line)))
+            || self.get(res, wt).is_none() && same_place(path_of(res)).iter().any(|p| has(&file_res(repo_of(res), p), line))
     }
 
     /// Whether a text that `has` names uses the name `n` of `res`, maybe under the one a file that

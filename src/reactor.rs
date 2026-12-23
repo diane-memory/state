@@ -303,6 +303,7 @@ fn wt_name(p: &str) -> String {
 fn touched(s: &State, idx: &Index, now: Ms, agent: &String, resource: &String, action: &str, file: Option<&FileVer>, worktree: Option<&str>, out: &mut Vec<Body>) {
     if action != "read" {
         caught_up(s, idx, resource, worktree, out);
+        api_news::moved_here(s, idx, resource, worktree, out);
         if action == "write" {
             same_migration(s, now, agent, resource, out);
         }

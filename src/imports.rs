@@ -710,6 +710,22 @@ pub fn module_name(path: &str) -> &str {
     if matches!(last, "index" | "__init__" | "mod") { parts.next().unwrap_or(last) } else { last }
 }
 
+/// The other files that an import of this one may lead to, when it goes: `user.ts` → `user.tsx`,
+/// `user/index.ts`; `user.py` → `user/__init__.py`; `user.rs` → `user/mod.rs`.
+pub fn same_place(path: &str) -> Vec<String> {
+    const JS: &[&str] = &["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs", "d.ts"];
+    let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
+    let (name, ext) = file.split_once('.').unwrap_or((file, ""));
+    let (exts, inside) = match ext {
+        "py" => (&["py"][..], "__init__"),
+        "rs" => (&["rs"][..], "mod"),
+        _ if JS.contains(&ext) => (JS, "index"),
+        _ => return vec![],
+    };
+    let module = if name == inside { folder.to_string() } else { join_rel(folder, name) };
+    exts.iter().flat_map(|e| [format!("{module}.{e}"), format!("{module}/{inside}.{e}")]).filter(|p| p != path).collect()
+}
+
 /// What stands for the package of a Go file among imports: its folder, with a slash at the end.
 /// Tests offer others nothing.
 pub fn package_of(path: &str) -> Option<String> {
