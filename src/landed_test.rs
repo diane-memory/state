@@ -189,4 +189,10 @@ fn a_file_that_is_already_there_is_told_at_once() {
     let there = crate::landed::landed(&f.engine, &me, &[file("web/src/day.ts")], None);
     assert!(there.news.len() == 1 && there.news[0].contains("days start at six") && there.news[0].contains("on u in the copy of"), "{:?}", there.news);
     assert!(crate::landed::landed(&f.engine, &me, &[file("web/src/other.ts")], None).news.is_empty());
+    // and whether its author is still there to change it
+    assert!(!there.news[0].contains("session is over"), "{:?}", there.news);
+    let by = f.engine.read(|s| s.worktrees.values().find(|w| w.branch == "u").and_then(|w| w.agent.clone())).unwrap();
+    f.engine.commit(&by, None, vec![crate::model::Body::AgentState { agent: by.clone(), status: "ended".into() }]).unwrap();
+    let there = crate::landed::landed(&f.engine, &me, &[file("web/src/day.ts")], None);
+    assert!(there.news[0].contains(", whose session is over"), "{:?}", there.news);
 }
