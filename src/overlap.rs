@@ -231,8 +231,7 @@ pub fn unfinished_by_others(s: &State, agent: &str, place: &str, now: Ms) -> Vec
         let open: Vec<(&String, Ms)> = touched.iter().filter(|(_, t)| t.worktree.as_deref() == Some(place) && t.last_write >= since).map(|(a, t)| (a, t.last_write)).collect();
         let mine = open.iter().any(|(a, _)| s.same_family(a, agent));
         if let Some((who, at)) = open.into_iter().filter(|(a, _)| !s.same_family(a, agent)).max_by_key(|(_, at)| *at) {
-            let gone = s.agents.get(who).map(|a| a.status == "ended").unwrap_or(true);
-            out.push((path.to_string(), format!("{}{}", s.agent_label(who), if gone { ", session ended" } else { "" }), at, mine));
+            out.push((path.to_string(), format!("{}{}", s.agent_label(who), if s.session_open(who) { "" } else { ", session ended" }), at, mine));
         }
     }
     out.sort_by_key(|x| std::cmp::Reverse(x.2));

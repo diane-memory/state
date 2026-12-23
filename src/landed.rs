@@ -61,7 +61,7 @@ fn copies(engine: &Engine, me: &str) -> Option<(Worktree, Vec<Copy>)> {
 
 /// Whose copy it is, and whether anybody will still change it there.
 fn owner(s: &State, a: &str) -> String {
-    let over = s.agents.get(a).is_some_and(|x| x.status == "ended");
+    let over = s.session_over(a);
     format!("{}{}", s.agent_label(a), if over { ", whose session is over" } else { "" })
 }
 

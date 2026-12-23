@@ -53,7 +53,7 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     }
     // an agent the cloud has not heard of yet: its registration goes first
     if let Some(a) = ps(&q, "agent") {
-        if !engine.read(|s| s.agents.get(a).is_some_and(|x| x.status != "ended")) {
+        if !engine.read(|s| s.session_open(a)) {
             f.settle(Duration::from_secs(2));
         }
     }
@@ -359,7 +359,7 @@ fn tell(engine: &Engine, p: &Value) -> R {
         several => format!("{} agents: {}", several.len(), several.iter().flatten().map(|a| s.agent_label(a)).collect::<Vec<_>>().join(", ")),
     });
     // one agent, asked by another: the sender may have nothing to do until it answers
-    let answers = !is_operator(&actor) && matches!(&to[..], [Some(one)] if !is_operator(one) && engine.read(|s| s.agents.get(one).is_some_and(|a| a.status != "ended")));
+    let answers = !is_operator(&actor) && matches!(&to[..], [Some(one)] if !is_operator(one) && engine.read(|s| s.session_open(one)));
     let bodies = to.into_iter().map(|to| Body::Note { from: from.clone(), to, text: text.clone() }).collect();
     engine.commit(&actor, None, bodies)?;
     let wait = if answers { " If you can only wait for its answer or its push: state_sync with wait_s=300 returns when it is there (a sleep does not)." } else { "" };

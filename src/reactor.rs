@@ -61,7 +61,7 @@ pub fn diverged(wt: &Worktree) -> String {
 
 pub(crate) fn live(s: &State, agent: &str) -> bool {
     // humans and supervisors are not sessions, but their locks and messages are always current
-    is_operator(agent) || s.agents.get(agent).map(|a| a.status != "ended").unwrap_or(false)
+    is_operator(agent) || s.session_open(agent)
 }
 
 pub fn is_operator(id: &str) -> bool {
@@ -85,11 +85,6 @@ fn private_file(s: &State, res: &str) -> bool {
         }
     }
     seen
-}
-
-/// A session and its own subagents share a working copy and a task: never a conflict.
-fn same_family(s: &State, a: &str, b: &str) -> bool {
-    s.same_family(a, b)
 }
 
 pub(crate) fn branch_of(s: &State, wt: Option<&str>) -> String {
@@ -403,7 +398,7 @@ fn overlapping(s: &State, now: Ms, agent: &String, resource: &String, file: Opti
 fn locked_by_another(s: &State, agent: &String, resource: &String, out: &mut Vec<Body>) {
     let me = s.agent_label(agent);
     for c in s.claims.values() {
-        if c.agent == *agent || same_family(s, agent, &c.agent) || !crate::model::lock_binds(c, resource) || !lock_covers(&c.resource, resource) || !live(s, &c.agent) {
+        if c.agent == *agent || s.same_family(agent, &c.agent) || !crate::model::lock_binds(c, resource) || !lock_covers(&c.resource, resource) || !live(s, &c.agent) {
             continue;
         }
         let key = format!("claim:{}:{agent}", c.id);
@@ -467,7 +462,7 @@ fn noted(s: &State, now: Ms, m: &Memory, out: &mut Vec<Body>) {
     let mut told: BTreeMap<String, &str> = BTreeMap::new();
     for a in &m.anchors {
         for who in agents_on(s, &a.resource, now - OVERLAP_WINDOW, now).into_keys() {
-            if !is_operator(&who) && !same_family(s, by, &who) {
+            if !is_operator(&who) && !s.same_family(by, &who) {
                 told.entry(who).or_insert(&a.resource);
             }
         }
@@ -491,7 +486,7 @@ fn claimed(s: &State, now: Ms, claim: &Claim, out: &mut Vec<Body>) {
             continue;
         }
         if !locks && !crate::model::locks(o) {
-            if !same_family(s, &o.agent, &claim.agent) && told.insert(o.agent.clone()) {
+            if !s.same_family(&o.agent, &claim.agent) && told.insert(o.agent.clone()) {
                 let text = format!("{me} works on {} too{}.", short(&claim.resource), because(&claim.reason));
                 if !heard(&o.agent, &text) {
                     out.push(notify(&o.agent, "claimed", "info", text, vec![claim.id.clone()], format!("claimed:{}", claim.id)));
@@ -549,7 +544,7 @@ fn planned(s: &State, idx: &Index, now: Ms, agent: &str, text: &str, resources: 
         let mut on: [(&str, Vec<String>); 3] = [("editing it", vec![]), (&claimed_it, vec![]), ("plan to change it", vec![])];
         // (who only read it is no reason to hold back, and has none)
         for (other, how) in changers_on(s, r, now - OVERLAP_WINDOW, now) {
-            if other == *agent || same_family(s, agent, &other) || private_file(s, r) {
+            if other == *agent || s.same_family(agent, &other) || private_file(s, r) {
                 continue;
             }
             let you = match how {

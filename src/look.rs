@@ -72,7 +72,7 @@ fn file(engine: &Engine, me: &str, res: &str) -> String {
         if by.is_empty() {
             out.push("- no agent changed it that State knows of.".into());
         }
-        let on: Vec<String> = changers_on(s, res, now - OVERLAP_WINDOW, now).into_iter().filter(|(a, _)| a != me && s.agents.get(a).is_some_and(|a| a.status != "ended")).map(|(a, how)| format!("{} ({how})", s.agent_label(&a))).collect();
+        let on: Vec<String> = changers_on(s, res, now - OVERLAP_WINDOW, now).into_iter().filter(|(a, _)| a != me && s.session_open(a)).map(|(a, how)| format!("{} ({how})", s.agent_label(&a))).collect();
         out.push(if on.is_empty() { "Nobody else is on it now.".into() } else { format!("On it now: {}.", first(&on, ROWS, ", ")) });
         // (first those somebody works on: of a file that many use, they are what the asker is after)
         let list = |d: std::collections::BTreeSet<crate::index::Dependent>| {
@@ -98,7 +98,7 @@ fn file(engine: &Engine, me: &str, res: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 fn change(s: &State, idx: &crate::index::Index, now: Ms, me: &str, mine: Option<&String>, a: &str, at: Ms, res: &str) -> String {
     let who = if a == me { "you".to_string() } else { s.agent_label(a) };
-    let gone = if s.agents.get(a).is_some_and(|a| a.status == "ended") { ", has finished" } else { "" };
+    let gone = if s.session_over(a) { ", has finished" } else { "" };
     let theirs = folder(s, a, res).and_then(|w| s.worktrees.get(w));
     let on = theirs.map(|w| format!(" on {}", name(&w.branch, 100))).unwrap_or_default();
     let version = |w: &str| idx.get(res, w).map(|f| &f.hash);
