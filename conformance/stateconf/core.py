@@ -4,7 +4,6 @@ Everything goes over HTTP. Nothing here knows how a server is built: what a chec
 the outside (a restart command, a file system the server can see) is a runner option.
 """
 import json
-import os
 import random
 import string
 import threading
@@ -112,11 +111,6 @@ def base36(n):
             return s
 
 
-def covers(p, r):
-    """[RES-1]"""
-    return r.startswith(p[:-1]) if p.endswith("*") else p == r
-
-
 def overlap(a, b):
     """[RES-2], closed form."""
     pa, pb = a.endswith("*"), b.endswith("*")
@@ -127,9 +121,6 @@ def overlap(a, b):
     if pb and not pa:
         return a.startswith(b[:-1])
     return a[:-1].startswith(b[:-1]) or b[:-1].startswith(a[:-1])
-
-
-SERIAL_HINT = "Serial resources: any scheme but file:, migrations, lockfiles, generated, binary"
 
 
 # ------------------------------------------------------------------ the server under test
@@ -411,10 +402,6 @@ def wait_for(cond, seconds, step=0.25):
 
 def now_ms():
     return int(time.time() * 1000)
-
-
-def env_flag(name):
-    return os.environ.get(name, "") not in ("", "0")
 
 
 def quote(s):
