@@ -913,3 +913,39 @@ fn a_daemon_with_an_upstream_from_its_environment_is_left_running() {
     assert!(rc == 0 && health(&h)["pid"] == pid, "restarted, with nothing changed: {out}{err}");
     assert!(!status.contains("STILL SHARES"), "{status}");
 }
+
+/// A daemon in a container whose home has the same path as this one has another folder, and one that
+/// sees this folder under another path has this one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_in_a_container_is_known_by_the_folder_not_by_its_path() {
+    let h = Home::new("container");
+    std::fs::create_dir_all(h.dir.join(".state")).unwrap();
+    std::fs::create_dir_all(h.dir.join("inside")).unwrap();
+    let port = Home::new("container-port").port;
+    let start = |script: &str| {
+        let mut c = Command::new("unshare");
+        c.args(["-rm", "sh", "-c", script, env!("CARGO_BIN_EXE_state")]).env_clear().env("HOME", &h.dir).env("PATH", "/usr/bin:/bin").env("STATE_ADDR", format!("127.0.0.1:{port}"));
+        c.stderr(std::process::Stdio::null()).spawn().unwrap()
+    };
+    let there = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    if !Command::new("unshare").args(["-rm", "true"]).status().is_ok_and(|s| s.success()) {
+        return; // not allowed here
+    }
+    let mut other = start("mount -t tmpfs none \"$HOME/.state\" && exec \"$0\" serve");
+    wait_for(there);
+    // (left by a daemon that crashed)
+    h.write(".state/state.db-shm", "");
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(rc == 0 && health(&h)["pid"].is_u64(), "{out}{err}");
+    assert_eq!(h.run(&["down"]).0, 0);
+    let mut same = start("mount --bind \"$HOME/.state\" \"$HOME/inside\" && STATE_DIR=\"$HOME/inside\" exec \"$0\" serve");
+    wait_for(there);
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    let two = !health(&h).is_null();
+    let _ = same.kill();
+    let _ = same.wait();
+    assert!(rc == 1 && !two && err.contains(&format!("pid {}", same.id())), "two daemons write one log: {out}{err}");
+}

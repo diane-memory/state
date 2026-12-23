@@ -52,7 +52,7 @@ impl Health {
         self.0["build"] == json!(build())
     }
 
-    /// Whether it runs with the connections saved in config.json now: it reads them once, when it starts.
+    /// Whether config.json is still what it was when this daemon started: it reads it once.
     pub fn has_connections(&self, cfg: &crate::hub::Config) -> bool {
         self.0["connections"] == json!(cfg.mark())
     }
@@ -121,15 +121,20 @@ pub fn find() -> (Found, bool) {
 
 /// The process that has this folder's log open: its daemon, of any version and on any address.
 pub fn holder() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
     let file = std::fs::canonicalize(crate::data_dir().join("state.db-shm")).ok()?;
     let Ok(all) = std::fs::read_dir("/proc") else {
-        // macOS
-        let open = Command::new("/usr/sbin/lsof").arg("-t").arg(&file).output().ok()?.stdout;
-        return String::from_utf8_lossy(&open).lines().next()?.parse().ok();
+        // macOS (a database browser may have it open too)
+        let said = |c: &mut Command| c.output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        let serves = |pid: &u32| said(Command::new("ps").args(["-ww", "-o", "args=", "-p", &pid.to_string()])).split_whitespace().any(|arg| arg == "serve");
+        return said(Command::new("/usr/sbin/lsof").arg("-t").arg(&file)).lines().filter_map(|l| l.parse().ok()).find(serves);
     };
+    // (the file itself: in a container the same path may be another file, and this one have another path)
+    let id = |f: &Path| std::fs::metadata(f).ok().map(|m| (m.dev(), m.ino()));
+    let this = id(&file)?;
     // (/proc/locks would name it at once, but on a busy machine a look at it can miss a line)
     let serves = |pid: &u32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c.split(|b| *b == 0).any(|arg| arg == b"serve"));
-    let has_it = |pid: &u32| std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|f| f == file)));
+    let has_it = |pid: &u32| std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|f| f.ends_with("state.db-shm")) && id(&fd.path()) == Some(this)));
     all.flatten().filter_map(|p| p.file_name().to_str()?.parse().ok()).find(|pid| serves(pid) && has_it(pid))
 }
 
