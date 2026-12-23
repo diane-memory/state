@@ -784,3 +784,13 @@ fn the_operator_server_finds_a_data_folder_of_its_own() {
     let registered = h.read("asked").lines().any(|l| l.contains("state-operator") && l.contains("my-data"));
     assert!(registered || out.contains("STATE_DIR") || answer.contains("Frozen"), "{answer}");
 }
+
+/// `state cloud revoke WS ID|NAME`: "ci" and "mac" are names.
+#[test]
+fn a_short_token_name_is_a_name() {
+    let h = Home::new("short-name");
+    assert_eq!(h.run(&["cloud", "init", "team"]).0, 0);
+    assert_eq!(h.run(&["cloud", "token", "team", "ci"]).0, 0);
+    let (rc, out, err) = h.run(&["cloud", "revoke", "team", "ci"]);
+    assert!(rc == 0 && out.contains("revoked 1 token"), "{out}{err}");
+}
