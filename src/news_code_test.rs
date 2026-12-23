@@ -106,3 +106,19 @@ fn an_attribute_of_a_python_class_needs_no_annotation() {
     }
     assert!(deaf.is_empty(), "a rename nobody heard of: {deaf:?}");
 }
+
+/// `from app.config import settings`: what others import is offered, however it is spelled.
+#[test]
+fn a_python_module_offers_the_names_it_sets() {
+    let cases = [("settings = Settings()", "config = Settings()", "settings"), ("UserId = NewType('UserId', int)", "Id = NewType('Id', int)", "UserId"), ("celery_app = Celery('shop')", "worker = Celery('shop')", "celery_app"), ("LIMIT = 10", "MOST = 10", "LIMIT")];
+    let mut deaf = vec![];
+    for (i, (old, new, name)) in cases.iter().enumerate() {
+        let module = |line: &str| format!("class Settings:\n    pass\n\n{line}\n");
+        let page = format!("from shop.config import {name}\nprint({name})\n");
+        let files = [("shop/__init__.py", ""), ("shop/config.py", &module(old)), ("shop/page.py", page.as_str())];
+        if news(&format!("top-{i}"), &files, "shop/page.py", &[("shop/config.py", &module(new))]).is_empty() {
+            deaf.push(name);
+        }
+    }
+    assert!(deaf.is_empty(), "gone, and nobody heard: {deaf:?}");
+}
