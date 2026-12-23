@@ -836,3 +836,100 @@ fn a_file_the_human_freezes_from_its_folder_is_frozen_on_a_connected_machine() {
         assert_eq!(frozen, task);
     }
 }
+
+/// Another clone of the team's shop, as each machine has one.
+fn clone_of_shop(name: &str) -> String {
+    let r = repo(tmp(name));
+    assert!(std::process::Command::new("git").args(["-C", &r, "remote", "add", "origin", "https://git.example/team/shop.git"]).status().unwrap().success());
+    r
+}
+
+/// An agent writes a file, and its hook says so.
+fn edit(e: &Arc<Engine>, who: &str, dir: &str, rel: &str, text: &str) {
+    let path = PathBuf::from(dir).join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    hook_of(e, who, dir, "PostToolUse", json!({"tool_name": "Edit", "tool_use_id": format!("{who}{rel}{}", text.len()), "tool_input": {"file_path": path}}));
+}
+
+/// The server at `url`, behind a line that can be led to another one: the server started again.
+fn line_to(url: &str, token: &str) -> (String, Arc<Mutex<String>>) {
+    let at = Arc::new(Mutex::new(url.to_string()));
+    let (to, token) = (at.clone(), token.to_string());
+    let line = stub(move |path, body| {
+        let url = to.lock().unwrap().clone();
+        match ureq::post(&format!("{url}{path}")).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").send_json(body) {
+            Ok(r) => (200, r.into_string().unwrap()),
+            Err(ureq::Error::Status(c, r)) => (c, r.into_string().unwrap()),
+            Err(_) => (502, String::new()),
+        }
+    });
+    (line, at)
+}
+
+/// `c` on a port of its own.
+fn serve(c: Arc<crate::cloud::Cloud>) -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/w/team", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(async move { axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), crate::cloud_api::router(c)).await.unwrap() });
+    });
+    url
+}
+
+/// An edge whose server can be started again: (its engine, its link, where the line leads).
+fn edge_on_a_line(url: &str, c: &crate::cloud::Cloud, name: &str) -> (Arc<Engine>, Arc<Follower>, Arc<Mutex<String>>) {
+    let token = c.accounts.lock().unwrap().create_token("team", name, "operator").unwrap();
+    let (line, at) = line_to(url, &token);
+    let (e, f) = (Engine::open_edge(&tmp(name), name).unwrap(), Follower::new(&line, "t", name));
+    *e.follower.lock().unwrap() = Some(f.clone());
+    let (f1, e1, f2, e2) = (f.clone(), e.clone(), f.clone(), e.clone());
+    std::thread::spawn(move || f1.uplink(e1));
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        f2.downlink(e2, rt.handle().clone());
+    });
+    (e, f, at)
+}
+
+/// A server, the data of which `again` opens a second time.
+fn cloud_in(dir: &std::path::Path) -> Arc<crate::cloud::Cloud> {
+    let c = crate::cloud::Cloud::open(dir.to_path_buf()).unwrap();
+    let _ = c.accounts.lock().unwrap().create_workspace("team");
+    c
+}
+
+/// A server that was started again (a new version, a new machine) knows no file any more. The edges
+/// have to send what they know of theirs, also those where nobody edits just then: else a change of an
+/// API is told to none of those who use it on other machines.
+#[test]
+fn a_server_started_again_still_knows_who_uses_a_file() {
+    let dir = tmp("again-data");
+    let c = cloud_in(&dir);
+    let url = serve(c.clone());
+    let ((a, fa, la), (b, fb, lb)) = (edge_on_a_line(&url, &c, "laptop"), edge_on_a_line(&url, &c, "desk"));
+    let (here, there) = (clone_of_shop("again-a"), clone_of_shop("again-b"));
+    edit(&a, "ana", &here, "use.ts", "import { price } from './price';\nexport const twice = 2 * price;\n");
+    edit(&b, "ben", &there, "other.ts", "export const other = 1;\n");
+    until("the team to know both", || fa.queued() + fb.queued() == 0 && b.read(|s| s.touches.keys().any(|r| r.ends_with("use.ts"))));
+    let files = |c: &crate::cloud::Cloud| c.engine("team").unwrap().index.read().unwrap().files.values().map(|m| m.len()).sum::<usize>();
+    until("the index of both copies", || files(&c) == 4);
+    c.shutdown();
+    let again = cloud_in(&dir);
+    let url = serve(again.clone());
+    (*la.lock().unwrap(), *lb.lock().unwrap()) = (url.clone(), url);
+    // both machines are connected again, and Ben goes on
+    until("both to follow the new server", || again.engine("team").unwrap().live.lock().unwrap().edges.len() == 2);
+    std::thread::sleep(Duration::from_secs(5));
+    let known = files(&again);
+    edit(&b, "ben", &there, "price.ts", "export const cents = 1;\n");
+    let ana = crate::sessions::agent_id("claude", "ana");
+    let told = || again.engine("team").unwrap().read(|s| s.notifications.values().any(|n| n.agent == ana && n.kind == "contract_changed"));
+    let t = Instant::now();
+    while !told() && t.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(told(), "ana, whose use.ts imports the price that ben took away, heard nothing; of 4 files the server knew {known} when he did");
+}
