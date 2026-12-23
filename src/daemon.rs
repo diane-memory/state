@@ -158,6 +158,14 @@ fn service_file() -> Option<PathBuf> {
     }
 }
 
+/// The data folder, if it is not the usual one.
+pub fn own_dir() -> Option<String> {
+    let data = crate::data_dir();
+    let _ = std::fs::create_dir_all(&data);
+    let whole = |d: PathBuf| std::fs::canonicalize(&d).unwrap_or(d);
+    Some(whole(data)).filter(|d| *d != whole(address::usual_dir())).map(|d| d.to_string_lossy().to_string())
+}
+
 /// Where a service looks for programs: first where this shell finds the agents' CLIs and what they
 /// run on (a wake starts them, and `nvm` and its like put them in folders of their own).
 fn service_path(shell: &str, home: &str) -> String {
@@ -194,7 +202,7 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     let mut env = vec![("PATH", service_path(&std::env::var("PATH").unwrap_or_default(), &std::env::var("HOME").unwrap_or_default())), ("STATE_STARTED_BY", "service".to_string())];
     // a service sees neither this shell's environment (the address is in the data folder) nor its folder
-    env.extend(std::env::var("STATE_DIR").ok().map(|d| ("STATE_DIR", std::fs::canonicalize(&d).map(|p| p.to_string_lossy().to_string()).unwrap_or(d))));
+    env.extend(own_dir().map(|d| ("STATE_DIR", d)));
     let was_service = now.as_ref().is_some_and(|h| h.started_by() == "service");
     if let Some(f) = service_file().filter(|_| service) {
         let started = if cfg!(target_os = "macos") { launchd(&f, &env, &log, now.is_some(), restart).map(Some) } else { systemd(&f, &env, was_service, restart) };

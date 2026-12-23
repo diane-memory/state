@@ -3,8 +3,20 @@
 
 use std::path::PathBuf;
 
+/// The data folder: `STATE_DIR`, else the one the last `state up` was given, else `~/.state`.
+/// (Agents and other shells do not have that shell's environment.)
 pub fn data_dir() -> PathBuf {
-    std::env::var("STATE_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".state"))
+    let given = std::env::var("STATE_DIR").ok().and_then(set);
+    given.or_else(|| std::fs::read_to_string(dir_file()).ok().and_then(set)).map(PathBuf::from).unwrap_or_else(usual_dir)
+}
+
+pub fn usual_dir() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".state")
+}
+
+/// Remembers a data folder that is not the usual one.
+pub fn dir_file() -> PathBuf {
+    usual_dir().join("dir")
 }
 
 /// Remembers an address that is not the usual one. Agents do not have the environment `state up`

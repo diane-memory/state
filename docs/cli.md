@@ -24,7 +24,7 @@ alone, and `state up` says that this agent has no hooks.
 
 If another program holds the port, it says so and changes nothing. `STATE_ADDR=127.0.0.1:7788 state
 up` picks another address and remembers it (`~/.state/addr`), so hooks, MCP servers and later
-commands find it. A daemon that runs on the old address moves: a data folder has one daemon. After an upgrade, `state up` restarts the daemon with the new build.
+commands find it. A daemon that runs on the old address moves: a data folder has one daemon. `STATE_DIR=/data/state state up` picks another data folder, and is remembered in the same way (`~/.state/dir`). After an upgrade, `state up` restarts the daemon with the new build.
 
 ### `state status`
 

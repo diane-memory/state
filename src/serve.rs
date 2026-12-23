@@ -27,6 +27,10 @@ async fn listen(addr: &str) -> TcpListener {
 /// `state serve [--local | --upstream URL --token T]`
 pub fn local(cfg: hub::Config) {
     let dir = data_dir();
+    // it stays with this folder, and the agents it wakes find it, whatever a later `state up` is given
+    let _ = std::fs::create_dir_all(&dir);
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    std::env::set_var("STATE_DIR", &dir);
     // the log has one writer
     if let Some(pid) = daemon::holder() {
         fail(format!("a State daemon (pid {pid}) runs with {} already: `state status`", dir.display()))
@@ -159,7 +163,7 @@ fn open_space(url: &str, conn: &hub::Conn, handle: &tokio::runtime::Handle) -> O
 
 /// `state serve --cloud`
 pub fn cloud() {
-    let dir = data_dir();
+    let dir = crate::server_dir();
     // the test login must never reach a public server
     let public = std::env::var("STATE_PUBLIC_URL").is_ok_and(|u| !u.contains("://localhost") && !u.contains("://127.0.0.1"));
     if public && std::env::var("STATE_DEV_LOGIN").is_ok_and(|v| v == "1") {

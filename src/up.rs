@@ -11,6 +11,7 @@ use crate::usage::fail;
 use crate::wiring::{self, merge_mcp, wire_hooks, Plan, Wired};
 use crate::{address, client, connect};
 use serde_json::{json, Value};
+use std::path::Path;
 
 struct Opts {
     url: Option<String>,
@@ -63,10 +64,11 @@ fn parse(args: &[String]) -> Opts {
     Opts { url, local: has("--local"), service: !has("--no-service"), dry: has("--dry-run"), operator: !has("--no-operator"), all: has("--all") }
 }
 
-fn remember_address(a: Option<String>) {
-    let _ = match a {
-        Some(a) => std::fs::create_dir_all(crate::data_dir()).and_then(|_| std::fs::write(address::file(), a)),
-        None => std::fs::remove_file(address::file()),
+/// For the shells and agents that do not see this one's `STATE_ADDR` and `STATE_DIR`.
+fn remember(file: &Path, what: Option<String>) {
+    let _ = match what {
+        Some(w) => file.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(file, w)),
+        None => std::fs::remove_file(file),
     };
 }
 
@@ -191,10 +193,12 @@ fn share(o: &Opts, before: &Config, cwd: &str) {
 
 /// How it runs now, in words.
 fn start(service: bool, now: Option<Health>, restart: bool) -> String {
-    let was = std::fs::read_to_string(address::file()).ok();
-    remember_address(Some(address::listen()).filter(|a| a != "127.0.0.1:7777"));
+    let files = [address::file(), address::dir_file()];
+    let was = files.clone().map(|f| std::fs::read_to_string(f).ok());
+    remember(&files[0], Some(address::listen()).filter(|a| a != "127.0.0.1:7777"));
+    remember(&files[1], daemon::own_dir());
     daemon::start(service, now, restart).unwrap_or_else(|e| {
-        remember_address(was);
+        files.iter().zip(was).for_each(|(f, w)| remember(f, w));
         fail(format!("could not start the daemon: {e}"))
     })
 }

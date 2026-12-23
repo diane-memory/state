@@ -797,8 +797,8 @@ fn up_dry_run_says_where_a_shared_repository_goes() {
 }
 
 /// `STATE_DIR=… state up`: Claude Code starts the servers `state up` registered from a desktop or
-/// another shell, without that variable. They find the folder all the same (its operator key, its
-/// `addr`), or `state up` says what is missing. (`STATE_ADDR` stands for the usual port here.)
+/// another shell, without that variable. They find the folder all the same: its operator key, its
+/// `addr`. (`STATE_ADDR` stands for the usual port here.)
 #[test]
 fn the_operator_server_finds_a_data_folder_of_its_own() {
     let h = Home::new("own-folder");
@@ -813,9 +813,16 @@ fn the_operator_server_finds_a_data_folder_of_its_own() {
     }
     drop(to);
     let (_, answer, _) = said(mcp.wait_with_output().unwrap());
-    let _ = said(h.cmd(&["down"]).env("STATE_DIR", &data).output().unwrap());
-    let registered = h.read("asked").lines().any(|l| l.contains("state-operator") && l.contains("my-data"));
-    assert!(registered || out.contains("STATE_DIR") || answer.contains("Frozen"), "{answer}");
+    let (rc, status, _) = h.run(&["status"]);
+    // a server for others on the same machine keeps the folder it had
+    let _ = h.run(&["cloud", "init", "team"]);
+    let (_, down, _) = h.run(&["down"]);
+    assert!(answer.contains("Frozen"), "{answer}");
+    assert!(rc == 0 && status.contains("my-data") && down.contains("The daemon is stopped."), "{status}{down}");
+    assert!(h.dir.join(".state/accounts.db").exists() && !h.dir.join(".state/state.db").exists());
+    // back to the usual one
+    let usual = |h: &Home| said(h.cmd(&["up", "--no-service"]).env("STATE_DIR", h.dir.join(".state")).output().unwrap());
+    assert!(usual(&h).0 == 0 && h.dir.join(".state/state.db").exists() && !h.dir.join(".state/dir").exists());
 }
 
 /// `state cloud revoke WS ID|NAME`: "ci" and "mac" are names.
