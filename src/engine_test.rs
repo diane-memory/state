@@ -542,3 +542,19 @@ fn a_damaged_page_costs_what_was_on_it() {
     assert!(e.skipped > 0, "{} of 300 tasks are gone and State counts {} events it could not read", 300 - left.len(), e.skipped);
     assert!(left.contains(&"task 299.".into()), "every task after the bad page is gone: {} are left", left.len());
 }
+
+/// A snapshot only saves time: with a damaged one, State starts from an older one or from the log.
+#[test]
+fn a_damaged_snapshot_does_not_keep_state_from_starting() {
+    let d = Dir::new("snapshot");
+    let e = d.engine();
+    e.commit("claude-1", None, (0..300).map(seen).collect()).unwrap();
+    e.snapshot_now();
+    let whole = json(&e);
+    drop(e);
+    // (a page in the middle of its text)
+    damage(&d, |p| holds(p, "\"last_seen\"") && holds(p, "\"first_seen\"") && !holds(p, "\"version\""));
+    let e = Engine::open(&d.0).map_err(|e| e.to_string());
+    assert_eq!(e.as_ref().err(), None, "State does not start");
+    assert!(json(&e.unwrap()) == whole);
+}
