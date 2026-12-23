@@ -2247,3 +2247,25 @@ fn a_second_deadlock_is_told_like_the_first() {
     let open = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open").map(|c| c.title.clone()).collect::<Vec<_>>());
     assert!(open.is_empty(), "nobody holds a lock any more: {open:?}");
 }
+
+/// The holder of a lock that somebody waits for is told that it "is no longer renewed and frees itself
+/// in about 14 min". So it does, also when the one who waits works on something else meanwhile and
+/// does not ask again.
+#[test]
+fn a_waited_for_lock_frees_itself_when_it_was_said_to() {
+    use crate::model::{now_ms, Body, Claim};
+    let f = fixture("waited");
+    let e = &f.engine;
+    let id = |kind: &str| crate::sessions::agent_id(kind, &format!("s-{kind}"));
+    // claimed twelve minutes ago for the usual fifteen; codex was refused a minute later
+    let min = |n: i64| now_ms() + n * 60_000;
+    e.commit(&id("claude"), None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: id("claude"), resource: "db:test".into(), mode: "exclusive".into(), reason: "x".into(), created: min(-12), expires: min(3), lease_ms: 15 * 60_000, waiters: Default::default() } }]).unwrap();
+    {
+        let claims = &mut e.inner.lock().unwrap().state.claims;
+        let c = claims.keys().next().unwrap().clone();
+        claims.wait(&c, &id("codex"), min(-11));
+    }
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r1", "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.a)}}));
+    let left = e.read(|s| s.claims.values().next().unwrap().expires) - now_ms();
+    assert!(left <= 3 * 60_000, "it had 3 minutes left and somebody waits for it: now it has {}", left / 60_000);
+}
