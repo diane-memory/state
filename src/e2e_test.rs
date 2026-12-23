@@ -2311,3 +2311,25 @@ fn two_locks_on_one_thing_are_no_problem_once_both_are_gone() {
     let left: Vec<String> = crate::attention::queue(e).iter().map(|x| x["title"].to_string()).collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// A name with a slash behind it, or one that is a folder on another branch, is still the file it is
+/// in the caller's own copy: a claim or a freeze on it holds that file.
+#[test]
+fn a_file_is_no_folder_for_a_slash_or_for_another_branch() {
+    let f = fixture("file-or-folder");
+    let e = &f.engine;
+    std::fs::write(format!("{}/web/package-lock.json", f.a), "{}").unwrap();
+    std::fs::write(format!("{}/deploy", f.a), "#!/bin/sh\n").unwrap();
+    std::fs::create_dir_all(format!("{}/deploy", f.u)).unwrap();
+    let mut wrong = vec![];
+    for (who, named, file) in [("claude", "web/package-lock.json/", "web/package-lock.json"), ("claude", "deploy", "deploy"), ("claude", "deploy/", "deploy"), ("human", "web/package-lock.json/", "web/package-lock.json"), ("human", "deploy", "deploy")] {
+        let p = json!({"kind": who, "cwd": f.a, "resources": [named], "reason": "release", "others": who == "human"});
+        crate::rpc::call(e, if who == "human" { "lock.freeze" } else { "claim.acquire" }, &p).unwrap();
+        let held = e.read(|s| s.claims.values().map(|c| crate::engine::bare(&c.resource).to_string()).collect::<Vec<_>>());
+        if held != [file] {
+            wrong.push(format!("{who} named {named}: {held:?}"));
+        }
+        assert_eq!(crate::rpc::call(e, "claim.release", &p).unwrap()["released"], 1, "{who}: {named}");
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

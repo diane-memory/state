@@ -76,20 +76,44 @@ fn having(engine: &Engine, folder: &str) -> BTreeSet<String> {
     known_files(engine, |all| all.filter_map(inside).collect())
 }
 
-/// The folders on this machine's disk where the files of `repo` lie.
-fn copies(engine: &Engine, agent: &str, cwd: &str, repo: &str) -> BTreeSet<PathBuf> {
+/// The folders on this machine's disk where the files of `repo` lie: the caller's own, if it stands
+/// in one, and all of them.
+fn copies(engine: &Engine, agent: &str, cwd: &str, repo: &str) -> (Option<PathBuf>, BTreeSet<PathBuf>) {
     if engine.remote {
-        return BTreeSet::new();
+        return Default::default();
     }
     // (a caller met in this call is not in the state yet, nor is a folder nobody has scanned)
     let staged = engine.staged_place(agent).filter(|(r, _)| r.as_deref() == Some(repo)).and_then(|(_, wt)| wt);
-    let mut all: BTreeSet<String> = engine.read(|s| {
-        let theirs = s.agents.values().filter(|a| a.repo.as_deref() == Some(repo)).filter_map(|a| a.worktree.as_ref());
+    let stands = Some(cwd).filter(|c| !c.is_empty()).and_then(|c| engine.git_info(c)).filter(|i| i.repo == repo).map(|i| PathBuf::from(i.root));
+    engine.read(|s| {
+        let of = |a: &&crate::model::Agent| a.repo.as_deref() == Some(repo);
+        let here = |w: &String| engine.here(w).then(|| PathBuf::from(engine.real(w)));
+        let own = stands.or_else(|| s.agents.get(agent).filter(of).and_then(|a| a.worktree.as_ref()).or(staged.as_ref()).and_then(here));
+        let theirs = s.agents.values().filter(of).filter_map(|a| a.worktree.as_ref());
         let known = theirs.chain(s.worktrees.values().filter(|w| w.repo == repo).map(|w| &w.path));
-        known.chain(&staged).filter(|w| engine.here(w)).map(|w| engine.real(w)).collect()
-    });
-    all.extend(Some(cwd).filter(|c| !c.is_empty()).and_then(|c| engine.git_info(c)).filter(|i| i.repo == repo).map(|i| i.root));
-    all.into_iter().map(PathBuf::from).collect()
+        let all = known.filter_map(here).chain(own.clone()).collect();
+        (own, all)
+    })
+}
+
+/// Whether `name` is a folder; None: nothing goes by it that this machine knows. What it is in the
+/// caller's own copy counts first: another branch may have a folder where this one has a file.
+fn is_folder(engine: &Engine, agent: &str, cwd: &str, name: &str) -> Option<bool> {
+    let (repo, rel) = in_repo(name)?;
+    let (own, all) = copies(engine, agent, cwd, repo);
+    if let Some(mine) = own.map(|c| c.join(rel)).filter(|p| p.exists()) {
+        return Some(mine.is_dir());
+    }
+    let there: Vec<PathBuf> = all.iter().map(|c| c.join(rel)).filter(|p| p.exists()).collect();
+    if !there.is_empty() {
+        return Some(there.iter().any(|p| p.is_dir()));
+    }
+    let within = format!("{name}/");
+    // (git keeps no empty folder, and a server sees no disk: what is always one goes by its name)
+    if name.ends_with("/migrations") || known_files(engine, |all| all.filter(|k| k.starts_with(&within)).next().is_some()) {
+        return Some(true);
+    }
+    known_files(engine, |all| all.filter(|k| *k == name).next().is_some()).then_some(false)
 }
 
 /// `file:shop/src`: the repository and the path in it.
@@ -99,7 +123,7 @@ fn in_repo(res: &str) -> Option<(&str, &str)> {
 
 /// Only a name that ends in `*` covers more than itself, and nobody claims, freezes or plans to
 /// change a folder's bare name: a folder, however it is written (`x/`, `./x`, `x/**`, or `x` where
-/// that is one), is all that is in it (`x/*`).
+/// that is one), is all that is in it (`x/*`). A file with a slash behind it is that file.
 fn whole(engine: &Engine, agent: &str, cwd: &str, res: String) -> String {
     let Some(path) = res.strip_prefix("file:").filter(|p| !p.is_empty()) else { return res };
     let name = path.trim_end_matches(['*', '/']);
@@ -115,14 +139,12 @@ fn whole(engine: &Engine, agent: &str, cwd: &str, res: String) -> String {
         }
     }
     let name = format!("file:{}", parts.join("/"));
-    let folder = || {
-        let Some((repo, rel)) = in_repo(&name) else { return false };
-        let within = format!("{name}/");
-        // (git keeps no empty folder, and a server sees no disk: what is always one goes by its name)
-        name.ends_with("/migrations") || copies(engine, agent, cwd, repo).iter().any(|c| c.join(rel).is_dir()) || known_files(engine, |all| all.filter(|k| k.starts_with(&within)).next().is_some())
-    };
+    if end.starts_with('*') {
+        return name + "*";
+    }
     let dot = path == "." || path.ends_with("/.");
-    if end.starts_with('/') || dot || end.is_empty() && folder() { name + "/*" } else if end.is_empty() { name } else { name + "*" }
+    let folder = is_folder(engine, agent, cwd, &name).unwrap_or(end.starts_with('/') || dot);
+    if folder { name + "/*" } else { name }
 }
 
 /// Of the names a claim was made on, those nothing goes by yet and that do not look like a file's:
@@ -130,7 +152,7 @@ fn whole(engine: &Engine, agent: &str, cwd: &str, res: String) -> String {
 pub fn no_such(engine: &Engine, agent: &str, cwd: &str, resources: &[String]) -> Vec<String> {
     let bare = |r: &&String| !r.ends_with('*') && crate::model::migration(r).is_none() && in_repo(r).is_some_and(|(_, p)| !p.rsplit('/').next().unwrap_or(p).contains('.'));
     let missing = |r: &&String| in_repo(r).is_some_and(|(repo, p)| {
-        let copies = copies(engine, agent, cwd, repo);
+        let (_, copies) = copies(engine, agent, cwd, repo);
         !copies.is_empty() && !copies.iter().any(|c| c.join(p).exists())
     });
     resources.iter().filter(bare).filter(missing).map(|r| crate::engine::bare(r).to_string()).collect()
