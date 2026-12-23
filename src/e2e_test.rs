@@ -2219,3 +2219,31 @@ fn a_claimed_or_frozen_folder_is_what_is_in_it() {
     let frozen = edit("web/src/main.tsx");
     assert!(edited.contains("\"deny\"") && both == json!(false) && frozen.contains("frozen"), "edit in the claimed folder: {edited:?}; the other's claim there: {both}; edit in the frozen folder: {frozen:?}");
 }
+
+/// Two sessions that wait for each other's locks are told, each time it happens: the first time is
+/// over when one of them let go.
+#[test]
+fn a_second_deadlock_is_told_like_the_first() {
+    let f = fixture("deadlocks");
+    let id = |kind: &str| crate::sessions::agent_id(kind, &format!("s-{kind}"));
+    let ask = |kind: &str, method: &str, p: serde_json::Value| {
+        let mut p = p;
+        p["agent"] = json!(id(kind));
+        crate::rpc::call(&f.engine, method, &p).unwrap()
+    };
+    let mut told = vec![];
+    for _ in 0..2 {
+        for (kind, r) in [("claude", "db:one"), ("codex", "db:two"), ("claude", "db:two"), ("codex", "db:one")] {
+            ask(kind, "claim.acquire", json!({"resources": [r]}));
+        }
+        told.push(["claude", "codex"].map(|k| f.engine.read(|s| s.pending_for(&id(k)).iter().any(|n| n.kind == "deadlock"))));
+        for kind in ["claude", "codex"] {
+            ask(kind, "claim.release", json!({}));
+            ask(kind, "notify.ack", json!({}));
+        }
+        f.engine.tick_at(crate::model::now_ms() + 60_000);
+    }
+    assert_eq!(told, [[true, true], [true, true]]);
+    let open = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open").map(|c| c.title.clone()).collect::<Vec<_>>());
+    assert!(open.is_empty(), "nobody holds a lock any more: {open:?}");
+}
