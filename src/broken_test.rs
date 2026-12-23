@@ -512,4 +512,9 @@ fn a_copy_without_its_packages_breaks_no_commit() {
         t.ran("ben", "ls", 0, "")
     }).filter(|s| !s.is_empty()).collect();
     assert!(told.is_empty(), "{told:#?}");
+    // the packages are there, and the commit takes one that the project does not ask for
+    std::fs::create_dir_all(t.tmp.join("ana/node_modules/express")).unwrap();
+    t.ran("ana", "npm test", 1, "Error: Cannot find module 'zod'\nRequire stack:\n- src/app.js");
+    let said = t.ran("ben", "ls", 0, "");
+    assert!(said.contains("Cannot find module 'zod'"), "{said}");
 }
