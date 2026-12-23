@@ -356,7 +356,7 @@ pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
 
 async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
     let me = crate::daemon::identity();
-    Json(json!({"build": me["build"], "pid": me["pid"], "data": me["data"], "started_by": me["started_by"], "ok": true, "protocol": PROTOCOL, "version": hub.local.durable_seq(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped, "failed_steps": hub.local.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed)}))
+    Json(json!({"build": me["build"], "pid": me["pid"], "data": me["data"], "started_by": me["started_by"], "connections": hub.saved, "ok": true, "protocol": PROTOCOL, "version": hub.local.durable_seq(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped, "failed_steps": hub.local.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed)}))
 }
 
 pub fn router(hub: Hb) -> Router {
@@ -425,7 +425,7 @@ mod tests {
         use axum::{extract::State, Json};
         let dir = crate::scratch::dir("signin");
         let key = format!("op_{}", "k".repeat(40));
-        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&dir).unwrap(), spaces: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: key.clone() });
+        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&dir).unwrap(), spaces: vec![], cfg: Default::default(), saved: Default::default(), sessions: Default::default(), operator_key: key.clone() });
         let call = |browser: bool, cookie: Option<String>, method: &str| {
             let mut h = HeaderMap::new();
             h.insert("x-state", "1".parse().unwrap());
@@ -453,7 +453,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn without_the_key_a_call_that_does_not_say_whose_it_is_is_not_the_humans() {
         use axum::{extract::State, Json};
-        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&crate::scratch::dir("nameless")).unwrap(), spaces: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: format!("op_{}", "k".repeat(40)) });
+        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&crate::scratch::dir("nameless")).unwrap(), spaces: vec![], cfg: Default::default(), saved: Default::default(), sessions: Default::default(), operator_key: format!("op_{}", "k".repeat(40)) });
         let e = hub.local.clone();
         crate::hooks::handle(&e, "claude", json!({"hook_event_name": "SessionStart", "session_id": "s-a", "cwd": "/w/shop"}).to_string().as_bytes());
         let mut h = HeaderMap::new();
@@ -471,7 +471,7 @@ mod tests {
     async fn with_the_key_a_call_that_names_nobody_is_the_humans() {
         use axum::{extract::State, Json};
         let key = format!("op_{}", "k".repeat(40));
-        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&crate::scratch::dir("nameless-key")).unwrap(), spaces: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: key.clone() });
+        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&crate::scratch::dir("nameless-key")).unwrap(), spaces: vec![], cfg: Default::default(), saved: Default::default(), sessions: Default::default(), operator_key: key.clone() });
         let mut h = HeaderMap::new();
         h.insert("x-state", "1".parse().unwrap());
         h.insert("x-state-operator", key.parse().unwrap());

@@ -54,7 +54,8 @@ impl Config {
     /// in it are never written over by an empty config.
     pub fn load_checked() -> Result<Config, String> {
         match std::fs::read_to_string(config_path()) {
-            Err(_) => Ok(Config::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(format!("{} cannot be read ({e})", config_path().display())),
             Ok(s) if s.trim().is_empty() => Ok(Config::default()),
             Ok(s) => {
                 let v: Value = serde_json::from_str(&s).map_err(|e| format!("{} is not valid JSON ({e}); fix or remove it", config_path().display()))?;
@@ -97,6 +98,11 @@ impl Config {
             let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
         }
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    }
+
+    /// Names what is shared with whom, without showing it: a daemon says what was saved when it started.
+    pub fn mark(&self) -> String {
+        key(&serde_json::to_string(&(&self.workspaces, &self.projects, &self.default)).unwrap_or_default())
     }
 
     /// Where a project's agents coordinate: a workspace URL, or None for this machine.
@@ -158,6 +164,8 @@ pub struct Hub {
     pub local: Arc<Engine>,
     pub spaces: Vec<Space>,
     pub cfg: Config,
+    /// config.json when this daemon started (`Config::mark`): `cfg` may come from its environment instead
+    pub saved: String,
     /// session → the engine its first hook went to: a session never changes workspace midway
     pub sessions: Mutex<HashMap<String, Arc<Engine>>>,
     /// the human's key to this daemon (`localauth`)

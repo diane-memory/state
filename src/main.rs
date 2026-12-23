@@ -208,6 +208,11 @@ use usage::fail;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// A server's data: `STATE_DIR` or `~/.state`, wherever `state up` put this machine's daemon.
+pub(crate) fn server_dir() -> std::path::PathBuf {
+    std::env::var("STATE_DIR").map(Into::into).unwrap_or_else(|_| address::usual_dir())
+}
+
 /// The dashboard, signed in as the human: the key travels in the link's fragment (never sent to
 /// a server or kept in history), and the page trades it for a cookie.
 fn open_dashboard() {
@@ -448,7 +453,7 @@ fn cloud_cli(args: &[String]) {
         usage::stop("cloud", "what should it do?")
     }
     let postgres = std::env::var("DATABASE_URL").ok().filter(|u| u.starts_with("postgres"));
-    let mut acc = accounts::Accounts::open(&data_dir(), postgres.as_deref()).unwrap_or_else(|e| fail(format!("cannot open accounts: {e}")));
+    let mut acc = accounts::Accounts::open(&server_dir(), postgres.as_deref()).unwrap_or_else(|e| fail(format!("cannot open accounts: {e}")));
     let fail = |e: String| -> ! { fail(format!("error: {e}")) };
     match args.first().map(|s| s.as_str()) {
         Some("init") => {

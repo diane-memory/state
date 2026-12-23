@@ -124,7 +124,7 @@ async function device() {
     <p class="sub">Check that your terminal shows the same code, then pick the workspace.</p>
     <div class="code">${esc(code)}</div>
     <p>Machine: <b>${esc(name)}</b></p>
-    ${ws.length ? `<div class="inline"><select id="ws">${ws.map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join("")}</select><button class="btn primary" id="ok">Connect</button></div>` :
+    ${ws.length ? `<div class="inline"><select id="ws">${ws.map(w => `<option value="${esc(w.id)}"${w.id === new URLSearchParams(location.search).get("ws") ? " selected" : ""}>${esc(w.name)}</option>`).join("")}</select><button class="btn primary" id="ok">Connect</button></div>` :
       `<p class="note">You have no workspace yet. <a href="/app">Create one</a>, then run <code>state login</code> again.</p>`}
     <div class="err" id="err"></div>`}`;
   if ($("ok")) $("ok").onclick = async () => {

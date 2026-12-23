@@ -161,7 +161,7 @@ fn install_leaves_what_it_cannot_read_and_says_so() {
 fn a_question_or_a_mistake_changes_nothing() {
     let h = Home::new("words");
     let before = files(&h.dir);
-    for (args, rc) in [(&["up", "--help"][..], 0), (&["install", "--help"], 0), (&["help", "serve"], 0), (&["cloud", "--help"], 0), (&[], 0), (&["up", "--bogus"], 2), (&["up", "htp://x"], 2), (&["install", "-x"], 2), (&["open", "foo"], 2), (&["upp"], 2), (&["cloud", "what"], 2)] {
+    for (args, rc) in [(&["up", "--help"][..], 0), (&["install", "--help"], 0), (&["help", "serve"], 0), (&["cloud", "--help"], 0), (&[], 0), (&["up", "--bogus"], 2), (&["up", "htp://x"], 2), (&["up", "--local", "http://127.0.0.1:1/w/x"], 2), (&["install", "-x"], 2), (&["open", "foo"], 2), (&["upp"], 2), (&["cloud", "what"], 2)] {
         let (code, out, err) = h.run(args);
         assert_eq!(code, rc, "{args:?} {out}{err}");
         assert!(if rc == 0 { out.contains("usage: state") && err.is_empty() } else { err.contains("usage: state") && out.is_empty() }, "{args:?} {out}{err}");
@@ -537,4 +537,532 @@ fn a_woken_agent_gets_no_operator_server() {
         assert!(code == 1 && err.contains("does not act as the human"), "{who}: {code} {err}");
     }
     assert!(!h.dir.join(".state/operator.token").exists());
+}
+
+/// A workspace server with a workspace "team", and what a machine needs to join it.
+struct Team {
+    home: Home,
+    server: std::process::Child,
+}
+
+impl Team {
+    fn new(name: &str) -> Team {
+        let home = Home::new(name);
+        assert_eq!(home.run(&["cloud", "init", "team"]).0, 0);
+        let server = home.cmd(&["serve", "--cloud"]).stderr(std::process::Stdio::null()).spawn().unwrap();
+        wait_for(|| std::net::TcpStream::connect(("127.0.0.1", home.port)).is_ok());
+        Team { home, server }
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/w/team", self.home.port)
+    }
+
+    fn token(&self, machine: &str) -> String {
+        self.home.run(&["cloud", "token", "team", machine, "operator"]).1.trim().to_string()
+    }
+
+    fn link(&self, machine: &str) -> String {
+        format!("{}#token={}", self.url(), self.token(machine))
+    }
+}
+
+impl Drop for Team {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+fn repository(h: &Home, name: &str) -> PathBuf {
+    h.write(&format!("{name}/a.ts"), "export const a = 1;\n");
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", name]] {
+        assert!(Command::new("git").args(args).current_dir(h.dir.join(name)).status().unwrap().success());
+    }
+    h.dir.join(name)
+}
+
+/// `state join` ends with "Next: state up": a daemon that runs already has to take the workspace up.
+#[test]
+fn up_after_a_join_connects_the_daemon_that_runs() {
+    let (h, team) = (Home::new("join-up"), Team::new("join-up-cloud"));
+    let shop = repository(&h, "shop");
+    let run = |args: &[&str]| said(h.cmd(args).current_dir(&shop).output().unwrap());
+    assert_eq!(run(&["up", "--no-service"]).0, 0);
+    let (rc, out, err) = run(&["join", &team.link("laptop")]);
+    assert!(rc == 0 && out.contains("Next: state up"), "{out}{err}");
+    let (rc, out, err) = run(&["up", "--no-service"]);
+    assert!(rc == 0 && out.contains(&format!("shared with {}", team.url())), "{out}{err}");
+    let (_, out, _) = run(&["status"]);
+    assert!(out.contains(&format!("{} as \"laptop\"", team.url())), "up said it is shared, the daemon knows no team:\n{out}");
+}
+
+/// `state logout` says "Restart State to apply: state up": after it nothing goes to the team.
+#[test]
+fn up_after_a_logout_stops_sharing() {
+    let (h, team) = (Home::new("logout-up"), Team::new("logout-up-cloud"));
+    let shop = repository(&h, "shop");
+    let run = |args: &[&str]| said(h.cmd(args).current_dir(&shop).output().unwrap());
+    assert_eq!(run(&["join", &team.link("laptop")]).0, 0);
+    assert_eq!(run(&["up", "--no-service"]).0, 0);
+    let (rc, out, _) = run(&["logout"]);
+    assert!(rc == 0 && out.contains("Restart State to apply: state up"), "{out}");
+    let (rc, out, err) = run(&["up", "--no-service"]);
+    assert!(rc == 0 && out.contains("stays on this machine"), "{out}{err}");
+    use std::io::Write;
+    let mut hook = Command::new(env!("CARGO_BIN_EXE_state-hook"));
+    hook.arg("claude").env_clear().env("HOME", &h.dir).env("STATE_ADDR", format!("127.0.0.1:{}", h.port));
+    let mut hook = hook.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+    write!(hook.stdin.take().unwrap(), "{}", json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": shop})).unwrap();
+    hook.wait().unwrap();
+    let token = team.token("reader");
+    for _ in 0..40 {
+        let seen = said(h.cmd(&["rpc", "agents.list"]).env("STATE_URL", team.url()).env("STATE_TOKEN", &token).output().unwrap()).1;
+        assert_eq!(seen.trim(), "[]", "the team still sees who works here after the logout");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// A machine whose token was revoked comes back with a new link, also when it is given to `state up`.
+#[test]
+fn up_with_a_new_link_takes_the_new_token() {
+    let (h, team) = (Home::new("relink"), Team::new("relink-cloud"));
+    let shop = repository(&h, "shop");
+    let run = |args: &[&str]| said(h.cmd(args).current_dir(&shop).output().unwrap());
+    let new = team.token("laptop");
+    assert_eq!(run(&["up", "--no-service", &team.link("laptop")]).0, 0);
+    let (rc, out, err) = run(&["up", "--no-service", &format!("{}#token={new}", team.url())]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert_eq!(h.json(".state/config.json")["workspaces"][team.url()]["token"], json!(new), "the link's token was dropped without a word:\n{out}");
+}
+
+/// The program moved (another folder, a package manager): `state up` puts every entry right, the MCP
+/// servers in Claude Code's and Codex's own lists too, and `state status` does not call a dead one wired.
+#[test]
+fn up_after_a_move_of_the_program_leaves_no_dead_mcp_server() {
+    let h = Home::new("moved-mcp");
+    h.write(".claude.json", r#"{"mcpServers": {"state": {"type": "stdio", "command": "/gone/state", "args": ["mcp", "claude"]}, "state-operator": {"type": "stdio", "command": "/gone/state", "args": ["mcp", "operator"]}}}"#);
+    h.write(".codex/config.toml", "[mcp_servers.state]\ncommand = \"/gone/state\"\nargs = [\"mcp\", \"codex\"]\n");
+    let (_, status, _) = h.run(&["status"]);
+    let (rc, out, _) = h.run(&["up", "--no-service"]);
+    assert_eq!(rc, 0, "{out}");
+    let asked = h.read("asked");
+    for (cli, args) in [("claude", "mcp add --scope user state "), ("codex", "mcp add state ")] {
+        let told = out.contains(&format!("{cli} mcp"));
+        assert!(told || asked.contains(&format!("{cli} {args}")), "{cli} keeps a server at /gone/state, and nothing is said:\n{out}\n{status}");
+    }
+    assert!(asked.contains("claude mcp remove --scope user state-operator\n") && h.run(&["status"]).1.contains("hooks, NOT WIRED"), "{asked}");
+    // what a person set stays theirs: a launcher in front of it, a bare name, settings of their own
+    let (claude, codex) = (r#"{"mcpServers": {"state": {"command": "doppler", "args": ["run", "--", "/gone/state", "mcp", "claude"]}, "state-operator": {"command": "state", "args": ["mcp", "operator"]}}}"#, "# [mcp_servers.state-operator]\n[mcp_servers.state]\ncommand = '/gone/state'\nstartup_timeout_sec = 20\n");
+    h.write(".claude.json", claude);
+    h.write(".codex/config.toml", codex);
+    h.write("asked", "");
+    let (_, out, _) = h.run(&["up", "--no-service"]);
+    let asked = h.read("asked");
+    assert!(!asked.lines().any(|l| l.starts_with("claude ")) && asked.contains("codex mcp add state-operator ") && !asked.contains("mcp remove"), "{asked}");
+    assert!(out.contains("codex mcp: the server state still runs /gone/state"), "{out}");
+}
+
+/// 0.1.0's daemon names neither a protocol nor its folder in its health answer; `state up` after an
+/// upgrade meets it, and knows it for State's, and by the log it has open for this folder's own.
+#[test]
+fn up_knows_a_daemon_of_the_first_release() {
+    let h = Home::new("first-release");
+    let l = std::net::TcpListener::bind(("127.0.0.1", h.port)).unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut s in l.incoming().flatten() {
+            let _ = s.read(&mut [0; 1024]);
+            let body = r#"{"ok":true,"version":0,"workspaces":0}"#;
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    // another person's: this folder's log is open nowhere
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    assert!(rc == 1 && err.contains("A State daemon with another data folder answers"), "{out}{err}");
+    // ours: a process has it open (a daemon of this build stands in for that part of the old one)
+    let port = Home::new("first-release-port").port;
+    let mut open = h.cmd(&["serve"]).env("STATE_ADDR", format!("127.0.0.1:{port}")).stderr(std::process::Stdio::null()).spawn().unwrap();
+    wait_for(|| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    let (up, status) = (h.run(&["up", "--no-service"]), h.run(&["status"]));
+    let _ = open.kill();
+    let _ = open.wait();
+    assert!(up.0 == 0 && up.1.contains(&format!("pid {}. IT IS ANOTHER BUILD", open.id())), "{up:?}");
+    assert!(status.0 == 0 && status.1.contains("NOT THE BUILD OF THIS COMMAND"), "{status:?}");
+}
+
+/// A folder has one daemon, also when only the shell that started it knows its address (before 0.4.0
+/// no daemon said whose folder it has): a second one would write into the same log.
+#[test]
+fn a_second_daemon_never_opens_the_same_folder() {
+    let h = Home::new("one-writer");
+    let other = Home { dir: h.dir.clone(), port: Home::new("one-writer-port").port };
+    let mut own = other.cmd(&["serve"]).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let pid = own.id();
+    wait_for(|| !health(&other).is_null());
+    let (up, serve) = (h.run(&["up", "--no-service"]), h.cmd(&["serve"]).output().unwrap());
+    let (_, status, _) = h.run(&["status"]);
+    let two = !health(&h).is_null();
+    let _ = own.kill();
+    let _ = own.wait();
+    assert!(up.0 == 1 && up.2.contains(&format!("pid {pid}")) && !two, "{up:?}");
+    assert!(said(serve).2.contains(&format!("pid {pid}")) && status.contains(&format!("pid {pid}")), "{status}");
+    // one that `state up` started moves here, and says so to nobody but daemon.pid
+    let (rc, out, _) = other.run(&["up", "--no-service"]);
+    assert_eq!(rc, 0, "{out}");
+    std::fs::remove_file(h.dir.join(".state/addr")).unwrap();
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    assert!(rc == 0 && health(&other).is_null() && health(&h)["pid"].is_u64(), "{out}{err}");
+    std::mem::forget(other); // the folder is h's
+}
+
+/// `~/.state/config.json` that this user may not read (made by `sudo state up`) is not an empty one:
+/// its workspaces are not forgotten without a word, and nothing is written over them.
+#[test]
+fn a_config_that_cannot_be_read_is_not_taken_for_an_empty_one() {
+    let h = Home::new("unreadable");
+    let config = r#"{"machine": "laptop", "workspaces": {"http://127.0.0.1:1/w/team": {"token": "st_x", "name": "laptop"}}, "projects": {}, "default": "http://127.0.0.1:1/w/team"}"#;
+    h.write(".state/config.json", config);
+    let file = h.dir.join(".state/config.json");
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o000)).unwrap();
+    if std::fs::read(&file).is_ok() {
+        return; // root reads everything
+    }
+    let (rc, out, err) = h.run(&["logout", "http://127.0.0.1:1/w/other"]);
+    let all = h.run(&["logout"]);
+    let _ = std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600));
+    assert!(rc == 1 && err.contains("config.json"), "{out}{err}");
+    assert_eq!((all.0, h.read(".state/config.json").as_str()), (1, config), "{all:?}");
+}
+
+/// Claude Code reads `$CLAUDE_CONFIG_DIR` and Codex `$CODEX_HOME` where they are set, and not the
+/// folder in the home: hooks written there are heard by nobody.
+#[test]
+fn agents_with_a_config_folder_of_their_own_are_wired_there() {
+    let h = Home::new("config-dirs");
+    let run = |args: &[&str]| said(h.cmd(args).env("CLAUDE_CONFIG_DIR", h.dir.join("cc")).env("CODEX_HOME", h.dir.join("cx")).output().unwrap());
+    let (rc, out, _) = run(&["up", "--no-service"]);
+    assert_eq!(rc, 0, "{out}");
+    for (file, var) in [("cc/settings.json", "CLAUDE_CONFIG_DIR"), ("cx/hooks.json", "CODEX_HOME")] {
+        assert!(h.read(file).contains("state-hook") && out.contains(var), "{file} has no hooks, and up says:\n{out}");
+    }
+    assert!(!h.dir.join(".claude").exists() && !h.dir.join(".codex").exists());
+    // agents started from a desktop read the usual folder: where it is, it is wired too
+    h.write(".claude/settings.json", "{}\n");
+    assert_eq!(run(&["up", "--no-service"]).0, 0);
+    assert!(h.read(".claude/settings.json").contains("state-hook"));
+    assert_eq!(run(&["down", "--unwire"]).0, 0);
+    assert!(!h.read(".claude/settings.json").contains("state-hook") && !h.read("cc/settings.json").contains("state-hook"));
+}
+
+/// "state up https://server/w/team" is what docs/connect.md shows and what State itself prints: on a
+/// machine that is not connected it starts the login of that server.
+#[test]
+fn a_workspace_address_leads_to_its_server() {
+    let (h, cloud) = (Home::new("ws-address"), Home::new("ws-address-cloud"));
+    assert_eq!(cloud.run(&["cloud", "init", "team"]).0, 0);
+    let mut server = cloud.cmd(&["serve", "--cloud"]).env("STATE_DEV_LOGIN", "1").env("STATE_FIREBASE_PROJECT", "x").stderr(std::process::Stdio::null()).spawn().unwrap();
+    wait_for(|| std::net::TcpStream::connect(("127.0.0.1", cloud.port)).is_ok());
+    let said_by = |address: String| {
+        let file = h.dir.join("said");
+        let out = std::fs::File::create(&file).unwrap();
+        let mut up = h.cmd(&["up", "--no-service", &address]).stdout(out.try_clone().unwrap()).stderr(out).spawn().unwrap();
+        wait_for(|| up_said(&file) || !h.read("said").is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = up.kill();
+        let _ = up.wait();
+        h.read("said")
+    };
+    let (by_server, by_workspace) = (said_by(format!("http://127.0.0.1:{}", cloud.port)), said_by(format!("http://127.0.0.1:{}/w/team", cloud.port)));
+    let _ = server.kill();
+    let _ = server.wait();
+    assert!(by_server.contains("Confirm this machine in your browser"), "{by_server}");
+    assert!(by_workspace.contains("Confirm this machine in your browser") && by_workspace.contains("&ws=team\n"), "{by_workspace}");
+}
+
+fn up_said(file: &Path) -> bool {
+    std::fs::metadata(file).is_ok_and(|m| m.len() > 0)
+}
+
+/// The daemon of the login service is down (it crashed, the machine just started) and `state up` runs
+/// where the service manager cannot be reached (cron, sudo, ssh): the service is still there at the
+/// next login.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shell_without_the_session_keeps_the_login_service() {
+    let h = Home::new("nobus-down");
+    let unit = with_a_service_manager(&h);
+    assert_eq!(h.run(&["up"]).0, 0);
+    let was = h.read(unit);
+    assert!(Command::new("kill").arg(health(&h)["pid"].to_string()).status().unwrap().success());
+    wait_for(|| health(&h).is_null());
+    h.write("nobus", "");
+    let (rc, out, err) = h.run(&["up"]);
+    assert_eq!(h.read(unit), was, "the service is gone, and all that is said is ({rc}):\n{out}{err}");
+    assert!(rc == 1 && err.contains("login service") && err.contains("--no-service"), "{out}{err}");
+    // what it says to do works, and leaves the service for the next login
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    assert!(rc == 0 && health(&h)["started_by"] == "up" && h.read(unit) == was, "{out}{err}");
+    let (rc, out, err) = h.run(&["up"]);
+    assert!(rc == 0 && health(&h)["started_by"] == "up" && h.read(unit) == was, "{out}{err}");
+    std::fs::remove_file(h.dir.join("nobus")).unwrap();
+}
+
+/// `state up --dry-run` shows the plan: a repository that is shared stays shared.
+#[test]
+fn up_dry_run_says_where_a_shared_repository_goes() {
+    let h = Home::new("dry-shared");
+    let shop = repository(&h, "shop");
+    h.write(".state/config.json", r#"{"machine": "laptop", "workspaces": {"http://127.0.0.1:1/w/team": {"token": "st_x", "name": "laptop"}}, "projects": {}, "default": "http://127.0.0.1:1/w/team"}"#);
+    let (rc, out, _) = said(h.cmd(&["up", "--dry-run"]).current_dir(&shop).output().unwrap());
+    assert!(rc == 0 && out.contains("shared with http://127.0.0.1:1/w/team") && !out.contains("stays on this machine"), "{out}");
+    // the plan follows the command, and shows nobody the token
+    let (_, out, _) = said(h.cmd(&["up", "--dry-run", "http://127.0.0.1:1/w/new#token=st_secret"]).current_dir(&shop).output().unwrap());
+    assert!(out.contains("shared with http://127.0.0.1:1/w/new as") && !out.contains("st_secret"), "{out}");
+    let (_, out, _) = said(h.cmd(&["up", "--dry-run", "--local"]).current_dir(&shop).output().unwrap());
+    assert!(out.contains("stays on this machine") && h.read(".state/config.json").contains("\"projects\": {}"), "{out}");
+}
+
+/// `STATE_DIR=… state up`: Claude Code starts the servers `state up` registered from a desktop or
+/// another shell, without that variable. They find the folder all the same: its operator key, its
+/// `addr`. (`STATE_ADDR` stands for the usual port here.)
+#[test]
+fn the_operator_server_finds_a_data_folder_of_its_own() {
+    let h = Home::new("own-folder");
+    let data = h.dir.join("my-data");
+    let (rc, out, _) = said(h.cmd(&["up", "--no-service"]).env("STATE_DIR", &data).output().unwrap());
+    assert_eq!(rc, 0, "{out}");
+    use std::io::Write;
+    let mut mcp = h.cmd(&["mcp", "operator"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut to = mcp.stdin.take().unwrap();
+    for m in [json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "state_freeze", "arguments": {"resources": ["a.sql"], "reason": "release"}}})] {
+        writeln!(to, "{m}").unwrap();
+    }
+    drop(to);
+    let (_, answer, _) = said(mcp.wait_with_output().unwrap());
+    let (rc, status, _) = h.run(&["status"]);
+    // a server for others on the same machine keeps the folder it had
+    let _ = h.run(&["cloud", "init", "team"]);
+    let (_, down, _) = h.run(&["down"]);
+    assert!(answer.contains("Frozen"), "{answer}");
+    assert!(rc == 0 && status.contains("my-data") && down.contains("The daemon is stopped."), "{status}{down}");
+    assert!(h.dir.join(".state/accounts.db").exists() && !h.dir.join(".state/state.db").exists());
+    // back to the usual one
+    let usual = |h: &Home| said(h.cmd(&["up", "--no-service"]).env("STATE_DIR", h.dir.join(".state")).output().unwrap());
+    assert!(usual(&h).0 == 0 && h.dir.join(".state/state.db").exists() && !h.dir.join(".state/dir").exists());
+}
+
+/// `state cloud revoke WS ID|NAME`: "ci" and "mac" are names.
+#[test]
+fn a_short_token_name_is_a_name() {
+    let h = Home::new("short-name");
+    assert_eq!(h.run(&["cloud", "init", "team"]).0, 0);
+    assert_eq!(h.run(&["cloud", "token", "team", "ci"]).0, 0);
+    let (rc, out, err) = h.run(&["cloud", "revoke", "team", "ci"]);
+    assert!(rc == 0 && out.contains("revoked 1 token"), "{out}{err}");
+}
+
+/// The `.before-state` copies are "from before State first changed" a file (docs/install.md): who
+/// puts one back after an uninstall gets no hooks of State.
+#[test]
+fn the_copy_from_before_state_has_nothing_of_state() {
+    let h = Home::new("before");
+    assert_eq!(h.run(&["up", "--no-service"]).0, 0);
+    assert_eq!(h.run(&["down", "--unwire"]).0, 0);
+    let copy = h.read(".claude/settings.json.before-state");
+    assert!(!copy.contains("state-hook"), "{copy}");
+}
+
+/// `STATE_VERSION=v0.3.0` installs that release or nothing, also from the script a server gives out.
+#[test]
+fn the_installer_installs_the_release_asked_for() {
+    let h = Home::new("installer");
+    // no such release on GitHub; the server's own builds are there
+    h.write("bin/curl", "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=$2; shift;; http*) url=$1;; esac; shift; done\ncase \"$url\" in http://server/dl/*) cp \"$HOME/dl/${url##*/}\" \"$out\";; *) exit 22;; esac\n");
+    h.write("bin/uname", "#!/bin/sh\n[ \"$1\" = -m ] && echo x86_64 || echo Linux\n");
+    for p in ["bin/curl", "bin/uname"] {
+        std::fs::set_permissions(h.dir.join(p), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    for b in ["state-linux-x86_64", "state-hook-linux-x86_64"] {
+        h.write(&format!("dl/{b}"), "#!/bin/sh\necho the build of the server\n");
+    }
+    assert!(Command::new("sh").arg("-c").arg("(sha256sum * 2>/dev/null || shasum -a 256 *) > ../sums; mv ../sums SHA256SUMS").current_dir(h.dir.join("dl")).status().unwrap().success());
+    let script = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/install.sh")).unwrap().replace("__BASE__", "http://server");
+    h.write("install.sh", &script);
+    let install = |version: Option<&str>| {
+        let mut c = Command::new("sh");
+        c.arg(h.dir.join("install.sh")).env_clear().env("HOME", &h.dir).env("PATH", format!("{}:/usr/bin:/bin", h.dir.join("bin").display()));
+        said(c.envs(version.map(|v| ("STATE_VERSION", v))).output().unwrap())
+    };
+    let (rc, out, err) = install(Some("v0.3.0"));
+    assert!(rc != 0 && h.read(".local/bin/state").is_empty(), "asked for v0.3.0:\n{out}{err}");
+    let (rc, out, err) = install(None);
+    assert!(rc == 0 && h.read(".local/bin/state").contains("the build of the server"), "{out}{err}");
+}
+
+/// `STATE_UPSTREAM` in the daemon's environment (docs/configuration.md says how a login service gets
+/// it) is not in config.json: that is no reason to call the daemon outdated and restart it every time.
+#[test]
+fn a_daemon_with_an_upstream_from_its_environment_is_left_running() {
+    let h = Home::new("env-upstream");
+    let run = |args: &[&str]| said(h.cmd(args).env("STATE_UPSTREAM", "http://127.0.0.1:1/w/team").env("STATE_TOKEN", "st_x").output().unwrap());
+    assert_eq!(run(&["up", "--no-service"]).0, 0);
+    let pid = health(&h)["pid"].clone();
+    let (_, status, _) = run(&["status"]);
+    let (rc, out, err) = run(&["up", "--no-service"]);
+    assert!(rc == 0 && health(&h)["pid"] == pid, "restarted, with nothing changed: {out}{err}");
+    assert!(!status.contains("STILL SHARES"), "{status}");
+}
+
+/// A daemon in a container whose home has the same path as this one has another folder, and one that
+/// sees this folder under another path has this one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_in_a_container_is_known_by_the_folder_not_by_its_path() {
+    let h = Home::new("container");
+    std::fs::create_dir_all(h.dir.join(".state")).unwrap();
+    std::fs::create_dir_all(h.dir.join("inside")).unwrap();
+    let port = Home::new("container-port").port;
+    let start = |script: &str| {
+        let mut c = Command::new("unshare");
+        c.args(["-rm", "sh", "-c", script, env!("CARGO_BIN_EXE_state")]).env_clear().env("HOME", &h.dir).env("PATH", "/usr/bin:/bin").env("STATE_ADDR", format!("127.0.0.1:{port}"));
+        c.stderr(std::process::Stdio::null()).spawn().unwrap()
+    };
+    let there = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    if !Command::new("unshare").args(["-rm", "true"]).status().is_ok_and(|s| s.success()) {
+        return; // not allowed here
+    }
+    let mut other = start("mount -t tmpfs none \"$HOME/.state\" && exec \"$0\" serve");
+    wait_for(there);
+    // (left by a daemon that crashed)
+    h.write(".state/state.db-shm", "");
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(rc == 0 && health(&h)["pid"].is_u64(), "{out}{err}");
+    assert_eq!(h.run(&["down"]).0, 0);
+    let mut same = start("mount --bind \"$HOME/.state\" \"$HOME/inside\" && STATE_DIR=\"$HOME/inside\" exec \"$0\" serve");
+    wait_for(there);
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    let two = !health(&h).is_null();
+    let _ = same.kill();
+    let _ = same.wait();
+    assert!(rc == 1 && !two && err.contains(&format!("pid {}", same.id())), "two daemons write one log: {out}{err}");
+}
+
+/// A daemon asks each workspace server who it is there before it answers, up to 5 s each: `state up`
+/// waits for it, and does not take it for one on another address.
+#[test]
+fn up_waits_for_a_daemon_whose_servers_do_not_answer() {
+    let h = Home::new("slow-start");
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = |w: &str| format!("http://{}/w/{w}", silent.local_addr().unwrap());
+    let conn = json!({"token": "st_x", "name": "laptop"});
+    h.write(".state/config.json", &json!({"machine": "laptop", "workspaces": {at("a"): conn, at("b"): conn}, "projects": {}}).to_string());
+    let mut own = h.cmd(&["serve"]).stderr(std::process::Stdio::null()).spawn().unwrap();
+    wait_for(|| h.dir.join(".state/state.db-shm").exists());
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    let _ = own.kill();
+    let _ = own.wait();
+    assert!(rc == 0 && out.contains(&format!("you started yourself, pid {}", own.id())), "{out}{err}");
+}
+
+/// The login service is set up but stopped, and a person runs `state serve` on an address of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_started_by_hand_beside_a_stopped_service_is_named() {
+    let h = Home::new("hand-service");
+    with_a_service_manager(&h);
+    assert_eq!(h.run(&["up"]).0, 0);
+    let stop = said(Command::new("sh").arg("-c").arg("kill $(cat svc); rm svc").current_dir(&h.dir).output().unwrap());
+    assert_eq!(stop.0, 0);
+    wait_for(|| health(&h).is_null());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let port = Home::new("hand-service-port").port;
+    let mut own = h.cmd(&["serve"]).env("STATE_ADDR", format!("127.0.0.1:{port}")).stderr(std::process::Stdio::null()).spawn().unwrap();
+    wait_for(|| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    let (rc, out, err) = h.run(&["up"]);
+    let runs = own.try_wait().unwrap().is_none();
+    let _ = own.kill();
+    let _ = own.wait();
+    assert!(rc == 1 && runs && err.contains(&format!("pid {}", own.id())), "{out}{err}");
+}
+
+/// What `state up` says to do by hand is what is left to do.
+#[test]
+fn a_server_taken_out_and_not_put_back_is_told_as_it_is() {
+    let h = Home::new("half-moved");
+    h.write(".claude.json", r#"{"mcpServers": {"state": {"command": "/gone/state", "args": ["mcp", "claude"]}}}"#);
+    h.write("bin/claude", "#!/bin/sh\n[ \"$2\" = remove ] && echo '{}' > \"$HOME/.claude.json\"\n[ \"$2\" = remove ]\n");
+    let (_, out, _) = h.run(&["up", "--no-service"]);
+    let line = out.lines().find(|l| l.contains("add --scope user state ")).unwrap_or_default();
+    assert!(line.contains("add the MCP server with: claude mcp add") && !line.contains("remove"), "a second remove fails, and nothing after it runs:\n{out}");
+}
+
+/// A server that a person named `state` and gave arguments of their own is not State's to replace.
+#[test]
+fn a_server_with_arguments_of_its_own_is_left() {
+    let h = Home::new("own-args");
+    h.write(".claude.json", r#"{"mcpServers": {"state": {"command": "/opt/fsm/state", "args": ["--diagram", "x.yml"]}}}"#);
+    h.write(".codex/config.toml", "[mcp_servers.state]\ncommand = \"/opt/fsm/state\"\nargs = [\"--diagram\", \"x.yml\"]\n");
+    let (_, out, _) = h.run(&["up", "--no-service"]);
+    let asked = h.read("asked");
+    assert!(!asked.contains("mcp remove") && out.matches("still runs /opt/fsm/state").count() == 2, "{asked}\n{out}");
+    let (_, out, _) = h.run(&["down", "--unwire"]);
+    let asked = h.read("asked");
+    assert!(!asked.contains("mcp remove") && out.matches("runs something else than State").count() == 2, "{asked}\n{out}");
+}
+
+/// After an upgrade, a move and `state down --unwire` every config is as it was before State.
+#[test]
+fn unwire_leaves_every_config_as_it_was() {
+    let h = Home::new("round-trip");
+    let theirs = [
+        (".claude/settings.json", "{\n\t\"model\": \"opus\",\n\t\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"./done.sh\"}]}]}\n}\n"),
+        (".codex/hooks.json", "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"echo done\"}]}]}}"),
+        (".codex/config.toml", "model = \"x\"\n"),
+        (".cursor/mcp.json", "{\"mcpServers\": {\"db\": {\"command\": \"db\"}}}\n"),
+        (".cursor/hooks.json", "{\"version\": 1, \"hooks\": {\"stop\": [{\"command\": \"./x\"}]}}\n"),
+        (".gemini/config/hooks.json", "{\"mine\": {\"Stop\": []}}\n"),
+        (".gemini/config/mcp_config.json", "{\"mcpServers\": {\"db\": {\"command\": \"db\"}}}\n"),
+    ];
+    theirs.iter().for_each(|(f, t)| h.write(f, t));
+    let old = h.dir.join("old/state");
+    std::fs::create_dir_all(h.dir.join("old")).unwrap();
+    copy_of_state(&old);
+    let (rc, out, _) = said(Command::new(&old).args(["up", "--no-service"]).env_clear().env("HOME", &h.dir).env("PATH", format!("{}:/usr/bin:/bin", h.dir.join("bin").display())).env("STATE_ADDR", format!("127.0.0.1:{}", h.port)).current_dir(&h.dir).output().unwrap());
+    assert_eq!(rc, 0, "{out}");
+    assert_eq!(h.run(&["up", "--no-service"]).0, 0);
+    assert_eq!(h.run(&["down", "--unwire"]).0, 0);
+    for (f, t) in theirs {
+        assert_eq!(h.read(f), t, "{f}");
+    }
+}
+
+/// The remembered data folder is gone (a disk that is not mounted, a folder that was moved): `state
+/// up` does not begin a new, empty one in its place.
+#[test]
+fn a_remembered_folder_that_is_gone_is_not_made_anew() {
+    let h = Home::new("gone-folder");
+    let data = h.dir.join("disk/state");
+    assert_eq!(said(h.cmd(&["up", "--no-service"]).env("STATE_DIR", &data).output().unwrap()).0, 0);
+    assert_eq!(h.run(&["down"]).0, 0);
+    std::fs::rename(h.dir.join("disk"), h.dir.join("moved")).unwrap();
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    assert!(rc == 1 && !data.join("state.db").exists() && err.contains("disk/state"), "{out}{err}");
+    // where it is now is what it wants to hear
+    let (rc, out, err) = said(h.cmd(&["up", "--no-service"]).env("STATE_DIR", h.dir.join("moved/state")).output().unwrap());
+    assert!(rc == 0 && h.run(&["status"]).1.contains("moved/state"), "{out}{err}");
+}
+
+/// A folder that only one shell's CLAUDE_CONFIG_DIR named is unwired from every shell, and put right
+/// from every shell when State moves: a hook that is not there any more fails at each step.
+#[test]
+fn a_config_folder_wired_once_is_not_forgotten() {
+    let h = Home::new("config-dir-later");
+    let (rc, out, _) = said(h.cmd(&["up", "--no-service"]).env("CLAUDE_CONFIG_DIR", h.dir.join("work")).output().unwrap());
+    assert!(rc == 0 && h.read("work/settings.json").contains("state-hook"), "{out}");
+    let (_, out, _) = h.run(&["down", "--unwire"]);
+    assert!(!h.read("work/settings.json").contains("state-hook"), "hooks stay behind, and all that is said is:\n{out}");
+    assert!(h.read("asked").contains("claude mcp add") && !h.dir.join(".state/agent-folders").exists());
 }
