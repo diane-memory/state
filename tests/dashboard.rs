@@ -100,3 +100,12 @@ fn since_you_last_looked_is_all_of_it() {
     let Some(page) = d.page("since") else { return };
     assert!(page["banner"].as_str().unwrap().contains("30 decisions"), "30 decisions and 320 tasks later the banner is: {page}");
 }
+
+#[test]
+fn the_page_says_who_paused_and_what_is_not_pushed() {
+    let d = Daemon::new("words");
+    let agents = d.rpc("agents.list", json!({}));
+    d.rpc("agent.control", json!({"by": "supervisor", "id": agents[0]["id"], "paused": true}));
+    let Some(page) = d.page("words") else { return };
+    assert!(!page["card"].as_str().unwrap().contains("by you") && page["remote"] != "in sync", "paused by the supervisor; main has 3 commits nobody pushed: {page}");
+}
