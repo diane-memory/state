@@ -14,6 +14,9 @@ const KINDS: &[&str] = &[
 const TYPES: &[&str] = &["class", "struct", "union", "enum", "trait", "type", "interface", "namespace", "module"];
 /// Stands among the users of a change for the names that came through an `export *` that is gone.
 pub const STAR: &str = "*";
+/// Stands before a name that a file only puts something in the place of, among those it takes of another:
+/// `patch("shop.mail.send")` asks that `send` is there, and nothing of how it is called.
+pub const PATCHED: char = '=';
 /// Written after a struct that has private fields, and after a trait function that has a body.
 const MORE: &str = " { .. }";
 /// Written after a Python field that has a default.
@@ -866,6 +869,9 @@ impl Uses<'_> {
             return [".", "{"].iter().any(|how| (self.has)(&format!("{how}{n}")));
         }
         let name = if n == STAR { n } else { n.trim_start_matches("impl ").trim_end_matches(|c| !word(c)) };
+        if matches!(a.what, What::Drop(_)) && a.exports && (self.takes)(&format!("{}{n}", PATCHED)) == Some(true) {
+            return true;
+        }
         let export = a.exports || a.record.as_ref().is_some_and(|r| r.exports.iter().any(|e| e == name));
         match export.then(|| (self.takes)(name)).flatten() {
             Some(takes) if !takes || n == name => takes,

@@ -2,6 +2,7 @@
 //! FastAPI and Flask, and the HTTP clients.
 
 use super::*;
+use crate::contracts::PATCHED;
 
 /// Keyword argument `name=` of a Python call, as a string, or as a list of strings.
 fn py_kwarg(call: Node, b: &[u8], name: &str) -> Vec<String> {
@@ -139,24 +140,25 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
     }
 }
 
-/// `patch.object(mail, "send")`, `monkeypatch.setattr(mail, "send", …)`, `getattr(mail, "send")`: as good
-/// as `mail.send`.
+/// `patch.object(mail, "send")`, `monkeypatch.setattr(mail, "send", …)`: the name is wanted in `mail`
+/// (`contracts::PATCHED`); `getattr(mail, "send")` is as good as `mail.send`.
 fn py_named_in(call: Node, b: &[u8]) -> Option<(String, String)> {
     field(call, "function").map(|f| text(f, b)).filter(|f| ["patch.object", ".setattr", ".delattr", ".spy"].iter().any(|e| f.ends_with(e)) || *f == "getattr")?;
+    let mark = if text(field(call, "function")?, b) == "getattr" { String::new() } else { PATCHED.to_string() };
     let object = *named(field(call, "arguments")?).first()?;
     let name = arg_string(call, b, 1).filter(|_| matches!(object.kind(), "identifier" | "attribute"))?;
-    Some((text(object, b).to_string(), name))
+    Some((text(object, b).to_string(), format!("{mark}{name}")))
 }
 
-/// `patch("shop.mail.send")`, `monkeypatch.setattr("shop.mail.send", …)`: as good as importing `send` from
-/// `shop.mail`, and with `shop.mail.Box.send` as importing `Box`.
+/// `patch("shop.mail.send")`, `monkeypatch.setattr("shop.mail.send", …)`: wants a `send` in `shop.mail`, and
+/// with `shop.mail.Box.send` a `Box`.
 fn py_patched(call: Node, b: &[u8]) -> Option<Import> {
     let called = field(call, "function").map(|f| text(f, b))?;
     let path = arg_string(call, b, 0).filter(|_| called == "patch" || [".patch", ".setattr", ".delattr"].iter().any(|e| called.ends_with(e)))?;
     let parts: Vec<&str> = path.split('.').collect();
     let word = |p: &&str| !p.is_empty() && !p.starts_with(|c: char| c.is_ascii_digit()) && p.chars().all(|c| c.is_alphanumeric() || c == '_');
     let at = parts.iter().position(|p| p.starts_with(char::is_uppercase)).unwrap_or(parts.len() - 1);
-    (at > 0 && parts.iter().all(word)).then(|| Import::of(Module::Py { dots: String::new(), module: parts[..at].join("."), whole: false }, [parts[at]]))
+    (at > 0 && parts.iter().all(word)).then(|| Import::of(Module::Py { dots: String::new(), module: parts[..at].join("."), whole: false }, [format!("{PATCHED}{}", parts[at]).as_str()]))
 }
 
 /// `requests`, `httpx`, `self.client`: its `.get("/x")` calls an API.

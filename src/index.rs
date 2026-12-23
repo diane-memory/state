@@ -3,7 +3,7 @@
 //! "who depends on this resource?" in microseconds.
 
 use crate::analyze::{exported_name, withheld, FileInfo};
-use crate::contracts::{mount, route_path, type_of};
+use crate::contracts::{mount, route_path, type_of, PATCHED};
 use crate::imports::{module_name, package_of, same_place};
 use crate::syntax::join_route;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -368,7 +368,7 @@ impl Index {
         for (file, names) in self.offered(res, names).iter().filter(|(f, _)| *f != res) {
             let path = path_of(file);
             for r in self.importers.of(file).filter(|r| *r != res) {
-                if self.any_version(r).filter_map(|f| f.uses.get(path)).flatten().any(|n| n == "*" || names.contains(n)) {
+                if self.any_version(r).filter_map(|f| f.uses.get(path)).flatten().any(|n| n == "*" || names.contains(n.trim_start_matches(PATCHED))) {
                     out.insert(Dependent { resource: r.clone(), via: format!("imports through {path}") });
                 }
             }
@@ -486,13 +486,16 @@ impl Index {
 
     /// Whether `file` imports the export `name` of `res`, from there or from a file that hands it on.
     /// None: its imports do not say (all of a module, one passed around as a whole, a language whose
-    /// imports name no exports).
+    /// imports name no exports). `=load`: whether it only puts something in its place (`PATCHED`).
     pub fn takes(&self, res: &str, file: &FileInfo, name: &str) -> Option<bool> {
         let rust = res.ends_with(".rs");
         if !rust && !res.ends_with(".py") && !JS_EXT.iter().any(|e| res.rsplit('.').next() == Some(e)) {
             return None;
         }
-        let offered = self.offered(res, [name.to_string()].into());
+        let mut offered = self.offered(res, [name.trim_start_matches(PATCHED).to_string()].into());
+        if name.starts_with(PATCHED) {
+            offered.values_mut().for_each(|names| *names = names.iter().map(|n| format!("{PATCHED}{n}")).collect());
+        }
         // (`use super::*` also brings what that file imported for itself)
         let has_it = |p: &str| rust && self.any_version(&file_res(repo_of(res), p)).any(|f| f.uses.get(path_of(res)).is_some_and(|u| u.contains(name) || u.contains("*")));
         let mut said = false;
@@ -519,7 +522,7 @@ impl Index {
             let from = self.sources(repo, p, [n.clone()].into(), Some(wt));
             from.contains_key(path_of(res)) && !from.iter().any(|(p, names)| self.get(&file_res(repo, p), wt).is_some_and(|f| f.exports.iter().filter_map(|l| exported_name(l)).any(|n| names.contains(n))))
         };
-        let mut taken = file.uses.iter().flat_map(|(p, names)| names.iter().map(move |n| (p, n)));
+        let mut taken = file.uses.iter().flat_map(|(p, names)| names.iter().filter(|n| !n.starts_with(PATCHED)).map(move |n| (p, n)));
         if taken.clone().any(|(p, n)| n == "*" && p == path_of(res)) {
             return None;
         }

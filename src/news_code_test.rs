@@ -505,6 +505,10 @@ fn a_python_test_that_patches_a_name_depends_on_it() {
     let monkey = told("patch-4", "from shop import mail\n\ndef test_other(monkeypatch):\n    monkeypatch.setattr(mail, \"send\", None)\n    assert mail.other() == 1\n");
     let not = told("patch-5", "from unittest.mock import patch\nfrom shop.mail import other\n\n@patch(\"shop.post.send\")\ndef test_other(send):\n    assert other() == 1\n");
     assert_eq!((by_path, alone, object, monkey, not), (1, 1, 1, 1, 0));
+    // (how it is called is nothing to who only takes its place)
+    let test = "from unittest.mock import patch\n\ndef test_other():\n    with patch(\"shop.mail.send\"):\n        pass\n";
+    let more = mail.replace("send(to: str)", "send(to: str, copy: str)");
+    assert_eq!(news("patch-6", &[("shop/__init__.py", ""), ("shop/mail.py", mail), ("tests/test_mail.py", test)], "tests/test_mail.py", &[("shop/mail.py", &more)]).len(), 0);
 }
 
 /// What a schema checks after its fields, and a comment between them, is no part of what others use.

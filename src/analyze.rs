@@ -326,7 +326,7 @@ fn mounted(m: &Mount, name: &str, from: &str) -> String {
 /// `from package import a, b` takes modules of the package, and names that its `__init__.py` has.
 fn python_import(at: Importer, i: &Import, mounts: &[&Mount], contract: &mut BTreeSet<String>, info: &mut FileInfo) {
     let Module::Py { dots, module, whole } = &i.from else { return };
-    let names: Vec<&str> = i.names.keys().map(|n| n.as_str()).filter(|_| !whole).collect();
+    let names: Vec<&str> = i.names.keys().map(|n| n.as_str()).filter(|n| !whole && !n.starts_with(crate::contracts::PATCHED)).collect();
     let found = at.python(dots, module, &names);
     let modules: Vec<&str> = found.iter().filter_map(|(_, n)| *n).collect();
     // what a package does not have as a module may be one that is yet to be written
