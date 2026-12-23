@@ -1072,10 +1072,29 @@ fn commits_left_on_another_machine_are_told_with_the_task() {
         }
         scan.scan(e, &here);
         until("the commit to be known", || fa.queued() == 0 && other.read(|s| !s.commits.is_empty()));
-        crate::rpc::call(e, "task.update", &json!({"agent": ana, "id": id, "status": "open"})).unwrap();
+        crate::rpc::call(e, "task.update", &json!({"agent": ana, "id": id, "status": "open", "note": "half of it is there"})).unwrap();
         until("the task to be free", || other.read(|s| s.tasks.values().any(|t| t.status == "open")));
         let got = crate::rpc::call(other, "task.claim", &json!({"agent": ben, "id": id})).unwrap();
         assert!(got["claimed"] == json!(true) && got["work"].to_string().contains("twice the price"), "{where_}: {got}");
+        if where_ == "on one machine" {
+            continue;
+        }
+        // there is nothing to run here, and it says where the work is
+        assert!(got["work"].to_string().contains("on the machine laptop") && !got["work"].to_string().contains("cherry-pick"), "{got}");
+        // an agent without a machine has nobody but the server to tell it
+        crate::rpc::call(other, "task.update", &json!({"agent": ben, "id": id, "status": "open"})).unwrap();
+        let bot = c.accounts.lock().unwrap().create_token("team", "ci", "agent").unwrap();
+        let said = remote_tool(&url, &bot, "state_task", json!({"action": "claim", "id": id}));
+        assert!(said.contains("twice the price"), "{said}");
+        // once it is pushed, it is left no more
+        crate::rpc::call(e, "task.update", &json!({"by": "human", "id": id, "status": "open"})).unwrap();
+        for args in [&["update-ref", "refs/remotes/origin/uses", "uses"][..], &["branch", "-q", "--set-upstream-to=origin/uses"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&here).args(args).status().unwrap().success());
+        }
+        scan.scan(e, &here);
+        until("the push to be known", || other.read(|s| s.worktrees.values().any(|w| w.upstream == "origin/uses" && w.unpushed == 0) && s.tasks.values().any(|t| t.status == "open")));
+        let got = crate::rpc::call(other, "task.claim", &json!({"agent": ben, "id": id})).unwrap();
+        assert!(got["claimed"] == json!(true) && got["work"].is_null(), "{got}");
     }
 }
 
