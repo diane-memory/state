@@ -47,7 +47,7 @@ Send a message to another agent, or to all of them. It is shown as coming from y
 |---|---|---|---|
 | `all_matching` | boolean |  | send it to every agent the name matches |
 | `text` | string | yes | the message |
-| `to` | string |  | agent id or part of its name, e.g. codex or shop-ui; "human" for the person; omit for everyone |
+| `to` | string |  | agent id, its branch, or part of its name, e.g. codex or shop-ui; "human" for the person; omit for everyone |
 
 ### `state_intend`
 
@@ -176,7 +176,7 @@ Search what happened, like the Activity page: stories (an event and what followe
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `agent` | string |  | agent id or part of its name |
+| `agent` | string |  | agent id, its branch, or part of its name |
 | `period` | string (hour \| today \| week) |  |  |
 | `query` | string |  | words to look for |
 | `type` | string (all \| problems \| api \| decisions \| commits \| messages \| tasks \| files) |  |  |
