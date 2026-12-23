@@ -553,3 +553,22 @@ fn after_an_upgrade_a_change_is_measured_by_what_was_there() {
         }
     }
 }
+
+/// A note is written about the API as it is, and another agent's change that an older State wrote down is
+/// part of that: the note is not outdated from the start.
+#[test]
+fn a_note_written_after_an_upgrade_is_not_outdated_by_what_was_before() {
+    let f = project("upgrade-note", &[("src/user.ts", "export function save(id: string) {}\n")]);
+    write(&f, "author", &f.a, "src/user.ts", "export function save(id: string, org: string) {}\n");
+    let (resource, contract, exports) = f.engine.read(|s| s.contract_changes.iter().next().map(|(r, c)| (r.clone(), c.contract.clone().unwrap(), c.exports.clone())).unwrap());
+    let user = crate::sessions::agent_id("claude", "user");
+    let remember = |title: &str| {
+        let m = crate::rpc::call(&f.engine, "memory.remember", &json!({"agent": user, "title": title, "body": "seen", "anchors": ["src/user.ts"]})).unwrap()["id"].as_str().unwrap().to_string();
+        f.engine.read(|s| s.memories[&m].status.clone())
+    };
+    assert_eq!(remember("save is slow"), "active");
+    let older = contract.replacen(contract.split(':').next().unwrap(), "t2", 1);
+    let author = crate::sessions::agent_id("claude", "author");
+    f.engine.commit(&author, None, vec![crate::model::Body::ContractChanged { agent: Some(author.clone()), resource, worktree: f.engine.read(|s| s.agents[&author].worktree.clone()), removed: vec!["export function old()".into()], added: vec![], contract: Some(older), exports }]).unwrap();
+    assert_eq!(remember("save needs an organisation"), "active");
+}

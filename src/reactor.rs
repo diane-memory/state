@@ -451,7 +451,7 @@ fn noted(s: &State, now: Ms, m: &Memory, out: &mut Vec<Body>) {
     // a note written against a contract that has since changed elsewhere is born stale
     for a in &m.anchors {
         if let Some(cc) = s.contract_changes.get(&a.resource) {
-            if a.contract.is_some() && cc.contract != a.contract && cc.agent.as_ref() != m.provenance.first() {
+            if a.contract.is_some() && cc.contract != a.contract && crate::analyze::comparable(&a.contract, &cc.contract) && cc.agent.as_ref() != m.provenance.first() {
                 let by = cc.agent.as_deref().map(|x| s.agent_label(x)).unwrap_or("someone".into());
                 out.push(Body::MemoryStatus { id: m.id.clone(), status: "stale".into(), reason: format!("{by} changed the public API of {}", short(&a.resource)), anchors: None });
                 break;
