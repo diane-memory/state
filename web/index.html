@@ -302,7 +302,8 @@ if (LINK_TOKEN) history.replaceState(null, "", location.pathname + "#home");
 window.addEventListener("hashchange", () => { if (location.hash.startsWith("#token=")) location.reload(); });
 // ------------------------------------------------------------------ state
 const PAGES = [["home", "Home"], ["agents", "Agents"], ["activity", "Activity"], ["work", "Tasks & locks"], ["branches", "Branches"], ["knowledge", "Decisions & notes"], ["affects", "Who affects whom"]];
-let S = null, EVENTS = [], AGENT = null, FILE = null, live = false;
+const LANES_MS = 2 * 3600e3; // the timeline on Agents
+let S = null, EVENTS = [], LANES = null, AGENT = null, FILE = null, live = false;
 let route = parseRoute();
 const CLOPEN = new Set();
 const clc = k => "cl" + (CLOPEN.has(k) ? " open" : "");
@@ -316,6 +317,8 @@ let ME = null, agentsMine = store.get("agentsMine", false), agentsEnded = false;
 // the local daemon can serve several workspaces (one per shared repository): which one is shown
 let WS = BASE === "/" ? store.get("workspace", "") : "", SPACES = [];
 const firstSeen = seen ? Object.assign({}, seen) : null;
+// how many events of each kind there were since then, counted up to event `v`
+let SINCE = firstSeen && {v: firstSeen.v, kinds: {}, more: false};
 
 function parseRoute() {
   const raw = location.hash.slice(1) || "home";
@@ -440,8 +443,9 @@ async function load() {
   if (signedOut.on) return;
   const before = S ? new Set(S.attention.map(a => a.id)) : null;
   S = snap; EVENTS = evs;
+  if (r.page === "agents") jobs.push(rpc("events", {limit: 3000, since_ms: Date.now() - LANES_MS}));
   if (ME === null) { ME = {}; rpc("whoami").then(m => { ME = m || {}; if (ME.local && ME.operator === false) return signedOut(); render(); }).catch(() => {}); }
-  if (r.page === "agent") AGENT = extra; if (r.page === "file") FILE = extra; if (r.page === "diff") DIFF = extra; if (r.page === "branch") BRANCH = extra; if (r.page === "activity") ACT = extra;
+  if (r.page === "agent") AGENT = extra; if (r.page === "file") FILE = extra; if (r.page === "diff") DIFF = extra; if (r.page === "branch") BRANCH = extra; if (r.page === "activity") ACT = extra; if (r.page === "agents") LANES = extra;
   if (seen === null) { seen = {v: S.version, t: Date.now()}; store.set("seen", seen); }
   if (before) notifyNew(before);
   render();
@@ -449,6 +453,23 @@ async function load() {
 // one load at a time: changes that arrive during it ask for one more after it. (An answer that
 // never comes, as after a night's sleep of the machine, holds the next one up for 30 s, not for good)
 let pending = null, again = false;
+  if (SINCE && await countSince(evs).catch(() => false)) render();
+}
+// `evs`: the latest events, the last one first; what is older than those and was not counted is asked for
+async function countSince(evs) {
+  const at = SINCE, news = [];
+  for (let page = evs, n = 0; page.length; n++) {
+    news.push(...page.filter(e => e.seq > at.v));
+    const oldest = page[page.length - 1].seq;
+    if (oldest <= at.v + 1) break;
+    if (n === 5) { at.more = true; break; }
+    page = await rpc("events", {limit: 2000, before: oldest});
+  }
+  // (another load may have counted some meanwhile, or the human said "Got it")
+  if (SINCE !== at) return false;
+  for (const e of news) if (e.seq > at.v) at.kinds[e.kind] = (at.kinds[e.kind] || 0) + 1;
+  if (evs.length) at.v = Math.max(at.v, evs[0].seq);
+  return news.length > 0;
 function schedule() {
   if (pending) { again = true; return; }
   pending = setTimeout(() => { again = false; Promise.race([load(), new Promise(r => setTimeout(r, 30000))]).catch(() => {}).finally(() => { pending = null; if (again) schedule(); }); }, 150);
@@ -774,12 +795,11 @@ function home() {
   const agents = S.agents.filter(a => a.status !== "ended" && inProj(a));
   const all = S.attention.filter(inProj), att = all.filter(needs), later = all.filter(x => !needs(x));
   let since = "";
-  if (firstSeen && firstSeen.v < S.version) {
-    const evs = EVENTS.filter(e => e.seq > firstSeen.v);
-    const c = k => evs.filter(e => e.kind === k).length;
-    const parts = [[c("commit"), "commit"], [c("contract_changed"), "API change"], [c("decision_recorded"), "decision"], [c("conflict_opened"), "problem"], [c("conflict_resolved"), "problem handled", "problems handled"], [c("task_changed"), "task update"], [c("memory_stored"), "new note"], [evs.filter(e => e.kind === "agent_seen").length, "agent started", "agents started"]]
+  if (SINCE) {
+    const c = k => SINCE.kinds[k] || 0;
+    const parts = [[c("commit"), "commit"], [c("contract_changed"), "API change"], [c("decision_recorded"), "decision"], [c("conflict_opened"), "problem"], [c("conflict_resolved"), "problem handled", "problems handled"], [c("task_changed"), "task update"], [c("memory_stored"), "new note"], [c("agent_seen"), "agent started", "agents started"]]
       .filter(([n]) => n).map(([n, w, pl]) => n === 1 ? `1 ${w}` : `${n} ${pl || w + "s"}`);
-    if (parts.length) since = `<div class="banner"><div class="main"><b>Since you last looked</b> <span class="faint">${ago(firstSeen.t)}</span><div class="muted">${parts.join(" · ")}</div></div><button class="btn" id="mark-seen">Got it</button></div>`;
+    if (parts.length) since = `<div class="banner"><div class="main"><b>Since you last looked</b> <span class="faint">${ago(firstSeen.t)}</span><div class="muted">${SINCE.more ? "at least " : ""}${parts.join(" · ")}</div></div><button class="btn" id="mark-seen">Got it</button></div>`;
   }
   const skipped = S.metrics && S.metrics.skipped_on_start;
   if (skipped) since = `<div class="banner" style="display:block"><b style="color:var(--red)">${plural(skipped, "event")} in the log could not be read</b><div class="muted">State skipped ${skipped === 1 ? "it" : "them"} when it started, so what ${skipped === 1 ? "it" : "they"} recorded (a lock, a task, a decision) may be missing here. This usually follows an upgrade; the events stay in the log.</div></div>` + since;
@@ -1098,9 +1118,9 @@ function agentsPage() {
   const deps = [...pairs.values()].sort((x, y) => y.open - x.open || y.changed - x.changed || y.files.size - x.files.size);
 
   // timeline: one lane per agent, a tick per step, last two hours
-  const span = 2 * 3600e3, t0 = Date.now() - span;
+  const span = LANES_MS, t0 = Date.now() - span;
   const lanes = list.filter(a => a.last_seen >= t0).slice(0, 14);
-  const ticks = id => EVENTS.filter(e => e.actor === id && e.ts >= t0);
+  const ticks = id => (LANES || EVENTS).filter(e => e.actor === id && e.ts >= t0);
   const color = k => ({conflict_opened: "var(--red)", contract_changed: "var(--orange)", decision_recorded: "#4f6bed", commit: "#0f9d58", notified: "var(--yellow)"})[k] || "var(--faint)";
   const timeline = lanes.length ? `<div style="position:relative;margin-top:6px">${lanes.map(a => `<div class="row small" style="align-items:center"><span class="clip" style="width:190px;flex:none"><a class="link" data-agent-link="${a.id}">${esc(who(a.id))}</a></span>
       <div style="position:relative;flex:1;height:14px;border-bottom:1px solid var(--line)">${ticks(a.id).map(e => `<i title="${esc(clock(e.ts) + " " + e.text)}" style="position:absolute;left:${((e.ts - t0) / span * 100).toFixed(2)}%;bottom:0;width:2px;height:${["touched", "intention"].includes(e.kind) ? 6 : 12}px;background:${color(e.kind)}"></i>`).join("")}</div></div>`).join("")}
@@ -1407,7 +1427,7 @@ function bind(root) {
   document.querySelectorAll("[data-br-all]").forEach(el => el.onclick = () => { brAll = el.dataset.brAll === "1"; render(); });
   const brIn = document.getElementById("br-q"); if (brIn) brIn.oninput = () => { brQ = brIn.value; render(); const n = document.getElementById("br-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
   const affIn = document.getElementById("aff-q"); if (affIn) affIn.oninput = () => { affQ = affIn.value; affLimit = 30; render(); const n = document.getElementById("aff-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
-  on("#mark-seen", () => { seen = {v: S.version, t: Date.now()}; store.set("seen", seen); firstSeen.v = S.version; firstSeen.t = Date.now(); render(); });
+  on("#mark-seen", () => { seen = {v: S.version, t: Date.now()}; store.set("seen", seen); firstSeen.t = Date.now(); SINCE = {v: S.version, kinds: {}, more: false}; render(); });
   on("[data-pause]", el => ask("agent", "Why pause it? It will see this.", "Pause", t => doAct("agent.control", {id: el.dataset.pause, paused: true, reason: t}, "Paused")));
   on("[data-wake]", el => wakeAsk("agent", el.dataset.wake, (AGENT && AGENT.files.some(f => f.uncommitted)) ? "Continue where you left off, then commit your work with a clear message." : "Continue where you left off."));
   on("[data-diff]", el => go("diff", el.dataset.diff));

@@ -46,13 +46,13 @@ const SCENES = {
     const es = d.sources[0]; es.onopen();
     es.readyState = 0; es.onerror();
     await call(get, "task.create", {agent: "human", title: "While you were away"});
-    es.readyState = 1; es.onopen(); await sleep(800);
+    es.readyState = 1; es.onopen(); await until(() => d.run("S.tasks.length"));
     return {live: d.run("live"), tasks: d.run("S.tasks.map(t => t.title)")};
   },
   // a proxy answered 502 while the server restarted: the browser gives this stream up for good
   async closed(get) {
     const d = open(get); await until(() => d.sources.length);
-    d.sources[0].onopen(); d.sources[0].readyState = 2; d.sources[0].onerror(); await sleep(6000);
+    d.sources[0].onopen(); d.sources[0].readyState = 2; d.sources[0].onerror(); await until(() => d.sources.length > 1);
     return {streams: d.sources.length};
   },
   // 30 decisions since the human last looked, then a lot of other news
@@ -60,8 +60,11 @@ const SCENES = {
     const v = (await call(get, "state.snapshot", {})).version;
     for (let i = 0; i < 30; i++) await call(get, "decision.record", {agent: "human", title: `Rule ${i}`});
     for (let i = 0; i < 320; i++) await call(get, "task.create", {agent: "human", title: `Step ${i}`});
-    const d = open(get, {store: {"state:seen": JSON.stringify({v, t: Date.now() - 3600e3})}}); await until(() => d.run("S")); await sleep(100);
-    return {banner: text((d.el("page").innerHTML.match(/<b>Since you last looked.*?<\/div>/) || [""])[0])};
+    const d = open(get, {store: {"state:seen": JSON.stringify({v, t: Date.now() - 3600e3})}}); const banner = () => text((d.el("page").innerHTML.match(/<b>Since you last looked.*?<\/div>/) || [""])[0]);
+    await until(banner); const at = banner();
+    // one more, and it is one more
+    await call(get, "decision.record", {agent: "human", title: "Another"}); d.sources[0].onmessage(); await until(() => banner() !== at);
+    return {banner: at, then: banner()};
   },
   // who paused it, and commits on main that nobody pushed
   async words(get) {

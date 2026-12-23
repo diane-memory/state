@@ -136,7 +136,7 @@ fn the_page_catches_up_after_a_lost_connection() {
 fn since_you_last_looked_is_all_of_it() {
     let d = Daemon::new("since");
     let Some(page) = d.page("since") else { return };
-    assert!(page["banner"].as_str().unwrap().contains("30 decisions"), "30 decisions and 320 tasks later the banner is: {page}");
+    assert!(page["banner"].as_str().unwrap().contains("30 decisions") && page["then"].as_str().unwrap().contains("31 decisions"), "30 decisions and 320 tasks later, then one more, the banner is: {page}");
 }
 
 #[test]
