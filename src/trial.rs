@@ -638,4 +638,33 @@ mod tests {
         let t = text(&v);
         assert!(t.contains("2 merge cleanly, all together, in this order") && t.contains("all of it is in top"), "{t}");
     }
+
+    /// `git mv` and `git rm` stage what they do: such a branch is tried like any other, by hand and by the
+    /// daemon, which tells an agent that its branch began to collide.
+    #[test]
+    fn a_staged_move_or_removal_is_tried_too() {
+        let tmp = crate::scratch::dir("trial-staged");
+        let repo = tmp.join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+        let write = |d: &Path, f: &str, t: &str| std::fs::write(d.join(f), t).unwrap();
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            write(&repo, f, &format!("{f}\n"));
+        }
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "init"]);
+        for name in ["moves", "removes"] {
+            sh(&repo, &["worktree", "add", "-q", &format!("../{name}"), "-b", name]);
+        }
+        let (moves, removes) = (tmp.join("moves"), tmp.join("removes"));
+        sh(&moves, &["mv", "a.txt", "z.txt"]);
+        sh(&removes, &["rm", "-q", "b.txt"]);
+        // this one collides: main changes the same line
+        write(&removes, "c.txt", "removes\n");
+        write(&repo, "c.txt", "main\n");
+        sh(&repo, &["commit", "-qam", "main moves"]);
+        let v = check(&repo, None, false).unwrap();
+        let daemon = collisions(&removes, "main", "HEAD", &["b.txt".into(), "c.txt".into()]);
+        assert!(arr(&v, "skipped").is_empty() && daemon == Ok(vec!["c.txt".into()]), "not checked: {:#}\nthe daemon: {daemon:?}", v["skipped"]);
+    }
 }
