@@ -204,8 +204,13 @@ HTTP route a file serves, and any other scheme for things that are not files (`d
   two prefixes `p*` and `q*` when one of `p`, `q` starts with the other.
 - In RPC parameters a resource MAY be given as a path. The server resolves a path against the
   caller's worktree (a path in full: against the worktree it is in) into `file:<repo>/<path>`; a
-  string that contains `:` and does not start with `/` is taken as a resource id unchanged; a
-  trailing `*` is kept.
+  string that contains `:` and does not start with `/` is taken as a resource id; a trailing `*`
+  is kept. An edge resolves the paths of a call it forwards: a cloud sees no folders.
+- **[RES-6]** A name in a list of resources that stands for a folder is a pattern for all that is
+  in it: `file:<repo>/x/`, `file:<repo>/x/**` and `file:<repo>/x/*` are all `file:<repo>/x/*`, and
+  so is `file:<repo>/x` where the server knows `x` to be a folder. Empty and `.` parts of a path are
+  dropped. A claim or a freeze on a `file:` pattern with a `*` before its end would cover nothing
+  (RES-1): it MUST be refused.
 
 ### 4.2 Serial resources and binding locks
 

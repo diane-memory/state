@@ -2218,6 +2218,32 @@ fn a_claimed_or_frozen_folder_is_what_is_in_it() {
     crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "as": "claude", "resources": ["web/src/"], "reason": "release"})).unwrap();
     let frozen = edit("web/src/main.tsx");
     assert!(edited.contains("\"deny\"") && both == json!(false) && frozen.contains("frozen"), "edit in the claimed folder: {edited:?}; the other's claim there: {both}; edit in the frozen folder: {frozen:?}");
+    crate::rpc::call(e, "claim.release", &json!({"kind": "human", "resources": ["web/src/"], "cwd": f.a, "others": true, "reason": "out"})).unwrap();
+    assert_eq!(edit("web/src/main.tsx"), "", "a freeze is taken back by the name it was made with");
+    assert_eq!(crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap()["released"], 1);
+    // however the folder is written, by an agent and by the human; `lib/new` is not there yet
+    let full = format!("{}/web/src", f.a);
+    for (who, cwd) in [("claude", &f.a), ("human", &f.a), ("human", &String::new())] {
+        for (named, inside) in [("web/src", "web/src/main.tsx"), ("./web/src", "web/src/main.tsx"), ("web/src/**", "web/src/main.tsx"), ("web//./src/", "web/src/main.tsx"), (&full, "web/src/main.tsx"), ("lib/new/", "lib/new/a.ts"), ("server/migrations", "server/migrations/0009_x.sql")] {
+            let mut p = json!({"kind": who, "resources": [named], "reason": "release"});
+            if !cwd.is_empty() {
+                p["cwd"] = json!(cwd);
+            }
+            // (an agent's claim on code tells and does not bind: what it covers is what counts here)
+            let r = crate::rpc::call(e, if who == "human" { "lock.freeze" } else { "claim.acquire" }, &p).unwrap();
+            let held = e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>());
+            let there = crate::params::resolve_res(e, &crate::sessions::agent_id("claude", "s-claude"), inside);
+            assert!(held.len() == 1 && crate::model::claim_covers(&held[0], &there) && !held[0].contains("//"), "{who} in {cwd:?} named {named}: {held:?} does not cover {there}");
+            assert!(r["resources"][0].as_str().unwrap().ends_with("/*") && r.get("no_such").is_none(), "{r}");
+            p["others"] = json!(who == "human");
+            assert_eq!(crate::rpc::call(e, "claim.release", &p).unwrap()["released"], 1, "{who}: {named}");
+        }
+    }
+    // a file is a file, a name that is nothing yet is said to be taken for one, and a pattern that would hold nothing is refused
+    let r = crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["web/src/main.tsx", "web/later", "server/migrations/0010"]})).unwrap();
+    assert_eq!((&r["resources"], &r["no_such"]), (&json!(["web/src/main.tsx", "web/later", "server/migrations/0010"]), &json!(["web/later"])));
+    let refused = crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["web/**/*.tsx"]})).unwrap_err();
+    assert!(refused.contains("only at the end"), "{refused}");
 }
 
 /// Two sessions that wait for each other's locks are told, each time it happens: the first time is

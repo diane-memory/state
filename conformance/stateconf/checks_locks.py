@@ -134,6 +134,26 @@ def code_files_inform_and_serial_files_bind(srv):
         expect(r["granted"] is False, f"{path} is serial but was granted twice: {r}")
 
 
+@check("RES-6", "M-FREEZE-1", "LOCK-1")
+def a_folder_is_all_that_is_in_it(srv):
+    op = Operator(srv)
+    a, b = srv.agent(), srv.agent()
+    repo = srv.uniq("repo")
+    for i, name in enumerate(["db/migrations/", "db/migrations/**", "db//./migrations/*", "db/migrations"]):
+        root = f"file:{repo}{i}/"
+        r = a.claim(root + name)
+        expect(r["granted"], f"{name}: {r}")
+        expect([c["agent"] for c in claims_on(srv, [root + "db/migrations/*"])] == [a.id], f"a claim on {name} does not hold the folder: {r}")
+        expect(b.claim(root + "db/migrations/0002_x.sql")["granted"] is False, f"{name} was claimed and a file in it granted")
+        expect(srv.ok("claim.release", {"resources": [root + name]}, a)["released"] == 1, f"released by the name {name}")
+    r = srv.ok("lock.freeze", {"resources": [f"file:{repo}/web/src/"], "reason": "conformance"}, op)
+    expect(b.claim(f"file:{repo}/web/src/main.ts")["granted"] is False, f"a file in a frozen folder was granted: {r}")
+    before = srv.version()
+    for who, method in [(a, "claim.acquire"), (op, "lock.freeze")]:
+        r = srv.rpc(method, {"resources": [f"file:{repo}/web/**/*.ts"], "reason": "conformance"}, who, validate=False)
+        expect(r.status == 400 and srv.version() == before, f"{method} on a pattern that holds nothing: {r!r}")
+
+
 @check("RES-5")
 def a_migration_number_is_one_resource(srv):
     a, b = srv.agent(), srv.agent()

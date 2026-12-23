@@ -811,3 +811,31 @@ fn a_summarized_session_on_an_edge_is_shown_the_decisions_again() {
     let after = plan();
     assert!(after.contains("in cents"), "{after}");
 }
+
+/// Only the machine sees that a name is a folder, or a path in full one of its files; the cloud
+/// decides on the claim.
+#[test]
+fn a_folder_claimed_on_an_edge_is_what_is_in_it() {
+    let (url, c) = cloud("folders");
+    let (e, f) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("folders-shop"));
+    std::fs::create_dir_all(format!("{shop}/assets/icons")).unwrap();
+    let id = crate::sessions::agent_id("claude", "s1");
+    hook_of(&e, "s1", &shop, "SessionStart", json!({}));
+    until("the session to be known", || e.read(|s| s.agents.contains_key(&id)));
+    let repo = e.read(|s| s.agents[&id].repo.clone().unwrap());
+    for (named, held) in [("assets/icons", "assets/icons/*"), (&format!("{shop}/assets/icons/"), "assets/icons/*"), (&format!("{shop}/price.ts"), "price.ts"), ("new/", "new/*"), ("later", "later")] {
+        for who in [json!({"agent": id}), json!({"kind": "human", "cwd": shop})] {
+            let mut p = who.clone();
+            p["resources"] = json!([named]);
+            p["reason"] = json!("release");
+            let r = crate::rpc::call(&e, if who["agent"].is_null() { "lock.freeze" } else { "claim.acquire" }, &p).unwrap();
+            let ids = r["claims"].clone();
+            f.settle(Duration::from_secs(10));
+            until("the claim to arrive", || e.read(|s| s.claims.contains_key(ids[0].as_str().unwrap())));
+            assert_eq!(e.read(|s| s.claims[ids[0].as_str().unwrap()].resource.clone()), format!("file:{repo}/{held}"), "{named} by {who}");
+            assert_eq!(r["no_such"].is_array(), named == "later", "{r}");
+            crate::rpc::call(&e, "claim.release", &json!({"kind": "human", "ids": ids, "others": true, "reason": "over"})).unwrap();
+        }
+    }
+}

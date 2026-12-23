@@ -170,7 +170,7 @@ AGENT = obj(
 )
 DENIED = obj({"resource": S, "held_by": S, "claim": S, "mode": S, "reason": S, "expires_in_min": I, "renewed_while_active": B})
 CLAIM_RESULT = {"oneOf": [
-    obj({"granted": {"const": True}, "claims": arr(), "expires_in_s": I, "lease": B, "notes": arr()}, {"advisory": arr(), "note": S, "about": arr()}),
+    obj({"granted": {"const": True}, "claims": arr(), "expires_in_s": I, "lease": B, "resources": arr(), "notes": arr()}, {"no_such": arr(), "advisory": arr(), "note": S, "about": arr()}),
     obj({"granted": {"const": False}, "denied": arr(DENIED), "next": S}),
 ]}
 TEXT = obj({"text": S})

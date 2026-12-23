@@ -26,6 +26,9 @@ pub fn acquire(engine: &Arc<Engine>, p: &Value) -> R {
     if resources.is_empty() {
         return Err("missing 'resources'".into());
     }
+    if let Some(r) = resources.iter().find(|r| r.starts_with("file:") && r.trim_end_matches('*').contains('*')) {
+        return Err(format!("{} would hold nothing: a claim takes a * only at the end. Name the folder (src/), or the files one by one.", crate::words::quote_to(&bare(r), 120)));
+    }
     let mode = ps(p, "mode").unwrap_or("exclusive");
     if mode != "exclusive" && mode != "shared" {
         return Err("mode must be exclusive|shared".into());
@@ -53,12 +56,21 @@ pub fn acquire(engine: &Arc<Engine>, p: &Value) -> R {
     }
     let ids: Vec<String> = result.iter().filter_map(|e| if let Body::ClaimAcquired { claim } = &e.body { Some(claim.id.clone()) } else { None }).collect();
     let code: Vec<&String> = resources.iter().filter(|r| !serial(r)).collect();
-    let mut out = json!({"granted": true, "claims": ids, "expires_in_s": ttl, "lease": !operator, "notes": pending_text(engine, &agent), "about": crate::knowledge::about(engine, &asker, &resources)});
+    let mut out = json!({"granted": true, "claims": ids, "expires_in_s": ttl, "lease": !operator, "resources": resources.iter().map(|r| bare(r)).collect::<Vec<_>>(), "notes": pending_text(engine, &agent), "about": crate::knowledge::about(engine, &asker, &resources)});
     if !code.is_empty() && !operator {
         out["advisory"] = json!(code.iter().map(|r| bare(r)).collect::<Vec<_>>());
         out["note"] = json!("These are code files git merges line by line: your claim tells the others you work there, and it does not stop them or you. You do not need a lock to edit code: pull (git pull --rebase) before you push. Locks keep others out only of what git cannot merge, such as migrations, lockfiles and generated files.");
     }
+    no_such(engine, &agent, p, &mut out);
     Ok(out)
+}
+
+/// Says which of the claimed names nothing goes by, as far as this machine can see.
+pub fn no_such(engine: &Engine, agent: &str, p: &Value, out: &mut Value) {
+    let names = crate::params::no_such(engine, agent, ps(p, "cwd").unwrap_or(""), &res_list(engine, agent, p, "resources"));
+    if !names.is_empty() {
+        out["no_such"] = json!(names);
+    }
 }
 
 /// A claim as it is asked for.
@@ -127,7 +139,9 @@ pub fn release(engine: &Arc<Engine>, p: &Value) -> R {
     if others && by.is_none() && ps(p, "reason").is_none() {
         return Err("releasing another agent's lock needs a 'reason'".into());
     }
-    let named = |c: &Claim| ids.contains(&c.id) || resources.iter().any(|r| lock_key(r) == lock_key(&c.resource));
+    // (a name that was no folder yet when it was claimed may be one now)
+    let plain = |r: &str| lock_key(r).trim_end_matches("/*").trim_end_matches('/').to_string();
+    let named = |c: &Claim| ids.contains(&c.id) || resources.iter().any(|r| plain(r) == plain(&c.resource));
     let let_go = |s: &State, c: &Claim| match (others, all) {
         // operators must name what to release
         (true, true) => by.is_some(),

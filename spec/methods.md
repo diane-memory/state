@@ -72,12 +72,14 @@ operator.
 | `retry` | any | Present: a refusal appends no `claim_blocked` |
 
 Result when granted: `{granted: true, claims: [id], expires_in_s, lease: bool, notes: [string],
-advisory?: [string], note?: string, about?: [string]}` ([M-INTENT-2]). `advisory` lists the resources that are not serial: the
+resources: [string], no_such?: [string], advisory?: [string], note?: string, about?: [string]}`
+([M-INTENT-2]). `resources` is what is held, a folder as the pattern it stands for ([RES-6]); `no_such`,
+the names among them that neither a file nor a folder has yet: they were taken for files. `advisory` lists the resources that are not serial: the
 claim informs and stops nobody there. When refused: `{granted: false, denied: [{resource,
 held_by, claim, mode, reason, expires_in_min, renewed_while_active}], next: string}`.
 Reads: claims, agents (families). Appends: `claim_released` (`renewed`) and `claim_acquired` per
 resource when granted; `claim_blocked` per blocking claim when refused. Errors: `resources`
-missing or empty; `mode` not `exclusive`/`shared`.
+missing or empty, or a pattern with a `*` before its end ([RES-6]); `mode` not `exclusive`/`shared`.
 
 - **[M-CLAIM-1]** Granted exactly when no held claim blocks any of the resources ([LOCK-1]); all
   or nothing ([LOCK-2]).
@@ -90,7 +92,7 @@ missing or empty; `mode` not `exclusive`/`shared`.
 | Param | | |
 |---|---|---|
 | `ids` | list of claim ids | |
-| `resources` | list of patterns | Claims whose `resource` equals one of these, a migration by its number ([RES-5]) |
+| `resources` | list of patterns | Claims whose `resource` equals one of these, a migration by its number ([RES-5]), a folder with or without its `/*` |
 | `others` | bool | Release another agent's claims (an operator acting through an agent) |
 | `reason` | string | Required with `others` (unless `by` is given) |
 | `by` | string | An operator releasing anyone's claims (operators only, [AUTH-L4]) |

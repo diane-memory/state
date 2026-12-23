@@ -64,13 +64,13 @@ Say what you are about to do and what it will change, so other agents can avoid 
 
 ### `state_claim`
 
-Reserve what git cannot merge before changing it: a migration number (migrations/), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test, env:staging or exp:ph-scan. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.
+Reserve what git cannot merge before changing it: a migration number (migrations/0007), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test, env:staging or exp:ph-scan. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `mode` | string (exclusive \| shared) |  |  |
 | `reason` | string |  | why |
-| `resources` | string[] | yes | paths or ids; a trailing * claims a prefix |
+| `resources` | string[] | yes | paths or ids; a folder (migrations/) is all that is in it, a trailing * claims a prefix |
 | `ttl_s` | integer |  | lease length in seconds (renewed by your activity) |
 | `wait_s` | integer |  | if it is held, wait up to this many seconds (max 600) for it to free instead of failing at once; use it when you have nothing else to do |
 
@@ -253,5 +253,5 @@ Freeze files so no agent edits them (agents with hooks are blocked), for 4 hours
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `reason` | string | yes | why |
-| `resources` | string[] | yes | repo-relative paths or ids; a trailing * freezes a folder |
+| `resources` | string[] | yes | repo-relative paths or ids; a folder (web/src/) is all that is in it, a trailing * freezes a prefix |
 | `ttl_s` | integer |  | how many seconds it lasts (default 4 hours, at most a day) |
