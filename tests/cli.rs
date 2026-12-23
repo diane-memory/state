@@ -635,3 +635,20 @@ fn up_with_a_new_link_takes_the_new_token() {
     assert_eq!(rc, 0, "{out}{err}");
     assert_eq!(h.json(".state/config.json")["workspaces"][team.url()]["token"], json!(new), "the link's token was dropped without a word:\n{out}");
 }
+
+/// The program moved (another folder, a package manager): `state up` puts every entry right, the MCP
+/// servers in Claude Code's and Codex's own lists too, and `state status` does not call a dead one wired.
+#[test]
+fn up_after_a_move_of_the_program_leaves_no_dead_mcp_server() {
+    let h = Home::new("moved-mcp");
+    h.write(".claude.json", r#"{"mcpServers": {"state": {"type": "stdio", "command": "/gone/state", "args": ["mcp", "claude"]}, "state-operator": {"type": "stdio", "command": "/gone/state", "args": ["mcp", "operator"]}}}"#);
+    h.write(".codex/config.toml", "[mcp_servers.state]\ncommand = \"/gone/state\"\nargs = [\"mcp\", \"codex\"]\n");
+    let (_, status, _) = h.run(&["status"]);
+    let (rc, out, _) = h.run(&["up", "--no-service"]);
+    assert_eq!(rc, 0, "{out}");
+    let asked = h.read("asked");
+    for (cli, args) in [("claude", "mcp add --scope user state "), ("codex", "mcp add state ")] {
+        let told = out.contains(&format!("{cli} mcp"));
+        assert!(told || asked.contains(&format!("{cli} {args}")), "{cli} keeps a server at /gone/state, and nothing is said:\n{out}\n{status}");
+    }
+}
