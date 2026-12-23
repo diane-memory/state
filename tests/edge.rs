@@ -243,3 +243,36 @@ fn a_machine_answers_a_wake_up_from_a_server_with_an_older_log() {
         std::thread::sleep(Duration::from_millis(200));
     }
 }
+
+/// What a session did while the server was away reaches the team also when the server that comes back
+/// has never heard of the session.
+#[test]
+fn work_of_an_outage_reaches_a_server_with_an_older_log() {
+    let mut t = Team::new("younger");
+    t.stop_server();
+    t.copy(".state", "backup");
+    t.start_server();
+    until("the machine to be back", || {
+        t.hook("s2", "UserPromptSubmit");
+        t.log().contains("\"s2\"")
+    });
+    let known = Instant::now();
+    while known.elapsed() < Duration::from_secs(3) {
+        t.hook("s2", "UserPromptSubmit"); // (until the machine's copy has the session too)
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    t.stop_server();
+    std::fs::write(t.shop.join("price.ts"), "export const price = 2;\n").unwrap();
+    t.hook("s2", "PostToolUse");
+    t.copy("backup", ".state");
+    t.start_server();
+    until("the session to be back", || {
+        t.hook("s2", "UserPromptSubmit");
+        t.log().contains("\"s2\"")
+    });
+    let back = Instant::now();
+    while !t.log().contains("\"touched\"") {
+        assert!(back.elapsed() < Duration::from_secs(15), "the edit made while the server was away is lost");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
