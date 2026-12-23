@@ -803,6 +803,8 @@ fn a_summarized_session_on_an_edge_is_shown_the_decisions_again() {
     }
     until("the sessions to be known", || e.read(|s| ["s1", "s2"].iter().all(|x| s.agents.contains_key(&id(x)))));
     crate::rpc::call(&e, "decision.record", &json!({"agent": id("s2"), "title": "Prices are in cents", "rationale": "no rounding", "scope": ["price.ts"]})).unwrap();
+    // (what the machine adds to the cloud's answer it reads from its own copy)
+    until("the decision to arrive", || e.read(|s| !s.decisions.is_empty()));
     let plan = || crate::rpc::call(&e, "intent.set", &json!({"agent": id("s1"), "text": "raise the price", "resources": ["price.ts"]})).unwrap()["about"].to_string();
     assert!(plan().contains("in cents"));
     assert!(!plan().contains("in cents"), "it has just read it");
