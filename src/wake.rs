@@ -244,4 +244,11 @@ mod tests {
         let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert!(!args.contains(&"--continue".to_string()), "{how}: {args:?}");
     }
+
+    /// An agent that quotes its test run (pytest rules its lines with "=") is heard from its first word.
+    #[test]
+    fn a_report_that_quotes_a_test_run_is_whole() {
+        let out = "\n=== resumed its session (resume) ===\nI repaired the parser.\n\n=== 5 passed in 0.12s ===\nOne thing is left: the migration.\n";
+        assert!(final_report(out).starts_with("I repaired the parser."), "{:?}", final_report(out));
+    }
 }
