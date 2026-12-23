@@ -96,6 +96,35 @@ fn taken_from(passes: &BTreeMap<String, String>, names: &BTreeSet<String>) -> BT
     names.iter().filter_map(|n| passes.get(n).cloned().or((star && n != "default").then(|| n.clone()))).collect()
 }
 
+/// `Index::led_to` on what `Index::declared` found.
+fn lead(declared: &[(&str, BTreeSet<String>)], mut names: BTreeSet<String>, back: bool) -> BTreeSet<String> {
+    let mut lines: Vec<&(&str, BTreeSet<String>)> = declared.iter().collect();
+    loop {
+        let before = lines.len();
+        lines.retain(|(name, words)| {
+            let met = if back { !words.is_disjoint(&names) } else { names.contains(*name) };
+            match (met, back) {
+                (true, true) => names.extend([name.to_string()]),
+                (true, false) => names.extend(words.iter().cloned()),
+                _ => {}
+            }
+            !met
+        });
+        if lines.len() == before {
+            return names;
+        }
+    }
+}
+
+/// What a file offers and by which ways a file may take it (`Index::offer`).
+pub struct Offer<'a> {
+    names: BTreeSet<&'a str>,
+    /// the paths it is imported from: its own, and those of the files that hand it on
+    from: HashSet<String>,
+    /// of a Go file: its package, and what is declared there
+    package: Option<(String, Vec<(&'a str, BTreeSet<String>)>)>,
+}
+
 /// Of `names`, those not yet noted for `file`, which are noted now.
 fn unseen(seen: &mut HashMap<String, BTreeSet<String>>, file: &str, names: impl IntoIterator<Item = String>) -> BTreeSet<String> {
     let known = seen.entry(file.to_string()).or_default();
@@ -200,10 +229,22 @@ impl Index {
         self.scan_ms.remove(wt);
     }
 
-    /// The versions of a file the worktrees hold (most hold the same one, which counts once in a row).
+    /// The versions of a file the worktrees hold, each once (most hold the same one).
     fn any_version(&self, res: &str) -> impl Iterator<Item = &FileInfo> {
-        let mut last = std::ptr::null();
-        self.files.get(res).into_iter().flat_map(|m| m.values()).filter(move |a| std::mem::replace(&mut last, Arc::as_ptr(a)) != Arc::as_ptr(a)).map(|a| a.as_ref())
+        let mut seen: Vec<*const FileInfo> = Vec::new();
+        let mut new = move |a: &Arc<FileInfo>| !seen.contains(&Arc::as_ptr(a)) && {
+            seen.push(Arc::as_ptr(a));
+            true
+        };
+        self.files.get(res).into_iter().flat_map(|m| m.values()).filter(move |a| new(a)).map(|a| a.as_ref())
+    }
+
+    /// The other worktrees that hold another version of the file than `wt` does, or one while it has none.
+    pub fn other_versions<'a>(&'a self, res: &str, wt: &'a str) -> impl Iterator<Item = &'a str> {
+        let copies = self.files.get(res);
+        let mine = copies.and_then(|m| m.get(wt));
+        let same = move |a: &Arc<FileInfo>| mine.is_some_and(|m| Arc::ptr_eq(a, m) || a.hash == m.hash);
+        copies.into_iter().flatten().filter(move |(w, a)| *w != wt && !same(a)).map(|(w, _)| w.as_str())
     }
 
     /// The names a file offers in any worktree, as far as its surface tells.
@@ -213,29 +254,19 @@ impl Index {
 
     /// The names of a Go package that `names` lead to by the types in their declarations, or, with
     /// `back`, those that lead to them: `New` gives a `Store`, whose `Get` gives a `User`.
-    fn led_to(&self, package: &str, mut names: BTreeSet<String>, back: bool) -> BTreeSet<String> {
+    fn led_to(&self, package: &str, names: BTreeSet<String>, back: bool) -> BTreeSet<String> {
+        lead(&self.declared(package, &names), names, back)
+    }
+
+    /// What each declaration of a Go package is called, and which names of the package it has in it:
+    /// those declared there and `also`.
+    fn declared(&self, package: &str, also: &BTreeSet<String>) -> Vec<(&str, BTreeSet<String>)> {
         let files = self.packages.of(package);
         let lines = files.flat_map(|r| self.any_version(r)).flat_map(|f| &f.exports);
         let lines: Vec<(&str, &String)> = lines.filter_map(|l| Some((exported_name(l)?, l))).collect();
         // (also an unexported type: `func New() *store`)
-        let known: HashSet<&str> = lines.iter().map(|(n, _)| *n).chain(names.iter().map(|n| n.as_str())).collect();
-        let words = |l: &str| crate::contracts::words(l).filter(|w| known.contains(w)).map(String::from).collect::<BTreeSet<String>>();
-        let mut lines: Vec<(&str, BTreeSet<String>)> = lines.iter().map(|(n, l)| (*n, words(l))).collect();
-        loop {
-            let before = lines.len();
-            lines.retain(|(name, words)| {
-                let met = if back { !words.is_disjoint(&names) } else { names.contains(*name) };
-                match (met, back) {
-                    (true, true) => names.extend([name.to_string()]),
-                    (true, false) => names.extend(words.iter().cloned()),
-                    _ => {}
-                }
-                !met
-            });
-            if lines.len() == before {
-                return names;
-            }
-        }
+        let known: HashSet<&str> = lines.iter().map(|(n, _)| *n).chain(also.iter().map(|n| n.as_str())).collect();
+        lines.iter().map(|(n, l)| (*n, crate::contracts::words(l).filter(|w| known.contains(w)).map(String::from).collect())).collect()
     }
 
     /// Resources (in any worktree) that depend on `res`: importers, and users of the HTTP routes it serves.
@@ -476,15 +507,26 @@ impl Index {
         said.then_some(false)
     }
 
+    /// What `taken` has to know of `res`, once for all the files it is asked of.
+    pub fn offer(&self, res: &str) -> Offer<'_> {
+        let names = self.defines(res);
+        let from = self.offered(res, names.iter().map(|n| n.to_string()).collect());
+        let package = package_of(path_of(res)).map(|p| (p.clone(), self.declared(&file_res(repo_of(res), &p), &BTreeSet::new())));
+        Offer { names, from: from.into_keys().map(|f| path_of(&f).to_string()).collect(), package }
+    }
+
     /// The names of `res` that this version of a file takes from it, also through a file that hands them
     /// on. Of one that takes the whole module, those in its text, if that is known.
-    pub fn taken(&self, res: &str, file: &FileInfo) -> BTreeSet<String> {
-        let offered = self.defines(res);
+    pub fn taken(&self, res: &str, offer: &Offer, file: &FileInfo) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        for (p, names) in &file.uses {
-            if let Some(taken) = self.sources(repo_of(res), p, names.clone(), None).remove(path_of(res)) {
+        for (p, names) in file.uses.iter().filter(|(p, _)| offer.from.contains(*p)) {
+            let taken = match &offer.package {
+                Some((package, declared)) if package == p => Some(lead(declared, names.clone(), false)),
+                _ => self.sources(repo_of(res), p, names.clone(), None).remove(path_of(res)),
+            };
+            if let Some(taken) = taken {
                 let all = taken.contains("*") && !file.names.is_empty();
-                out.extend(offered.iter().filter(|n| taken.contains(**n) || all && file.has(n)).map(|n| n.to_string()));
+                out.extend(offer.names.iter().filter(|n| taken.contains(**n) || all && file.has(n)).map(|n| n.to_string()));
             }
         }
         out

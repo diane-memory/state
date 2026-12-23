@@ -81,8 +81,12 @@ pub fn taken(s: &State, res: &str, now: Ms) -> bool {
 }
 
 /// The commits of agents that are on their branches only.
-pub fn open(s: &State, now: Ms) -> impl Iterator<Item = &CommitRec> {
-    s.commits.iter().filter(move |c| c.agent.is_some() && c.ts >= now - FRESH && s.worktrees.get(&c.worktree).is_some_and(|w| w.branch == c.branch && (w.ahead > 0 || w.unpushed > 0)))
+fn open(s: &State, now: Ms) -> impl Iterator<Item = &CommitRec> {
+    s.commits.iter().filter(move |c| is_open(s, now, c))
+}
+
+pub fn is_open(s: &State, now: Ms, c: &CommitRec) -> bool {
+    c.agent.is_some() && c.ts >= now - FRESH && s.worktrees.get(&c.worktree).is_some_and(|w| w.branch == c.branch && (w.ahead > 0 || w.unpushed > 0))
 }
 
 /// One line for each neighbour with commits in `there` (newest first) that `me` builds on; of `only`

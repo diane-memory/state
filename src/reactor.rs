@@ -208,6 +208,9 @@ pub(crate) fn by_name(resource: &str) -> bool {
     resource.starts_with("file:") && !resource.ends_with('*')
 }
 
+/// So many files of one commit are looked at for what builds on them elsewhere.
+const COMMIT_FILES: usize = 50;
+
 pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
     let now = ev.ts;
     let mut out = Vec::new();
@@ -273,7 +276,8 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         }
         Body::Commit { commit } => {
             crate::groundwork::committed(s, idx, now, commit, &mut out);
-            for (a, f) in commit.agent.iter().flat_map(|a| commit.files.iter().map(move |f| (a, f))) {
+            // (each was looked at when it was edited: a commit of a thousand files is none to look at again)
+            for (a, f) in commit.agent.iter().flat_map(|a| commit.files.iter().take(COMMIT_FILES).map(move |f| (a, f))) {
                 crate::builton::edited(s, idx, now, a, &crate::index::file_res(&commit.repo, f), &mut out);
             }
         }
