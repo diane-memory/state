@@ -155,3 +155,15 @@ fn a_wake_up_that_failed_says_why() {
     let line = news.lines().find(|l| l.contains("failed")).unwrap().to_string();
     assert!(line.contains("401"), "the human hears: {line}");
 }
+
+/// Five hours of steady work, a tool call a minute, are not 79 minutes of it.
+#[test]
+fn active_time_is_all_of_it() {
+    let f = fixture("active");
+    let (claude, now) = (session(&f, "s-claude"), crate::model::now_ms());
+    for i in 0..300 {
+        f.engine.trace(crate::engine::TraceRow { ts: now - (299 - i) * 60_000, agent: claude.clone(), hook: "PostToolUse".into(), tool: "Read".into(), target: format!("src/{i}.ts"), status: "ok".into(), detail: String::new(), raw_bytes: 1 });
+    }
+    let active = crate::view::agent_view(&f.engine, &claude)["stats"]["active_ms"].as_i64().unwrap() / 60_000;
+    assert!((290..=300).contains(&active), "active {active} min of 299");
+}
