@@ -183,7 +183,8 @@ For a connected repository, the edge sends:
   (`cargo test`), the commit, whether it passed, and by whom. Its other arguments and the first
   line of its error go as fingerprints.
 - **Each prompt's goal:** the first non-empty line of the prompt, clipped to 240 characters (or
-  the first line of a task file such as `TASK.md` the prompt points to), as the agent's stated
+  the first line of a task file such as `TASK.md` the prompt points to, which only State on the
+  agent's own machine looks into), as the agent's stated
   intention. The rest of the prompt never goes: State on one machine keeps up to 700 characters of
   it (redacted; the first prompt and the last two of a session) for the briefing of the next
   session in the same folder, and a machine connected to a cloud workspace keeps none.
