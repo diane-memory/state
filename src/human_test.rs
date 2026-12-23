@@ -281,3 +281,11 @@ fn a_freeze_from_outside_takes_a_path_as_it_is_typed() {
     assert!(nowhere.as_ref().is_err_and(|e| e.contains("nothing was frozen")), "{nowhere:?}");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The human's own words are not what the CLI said (an edge of 0.4.0 has them in `text`).
+#[test]
+fn a_wake_up_that_was_never_tried_quotes_nobody() {
+    for detail in ["claude · shop is working right now — send it a message instead", "it is already being woken", "don't know how to start a cursor agent", "its folder /x no longer exists"] {
+        assert_eq!(crate::wake::why(detail, "please commit"), detail);
+    }
+}

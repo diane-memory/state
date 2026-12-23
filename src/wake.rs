@@ -80,9 +80,9 @@ fn end(engine: &Engine, agent: &str, by: &str, phase: &str, how: &str, report: S
 }
 
 /// Why a wake-up failed, from its event: how it was tried and what the CLI said. (Without a try the
-/// reason is all in `detail`, and an older edge has the human's own message in `text`.)
+/// reason is all in `detail`, and in a log or from an edge of 0.4.0 `text` is the human's own message.)
 pub fn why(detail: &str, text: &str) -> String {
-    let said = text.lines().rev().find(|l| !l.trim().is_empty()).filter(|_| !detail.starts_with("its machine") && !detail.starts_with("its folder"));
+    let said = text.lines().rev().find(|l| !l.trim().is_empty()).filter(|_| ["resumed ", "continued ", "started ", "State restarted"].iter().any(|tried| detail.starts_with(tried)));
     [detail.to_string(), said.map(|l| format!("it said {}", crate::words::quote_to(l.trim(), 200))).unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("; ")
 }
 
@@ -101,6 +101,20 @@ pub fn aim(s: &State, agent: &str, text: &str) -> Result<(Agent, String), String
 fn looks_like_uuid(s: &str) -> bool {
     let parts: Vec<&str> = s.split('-').collect();
     parts.len() == 5 && [8, 4, 4, 4, 12].iter().zip(&parts).all(|(n, p)| p.len() == *n && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// A session's id as its CLI knows it, without the machine it is on.
+fn own_session(session: &str) -> &str {
+    session.split('@').next().unwrap_or("")
+}
+
+/// What whoever asked for a wake-up reads at once.
+fn starting(session: &str) -> &'static str {
+    if looks_like_uuid(own_session(session)) {
+        "Waking it up — this starts the agent again and spends tokens."
+    } else {
+        "State does not know its session, so a new one starts in its folder, with its goal, plan and uncommitted files as a hand-over. It does not have the old conversation. This spends tokens."
+    }
 }
 
 fn state_bin() -> String {
@@ -235,6 +249,7 @@ pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Op
     engine.wakes.lock().unwrap().runs.insert(agent.to_string(), run);
     change(engine, agent, |_| ());
     engine.commit(by, None, vec![Body::Wake { agent: agent.into(), by: by.into(), text: text.clone(), phase: "started".into(), detail: String::new() }])?;
+    let says = starting(&a.session);
     let e = engine.clone();
     let agent = agent.to_string();
     let by = by.to_string();
@@ -246,7 +261,7 @@ pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Op
         let mut how = String::new();
         let mut ok = false;
         // try to continue the agent's own session first, then fall back to a new one
-        let session = a.session.split('@').next().unwrap_or("");
+        let session = own_session(&a.session);
         for fresh in [false, true].into_iter().filter(|fresh| *fresh || looks_like_uuid(session)) {
             let Some((mut cmd, h)) = command(&a.kind, session, &cwd, git_dir.as_deref(), if fresh { fresh_prompt.clone() } else { resume_prompt.clone() }, fresh) else { break };
             how = h;
@@ -279,7 +294,7 @@ pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Op
         let report = final_report(&std::fs::read_to_string(&log).unwrap_or_default());
         let _ = tokio::task::spawn_blocking(move || end(&e, &agent, &by, phase, &how, report)).await;
     });
-    Ok(json!({"ok": true, "text": "Waking it up — this starts the agent again and spends tokens.", "log": log_path}))
+    Ok(json!({"ok": true, "text": says, "log": log_path}))
 }
 
 #[cfg(test)]
@@ -322,6 +337,7 @@ mod tests {
         for kind in ["claude", "codex"] {
             let (cmd, how) = command(kind, "mcp-4711", "/tmp", None, "go on".into(), false).unwrap();
             let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().to_string()).collect();
+            assert!(starting("mcp-4711").contains("a new one starts") && starting(&format!("{uuid}@devbox")).starts_with("Waking it up"));
             assert!(how == "started a new session" && !args.iter().any(|a| a == "--continue" || a == "--last"), "{how}: {args:?}");
         }
     }

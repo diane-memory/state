@@ -76,7 +76,8 @@ it has to be done, ask your assistant to stop the agent and start it again with 
 
 It pauses the agent, waits until it has stopped, resumes it and wakes it with your words, which then arrive as
 a prompt. This works for Claude Code and Codex, whose CLI the daemon must find: `state up` tells it where
-your shell does. A wake that failed is told to your assistant and shown on the agent's page. If the agent's own window is open in front of you, type it there.
+your shell does. When the agent's session is not known or is gone, a new session starts in its folder instead, with its
+goal, its plan and its uncommitted files as a hand-over, but without the old conversation. A wake that failed is told to your assistant and shown on the agent's page. If the agent's own window is open in front of you, type it there.
 
 ## What it can do
 
