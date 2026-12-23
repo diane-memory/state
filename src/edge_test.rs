@@ -991,3 +991,29 @@ fn a_path_in_full_is_the_same_file_on_a_connected_machine() {
         assert!(out.contains("is locked by"), "{where_} ben may write what ana holds: {out:?}; she holds {:?}", e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>()));
     }
 }
+
+/// What happened is asked of a connected machine as of any other: a copy that was taken a moment ago (the
+/// daemon or the server was started again, the machine joined today) has the state and not the log, and
+/// must not say that nothing happened.
+#[test]
+fn a_connected_machine_knows_what_happened_before_its_copy_was_taken() {
+    let (url, c) = cloud("before");
+    let (a, _) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("before-shop"));
+    hook_of(&a, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    let ana = crate::sessions::agent_id("claude", "ana");
+    until("the session", || a.read(|s| s.agents.contains_key(&ana)));
+    crate::rpc::call(&a, "decision.record", &json!({"agent": ana, "title": "Prices are in cents", "rationale": "rounding"})).unwrap();
+    until("the decision", || a.read(|s| !s.decisions.is_empty()));
+    // the same machine after its daemon was started again
+    let (b, _) = edge(&url, &c, "desk");
+    until("the copy", || b.version() >= a.version());
+    std::thread::sleep(Duration::from_millis(500));
+    let ask = |e: &Arc<Engine>, method: &str, p: Value| crate::rpc::call(e, method, &p).unwrap()["text"].as_str().unwrap().to_string();
+    let all = [("state.sync", json!({"agent": "claude-ben", "since": 1})), ("events.search", json!({"period": "today", "query": "cents"})), ("digest", json!({"period": "today", "format": "text"}))];
+    for (method, p) in &all {
+        assert!(ask(&a, method, p.clone()).contains("Prices are in cents"), "{method}");
+    }
+    let wrong: Vec<String> = all.iter().map(|(m, p)| (m, ask(&b, m, p.clone()))).filter(|(_, t)| !t.contains("Prices are in cents")).map(|(m, t)| format!("{m}: {t}")).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
