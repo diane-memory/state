@@ -535,7 +535,7 @@ mod shape_test {
     async fn a_call_of_another_shape_gets_an_answer() {
         let e = crate::engine::Engine::open(&crate::scratch::dir("shape")).unwrap();
         // (something happened: state.wait answers at once)
-        e.commit("claude-1", None, vec![crate::model::Body::Note { from: "claude-1".into(), to: None, text: "hello".into() }]).unwrap();
+        e.commit("claude-1", None, vec![crate::model::Body::Note { from: "claude-1".into(), to: None, text: "hello".into(), report: false }]).unwrap();
         for body in [json!([1]), json!(1), json!(null), json!({"method": "state.wait", "params": [1]}), json!({"method": "digest", "params": "x"})] {
             let answer = tokio::spawn(super::rpc_body(e.clone(), body.clone())).await;
             assert_eq!(answer.unwrap().status(), 400, "{body}");

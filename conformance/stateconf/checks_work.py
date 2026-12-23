@@ -143,6 +143,21 @@ def who_loses_a_task_hears_so(srv):
         expect("cancelled" in change.values() or [n["kind"] for n in told] == ["task_lost"], f"{told}")
 
 
+@check("M-NOTE-5")
+def a_report_to_the_human_is_told_from_a_question(srv):
+    a, op = srv.agent(), srv.operator()
+
+    def waits():
+        return [(q["text"], q.get("report", False)) for _, q in sorted(srv.snapshot()["state"].get("questions", {}).items(), key=lambda x: int(x[0])) if q["agent"] == a.id]
+
+    for text, report in [("cents or decimals", None), ("the prices are moved", True), ("may I drop the table?", True)]:
+        srv.ok("note.send", {"to": "human", "text": text, **({} if report is None else {"report": report})}, a)
+    expect(waits() == [("cents or decimals", False), ("the prices are moved", True), ("may I drop the table?", False)], f"{waits()}")
+    n = max(int(n) for n, q in srv.snapshot()["state"]["questions"].items() if q["agent"] == a.id and q.get("report"))
+    srv.ok("conflict.resolve", {"id": f"q{n}"}, op)
+    expect([t for t, _ in waits()] == ["cents or decimals", "may I drop the table?"], f"a report was read, and then: {waits()}")
+
+
 @check("M-TASK-9")
 def the_locks_of_a_task_go_with_it(srv):
     a, b, c = srv.agent(), srv.agent(), srv.agent()

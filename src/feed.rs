@@ -10,7 +10,7 @@
 //! The lines say what happened and what State did (told, refused, checked), never what it "saved".
 //! State does not judge what the person must deal with: the agents settle things among
 //! themselves from what State tells them. The only thing that goes out at once is what an agent
-//! itself chose to write to the person (`state_tell` to "human").
+//! itself chose to ask the person (`state_tell` to "human", and not as a report).
 
 use crate::engine::{short, Engine};
 use crate::model::{now_ms, Body, Event, Ms, Seq, State};
@@ -240,7 +240,8 @@ impl News<'_> {
                 let did = if *paused { "paused" } else { "resumed" };
                 self.say(format!("{} {did} {}{}", self.who(by), self.who(agent), because(reason)));
             }
-            Body::Note { from, to: Some(to), text } if is_operator(to) && !is_operator(from) => {
+            Body::Note { from, to: Some(to), text, report: true } if is_operator(to) => self.say(format!("{} reports to you: {}", self.who(from), quote_to(text, 300))),
+            Body::Note { from, to: Some(to), text, .. } if is_operator(to) && !is_operator(from) => {
                 let line = format!("{} writes to you: {}", self.who(from), quote_to(text, 600));
                 self.said.push((Level::Message, line));
             }
@@ -389,7 +390,7 @@ pub fn take(engine: &Engine, key: &str, mode: Mode, me: Option<&str>, open: bool
     let last = events.last().map(|e| e.seq).unwrap_or(seat.seq);
     // between two rounds of news only what an agent wrote to the person goes out: nothing else is
     // worth reading the events for at each step
-    let wrote = |e: &Arc<Event>| matches!(&e.body, Body::Note { to: Some(to), .. } if is_operator(to));
+    let wrote = |e: &Arc<Event>| matches!(&e.body, Body::Note { to: Some(to), report: false, .. } if is_operator(to));
     let lines = if due || events.iter().any(wrote) { engine.read(|s| summarize(s, &events, me)) } else { vec![] };
     // (an edge whose copy of the state was taken anew, after a long absence)
     let missed = engine.forgotten() > seat.seq;

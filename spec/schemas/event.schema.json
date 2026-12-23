@@ -1720,6 +1720,9 @@
        "type": "null"
       }
      ]
+    },
+    "report": {
+     "type": "boolean"
     }
    },
    "required": [

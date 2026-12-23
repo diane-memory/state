@@ -124,7 +124,7 @@ BODIES = {
     "agent_control": ({"agent": S, "paused": B, "by": S, "reason": S}, {}),
     "notified": ({"n": ref("Notification")}, {}),
     "acked": ({"agent": S, "ids": arr()}, {}),
-    "note": ({"from": S, "text": S}, {"to": opt(S)}),
+    "note": ({"from": S, "text": S}, {"to": opt(S), "report": B}),
 }
 
 
@@ -237,7 +237,7 @@ METHODS = {
     # notifications and notes
     "notify.list": m(result=arr(ref("Notification")), caller=True),
     "notify.ack": m(None, {"ids": LIST}, obj({"acked": I}), caller=True),
-    "note.send": m({"text": S}, {"to": S, "all_matching": B, "from": S, "by": S}, obj({"ok": {"const": True}, "text": S}), caller=True),
+    "note.send": m({"text": S}, {"to": S, "all_matching": B, "report": B, "from": S, "by": S}, obj({"ok": {"const": True}, "text": S}), caller=True),
     # conflicts
     "conflict.open": m({"title": S}, {"detail": S, "conflict_kind": S, "kind": S, "severity": S, "agents": LIST, "resources": LIST, "refs": LIST},
                        obj({"id": opt(S)}, {"duplicate": B}), caller=True),

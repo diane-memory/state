@@ -72,7 +72,7 @@ pub fn describe(s: &State, ev: &Event) -> String {
         Body::ConflictResolved { id, by, note } => format!("{} closed {}{}", who(by), conflict(id), if note.is_empty() { String::new() } else { format!(": {}", quote_to(note, 100)) }),
         Body::Notified { n } => format!("Told {}: {}", who(&n.agent), line(&n.text, 2 * crate::words::MESSAGE)),
         Body::Acked { agent, ids } => format!("{} received {} message(s)", who(agent), ids.len()),
-        Body::Note { from, to, text } => format!("{} → {}: {}", line(from, 120), to.as_deref().map(who).unwrap_or("everyone".into()), quote_to(text, crate::words::MESSAGE)),
+        Body::Note { from, to, text, .. } => format!("{} → {}: {}", line(from, 120), to.as_deref().map(who).unwrap_or("everyone".into()), quote_to(text, crate::words::MESSAGE)),
         Body::AgentControl { agent, paused, by, reason } => format!("{} {} {}{}", who(by), if *paused { "paused" } else { "resumed" }, who(agent), because(reason)),
         Body::WakeRequested(r) => format!("{} asked {}'s machine to wake it: {}", who(r.by.as_str()), who(&r.agent), quote_to(&r.text, 100)),
         Body::Wake { agent, by, text, phase, detail } => match phase.as_str() {

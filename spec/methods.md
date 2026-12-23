@@ -361,6 +361,7 @@ Params: `ids` (default: all pending). Result `{acked: n}`. Appends `acked`.
 | `text` | string, required | |
 | `to` | agent id or label; `all`/`everyone` (default); `human` | |
 | `all_matching` | bool | Send to every agent `to` matches |
+| `report` | bool | With `to` `human`: the sender needs no answer ([M-NOTE-5]) |
 | `from` | string | Operators only: speak as this |
 | `by` | string | Operators only |
 
@@ -376,6 +377,10 @@ several and `all_matching` is not set.
   is dropped.
 - **[M-NOTE-4]** A note of an agent to `human` waits in the state (`questions`) until the human
   writes to that agent or settles it (`conflict.resolve` with `q<n>`); of each agent the 20 latest.
+- **[M-NOTE-5]** With `report` it is told as something to read, not as something that waits for an
+  answer (State: severity `info` in `attention`, a question `warn`). A server MUST take a note
+  for a question when `report` is absent, and SHOULD when its text asks something (State: it has a
+  question mark). Settling a report MUST NOT settle a question, and no number of reports drops one.
 - **[M-NOTE-3]** A `text` of more than 3,000 characters is refused, not cut: the sender hears that
   it was not sent.
 
@@ -394,7 +399,7 @@ that key is open. Appends `conflict_opened`.
 Params: `id` (required), `note`. Result `{ok: true}`, or `{ok: true, already: true}` if it was
 not open. Appends `conflict_resolved`. Errors: unknown conflict.
 With an `id` `q<n>`, the message of an agent to the human that the event `n` was (`note.send` to
-`human`): the human has read it and that agent's earlier ones. Appends `acked`; anyone but the human
+`human`): the human has read it and that agent's earlier ones (of a report: its earlier reports). Appends `acked`; anyone but the human
 is refused.
 - **[M-CONF-2]** Afterwards the conflict's status is `resolved`, with `resolved_by` the caller.
 - **[M-CONF-3]** The conflict's kind is `conflict_kind` when given, else the deprecated `kind`,

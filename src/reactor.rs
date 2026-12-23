@@ -256,7 +256,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 _ => {}
             }
         }
-        Body::Note { from, to, text } => written(s, ev, from, to.as_ref(), text, &mut out),
+        Body::Note { from, to, text, .. } => written(s, ev, from, to.as_ref(), text, &mut out),
         Body::ClaimReleased { id, by, reason, .. } if reason != "renewed" => released(s, now, id, by, reason, &mut out),
         Body::ClaimBlocked { agent, claim, .. } => refused(s, now, agent, claim, &mut out),
         Body::AgentState { agent, status } if status == "ended" => {

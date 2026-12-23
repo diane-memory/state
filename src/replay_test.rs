@@ -435,7 +435,7 @@ fn record_the_replay_log() {
         Body::Wake { agent: a1.clone(), by: "human".into(), text: "go on".into(), phase: "requested".into(), detail: String::new() },
         Body::WakeRequested(crate::wakes::Request { agent: a1.clone(), by: crate::wakes::Operator::check("human").unwrap(), text: "go on".into() }),
         Body::Acked { agent: a0.clone(), ids: notes },
-        Body::Note { from: "human".into(), to: Some(a0.clone()), text: "thanks".into() },
+        Body::Note { from: "human".into(), to: Some(a0.clone()), text: "thanks".into(), report: false },
         Body::Asked { agent: a0.clone(), text: "Add tenants to login.\nThe tenant comes first; keep logout as it is.".into() },
         Body::Forgotten { before: now - 7 * 86_400_000 },
         Body::AgentState { agent: agents[3].clone(), status: "ended".into() },

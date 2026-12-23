@@ -45,11 +45,12 @@ No parameters.
 
 ### `state_tell`
 
-Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that). to="human" reaches the person running the agents, through their own assistant: only for a question only they can answer, or something they must know now.
+Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that). to="human" reaches the person running the agents, through their own assistant: only for a question only they can answer, or something they must know now. What you did or found and needs no answer goes to them with report=true.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `all_matching` | boolean |  | send it to every agent the name matches |
+| `report` | boolean |  | with to="human": you only say what you did or found and wait for nothing. They read it when they look, and are not interrupted |
 | `text` | string | yes | the message |
 | `to` | string |  | agent id, its branch, or part of its name, e.g. codex or shop-ui; "human" for the person; omit for everyone |
 

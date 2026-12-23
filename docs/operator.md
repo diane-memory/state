@@ -42,7 +42,8 @@ from what it tells them, and State does not judge what you must deal with. So yo
 hears facts, and it only reports them; it does not act on them unless you ask.
 
 - **At once**: only what an agent itself chose to write to you, with `state_tell` to `human`
-  (a question only you can answer, or something you must know now).
+  (a question only you can answer, or something you must know now), unless it says that it is only a
+  report.
 - **Everything else**, at most once every `STATE_FEED_MIN` minutes (default 10) in the middle of
   its own work, and whatever piled up when you next write: tasks done, blocked or cancelled, API
   changes and who State told, edits State held back because the file was locked (and whether the
@@ -102,6 +103,7 @@ The worker tools also work: for example `state_tell` sends a directive to one ag
 `state_attention` lists items like these:
 
 - what an agent wrote to you (`state_tell` to "human"), until you answer it or mark it as handled;
+- what agents only report to you (`report=true`), at the end of the list and in one line for each repository, until you mark it as read. A message that does not say it is a report, or that has a question mark in it, is listed as a question;
 - a problem between agents: a breaking change, the same file on several branches, an edit to a locked file, decisions that disagree, two locks on one file, a task waiting for a cancelled task;
 - an agent that is paused;
 - unread messages for an agent;

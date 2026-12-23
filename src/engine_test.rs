@@ -444,7 +444,7 @@ fn a_log_of_weeks_takes() {
         ms("lock  a briefing", &|| drop(crate::briefing::briefing_sized(&e, &me, 16, 16_000)));
         ms("lock  a label", &|| drop(e.read(|s| s.agent_label(&me))));
         ms("lock  what waits for an agent", &|| { e.read(|s| s.pending_for(&me).len()); });
-        ms("lock  a step", &|| drop(e.commit(&me, None, vec![Body::Note { from: me.clone(), to: Some(me.clone()), text: "x".into() }])));
+        ms("lock  a step", &|| drop(e.commit(&me, None, vec![Body::Note { from: me.clone(), to: Some(me.clone()), text: "x".into(), report: false }])));
         ms("      the dashboard", &|| drop(crate::view::snapshot(&e)));
         ms("      the queue", &|| drop(crate::attention::queue(&e)));
         ms("lock  a tick", &|| e.tick());

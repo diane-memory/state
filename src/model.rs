@@ -281,6 +281,9 @@ pub enum Body {
         #[serde(default)]
         to: Option<String>,
         text: String,
+        /// to the human: it asks nothing of them
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        report: bool,
     },
 }
 
@@ -871,6 +874,9 @@ pub struct Question {
     pub agent: String,
     pub text: String,
     pub ts: Ms,
+    /// it only says what was done or found: to read, not to answer
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report: bool,
 }
 
 /// Take an id out of `State::open` or `State::unacked`.
@@ -935,7 +941,7 @@ fn still_open(conflicts: &BTreeMap<String, Conflict>, over: &BTreeSet<String>, b
 
 const MAX_COMMITS: usize = 300;
 const MAX_NOTES: usize = 100;
-/// How many of one agent's messages wait for the human: the latest (the log has all).
+/// How many of one agent's messages wait for the human, and how many of its reports: the latest (the log has all).
 pub const MAX_QUESTIONS: usize = 20;
 const MAX_ACKED_NOTIFICATIONS: usize = 400;
 
@@ -1422,14 +1428,15 @@ impl State {
                 self.unacked = unacked_by_key(&self.notifications);
                 self.open = open_by_key(&self.conflicts);
             }
-            Body::Note { from, to, text } => {
+            Body::Note { from, to, text, report } => {
                 self.notes.push_front((ts, from.clone(), to.clone(), text.clone()));
                 self.notes.truncate(MAX_NOTES);
                 let by_agent = self.agents.contains_key(&ev.actor);
                 match to {
                     Some(to) if to == "human" && by_agent => {
-                        self.questions.insert(ev.seq, Question { agent: ev.actor.clone(), text: text.clone(), ts });
-                        let of: Vec<Seq> = self.questions.iter().filter(|(_, q)| q.agent == ev.actor).map(|(seq, _)| *seq).collect();
+                        self.questions.insert(ev.seq, Question { agent: ev.actor.clone(), text: text.clone(), ts, report: *report });
+                        // (each has room of its own: no report pushes a question out)
+                        let of: Vec<Seq> = self.questions.iter().filter(|(_, q)| q.agent == ev.actor && q.report == *report).map(|(seq, _)| *seq).collect();
                         if of.len() > MAX_QUESTIONS {
                             self.questions.remove(&of[0]);
                         }

@@ -177,7 +177,7 @@ An agent's lock is a lease, and so is a task it holds: every step of its session
 
 ## Messages between agents
 
-`state_tell` sends a message to one agent or to all of them. It is shown as coming from the agent that sent it: State cannot tell whether that agent's human asked for it, so only the dashboard and operator tokens speak for the human. An agent is named by its id, by the branch it works on, or by part of its name; when it has finished, the sender hears so, and which files it changed that nobody is on now. A message to one agent, or from a human, reaches it on its next step; an agent's message to everyone arrives as news at the next pause.
+`state_tell` sends a message to one agent or to all of them. It is shown as coming from the agent that sent it: State cannot tell whether that agent's human asked for it, so only the dashboard and operator tokens speak for the human. An agent is named by its id, by the branch it works on, or by part of its name; when it has finished, the sender hears so, and which files it changed that nobody is on now. A message to one agent, or from a human, reaches it on its next step; an agent's message to everyone arrives as news at the next pause. A message to `human` waits for the human as a question; one that needs no answer is sent with `report: true` and is there for them to read ([the attention queue](operator.md#the-attention-queue)).
 
 - **The human's key.** Pausing, waking, freezing and speaking as the human need the operator key (see [Security](security.md#the-local-daemon)). A shell command that reaches for it (`operator.token`, `state open`, `state mcp operator`) is denied.
 

@@ -34,14 +34,15 @@ fn awake(s: &State, v: &Value, now: Ms) -> bool {
 /// How many of a repository's leftovers its line carries; `all_items` has every one.
 const LEFTOVERS_MAX: usize = 100;
 
-/// Items nobody has worked on for hours and that are not urgent, folded per repository.
+/// Items nobody has worked on for hours and that are not urgent, folded per repository; and so what
+/// agents only report.
 pub(crate) fn fold_leftovers(items: Vec<Value>) -> Vec<Value> {
-    let (old, mut out): (Vec<Value>, Vec<Value>) = items.into_iter().partition(|v| v["dormant"] == true && v["severity"] == "info" && v["repo"].is_string());
-    let mut by_repo: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let (old, mut out): (Vec<Value>, Vec<Value>) = items.into_iter().partition(|v| v["repo"].is_string() && (v["kind"] == REPORTS || v["dormant"] == true && v["severity"] == "info"));
+    let mut by_repo: BTreeMap<(bool, String), Vec<Value>> = BTreeMap::new();
     for v in old {
-        by_repo.entry(v["repo"].as_str().unwrap_or("").to_string()).or_default().push(v);
+        by_repo.entry((v["kind"] == REPORTS, v["repo"].as_str().unwrap_or("").to_string())).or_default().push(v);
     }
-    for (repo, mut items) in by_repo {
+    for ((reports, repo), mut items) in by_repo {
         if items.len() == 1 {
             out.extend(items);
             continue;
@@ -54,13 +55,15 @@ pub(crate) fn fold_leftovers(items: Vec<Value>) -> Vec<Value> {
         kinds.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         let detail = kinds.iter().map(|(k, n)| format!("{k}: {n}")).collect::<Vec<_>>().join(" · ");
         let since = items.iter().filter_map(|v| v["since"].as_i64()).max().unwrap_or(0);
-        let id = format!("leftovers:{repo}");
-        let count = items.len();
+        let (count, name) = (items.len(), repo.split('~').next().unwrap_or(&repo).to_string());
+        let (id, kind, title, detail) = match reports {
+            true => (format!("reports:{repo}"), REPORTS, format!("Reports to you from {count} agents in {name}"), String::new()),
+            false => (format!("leftovers:{repo}"), "Left over", format!("{count} things left in {name} by work that stopped"), detail),
+        };
         // the newest: what is oldest is least likely to be anybody's any more
         items.sort_by_key(|v| std::cmp::Reverse(v["since"].as_i64()));
         items.truncate(LEFTOVERS_MAX);
-        out.push(json!({"id": id, "kind": "Left over", "severity": "info", "dormant": true, "repo": repo,
-            "title": format!("{count} things left in {} by work that stopped", repo.split('~').next().unwrap_or(&repo)), "detail": detail,
+        out.push(json!({"id": id, "kind": kind, "severity": "info", "dormant": true, "repo": repo, "title": title, "detail": detail,
             "agents": [], "resources": [], "since": since, "items": items,
             "actions": [act("Later", "attention.snooze", json!({"id": id, "hours": 4}))]}));
     }
@@ -87,6 +90,7 @@ pub fn items_in(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -
     let mut out: Vec<Item> = s.conflicts.values().filter(|c| c.status == "open" && c.severity != "info").map(|c| desk.problem(c)).collect();
     for a in s.agents.values() {
         out.extend(desk.asks(a));
+        out.extend(desk.reports(a));
         out.extend(desk.paused(a));
         out.extend(desk.unread(a));
         if a.status != "active" {
@@ -243,7 +247,7 @@ impl<'a> Desk<'a> {
     /// What an agent wrote to the human and they have not answered: a question only they can answer
     /// waits also when the agent stopped to wait for them.
     fn asks(&self, a: &Agent) -> Option<Item> {
-        let texts = self.wrote.get(a.id.as_str())?;
+        let texts: Vec<_> = self.wrote.get(a.id.as_str())?.iter().filter(|(_, q)| !q.report).collect();
         let (last, q) = texts.last()?;
         let who = self.label(&a.id);
         let title = match texts.len() {
@@ -264,6 +268,16 @@ impl<'a> Desk<'a> {
         }
         actions.push(act("Mark as handled", "conflict.resolve", json!({"id": format!("q{last}"), "note": "read"})));
         Some(Item { rank: 1, since: texts[0].1.ts, v: json!({"id": format!("asks:q{last}"), "kind": TO_YOU, "severity": "warn", "title": title, "detail": detail, "agents": [a.id], "resources": [], "since": texts[0].1.ts, "actions": actions}) })
+    }
+
+    /// What an agent said that it did or found, and asks nothing about: to read when the human looks.
+    fn reports(&self, a: &Agent) -> Option<Item> {
+        let texts: Vec<_> = self.wrote.get(a.id.as_str())?.iter().filter(|(_, q)| q.report).collect();
+        let (last, q) = texts.last()?;
+        let earlier = Some(texts.len() - 1).filter(|n| *n > 0).map(|n| format!(" ({n} before that, under Activity)")).unwrap_or_default();
+        let detail = Some(quote_to(&q.text, MESSAGE)).filter(|_| q.text.chars().count() > 160).unwrap_or_default();
+        let actions = vec![act("Mark as read", "conflict.resolve", json!({"id": format!("q{last}"), "note": "read"}))];
+        Some(Item { rank: 3, since: q.ts, v: json!({"id": format!("report:q{last}"), "kind": REPORTS, "severity": "info", "title": format!("{}: {}{earlier}", self.label(&a.id), quote_to(&q.text, 160)), "detail": detail, "agents": [a.id], "resources": [], "since": q.ts, "actions": actions}) })
     }
 
     fn unread(&self, a: &Agent) -> Option<Item> {
@@ -374,6 +388,7 @@ impl<'a> Desk<'a> {
 /// Kinds that stay urgent however long their agent has been silent.
 const PAUSED: &str = "Paused";
 pub const TO_YOU: &str = "Message to you";
+pub const REPORTS: &str = "Reports to you";
 const LOCK_LEFT: &str = "Lock held by a quiet agent";
 
 fn stopped(a: &Agent) -> &'static str {

@@ -120,6 +120,61 @@ fn a_question_waits_until_the_human_answers_or_settles_it() {
     assert!(items().is_empty(), "{:?}", items());
 }
 
+/// Agents that say what they did ask nothing: it is there to read, in one line, and does not call for the human as a
+/// question does. What asks something is a question whatever it is called, and no report hides or settles one.
+#[test]
+fn a_report_to_the_human_is_no_question() {
+    let f = fixture("reports");
+    let items = || call(&f, "attention", json!({"kind": "human"}))["items"].as_array().unwrap().clone();
+    let of = |kind: &str| items().into_iter().filter(|i| i["kind"] == kind).collect::<Vec<_>>();
+    let tell = |sid: &str, text: &str, report: bool| call(&f, "note.send", json!({"agent": session(&f, sid), "to": "human", "text": text, "report": report}))["text"].as_str().unwrap().to_string();
+    let sids: Vec<String> = (0..40).map(|n| format!("s-worker{n}")).collect();
+    for (n, sid) in sids.iter().enumerate() {
+        hook(&f.engine, "claude", sid, &f.a, json!({"hook_event_name": "SessionStart"}));
+        tell(sid, &format!("Part {n} is done, 12 tests pass."), true);
+        hook(&f.engine, "claude", sid, &f.a, json!({"hook_event_name": "SessionEnd"}));
+    }
+    let urgent: Vec<Value> = items().into_iter().filter(|i| i["severity"] != "info").collect();
+    assert!(urgent.is_empty(), "forty reports call for the human: {} times", urgent.len());
+    let [all] = &of("Reports to you")[..] else { panic!("{:#?}", items()) };
+    assert!(all["title"].as_str().unwrap().starts_with("Reports to you from 40 agents in shop") && all["items"].as_array().unwrap().len() == 40, "{all:#}");
+    let text = |all: bool| call(&f, "attention", json!({"kind": "human", "format": "text", "all": all}))["text"].as_str().unwrap().to_string();
+    assert!(text(false).contains("Reports to you from 40 agents") && text(true).contains("Part 39 is done"), "{}", text(true));
+
+    // a question is one, also when it is sent as a report, and more reports push none out
+    let said = tell("s-codex", "Moved the prices. May I drop the old table?", true);
+    assert!(said.contains("asks them something"), "{said}");
+    (0..30).for_each(|n| drop(tell("s-codex", &format!("Step {n} is done."), true)));
+    let [question] = &of("Message to you")[..] else { panic!("{:#?}", items()) };
+    assert!(question["severity"] == "warn" && question["title"].as_str().unwrap().contains("drop the old table"), "{question:#}");
+    // reading its reports does not answer it
+    let codex = session(&f, "s-codex");
+    let its = || of("Reports to you").iter().flat_map(|i| i["items"].as_array().unwrap().clone()).find(|i| i["agents"][0] == json!(codex));
+    let read = its().unwrap()["actions"].as_array().unwrap().iter().find(|a| a["label"] == "Mark as read").unwrap().clone();
+    let mut p = read["params"].clone();
+    p["agent"] = json!("human");
+    call(&f, read["method"].as_str().unwrap(), p);
+    assert!(its().is_none() && of("Message to you").len() == 1);
+    // one that does not say what it is is a question, as before
+    tell("s-claude", "I need the key of the staging database", false);
+    assert_eq!(of("Message to you").len(), 2);
+}
+
+/// The human's assistant is interrupted by a question at once; a report comes with the other news.
+#[test]
+fn a_report_waits_for_the_next_round_of_news() {
+    let f = fixture("report-news");
+    let (codex, boss) = (session(&f, "s-codex"), |payload: Value| hook(&f.engine, "claude", "s-boss", &f.a, payload));
+    boss(json!({"hook_event_name": "SessionStart"}));
+    boss(json!({"hook_event_name": "PostToolUse", "tool_name": "mcp__state-operator__state_attention", "tool_input": {}}));
+    let step = || boss(json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}));
+    call(&f, "note.send", json!({"agent": codex, "to": "human", "text": "The prices are moved", "report": true}));
+    assert!(!step().contains("prices are moved"));
+    assert!(boss(json!({"hook_event_name": "UserPromptSubmit", "prompt": "What is new?"})).contains("prices are moved"));
+    call(&f, "note.send", json!({"agent": codex, "to": "human", "text": "Cents or decimals?"}));
+    assert!(step().contains("Cents or decimals"));
+}
+
 /// "Only what happened is listed": six edits of one API are one piece of news to one agent, who has not
 /// taken a step since and so heard nothing yet; and an agent's decision is not the human's.
 #[test]

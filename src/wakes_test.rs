@@ -73,7 +73,7 @@ fn an_edge_starts_a_cli_only_on_a_persons_request() {
                 let agent = agents[r(agents.len())].to_string();
                 // a request can only name an operator: for anyone else, the other kinds
                 let body = match (r(6), crate::wakes::Operator::check(&by)) {
-                    (0, _) => Body::Note { from: by.clone(), to: None, text: "x".into() },
+                    (0, _) => Body::Note { from: by.clone(), to: None, text: "x".into(), report: false },
                     (1 | 2, _) | (_, None) => Body::Wake { agent, by, text: "go".into(), phase: phases[r(phases.len())].into(), detail: String::new() },
                     (_, Some(op)) => Body::WakeRequested(crate::wakes::Request { agent, by: op, text: "go".into() }),
                 };

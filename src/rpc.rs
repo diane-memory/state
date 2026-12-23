@@ -451,14 +451,15 @@ fn close_problem(engine: &Engine, p: &Value) -> R {
     Ok(json!({"ok": true}))
 }
 
-/// The human is done with what an agent wrote to them, up to this message.
+/// The human is done with what an agent wrote to them, up to this message. (Who has read a report has
+/// answered no question.)
 fn heard(engine: &Engine, by: &str, message: Seq) -> R {
     if !by.starts_with("human") {
         return Err("it was written to the human, and only they say that it is settled".into());
     }
     let ids: Vec<String> = engine.read(|s| {
-        let of = s.questions.get(&message).map(|q| &q.agent);
-        s.questions.range(..=message).filter(|(_, q)| Some(&q.agent) == of).map(|(seq, _)| format!("q{seq}")).collect()
+        let Some(this) = s.questions.get(&message) else { return vec![] };
+        s.questions.range(..=message).filter(|(_, q)| q.agent == this.agent && (q.report || !this.report)).map(|(seq, _)| format!("q{seq}")).collect()
     });
     if ids.is_empty() {
         return Ok(json!({"ok": true, "already": true}));
@@ -527,8 +528,20 @@ fn tell(engine: &Engine, p: &Value) -> R {
     });
     // one agent, asked by another: the sender may have nothing to do until it answers
     let answers = !is_operator(&actor) && matches!(&to[..], [Some(one)] if !is_operator(one) && engine.read(|s| s.session_open(one)));
-    let bodies = to.into_iter().map(|to| Body::Note { from: from.clone(), to, text: text.clone() }).collect();
+    // only the sender knows whether it needs an answer, and what is not said to be a report is a
+    // question. (So is what asks something, whatever it is called: a question must not be missed)
+    let to_human = to.first().is_some_and(|t| t.as_deref() == Some("human")) && !is_operator(&actor);
+    let asks = text.contains(['?', '？', '؟']);
+    let report = to_human && p["report"] == true && !asks;
+    let bodies = to.into_iter().map(|to| Body::Note { from: from.clone(), to, text: text.clone(), report }).collect();
     engine.commit(&actor, None, bodies)?;
+    if to_human {
+        return Ok(json!({"ok": true, "text": match (report, p["report"] == true) {
+            (true, _) => "Sent to the human, as a report: they read it when they look.",
+            (_, true) => "Sent to the human. It asks them something, so it waits for their answer and not among the reports.",
+            _ => "Sent to the human: it waits for their answer. (What needs none is sent with report=true.)",
+        }}));
+    }
     let wait = if answers { " If you can only wait for its answer or its push: state_sync with wait_s=300 returns when it is there (a sleep does not)." } else { "" };
     Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.{wait}")}))
 }

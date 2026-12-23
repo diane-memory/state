@@ -102,7 +102,7 @@ fn random_body(r: &mut impl FnMut(u64) -> u64) -> Body {
         9 => Body::Commit { commit: CommitRec { sha: "s".into(), repo: "/r".into(), worktree: path, branch: "b".into(), subject: "s".into(), author: "a".into(), ts: 0, files: vec![], agent: maybe_agent } },
         10 => Body::ClaimRenewed { id: pick(r, &["c1", "c2", "c9"]), agent, expires: 1 },
         11 => Body::ConflictChecked { id: pick(r, &["k1", "k9"]), agent, verdict: "ok".into(), evidence: String::new() },
-        12 => Body::Note { from: agent, to: None, text: "t".into() },
+        12 => Body::Note { from: agent, to: None, text: "t".into(), report: false },
         13 => Body::AgentControl { agent, paused: true, by: "x".into(), reason: String::new() },
         _ => Body::Snoozed { id: "k1".into(), until: 1, by: agent },
     }
