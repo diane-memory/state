@@ -8,7 +8,7 @@ use crate::groundwork::taken;
 use crate::handover::ago;
 use crate::index::{path_of, same_repo};
 use crate::model::{now_ms, Agent, Ms, State};
-use crate::overlap::{carries, folder, unsettled};
+use crate::overlap::{agent_branch, carries, folder, unsettled};
 use crate::reactor::changers_on;
 use crate::remains::how_to_see;
 use crate::replies::first;
@@ -63,7 +63,7 @@ fn file(engine: &Engine, me: &str, res: &str) -> String {
     engine.read(|s| {
         let now = now_ms();
         let mut out = vec![format!("{}:", path_of(res))];
-        let mine = folder(s, me, res).or_else(|| s.agents.get(me)?.worktree.as_ref());
+        let mine = folder(s, me, res);
         let mut by: Vec<(&String, Ms)> = s.touches.get(res).into_iter().flatten().filter(|(_, t)| t.writes > 0).map(|(a, t)| (a, t.last_write)).collect();
         by.sort_by_key(|(_, t)| Reverse(*t));
         for (a, at) in by.iter().take(ROWS) {
@@ -73,7 +73,7 @@ fn file(engine: &Engine, me: &str, res: &str) -> String {
             out.push("- no agent changed it that State knows of.".into());
         }
         let on: Vec<String> = changers_on(s, res, now - OVERLAP_WINDOW, now).into_iter().filter(|(a, _)| a != me && s.agents.get(a).is_some_and(|a| a.status != "ended")).map(|(a, how)| format!("{} ({how})", s.agent_label(&a))).collect();
-        out.push(if taken(s, res, now) && !on.is_empty() { format!("On it now: {}.", first(&on, ROWS, ", ")) } else { "Nobody else is on it now.".into() });
+        out.push(if on.is_empty() { "Nobody else is on it now.".into() } else { format!("On it now: {}.", first(&on, ROWS, ", ")) });
         // (first those somebody works on: of a file that many use, they are what the asker is after)
         let list = |d: std::collections::BTreeSet<crate::index::Dependent>| {
             let quiet = |r: &String| !s.touches.get(r).is_some_and(|by| by.values().any(|t| t.last_write >= now - OVERLAP_WINDOW)) && !taken(s, r, now);
@@ -103,9 +103,9 @@ fn change(s: &State, idx: &crate::index::Index, now: Ms, me: &str, mine: Option<
     let on = theirs.map(|w| format!(" on {}", name(&w.branch, 100))).unwrap_or_default();
     let version = |w: &str| idx.get(res, w).map(|f| &f.hash);
     let same = theirs.zip(mine).is_some_and(|(w, m)| w.path == *m || version(&w.path).is_some() && version(&w.path) == version(m));
-    let state = if unsettled(s, a, res, now) { ", not committed" } else if carries(s, a, res, now, false) { ", committed and not merged" } else { "" };
+    let uncommitted = unsettled(s, a, res, now);
+    let state = if uncommitted { ", not committed" } else if carries(s, a, res, now, false) { ", committed and not merged" } else { "" };
     let yours = if same { "; your copy has it".to_string() } else {
-        let uncommitted = unsettled(s, a, res, now);
         let show = theirs.and_then(|w| how_to_see(w, mine.and_then(|m| s.worktrees.get(m)), path_of(res), uncommitted));
         show.map(|c| format!("; see it: {c}")).unwrap_or_default()
     };
@@ -116,7 +116,7 @@ fn agents(engine: &Engine, me: &str, about: &str) -> Option<String> {
     let q = about.replace(['"', '\''], "").to_lowercase();
     engine.read(|s| {
         let now = now_ms();
-        let branch = |a: &Agent| a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).map(|w| w.branch.clone()).or_else(|| a.branch.clone()).unwrap_or_default();
+        let branch = |a: &Agent| agent_branch(s, &a.id).unwrap_or_default();
         let near = |a: &&Agent| s.agents.get(me).is_none_or(|m| crate::company::beside(m, a));
         let fits = |a: &&Agent| a.id == q || branch(a).to_lowercase() == q || s.agent_label(&a.id).replace(['"', '\''], "").to_lowercase() == q;
         let part = |a: &&Agent| q.len() > 2 && (branch(a).to_lowercase().contains(&q) || s.agent_label(&a.id).to_lowercase().contains(&q));

@@ -27,6 +27,17 @@ pub fn one_party(s: &State, a: &str, at: Option<&String>, b: &str, bt: Option<&S
     a == b || s.same_family(a, b) && (at.is_none() || bt.is_none() || at == bt)
 }
 
+/// The files `agent` changed since `since`, each with the time of its last change.
+pub fn changed_since<'a>(s: &'a State, agent: &'a str, since: Ms) -> impl Iterator<Item = (&'a String, Ms)> {
+    s.touches.iter().filter_map(move |(r, by)| by.get(agent).filter(|t| t.last_write >= since).map(|t| (r, t.last_write)))
+}
+
+/// Whether the agent said that it will change the file (state_intend). A prompt that names it is no
+/// plan yet.
+pub fn says_it_changes(a: &Agent, resource: &str) -> bool {
+    a.intention.as_ref().is_some_and(|i| i.source == "declared" && i.resources.iter().any(|r| patterns_overlap(r, resource)))
+}
+
 /// How long after an edit the scan of its folder may still not have seen it.
 const SCAN_LAG: Ms = 30_000;
 

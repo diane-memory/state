@@ -45,6 +45,11 @@ pub(crate) fn few(names: &[String]) -> String {
     crate::replies::first(names, 3, ", ")
 }
 
+/// The same of files.
+pub(crate) fn few_files<'a>(files: impl IntoIterator<Item = &'a String>) -> String {
+    few(&files.into_iter().map(|f| short(f)).collect::<Vec<_>>())
+}
+
 /// What to tell an agent whose branch no longer merges into its base.
 pub fn diverged(wt: &Worktree) -> String {
     let files: Vec<String> = wt.trial.iter().flat_map(|t| &t.files).map(|f| name(f, 200)).collect();

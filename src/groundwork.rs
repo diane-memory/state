@@ -6,9 +6,9 @@
 
 use crate::engine::{short, OVERLAP_WINDOW};
 use crate::index::{file_res, path_of, Index};
-use crate::model::{patterns_overlap, Body, CommitRec, Ms, Notification, State};
-use crate::overlap::folder;
-use crate::reactor::{changers_on, few, live, notify};
+use crate::model::{Body, CommitRec, Ms, Notification, State};
+use crate::overlap::{folder, says_it_changes};
+use crate::reactor::{changers_on, few_files, live, notify};
 use crate::remains::how_to_see;
 use crate::words::name;
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,7 +52,7 @@ pub fn on_leaving(s: &State, idx: &Index, now: Ms, o: &str, out: &mut Vec<Body>)
         for res in c.files.iter().map(|f| file_res(&c.repo, f)) {
             let readers = s.touches.get(&res).into_iter().flatten().filter(|(me, _)| live(s, me) && !s.same_family(me, o) && behind(s, idx, now, me, c, &res));
             for me in readers.map(|(me, _)| me.clone()).collect::<Vec<_>>() {
-                let Some(mine) = idx.dependents(&res).into_iter().map(|d| d.resource).find(|d| changes(s, now, &me, d)) else { continue };
+                let Some(mine) = on_top(s, idx, now, &me, &res) else { continue };
                 let (files, ..) = left.entry(me).or_insert_with(|| (vec![], mine, c.branch.clone()));
                 if !files.contains(&res) {
                     files.push(res.clone());
@@ -66,10 +66,9 @@ pub fn on_leaving(s: &State, idx: &Index, now: Ms, o: &str, out: &mut Vec<Body>)
             out.push(Body::Notified { n: Notification { id: String::new(), text: format!("{} {OVER}", n.text), ..n.clone() } });
             continue;
         }
-        let free: Vec<String> = files.iter().filter(|r| !taken(s, r, now)).map(|f| short(f).to_string()).collect();
-        let free = if free.is_empty() { String::new() } else { format!(" Nobody is on {} now.", few(&free)) };
-        let names: Vec<String> = files.iter().map(|f| short(f).to_string()).collect();
-        let text = format!("{} has finished: {} stays as it is on {}, and your {} builds on it.{free}", s.agent_label(o), few(&names), name(&branch, 100), short(&mine));
+        let free: Vec<&String> = files.iter().filter(|r| !taken(s, r, now)).collect();
+        let free = if free.is_empty() { String::new() } else { format!(" Nobody is on {} now.", few_files(free)) };
+        let text = format!("{} has finished: {} stays as it is on {}, and your {} builds on it.{free}", s.agent_label(o), few_files(&files), name(&branch, 100), short(&mine));
         out.push(notify(&me, FINISHED, "info", text, files.into_iter().chain([mine]).collect(), format!("{FINISHED}:{me}:{o}")));
     }
 }
@@ -78,7 +77,7 @@ const OVER: &str = "Its session is over: nobody will change it there.";
 
 /// Somebody at work changes the file, holds it or plans to change it.
 pub fn taken(s: &State, res: &str, now: Ms) -> bool {
-    changers_on(s, res, now - OVERLAP_WINDOW, now).keys().any(|a| live(s, a))
+    !changers_on(s, res, now - OVERLAP_WINDOW, now).is_empty()
 }
 
 /// The commits of agents that are on their branches only.
@@ -101,7 +100,7 @@ fn tell(s: &State, idx: &Index, now: Ms, me: &str, there: &[&CommitRec], only: O
             if !behind(s, idx, now, me, c, &res) || told(s, me, &res) {
                 continue;
             }
-            let Some(mine) = idx.dependents(&res).into_iter().map(|d| d.resource).find(|d| changes(s, now, me, d)) else { continue };
+            let Some(mine) = on_top(s, idx, now, me, &res) else { continue };
             let (files, _) = found.entry((&c.worktree, by)).or_insert_with(|| (vec![], mine));
             if !files.contains(&res) {
                 files.push(res);
@@ -111,13 +110,12 @@ fn tell(s: &State, idx: &Index, now: Ms, me: &str, there: &[&CommitRec], only: O
     for ((place, by), (files, mine)) in found {
         let Some(theirs) = s.worktrees.get(place) else { continue };
         let my_copy = folder(s, me, &files[0]).and_then(|w| s.worktrees.get(w));
-        let names: Vec<String> = files.iter().map(|f| short(f).to_string()).collect();
         let (them, it, how) = if files.len() > 1 { ("them", "older versions", "See them this way") } else { ("it", "an older version", "See it") };
         let see = how_to_see(theirs, my_copy, path_of(&files[0]), false).map(|c| format!(" {how}: {c}.")).unwrap_or_default();
-        let text = format!("{} committed {} on {}, not merged into your copy, where you read {it}. Your {} builds on {them}.{see}", s.agent_label(by), few(&names), name(&theirs.branch, 100), short(&mine));
+        let text = format!("{} committed {} on {}, not merged into your copy, where you read {it}. Your {} builds on {them}.{see}", s.agent_label(by), few_files(&files), name(&theirs.branch, 100), short(&mine));
         let key = format!("{KIND}:{me}:{place}:{}", files[0]);
-        // (it goes with a step on any of these files, its own too)
         let text = if live(s, by) { text } else { format!("{text} {OVER}") };
+        // (it goes with a step on any of these files, its own too)
         out.push(notify(me, KIND, "info", text, files.into_iter().chain([mine]).collect(), key));
     }
 }
@@ -132,11 +130,15 @@ fn behind(s: &State, idx: &Index, now: Ms, me: &str, c: &CommitRec, res: &str) -
     t.last_read > 0 && t.last_write < now - OVERLAP_WINDOW && !same && s.worktrees.get(mine).is_some_and(|w| w.branch != c.branch)
 }
 
+/// What `me` changes that builds on the file.
+fn on_top(s: &State, idx: &Index, now: Ms, me: &str, res: &str) -> Option<String> {
+    idx.dependents(res).into_iter().map(|d| d.resource).find(|d| changes(s, now, me, d))
+}
+
 /// `me` changed the file of late, or said that it will.
 fn changes(s: &State, now: Ms, me: &str, res: &str) -> bool {
     let wrote = s.touches.get(res).and_then(|t| t.get(me)).is_some_and(|t| t.last_write >= now - OVERLAP_WINDOW);
-    let plan = s.agents.get(me).and_then(|a| a.intention.as_ref()).filter(|i| i.source == "declared");
-    wrote || plan.is_some_and(|i| i.resources.iter().any(|r| patterns_overlap(r, res)))
+    wrote || s.agents.get(me).is_some_and(|a| says_it_changes(a, res))
 }
 
 /// It heard already that the file is newer elsewhere, or what it offers now: one heads-up is enough to
