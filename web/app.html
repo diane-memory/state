@@ -100,7 +100,7 @@ function home() {
     <h2>Connect your machines</h2>
     <p class="note">On each computer where agents work, run this and confirm in the browser:</p>
     ${cmd("state login " + CONFIG.base)}
-    <p class="note">Then wire each repository once: <code>state install /path/to/repo</code>, and keep <code>state serve</code> running. Agents in the cloud connect to the workspace's MCP address <code>${esc(CONFIG.base)}/w/&lt;workspace&gt;/mcp</code>.</p>`;
+    <p class="note">Then run <code>state up</code> there: it keeps State running in the background and wires the agents. Agents in the cloud connect to the workspace's MCP address <code>${esc(CONFIG.base)}/w/&lt;workspace&gt;/mcp</code>.</p>`;
   $("create").onclick = async () => {
     try { const r = await api("/v1/me/workspaces", {name: $("wsname").value}); ME = await api("/v1/me"); home(); }
     catch (e) { $("err").textContent = e.message; }

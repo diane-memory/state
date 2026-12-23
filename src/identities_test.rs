@@ -25,7 +25,7 @@ fn rattle_copy_of_the_identities_is_verbatim() {
     assert!(cloud.contains("use crate::identities::{edge_of, reserved};"));
     assert!(!cloud.contains("fn reserved(") && !cloud.contains("fn edge_of("));
     // every place that builds an edge's prefix uses `machine`
-    let edge = include_str!("edge.rs");
+    let edge = concat!(include_str!("edge.rs"), include_str!("intake.rs"));
     assert!(!edge.contains("format!(\"{edge}:\")") && !edge.contains("format!(\"{}:\", self.name)"));
     assert_eq!(edge.matches("crate::identities::machine(").count(), 4);
     assert_eq!(edge.matches("crate::push::describes(").count(), 2);
@@ -151,8 +151,7 @@ fn machine_and_edge_of_agree() {
 /// A token's name names a machine, so it can't be empty or hold a '/'.
 #[test]
 fn a_token_is_named_as_a_machine() {
-    let tmp = std::env::temp_dir().join(format!("state-identities-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = crate::scratch::dir("identities");
     let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
     let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
     for bad in ["", "my/laptop", "/"] {
@@ -161,5 +160,4 @@ fn a_token_is_named_as_a_machine() {
     for good in ["laptop", "a:b", "ci-2"] {
         assert!(c.accounts.lock().unwrap().create_token(&ws, good, "agent").is_ok(), "{good:?}");
     }
-    let _ = std::fs::remove_dir_all(&tmp);
 }

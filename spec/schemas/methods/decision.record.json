@@ -97,6 +97,9 @@
       },
       "duplicate": {
        "const": true
+      },
+      "superseded": {
+       "type": "string"
       }
      },
      "required": [

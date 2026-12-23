@@ -1,0 +1,7 @@
+#!/bin/sh
+# Run a lab script with the two model keys, and only them, from Doppler (never printed). Outside
+# Doppler, set ANTHROPIC_API_KEY and GEMINI_API_KEY yourself and run the script directly.
+#   STATE_LAB_DOPPLER="-p project -c config" tools/lab/withkeys python3 case.py ...
+set -eu
+# shellcheck disable=SC2086
+exec doppler run ${STATE_LAB_DOPPLER:?set it to "-p PROJECT -c CONFIG"} --only-secrets ANTHROPIC_API_KEY,GEMINI_API_KEY --no-exit-on-missing-only-secrets -- "$@"

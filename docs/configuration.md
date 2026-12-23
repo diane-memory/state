@@ -1,20 +1,29 @@
 # Configuration
 
-State is configured through environment variables, a few command-line flags, and the data directory. This page lists every environment variable the binary reads, and what is stored where. See [Connect machines](connect.md), [Self-hosting](self-host.md) and [Security and data](security.md) for how they fit together.
+State is configured through environment variables, a few command-line flags, and the data directory. This page lists the environment variables, and what is stored where. See [Connect machines](connect.md), [Self-hosting](self-host.md) and [Security and data](security.md) for how they fit together.
 
 Column "Used by": local = local daemon (`state serve`), cloud = server (`state serve --cloud`, `state cloud …`), edge = edge (`state serve` with a connection), hook = hook client and MCP processes started by agents, test = tests only.
 
 ## Environment variables
+
+The login service that `state up` installs does not see your shell's variables: `STATE_LOCKS=warn
+state up` changes nothing in it, and says so (only `STATE_DIR` and `STATE_ADDR` are remembered). To
+give the daemon one:
+
+- Linux: `systemctl --user edit state.service`, add `[Service]` and `Environment=STATE_LOCKS=warn`,
+  then `systemctl --user restart state.service`. A later `state up` keeps it.
+- Any system: `state down`, then `STATE_LOCKS=warn state up --no-service`, or `state serve` in a
+  terminal of your own.
 
 | Name | Used by | Default | Meaning |
 |---|---|---|---|
 | `STATE_DIR` | local, cloud, edge | `~/.state` (`/data` in the Docker image) | Data directory. |
 | `STATE_BIN` | install script | `~/.local/bin` | Where `install.sh` puts `state` and `state-hook`. |
 | `HOME` | local, edge | `.` if unset | Used to find `~/.state`. |
-| `STATE_ADDR` | local, cloud, edge | `127.0.0.1:7777`; cloud: `0.0.0.0:$PORT` | Address to listen on. |
+| `STATE_ADDR` | local, cloud, edge, hook | `127.0.0.1:7777`; cloud: `0.0.0.0:$PORT` | Address to listen on, and where hooks, MCP servers and the CLI look for the daemon unless `STATE_URL` is set. `state up` remembers it in `~/.state/addr` for those that do not see the variable. |
 | `PORT` | cloud | `8080` | Port of the server (also used to print links and by the image health check). |
 | `DATABASE_URL` | cloud | unset (SQLite) | Postgres URL (must start with `postgres`). Holds accounts and all workspace logs. |
-| `STATE_PUBLIC_URL` | cloud | `http://localhost:$PORT` | Public address used in printed links, join commands and device-login links. Without it the server uses the request's `Host`. |
+| `STATE_PUBLIC_URL` | local, cloud | `http://localhost:$PORT` | Public address used in printed links, join commands and device-login links. Without it a cloud server uses the request's `Host`. A local daemon reached through a proxy under a public name answers only if this names it. |
 | `STATE_COOKIE_SECURE` | cloud | unset | If set (any value), cookies get `Secure`. They also get it automatically behind `X-Forwarded-Proto: https`. |
 | `STATE_SIGNUP` | cloud | unset | `open` lets anyone create a workspace with `POST /v1/workspaces`. |
 | `STATE_ADMIN_KEY` | cloud | unset | Key (at least 16 characters) that permits `POST /v1/workspaces` as `Authorization: Bearer <key>`. |
@@ -26,14 +35,16 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `STATE_UPSTREAM` | edge | saved connections | Workspace URL to send every repository to, saving nothing (same as `--upstream`). |
 | `STATE_TOKEN` | edge, hook | saved connections | Workspace token: for `state serve` as an edge, and for hook and `state rpc` clients talking straight to a server. |
 | `STATE_CLOUD_URL` | `state login` | none | Server URL for `state login` when no argument is given. |
-| `STATE_URL` | hook | `http://127.0.0.1:7777` | Server the hook client, `state rpc` and the MCP bridge talk to. Set to `https://…/w/<ws>` to send straight to a cloud workspace. |
+| `STATE_URL` | hook | this machine's daemon (`STATE_ADDR`) | Server the hook client, `state rpc` and the MCP bridge talk to. Set to `https://…/w/<ws>` to send straight to a cloud workspace. |
 | `STATE_DISABLE` | hook | unset | `1` makes the hook do nothing. |
-| `STATE_DEBUG` | hook | unset | If set, hook handling prints debug output. |
+| `STATE_DEBUG` | local, edge | unset | If set, the daemon logs every hook it handles. |
 | `STATE_LOCKS` | local, edge | `block` | `block`: an edit (or a shell command that visibly writes) to a file another session locked is refused. `warn`: it goes through with a warning, and a problem is opened for both. The older `STATE_STRICT=0` means `warn`. Locks bind only on what git cannot merge (migrations, lockfiles, generated and binary files, non-file resources); on code they are advisory. `all`: locks on code bind too. |
 | `STATE_SERIAL` | local, edge | (none) | Comma-separated path fragments whose locks bind like migrations, for files git cannot merge in your project. |
-| `STATE_TASK_NUDGE_MIN` | local, cloud | `10` | Minutes an agent holds one task before it is asked to split off what is left. |
+| `STATE_TASK_NUDGE_MIN` | local, cloud | `10` | Minutes an agent holds a task that others wait for before it is asked to split off what is left. |
 | `STATE_LEASE_S` | local, cloud, edge | `900` | An agent's lock is a lease: any sign of life from its session (or its subagents) renews it, and it frees itself this many seconds after the session goes quiet. A claimed task goes back to the backlog after the same time. 30 s to 24 h. A human's freeze keeps the time it was given. |
 | `STATE_QUIET_MIN` | local, edge | `10` | News that is neither urgent nor about the files a step works on waits at most this many minutes, then comes as one short digest (also at the next prompt and on `state_sync`). |
+| `STATE_KEEP_DAYS` | local, cloud | `7` | What a session that ended left behind (unread messages, which files it read and changed, problems among such sessions only) leaves the working state this many days after it was last heard of; the log keeps all of it, and the session itself stays known. `0` keeps everything, and the state grows with every session. |
+| `STATE_ARCHIVE_INVALID_DAYS`, `STATE_ARCHIVE_STALE_DAYS` | local, cloud | `14`, `30` | A note marked wrong, or gone stale and not confirmed, is put away after this many days. |
 | `STATE_FEED_MIN` | local, edge | `10` | How often, at most, the human's own assistant hears what happened among the agents in the middle of its work; what piled up also goes out when the human next writes, and a message an agent wrote to the human goes out at once. See [Kept posted while you work](operator.md#kept-posted-while-you-work). |
 | `STATE_INDEX` | local, edge | tree-sitter | `regex` falls back to the old line-based contract extraction. |
 | `STATE_WITHHOLD` | edge | unset | Keep parts of what a connected machine sends to the cloud: `goals`, `plans`, `commits`, `api`, or `all`. See [Security and data](security.md#keeping-some-of-it-on-the-machine). |
@@ -41,7 +52,8 @@ Column "Used by": local = local daemon (`state serve`), cloud = server (`state s
 | `STATE_RATE_PER_S` | cloud | `200` | Requests a second per credential (burst ten times that). Unauthenticated requests: 1 a second per address. |
 | `STATE_VERSION` | install script | latest | Release tag for `install.sh` to install, e.g. `v0.2.0`. |
 | `STATE_GIT_FETCH` | local, edge | unset (off) | Seconds between background `git fetch --prune origin`; values below 30 are ignored. |
-| `STATE_LLM` | local | unset | `claude` adds a model call per finished turn to extract decisions and notes. Otherwise only explicit markers ("Decision:", "Learned:") are used. |
+| `STATE_LLM` | local | unset | `claude` adds a model call per finished turn to extract decisions and notes. Otherwise only explicit markers ("Decision:", "Learned:") are used. In a repository shared with a team neither is: what an agent says to its human stays on the machine, and it shares with `state_decide` and `state_remember`. |
+| `STATE_PROCESS` | hook | the agent's process id | Names the agent's process, for a wrapper that starts an agent's hooks and its `state mcp` server from different processes: give both the same name (up to 64 letters, digits, `-`, `_`, `.`). It ties tool calls to the right session when several sessions of one agent work in one folder, so it must differ from session to session: do not set it in a shared config. A launcher that only stands between the agent and `state mcp` (`npx`, `doppler run --`) needs none. A session whose name is not a process id is not ended when its process dies; it goes idle after 15 minutes. |
 | `STATE_CHANNEL` | hook | unset | `1` makes the MCP bridge push news into Claude Code sessions as channel messages. |
 | `STATE_WAKE_CLAUDE_MODEL` | local, edge | unset | Model to use when waking a Claude agent. |
 | `STATE_WAKE_CLAUDE_TOOLS` | local, edge | `Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),mcp__state__*` | Tools allowed to a woken Claude agent. |
@@ -74,7 +86,11 @@ On a machine (local daemon or edge):
   state.db        coordination log and snapshots of the local daemon
   traces.db       raw activity telemetry, kept separate from the log
   config.json     saved connections (mode 0600): see below
+  addr            the daemon's address, when it is not 127.0.0.1:7777
   operator.token  the human's key to this daemon (mode 0600): see Security
+  processes.json  which process each session runs in
+  wake/           what woken agents printed
+  daemon.log      what the daemon logs (with systemd: `journalctl --user -u state`)
   edge/<hash>/    one folder per connected workspace (hash of its URL)
                   holds the edge's replica data and outbox.db, the unsent-batches queue
 ```

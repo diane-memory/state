@@ -4,13 +4,15 @@ Every tool the `state` MCP server offers, generated from the binary (`python3 to
 Working agents get the first group (`state mcp claude`, `state mcp codex`, or the remote endpoint
 `/w/<workspace>/mcp`). Your own agent as operator (`state mcp operator`) or a supervisor
 (`state mcp supervisor`) gets both groups. Every reply also carries the news that concerns the caller.
+Parameter names agents guess (`message`, `files`, …) are understood; what a tool does not take is named
+in the reply. `format: "json"` in any call answers with the raw JSON result, for scripts.
 See [Agents](agents.md) and [Your agent as operator](operator.md).
 
 ## Tools for every agent
 
 ### `state_sync`
 
-What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Call at the start of a task, before editing shared code, and when you finish.
+What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Where State has hooks it comes with your steps: call this before you finish, if others work here. Without hooks also at the start of a task and before editing shared code.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
@@ -27,7 +29,7 @@ What was done in a period, per agent, in a few lines: files changed, public API 
 
 ### `state_overview`
 
-Who else is working here, on what, what is claimed, open tasks, conflicts, active decisions and key knowledge.
+The workspace as it concerns you: who else is working here and on what, what is claimed, open tasks, conflicts, active decisions and key knowledge.
 
 No parameters.
 
@@ -43,21 +45,22 @@ Send a message to another agent, or to all of them. It is shown as coming from y
 
 | parameter | type | required | meaning |
 |---|---|---|---|
+| `all_matching` | boolean |  | send it to every agent the name matches |
 | `text` | string | yes | the message |
 | `to` | string |  | agent id or part of its name, e.g. codex or shop-ui; "human" for the person; omit for everyone |
 
 ### `state_intend`
 
-Announce what you are about to do and which files/resources it will change, so other agents can avoid or adapt.
+Say what you are about to do and what it will change, so other agents can avoid it or adapt, and so that you hear what they do to it. It need not be a file: any id you agree on works, e.g. exp:ph-scan or topic:pricing.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `resources` | string[] |  | repo-relative file paths, globs ending in *, or ids like api:/api/login |
+| `resources` | string[] |  | repo-relative file paths, globs ending in *, or ids |
 | `text` | string | yes | the plan in one sentence |
 
 ### `state_claim`
 
-Reserve what git cannot merge before changing it: a migration number (migrations/), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test or env:staging. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.
+Reserve what git cannot merge before changing it: a migration number (migrations/), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test, env:staging or exp:ph-scan. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
@@ -80,16 +83,16 @@ Release your claims (all, or the given resources). With others=true and ids or r
 
 ### `state_task`
 
-Shared task list. action=create\|claim\|update\|list. Claiming is atomic and fails if the task is taken or its dependencies are not done.
+Shared task list. action=create\|claim\|update\|list\|get. Claiming is atomic and fails if the task is taken or its dependencies are not done; it answers the task's full text, every note left on it, and where an earlier holder's work lies that never arrived. Leave a note on a task for whoever takes it next: what you did, found, or left undone. get shows one task, done ones too.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `action` | string (create \| claim \| update \| list) | yes |  |
+| `action` | string (create \| claim \| update \| list \| get) | yes |  |
 | `assignee` | string |  | agent id |
 | `deps` | string[] |  | task ids this depends on |
 | `detail` | string |  |  |
 | `id` | string |  | task id |
-| `note` | string |  |  |
+| `note` | string |  | for whoever takes the task next; added to the notes already there |
 | `resources` | string[] |  | files it touches |
 | `status` | string (open \| claimed \| done \| cancelled \| blocked) |  |  |
 | `title` | string |  |  |
@@ -97,25 +100,25 @@ Shared task list. action=create\|claim\|update\|list. Claiming is atomic and fai
 
 ### `state_decide`
 
-Record an architectural or operational decision with its rationale so every agent (and future sessions) follows it. Use topic+choice to let contradictions be detected; supersedes replaces an older decision.
+Record a decision and why, so every agent and later session follows it. With topic and choice, two decisions that disagree are noticed. supersedes closes an older one; a human's decision only the human replaces.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `choice` | string |  | the chosen option |
 | `evidence` | string[] |  | commits, links, ids |
 | `rationale` | string | yes | why |
-| `scope` | string[] |  | files/resources it governs |
-| `supersedes` | string |  | decision id |
+| `scope` | string[] |  | files or ids it governs; empty: everyone here is told |
+| `supersedes` | string |  | id of the decision that no longer holds |
 | `title` | string | yes | the decision |
 | `topic` | string |  | short key, e.g. auth.session |
 
 ### `state_remember`
 
-Save a durable fact for other agents and future sessions. Anchor it to the files it describes: it is flagged stale automatically when their contract changes. Duplicates merge.
+Save a fact that others or later sessions need, one per note. Whoever works on what it is anchored to is told, and it is marked stale when the API of an anchored file changes.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `anchors` | string[] |  | files the fact is about |
+| `anchors` | string[] |  | what the fact is about: files, or ids such as param:salt |
 | `body` | string | yes | 1-3 sentences |
 | `derived_from` | string[] |  | decision ids |
 | `keywords` | string[] |  |  |
@@ -123,11 +126,11 @@ Save a durable fact for other agents and future sessions. Anchor it to the files
 
 ### `state_recall`
 
-Search shared knowledge and decisions. Stale notes are marked; verify them before relying on them.
+Search the team's notes and decisions. New ones are announced to you, so there is no need to poll. Verify a note marked stale before you rely on it.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `query` | string | yes | question or keywords |
+| `query` | string | yes | keywords, an id (m7, d2) for its full text, or * for the latest |
 
 ### `state_deps`
 
@@ -149,23 +152,23 @@ Declare a dependency the code does not show (e.g. a doc, a schema, a service).
 
 ### `state_resolve`
 
-Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked.
+Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked (the human's assistant only: an agent asks the human with state_tell).
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `id` | string | yes | conflict, note or decision id |
+| `id` | string | yes | conflict, note or decision id; several conflicts: x1,x2 |
 | `note` | string |  | how it was resolved / why |
-| `status` | string (active \| stale \| invalid \| revoked \| superseded) |  | for notes and decisions |
+| `status` | string (active \| stale \| invalid \| archived \| revoked \| superseded) |  | a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded |
 
 ## Operator and supervisor tools
 
 ### `state_attention`
 
-Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Each item lists the exact actions (method + params) that resolve it. What work that stopped left behind is one line per repository; all=true lists it item by item.
+Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Problems with one cause are one item, and the calls that settle each kind come at the end. Long lists are cut and what work that stopped left behind is one line per repository: all=true lists everything.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `all` | boolean |  | list leftovers of stopped work item by item |
+| `all` | boolean |  | every item, nothing cut or folded |
 
 ### `state_search`
 
@@ -214,7 +217,7 @@ Wait (up to timeout_s, max 55) until something changes after version `since`, th
 
 ### `state_pause`
 
-Pause an agent: it is told to stop, and agents with hooks are blocked from editing until resumed. Give a reason.
+Pause an agent: it is told to stop, and agents with hooks are blocked from editing until resumed. Give a reason. To give an agent at work another job (Claude Code, Codex): pause it, wait until it has stopped, state_resume, then state_wake with the order, which reaches it as a prompt. A state_tell that contradicts its task may be ignored.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
@@ -241,10 +244,10 @@ Start a quiet agent again with a message: resumes its own session if possible, o
 
 ### `state_freeze`
 
-Freeze files so no agent edits them (agents with hooks are blocked) until unlocked. Give a reason.
+Freeze files so no agent edits them (agents with hooks are blocked), for 4 hours or until unlocked. Give a reason.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `reason` | string | yes | why |
 | `resources` | string[] | yes | repo-relative paths or ids; a trailing * freezes a folder |
-| `ttl_s` | integer |  |  |
+| `ttl_s` | integer |  | how many seconds it lasts (default 4 hours, at most a day) |

@@ -5,10 +5,10 @@
 //! (`~/.state/config.json`), or the local engine when it is shared with none.
 
 use crate::engine::Engine;
+use crate::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -105,6 +105,15 @@ impl Config {
         self.workspaces.contains_key(url).then_some(url.as_str())
     }
 
+    /// The id a repository is listed under here: its own, or the one it had before State saw through
+    /// host aliases and the like (`project::former_id`).
+    pub fn project(&self, i: &crate::git::GitInfo) -> String {
+        if self.projects.is_empty() || self.projects.contains_key(&i.repo) {
+            return i.repo.clone();
+        }
+        crate::project::former_id(i).filter(|f| self.projects.contains_key(f)).unwrap_or_else(|| i.repo.clone())
+    }
+
     /// Share the repository at `cwd` with a workspace (`all`: every repository); `None` for the
     /// URL keeps it on this machine even when everything else is shared. Says what changed.
     pub fn share(&mut self, url: Option<&str>, cwd: &str, all: bool) -> Option<String> {
@@ -113,10 +122,10 @@ impl Config {
             self.default = url.map(|_| target);
             return Some("every repository on this machine".into());
         }
-        let p = project_here(cwd)?;
-        if url.is_none() && self.default.is_none() {
-            self.projects.remove(&p);
-        } else {
+        let i = crate::git::resolve(cwd).filter(|i| !i.repo.is_empty())?;
+        self.projects.remove(&self.project(&i));
+        let p = i.repo;
+        if url.is_some() || self.default.is_some() {
             self.projects.insert(p.clone(), target);
         }
         Some(p)
@@ -135,11 +144,6 @@ impl Config {
 /// A short stable key for a workspace URL (also the name of its data folder).
 pub fn key(url: &str) -> String {
     crate::index::hash_hex(url.as_bytes())[..12].to_string()
-}
-
-/// The project id of the repository a folder belongs to.
-pub fn project_here(cwd: &str) -> Option<String> {
-    crate::git::resolve(cwd).map(|i| i.repo).filter(|r| !r.is_empty())
 }
 
 pub struct Space {
@@ -170,7 +174,7 @@ impl Hub {
         if self.spaces.is_empty() {
             return self.local.clone();
         }
-        let project = if cwd.is_empty() { None } else { self.local.git_info(cwd).map(|i| i.repo) };
+        let project = if cwd.is_empty() { None } else { self.local.git_info(cwd).map(|i| self.cfg.project(&i)) };
         self.cfg.workspace_for(project.as_deref()).and_then(|u| self.space(u)).map(|s| s.engine.clone()).unwrap_or_else(|| self.local.clone())
     }
 
@@ -191,7 +195,7 @@ impl Hub {
                 return e.clone();
             }
         }
-        let e = self.for_cwd(&payload_cwd(raw));
+        let e = self.for_cwd(folders(&v).next().unwrap_or(""));
         if !session.is_empty() {
             let mut m = self.sessions.lock().unwrap();
             if m.len() > 10_000 {
@@ -222,11 +226,8 @@ impl Hub {
 
     /// The engine a dashboard or CLI request means: by workspace key, else by folder, else the
     /// default workspace (a machine that shares everything), else this machine.
-    pub fn pick(&self, ws: Option<&str>, cwd: Option<&str>) -> Arc<Engine> {
-        self.pick_for(ws, cwd, None)
-    }
-
-    pub fn pick_for(&self, ws: Option<&str>, cwd: Option<&str>, kind: Option<&str>) -> Arc<Engine> {
+    /// `kind`: of the agent whose MCP server asks (`for_mcp`).
+    pub fn pick(&self, ws: Option<&str>, cwd: Option<&str>, kind: Option<&str>) -> Arc<Engine> {
         match ws.filter(|k| !k.is_empty()) {
             Some("local") => return self.local.clone(),
             Some(k) => {
@@ -252,16 +253,17 @@ impl Hub {
         for s in &self.spaces {
             let projects: Vec<&String> = self.cfg.projects.iter().filter(|(_, u)| **u == s.url).map(|(p, _)| p).collect();
             let name = s.url.rsplit("/w/").next().unwrap_or(&s.url).to_string();
-            out.push(json!({"key": s.key, "name": name, "url": s.url, "machine": s.machine, "version": s.engine.version(), "projects": projects, "default": default.as_deref() == Some(s.url.as_str()), "queued": s.follower.queued()}));
+            out.push(json!({"key": s.key, "name": name, "url": s.url, "machine": s.machine, "version": s.engine.version(), "projects": projects, "default": default.as_deref() == Some(s.url.as_str()), "queued": s.follower.queued(), "cut_off": s.follower.cut_off()}));
         }
         Value::Array(out)
     }
 }
 
-/// The working folder named in a hook payload, whatever the agent's format.
-pub fn payload_cwd(raw: &[u8]) -> String {
-    let Ok(v) = serde_json::from_slice::<Value>(raw) else { return String::new() };
-    v["cwd"].as_str().filter(|c| !c.is_empty()).or_else(|| v["workspacePaths"][0].as_str()).or_else(|| v["workspace_roots"][0].as_str()).unwrap_or("").to_string()
+/// The working folders a hook payload names, whatever the agent's format; the first is the one it
+/// works in.
+pub fn folders(payload: &Value) -> impl Iterator<Item = &str> {
+    let fields = [&payload["cwd"], &payload["workspacePaths"][0], &payload["workspace_roots"][0]];
+    fields.into_iter().filter_map(|v| v.as_str()).filter(|f| !f.is_empty())
 }
 
 #[cfg(test)]
@@ -292,9 +294,39 @@ mod tests {
 
     #[test]
     fn hook_payloads_name_their_folder() {
-        assert_eq!(payload_cwd(br#"{"cwd":"/a"}"#), "/a");
-        assert_eq!(payload_cwd(br#"{"workspacePaths":["/b"]}"#), "/b");
-        assert_eq!(payload_cwd(br#"{"workspace_roots":["/c"]}"#), "/c");
-        assert_eq!(payload_cwd(b"nope"), "");
+        let folder = |payload: Value| folders(&payload).next().unwrap_or("").to_string();
+        assert_eq!(folder(json!({"cwd": "/a"})), "/a");
+        assert_eq!(folder(json!({"workspacePaths": ["/b"]})), "/b");
+        assert_eq!(folder(json!({"workspace_roots": ["/c"]})), "/c");
+        assert_eq!(folder(json!("nope")), "");
+    }
+
+    /// A clone made through a host alias is the same project as everyone's, and a config that
+    /// shares it under the name it had goes on sharing it.
+    #[test]
+    fn a_clone_is_the_same_project_however_it_was_cloned() {
+        let d = crate::scratch::dir("hub-forms");
+        let clone = |name: &str, remote: &str, url: &str| {
+            let at = d.join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            for a in [&["init", "-q"][..], &["config", "url.git@github.com:.insteadOf", "gh:"], &["remote", "add", remote, url]] {
+                assert!(std::process::Command::new("git").arg("-C").arg(&at).args(a).status().unwrap().success());
+            }
+            crate::git::resolve(at.to_str().unwrap()).unwrap()
+        };
+        let plain = clone("a", "origin", "https://github.com/acme/shop");
+        assert_eq!((plain.origin.as_str(), crate::project::former_id(&plain)), ("github.com/acme/shop", Some(plain.repo.clone())));
+        for (i, (remote, url)) in [("origin", "gh:acme/shop.git"), ("origin", "ssh://git@ssh.github.com:443/acme/shop.git"), ("origin", "https://www.github.com/acme/shop"), ("github", "git@github.com:acme/shop.git")].into_iter().enumerate() {
+            assert_eq!(clone(&format!("b{i}"), remote, url).repo, plain.repo, "{remote} {url}");
+        }
+        let short = crate::git::resolve(d.join("b0").to_str().unwrap()).unwrap();
+        let was = crate::project::former_id(&short).unwrap();
+        assert_ne!(was, short.repo);
+        let mut c = Config::default();
+        c.workspaces.insert("https://s/w/team".into(), Conn { token: "t".into(), name: "mbp".into() });
+        c.projects.insert(was.clone(), "https://s/w/team".into());
+        assert_eq!(c.workspace_for(Some(&c.project(&short))), Some("https://s/w/team"));
+        c.share(Some("https://s/w/team"), d.join("b0").to_str().unwrap(), false);
+        assert_eq!(c.projects.keys().collect::<Vec<_>>(), vec![&short.repo], "listed once, under its name now");
     }
 }

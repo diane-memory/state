@@ -1,0 +1,142 @@
+from Prim.Native.Nat use suc, zero
+from native.List use drop, get_elem?, take
+from Rattle.core.specs.Text.Utf8 use encode
+pub from Rattle.core.specs.Text.Utf8 use encode_all as Spelled
+from Rattle.core.specs.Text.Char use is_ascii_graphic, is_control, is_whitespace, is_within, to_ascii_lowercase
+from Rattle.core.specs.Text.Str.Pattern use Trims
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+
+-- What an agent is shown of another's words. A text is the list of its characters, and a character
+-- is its number: 32 is a space, 34 `"`, 39 `'`, 40 `(`, 41 `)`, 47 `/`, 91 `[`, 93 `]`.
+
+-- ---- Characters
+
+-- A line break of any kind (LF, CR, VT, FF, NEL, U+2028, U+2029) or another control character.
+abbrev pub Breaks : ℕ → Bool
+Breaks c = is_control c || eqb c 0x2028 || eqb c 0x2029
+
+-- One that hides or reorders text.
+abbrev pub Hides : ℕ → Bool
+Hides c = eqb c 0x200b || eqb c 0x200e || eqb c 0x200f || is_within 0x202a 0x202e c || is_within 0x2060 0x2069 c || eqb c 0xfeff
+    || is_within 0xe0000 0xe007f c
+
+-- `"`, `“`, `”`, `„`, `«`, `»`, `＂`.
+abbrev pub DoubleQuote : ℕ → Bool
+DoubleQuote c = eqb c 34 || eqb c 0x201c || eqb c 0x201d || eqb c 0x201e || eqb c 0xab || eqb c 0xbb || eqb c 0xff02
+
+-- One that must not be shown; with `q`, between double quotes.
+abbrev pub Bad : Bool → ℕ → Bool
+Bad q c = Breaks c || Hides c || (q && DoubleQuote c)
+
+-- ---- State's marks
+
+-- What the characters between two brackets say: spaces and every character beyond ASCII skipped,
+-- the rest in small letters.
+abbrev pub Says : List ℕ → List ℕ
+Says [] = []
+Says (c ∷ cs) = cond (eqb c 32 || leb 128 c) (Says cs) (to_ascii_lowercase c ∷ Says cs)
+
+-- `act`, `check`, `fyi` or `state`.
+abbrev pub IsWord : List ℕ → Type 0
+IsWord w = (w ≡ [ 97, 99, 116 ]) ⊎ ((w ≡ [ 99, 104, 101, 99, 107 ]) ⊎ ((w ≡ [ 102, 121, 105 ]) ⊎ (w ≡ [ 115, 116, 97, 116, 101 ])))
+
+-- What is in `cs` after `i` and before `j`.
+abbrev pub Between : List ℕ → ℕ → ℕ → List ℕ
+Between cs i j = take (j - (i + 1)) (drop (i + 1) cs)
+
+-- One of State's marks stands in `cs`, from its `[` at `i` to its `]` at `j`.
+abbrev pub Mark : List ℕ → ℕ → ℕ → Type 0
+Mark cs i j = (i < j) × (get_elem? cs i ≡ Some 91) × (get_elem? cs j ≡ Some 93) × IsWord (Says (Between cs i j))
+
+-- What comes before is a path so far: a `/`, and since then only visible ASCII characters (`p`
+-- says whether it was one before these).
+abbrev pub InPath : Bool → List ℕ → Bool
+InPath p [] = p
+InPath p (c ∷ cs) = InPath (eqb c 47 || (p && is_ascii_graphic c)) cs
+
+-- `/`, `.`, `-` or `_`.
+abbrev pub Joins : ℕ → Bool
+Joins c = eqb c 47 || eqb c 46 || eqb c 45 || eqb c 95
+
+-- What comes after goes on as a path: nothing, or one of `/ . - _` and then nothing or a visible
+-- ASCII character.
+abbrev pub GoesOn : List ℕ → Bool
+GoesOn [] = true
+GoesOn (c ∷ []) = Joins c
+GoesOn (c ∷ (d ∷ _)) = Joins c && is_ascii_graphic d
+
+-- The brackets at `i` and `j` are part of a folder's name in a path (`app/[state]/page.tsx`).
+abbrev pub Folder : List ℕ → ℕ → ℕ → Type 0
+Folder cs i j = (InPath false (take i cs) ≡ true) × (GoesOn (drop (j + 1) cs) ≡ true)
+
+-- ---- The promise
+
+-- The brackets at `i` and `j` are not at the start of `cs`, and no space is before or after them:
+-- State's own marks begin a line and have a space after them.
+abbrev pub Joined : List ℕ → ℕ → ℕ → Type 0
+Joined cs i j = (0 < i) × (get_elem? cs (i - 1) ≢ Some 32) × (get_elem? cs (j + 1) ≢ Some 32)
+
+-- `cs` cannot pass for State's words: it has no line break, no control character, none that hides
+-- or reorders text and with `q` no double quote; each of State's marks in it is a folder's name in
+-- a path, so never stands by itself; and it is at most `max` characters long, and one for the `…`.
+abbrev pub Harmless : ℕ → Bool → List ℕ → Type 0
+Harmless max q cs = ((k c : ℕ) → get_elem? cs k ≡ Some c → Bad q c ≡ false)
+    × ((i j : ℕ) → Mark cs i j → Folder cs i j × Joined cs i j)
+    × (length cs ≤ max + 1)
+
+-- ---- What was written is what is shown
+
+-- How a character is shown: a line break or control character as a space, with `q` a double quote
+-- as a single one, any other as it is.
+abbrev pub Shown : Bool → ℕ → ℕ
+Shown q c = cond (Breaks c) 32 (cond (q && DoubleQuote c) 39 c)
+
+-- `cs` as they are shown, without those that hide or reorder text.
+abbrev pub Seen : Bool → List ℕ → List ℕ
+Seen q [] = []
+Seen q (c ∷ cs) = cond (Hides c) (Seen q cs) (Shown q c ∷ Seen q cs)
+
+-- `out` is the text `t` as it is shown, cut to `max` characters: all of it, or its first `max` and
+-- a `…` where there is another to show.
+abbrev pub Cut : ℕ → Bool → List ℕ → List ℕ → Type 0
+Cut max q t out = (cs : List ℕ) × (more : List ℕ) × (t ≡ Spelled cs ++ more) × (length (Seen q cs) ≤ max)
+    × (((more ≡ []) × (out ≡ Seen q cs))
+      ⊎ ((c : ℕ) × (rest : List ℕ) × (more ≡ encode c ++ rest) × (Hides c ≡ false) × (length (Seen q cs) ≡ max) × (out ≡ Seen q cs ++ [ 0x2026 ])))
+
+-- `new` is `old` with `(` and `)` for the brackets of State's marks that are no folder's name, and
+-- nothing else changed.
+abbrev pub Unmarked : List ℕ → List ℕ → Type 0
+Unmarked old new = (length new ≡ length old)
+    × ((k : ℕ) → (get_elem? new k ≡ get_elem? old k)
+        ⊎ ((i : ℕ) × (j : ℕ) × Mark old i j × (Folder old i j → ⊥)
+          × (((k ≡ i) × (get_elem? new k ≡ Some 40)) ⊎ ((k ≡ j) × (get_elem? new k ≡ Some 41)))))
+
+-- `cs` are the words of `text`, without the white space around them, cut to `max` characters and
+-- without State's marks.
+abbrev pub Words : ℕ → Bool → List ℕ → List ℕ → Type 0
+Words max q text cs = (t : List ℕ) × (all : List ℕ) × Trims is_whitespace text t × Cut max q t all × Unmarked all cs
+
+-- ---- What the functions that compute it work with
+
+abbrev pub SHORT : ℕ
+SHORT = 300
+
+-- Nothing needs changing: visible ASCII and spaces, no `[`, with `q` no `"`.
+abbrev pub Plain : Bool → List ℕ → Bool
+Plain q [] = true
+Plain q (c ∷ cs) = (leb 32 c && leb c 126 && not (eqb c 91) && not (q && eqb c 34)) && Plain q cs
+
+-- The mark that starts at `i`: where it ends, or that there is none.
+abbrev pub Found : List ℕ → ℕ → Option ℕ → Type 0
+Found cs i (Some j) = Mark cs i j
+Found cs i None = (j : ℕ) → Mark cs i j → ⊥
+
+abbrev pub Quoted : Bool → List ℕ → List ℕ
+Quoted q s = cond q (34 ∷ (s ++ [ 34 ])) s
+
+-- A name shown without quotes is one word: visible ASCII only, no space and no `"`.
+abbrev pub OneWord : List ℕ → Bool
+OneWord [] = true
+OneWord (c ∷ cs) = (leb 33 c && leb c 126 && not (eqb c 34)) && OneWord cs

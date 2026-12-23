@@ -26,7 +26,9 @@ version bump, and is then merged back into `dev`.
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and on every push to `dev` and `main`:
 
-- `cargo test --release --locked`;
+- `cargo test --release --locked`, which leaves nothing in the temporary folder: a test makes its
+  folders with `scratch::dir`, and waits for a condition, not for a number of seconds;
+- `docs/mcp.md` is what the binary says (`python3 tools/gen_mcp_docs.py`);
 - the protocol conformance suite against State's own server, local and cloud
   ([conformance/README.md](conformance/README.md));
 - a warning if the Rattle proofs in `verified/` changed since they were last checked.

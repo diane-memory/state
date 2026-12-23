@@ -132,8 +132,9 @@ jobs:
           gcloud compute instances reset "${{ vars.GCP_INSTANCE }}" --zone "${{ vars.GCP_ZONE }}" --project "${{ vars.GCP_PROJECT }}"
       - name: health
         run: |
+          # (the old container starts again with the machine, until the new image is there)
           for i in $(seq 40); do
-            if curl -fsS "${{ vars.STATE_PUBLIC_URL }}/healthz"; then exit 0; fi
+            if curl -fsS "${{ vars.STATE_PUBLIC_URL }}/healthz" | grep -F '"release":"${{ needs.version.outputs.version }}"'; then exit 0; fi
             sleep 15
           done
-          echo "::error::the server did not come back healthy in 10 minutes" && exit 1
+          echo "::error::the server did not come back healthy with this version in 10 minutes" && exit 1

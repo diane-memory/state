@@ -1,0 +1,143 @@
+-- What an agent is told of one export: the steps `told` takes, as facts about lists and copies.
+
+from Prim.Native.Nat use ℕ, suc, zero
+from native.List use length
+from native.Bool use eqb
+from std.List use List, [], ◌++◌, ◌∷◌, map
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Bool use Bool, true, false, false≢true
+from std.Option use Option, none, some
+from Rattle.changes.specs use Ahead, Copy, HasNew, In, InCopy, Loses, Stands, Those, Told
+from Rattle.changes.crate.proofs.Lists use answer, in_back, in_front, in_last, map_append
+from Rattle.core.specs.Traits.Cmp use text_cmp
+from Rattle.std.specs.Collections.BTree use has
+
+abbrev pub has_text : List ℕ → Copy → Bool
+has_text l copy = has (text_cmp l) copy
+
+mod _ {S : Type 0} (f : S → List ℕ) where
+  none_in : (out : List S) (l : List ℕ) → eqb (length out) 0 ≡ true → In l (map f out) → ⊥
+  none_in [] l e i = i
+  none_in (x ∷ xs) l e i = grind_qf only (e)
+
+  one_in : (out : List S) → eqb (length out) 0 ≡ false → (l : List ℕ) × In l (map f out)
+  one_in [] e = grind_qf only (e)
+  one_in (x ∷ xs) e = (f x, inl refl)
+
+  -- One more line was looked at, and it is one of those asked for, or not.
+  pub picked : (done out : List S) (w : S) (copy : Copy) (is : Bool) → Those f done copy is out → has_text (f w) copy ≡ is
+      → Those f (done ++ (w ∷ [])) copy is (out ++ (w ∷ []))
+  picked done out w copy is t so l = subst (λ ls. In l ls ↔ (In l (map f (done ++ (w ∷ []))) × (has_text l copy ≡ is))) (sym (map_append f out (w ∷ [])))
+      (subst (λ ls. In l (map f out ++ (f w ∷ [])) ↔ (In l ls × (has_text l copy ≡ is))) (sym (map_append f done (w ∷ [])))
+        ( λ i. elim (in_last l (f w) (map f out) i) [
+            | inl o ↦ let k = (t l).0 o in (in_front l (map f done) (f w ∷ []) k.0, k.1)
+            | inr e ↦ (in_back l (map f done) (f w ∷ []) (inl e), ap (λ z. has_text z copy) e ∙ so)
+          ]
+        , λ k. elim (in_last l (f w) (map f done) k.0) [
+            | inl o ↦ in_front l (map f out) (f w ∷ []) ((t l).1 (o, k.1))
+            | inr e ↦ in_back l (map f out) (f w ∷ []) (inl e)
+          ] ))
+
+  pub passed_over : (done out : List S) (w : S) (copy : Copy) (is : Bool) → Those f done copy is out → (has_text (f w) copy ≡ is → ⊥)
+      → Those f (done ++ (w ∷ [])) copy is out
+  passed_over done out w copy is t not_so l =
+      subst (λ ls. In l (map f out) ↔ (In l ls × (has_text l copy ≡ is))) (sym (map_append f done (w ∷ [])))
+        ( λ i. let k = (t l).0 i in (in_front l (map f done) (f w ∷ []) k.0, k.1)
+        , λ k. elim (in_last l (f w) (map f done) k.0) [
+            | inl o ↦ (t l).1 (o, k.1)
+            | inr e ↦ absurd (not_so (sym (ap (λ z. has_text z copy) e) ∙ k.1))
+          ] )
+
+  -- Nothing was picked: the copy has every line asked for, or none of them.
+  pub has_all : (from out : List S) (copy : Copy) → Those f from copy false out → eqb (length out) 0 ≡ true
+      → (l : List ℕ) → In l (map f from) → InCopy l copy
+  has_all from out copy t e l i = elim (answer (has (text_cmp l) copy)) [
+      | inl y ↦ y
+      | inr n ↦ absurd (none_in out l e ((t l).1 (i, n)))
+    ]
+
+  pub has_none : (from out : List S) (copy : Copy) → Those f from copy true out → eqb (length out) 0 ≡ true
+      → (l : List ℕ) → In l (map f from) → InCopy l copy → ⊥
+  has_none from out copy t e l i y = none_in out l e ((t l).1 (i, y))
+
+  -- Something was.
+  pub lacks_one : (from out : List S) (copy : Copy) → Those f from copy false out → eqb (length out) 0 ≡ false
+      → (l : List ℕ) × In l (map f from) × (InCopy l copy → ⊥)
+  lacks_one from out copy t e =
+      let o = one_in out e in
+      let k = (t o.0).0 o.1 in
+      (o.0, k.0, λ y. false≢true (sym k.1 ∙ y))
+
+  pub has_one : (from out : List S) (copy : Copy) → Those f from copy true out → eqb (length out) 0 ≡ false
+      → (l : List ℕ) × In l (map f from) × InCopy l copy
+  has_one from out copy t e =
+      let o = one_in out e in
+      let k = (t o.0).0 o.1 in
+      (o.0, k.0, k.1)
+
+  pub is_none : (out : List S) → eqb (length out) 0 ≡ true → map f out ≡ []
+  is_none [] e = refl
+  is_none (x ∷ xs) e = grind_qf only (e)
+
+  -- The changed copy is no longer as the change left it: nothing is told.
+  pub silent : {X : Type 0} (c : X → Copy) (gone new : List S) (now mine : Option X) (past heard : Copy) (has there : Bool)
+      → (Stands c (map f gone) (map f new) now → ⊥) → Told f c gone new now mine past heard has there ([], [])
+  silent c gone new now none past heard has there n =
+      (λ l. (λ i. absurd i, λ k. n k.0), λ l. (λ i. absurd i, λ k. n k.0))
+  silent c gone new now (some m) past heard has there n =
+      (λ l. (λ i. absurd i, λ k. n k.0), λ l. (λ i. absurd i, λ k. n k.0))
+
+  -- The agent's copy has moved on from the new version: nothing either.
+  pub moved_on : {X : Type 0} (c : X → Copy) (gone new : List S) (now : Option X) (m : X) (past heard : Copy) (has there : Bool)
+      → Ahead (map f new) past (c m) → Told f c gone new now (some m) past heard has there ([], [])
+  moved_on c gone new now m past heard has there a =
+      (λ l. (λ i. absurd i, λ k. k.1 a), λ l. (λ i. absurd i, λ k. k.1 a))
+
+  -- Otherwise it is told of the old lines it loses and of the new ones it does not have.
+  pub tells : {X : Type 0} (c : X → Copy) (gone new : List S) (now : Option X) (m : X) (past heard : Copy) (has there : Bool) (lost lacks : List S)
+      → Stands c (map f gone) (map f new) now → (Ahead (map f new) past (c m) → ⊥)
+      → ((l : List ℕ) → In l (map f lost) ↔ (In l (map f gone) × Loses (map f gone) (map f new) (c m) heard has there l))
+      → Those f new (c m) false lacks
+      → Told f c gone new now (some m) past heard has there (lost, lacks)
+  tells c gone new now m past heard has there lost lacks st n old some_new =
+      ( λ l. ( λ i. let k = (old l).0 i in (st, n, k.0, k.1), λ k. (old l).1 (k.2, k.3) )
+      , λ l. ( λ i. let k = (some_new l).0 i in (st, n, k.0, λ y. false≢true (sym k.1 ∙ y))
+             , λ k. (some_new l).1 (k.2, elim (answer (has_text l (c m))) [ inl y ↦ absurd (k.3 y) | inr z ↦ z ]) ) )
+
+  -- ---- What that comes to
+
+  -- Where State knows the changed copy, what it tells is so there today: no line it calls removed
+  -- is in it, and every line it calls added is.
+  pub so_today : {X : Type 0} (c : X → Copy) (gone new : List S) (n : X) (mine : Option X) (past heard : Copy) (has there : Bool) (out : List S × List S)
+      → Told f c gone new (some n) mine past heard has there out
+      → ((l : List ℕ) → In l (map f out.0) → InCopy l (c n) → ⊥) × ((l : List ℕ) → In l (map f out.1) → InCopy l (c n))
+  so_today c gone new n none past heard has there out t =
+      ( λ l i. let k = (t.0 l).0 i in k.0.1 l k.1
+      , λ l i. let k = (t.1 l).0 i in k.0.0 l k.1 )
+  so_today c gone new n (some m) past heard has there out t =
+      ( λ l i. let k = (t.0 l).0 i in k.0.1 l k.2
+      , λ l i. let k = (t.1 l).0 i in k.0.0 l k.2 )
+
+  -- Where it knows the agent's own copy, no line it calls added is in that already; and a line it
+  -- calls removed is in it, or it has the export without any of the old lines, or it does not have
+  -- the export and the agent heard of the line while that lasted.
+  pub of_your_copy : {X : Type 0} (c : X → Copy) (gone new : List S) (now : Option X) (m : X) (past heard : Copy) (has there : Bool) (out : List S × List S)
+      → Told f c gone new now (some m) past heard has there out
+      → ((l : List ℕ) → In l (map f out.0) → InCopy l (c m)
+            ⊎ ((has ≡ true) × ((k : List ℕ) → In k (map f gone) → InCopy k (c m) → ⊥)) ⊎ ((has ≡ false) × InCopy l heard))
+        × ((l : List ℕ) → In l (map f out.1) → InCopy l (c m) → ⊥)
+  of_your_copy c gone new now m past heard true there out t =
+      ( λ l i. elim ((t.0 l).0 i).3 [ inl y ↦ inl y | inr w ↦ inr (inl (refl, w.0)) ]
+      , λ l i. ((t.1 l).0 i).3 )
+  of_your_copy c gone new now m past heard false there out t =
+      ( λ l i. inr (inr (refl, ((t.0 l).0 i).3))
+      , λ l i. ((t.1 l).0 i).3 )
+
+  -- And it does tell: an old line that the agent's copy has, of a change that stands and that the
+  -- copy has not moved on from, is told as removed.
+  pub not_kept_from_you : {X : Type 0} (c : X → Copy) (gone new : List S) (now : Option X) (m : X) (past heard : Copy) (there : Bool) (out : List S × List S)
+      → Told f c gone new now (some m) past heard true there out
+      → Stands c (map f gone) (map f new) now → (Ahead (map f new) past (c m) → ⊥)
+      → (l : List ℕ) → In l (map f gone) → InCopy l (c m) → In l (map f out.0)
+  not_kept_from_you c gone new now m past heard there out t st n l i y = (t.0 l).1 (st, n, i, inl y)

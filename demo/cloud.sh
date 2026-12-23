@@ -33,7 +33,7 @@ CLONES=1 DASHBOARD="$UP/#token=$ADMIN" URL_CLAUDE="http://127.0.0.1:$APORT" URL_
 printf '\n\033[1mThe cloud'"'"'s view\033[0m\n'
 curl -s -H "Authorization: Bearer $ADMIN" -H 'content-type: application/json' -d '{"method":"state.snapshot","params":{}}' "$UP/v1/rpc" | python3 -c '
 import sys,json; d=json.load(sys.stdin); d=d.get("result",d)
-print("  agents:   ", ", ".join(f"{a["name"]} ({a["status"]})" for a in d["agents"]))
-print("  conflicts:", "; ".join(f"[{c["status"]}] {c["title"]}" for c in d["conflicts"]) or "none")
+print("  agents:   ", ", ".join("%(name)s (%(status)s)" % a for a in d["agents"]))
+print("  conflicts:", "; ".join("[%(status)s] %(title)s" % c for c in d["conflicts"]) or "none")
 print("  version:  ", d["version"])'
 if [ -n "${KEEP:-}" ]; then echo "  (running; ctrl-c to stop)"; wait; fi

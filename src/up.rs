@@ -2,15 +2,15 @@
 //! service on macOS and Linux), finds the agents on this machine and wires them globally (every
 //! repository and worktree at once), scans the current repository and shows what State already
 //! understands about it. `state down` reverses it.
-//!
-//! Config files are only ever extended: other hooks and MCP servers stay untouched, and the
-//! first change to a file keeps a `<file>.before-state` copy.
 
+use crate::daemon::{self, exe, Found, Health};
+use crate::git::GitInfo;
+use crate::hub::Config;
+use crate::replies::plural;
+use crate::usage::fail;
+use crate::wiring::{self, merge_mcp, wire_hooks, Plan, Wired};
+use crate::{address, client, connect};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-
-const LABEL: &str = "dev.state.daemon";
 
 struct Opts {
     url: Option<String>,
@@ -21,557 +21,310 @@ struct Opts {
     all: bool,
 }
 
-fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
-}
+/// What a person sets for the daemon (docs/configuration.md), and may think set when it is not.
+const SETTINGS: &[&str] = &[
+    "STATE_WITHHOLD", "STATE_LOCKS", "STATE_SERIAL", "STATE_LEASE_S", "STATE_QUIET_MIN", "STATE_KEEP_DAYS", "STATE_FEED_MIN", "STATE_TASK_NUDGE_MIN", "STATE_GIT_FETCH", "STATE_LLM", "STATE_INDEX", "STATE_WAKE_CLAUDE_MODEL", "STATE_WAKE_CLAUDE_TOOLS", "STATE_WAKE_CODEX_MODEL", "STATE_PUBLIC_URL",
+];
 
-fn addr() -> String {
-    std::env::var("STATE_ADDR").unwrap_or_else(|_| "127.0.0.1:7777".into())
-}
-
-fn exe() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("state"))
-}
-
-fn hook_cmd(kind: &str) -> String {
-    let q = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"));
-    let hook = exe().with_file_name("state-hook");
-    if hook.exists() {
-        format!("{} {kind}", q(&hook))
-    } else {
-        format!("{} hook {kind}", q(&exe()))
-    }
-}
-
-fn on_path(bin: &str) -> bool {
-    std::env::var("PATH").unwrap_or_default().split(':').any(|d| Path::new(d).join(bin).is_file())
-}
-
-fn healthy() -> bool {
-    ureq::get(&format!("http://{}/v1/health", addr())).timeout(std::time::Duration::from_millis(700)).call().is_ok()
-}
-
-// ---------------------------------------------------------------- careful config edits
-
-fn backup(path: &Path, dry: bool) {
-    let b = PathBuf::from(format!("{}.before-state", path.display()));
-    if !dry && path.exists() && !b.exists() {
-        let _ = std::fs::copy(path, b);
-    }
-}
-
-/// A missing or empty file reads as `{}`. A file we cannot parse (comments, trailing commas, a
-/// half-written file) is an error: State never rewrites what it could not read.
-fn read_json(path: &Path) -> Result<Value, String> {
-    match std::fs::read_to_string(path) {
-        Err(_) => Ok(json!({})),
-        Ok(s) if s.trim().is_empty() => Ok(json!({})),
-        Ok(s) => serde_json::from_str(&s).map_err(|_| format!("{} is not plain JSON, left it alone", path.display())),
-    }
-}
-
-fn write_json(path: &Path, v: &Value, dry: bool) -> Result<(), String> {
-    if dry {
-        return Ok(());
-    }
-    backup(path, dry);
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(path, serde_json::to_string_pretty(v).unwrap() + "\n").map_err(|e| e.to_string())
-}
-
-fn ours(group: &Value) -> bool {
-    group["hooks"].as_array().map(|hs| hs.iter().any(is_ours)).unwrap_or(false) || is_ours(group)
-}
-
-fn is_ours(h: &Value) -> bool {
-    h["command"].as_str().map(|c| c.contains("state-hook") || c.contains("' hook ")).unwrap_or(false)
-}
-
-/// Antigravity: `~/.gemini/config/hooks.json` maps hook names to definitions; ours is "state".
-fn merge_antigravity_hooks(path: &Path, add: bool, dry: bool) -> Result<bool, String> {
-    let mut cfg = read_json(path)?;
-    let cmd = hook_cmd("antigravity");
-    let handler = json!({"type": "command", "command": cmd, "timeout": 5});
-    let tools = json!([{"matcher": "*", "hooks": [handler.clone()]}]);
-    let want = json!({"SessionStart": [handler.clone()], "PreInvocation": [handler.clone()], "PreToolUse": tools.clone(), "PostToolUse": tools, "Stop": [handler]});
-    let has = cfg["state"] == want;
-    if add == has {
-        return Ok(false);
-    }
-    if !cfg.is_object() {
-        cfg = json!({});
-    }
-    if add {
-        cfg["state"] = want;
-    } else if cfg.as_object_mut().unwrap().remove("state").is_none() {
-        return Ok(false);
-    }
-    write_json(path, &cfg, dry)?;
-    Ok(true)
-}
-
-/// Grok Build (formerly Cursor): `~/.cursor/hooks.json`, `{"version": 1, "hooks": {event: [..]}}`.
-fn merge_grok_hooks(path: &Path, add: bool, dry: bool) -> Result<bool, String> {
-    let mut cfg = read_json(path)?;
-    let before = cfg.clone();
-    if !cfg.is_object() {
-        cfg = json!({});
-    }
-    if cfg["version"].is_null() && add {
-        cfg["version"] = json!(1);
-    }
-    if !cfg["hooks"].is_object() {
-        if !add {
-            return Ok(false);
-        }
-        cfg["hooks"] = json!({});
-    }
-    for ev in ["sessionStart", "beforeSubmitPrompt", "preToolUse", "postToolUse", "afterFileEdit", "stop", "sessionEnd"] {
-        let mut kept: Vec<Value> = cfg["hooks"][ev].as_array().cloned().unwrap_or_default().into_iter().filter(|h| !is_ours(h)).collect();
-        if add {
-            kept.push(json!({"command": hook_cmd("grok"), "timeout": 5}));
-        }
-        if kept.is_empty() {
-            cfg["hooks"].as_object_mut().unwrap().remove(ev);
-        } else {
-            cfg["hooks"][ev] = Value::Array(kept);
-        }
-    }
-    if cfg == before {
-        return Ok(false);
-    }
-    write_json(path, &cfg, dry)?;
-    Ok(true)
-}
-
-/// Add (or refresh) State's hook group for every event, keeping everyone else's.
-fn merge_hooks(cfg: &mut Value, kind: &str, add: bool) -> bool {
-    let events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"];
-    if !cfg["hooks"].is_object() {
-        if !add {
-            return false;
-        }
-        cfg["hooks"] = json!({});
-    }
-    let before = cfg["hooks"].clone();
-    for ev in events {
-        let list = cfg["hooks"][ev].as_array().cloned().unwrap_or_default();
-        let mut kept: Vec<Value> = list.into_iter().filter(|g| !ours(g)).collect();
-        if add {
-            let mut g = json!({"hooks": [{"type": "command", "command": hook_cmd(kind), "timeout": 3}]});
-            if kind == "claude" && ev == "PreToolUse" {
-                g["matcher"] = json!("Write|Edit|MultiEdit|NotebookEdit|apply_patch|Bash");
-            }
-            kept.push(g);
-        }
-        if kept.is_empty() {
-            cfg["hooks"].as_object_mut().unwrap().remove(ev);
-        } else {
-            cfg["hooks"][ev] = Value::Array(kept);
-        }
-    }
-    cfg["hooks"] != before
-}
-
-fn merge_mcp(path: &Path, args: &[&str], add: bool, dry: bool) -> Result<bool, String> {
-    let mut cfg = read_json(path).map_err(|e| format!("{e}; add the server `state` ({} {}) by hand", exe().display(), args.join(" ")))?;
-    let want = json!({"command": exe().to_string_lossy(), "args": args});
-    let has = cfg["mcpServers"]["state"] == want;
-    if add == has {
-        return Ok(false);
-    }
-    if add {
-        if !cfg["mcpServers"].is_object() {
-            cfg["mcpServers"] = json!({});
-        }
-        cfg["mcpServers"]["state"] = want;
-    } else if let Some(m) = cfg["mcpServers"].as_object_mut() {
-        if m.remove("state").is_none() {
-            return Ok(false);
-        }
-    }
-    write_json(path, &cfg, dry)?;
-    Ok(true)
-}
-
-fn run(cmd: &mut Command) -> bool {
-    cmd.stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
-}
-
-// ---------------------------------------------------------------- agents
-
-struct Wired {
-    name: &'static str,
-    what: Vec<String>,
-    note: Option<String>,
-}
-
-fn wire_agents(o: &Opts, add: bool) -> Vec<Wired> {
-    let h = home();
-    let mut out = Vec::new();
-    let e = exe();
-    let es = e.to_string_lossy().to_string();
-
-    // Claude Code: global hooks in ~/.claude/settings.json, MCP at user scope
-    if on_path("claude") || h.join(".claude").exists() {
-        let mut w = Wired { name: "Claude Code", what: vec![], note: None };
-        let p = h.join(".claude/settings.json");
-        match read_json(&p) {
-            Ok(mut cfg) => {
-                if merge_hooks(&mut cfg, "claude", add) {
-                    let _ = write_json(&p, &cfg, o.dry);
-                }
-                if add {
-                    w.what.push("hooks".into());
-                }
-            }
-            Err(e) => w.note = Some(e),
-        }
-        let user = read_json(&h.join(".claude.json")).unwrap_or(json!({}));
-        for (name, mode, wanted) in [("state", "claude", true), ("state-operator", "operator", o.operator)] {
-            let present = user["mcpServers"][name].is_object();
-            if add && wanted && !present {
-                if on_path("claude") && (o.dry || run(Command::new("claude").args(["mcp", "add", "--scope", "user", name, "--", &es, "mcp", mode]))) {
-                    w.what.push(if mode == "operator" { "operator MCP".into() } else { "MCP".into() });
-                } else {
-                    w.note = Some(format!("add the MCP server with: claude mcp add --scope user {name} -- {es} mcp {mode}"));
-                }
-            } else if add && wanted && present {
-                w.what.push(if mode == "operator" { "operator MCP".into() } else { "MCP".into() });
-            } else if !add && present && on_path("claude") && !o.dry {
-                run(Command::new("claude").args(["mcp", "remove", "--scope", "user", name]));
+/// `state install REPO`: the same wiring for one repository only, in its own files.
+pub fn install(repo: &str) {
+    let repo = std::fs::canonicalize(repo).ok().filter(|p| p.is_dir()).unwrap_or_else(|| fail(format!("no such folder: {repo}")));
+    let e = exe().display().to_string();
+    let plan = Plan { add: true, dry: false, operator: false };
+    let mut failed = false;
+    println!("Wiring {}:", repo.display());
+    for (file, what, r) in [
+        (".claude/settings.json", "Claude Code's hooks", wire_hooks(&repo.join(".claude/settings.json"), "claude", &plan)),
+        (".mcp.json", "Claude Code's MCP server \"state\"", merge_mcp(&repo.join(".mcp.json"), &["mcp", "claude"], &plan)),
+        (".codex/hooks.json", "Codex's hooks (approve them once in Codex: /hooks)", wire_hooks(&repo.join(".codex/hooks.json"), "codex", &plan)),
+    ] {
+        match r {
+            Ok(true) => println!("  {file:<22} {what}: added"),
+            Ok(false) => println!("  {file:<22} {what}: already there"),
+            Err(e) => {
+                failed = true;
+                println!("  {file:<22} NOT WIRED: {e}");
             }
         }
-        out.push(w);
     }
-
-    // Codex: global hooks in ~/.codex/hooks.json (approved once in its TUI), MCP in config.toml
-    if on_path("codex") || h.join(".codex").exists() {
-        let mut w = Wired { name: "Codex", what: vec![], note: None };
-        let p = h.join(".codex/hooks.json");
-        match read_json(&p) {
-            Ok(mut cfg) => {
-                let changed = merge_hooks(&mut cfg, "codex", add);
-                if changed {
-                    let _ = write_json(&p, &cfg, o.dry);
-                }
-                if add {
-                    w.what.push("hooks".into());
-                    if changed {
-                        w.note = Some("approve the new hooks once in Codex: /hooks".into());
-                    }
-                }
-            }
-            Err(e) => w.note = Some(e),
-        }
-        // the operator server too, so that a person who runs the agents from Codex hears about them
-        let toml = std::fs::read_to_string(h.join(".codex/config.toml")).unwrap_or_default();
-        for (name, mode, wanted) in [("state", "codex", true), ("state-operator", "operator", o.operator)] {
-            let present = toml.contains(&format!("[mcp_servers.{name}]")) || toml.contains(&format!("[mcp_servers.\"{name}\"]"));
-            let label = if mode == "operator" { "operator MCP" } else { "MCP" };
-            if add && wanted && !present {
-                if on_path("codex") && (o.dry || run(Command::new("codex").args(["mcp", "add", name, "--", &es, "mcp", mode]))) {
-                    w.what.push(label.into());
-                } else {
-                    w.note = Some(format!("add the MCP server with: codex mcp add {name} -- {es} mcp {mode}"));
-                }
-            } else if add && wanted {
-                w.what.push(label.into());
-            } else if !add && present && on_path("codex") && !o.dry {
-                run(Command::new("codex").args(["mcp", "remove", name]));
-            }
-        }
-        out.push(w);
-    }
-
-    // Grok Build (formerly Cursor): hooks in ~/.cursor/hooks.json, MCP in ~/.cursor/mcp.json
-    if on_path("cursor") || h.join(".cursor").exists() || Path::new("/Applications/Cursor.app").exists() || Path::new("/Applications/Grok Build.app").exists() {
-        let mut w = Wired { name: "Grok Build", what: vec![], note: None };
-        match merge_grok_hooks(&h.join(".cursor/hooks.json"), add, o.dry) {
-            Ok(_) if add => w.what.push("hooks".into()),
-            Err(e) => w.note = Some(e),
-            _ => {}
-        }
-        match merge_mcp(&h.join(".cursor/mcp.json"), &["mcp", "grok"], add, o.dry) {
-            Ok(_) if add => w.what.push("MCP".into()),
-            Err(e) => w.note = Some(e),
-            _ => {}
-        }
-        out.push(w);
-    }
-
-    // Antigravity (IDE, 2.0 and CLI share ~/.gemini/config/mcp_config.json)
-    if h.join(".gemini/antigravity").exists() || Path::new("/Applications/Antigravity.app").exists() || on_path("agy") {
-        let mut w = Wired { name: "Antigravity", what: vec![], note: None };
-        match merge_antigravity_hooks(&h.join(".gemini/config/hooks.json"), add, o.dry) {
-            Ok(_) if add => w.what.push("hooks".into()),
-            Err(e) => w.note = Some(e),
-            _ => {}
-        }
-        match merge_mcp(&h.join(".gemini/config/mcp_config.json"), &["mcp", "antigravity"], add, o.dry) {
-            Ok(_) if add => w.what.push("MCP".into()),
-            Err(e) => w.note = Some(e),
-            _ => {}
-        }
-        out.push(w);
-    }
-    out
-}
-
-// ---------------------------------------------------------------- the daemon
-
-fn service_file() -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        Some(home().join(format!("Library/LaunchAgents/{LABEL}.plist")))
-    } else if cfg!(target_os = "linux") {
-        Some(home().join(".config/systemd/user/state.service"))
-    } else {
-        None
+    println!("Your own Claude Code as operator (any folder):\n  claude mcp add --scope user state-operator -- {e} mcp operator");
+    println!("Codex MCP (once per machine):\n  codex mcp add state -- {e} mcp codex");
+    if failed {
+        std::process::exit(1)
     }
 }
-
-fn uid() -> String {
-    Command::new("id").arg("-u").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
-}
-
-/// Start the daemon in the background. With a service it also starts at login and restarts if
-/// it stops; without one it is a detached process remembered in daemon.pid.
-fn start(o: &Opts, restart: bool) -> Result<String, String> {
-    let data = crate::data_dir();
-    let log = data.join("daemon.log");
-    if o.dry {
-        return Ok(if o.service { "would install a login service and start it".into() } else { "would start in the background".into() });
-    }
-    std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-    let es = exe().to_string_lossy().to_string();
-    let path = format!("{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", home().display());
-    if o.service {
-        if let Some(f) = service_file() {
-            std::fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
-            if cfg!(target_os = "macos") {
-                let plist = format!(
-                    r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>{LABEL}</string>
-  <key>ProgramArguments</key><array><string>{es}</string><string>serve</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>{log}</string>
-  <key>StandardErrorPath</key><string>{log}</string>
-  <key>EnvironmentVariables</key><dict><key>PATH</key><string>{path}</string></dict>
-</dict></plist>
-"#,
-                    log = log.display()
-                );
-                let changed = std::fs::read_to_string(&f).ok().as_deref() != Some(plist.as_str());
-                std::fs::write(&f, &plist).map_err(|e| e.to_string())?;
-                let target = format!("gui/{}", uid());
-                if changed || !healthy() {
-                    run(Command::new("launchctl").args(["bootout", &format!("{target}/{LABEL}")]));
-                    if !run(Command::new("launchctl").args(["bootstrap", &target, &f.to_string_lossy()])) {
-                        return Err("launchctl could not start the service".into());
-                    }
-                } else if restart {
-                    run(Command::new("launchctl").args(["kickstart", "-k", &format!("{target}/{LABEL}")]));
-                }
-                return Ok("runs in the background and starts at login (launchd)".into());
-            }
-            let unit = format!("[Unit]\nDescription=State daemon\n\n[Service]\nExecStart={es} serve\nEnvironment=PATH={path}\nRestart=always\n\n[Install]\nWantedBy=default.target\n");
-            std::fs::write(&f, unit).map_err(|e| e.to_string())?;
-            if run(Command::new("systemctl").args(["--user", "daemon-reload"])) {
-                let verb = if restart { "restart" } else { "start" };
-                run(Command::new("systemctl").args(["--user", "enable", "state.service"]));
-                if run(Command::new("systemctl").args(["--user", verb, "state.service"])) {
-                    return Ok("runs in the background and starts at login (systemd)".into());
-                }
-            }
-            let _ = std::fs::remove_file(&f);
-        }
-    }
-    // no service manager: a detached process
-    let pidf = data.join("daemon.pid");
-    if restart {
-        stop_detached();
-    }
-    if !healthy() {
-        use std::os::unix::process::CommandExt;
-        let out = std::fs::OpenOptions::new().create(true).append(true).open(&log).map_err(|e| e.to_string())?;
-        let child = Command::new(&es).arg("serve").stdin(Stdio::null()).stdout(out.try_clone().map_err(|e| e.to_string())?).stderr(out).process_group(0).spawn().map_err(|e| e.to_string())?;
-        let _ = std::fs::write(&pidf, child.id().to_string());
-    }
-    Ok("runs in the background until you log out (state down stops it)".into())
-}
-
-fn stop_detached() {
-    let pidf = crate::data_dir().join("daemon.pid");
-    if let Ok(pid) = std::fs::read_to_string(&pidf) {
-        run(Command::new("kill").arg(pid.trim()));
-        let _ = std::fs::remove_file(pidf);
-        for _ in 0..30 {
-            if !healthy() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-    }
-}
-
-// ---------------------------------------------------------------- the first look
-
-fn scan(cwd: &str) -> Option<Value> {
-    let r = ureq::post(&format!("http://{}/v1/rpc", addr())).set("X-State", "1").timeout(std::time::Duration::from_secs(60)).send_json(json!({"method": "repo.scan", "params": {"cwd": cwd}})).ok()?;
-    let v: Value = r.into_json().ok()?;
-    if v["ok"] == json!(true) {
-        Some(v["result"].clone())
-    } else {
-        None
-    }
-}
-
-// ---------------------------------------------------------------- commands
 
 fn parse(args: &[String]) -> Opts {
-    Opts {
-        url: args.iter().find(|a| a.starts_with("http://") || a.starts_with("https://")).cloned(),
-        local: args.iter().any(|a| a == "--local"),
-        service: !args.iter().any(|a| a == "--no-service"),
-        dry: args.iter().any(|a| a == "--dry-run"),
-        operator: !args.iter().any(|a| a == "--no-operator"),
-        all: args.iter().any(|a| a == "--all"),
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let url = args.iter().find(|a| !a.starts_with('-')).cloned();
+    if let Some(u) = url.as_ref().filter(|u| !u.starts_with("http://") && !u.starts_with("https://")) {
+        crate::usage::stop("up", &format!("not the address of a workspace server (https://…): {u}. Nothing was done"))
+    }
+    Opts { url, local: has("--local"), service: !has("--no-service"), dry: has("--dry-run"), operator: !has("--no-operator"), all: has("--all") }
+}
+
+fn remember_address(a: Option<String>) {
+    let _ = match a {
+        Some(a) => std::fs::create_dir_all(crate::data_dir()).and_then(|_| std::fs::write(address::file(), a)),
+        None => std::fs::remove_file(address::file()),
+    };
+}
+
+fn line(k: &str, v: &str) {
+    println!("  {k:<11}{v}");
+}
+
+fn say_wired(wired: &[Wired], todo: &str) {
+    if wired.is_empty() {
+        line("agents", "none found (Claude Code, Codex, Grok Build, Antigravity)");
+    }
+    for (i, w) in wired.iter().enumerate() {
+        let mut said = if w.what.is_empty() { vec![] } else { vec![w.what.join(" + ")] };
+        if !w.todo.is_empty() {
+            said.push(format!("{todo} {}", w.todo.join(" + ")));
+        }
+        if !w.hears() && !w.todo.contains(&"hooks") {
+            said.push("NO HOOKS".into());
+        }
+        line(if i == 0 { "agents" } else { "" }, &format!("{:<12} {}", w.name, said.join(", ")));
+        w.notes.iter().for_each(|n| line("", &format!("{:<12} - {n}", "")));
     }
 }
 
 pub fn up(args: &[String]) {
     let o = parse(args);
-    let line = |k: &str, v: &str| println!("  {k:<11}{v}");
     if o.dry {
         println!("Dry run: nothing is changed.\n");
     }
+    let (now, moves) = daemon_now();
+    let upgraded = !moves && now.as_ref().is_some_and(|h| !h.this_build());
+
     // 1. where this repository's agents coordinate: a cloud workspace, or here
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-    let mut restart = false;
-    let before = crate::hub::Config::load_checked().unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1)
-    });
-    if let Some(url) = &o.url {
-        let base = before.find_workspace(url).unwrap_or_else(|| url.split('#').next().unwrap_or(url).trim_end_matches('/').to_string());
-        if !o.dry {
-            std::env::set_var("STATE_UP", "1");
-            if before.workspaces.contains_key(&base) {
-                // already connected: only say what is shared
-                let mut cfg = before.clone();
-                match cfg.share(Some(&base), &cwd, o.all) {
-                    Some(p) => println!("Shared with {base}: {p}"),
-                    None => println!("Connected to {base}; this folder is not a git repository, nothing new is shared."),
-                }
-                let _ = cfg.save();
-            } else if url.contains("#token=") {
-                crate::join(url.clone(), o.all);
-            } else {
-                crate::login(Some(base.clone()), o.all);
-            }
-        }
-    } else if o.local && !o.dry {
-        let mut cfg = before.clone();
-        if let Some(p) = cfg.share(None, &cwd, o.all) {
-            println!("Stays on this machine: {}", if o.all { "every repository not shared on its own".to_string() } else { p });
-        }
-        let _ = cfg.save();
-    }
-    let after = crate::hub::Config::load();
-    restart |= serde_json::to_string(&before.workspaces).ok() != serde_json::to_string(&after.workspaces).ok() || before.projects != after.projects || before.default != after.default;
-    let here = crate::hub::project_here(&cwd);
-    let cloud = if o.dry { o.url.clone() } else { after.workspace_for(here.as_deref()).map(|s| s.to_string()) };
-
-    // 2. the daemon
-    let daemon = match start(&o, restart) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("could not start the daemon: {e}");
-            std::process::exit(1)
-        }
-    };
+    let before = Config::load_checked().unwrap_or_else(|e| fail(e));
     if !o.dry {
-        let mut up = false;
-        for _ in 0..60 {
-            if healthy() {
-                up = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        if !up {
-            eprintln!("the daemon did not answer on {}; see {}", addr(), crate::data_dir().join("daemon.log").display());
-            std::process::exit(1)
-        }
+        share(&o, &before, &cwd);
     }
+    let after = Config::load();
+    let connections = |c: &Config| (serde_json::to_string(&c.workspaces).ok(), c.projects.clone(), c.default.clone());
+    let restart = moves || connections(&before) != connections(&after);
+    let repo = crate::git::resolve(&cwd);
+    let cloud = if o.dry { o.url.clone() } else { after.workspace_for(repo.as_ref().map(|i| after.project(i)).as_deref()).map(str::to_string) };
+
+    // 2. the daemon, on an address its hooks and MCP servers can find
+    let daemon = match (&now, o.service) {
+        _ if !o.dry => start(o.service, now, restart),
+        _ if moves => format!("runs on {}, would move here", address::remembered()),
+        (Some(_), _) => "runs already".to_string(),
+        (None, true) => "would install a login service and start it".into(),
+        (None, false) => "would start in the background".into(),
+    };
 
     // 3. the agents
-    let wired = wire_agents(&o, true);
-
-    // 4. what State already sees here
-    let seen = if o.dry { None } else { scan(&cwd) };
+    let wired = wiring::agents(&Plan { add: true, dry: o.dry, operator: o.operator });
 
     println!("{}", if o.dry { "State would be up:" } else { "State is up." });
-    line("daemon", &format!("http://{}  {daemon}", addr()));
-    line("this repo", &match (&cloud, &here) {
-        (Some(u), _) => format!("shared with {u}"),
+    line("daemon", &format!("http://{}  {daemon}", address::call()));
+    let unseen: Vec<&str> = SETTINGS.iter().copied().filter(|v| daemon.contains("at login") && std::env::var_os(v).is_some()).collect();
+    if !unseen.is_empty() {
+        line("NOT SET", &format!("{}: a login service does not see this shell's variables. How to give it one: https://github.com/one-state/state/blob/main/docs/configuration.md#environment-variables", unseen.join(", ")));
+    }
+    line("this repo", &match (&cloud, &repo) {
+        // another machine sees the same work only under the same name
+        (Some(url), repo) => format!("shared with {url} as {}", repo.as_ref().map(known_as).unwrap_or("-".into())),
         (None, Some(_)) => "stays on this machine (state up URL here shares it)".into(),
         (None, None) => "not a git repository".into(),
     });
-    if let Some(s) = seen {
-        let wts = s["worktrees"].as_array().map(|a| a.len()).unwrap_or(0);
-        line("", &format!("{}: {} worktree(s), {} files, {} links between files", s["project"].as_str().unwrap_or("?"), wts, s["files"], s["links"]));
-        for ex in s["examples"].as_array().into_iter().flatten().take(3) {
-            line("", &format!("{} → {} → {}", ex[0].as_str().unwrap_or(""), ex[1].as_str().unwrap_or(""), ex[2].as_str().unwrap_or("")));
-        }
+    // 4. what State already sees here
+    if !o.dry {
+        say_seen(&cwd);
     }
-    for (u, _) in &after.workspaces {
-        let n = after.projects.values().filter(|x| *x == u).count();
-        let what = if after.default.as_deref() == Some(u.as_str()) { "every repository not listed otherwise".to_string() } else { format!("{n} repositor{}", if n == 1 { "y" } else { "ies" }) };
-        line(if std::ptr::eq(u, after.workspaces.keys().next().unwrap()) { "workspaces" } else { "" }, &format!("{u}  ({what})"));
-    }
-    if wired.is_empty() {
-        line("agents", "none found (Claude Code, Codex, Grok Build, Antigravity)");
-    }
-    for w in &wired {
-        let what = if w.what.is_empty() { "not wired".to_string() } else { w.what.join(" + ") };
-        line(if std::ptr::eq(w, &wired[0]) { "agents" } else { "" }, &format!("{:<12} {what}{}", w.name, w.note.as_ref().map(|n| format!("  ({n})")).unwrap_or_default()));
-    }
-    if let Some(u) = &cloud {
-        line("cloud MCP", &format!("{u}/mcp  for agents without a machine (token: Add machine in the dashboard)"));
+    say_workspaces(&after);
+    say_wired(&wired, if o.dry { "would add" } else { "NOT WIRED:" });
+    if let Some(url) = &cloud {
+        line("cloud MCP", &format!("{url}/mcp  for agents without a machine (token: Add machine in the dashboard)"));
     }
     println!();
     if o.dry {
         println!("Run `state up` to do it.");
     } else {
-        println!("Start your agents as usual; they share one state from their next step.");
-        println!("Dashboard: state open (signs your browser in as you, at http://{})   Undo: state down", addr());
+        say_next(&wired, upgraded);
+    }
+}
+
+/// This folder's daemon, if it runs, and whether it has to move here from another address. Ends
+/// here, with nothing touched, when State cannot run on this one.
+fn daemon_now() -> (Option<Health>, bool) {
+    match daemon::look() {
+        Found::Nothing => {}
+        Found::State(h) if h.mine() => return (Some(h), false),
+        found => {
+            let who = if matches!(found, Found::Other) { "Another program" } else { "A State daemon with another data folder" };
+            fail(format!("{who} answers on {}, so State cannot run there. Nothing was changed.\nStop it, or give State another address (it is remembered): STATE_ADDR=127.0.0.1:7788 state up", address::call()))
+        }
+    }
+    // the same daemon, asked for on another address: it moves there
+    let moves = daemon::elsewhere();
+    if let Some(h) = moves.as_ref().filter(|h| h.by_hand()) {
+        fail(format!("A `state serve` you started yourself (pid {}) runs with this data folder on {}. Nothing was changed.\nStop it first, then run `state up` again.", h.pid(), address::remembered()))
+    }
+    let there = moves.is_some();
+    (moves, there)
+}
+
+/// Connects this repository to the workspace that was named, or keeps it on this machine.
+fn share(o: &Opts, before: &Config, cwd: &str) {
+    let mut cfg = before.clone();
+    if let Some(url) = &o.url {
+        let base = before.find_workspace(url).unwrap_or_else(|| url.split('#').next().unwrap_or(url).trim_end_matches('/').to_string());
+        if !before.workspaces.contains_key(&base) {
+            return if url.contains("#token=") { connect::join(url, o.all) } else { connect::login(&base, o.all) };
+        }
+        // already connected: only say what is shared
+        match cfg.share(Some(&base), cwd, o.all) {
+            Some(p) => println!("Shared with {base}: {p}"),
+            None => println!("Connected to {base}; this folder is not a git repository, nothing new is shared."),
+        }
+        let _ = cfg.save();
+    } else if o.local {
+        if let Some(p) = cfg.share(None, cwd, o.all) {
+            println!("Stays on this machine: {}", if o.all { "every repository not shared on its own".to_string() } else { p });
+        }
+        let _ = cfg.save();
+    }
+}
+
+/// How it runs now, in words.
+fn start(service: bool, now: Option<Health>, restart: bool) -> String {
+    let was = std::fs::read_to_string(address::file()).ok();
+    remember_address(Some(address::listen()).filter(|a| a != "127.0.0.1:7777"));
+    daemon::start(service, now, restart).unwrap_or_else(|e| {
+        remember_address(was);
+        fail(format!("could not start the daemon: {e}"))
+    })
+}
+
+fn known_as(i: &GitInfo) -> String {
+    if i.origin.is_empty() { format!("{} (no remote: known by its first commit)", i.repo) } else { format!("{} ({})", i.repo, i.origin) }
+}
+
+/// The first look at this repository: its worktrees, and a few links between its files.
+fn say_seen(cwd: &str) {
+    // (this machine's daemon, whatever STATE_URL says)
+    let ask = ureq::post(&format!("http://{}/v1/rpc", address::call())).set("X-State", "1").timeout(std::time::Duration::from_secs(60));
+    let answer: Value = ask.send_json(json!({"method": "repo.scan", "params": {"cwd": cwd}})).ok().and_then(|r| r.into_json().ok()).unwrap_or_default();
+    if answer["ok"] != true {
+        return;
+    }
+    let s = &answer["result"];
+    let worktrees = s["worktrees"].as_array().map(|a| a.len()).unwrap_or(0);
+    line("", &format!("{}: {worktrees} worktree(s), {} files, {} links between files", s["project"].as_str().unwrap_or("?"), s["files"], s["links"]));
+    for link in s["examples"].as_array().into_iter().flatten() {
+        let part = |i: usize| link[i].as_str().unwrap_or("");
+        line("", &format!("{} → {} → {}", part(0), part(1), part(2)));
+    }
+}
+
+fn say_workspaces(cfg: &Config) {
+    for (i, url) in cfg.workspaces.keys().enumerate() {
+        let n = cfg.projects.values().filter(|x| *x == url).count();
+        let what = if cfg.default.as_ref() == Some(url) { "every repository not listed otherwise".to_string() } else { format!("{n} repositor{}", if n == 1 { "y" } else { "ies" }) };
+        line(if i == 0 { "workspaces" } else { "" }, &format!("{url}  ({what})"));
+    }
+}
+
+fn say_next(wired: &[Wired], upgraded: bool) {
+    let deaf: Vec<&str> = wired.iter().filter(|w| !w.hears()).map(|w| w.name).collect();
+    if deaf.len() == wired.len() {
+        println!("NO AGENT IS WIRED YET. Install one and run `state up` again, or connect any agent that speaks MCP: state mcp KIND");
+    } else {
+        println!("Start your agents as usual; they share one state from their next step. Is it working: state status");
+        if upgraded {
+            // their MCP servers are processes of the old build, and may not say whose they are
+            println!("This is another build than before: restart the agents that are open now (claude --continue goes on where it was).");
+        }
+        if !deaf.is_empty() {
+            println!("Not {}: without hooks it hears nothing (see above).", deaf.join(", "));
+        }
+    }
+    println!("Dashboard: state open (signs your browser in as you, at http://{})   Undo: state down", address::call());
+}
+
+/// `state status`: does it run, who is wired, who was heard from. Changes nothing.
+pub fn status() {
+    let (up, daemon) = match daemon::look() {
+        Found::State(h) if h.mine() => {
+            let version = h.0["build"].as_str().and_then(|b| b.split('+').next()).map(|v| format!("  version {v}, pid {}", h.pid())).unwrap_or_default();
+            (true, format!("{version}{}", if h.this_build() { "" } else { "  NOT THE BUILD OF THIS COMMAND: `state up` restarts it" }))
+        }
+        Found::State(_) => (false, "  a State daemon with another data folder answers there".into()),
+        Found::Other => (false, "  another program answers there".into()),
+        Found::Nothing => (false, "  nothing answers there".into()),
+    };
+    println!("{}", if up { "State is up." } else { "State is NOT running. Start it: state up" });
+    line("daemon", &format!("http://{}{daemon}", address::call()));
+    line("data", &crate::data_dir().display().to_string());
+    say_wired(&wiring::agents(&Plan { add: true, dry: true, operator: false }), "NOT WIRED, or by an older version (state up puts it right):");
+    if up {
+        let v = client::rpc("state.snapshot", json!({})).unwrap_or_default();
+        let mut seen: Vec<(i64, String)> = v["agents"].as_array().into_iter().flatten().filter_map(|a| Some((a["last_seen"].as_i64()?, a["name"].as_str().or(a["id"].as_str())?.to_string()))).collect();
+        seen.sort();
+        line("heard from", &match seen.last() {
+            Some((t, name)) => {
+                let when = match (crate::model::now_ms() - t).max(0) / 60_000 {
+                    0 => "just now".to_string(),
+                    m @ 1..=119 => format!("{m} min ago"),
+                    m => format!("{} h ago", m / 60),
+                };
+                format!("{}, last {name}, {when}", plural(seen.len(), "agent"))
+            }
+            None => "nobody yet: agents show up with their next session".to_string(),
+        });
+        for w in client::rpc("workspaces", json!({})).unwrap_or_default().as_array().into_iter().flatten().filter(|w| w["url"].is_string()) {
+            let link = w["cut_off"].as_str().map(|c| format!("CUT OFF, {} steps wait. {c}", w["queued"])).unwrap_or("connected".into());
+            line("team", &format!("{} as \"{}\": {link}", w["url"].as_str().unwrap_or(""), w["machine"].as_str().unwrap_or("")));
+        }
+        if let Some(p) = v["metrics"]["watch_problem"].as_str().filter(|p| !p.is_empty()) {
+            line("WATCHING", p);
+        }
+    }
+    if !up {
+        std::process::exit(1)
     }
 }
 
 pub fn down(args: &[String]) {
     let unwire = args.iter().any(|a| a == "--unwire" || a == "--remove");
-    if let Some(f) = service_file().filter(|f| f.exists()) {
-        if cfg!(target_os = "macos") {
-            run(Command::new("launchctl").args(["bootout", &format!("gui/{}/{LABEL}", uid())]));
-        } else {
-            run(Command::new("systemctl").args(["--user", "disable", "--now", "state.service"]));
+    let was = matches!(daemon::look(), Found::State(h) if h.mine());
+    let stopped = daemon::stop_service() | daemon::stop_detached();
+    let mut left = daemon::look();
+    for _ in 0..60 {
+        if !stopped || !matches!(&left, Found::State(h) if !h.by_hand()) {
+            break;
         }
-        let _ = std::fs::remove_file(f);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        left = daemon::look();
     }
-    stop_detached();
-    println!("The daemon is stopped.");
+    let still = match left {
+        Found::State(h) if h.mine() => Some((h.pid(), h.by_hand())),
+        _ => None,
+    };
+    match &still {
+        Some((pid, false)) => println!("The daemon (pid {pid}) still runs on {}: {}.", address::call(), daemon::OUT_OF_REACH),
+        Some((pid, true)) => println!("A daemon you started yourself (`state serve`{}) still runs on {}: stop it where you started it.", if pid.is_empty() { String::new() } else { format!(", pid {pid}") }, address::call()),
+        None if stopped && was => println!("The daemon is stopped."),
+        None => println!("No daemon was running."),
+    }
     if unwire {
-        let o = Opts { url: None, local: false, service: false, dry: false, operator: true, all: false };
-        for w in wire_agents(&o, false) {
-            println!("  {:<12} unwired", w.name);
+        for w in wiring::agents(&Plan { add: false, dry: false, operator: true }) {
+            let what = if w.what.is_empty() { "nothing to remove".to_string() } else { format!("removed {}", w.what.join(" + ")) };
+            println!("  {:<12} {what}", w.name);
+            w.notes.iter().for_each(|n| println!("  {:<12} - {n}", ""));
         }
-    } else {
+    } else if still.is_none() {
         println!("Agents stay wired (their hooks do nothing while it is stopped). Remove them too: state down --unwire");
+    }
+    if still.is_some() {
+        std::process::exit(1)
     }
 }

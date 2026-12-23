@@ -43,18 +43,18 @@ fn state_bin() -> String {
 
 /// The prompt a woken agent receives. A resumed session already has its context; a fresh one
 /// gets a short hand-over from the shared state.
-fn prompt(s: &State, a: &Agent, text: &str, fresh: bool) -> String {
+pub(crate) fn prompt(s: &State, a: &Agent, text: &str, fresh: bool) -> String {
     let msg = format!("Message from the human (via state): {text}");
     if !fresh {
         return format!("{msg}\n\nCall state_sync first to see what changed while you were away.");
     }
-    let goal = a.intention.as_ref().map(|i| i.text.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "(not recorded)".into());
-    let plan: Vec<String> = a.intention.as_ref().map(|i| i.plan.iter().map(|p| format!("- [{}] {}", if p.status == "completed" { "x" } else { " " }, p.text)).collect()).unwrap_or_default();
-    let dirty = a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).map(|w| w.dirty.iter().map(|d| d.path.clone()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    let goal = a.intention.as_ref().map(|i| i.text.clone()).filter(|t| !t.is_empty()).map(|t| crate::words::quote(&t)).unwrap_or_else(|| "(not recorded)".into());
+    let plan: Vec<String> = a.intention.as_ref().map(|i| i.plan.iter().map(|p| format!("- [{}] {}", if p.status == "completed" { "x" } else { " " }, crate::words::quote(&p.text))).collect()).unwrap_or_default();
+    let dirty = a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).map(|w| crate::replies::some(&w.dirty.iter().map(|d| crate::words::name(&d.path, 200)).collect::<Vec<_>>(), 40)).unwrap_or_default();
     format!(
         "You are taking over the work of an earlier agent session in this worktree (branch {}). Other agents work in parallel in other worktrees; coordinate through the state_* MCP tools.\n\
 It was working on: {goal}\n{}{}\n{msg}\n\nStart with state_sync.",
-        a.branch.clone().unwrap_or_default(),
+        a.branch.as_deref().map(|b| crate::words::name(b, 100)).unwrap_or_default(),
         if plan.is_empty() { String::new() } else { format!("Its plan:\n{}\n", plan.join("\n")) },
         if dirty.is_empty() { String::new() } else { format!("Uncommitted files it left: {dirty}\n") },
     )
@@ -180,7 +180,7 @@ pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Op
         let mut ok = false;
         // try to continue the agent's own session first, then fall back to a new one
         for fresh in [false, true] {
-            let Some((mut cmd, h)) = command(&a.kind, &a.session, &cwd, git_dir.as_deref(), if fresh { fresh_prompt.clone() } else { resume_prompt.clone() }, fresh) else { break };
+            let Some((mut cmd, h)) = command(&a.kind, a.session.split('@').next().unwrap_or(""), &cwd, git_dir.as_deref(), if fresh { fresh_prompt.clone() } else { resume_prompt.clone() }, fresh) else { break };
             how = h;
             let out = std::fs::OpenOptions::new().create(true).append(true).open(&log);
             if let Ok(f) = out {

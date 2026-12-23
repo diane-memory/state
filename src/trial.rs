@@ -7,6 +7,7 @@
 //! (GIT_OBJECT_DIRECTORY, with the repository's own as the alternate) and stages uncommitted work
 //! in a copy of the index, so no branch, index, file or object of the repository changes.
 
+use crate::replies::{arr, plural, str};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -21,6 +22,11 @@ const RECENT_DAYS: i64 = 30;
 /// In the background, uncommitted work above this is left out: staging it costs too much.
 const SNAPSHOT_FILES: usize = 2_000;
 const SNAPSHOT_BYTES: u64 = 200 << 20;
+
+/// The first line of what git complained about.
+fn said(o: &std::process::Output, or: &str) -> String {
+    String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or(or).to_string()
+}
 
 struct Git {
     root: PathBuf,
@@ -53,9 +59,9 @@ impl Git {
 
     fn cmd(&self, dir: &Path, args: &[&str]) -> Command {
         let mut c = Command::new("git");
-        c.arg("-C").arg(dir).args(["-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "commit.gpgsign=false"]);
+        c.arg("-C").arg(dir).args(["-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "commit.gpgsign=false", "-c", "core.splitIndex=false"]);
         // LFS would keep a copy of every staged file inside the repository
-        c.args(["-c", "filter.lfs.clean=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]).args(args);
+        c.args(["-c", "filter.lfs.clean=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]).args(args);
         c.env("GIT_OBJECT_DIRECTORY", self.tmp.join("objects")).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.objects);
         c.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_LITERAL_PATHSPECS", "1").env("LC_ALL", "C");
         for who in ["AUTHOR", "COMMITTER"] {
@@ -67,7 +73,7 @@ impl Git {
     fn run(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
         let o = self.cmd(dir, args).output().map_err(|e| e.to_string())?;
         if !o.status.success() {
-            return Err(format!("git {}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("failed")));
+            return Err(format!("git {}: {}", args.first().unwrap_or(&""), said(&o, "failed")));
         }
         Ok(String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string())
     }
@@ -83,13 +89,45 @@ impl Git {
     /// The merge of two commits: its tree, and the files that conflict.
     fn merge(&self, ours: &str, theirs: &str) -> Result<(String, Vec<String>), String> {
         let o = self.cmd(&self.root, &["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", ours, theirs]).output().map_err(|e| e.to_string())?;
+        // 129: git before 2.38 does not know --write-tree
+        if o.status.code() == Some(129) {
+            return self.merge_aside(ours, theirs);
+        }
         if !matches!(o.status.code(), Some(0) | Some(1)) {
-            return Err(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("git merge-tree failed (git 2.38 or newer is needed)").to_string());
+            return Err(said(&o, "git merge-tree failed"));
         }
         let text = String::from_utf8_lossy(&o.stdout).to_string();
         let mut parts = text.split('\0').map(|s| s.trim_matches('\n')).filter(|s| !s.is_empty());
         let tree = parts.next().unwrap_or("").to_string();
         let files: BTreeSet<String> = parts.map(str::to_string).collect();
+        Ok((tree, files.into_iter().collect()))
+    }
+
+    /// The same with an older git (Ubuntu 22.04 has 2.34): the merge `git merge` makes, with an
+    /// index and a working folder of its own. Only the files it touches are written there.
+    fn merge_aside(&self, ours: &str, theirs: &str) -> Result<(String, Vec<String>), String> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = self.tmp.join(format!("merge-{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir_all(dir.join("files")).map_err(|e| e.to_string())?;
+        let git = |args: &[&str]| -> Result<(i32, String), String> {
+            let o = self.cmd(&self.root, args).env("GIT_INDEX_FILE", dir.join("index")).env("GIT_WORK_TREE", dir.join("files")).output().map_err(|e| e.to_string())?;
+            match o.status.code() {
+                Some(c @ (0 | 1)) => Ok((c, String::from_utf8_lossy(&o.stdout).trim_end().to_string())),
+                _ => Err(format!("git {}: {}", args[0], said(&o, "failed"))),
+            }
+        };
+        let bases = self.at_root(&["merge-base", "--all", ours, theirs]).map_err(|_| "the two have no history in common")?;
+        git(&["read-tree", ours])?;
+        let mut args = vec!["merge-recursive"];
+        args.extend(bases.lines().chain(["--", ours, theirs]));
+        let conflicts = git(&args)?.0 == 1;
+        // "mode object stage<TAB>path" for every side of a conflict
+        let files: BTreeSet<String> = git(&["ls-files", "--unmerged", "-z"])?.1.split('\0').filter_map(|l| Some(l.split_once('\t')?.1.to_string())).collect();
+        if conflicts && files.is_empty() {
+            return Err("git merge-recursive failed".into());
+        }
+        let tree = if conflicts { String::new() } else { git(&["write-tree"])?.1 };
+        let _ = std::fs::remove_dir_all(&dir);
         Ok((tree, files.into_iter().collect()))
     }
 
@@ -112,11 +150,11 @@ impl Git {
         }
         let o = child.wait_with_output().map_err(|e| e.to_string())?;
         if !o.status.success() {
-            return Err(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("git add failed").to_string());
+            return Err(said(&o, "git add failed"));
         }
         let o = self.cmd(wt, &["write-tree"]).env("GIT_INDEX_FILE", &index).output().map_err(|e| e.to_string())?;
         if !o.status.success() {
-            return Err(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("git write-tree failed").to_string());
+            return Err(said(&o, "git write-tree failed"));
         }
         self.commit(String::from_utf8_lossy(&o.stdout).trim(), &[head])
     }
@@ -178,116 +216,188 @@ pub fn collisions(wt: &Path, base: &str, head: &str, dirty: &[String]) -> Result
     Ok(g.merge(base, &tip)?.1)
 }
 
+/// What everything is merged into.
+struct Base {
+    name: String,
+    commit: String,
+    tree: String,
+}
+
 /// Try everything. `base`: what to merge into (default: the remote's main branch, else main).
 pub fn check(dir: &Path, base: Option<&str>, all: bool) -> Result<Value, String> {
     let g = Git::open(dir)?;
-    let base = match base {
+    let name = match base {
         Some(b) => b.to_string(),
         None => Some(crate::git::base_branch(&g.root.to_string_lossy())).filter(|b| !b.is_empty()).ok_or("no main branch found: name one with --base")?,
     };
-    let base_sha = g.at_root(&["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")]).map_err(|_| format!("no such branch or commit: {base}"))?;
-    let base_tree = g.tree(&base_sha)?;
-    let now = crate::model::now_ms() / 1000;
+    let commit = g.at_root(&["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]).map_err(|_| format!("no such branch or commit: {name}"))?;
+    let base = Base { tree: g.tree(&commit)?, name, commit };
 
-    // every worktree, and recent branches without one
-    let mut found: Vec<(Option<String>, String, String)> = worktrees(&g)?.into_iter().map(|(p, h, n)| (Some(p), h, n)).collect();
+    let (found, old) = candidates(&g, &base, all)?;
+    let (mut idle, mut landed, mut skipped, mut with_base, mut clean) = (0, Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (n, (path, head, name)) in found.into_iter().enumerate() {
+        match alone(&g, &base, path, head, name, n)? {
+            Alone::Idle => idle += 1,
+            Alone::Landed(b) => landed.push(b.json()),
+            Alone::Clean(b) => clean.push(b),
+            Alone::Collides(b, files) => {
+                let mut v = b.json();
+                v["files"] = Value::Null;
+                v["conflicts"] = json!(files);
+                with_base.push((b.touched, v));
+            }
+            Alone::Skipped(b, why) => skipped.push(json!({"branch": b.name, "worktree": b.path, "why": why})),
+        }
+    }
+    with_base.sort_by_key(|x| std::cmp::Reverse(x.0));
+    clean.sort_by_key(|b| std::cmp::Reverse(b.touched));
+
+    let met = in_pairs(&g, &clean);
+    let contained: Vec<Value> = clean.iter().enumerate().filter(|(i, _)| met.inside[*i].is_some()).map(|(i, b)| {
+        let mut v = b.json();
+        v["inside"] = json!(clean[met.outermost(i)].name);
+        v
+    }).collect();
+    let (order, blocked) = in_order(&g, &base, &clean, &met)?;
+    let fetched = if base.name.contains('/') { last_fetch(&g) } else { None };
+    Ok(json!({
+        "base": base.name, "base_commit": base.commit, "fetched": fetched,
+        "order": order, "blocked": blocked, "conflicts_with_base": with_base.into_iter().map(|x| x.1).collect::<Vec<_>>(),
+        "contained": contained, "landed": landed, "skipped": skipped, "nothing_new": idle, "old_branches": old,
+    }))
+}
+
+/// When the remote was last asked for news (ms).
+fn last_fetch(g: &Git) -> Option<i64> {
+    let dir = g.at_root(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
+    modified(&Path::new(&dir).join("FETCH_HEAD")).map(|d| d.as_millis() as i64)
+}
+
+fn modified(file: &Path) -> Option<std::time::Duration> {
+    std::fs::metadata(file).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()
+}
+
+/// A worktree's folder, if the branch has one, its last commit and its name.
+type Candidate = (Option<String>, String, String);
+
+/// Every worktree, and the recent branches without one; and how many older ones have work.
+fn candidates(g: &Git, base: &Base, all: bool) -> Result<(Vec<Candidate>, usize), String> {
+    let now = crate::model::now_ms() / 1000;
+    let mut found: Vec<Candidate> = worktrees(g)?.into_iter().map(|(path, head, name)| (Some(path), head, name)).collect();
     let held: BTreeSet<String> = found.iter().map(|x| x.2.clone()).collect();
     let mut old = 0;
     for l in g.at_root(&["for-each-ref", "refs/heads", "--format=%(objectname) %(committerdate:unix) %(refname:short)"])?.lines() {
-        let mut it = l.splitn(3, ' ');
-        let (Some(sha), Some(ts), Some(name)) = (it.next(), it.next().and_then(|t| t.parse::<i64>().ok()), it.next()) else { continue };
+        let [commit, ts, name] = l.splitn(3, ' ').collect::<Vec<_>>()[..] else { continue };
+        let Ok(ts) = ts.parse::<i64>() else { continue };
         if held.contains(name) {
             continue;
         }
         if !all && now - ts > RECENT_DAYS * 86_400 {
-            old += usize::from(g.at_root(&["merge-base", "--is-ancestor", sha, &base_sha]).is_err());
+            old += usize::from(g.at_root(&["merge-base", "--is-ancestor", commit, &base.commit]).is_err());
             continue;
         }
-        found.push((None, sha.to_string(), name.to_string()));
+        found.push((None, commit.to_string(), name.to_string()));
     }
+    Ok((found, old))
+}
 
-    let (mut idle, mut landed, mut skipped, mut with_base) = (0, Vec::new(), Vec::new(), Vec::new());
-    let mut clean: Vec<Branch> = Vec::new();
-    for (n, (path, head, name)) in found.into_iter().enumerate() {
-        let ahead: usize = g.at_root(&["rev-list", "--count", &format!("{base_sha}..{head}")])?.parse().unwrap_or(0);
-        let paths = path.as_ref().map(|p| dirty(&g, Path::new(p))).unwrap_or_default();
-        if ahead == 0 && paths.is_empty() {
-            idle += 1;
-            continue;
-        }
-        let edited = paths.iter().filter_map(|p| std::fs::metadata(Path::new(path.as_deref()?).join(p)).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)).max();
-        let committed = if ahead > 0 { g.at_root(&["log", "-1", "--format=%ct", &head]).ok().and_then(|t| t.parse::<i64>().ok()) } else { None };
-        let mut b = Branch { name, path: path.clone(), tip: head.clone(), ahead, uncommitted: paths.len(), touched: edited.max(committed).unwrap_or(0), ..Default::default() };
-        if let (Some(p), false) = (&path, paths.is_empty()) {
-            match g.snapshot(Path::new(p), &head, &paths, n) {
-                Ok(tip) => b.tip = tip,
-                Err(e) => {
-                    skipped.push(json!({"branch": b.name, "worktree": b.path, "why": e}));
-                    continue;
-                }
-            }
-        }
-        let (tree, conflicts) = match g.merge(&base_sha, &b.tip) {
-            Ok(x) => x,
-            Err(e) => {
-                skipped.push(json!({"branch": b.name, "worktree": b.path, "why": e}));
-                continue;
-            }
+/// How a branch goes with the base, before any other is merged.
+enum Alone {
+    /// it has no work
+    Idle,
+    /// all of its work is in the base already
+    Landed(Branch),
+    Clean(Branch),
+    /// on these files
+    Collides(Branch, Vec<String>),
+    /// it could not be tried, and why
+    Skipped(Branch, String),
+}
+
+fn alone(g: &Git, base: &Base, path: Option<String>, head: String, name: String, n: usize) -> Result<Alone, String> {
+    let ahead: usize = g.at_root(&["rev-list", "--count", &format!("{}..{head}", base.commit)])?.parse().unwrap_or(0);
+    let paths = path.as_ref().map(|p| dirty(g, Path::new(p))).unwrap_or_default();
+    if ahead == 0 && paths.is_empty() {
+        return Ok(Alone::Idle);
+    }
+    let wt = path.clone().unwrap_or_default();
+    let edited = paths.iter().filter_map(|p| modified(&Path::new(&wt).join(p))).max().map(|d| d.as_secs() as i64);
+    let committed = if ahead > 0 { g.at_root(&["log", "-1", "--format=%ct", &head]).ok().and_then(|t| t.parse::<i64>().ok()) } else { None };
+    let mut b = Branch { name, path, tip: head.clone(), ahead, uncommitted: paths.len(), touched: edited.max(committed).unwrap_or(0), ..Default::default() };
+    if !paths.is_empty() {
+        b.tip = match g.snapshot(Path::new(&wt), &head, &paths, n) {
+            Ok(tip) => tip,
+            Err(why) => return Ok(Alone::Skipped(b, why)),
         };
-        if !conflicts.is_empty() {
-            let mut v = b.json();
-            v["files"] = Value::Null;
-            v["conflicts"] = json!(conflicts);
-            with_base.push((b.touched, v));
-            continue;
-        }
-        if tree == base_tree {
-            landed.push(b.json());
-            continue;
-        }
-        b.files = g.at_root(&["diff", "--name-only", "-z", "--no-renames", &base_tree, &tree])?.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect();
-        b.merged = g.commit(&tree, &[&base_sha, &b.tip])?;
-        b.tree = tree;
-        clean.push(b);
     }
+    let (tree, conflicts) = match g.merge(&base.commit, &b.tip) {
+        Ok(merged) => merged,
+        Err(why) => return Ok(Alone::Skipped(b, why)),
+    };
+    if !conflicts.is_empty() {
+        return Ok(Alone::Collides(b, conflicts));
+    }
+    if tree == base.tree {
+        return Ok(Alone::Landed(b));
+    }
+    b.files = g.at_root(&["diff", "--name-only", "-z", "--no-renames", &base.tree, &tree])?.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect();
+    b.merged = g.commit(&tree, &[&base.commit, &b.tip])?;
+    b.tree = tree;
+    Ok(Alone::Clean(b))
+}
 
-    // pairs: only branches that change a file in common can collide or contain one another
-    clean.sort_by_key(|b| std::cmp::Reverse(b.touched));
-    let n = clean.len().min(PAIRS_MAX);
-    let pairs: Vec<(usize, usize)> = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).filter(|(i, j)| !clean[*i].files.is_disjoint(&clean[*j].files)).collect();
-    let threads = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4).min(8);
-    let tried: Vec<(usize, usize, String, Vec<String>)> = std::thread::scope(|s| {
-        let (g, clean, pairs) = (&g, &clean, &pairs);
-        let hs: Vec<_> = (0..threads).map(|t| s.spawn(move || pairs.iter().skip(t).step_by(threads).filter_map(|(i, j)| g.merge(&clean[*i].merged, &clean[*j].tip).ok().map(|(tree, c)| (*i, *j, tree, c))).collect::<Vec<_>>())).collect();
-        hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-    });
-    let mut inside: Vec<Option<usize>> = vec![None; clean.len()];
-    let mut clash: Vec<Vec<(usize, Vec<String>)>> = vec![Vec::new(); clean.len()];
-    for (i, j, tree, files) in tried {
-        if !files.is_empty() {
-            clash[i].push((j, files.clone()));
-            clash[j].push((i, files));
-        } else if tree == clean[i].tree {
-            inside[j] = Some(i);
-        } else if tree == clean[j].tree {
-            inside[i] = Some(j);
-        }
-    }
-    // a branch inside one that is itself inside another: name the outermost
-    let outer = |mut i: usize| {
-        for _ in 0..clean.len() {
-            match inside[i] {
+/// What the branches are to each other, by their place in the list.
+struct Met {
+    /// the branch that holds all of this one's work
+    inside: Vec<Option<usize>>,
+    /// the branches this one collides with, and on what files
+    clash: Vec<Vec<(usize, Vec<String>)>>,
+}
+
+impl Met {
+    /// Of a branch inside one that is itself inside another: the outermost.
+    fn outermost(&self, mut i: usize) -> usize {
+        for _ in 0..self.inside.len() {
+            match self.inside[i] {
                 Some(o) => i = o,
                 None => break,
             }
         }
         i
-    };
+    }
+}
 
-    // the order: those that collide with the fewest others first, then the smallest
-    let mut queue: Vec<usize> = (0..clean.len()).filter(|i| inside[*i].is_none()).collect();
-    queue.sort_by_key(|i| (clash[*i].iter().filter(|(j, _)| inside[*j].is_none()).count(), clean[*i].files.len(), clean[*i].touched));
-    let (mut at, mut order, mut blocked) = (base_sha.clone(), Vec::new(), Vec::new());
+fn in_pairs(g: &Git, clean: &[Branch]) -> Met {
+    // only branches that change a file in common can collide or contain one another
+    let n = clean.len().min(PAIRS_MAX);
+    let pairs: Vec<(usize, usize)> = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).filter(|(i, j)| !clean[*i].files.is_disjoint(&clean[*j].files)).collect();
+    let threads = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4).min(8);
+    let try_one = |&(i, j): &(usize, usize)| g.merge(&clean[i].merged, &clean[j].tip).ok().map(|(tree, files)| (i, j, tree, files));
+    let tried: Vec<(usize, usize, String, Vec<String>)> = std::thread::scope(|s| {
+        let (pairs, try_one) = (&pairs, &try_one);
+        let hs: Vec<_> = (0..threads).map(|t| s.spawn(move || pairs.iter().skip(t).step_by(threads).filter_map(try_one).collect::<Vec<_>>())).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
+    let mut met = Met { inside: vec![None; clean.len()], clash: vec![Vec::new(); clean.len()] };
+    for (i, j, tree, files) in tried {
+        if !files.is_empty() {
+            met.clash[i].push((j, files.clone()));
+            met.clash[j].push((i, files));
+        } else if tree == clean[i].tree {
+            met.inside[j] = Some(i);
+        } else if tree == clean[j].tree {
+            met.inside[i] = Some(j);
+        }
+    }
+    met
+}
+
+/// The branches one after the other: which go in together, and which then collide with those. Those
+/// that collide with the fewest others go first, then the smallest.
+fn in_order(g: &Git, base: &Base, clean: &[Branch], met: &Met) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let mut queue: Vec<usize> = (0..clean.len()).filter(|i| met.inside[*i].is_none()).collect();
+    queue.sort_by_key(|i| (met.clash[*i].iter().filter(|(j, _)| met.inside[*j].is_none()).count(), clean[*i].files.len(), clean[*i].touched));
+    let (mut at, mut order, mut blocked) = (base.commit.clone(), Vec::new(), Vec::new());
     let mut taken: Vec<usize> = Vec::new();
     for i in queue {
         let b = &clean[i];
@@ -299,102 +409,78 @@ pub fn check(dir: &Path, base: Option<&str>, all: bool) -> Result<Value, String>
         } else {
             let mut v = b.json();
             v["conflicts"] = json!(files);
-            v["with"] = json!(clash[i].iter().filter(|(j, _)| taken.contains(j)).map(|(j, f)| json!({"branch": clean[*j].name, "files": f})).collect::<Vec<_>>());
+            v["with"] = json!(met.clash[i].iter().filter(|(j, _)| taken.contains(j)).map(|(j, f)| json!({"branch": clean[*j].name, "files": f})).collect::<Vec<_>>());
             blocked.push(v);
         }
     }
-    let contained: Vec<Value> = (0..clean.len()).filter(|i| inside[*i].is_some()).map(|i| {
-        let mut v = clean[i].json();
-        v["inside"] = json!(clean[outer(i)].name);
-        v
-    }).collect();
-    with_base.sort_by_key(|x| std::cmp::Reverse(x.0));
-    let fetched = g.at_root(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().and_then(|d| std::fs::metadata(Path::new(&d).join("FETCH_HEAD")).ok()).and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
-    Ok(json!({
-        "base": base, "base_commit": base_sha, "fetched": if base.contains('/') { json!(fetched) } else { Value::Null },
-        "order": order, "blocked": blocked, "conflicts_with_base": with_base.into_iter().map(|x| x.1).collect::<Vec<_>>(),
-        "contained": contained, "landed": landed, "skipped": skipped, "nothing_new": idle, "old_branches": old,
-    }))
-}
-
-fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
-    v[k].as_array().map(|a| a.as_slice()).unwrap_or(&[])
-}
-
-fn ago(ms: i64) -> String {
-    let m = (crate::model::now_ms() - ms).max(0) / 60_000;
-    match m {
-        0..=59 => format!("{m} min ago"),
-        60..=2879 => format!("{} h ago", m / 60),
-        _ => format!("{} days ago", m / 1440),
-    }
+    Ok((order, blocked))
 }
 
 fn some_files(f: &Value) -> String {
     let f: Vec<&str> = f.as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
     let more = f.len().saturating_sub(3);
-    format!("{}{}", f.iter().take(3).copied().collect::<Vec<_>>().join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
+    format!("{}{}", f[..f.len() - more].join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
 }
 
 pub fn text(v: &Value) -> String {
-    let s = |x: &Value, k: &str| x[k].as_str().unwrap_or("").to_string();
-    let base = s(v, "base");
-    let (order, blocked, with_base, contained, landed, skipped) = (list(v, "order"), list(v, "blocked"), list(v, "conflicts_with_base"), list(v, "contained"), list(v, "landed"), list(v, "skipped"));
-    let total = order.len() + blocked.len() + with_base.len() + contained.len() + landed.len() + skipped.len();
-    let fetched = v["fetched"].as_i64().map(|t| format!(" as of the last fetch, {}", ago(t))).unwrap_or_default();
+    let now = crate::model::now_ms();
+    let base = str(v, "base");
+    let groups = ["order", "blocked", "conflicts_with_base", "contained", "landed", "skipped"].map(|k| arr(v, k));
+    let [order, blocked, with_base, contained, landed, skipped] = groups;
+    let fetched = v["fetched"].as_i64().map(|t| format!(" as of the last fetch, {}", crate::handover::ago(now - t))).unwrap_or_default();
+    let total: usize = groups.iter().map(|g| g.len()).sum();
     if total == 0 {
         return format!("No branch has work that is not in {base}{fetched}.");
     }
-    let wide = order.iter().chain(blocked).chain(with_base).chain(contained).chain(landed).chain(skipped).map(|b| s(b, "branch").chars().count()).max().unwrap_or(0).min(44);
-    let plural = |n: i64, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+    let wide = groups.iter().flat_map(|g| g.iter()).map(|b| str(b, "branch").chars().count()).max().unwrap_or(0).min(44);
+    let branches = |n: usize| format!("{n} branch{}", if n == 1 { "" } else { "es" });
+    // "1 merges", "3 merge"
+    let verb = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+    let row = |b: &Value, says: String| format!("   -  {:<wide$}  {says}", str(b, "branch"));
     let work = |b: &Value| {
-        let (c, u, f) = (b["commits"].as_i64().unwrap_or(0), b["uncommitted"].as_i64().unwrap_or(0), b["files"].as_i64());
-        let mut p: Vec<String> = Vec::new();
-        p.extend(f.map(|f| plural(f, "file")));
-        if c > 0 {
-            p.push(plural(c, "commit"));
-        }
-        if u > 0 {
-            p.push(format!("{u} uncommitted"));
-        }
-        p.push(ago(b["touched"].as_i64().unwrap_or(0)));
-        p.join(" · ")
+        let n = |k: &str| b[k].as_u64().filter(|n| *n > 0);
+        // (the files are not known of one that collides with the base)
+        let files = b["files"].as_u64().map(|f| plural(f as usize, "file"));
+        let commits = n("commits").map(|c| plural(c as usize, "commit"));
+        let uncommitted = n("uncommitted").map(|u| format!("{u} uncommitted"));
+        let touched = crate::handover::ago(now - b["touched"].as_i64().unwrap_or(0));
+        [files, commits, uncommitted, Some(touched)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
     };
-    let mut o = vec![format!("{} with work that is not in {base}{fetched}. Nothing was changed.", plural(total as i64, "branch").replace("branchs", "branches"))];
+    let mut o = vec![format!("{} with work that is not in {base}{fetched}. Nothing was changed.", branches(total))];
     if !order.is_empty() {
-        o.push(format!("\n{} cleanly{}:", if order.len() == 1 { "1 merges".into() } else { format!("{} merge", order.len()) }, if order.len() > 1 { ", all together, in this order" } else { "" }));
-        o.extend(order.iter().enumerate().map(|(i, b)| format!("  {:>2}. {:<wide$}  {}", i + 1, s(b, "branch"), work(b))));
+        o.push(format!("\n{} cleanly{}:", verb(order.len(), "merges", "merge"), if order.len() > 1 { ", all together, in this order" } else { "" }));
+        o.extend(order.iter().enumerate().map(|(i, b)| format!("  {:>2}. {:<wide$}  {}", i + 1, str(b, "branch"), work(b))));
     }
     if !blocked.is_empty() {
-        o.push(format!("\n{} with a branch above:", if blocked.len() == 1 { "1 collides".into() } else { format!("{} collide", blocked.len()) }));
+        o.push(format!("\n{} with a branch above:", verb(blocked.len(), "collides", "collide")));
         for b in blocked {
-            o.push(format!("   -  {:<wide$}  {}", s(b, "branch"), work(b)));
-            let with = list(b, "with");
+            o.push(row(b, work(b)));
+            let with = arr(b, "with");
             if with.is_empty() {
                 o.push(format!("      with the ones above together: {}", some_files(&b["conflicts"])));
             }
-            o.extend(with.iter().map(|w| format!("      with {}: {}", s(w, "branch"), some_files(&w["files"]))));
+            o.extend(with.iter().map(|w| format!("      with {}: {}", str(w, "branch"), some_files(&w["files"]))));
         }
     }
     if !with_base.is_empty() {
-        o.push(format!("\n{} with {base} itself:", if with_base.len() == 1 { "1 collides".into() } else { format!("{} collide", with_base.len()) }));
+        o.push(format!("\n{} with {base} itself:", verb(with_base.len(), "collides", "collide")));
         for b in with_base {
-            o.push(format!("   -  {:<wide$}  {}", s(b, "branch"), work(b)));
+            o.push(row(b, work(b)));
             o.push(format!("      {}", some_files(&b["conflicts"])));
         }
     }
     if !contained.is_empty() || !landed.is_empty() {
-        o.push(format!("\n{} nothing new:", if contained.len() + landed.len() == 1 { "1 brings".into() } else { format!("{} bring", contained.len() + landed.len()) }));
-        o.extend(contained.iter().map(|b| format!("   -  {:<wide$}  all of it is in {}", s(b, "branch"), s(b, "inside"))));
-        o.extend(landed.iter().map(|b| format!("   -  {:<wide$}  all of it is in {base}", s(b, "branch"))));
+        o.push(format!("\n{} nothing new:", verb(contained.len() + landed.len(), "brings", "bring")));
+        o.extend(contained.iter().map(|b| row(b, format!("all of it is in {}", str(b, "inside")))));
+        o.extend(landed.iter().map(|b| row(b, format!("all of it is in {base}"))));
     }
     if !skipped.is_empty() {
         o.push("\nNot checked:".into());
-        o.extend(skipped.iter().map(|b| format!("   -  {:<wide$}  {}", s(b, "branch"), s(b, "why"))));
+        o.extend(skipped.iter().map(|b| row(b, str(b, "why").into())));
     }
-    let old = v["old_branches"].as_i64().unwrap_or(0);
+    let old = v["old_branches"].as_u64().unwrap_or(0) as usize;
     if old > 0 {
-        o.push(format!("\n{} untouched for {RECENT_DAYS} days left out (--all checks {} too).", plural(old, "branch").replace("branchs", "branches"), if old == 1 { "it" } else { "them" }));
+        o.push(format!("\n{} untouched for {RECENT_DAYS} days left out (--all checks {} too).", branches(old), if old == 1 { "it" } else { "them" }));
     }
     if !order.is_empty() {
         o.push("\nA clean merge means git can combine the text. It does not say that the tests pass.".into());
@@ -411,20 +497,13 @@ pub fn run(args: &[String]) {
             "--base" => base = it.next().cloned(),
             "--all" => all = true,
             "--json" => as_json = true,
-            x if !x.starts_with('-') => dir = x.to_string(),
-            x => {
-                eprintln!("unknown option {x}\nusage: state check [FOLDER] [--base BRANCH] [--all] [--json]");
-                std::process::exit(2)
-            }
+            x => dir = x.to_string(),
         }
     }
     match check(Path::new(&dir), base.as_deref(), all) {
         Ok(v) if as_json => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
         Ok(v) => println!("{}", text(&v)),
-        Err(e) => {
-            eprintln!("error: {e}");
-            std::process::exit(1)
-        }
+        Err(e) => crate::usage::fail(format!("error: {e}")),
     }
 }
 
@@ -448,10 +527,50 @@ mod tests {
         }
     }
 
+    /// Both ways to merge say the same (with git before 2.38 there is only the second one).
+    #[test]
+    fn an_older_git_merges_the_same() {
+        let repo = crate::scratch::dir("trial-old");
+        std::fs::create_dir_all(repo.join("lib")).unwrap();
+        let write = |f: &str, t: &str| std::fs::write(repo.join(f), t).unwrap();
+        let ten: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        write("lib/a.txt", &ten);
+        write("b.txt", "b\n");
+        write("c d.txt", "c\n");
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "init"]);
+        // renamed here and changed there; changed on both sides; removed here and changed there
+        sh(&repo, &["checkout", "-qb", "moved"]);
+        sh(&repo, &["mv", "lib/a.txt", "lib/z.txt"]);
+        sh(&repo, &["commit", "-qm", "mv"]);
+        sh(&repo, &["checkout", "-qb", "rival", "main"]);
+        write("b.txt", "rival\n");
+        sh(&repo, &["rm", "-q", "c d.txt"]);
+        sh(&repo, &["commit", "-qam", "rival"]);
+        sh(&repo, &["checkout", "-q", "main"]);
+        write("lib/a.txt", &ten.replace("line 5\n", "line five\n"));
+        write("b.txt", "main\n");
+        write("c d.txt", "main\n");
+        sh(&repo, &["commit", "-qam", "main"]);
+        sh(&repo, &["checkout", "-q", "--orphan", "stranger"]);
+        sh(&repo, &["commit", "-qm", "stranger"]);
+        let g = Git::open(&repo).unwrap();
+        type Way = fn(&Git, &str, &str) -> Result<(String, Vec<String>), String>;
+        for way in [Git::merge as Way, Git::merge_aside] {
+            let (tree, files) = way(&g, "main", "moved").unwrap();
+            assert!(files.is_empty(), "{files:?}");
+            assert_eq!(g.at_root(&["ls-tree", "-r", "--name-only", &tree]).unwrap(), "b.txt\nc d.txt\nlib/z.txt");
+            assert!(g.at_root(&["show", &format!("{tree}:lib/z.txt")]).unwrap().contains("line five"));
+            assert_eq!(way(&g, "main", "rival").unwrap().1, ["b.txt", "c d.txt"]);
+            assert!(way(&g, "main", "stranger").is_err());
+        }
+        drop(g);
+    }
+
     #[test]
     fn finds_the_order_the_collisions_and_what_is_already_there() {
-        let tmp = std::env::temp_dir().join(format!("state-trial-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = crate::scratch::dir("trial");
         let repo = tmp.join("shop");
         std::fs::create_dir_all(&repo).unwrap();
         let write = |d: &Path, f: &str, t: &str| std::fs::write(d.join(f), t).unwrap();
@@ -506,7 +625,7 @@ mod tests {
         assert_eq!(before, after, "the repository is only read");
         assert_eq!(refs, sh(&repo, &["for-each-ref"]));
 
-        let names = |k: &str| list(&v, k).iter().map(|b| b["branch"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let names = |k: &str| arr(&v, k).iter().map(|b| b["branch"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(v["base"], "main");
         assert_eq!(names("conflicts_with_base"), ["late"], "{v:#}");
         assert_eq!(names("landed"), ["squashed"], "{v:#}");

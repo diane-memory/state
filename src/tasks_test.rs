@@ -20,16 +20,15 @@ fn rattle_copy_is_verbatim() {
     assert_eq!(fields(RUST), fields(RATTLE));
 }
 
-fn engine(name: &str) -> (Arc<Engine>, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("state-tasks-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn engine(name: &str) -> Arc<Engine> {
+    let dir = crate::scratch::dir(&format!("tasks-{name}"));
     let e = Engine::open(&dir).unwrap();
     // a session and its subagent (one family), and two other sessions
     for (id, kind, session) in [("claude-a", "claude", "sa"), ("claude-a2", "claude", "sa/sub1"), ("codex-b", "codex", "sb"), ("claude-c", "claude", "sc")] {
         e.commit(id, None, vec![Body::AgentSeen { agent: id.into(), kind: kind.into(), name: id.into(), session: session.into(), cwd: "/r".into(), repo: None, worktree: None, branch: None }]).unwrap();
     }
     assert!(e.read(|s| s.same_family("claude-a", "claude-a2") && !s.same_family("claude-a", "claude-c")));
-    (e, dir)
+    e
 }
 
 /// What a task change recorded by State may be, from the statement rather than the code: a done
@@ -51,8 +50,8 @@ fn allowed(s: &State, t: &Task, by: &str, q: &Value) -> bool {
     let holder = t.assignee.clone().filter(|a| !a.is_empty());
     // an empty assignee is no assignee, as for every parameter
     let named = match q["assignee"].as_str().filter(|a| !a.is_empty()) {
-        _ if to == Some("open") => Some(String::new()),
-        None if to == Some("claimed") && holder.is_none() => Some(by.to_string()),
+        Some("me") | None if to == Some("open") => Some(String::new()),
+        None if to == Some("claimed") && (holder.is_none() || t.status == "open") => Some(by.to_string()),
         None => None,
         Some("me") => Some(by.to_string()),
         Some(a) => Some(a.to_string()),
@@ -73,7 +72,7 @@ fn allowed(s: &State, t: &Task, by: &str, q: &Value) -> bool {
 /// change keeps the rule, every change the rule allows is recorded, every claimed task has a holder, and no task is done twice in the log.
 #[test]
 fn random_task_calls_keep_one_holder_and_one_done() {
-    let (e, dir) = engine("rand");
+    let e = engine("rand");
     let mut seed: u64 = 0x7a5c_0de;
     let mut r = move |n: usize| {
         seed ^= seed << 13;
@@ -89,7 +88,8 @@ fn random_task_calls_keep_one_holder_and_one_done() {
     for step in 0..6_000 {
         let by = callers[r(callers.len())];
         if ids.len() < 4 || r(12) == 0 {
-            let deps: Vec<&String> = if ids.is_empty() || r(2) == 0 { vec![] } else { vec![&ids[r(ids.len())]] };
+            let mut deps: Vec<&String> = if ids.is_empty() || r(2) == 0 { vec![] } else { vec![&ids[r(ids.len())]] };
+            deps.retain(|d| e.read(|s| s.tasks[*d].status != "cancelled"));
             let mut q = json!({"agent": by, "title": format!("t{step}"), "deps": deps});
             if let Some(a) = assignees[r(assignees.len())] {
                 q["assignee"] = json!(a);
@@ -144,13 +144,12 @@ fn random_task_calls_keep_one_holder_and_one_done() {
         assert!(dones <= 1, "{id} done {dones} times");
     }
     assert!(accepted > 1_000 && refused > 1_000, "{accepted} accepted, {refused} refused");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Eight agents finish the same task at once, 200 times over: one of them gets it recorded.
 #[test]
 fn racing_agents_finish_a_task_once() {
-    let (e, dir) = engine("race");
+    let e = engine("race");
     for _ in 0..200 {
         let t = crate::rpc::call(&e, "task.create", &json!({"kind": "human", "title": "x"})).unwrap()["id"].as_str().unwrap().to_string();
         let ok: usize = std::thread::scope(|sc| {
@@ -164,7 +163,6 @@ fn racing_agents_finish_a_task_once() {
         });
         assert_eq!(ok, 1, "{t} was finished {ok} times");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 
@@ -173,7 +171,7 @@ fn racing_agents_finish_a_task_once() {
 /// subagent) may close it once it holds it.
 #[test]
 fn a_held_task_is_changed_by_its_holder_its_creator_or_an_operator() {
-    let (e, dir) = engine("creator");
+    let e = engine("creator");
     let call = |by: &str, q: Value| {
         let mut q = q;
         q["agent"] = json!(by);
@@ -192,7 +190,6 @@ fn a_held_task_is_changed_by_its_holder_its_creator_or_an_operator() {
     assert!(call("claude-c", json!({"id": t, "status": "done"})).is_err(), "the old holder no longer holds it");
     // the new holder's subagent ends it
     assert!(call("claude-a2", json!({"id": t, "status": "done"})).is_ok());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `task.update` always names a holder for a claim (an empty assignee is no assignee, and a claim

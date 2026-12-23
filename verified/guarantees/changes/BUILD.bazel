@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Guarantee 11: what a record says an author changed adds up. Building it checks every proof.
+rattle_library(
+    name = "changes",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

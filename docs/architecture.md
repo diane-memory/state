@@ -21,7 +21,7 @@
 ```
 hook payload ──► hooks.rs ──► TraceRow ──► bounded queue ──► trace-writer ──► traces.db
                     │
-                    ├─► observe_write / observe_read (git.rs + index.rs)
+                    ├─► observe_write / observe_read (observe.rs)
                     │        significant change? ──► Body::Touched / Body::ContractChanged
                     ▼
                Engine::commit (one SQLite transaction, under one writer lock)
@@ -38,7 +38,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 |---|---|
 | raw → trace | payload truncation (file contents are not stored), merging identical consecutive calls within 30 s into one row with a counter, retention of 200k rows |
 | trace → significant event | a file read is one event per (agent, file) per 30 min; a write is one per 10 min if the contract did not change and there is no open conflict; search and shell without writes produce no events |
-| event → knowledge | contract changes, decisions, notes; note dedup (fingerprint + Dice ≥ 0.85 when the "significant" tokens, including digits, match) |
+| event → knowledge | contract changes, decisions, notes; note dedup (the same words in the same order: numbers, signs and negations count, case, punctuation and articles do not) |
 | knowledge → state | in-memory `State`; notifications with a collapse key (a new one replaces an unread one with the same key) |
 
 ## Modules
@@ -46,18 +46,60 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | File | Responsibility |
 |---|---|
 | `model.rs` | event schema (every event has a version `v`), entities, `State::apply` |
-| `store.rs` | `state.db` (events, snapshots), `traces.db`; recovery: snapshot + replay; an event that can no longer be read is skipped and counted, the count logged at start and shown in `/v1/health` (`skipped_events`) and on the dashboard |
-| `engine.rs` | the single writer: `commit`, `commit_if` (check-and-append under one lock, which makes claims and task grabs atomic), metrics, trace-writer, ticks (claim expiry, idle/ended) |
+| `store.rs` | the log: `state.db` (events, snapshots) or Postgres; recovery: snapshot + replay; an event that can no longer be read is skipped and counted, the count logged at start and shown in `/v1/health` (`skipped_events`) and on the dashboard |
+| `engine.rs` | the single writer: `commit`, `commit_if` (check-and-append under one lock, which makes claims and task grabs atomic; a step that cannot be written or hits a bug is taken back whole and counted, `failed_steps` in `/v1/health`), `survey` (whatever looks at the whole workspace reads a second copy of the state, so no hook waits for a dashboard), snapshots written in the background, metrics |
+| `housekeeping.rs` | what time alone brings about: claims that ran out, idle and ended sessions, tasks given back, and once a day what sessions that ended over `STATE_KEEP_DAYS` ago left behind leaves the state, not the log |
+| `traces.rs` | `traces.db`, the raw tool calls: one thread writes it, and what it cannot keep up with is dropped |
 | `reactor.rs` | deterministic reactions (see below) |
-| `syntax.rs` | tree-sitter parsing (TypeScript/JavaScript, TSX, Vue/Svelte scripts, Python, Rust, Go): exports with their signatures, imports, HTTP routes served and called |
-| `index.rs` | code index: content hash, **contract** (export surface + HTTP routes, versioned so an upgrade of the extractor is not mistaken for an API change), imports, API calls; `dependents` / `dependencies` |
-| `git.rs` | worktrees, branches, commits, dirty files; `observe_write` with a base from persistent state, or from `HEAD` on first encounter |
-| `memory.rs` | notes in the style of the Diane core: fingerprints, dedup, BM25, priorities (importance, confirmations, freshness, status) |
-| `hooks.rs` | Claude Code / Codex hook adapter (one JSON protocol), lock enforcement before writes (edit tools and the files a shell command visibly writes), lease renewal, briefing at session start, notification delivery |
-| `rpc.rs` | internal API shared by HTTP, MCP, and CLI |
+| `api_news.rs`, `api_diff.rs` | the reaction to a change of a file's public API: who hears of it, what of it is news to them, and how the change reads |
+| `syntax.rs`, `syntax/*.rs` | tree-sitter parsing, a file per language (TypeScript/JavaScript, TSX, Vue/Svelte scripts, Python, Rust, Go): exports with their signatures, imports, HTTP routes served and called |
+| `analyze.rs` | what one file says: content hash, **contract** (export surface + HTTP routes, versioned so an upgrade of the extractor is not mistaken for an API change), imports, API calls; `linescan.rs` is the older scan by regular expressions (`STATE_INDEX=regex`) |
+| `imports.rs` | which file of the repository an import names: relative paths, tsconfig `paths`, workspace packages, Python packages, Cargo and Go modules |
+| `index.rs` | code index: what every worktree's files say, and who depends on whom by it (`dependents` / `dependencies`), also through re-exports and mounted routers |
+| `index/routes.rs` | the HTTP routes in it: where a mounted router serves them, who calls them, which types their handlers speak |
+| `git.rs`, `project.rs` | the `git` binary and what a git directory says (branches, how HEAD moved); a project's id, the same on every machine |
+| `observe.rs` | what was read and written, as events: `observe_write` with a base from persistent state, or from `HEAD` on first encounter |
+| `scan.rs`, `watch.rs`, `credit.rs` | one look at a worktree (branch, commits, dirty files, files that changed); when to look; whose a change or a commit found that way is |
+| `premerge.rs`, `trial.rs` | would the work in each worktree still merge into its base: in the background, and `state check` |
+| `knowledge.rs` | recording, finding and announcing decisions and notes; what each session was already shown |
+| `memory.rs` | notes in the style of the Diane core: dedup, BM25, priorities (importance, confirmations, freshness, status) |
+| `hooks.rs` | what happens at each step of a session: start, prompt, before a tool call (locks and pauses are enforced here, for the edit tools and for the files a shell command visibly writes), after it, end |
+| `sessions.rs` | which agent a session or a subagent is, and that it is alive: its steps keep its locks and its task |
+| `dialects.rs` | Antigravity's and Grok Build's hooks, translated to and from the JSON that Claude Code and Codex speak |
+| `shell.rs` | what a shell line does, as far as it can be seen without running it: its commands, the files they read and write |
+| `goals.rs` | a session's goal, from its prompt, and its plan, from its own task list |
+| `delivery.rs`, `briefing.rs` | which news goes out with a step and which waits for the digest; what a session hears when it starts |
+| `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process (or to the subagent whose hook announced the call), and ends a session whose process is gone. The table is `processes.json` beside the log |
+| `company.rs` | who else works where an agent does: one that works alone is asked for nothing that only others need, and hears when they come |
+| `handover.rs` | what the last session in a folder leaves to the next (goal, the human's words, plan, task, uncommitted files), and what a subagent hears when it starts |
+| `steps.rs` | whose work a change on disk is: when each session's commands ran, and what fits a file or a commit made then |
+| `under.rs` | what a pull, a merge or a checkout replaced under the other sessions of a shared folder |
+| `overlap.rs` | several agents changing one file: whose copy still has an open change, and what that means in one folder, on one branch, on several |
+| `broken.rs` | which commit does not build or pass its tests, from runs in folders with nothing uncommitted: who is told, who is on it, where it passed again |
+| `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
+| `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
+| `rpc.rs`, `params.rs` | internal API shared by HTTP, MCP, and CLI: the table of methods; what a call carries, and the files and ids it names |
+| `claims.rs` | taking and giving back claims (`claim.*`); `locktable.rs` decides what keeps whom out |
+| `history.rs` | what happened, told in sentences: one event as a line, the changes since a version, the activity list, a search in it |
+| `branches.rs` | a branch for the people who look after it (`branch.*`): is it safe to merge, its commits, what is not committed; and the first look at a repository (`repo.scan`) |
+| `backlog.rs` | the shared task list (`task.*`): what a task says, the notes on it, what can be claimed; `tasks.rs` decides who may change one |
+| `stranded.rs` | what earlier holders of a task did for it that never arrived: where it lies and the command that brings it |
 | `mcp.rs` | MCP stdio server: a thin proxy to RPC that attaches fresh notifications to every response |
-| `semantic.rs` | slow path: `Decision:` / `Learned:` markers always; optionally `STATE_LLM=claude`, one Haiku call via `claude -p` per turn, with secret redaction |
-| `view.rs`, `web/index.html` | dashboard snapshot, graph, metrics; a no-build SPA embedded in the binary |
+| `routing.rs`, `locktable.rs`, `access.rs`, `identities.rs`, `families.rs`, `tasks.rs`, `deadlock.rs`, `push.rs`, `wakes.rs`, `words.rs`, `secrets.rs` | the rules proved in Rattle, each a few small functions the rest of State asks (see [Guarantees](guarantees.md)) |
+| `hub.rs`, `edge.rs`, `withhold.rs` | one daemon for the local state and every workspace the machine is connected to; an edge: the copy of its workspace and the outbox; what the machine keeps to itself |
+| `cloud.rs`, `accounts.rs`, `cloud_api.rs`, `intake.rs`, `auth.rs`, `persist.rs` | the server: its workspaces and who may do what in them; workspaces, tokens and people in a database; the way in over HTTP; what it takes from an edge; sign-in; the log in Postgres written behind |
+| `serve.rs`, `connect.rs` | `state serve`, as a daemon, an edge or a server for many; `state login`, `join` and `logout` |
+| `up.rs`, `daemon.rs`, `wiring.rs` | `state up`, `down` and `status`; the daemon as a login service or a background process; State's hooks and servers in the agents' configs |
+| `localauth.rs` | the human's key |
+| `feed.rs`, `wake.rs` | what the human's own assistant hears about the others; starting a quiet agent's CLI again |
+| `semantic.rs` | slow path: `Decision:` / `Learned:` markers (not in a repository shared with a team); optionally `STATE_LLM=claude`, one Haiku call via `claude -p` per turn, with secret redaction |
+| `view.rs`, `web/index.html` | dashboard snapshot, graph, metrics, the pages of an agent and a file; a no-build SPA embedded in the binary |
+| `attention.rs` | the queue of what a human or a supervisor should look at, each item with the calls that resolve it |
+| `impact.rs` | the impact map: where one agent's work meets another's, a sheet per file in flight |
+| `digest.rs` | what was done in a period, per agent, and what State did for the team |
+| `fallback.rs` | what a hook answers when no daemon does: the agent goes on |
+| `loopback.rs` | one HTTP request to a server on this machine, for the hook binary, the commands, the MCP servers and the benches |
+| `rig.rs` | what the load tests stand on: a repository with worktrees, servers as programs of their own, the calls agents make |
 | `swarm.rs` | `state bench swarm`: many simulated agents against a real daemon, for latency and context-load measurements (see [100 agents at once](scale.md)) |
 | `chaos.rs` | `state bench chaos`: kills the daemon, cuts edges off the cloud and makes an agent vanish while simulated agents work, and checks what survives |
 
@@ -65,37 +107,45 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 
 | Trigger | Reaction |
 |---|---|
-| write to a file that another agent edited recently | `overlap` conflict, notify both |
+| write to a file that another agent changed recently and has not committed (in the same folder) or merged and pushed (elsewhere) | `overlap` conflict, notify both, each told how the other's copy relates to its own: the same file in this folder, a copy of the same branch to pull, another branch to merge. It closes by itself, without news, when at most one copy still has a change |
+| an edit that takes out an export another agent (a sibling subagent too) added in the same folder and had not committed | the one who edited is told to put it back if that was not meant (`[act]`), the one who added it that it is gone |
+| a git command that takes or throws away what is in a folder, or a failed test there | the agent is told which uncommitted files there others changed, and who |
+| a test or a build fails in a folder with nothing uncommitted | each agent whose folder has that commit is told once, at its next shell command: which command failed, at which commit, for whom, since when, with which error, and who said it is on it. Those who met the failure themselves also hear where it passed again. A command that also passed at that commit is a flaky test or one machine's trouble: nobody is told |
 | write to a resource under another agent's exclusive claim | PreToolUse refuses it (`STATE_LOCKS=warn`: warns); a write that got through anyway (a script, a lagging replica) opens a `claim_violation` conflict and notifies both |
 | an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each |
 | a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |
-| write to a file that another agent in the **same worktree** read | notification "changed since you read it" (another branch's edit does not change the reader's copy) |
-| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that read, claim, plan or edit the file itself (an edit only from another copy), never the author's own session or subagents; the diff is computed against the recipient's version; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for; `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
+| write to a file that another agent in the **same worktree** read | notification "changed since you read it", once until it reads the file again (another branch's edit does not change the reader's copy; Claude Code notices by itself and is not told) |
+| file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that claim, plan or edit the file itself (an edit only from another copy) or read it in the same copy, never the author's own session or subagents, except those working in another worktree; the news is what the author changed, over all its edits (`changes.rs`), less what the recipient's copy already has, and is withdrawn when it is no longer true; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for. A change that only adds to the API, or changes nothing the dependent file names (`contracts.rs`), is told to nobody until a file comes to use it; `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
-| decision with the same `topic` but a different `choice` | `contradiction` conflict |
-| decision `supersedes` / withdrawn | the old one → superseded; notes `derived_from` it → `invalid` |
-| task completed / cancelled | dependents are unblocked, and agents without a task of their own are told / `broken_dependency` conflict |
-| agent ended or quiet past the lease | its claimed tasks go back to the backlog |
+| note stored | an `[fyi]` to the agents that work on what it is anchored to; one anchored to nothing is named, with the others, in the answer to a team-mate's next `state_*` call |
+| decision with the same `topic` but a different `choice`, in one project or about one thing | `contradiction` conflict; each author is told both ids and how to close the one that loses |
+| decision `supersedes` / withdrawn | the old one → superseded, its author and those who heard of it are told, a `contradiction` it was part of closes; notes `derived_from` it → `invalid`. A human's decision is changed by the human only |
+| decision without a scope | told to the agents in its author's repository (outside one: in the same folder); a human's, to everyone |
+| task completed / cancelled | dependents are unblocked: whom each is meant for, or who made it, is told, and whoever finished the task reads it in the answer / `broken_dependency` conflict |
+| agent ended or quiet past the lease | its claimed tasks go back to the backlog; one it marked blocked stays marked, held by nobody |
 | session ended | its claims are released |
 | message | a human's message, or one addressed to an agent, is urgent; an agent's message to everyone is news |
 
 ## When a dependency problem counts as resolved
 
 Editing the dependent file proves nothing by itself. So the machine that holds the file (the local
-daemon or an edge) checks the text against the contract change after every edit:
+daemon or an edge) checks the text against the contract change after every edit of it, and when
+the changed file arrives in that copy. The rules are in `contracts.rs`:
 
 - new required fields that the type gained (`LoginRequest` + `tenantId: string`) must
-  appear in the file; optional ones (`sso?: string`) are not required;
+  appear in a file that uses the type (for a struct or a record: that builds one; for a trait or
+  an abstract class: that implements it); optional ones (`sso?: string`) are not required;
+- a function with other parameters must be called with as many arguments as it takes;
 - removed fields, removed exports, and vanished routes must no longer appear;
-- names are compared as whole words, route paths as written.
+- names are compared as whole words; a file that no longer depends on the changed one is fine.
 
 The verdict is written to the log as a `conflict_checked` event (`ok` / `missing` / `unknown` with
 an explanation), so the reactor stays a pure function and replay is deterministic. The reactor
 closes the problem only on `ok` and records what exactly was checked ("now uses `tenantId`"). On
-`missing`, the agent is told what is absent; on `unknown` (a change with no fields or exports that
-can be searched for), the agent is asked to close the problem itself via `state_resolve` once the
-file works with the new version. An edge can send a verdict only for a problem whose dependent
+`missing`, the agent is told what is absent; on `unknown` (a change that names do not show, such as
+another type of a parameter), the problem closes when the change arrives in the agent's copy, or
+the agent closes it via `state_resolve` once the file works with the new version. An edge can send a verdict only for a problem whose dependent
 agent works on that machine.
 
 ## Human and supervisor
@@ -127,7 +177,13 @@ enters an agent's context, because with many agents most news is about someone e
   writes (or the code that depends on it) goes out with that step: an API change on another
   branch arrives when the agent opens the code that calls it.
 - **Everything else** waits for a digest: at the next prompt, on `state_sync`, or after
-  `STATE_QUIET_MIN` minutes (default 10), at most a few lines at a time.
+  `STATE_QUIET_MIN` minutes (default 10), at most a few lines at a time. The answer to a `state_*`
+  call brings what a step on the files it names would bring; to an agent without hooks, everything.
+- **What asks nothing** of the agent is not sent: the log, `state_file` and the dashboard have it.
+
+Files that others change too, in copies of their own, are one line that names the files, each at most
+once per quiet period: they matter at the merge or the next pull, and git says the rest. In one shared
+folder an edit can take another's away, so there each is said in full, at once.
 
 Repeated news about one subject coalesces (a later notice replaces an undelivered earlier one),
 and lists of agents are cut to "A, B, C and 4 more". Measured with 100 simulated agents, this
@@ -161,7 +217,8 @@ commands that rewrite files, including inside `bash -c`.
 
 It cannot see what a program does once it runs: `python script.py` or `npm run codegen` may
 write a locked file. Such writes are caught afterwards by the file watcher and opened as a
-`claim_violation` problem for both agents. Hooks fail open: if the daemon is down or slow (over
+`claim_violation` problem for both agents. Whose write it was follows from when the file changed:
+it belongs to the session whose command ran at that moment, also when several share the folder. Hooks fail open: if the daemon is down or slow (over
 1.5 s), the agent goes on without State rather than hang. Agents without hooks (anything that
 only speaks MCP) are told about locks but not stopped. Hard isolation needs one worktree per
 agent, which State encourages, or an OS sandbox.
@@ -170,16 +227,13 @@ agent, which State encourages, or an OS sandbox.
 
 **Rust.** A hook runs on every tool call an agent makes, so process startup and latency matter.
 A native binary responds in milliseconds, Node in tens of milliseconds. The daemon keeps state in
-memory without GC pauses and uses a few megabytes. For an MVP, Rust is not overkill: thanks to the
-event model and the single writer, the code stays small (about 15k lines of Rust, tests
-included, plus the UI). Go would give similar speed but types the event schema more weakly. TypeScript is better for
+memory without GC pauses. Go would give similar speed but types the event schema more weakly. TypeScript is better for
 the UI but loses on the hot path.
 
 **SQLite + in-memory State instead of a "real" event store.** WAL with `synchronous=NORMAL`
 survives a process crash. On power loss the last transaction may be lost, which is acceptable for
-a coordination layer. Reads come from memory. Later the `Log` interface can be replaced with a
-distributed log (Postgres, FoundationDB, NATS JetStream) without changing the reactor, because the
-reactor is a pure function `(State, Index, Event) → [Body]`.
+a coordination layer. Reads come from memory. A server can keep the same log in Postgres instead:
+the reactor does not notice, because it is a pure function `(State, Index, Event) → [Body]`.
 
 **Derived events live in the log.** Notifications and conflicts are events too, so replay is
 deterministic, and the reactor does not run during replay. Cost: the log is a bit larger. Gain: a
@@ -188,28 +242,49 @@ complete history of "why agent X learned Y".
 **The code index is a derived cache outside the log.** It can be rebuilt from git, so it does not
 bloat the log. The base contract version used for comparison is stored in `State.files`
 (persistently); otherwise a daemon restart or a race between a hook and the scanner would lose
-changes (found by the advisor in review).
+changes.
+
+Python modules resolve from every folder above the importing file that is not a package, and its
+`src/`; Rust paths through `mod`, `use` and the crates of the Cargo workspace; TypeScript through
+tsconfig `paths` and workspace packages. An import keeps the names it takes, so a re-exporting
+file (a barrel, an `__init__.py`, `pub use`) links its users to the file that defines the name.
+A Go import names a package (through `go.mod`, `go.work` and local `replace`): the index keeps the
+package as its folder, and links the importer, and the other files of the package, to the files
+that declare what they take or a type it leads to (`New()` gives a `Store`, whose `Get` a `User`).
 
 **"Contract" instead of "any edit".** Dependent agents care not about every change to `auth.ts`,
-but about a change to its export surface or routes. Regexes cover TS/JS (exports, interfaces,
-Express/Hono/Next routes, `fetch`/`axios`), Python (def/class, FastAPI/Flask, `requests`/`httpx`),
-Rust, and Go (public signatures). The next step is tree-sitter. LSP is overkill for this.
+but about a change to its export surface or routes. A route path may be put together from
+several files: the router's (`GET /list`), those that mount it (`app.use('/api/users', users)`, a line
+`route MOUNT` of their surface), and the caller's client (`axios.create({ baseURL })`); the index joins them
+when it looks for callers. Tree-sitter reads TypeScript and JavaScript (Express, Hono and Next
+routes, `fetch`, `axios`), Python (FastAPI, Flask, `requests`, `httpx`), Rust and Go. LSP is
+overkill for this.
 
 **Scanner on filesystem events.** `notify` (FSEvents on macOS, inotify on Linux) watches every
-worktree and its git directory. An event marks the worktree "dirty", and it is rescanned after
-80 ms. A safety pass runs every 10 s, so a missed event costs latency, not correctness.
+worktree and its git directory: on Linux folder by folder, leaving out what git ignores, since a
+user's programs share one budget of watches (State takes at most half of it). An event marks the
+worktree "dirty", and it is rescanned after 80 ms. A safety pass looks at worktrees with a session
+every 10 s and at the others every 30 s, so a missed event costs latency, not correctness. Where
+the system gives no watches, worktrees with a session are looked at every 2 s, and `state status`
+and the dashboard say so, with the limit to raise. Looking without a reason takes a tenth of a core
+at most, however many worktrees there are.
+
+**A removed worktree leaves the state.** When its folder is gone and git no longer lists it (or
+nobody has worked there for a day: a disk may not be mounted), a `worktree_state` with `gone`
+removes its row, its files and its index entries, and what was open only because of it closes.
 
 **git CLI instead of libgit2.** Git is present everywhere agents run, the semantics match what
 agents see, and no C build is needed. The cost is about 5–10 ms per process; the scanner runs in
 the background.
 
-**LLM via `claude -p`, not via an API key in the daemon.** The daemon needs no TLS stack and no key
-storage: it uses the already authorized CLI. Off by default (privacy by default). The transcript
+**LLM via `claude -p`, not via an API key in the daemon.** The daemon stores no key: it uses the
+already authorized CLI. Off by default (privacy by default). The transcript
 is truncated and passes through secret redaction, and the text itself is stored nowhere.
 
 **Agent identity** is a hash of the full `session_id` (Codex ids start with a timestamp, so the
-first characters coincide). The MCP server does not know the session and is identified by
-(kind, worktree).
+first characters coincide). The MCP server does not know the session; its calls are tied to it by
+the process that started both the server and the hooks (`callers.rs`, `process.rs`), and without
+one by (kind, worktree).
 
 ## Difference from Alike
 

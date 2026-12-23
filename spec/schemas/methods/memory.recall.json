@@ -15,6 +15,9 @@
     },
     "all": {
      "type": "boolean"
+    },
+    "brief": {
+     "type": "boolean"
     }
    }
   },
@@ -24,78 +27,235 @@
     "memories": {
      "type": "array",
      "items": {
-      "type": "object",
-      "properties": {
-       "id": {
-        "type": "string"
-       },
-       "title": {
-        "type": "string"
-       },
-       "body": {
-        "type": "string"
-       },
-       "status": {
-        "type": "string"
-       },
-       "score": {
-        "type": "number"
-       },
-       "by": {
-        "type": "array",
-        "items": {
-         "type": "string"
-        }
-       },
-       "anchors": {
-        "type": "array",
-        "items": {
-         "type": "string"
-        }
-       },
-       "why_stale": {
-        "anyOf": [
-         {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "id": {
           "type": "string"
          },
-         {
-          "type": "null"
+         "title": {
+          "type": "string"
+         },
+         "status": {
+          "type": "string"
+         },
+         "score": {
+          "type": "number"
+         },
+         "by": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "by_names": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "anchors": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "body": {
+          "type": "string"
+         },
+         "why_stale": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
          }
+        },
+        "required": [
+         "id",
+         "title",
+         "status",
+         "score",
+         "by",
+         "by_names",
+         "anchors",
+         "body"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string"
+         },
+         "status": {
+          "type": "string"
+         },
+         "score": {
+          "type": "number"
+         },
+         "by": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "by_names": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "anchors": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "seen": {
+          "const": true
+         },
+         "why_stale": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        },
+        "required": [
+         "id",
+         "title",
+         "status",
+         "score",
+         "by",
+         "by_names",
+         "anchors",
+         "seen"
         ]
        }
-      },
-      "required": [
-       "id",
-       "title",
-       "body",
-       "status",
-       "score",
-       "by",
-       "anchors"
       ]
      }
     },
     "decisions": {
      "type": "array",
      "items": {
-      "type": "object",
-      "properties": {
-       "id": {
-        "type": "string"
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string"
+         },
+         "status": {
+          "type": "string"
+         },
+         "by": {
+          "type": "string"
+         },
+         "by_name": {
+          "type": "string"
+         },
+         "rationale": {
+          "type": "string"
+         },
+         "topic": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "choice": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "scope": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        },
+        "required": [
+         "id",
+         "title",
+         "status",
+         "by",
+         "by_name",
+         "rationale"
+        ]
        },
-       "title": {
-        "type": "string"
-       },
-       "rationale": {
-        "type": "string"
+       {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string"
+         },
+         "status": {
+          "type": "string"
+         },
+         "by": {
+          "type": "string"
+         },
+         "by_name": {
+          "type": "string"
+         },
+         "seen": {
+          "const": true
+         }
+        },
+        "required": [
+         "id",
+         "title",
+         "status",
+         "by",
+         "by_name",
+         "seen"
+        ]
        }
-      },
-      "required": [
-       "id",
-       "title",
-       "rationale"
       ]
      }
+    },
+    "more": {
+     "type": "object",
+     "properties": {
+      "memories": {
+       "type": "integer"
+      },
+      "decisions": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "memories",
+      "decisions"
+     ]
     }
    },
    "required": [

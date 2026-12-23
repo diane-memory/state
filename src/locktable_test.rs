@@ -9,7 +9,7 @@
 //! State grants a claim exactly when the statement of the check says it should.
 
 use crate::access_test::body;
-use crate::model::{patterns_overlap, serial, Body, State};
+use crate::model::{lock_key, patterns_overlap, serial, Body, State};
 use crate::reactor::is_operator;
 
 const RATTLE: &str = include_str!("../verified/guarantees/locktable/src/lib.rt");
@@ -60,7 +60,7 @@ fn exclusive(s: &State, now: i64) -> bool {
     t.iter().enumerate().all(|(i, o)| {
         t[i + 1..].iter().all(|n| {
             let live = now < o.expires && now < n.expires;
-            let conflict = !s.same_family(&o.agent, &n.agent) && patterns_overlap(&o.resource, &n.resource) && (o.mode == "exclusive" || n.mode == "exclusive") && (is_operator(&o.agent) || serial(&n.resource) || serial(&o.resource)) && !is_operator(&n.agent);
+            let conflict = !s.same_family(&o.agent, &n.agent) && patterns_overlap(lock_key(&o.resource), lock_key(&n.resource)) && (o.mode == "exclusive" || n.mode == "exclusive") && (is_operator(&o.agent) || serial(&n.resource) || serial(&o.resource)) && !is_operator(&n.agent);
             !(live && conflict)
         })
     })
@@ -69,19 +69,18 @@ fn exclusive(s: &State, now: i64) -> bool {
 /// What the statement of the check says of a new claim: no live claim of another family on an
 /// overlapping resource, with one of the two exclusive, binds against it.
 fn statement_admits(s: &State, agent: &str, resource: &str, mode: &str, now: i64) -> bool {
-    !s.claims.values().any(|c| !s.same_family(&c.agent, agent) && c.expires > now && patterns_overlap(&c.resource, resource) && (c.mode == "exclusive" || mode == "exclusive") && (is_operator(&c.agent) || serial(resource) || serial(&c.resource)))
+    !s.claims.values().any(|c| !s.same_family(&c.agent, agent) && c.expires > now && patterns_overlap(lock_key(&c.resource), lock_key(resource)) && (c.mode == "exclusive" || mode == "exclusive") && (is_operator(&c.agent) || serial(resource) || serial(&c.resource)))
 }
 
 #[test]
 fn states_table_keeps_the_invariant() {
-    let dir = std::env::temp_dir().join(format!("state-locktable-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("locktable");
     let engine = crate::engine::Engine::open(&dir).unwrap();
     // two sessions of one kind, a subagent of the first, the same session id under another kind,
     // the human and the supervisor (who are no agents), and an agent State hasn't seen
     let mut agents = Vec::new();
     for (kind, session) in [("claude", "s1"), ("claude", "s1/sub9"), ("claude", "s2"), ("codex", "s1"), ("codex", "s3")] {
-        let id = crate::hooks::agent_id(kind, session);
+        let id = crate::sessions::agent_id(kind, session);
         engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: kind.into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
         agents.push(id);
     }
@@ -89,6 +88,8 @@ fn states_table_keeps_the_invariant() {
     // serial and code files, patterns over both, and a resource that is no file
     let resources = [
         "file:/r/server/migrations/0001.sql",
+        "file:/r/server/migrations/0001_users.sql",
+        "file:/r/server/migrations/0001",
         "file:/r/server/migrations/*",
         "file:/r/web/package-lock.json",
         "file:/r/server/auth.ts",
@@ -106,7 +107,9 @@ fn states_table_keeps_the_invariant() {
     let mut now: i64 = 1_900_000_000_000;
     let (mut granted, mut refused, mut advisory, mut renewed, mut not_revived) = (0, 0, 0, 0, 0);
     let (mut frozen_over, mut written_in, mut turned_away, mut loaded) = (0, 0, 0, 0);
-    for step in 0..4000 {
+    // (all of them take 10 s in a debug build; CI tests a release build)
+    let steps = if cfg!(debug_assertions) { 800 } else { 4000 };
+    for step in 0..steps {
         now += rand(90_000) as i64;
         crate::model::TEST_NOW.with(|c| c.set(Some(now)));
         match rand(10) {
@@ -123,8 +126,9 @@ fn states_table_keeps_the_invariant() {
                 let says = engine.read(|s| rs.iter().all(|r| statement_admits(s, &agent, r, mode, now)));
                 // the human and the supervisor sometimes freeze, with `force`: they get the lock
                 let force = is_operator(&agent) && rand(2) == 0;
-                let (mut denied, mut waits) = (Vec::new(), Vec::new());
-                engine.commit_if(&agent, |s| crate::rpc::claim_bodies(s, &agent, &rs, mode, ttl, is_operator(&agent), force, "", now, &mut denied, &mut waits)).unwrap();
+                let mut denied = Vec::new();
+                let wanted = crate::claims::Wanted { agent: &agent, resources: &rs, mode, ttl, force, reason: "", now };
+                engine.commit_if(&agent, |s| crate::claims::claim_bodies(s, &wanted).unwrap_or_else(|by| { denied = by; vec![] })).unwrap();
                 assert_eq!(says || force, denied.is_empty(), "step {step}: {agent} on {rs:?} ({mode})");
                 if force && !says {
                     frozen_over += 1;
@@ -195,13 +199,12 @@ fn states_table_keeps_the_invariant() {
         // on code that git merges, locks tell and stop nobody: such overlaps are allowed
         advisory += engine.read(|s| {
             let t = table(s);
-            t.iter().enumerate().filter(|(i, a)| t[i + 1..].iter().any(|b| !s.same_family(&a.agent, &b.agent) && a.expires > now && b.expires > now && patterns_overlap(&a.resource, &b.resource) && !serial(&a.resource) && !serial(&b.resource) && !is_operator(&a.agent))).count()
+            t.iter().enumerate().filter(|(i, a)| t[i + 1..].iter().any(|b| !s.same_family(&a.agent, &b.agent) && a.expires > now && b.expires > now && patterns_overlap(lock_key(&a.resource), lock_key(&b.resource)) && !serial(&a.resource) && !serial(&b.resource) && !is_operator(&a.agent))).count()
         });
     }
     crate::model::TEST_NOW.with(|c| c.set(None));
-    assert!(granted > 1000 && refused > 300 && advisory > 100 && renewed > 50 && not_revived > 20, "granted {granted}, refused {refused}, advisory {advisory}, renewed {renewed}, not revived {not_revived}");
-    assert!(frozen_over > 20 && written_in > 100 && turned_away > 50 && loaded == 400, "frozen over {frozen_over}, written in {written_in}, turned away {turned_away}, loaded {loaded}");
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(granted > steps / 4 && refused > steps / 14 && advisory > steps / 40 && renewed > steps / 80 && not_revived > steps / 200, "granted {granted}, refused {refused}, advisory {advisory}, renewed {renewed}, not revived {not_revived}");
+    assert!(frozen_over > steps / 200 && written_in > steps / 40 && turned_away > steps / 80 && loaded == steps / 10, "frozen over {frozen_over}, written in {written_in}, turned away {turned_away}, loaded {loaded}");
 }
 
 /// A snapshot whose lock table State's steps could not have built is not taken: two sessions on
@@ -209,12 +212,11 @@ fn states_table_keeps_the_invariant() {
 /// the start, through the steps; the table it builds is taken from a snapshot as it is.
 #[test]
 fn a_table_the_steps_could_not_build_is_not_taken() {
-    let dir = std::env::temp_dir().join(format!("state-loads-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::dir("loads");
     let now: i64 = 1_900_000_000_000;
     crate::model::TEST_NOW.with(|c| c.set(Some(now)));
     let engine = crate::engine::Engine::open(&dir).unwrap();
-    let (a, b) = (crate::hooks::agent_id("claude", "s1"), crate::hooks::agent_id("claude", "s2"));
+    let (a, b) = (crate::sessions::agent_id("claude", "s1"), crate::sessions::agent_id("claude", "s2"));
     for (id, session) in [(&a, "s1"), (&b, "s2")] {
         engine.commit(id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
     }
@@ -253,7 +255,6 @@ fn a_table_the_steps_could_not_build_is_not_taken() {
     let again = crate::engine::Engine::open(&dir).unwrap();
     assert_eq!(again.read(|s| s.claims.keys().cloned().collect::<Vec<_>>()), vec![first], "the log, folded from its start");
     crate::model::TEST_NOW.with(|c| c.set(None));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Every place State reads a state from a snapshot (the store on start, an edge from the cloud)

@@ -1,0 +1,141 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/one-state/state/spec/schemas/methods/task.get.json",
+ "title": "State protocol 0.1: task.get",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "detail": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "created_by": {
+     "type": "string"
+    },
+    "resources": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "notes": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "by": {
+        "type": "string"
+       },
+       "text": {
+        "type": "string"
+       },
+       "ago_min": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "by",
+       "text"
+      ]
+     }
+    },
+    "after": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "status": {
+        "type": "string"
+       },
+       "notes": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "by": {
+           "type": "string"
+          },
+          "text": {
+           "type": "string"
+          },
+          "ago_min": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "by",
+          "text"
+         ]
+        }
+       }
+      },
+      "required": [
+       "id",
+       "title",
+       "status"
+      ]
+     }
+    },
+    "work": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "holder": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "title",
+    "detail",
+    "status",
+    "created_by"
+   ]
+  }
+ }
+}
