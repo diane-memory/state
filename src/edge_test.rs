@@ -1446,3 +1446,38 @@ fn a_slow_server_does_not_cost_the_answer_from_here() {
     }
     assert!(late.is_empty(), "the agent's MCP server gave up before, or it is not said: {late:?}");
 }
+
+/// Most machines join with a token for agents, and the human's assistant runs there too.
+#[test]
+fn the_humans_assistant_on_a_machine_with_an_agents_token_knows_what_happened() {
+    let (url, c) = cloud("agents-token");
+    let (a, _) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("agents-token-shop"));
+    edit(&a, "ana", &shop, "use.ts", "import { price } from './price';\nexport const twice = 2 * price;\n");
+    let ana = crate::sessions::agent_id("claude", "ana");
+    until("the session", || a.read(|s| s.agents.contains_key(&ana)));
+    crate::rpc::call(&a, "decision.record", &json!({"agent": ana, "title": "Prices are in cents", "rationale": "rounding"})).unwrap();
+    until("the decision and the index", || a.read(|s| !s.decisions.is_empty()) && c.engine("team").unwrap().index.read().unwrap().files.len() == 2);
+    let token = c.accounts.lock().unwrap().create_token("team", "desk", "agent").unwrap();
+    let (b, f) = (Engine::open_edge(&tmp("agents-token-desk"), "desk").unwrap(), Follower::new(&url, &token, "desk"));
+    *b.follower.lock().unwrap() = Some(f.clone());
+    let b2 = b.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        f.downlink(b2, rt.handle().clone());
+    });
+    until("the copy", || b.version() >= a.version());
+    std::thread::sleep(Duration::from_millis(500));
+    b.replace_state(b.read(|s| s.clone()));
+    let mut wrong = vec![];
+    for (method, p, want) in [("state.sync", json!({"since": 1}), "Prices are in cents"), ("events.search", json!({"query": "cents"}), "Prices are in cents"), ("digest", json!({"period": "today", "format": "text"}), "Prices are in cents"), ("deps.of", json!({"resource": "price.ts"}), "use.ts"), ("state.overview", json!({"about": "price.ts"}), "use.ts")] {
+        let mut p = p;
+        (p["kind"], p["cwd"]) = (json!("human"), json!("/"));
+        let said = crate::rpc::call(&b, method, &p).map(|v| v.to_string()).unwrap_or_else(|e| e);
+        if !said.contains(want) {
+            wrong.push(format!("{method}: {said}"));
+        }
+        b.replace_state(b.read(|s| s.clone()));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

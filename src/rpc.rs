@@ -54,7 +54,16 @@ fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value)
             q[k] = json!(in_full(engine, r));
         }
     }
-    let of_a_caller = matches!(method, "state.changes" | "deps.of" | "view.file" | "state.overview") || q["about"] == "";
+    let human = ps(p, "kind").is_some_and(is_operator);
+    if human && method != "state.changes" {
+        // (these say the same to everybody, and a machine that joined with an agent's token may not
+        // speak for its human)
+        if let Some(r) = ps(p, "resource") {
+            q["resource"] = json!(res_known(engine, "human", &json!({"cwd": p["cwd"], "r": [r]}), "r")[0]);
+        }
+        ["kind", "by"].iter().for_each(|k| drop(q.as_object_mut().and_then(|o| o.remove(*k))));
+    }
+    let of_a_caller = method == "state.changes" || !human && (matches!(method, "deps.of" | "view.file" | "state.overview") || q["about"] == "");
     let said = if of_a_caller {
         addressed(engine, f, method, &q).and_then(|q| f.ask(method, q))
     } else {
@@ -71,6 +80,10 @@ fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value)
         }
         Err(e) => e,
     };
+    // (nor may it ask what is news to them: that is told from the log, which it may read)
+    if method == "state.changes" && !crate::edge::silent(&why) {
+        engine.history_before(u64::MAX / 2, engine.version().saturating_sub(p["since"].as_u64().unwrap_or(0)) as usize);
+    }
     let mut out = engine.with_staged_callers(|| call_inner(engine, method, p))?;
     if crate::edge::silent(&why) {
         let less = "The team's State server does not answer now, so this is only what this machine knows: its own files, and what happened since it last took a copy of the team's state.";
