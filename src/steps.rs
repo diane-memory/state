@@ -115,7 +115,10 @@ impl Steps {
 fn only_looks(command: &str) -> bool {
     const LOOK: &[&str] = &["cat", "head", "tail", "less", "ls", "tree", "grep", "rg", "wc", "sort", "uniq", "cut", "diff", "cmp", "stat", "file", "jq", "echo", "printf", "pwd", "cd", "sleep", "true", "test", "[", "date", "which", "ps", "pytest", "vitest", "jest", "for", "done", "fi", "}"];
     let segments = crate::shell::commands(command);
+    // (`for f in *.ts; do sed s/a/b/ $f.in > $f; done`: what it writes has no name here)
+    let writes_what_it_goes_through = segments.iter().any(|c| c.program() == "for") && segments.iter().any(|c| c.blind);
     !segments.is_empty()
+        && !writes_what_it_goes_through
         && segments.iter().map(|c| &c.words).all(|s| {
             // what is run, without the words before it: `env CI=1 timeout 60 npx vitest`, `npm run test`
             let before = |w: &&str| matches!(*w, "env" | "time" | "timeout" | "npx" | "uv" | "poetry" | "run") || w.starts_with(|c: char| c.is_ascii_digit());

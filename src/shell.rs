@@ -10,6 +10,8 @@ pub struct Command {
     pub words: Vec<String>,
     /// the files its output goes to
     pub into: Vec<String>,
+    /// its output goes to a file whose name cannot be read (`> "$f"`)
+    pub blind: bool,
     /// the folder it runs in, seen from where the line begins (`cd web && npm test`)
     pub dir: PathBuf,
 }
@@ -75,6 +77,7 @@ impl Reader {
         match self.redirects.take() {
             None => self.command.words.push(word),
             Some(Redirected::Into) if is_path(&word) => self.command.into.push(word),
+            Some(Redirected::Into) => self.command.blind |= word.contains(['$', '`']),
             Some(Redirected::Text { tabs }) => self.texts.push((word, tabs)),
             Some(_) => {}
         }
@@ -295,14 +298,27 @@ fn script(words: &[String]) -> Option<&str> {
 /// programs that run another (`then rm f`, `env -u X npm test`, `timeout 5 rm f`).
 pub fn run(words: &[String]) -> &[String] {
     const RUNNERS: &[&str] = &["env", "sudo", "command", "exec", "nohup", "time", "timeout", "xargs", "setsid", "nice", "stdbuf", "eval", "if", "elif", "then", "else", "while", "until", "do", "!", "{"];
-    let (mut i, mut by_runner) = (0, false);
+    // the options that take the next word (`-u NAME`)
+    let takes = |runner: &str| -> &[&str] {
+        match runner {
+            "env" => &["-u", "--unset", "-C", "--chdir"],
+            "sudo" => &["-u", "--user", "-g", "--group", "-C", "-h", "-p", "-D", "-R", "-r", "-t", "-U"],
+            "timeout" => &["-s", "--signal", "-k", "--kill-after"],
+            "xargs" => &["-I", "-d", "-a", "-E", "-L", "-n", "-P", "-s"],
+            "stdbuf" => &["-i", "-o", "-e"],
+            "nice" => &["-n"],
+            "exec" => &["-a"],
+            "time" => &["-f", "-o"],
+            _ => &[],
+        }
+    };
+    let (mut i, mut runner) = (0, None);
     while let Some(w) = words.get(i) {
         if RUNNERS.contains(&base(w)) {
-            by_runner = true;
-        } else if by_runner && w.starts_with('-') {
-            // `-u NAME`: the option's own word
-            i += ["-u", "--unset", "--user", "-g", "-s", "-I", "-C"].contains(&w.as_str()) as usize;
-        } else if !(by_runner && w.starts_with(|c: char| c.is_ascii_digit()) || w.contains('=') && !w.starts_with('-')) {
+            runner = Some(base(w));
+        } else if let Some(r) = runner.filter(|_| w.starts_with('-')) {
+            i += takes(r).contains(&w.as_str()) as usize;
+        } else if !(runner.is_some() && w.starts_with(|c: char| c.is_ascii_digit()) || w.contains('=') && !w.starts_with('-')) {
             break;
         }
         i += 1;
@@ -418,7 +434,13 @@ fn changed(words: &[String], dir: &Path) -> Vec<(String, Reach)> {
         "rm" => all(paths(args), if has(args, &['r', 'R'], "--recursive") { Reach::Below } else { Reach::File }),
         "tee" | "touch" | "truncate" | "shred" | "unlink" | "rmdir" => all(paths(args), Reach::File),
         "mv" => moved(args, dir),
-        "cp" | "ln" | "install" | "rsync" => all_files(copied(args, dir)),
+        // (a link of the same name, here)
+        "ln" if paths(args).len() == 1 => all(paths(args).iter().map(|f| base(f)).collect(), Reach::File),
+        "cp" | "ln" => all_files(copied(args, dir)),
+        // (its `-t` names no folder)
+        "rsync" => all_files(copied(&paths(args), dir)),
+        // (`install -m 644 a b`)
+        "install" => all_files(copied(&args.iter().copied().filter(|a| !a.chars().all(|c| c.is_ascii_digit())).collect::<Vec<_>>(), dir)),
         "sed" | "gsed" => all(sed_in_place(args).unwrap_or_default(), Reach::File),
         "perl" if args.iter().any(|a| a.starts_with("-i") || a.starts_with('-') && !a.starts_with("--") && a.contains('i') && a.contains('p')) => {
             // perl -pi -e 'script' files…: words after the script
@@ -437,18 +459,25 @@ fn all_files(files: Vec<String>) -> Vec<(String, Reach)> {
 
 /// Where `cp a b` writes: `b`, or `b/a` when that is a folder.
 fn copied(args: &[&str], dir: &Path) -> Vec<String> {
-    // (`install -m 644 a b`)
-    let mut from: Vec<&str> = paths(args).into_iter().filter(|a| !a.chars().all(|c| c.is_ascii_digit())).collect();
-    let Some(to) = from.pop() else { return vec![] };
-    if from.len() < 2 && !to.ends_with('/') && !(dir.is_absolute() && dir.join(to).is_dir()) {
+    let (mut from, folder) = sorted_out(args);
+    let Some(to) = folder.or_else(|| from.pop()) else { return vec![] };
+    if folder.is_none() && from.len() < 2 && !to.ends_with('/') && !(dir.is_absolute() && dir.join(to).is_dir()) {
         return vec![to.to_string()];
     }
     from.iter().map(|f| format!("{}/{}", to.trim_end_matches('/'), base(f.trim_end_matches('/')))).collect()
 }
 
+/// The paths of `cp` or `mv`, and the folder that `-t` names (`cp -rt dir a b`).
+fn sorted_out<'a>(args: &[&'a str]) -> (Vec<&'a str>, Option<&'a str>) {
+    let at = args.iter().position(|a| *a == "--target-directory" || a.ends_with('t') && a.starts_with('-') && !a.starts_with("--"));
+    let folder = at.and_then(|i| args.get(i + 1)).copied().or_else(|| args.iter().find_map(|a| a.strip_prefix("--target-directory=")));
+    let rest: Vec<&str> = (0..args.len()).filter(|i| at.is_none_or(|t| *i != t + 1)).map(|i| args[i]).collect();
+    (paths(&rest), folder)
+}
+
 fn moved(args: &[&str], dir: &Path) -> Vec<(String, Reach)> {
-    let named = paths(args);
-    let from = named.split_last().map(|(_, from)| from).unwrap_or_default();
+    let (named, folder) = sorted_out(args);
+    let from = if folder.is_some() { &named[..] } else { named.split_last().map(|(_, from)| from).unwrap_or_default() };
     from.iter().map(|f| (f.to_string(), Reach::Below)).chain(all_files(copied(args, dir))).collect()
 }
 
@@ -597,6 +626,20 @@ mod tests {
         }
         // (and brackets without an end take no more room than some)
         assert!(commands(&"( ".repeat(20_000)).is_empty() && commands(&"$( ".repeat(20_000)).len() < 100);
+    }
+
+    /// What only reads a file is not taken for a write of it.
+    #[test]
+    fn the_target_is_what_is_written() {
+        let w = writes;
+        assert_eq!(w("cp a.ts 1"), ["1"]);
+        assert_eq!(w("cp -t /tmp a.ts b.ts"), ["/tmp/a.ts", "/tmp/b.ts"]);
+        assert_eq!(w("cp --target-directory=/tmp a.ts; mv -t old b.ts"), ["/tmp/a.ts", "b.ts", "old/b.ts"]);
+        assert_eq!(w("ln -s ../server/a.ts; ln -s ../server/b.ts c.ts"), ["a.ts", "c.ts"]);
+        assert_eq!(w("install -m 644 a b; cp -rt d a; rsync -rt a c"), ["b", "c", "d/a"]);
+        for c in ["sudo -s rm f", "stdbuf -o L rm f", "timeout -s KILL 5 rm f", "env -C . rm f", "xargs -d x -n 1 rm f", "nice -n 5 rm f"] {
+            assert_eq!(w(c), ["f"], "{c}");
+        }
     }
 
     #[test]

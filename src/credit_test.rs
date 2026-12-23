@@ -504,3 +504,13 @@ fn a_name_that_git_escapes_is_one_file() {
     }).collect();
     assert!(missed.is_empty(), "{missed:?}");
 }
+
+/// The file a loop writes has no name that can be read: who ran it is a suspect as before.
+#[test]
+fn a_loop_that_writes_its_variable_is_no_look() {
+    let mut l = lab("loop", &["w"]);
+    l.start("ana", "w");
+    l.start("ben", "w");
+    l.sh("ana", "w", "for f in src/api.js; do echo 'export function price(amount) { return amount }' > \"$f\"; done");
+    assert_eq!((l.api("api.js"), l.writers("api.js")), (vec![Some(id("ana"))], vec![id("ana")]));
+}
