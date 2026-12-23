@@ -190,9 +190,9 @@ pub fn store(i: &GitInfo) -> String {
 
 impl Engine {
     /// The repository of a folder where somebody works or State looks; None for one that another engine
-    /// of this machine keeps. A project that got a remote or
-    /// its first commit has another id from then on: the log learns that they are one
-    /// (`renamed.rs`), so that its locks, its tasks and who works there stay.
+    /// of this machine keeps. A project that got a remote or its first commit has another id from then
+    /// on: the log learns that they are one (`renamed.rs`), so that its locks, its tasks and who works
+    /// there stay.
     pub fn place(&self, cwd: &str) -> Option<GitInfo> {
         let mut i = self.git_info(cwd).filter(|i| self.kept_elsewhere(i).is_none())?;
         // (nothing comes before the id by place)
@@ -209,16 +209,21 @@ impl Engine {
                 store: store(&i),
                 ..Default::default()
             });
-            // (said once in a while: a cloud that is away has it in the queue)
-            let (key, now) = (format!("{} {}", i.toplevel, i.repo), now_ms());
-            let asked = self.edge.is_some() && self.live.lock().unwrap().renewed.insert(key, now).is_some_and(|t| now - t < 30_000);
-            if !asked {
+            // (a cloud that is away has it in the queue)
+            let (edge, now) = (self.edge.is_some(), now_ms());
+            let said = edge && self.live.lock().unwrap().moving.get(&i.toplevel).is_some_and(|(_, to, at)| *to == i.repo && now - at < 30_000);
+            if !said {
+                if edge {
+                    self.live.lock().unwrap().moving.insert(i.toplevel.clone(), (was.clone(), i.repo.clone(), now));
+                }
                 let _ = self.commit("git", None, vec![Body::WorktreeState { wt: Worktree { repo: i.repo.clone(), origin: i.origin.clone(), was: was.clone(), ..row } }]);
             }
             // (an edge's copy of the state has the old id until the cloud has answered)
-            if self.edge.is_some() {
+            if edge && self.read(|s| s.renamed.get(&was) != Some(&i.repo)) {
                 i.repo = was;
             }
+        } else if self.edge.is_some() {
+            self.live.lock().unwrap().moving.remove(&i.toplevel);
         }
         Some(i)
     }

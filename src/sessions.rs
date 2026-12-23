@@ -70,7 +70,7 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
         }
     }
     let (known, status, seen) = engine.read(|st| match st.agents.get(&id) {
-        Some(a) => (a.cwd == *cwd && a.worktree == wt && a.branch == branch, a.status.clone(), a.last_seen),
+        Some(a) => (a.cwd == *cwd && a.worktree == wt && a.branch == branch && a.repo.as_ref() == info.as_ref().map(|i| &i.repo), a.status.clone(), a.last_seen),
         None => (false, String::new(), 0),
     });
     if !known {

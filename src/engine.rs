@@ -139,6 +139,9 @@ pub struct Live {
     pub warned: HashMap<String, Ms>,
     /// claim id -> when this machine last asked to renew it (an edge's replica lags its own asks)
     pub renewed: HashMap<String, Ms>,
+    /// worktree -> the id its project had, the one it has now, and when this machine last said so to a
+    /// cloud that has not answered yet (`Engine::place`)
+    pub moving: HashMap<String, (String, String, Ms)>,
     /// agent -> (hash of the task list it was last shown, when)
     pub listed: HashMap<String, (u64, Ms)>,
     /// agent -> what it was shown of the notes and decisions (knowledge.rs)

@@ -332,7 +332,7 @@ fn tell_replaced(engine: &Engine, dir: &str, m: &Move, replaced: &[Replaced]) ->
 fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run]) -> Option<Worktree> {
     let (dirty, more) = listed(engine, info, look);
     let now = now_ms();
-    let wt = Worktree {
+    let mut wt = Worktree {
         path: info.toplevel.clone(),
         repo: info.repo.clone(),
         name: Path::new(&info.toplevel).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
@@ -369,6 +369,11 @@ fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run]) ->
             was.dirty != wt.dirty && !typing || found || differs(was, &wt)
         }
     });
+    // (while the cloud has not answered that the project has another id, the row says it again: it must
+    // not take the new id back)
+    if let Some((was, now, _)) = engine.live.lock().unwrap().moving.get(&wt.path).filter(|(was, ..)| *was == wt.repo) {
+        (wt.repo, wt.was) = (now.clone(), was.clone());
+    }
     news.then_some(wt)
 }
 
