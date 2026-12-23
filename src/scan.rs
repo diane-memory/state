@@ -60,7 +60,7 @@ fn look(engine: &Engine, w: &mut WtScan) -> Option<Look> {
         engine.request_scan(dir);
         return None;
     }
-    let (mut branch, files) = parse_status(&git(root, &["status", "--porcelain=v1", "-b", "--no-renames", "--untracked-files=all"])?);
+    let (mut branch, files) = parse_status(&git(root, &["status", "--porcelain=v1", "-b", "-z", "--no-renames", "--untracked-files=all"])?);
     if branch.starts_with("HEAD (") {
         branch = rebased_branch(root).unwrap_or(branch);
     }
@@ -105,8 +105,8 @@ pub fn scan_one(engine: &Engine, w: &mut WtScan) {
     if moved {
         let since = engine.read(|s| s.worktrees.get(&w.info.toplevel).map(|o| o.updated)).unwrap_or(Ms::MAX);
         moves = head_moves(&w.info.root, &w.head, &look.head, since);
-        let between = git(&w.info.root, &["diff", "--no-renames", "--name-only", &w.head, &look.head]).unwrap_or_default();
-        let between: Vec<String> = between.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let between = git(&w.info.root, &["diff", "--no-renames", "--name-only", "-z", &w.head, &look.head]).unwrap_or_default();
+        let between: Vec<String> = between.split('\0').filter(|l| !l.is_empty()).map(str::to_string).collect();
         let bodies;
         (bodies, own) = commits(engine, w, &look, moves.as_deref(), &between);
         if !record(engine, &w.info, bodies, vec![]) {
@@ -163,14 +163,15 @@ fn same_work(a: &CommitRec, b: &CommitRec) -> bool {
 /// A commit that came from elsewhere has no agent here: the folder it was made in says whose it is.
 fn new_commits(engine: &Engine, w: &WtScan, look: &Look, moves: Option<&[Move]>) -> New {
     let (root, dir) = (&w.info.root, &w.info.toplevel);
-    let log = git(root, &["log", &format!("{}..{}", w.head, look.head), "--no-renames", "--format=%x1e%H%x1f%an%x1f%at%x1f%s%x1f%P", "--name-only", "-n", "50"]).unwrap_or_default();
+    let log = git(root, &["log", &format!("{}..{}", w.head, look.head), "--no-renames", "--format=%x1e%H%x1f%an%x1f%at%x1f%s%x1f%P", "--name-only", "-z", "-n", "50"]).unwrap_or_default();
     let mut new = New { commits: Vec::new(), brought: HashSet::new(), under: None };
     let mut on_top = true;
     for rec in log.split('\u{1e}').filter(|r| !r.trim().is_empty()) {
-        let mut lines = rec.lines();
-        let fields: Vec<&str> = lines.next().unwrap_or("").split('\u{1f}').collect();
+        // (a line break stands between it and its files)
+        let (said, files) = rec.split_once('\0').unwrap_or((rec, ""));
+        let fields: Vec<&str> = said.split('\u{1f}').collect();
         let [sha, author, ts, subject, parents, ..] = fields[..] else { continue };
-        let files: Vec<String> = lines.map(|l| l.trim()).filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
+        let files: Vec<String> = files.strip_prefix('\n').unwrap_or(files).split('\0').filter(|l| !l.is_empty()).map(str::to_string).collect();
         let made = moves.and_then(|m| m.iter().find(|m| m.made && m.to == sha));
         let mut c = CommitRec {
             sha: sha.to_string(),
@@ -355,9 +356,9 @@ fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run]) ->
         gone: false,
         was: String::new(),
     };
-    let news = engine.read(|s| match s.worktrees.get(&wt.path) {
     // (on an edge the cloud's clock dates the changes)
     let ahead = engine.clock.load(Relaxed);
+    let news = engine.read(|s| match s.worktrees.get(&wt.path) {
         None => true,
         Some(was) => {
             // while someone types, the line counts of the same files are news once in a while

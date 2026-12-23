@@ -125,10 +125,12 @@ pub fn rel_path(info: &GitInfo, path: &str, cwd: &str) -> Option<String> {
     on_disk(path, cwd).strip_prefix(&info.root).ok().map(|r| r.to_string_lossy().to_string()).filter(|r| !r.is_empty() && !r.starts_with(".git/"))
 }
 
+/// `git status --porcelain=v1 -b -z`. (Without `-z` git escapes a quote, a backslash or a line break in
+/// a name, and that is no file on disk.)
 pub fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
     let mut branch = String::new();
     let mut files = Vec::new();
-    for line in out.lines() {
+    for line in out.split('\0') {
         if let Some(b) = line.strip_prefix("## ") {
             branch = b.split("...").next().unwrap_or(b).trim_start_matches("No commits yet on ").to_string();
             continue;
@@ -137,7 +139,7 @@ pub fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
             continue;
         }
         let code = line[..2].trim().to_string();
-        let path = line[3..].trim_matches('"').to_string();
+        let path = line[3..].to_string();
         files.push((path, if code.is_empty() { "M".into() } else { code }));
     }
     (branch, files)
@@ -211,7 +213,7 @@ pub fn rebased_branch(root: &str) -> Option<String> {
 
 pub fn numstat(dir: &str) -> HashMap<String, (i64, i64)> {
     let mut m = HashMap::new();
-    for line in git(dir, &["diff", "--no-renames", "--numstat", "HEAD"]).unwrap_or_default().lines() {
+    for line in git(dir, &["diff", "--no-renames", "--numstat", "-z", "HEAD"]).unwrap_or_default().split('\0') {
         let p: Vec<&str> = line.splitn(3, '\t').collect();
         if p.len() == 3 {
             m.insert(p[2].to_string(), (p[0].parse().unwrap_or(0), p[1].parse().unwrap_or(0)));

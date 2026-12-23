@@ -138,10 +138,10 @@ fn committed_files(engine: &Engine, info: &GitInfo) -> Vec<Committed> {
     let root = Path::new(&info.root);
     let mut out: Vec<Committed> = Vec::new();
     let mut todo: Vec<(&str, String, String)> = Vec::new();
-    let listing = git(&info.root, &["ls-files", "-s"]).unwrap_or_default();
-    let edits = git(&info.root, &["diff", "--name-only", "HEAD"]).unwrap_or_default();
-    let edits: HashSet<&str> = edits.lines().collect();
-    for line in listing.lines() {
+    let listing = git(&info.root, &["ls-files", "-s", "-z"]).unwrap_or_default();
+    let edits = git(&info.root, &["diff", "--name-only", "-z", "HEAD"]).unwrap_or_default();
+    let edits: HashSet<&str> = edits.split('\0').collect();
+    for line in listing.split('\0') {
         let Some((meta, rel)) = line.split_once('\t').filter(|(_, rel)| is_code(rel)) else { continue };
         let res = file_res(&info.repo, rel);
         let blob = format!("{res}@{}", meta.split_whitespace().nth(1).unwrap_or(""));
