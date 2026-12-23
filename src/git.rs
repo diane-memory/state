@@ -143,12 +143,16 @@ pub fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
     (branch, files)
 }
 
-/// The branch work is merged into: origin's default if known, else main, else master.
+/// The branch work is merged into: origin's default if known and there, else main, else master.
 pub fn base_branch(dir: &str) -> String {
     if let Some(r) = git(dir, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]) {
         let r = r.trim();
         if !r.is_empty() {
-            return r.to_string();
+            let there = |b: &str| git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{b}")]).is_some();
+            // (it was renamed on the server, and a fetch with `--prune` took the old name away)
+            if let Some(b) = [r, "origin/main", "origin/master"].into_iter().find(|b| there(b)) {
+                return b.to_string();
+            }
         }
     }
     for b in ["main", "master", "trunk", "develop"] {
