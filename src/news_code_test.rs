@@ -399,3 +399,18 @@ fn an_import_is_resolved_in_the_worktree_it_is_in() {
     write(&f, "mate", &f.u, "src/user/index.ts", new);
     assert_eq!(asked(&f, "far").len(), 1, "it read src/page.ts, which calls load");
 }
+
+/// Only a `match` that names every variant has to take in another one. Whoever makes an `Event::Opened`,
+/// or matches with `_`, has nothing to do.
+#[test]
+fn another_variant_is_the_business_of_who_matches_them_all() {
+    let event = |more: &str| format!("pub enum Event {{ Opened {{ id: u64 }}, Closed(u64){more} }}\n");
+    let told = |name: &str, page: &str| {
+        let page = format!("use crate::event::Event;\n{page}\n");
+        news(name, &[("Cargo.toml", "[package]\nname = \"shop\"\n"), ("src/main.rs", "mod event;\nmod page;\nfn main() {}\n"), ("src/event.rs", &event("")), ("src/page.rs", &page)], "src/page.rs", &[("src/event.rs", &event(", Moved(u64)"))]).len()
+    };
+    let all = told("variant-1", "pub fn id(e: &Event) -> u64 { match e { Event::Opened { id } => *id, Event::Closed(id) => *id } }");
+    let makes = told("variant-2", "pub fn open(id: u64) -> Event { Event::Opened { id } }");
+    let one = told("variant-3", "pub fn opened(e: &Event) -> bool { matches!(e, Event::Opened { .. }) }");
+    assert_eq!((all, makes, one), (1, 0, 0), "a match of all, a file that makes one, a file that asks for one");
+}
