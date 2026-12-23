@@ -12,11 +12,13 @@ See [Agents](agents.md) and [Your agent as operator](operator.md).
 
 ### `state_sync`
 
-What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Where State has hooks it comes with your steps: call this before you finish, if others work here. Without hooks also at the start of a task and before editing shared code.
+What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Where State has hooks it comes with your steps: call this before you finish, if others work here. Without hooks also at the start of a task and before editing shared code. To wait for another agent's answer or push, call it with wait_s instead of a sleep: it returns as soon as there is something.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
+| `resources` | string[] |  | with wait_s: the files you wait for; then other work does not end the wait |
 | `since` | integer |  | version from a previous sync, to also list changes since then |
+| `wait_s` | integer |  | wait up to this many seconds (max 600) for news, or for others' work to be there to pull; use it when you have nothing else to do |
 
 ### `state_digest`
 

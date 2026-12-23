@@ -358,9 +358,13 @@ fn tell(engine: &Engine, p: &Value) -> R {
         },
         several => format!("{} agents: {}", several.len(), several.iter().flatten().map(|a| s.agent_label(a)).collect::<Vec<_>>().join(", ")),
     });
+    let to_one = if let [Some(one)] = &to[..] { Some(one.clone()).filter(|a| engine.read(|s| s.agents.get(a).is_some_and(|a| a.status != "ended"))) } else { None };
     let bodies = to.into_iter().map(|to| Body::Note { from: from.clone(), to, text: text.clone() }).collect();
     engine.commit(&actor, None, bodies)?;
-    Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.")}))
+    // one agent, asked by another: the sender may have nothing to do until it answers
+    let answers = matches!(&to_one, Some(one) if !is_operator(one)) && !is_operator(&actor);
+    let wait = if answers { " If you can only wait for its answer or its push: state_sync with wait_s=300 returns when it is there (a sleep does not)." } else { "" };
+    Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.{wait}")}))
 }
 
 /// What an agent that is gone changed last and nobody at work is on: who waits for it to change that

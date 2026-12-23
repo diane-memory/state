@@ -19,6 +19,8 @@ pub struct Call {
 /// (tool, the parameter, the names agents guess for it), the likeliest first.
 const GUESSES: &[(&str, &str, &[&str])] = &[
     ("state_sync", "since", &["version", "since_version"]),
+    ("state_sync", "wait_s", &["wait", "timeout_s", "timeout", "seconds"]),
+    ("state_sync", "resources", FILES),
     ("state_digest", "agent", &["id", "name", "who"]),
     ("state_digest", "period", &["since", "when", "range"]),
     ("state_tell", "text", &["message", "msg", "body", "content", "question", "note"]),
