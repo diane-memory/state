@@ -59,3 +59,19 @@ fn an_edit_in_another_worktree_is_its_authors() {
     let (innocent, titles) = (session(&f, "s-claude"), |id: &str| f.engine.read(|s| s.conflicts.values().filter(|c| c.agents.iter().any(|a| a == id)).map(|c| c.title.clone()).collect::<Vec<_>>()));
     assert!(titles(&innocent).is_empty(), "claude in the worktree a did nothing, and the human reads: {:?}", titles(&innocent));
 }
+
+/// docs/architecture.md: refused are the shell commands whose writes are visible in the command: `mv`,
+/// `cp`, `rm` … and git commands that rewrite files. A command on the folder is one on what is in it.
+#[test]
+fn a_command_on_a_folder_is_one_on_the_frozen_file_in_it() {
+    let f = fixture("freeze-folder");
+    call(&f, "lock.freeze", json!({"by": "human", "resources": ["server/auth.ts", "web/*"], "reason": "audit"}));
+    let sh = |command: &str| refused(&f, "s-codex", &f.u, "Bash", json!({"command": command}));
+    assert!(sh("rm server/auth.ts") && sh("git checkout a -- server/auth.ts") && sh("rm -rf web/src"));
+    let through: Vec<&str> = [
+        "rm -rf server", "mv server old", "rm -rf web", "git rm -r web", "git checkout -- web",
+        "cp /tmp/auth.ts server/", "mv /tmp/auth.ts server/",
+        "git checkout HEAD server/auth.ts", "git checkout -- .", "git restore .", "git reset --hard",
+    ].into_iter().filter(|c| !sh(c)).collect();
+    assert!(through.is_empty(), "went through with the files frozen: {through:#?}");
+}
