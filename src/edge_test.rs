@@ -1266,3 +1266,29 @@ fn a_new_context_on_a_connected_machine_hears_the_decisions_again() {
         assert!(about().contains("in cents"), "{where_} the decision that governs price.ts is kept from her");
     }
 }
+
+/// An agent that `state_intend` told that nobody else is there hears when that is over, on a connected
+/// machine too.
+#[test]
+fn who_was_told_by_the_server_that_it_is_alone_hears_when_others_come() {
+    let (url, c) = cloud("alone-again");
+    let (e, _) = edge(&url, &c, "laptop");
+    let local = Engine::open(&tmp("alone-again-local")).unwrap();
+    let shop = repo(tmp("alone-again-shop"));
+    let ana = crate::sessions::agent_id("claude", "ana");
+    for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
+        let on_edge = where_.contains("connected");
+        let team = if on_edge { c.engine("team").unwrap() } else { e.clone() };
+        // ben was there first, so ana does not begin alone; then he goes
+        hook_of(e, "ben", &shop, "UserPromptSubmit", json!({"prompt": "lower the price"}));
+        until("ben", || e.read(|s| s.agents.len() == 1));
+        hook_of(e, "ana", &shop, "SessionStart", json!({}));
+        hook_of(e, "ben", &shop, "SessionEnd", json!({}));
+        until("ben to be gone", || [e, &team].iter().all(|e| e.read(|s| s.agents.contains_key(&ana) && s.agents.values().any(|a| a.status == "ended"))));
+        assert_eq!(crate::rpc::call(e, "intent.set", &json!({"agent": ana, "text": "raise it"})).unwrap()["alone"], json!(true));
+        hook_of(e, "cy", &shop, "UserPromptSubmit", json!({"prompt": "round the price"}));
+        until("cy", || e.read(|s| s.agents.len() == 3 && s.agents.values().any(|a| a.intention.as_ref().is_some_and(|i| i.text.contains("round")))));
+        let said = hook_of(e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "go on"}));
+        assert!(said.contains("works here too now"), "{where_}: {said:?}");
+    }
+}
