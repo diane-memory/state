@@ -249,6 +249,19 @@ fn whoever_builds_a_type_uses_it_however_it_is_written() {
     assert_eq!(verdict(&store, "use store::Store as S;\nimpl S for Mem {}", true).0, "missing");
 }
 
+/// A name of the file's own that is given as a field, and one that only stands between braces.
+#[test]
+fn a_field_in_shorthand_is_told_from_a_name_between_braces() {
+    let gone = asked("ts", "export interface Login { email: string; org: string }", "export interface Login { email: string }");
+    let v = |text: &str| verdict(&gone, &format!("import {{ login }} from './auth';\nconst org = 1;\n{text}"), true).2;
+    for text in ["login({ email, org })", "login({\n  email,\n  org,\n})", "const l: Login = { org, email };", "const { org, email } = l;", "return { org }", "let l = Login { email, org };", "save({ user: { org } })"] {
+        assert!(v(text), "{text}");
+    }
+    for text in ["f(email, org)", "<Input value={org} />", "<b>{org}</b>", "`${org}`", "format!(\"{email}: {org}\")", "format!(\"a \\\"b\\\": {org}\")", "if (a) { org } else { org }", "[email, org]", "export { org }", "import { org } from './x'", "({ org: 1 })"] {
+        assert!(!v(text), "{text}");
+    }
+}
+
 /// What names cannot tell is not claimed: a problem said to be there for ever is worse than none.
 #[test]
 fn a_name_that_is_still_offered_is_not_called_gone() {

@@ -691,10 +691,14 @@ fn takes_the_rest(t: &str, text: &str) -> bool {
 /// The names a file uses: its words, `f(` where one is called or built, `T{` where a record of it
 /// is written out (`T{..` where only in part), `impl T` where a type names it as what it implements
 /// or extends, and, to tell its own things from others' of the same name, `own f` where it declares
-/// one and `.f` where it reaches into something for one.
+/// one, `.f` where it reaches into something for one, and `{f` where it gives or takes the field of a
+/// record by a name of its own: `login({ email, password })`, `Login { email, org }`.
 pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
     // the words since `impl` or `class`, and the last word
     let (mut heads, mut last): (Vec<&str>, &str) = (Vec::new(), "");
+    // of each bracket that is open, whether a record is written in it; the last character that is no
+    // space (`a`: a word); whether a text in double quotes is open on this line (`"{org}"`)
+    let (mut open, mut before, mut quoted): (Vec<bool>, char, bool) = (Vec::new(), ' ', false);
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
         let (w, _) = named(&text[at..]);
@@ -704,10 +708,28 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
             if matches!(c, '{' | ';' | '=') || class && c == ':' {
                 heads.drain(..).skip(1).filter(|_| class).for_each(|h| found(&format!("impl {h}")));
             }
+            match c {
+                '{' => open.push(!quoted && match before {
+                    'a' => last.starts_with(char::is_uppercase) || matches!(last, "return" | "const" | "let" | "var"),
+                    // (not `value={email}` of JSX)
+                    '=' => !text[..at - 1].ends_with('='),
+                    b => matches!(b, '(' | ',' | ':' | '[' | '?'),
+                }),
+                '(' | '[' => open.push(false),
+                ')' | ']' | '}' => drop(open.pop()),
+                '"' => quoted = !quoted && !text[..at - 1].ends_with('\\') || quoted && text[..at - 1].ends_with('\\'),
+                '\n' => quoted = false,
+                _ => {}
+            }
+            before = if c.is_whitespace() { before } else { c };
             continue;
         }
         at += w.len();
         found(w);
+        if matches!(before, '{' | ',') && open.last() == Some(&true) && text[at..].trim_start().starts_with([',', '}']) {
+            found(&format!("{{{w}"));
+        }
+        before = 'a';
         if matches!(w, "impl" | "class" | "interface") && heads.is_empty() {
             heads.push(if w == "impl" { w } else { "class" });
         } else if w == "for" && heads.first() == Some(&"impl") {
@@ -753,7 +775,7 @@ pub struct Uses<'a> {
 impl Uses<'_> {
     /// Whether it uses this name of another file: not one it has itself, unless it reaches for it.
     fn uses(&self, n: &str) -> bool {
-        (self.has)(n) && (!(self.has)(&format!("own {n}")) || (self.has)(&format!(".{n}")))
+        (self.has)(n) && (!(self.has)(&format!("own {n}")) || [".", "{"].iter().any(|how| (self.has)(&format!("{how}{n}"))))
     }
 
     /// Whether it uses the name `n` of what `a` is about, maybe in the way `n` says (`User{`): a word
