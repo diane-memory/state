@@ -430,3 +430,38 @@ fn a_new_field_is_asked_of_who_writes_the_record() {
     assert_eq!(v("import { draw } from './kernel'\ndraw({ id: 'f1', area: 2, flat: true, carried: false })").0, "ok");
     assert_eq!(v("import { Face } from './kernel'\nconst f: Face = { id: 'f1', area: 2, flat: true }").0, "missing");
 }
+
+/// Changes that a compiler lets pass wherever the old API was used, each beside one that it does not.
+#[test]
+fn what_takes_more_or_gives_more_asks_nothing() {
+    let told = |ext: &str, old: &str, new: &str| !asked(ext, old, new).is_empty();
+    let cases = [
+        ("ts", "export function f(a: string, b: 'x' | 'y'): void {}", "export function f(a: string | null, b: 'x' | 'y' | 'z'): void {}", "export function f(a: string, b: 'x' | 'z'): void {}"),
+        ("ts", "export function f(a: Rest & { id: string }) {}", "export function f(a: Rest & { id?: string; on?: boolean }) {}", "export function f(a: Rest & { id: string; on: boolean }) {}"),
+        ("ts", "export function f(a: Partial<Pick<Song, 'title' | 'key'>>) {}", "export function f(a: Partial<Pick<Song, 'title' | 'bpm' | 'key'>>) {}", "export function f(a: Partial<Pick<Song, 'title'>>) {}"),
+        ("ts", "export async function f(): Promise<{ a: string }> {}", "export async function f(): Promise<{ a: string; b: number }> {}", "export async function f(): Promise<{ b: number }> {}"),
+        ("ts", "export function f(): void {}", "export function f(): boolean {}", "export async function f(): Promise<void> {}"),
+        ("ts", "export const f = z.object({ v: z.enum(['a', 'b']) })", "export const f = z.object({ v: z.enum(['a', 'c', 'b']) })", "export const f = z.object({ v: z.enum(['a']) })"),
+        ("ts", "export interface P { on(e: 'a'): void; on(e: 'b'): void }", "export interface P { on(e: 'a'): void; on(e: 'c'): void; on(e: 'b'): void }", "export interface P { on(e: 'a'): void; on(e: 'c'): void }"),
+        ("py", "def f(a: int, b: str) -> None: pass", "def f(a: int | float, b: str | list[str]) -> bool: pass", "def f(a: int, b: list[str]) -> None: pass"),
+    ];
+    for (ext, old, more, other) in cases {
+        assert!(!told(ext, old, more), "{more}");
+        assert!(told(ext, old, other), "{other}");
+    }
+    // a value that a function gives has no more to be one of these
+    assert!(told("ts", "export function f(): string {}", "export function f(): string | null {}"));
+    assert!(told("go", "package a\nfunc F(a int) {}", "package a\nfunc F(a int) error {}"));
+}
+
+/// A file that has a record from elsewhere names a field or two of it; one that writes a whole one names
+/// them all, and of one that names none it cannot be told.
+#[test]
+fn a_new_field_is_nothing_to_who_only_reads_the_record() {
+    let old = "export interface Settings { size: number; dark: boolean; name: string }";
+    let more = asked("ts", old, &old.replace("}", "; snap: number }"));
+    let concerned = |text: &str| verdict(&more, &format!("import type {{ Settings }} from './types';\n{text}"), true).2;
+    assert!(!concerned("export function show(s: Settings) { draw(s.size); }"));
+    assert!(concerned("const s: Settings = { size: 1, dark: true, name };"));
+    assert!(concerned("const s: Settings = load();"));
+}

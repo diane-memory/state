@@ -295,10 +295,61 @@ fn widened(old: &str, new: &str) -> bool {
     same_type(old, new) || matches!((bracket(old, '{'), bracket(new, '{')), (Some(("", o, x)), Some(("", n, y))) if x == y && fields(o, n).is_empty())
 }
 
+/// Whether a parameter of the type `new` takes what one of the type `old` took: as wide a type, one more
+/// of several (`string`, now `string | null`), a record with another optional field or one that may be
+/// left out now, more keys of `Partial<Pick<Song, 'title'>>`.
+fn takes_all(old: &str, new: &str) -> bool {
+    if widened(old, new) {
+        return true;
+    }
+    let (o, n) = (split(old, &['|']), split(new, &['|']));
+    if n.len() > 1 {
+        return o.iter().all(|o| n.iter().any(|n| takes_all(o, n)));
+    }
+    let (o, n) = (split(old, &['&']), split(new, &['&']));
+    if n.len() > 1 {
+        return o.len() == n.len() && o.iter().zip(&n).all(|(o, n)| takes_all(o, n));
+    }
+    if let (Some(o), Some(n)) = (within(old, "Partial<Pick<", ">>"), within(new, "Partial<Pick<", ">>")) {
+        return matches!((&split(o, &[','])[..], &split(n, &[','])[..]), ([t0, k0], [t1, k1]) if t0 == t1 && takes_all(k0, k1));
+    }
+    let (Some(("", o, "")), Some(("", n, ""))) = (bracket(old, '{'), bracket(new, '{')) else { return false };
+    let parts = |s| -> Vec<Part> { split(s, &[';', ',']).into_iter().map(part).collect() };
+    let (o, n) = (parts(o), parts(n));
+    let there = |o: &Part| n.iter().any(|n| n.name == o.name && (n.optional || !o.optional) && takes_all(o.ty, n.ty));
+    o.iter().all(there) && n.iter().all(|n| n.optional || o.iter().any(|o| o.name == n.name))
+}
+
+/// What stands between these two in `s`.
+fn within<'a>(s: &'a str, before: &str, after: &str) -> Option<&'a str> {
+    s.strip_prefix(before)?.strip_suffix(after)
+}
+
+/// Whether who took the result `old` can take `new`: the same, a record that has more, or something where
+/// there was nothing.
+fn gives_all(old: &str, new: &str) -> bool {
+    let (old, new) = (old.trim_start_matches([':', ' ']).trim_start_matches("-> ").trim(), new.trim_start_matches([':', ' ']).trim_start_matches("-> ").trim());
+    if let (Some(o), Some(n)) = (within(old, "Promise<", ">"), within(new, "Promise<", ">")) {
+        return gives_all(o, n);
+    }
+    let more = |(_, what): &(String, What)| matches!(what, What::Give(_));
+    matches!(old, "void" | "None") || same_type(old, new) || matches!((bracket(old, '{'), bracket(new, '{')), (Some(("", o, "")), Some(("", n, ""))) if fields(o, n).iter().all(more))
+}
+
 /// Whether a type that is one of several may be one more: `'a' | 'b'`, now `'a' | 'b' | 'c'`.
 fn one_more(old: &str, new: &str) -> bool {
     let (old, new) = (split(old, &['|']), split(new, &['|']));
     new.len() > old.len() && old.len() > 1 && old.iter().all(|o| new.contains(o))
+}
+
+/// The same of what a schema takes: `z.enum(['a', 'b'])`, `z.union([…])`.
+fn one_more_of(old: &str, new: &str) -> bool {
+    fn list(s: &str) -> Option<(&str, Vec<&str>, &str)> {
+        let (before, rest) = s.split_once("([").filter(|(b, _)| matches!(b.trim_start_matches([':', ' ']), "z.enum" | "z.union"))?;
+        let (inner, after) = rest.split_once("])")?;
+        Some((before, split(inner, &[',']), after))
+    }
+    matches!((list(old), list(new)), (Some((b0, o, a0)), Some((b1, n, a1))) if (b0, a0) == (b1, a1) && n.len() > o.len() && o.iter().all(|o| n.contains(o)))
 }
 
 /// How the fields of a shape changed: (name, what it asks).
@@ -307,7 +358,9 @@ fn fields(old: &str, new: &str) -> Vec<(String, What)> {
     let (old, new) = (parts(old), parts(new));
     let mut out = Vec::new();
     for o in &old {
-        match new.iter().find(|n| n.name == o.name) {
+        // (of the overloads of a method, the one that is as it was)
+        let same = |n: &&Part| n.name == o.name && n.optional == o.optional && widened(o.ty, n.ty);
+        match new.iter().find(same).or_else(|| new.iter().find(|n| n.name == o.name)) {
             None => out.push((o.name.to_string(), What::Drop(o.name.to_string()))),
             Some(n) if o.optional && !n.optional => out.push((o.name.to_string(), What::Give(o.name.to_string()))),
             Some(n) if o.optional != n.optional || !widened(o.ty, n.ty) => out.push((o.name.to_string(), What::Fit)),
@@ -364,7 +417,7 @@ fn call(old: &Line, new: &Line) -> Option<What> {
     // a return type written down where there was none, or left to be inferred, changes nothing
     // (and `impl Iterator` that is `Clone`, too, is one still)
     let more = has("fn") && a0.starts_with(" -> impl ") && a1.strip_prefix(a0).is_some_and(|m| m.starts_with(" + "));
-    if t0 != t1 || !w1.is_subset(&w0) || !more && !same_type(a0, a1) && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
+    if t0 != t1 || !w1.is_subset(&w0) || !more && !same_type(a0, a1) && (has("fn") || has("func") || !gives_all(a0, a1)) && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
         return Some(What::Fit);
     }
     let (mut before, mut after) = (split(p0, &[',']), split(p1, &[',']));
@@ -393,7 +446,7 @@ fn call(old: &Line, new: &Line) -> Option<What> {
         // (which keys a function takes out of a parameter with a type is its own affair)
         let taken = [&o, &n].iter().all(|p| p.name.starts_with('{') && !p.ty.is_empty());
         let same = o.name == n.name || renamed || taken || same_keys(o.name, n.name);
-        same && (o.ty.is_empty() || n.ty.is_empty() || widened(o.ty, n.ty)) && (n.optional || !o.optional)
+        same && (o.ty.is_empty() || n.ty.is_empty() || if has("fn") || has("func") { widened(o.ty, n.ty) } else { takes_all(o.ty, n.ty) }) && (n.optional || !o.optional)
     };
     if !before.iter().zip(&after).all(|(o, n)| fits(o, n)) {
         return Some(What::Fit);
@@ -595,6 +648,8 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
         Some((_, c)) if old.rest.strip_suffix(DEFAULT) == Some(new.rest) => to_build(c, now, What::Give(t.to_string())),
         Some((_, c)) if old.constructor() => call(old, new).map(|what| to_build(c, now, what)).unwrap_or_default(),
         _ if !fits => itself(What::Fit),
+        // a schema that takes one more
+        Some(("const", _)) if one_more_of(old.rest, new.rest) => vec![],
         // (calls of a function are counted; other types may have a method of the same name)
         _ if old.callable() && new.callable() => call(old, new).map(|what| itself(if old.owner.is_none() { what } else { What::Fit })).unwrap_or_default(),
         _ if old.rest.is_empty() || new.rest.is_empty() => vec![],
@@ -663,14 +718,14 @@ impl Change<'_> {
                 let kept: Vec<&str> = self.new.iter().filter(|a| a.name == "use").flat_map(|a| handed_on(a.rest)).collect();
                 handed_on(old.rest).into_iter().filter(|w| !kept.contains(w)).map(Ask::dropped).collect()
             }
+            // `export * from './b'`, maybe with another file in its place: who took one of its names
+            _ if old.unnamed && old.rest.starts_with("* from ") => vec![Ask { exports: true, ..Ask::of(vec![STAR.to_string()], What::Fit) }],
             (Some(a), None) => changed(old, a, &self.all),
             // the members of a type that is gone go with it
             _ if old.owner.is_some_and(|(_, t)| declares(&self.gone, t) && !declares(&self.new, t)) => vec![],
             // `impl Drop for Engine`
             _ if old.name == "impl" => vec![Ask::of(old.rest.rsplit(' ').take(1).map(|t| base(t).to_string()).collect(), What::Fit)],
             _ if old.constructor() => to_build(old.owner.unwrap_or_default().1, &self.all, What::Fit),
-            // `export * from './b'`: who took one of its names
-            _ if old.unnamed && old.rest.starts_with("* from ") => vec![Ask { exports: true, ..Ask::of(vec![STAR.to_string()], What::Fit) }],
             _ if old.unnamed || old.default => vec![Ask { exports: old.default, ..Ask::of(old.users(), What::Fit) }],
             _ => vec![Ask { exports: old.exported(), ..Ask::dropped(old.name) }],
         }
@@ -883,7 +938,9 @@ impl Uses<'_> {
     fn concerned(&self, a: &Ask) -> bool {
         let [first, rest @ ..] = &a.users[..] else { return true };
         let writes = || a.record.as_ref().is_none_or(|r| r.others.iter().all(|f| (self.has)(f)));
-        let by_name = a.record.as_ref().is_none_or(|r| !r.all);
+        // (one that names some of the other fields, and not all, reads a record and writes none)
+        let reads = |r: &Record| matches!(a.what, What::Give(_)) && r.others.iter().any(|f| (self.has)(f)) && !writes();
+        let by_name = a.record.as_ref().is_none_or(|r| !r.all && !reads(r));
         let has_it = || a.leads.is_empty() || (self.has)(&format!(".{first}")) || a.leads.iter().any(|e| (self.takes)(e) != Some(false));
         !self.imports && !first.starts_with('/') || has_it() && self.uses_of(a, first) && (by_name || writes()) || rest.iter().any(|u| self.uses_of(a, u)) && writes()
     }
