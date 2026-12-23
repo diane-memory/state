@@ -458,9 +458,11 @@ function connect() {
   if (signedOut.on) return;
   const es = ES = new EventSource(BASE + "v1/stream" + (WS ? "?ws=" + encodeURIComponent(WS) : ""));
   if (BASE === "/") rpc("workspaces").then(l => { SPACES = l || []; if (WS && !SPACES.some(x => x.key === WS)) { WS = ""; store.set("workspace", ""); } renderNav(); }).catch(() => {});
-  es.onopen = () => { live = true; renderNav(); };
+  // (what happened while no stream was open came with no message)
+  es.onopen = () => { live = true; renderNav(); schedule(); };
   es.onmessage = () => schedule();
-  es.onerror = () => { live = false; renderNav(); };
+  // the browser tries again by itself, but not after an answer that is no stream (a proxy's 502)
+  es.onerror = () => { live = false; renderNav(); if (es.readyState === 2) setTimeout(() => { if (ES === es) { schedule(); connect(); } }, 3000); };
 }
 function notifyNew(before) {
   if (!store.get("notify", false) || !("Notification" in window) || Notification.permission !== "granted") return;
