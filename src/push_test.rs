@@ -185,3 +185,18 @@ fn an_edge_keeps_only_its_own_worktrees() {
     assert!(crate::intake::manifest(&engine, "m1", &json!({"wt": "m1:/r", "repo": "", "entries": []})).is_err(), "a worktree of no repository");
     drop(engine);
 }
+
+/// A machine says that its project has another id now, not that one it does not work in has.
+#[test]
+fn an_edge_renames_only_a_project_it_works_in() {
+    let dir = crate::scratch::dir("push-was");
+    let engine = Engine::open(&dir).unwrap();
+    let row = |path: &str, repo: &str, was: &str| json!({"type": "worktree_state", "wt": {"path": path, "repo": repo, "was": was, "name": "r", "branch": "main", "head": "", "subject": "", "dirty": [], "updated": 5}});
+    let push = |edge: &str, seq: u64, body: serde_json::Value| crate::intake::push(&engine, edge, &json!({"batches": [{"seq": seq, "actor": "git", "bodies": [body]}]})).unwrap();
+    let repo = |path: &str| engine.read(|s| s.worktrees[path].repo.clone());
+    push("m1", 1, row("m1:/shop", "shop~1", ""));
+    push("m2", 1, row("m2:/other", "other~2", "shop~1"));
+    assert_eq!((repo("m1:/shop"), repo("m2:/other")), ("shop~1".to_string(), "other~2".to_string()));
+    push("m1", 2, row("m1:/shop", "shop~9", "shop~1"));
+    assert_eq!((repo("m1:/shop"), engine.read(|s| s.renamed.len())), ("shop~9".to_string(), 1));
+}

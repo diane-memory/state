@@ -752,7 +752,8 @@ what happens on its machine.
   server MUST carry over what it holds under the old identifier (agents' and worktrees' `repo`, and every
   resource `file:<was>/…`: claims, tasks, decisions, memories, touches), so that a lock taken before binds
   after, and it keeps what it already had under the new one: of two claims that exclude each other the older
-  one there stays. `was` naming a project nobody works in changes nothing. The row in the state has no `was`.
+  one there stays. `was` naming a project nobody works in changes nothing, and the server MUST pass over one in which
+  nobody of that machine works. The row in the state has no `was`.
 
 ## 11. Guarantees
 
