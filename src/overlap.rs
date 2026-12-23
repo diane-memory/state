@@ -157,10 +157,8 @@ pub fn copies_line(s: &State, agent: &str, pull: bool, news: &[&Notification]) -
         f.0.extend(others.iter().map(|o| s.agent_label(o)));
         f.1 |= api;
     }
-    let mut said: Vec<String> = files.into_iter().map(|(res, (who, api))| format!("{} ({}{})", short(res), some(&who), if api { "; its API too" } else { "" })).collect();
-    let more = said.len().saturating_sub(10);
-    said.truncate(10);
-    let files = format!("{}{}", said.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() });
+    let said: Vec<String> = files.into_iter().map(|(res, (who, api))| format!("{} ({}{})", short(res), some(&who), if api { "; its API too" } else { "" })).collect();
+    let files = crate::replies::first(&said, 10, ", ");
     match pull {
         true => format!("Also changed in others' copies of {}, not pushed yet: {files}. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", agent_branch(s, agent).map(|b| name(&b, 100)).unwrap_or("your branch".into())),
         false => format!("Also changed on other branches: {files}. Changes to the same lines conflict in the merge."),

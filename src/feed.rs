@@ -15,7 +15,7 @@
 use crate::engine::{short, Engine};
 use crate::model::{now_ms, Body, Event, Ms, Seq, State};
 use crate::reactor::{because, clip, is_operator};
-use crate::replies::plural;
+use crate::replies::{first, plural};
 use crate::words::quote_to;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -357,14 +357,6 @@ fn add(names: &mut Vec<String>, name: String) {
     if !names.contains(&name) {
         names.push(name);
     }
-}
-
-/// "a, b, c and 2 more"
-fn first(items: &[String], max: usize, sep: &str) -> String {
-    if items.len() <= max {
-        return items.join(sep);
-    }
-    format!("{} and {} more", items[..max].join(sep), items.len() - max)
 }
 
 fn problem_kind(k: &str) -> &'static str {

@@ -42,10 +42,7 @@ pub(crate) fn conflict(key: String, kind: &str, severity: &str, title: String, d
 
 /// "A, B, C and 4 more": a list of agents that stays one short line however many there are.
 pub(crate) fn few(names: &[String]) -> String {
-    if names.len() <= 3 {
-        return names.join(", ");
-    }
-    format!("{} and {} more", names[..3].join(", "), names.len() - 3)
+    crate::replies::first(names, 3, ", ")
 }
 
 /// What to tell an agent whose branch no longer merges into its base.

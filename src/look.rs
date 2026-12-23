@@ -10,6 +10,7 @@ use crate::model::{now_ms, Agent, Ms, State};
 use crate::overlap::{carries, folder, unsettled};
 use crate::reactor::changers_on;
 use crate::remains::how_to_see;
+use crate::replies::first;
 use crate::words::{name, quote_to};
 use std::cmp::Reverse;
 
@@ -22,16 +23,9 @@ pub fn look(engine: &Engine, me: &str, about: &str) -> String {
     let found = match &files[..] {
         [one] => Some(file(engine, me, one)),
         [] => None,
-        several => Some(format!("Several files are called that: {}. Ask for one by its path.", some(several.iter().map(|f| path_of(f).to_string()).collect()))),
+        several => Some(format!("Several files are called that: {}. Ask for one by its path.", first(&several.iter().map(|f| path_of(f)).collect::<Vec<_>>(), ROWS, ", "))),
     };
     found.or_else(|| agents(engine, me, about)).unwrap_or_else(|| words(engine, me, about))
-}
-
-/// Up to `ROWS` of the lines and how many more there are.
-fn some(mut lines: Vec<String>) -> String {
-    let more = lines.len().saturating_sub(ROWS);
-    lines.truncate(ROWS);
-    if more > 0 { format!("{} and {more} more", lines.join(", ")) } else { lines.join(", ") }
 }
 
 fn here(s: &State, me: &str, res: &str) -> bool {
@@ -78,14 +72,14 @@ fn file(engine: &Engine, me: &str, res: &str) -> String {
             out.push("- no agent changed it that State knows of.".into());
         }
         let on: Vec<String> = changers_on(s, res, now - OVERLAP_WINDOW, now).into_iter().filter(|(a, _)| a != me && s.agents.get(a).is_some_and(|a| a.status != "ended")).map(|(a, how)| format!("{} ({how})", s.agent_label(&a))).collect();
-        out.push(if taken(s, res, now) && !on.is_empty() { format!("On it now: {}.", some(on)) } else { "Nobody else is on it now.".into() });
+        out.push(if taken(s, res, now) && !on.is_empty() { format!("On it now: {}.", first(&on, ROWS, ", ")) } else { "Nobody else is on it now.".into() });
         // (first those somebody works on: of a file that many use, they are what the asker is after)
         let list = |d: std::collections::BTreeSet<crate::index::Dependent>| {
             let quiet = |r: &String| !s.touches.get(r).is_some_and(|by| by.values().any(|t| t.last_write >= now - OVERLAP_WINDOW)) && !taken(s, r, now);
             let mut all: Vec<(bool, String)> = d.into_iter().map(|d| (quiet(&d.resource), short(&d.resource).to_string())).collect();
             all.sort();
             all.dedup();
-            some(all.into_iter().map(|(_, f)| f).collect())
+            first(&all.into_iter().map(|(_, f)| f).collect::<Vec<_>>(), ROWS, ", ")
         };
         for (what, which) in [("Built on it", idx.dependents(res)), ("It builds on", idx.dependencies(res))] {
             if !which.is_empty() {
@@ -141,12 +135,12 @@ fn agents(engine: &Engine, me: &str, about: &str) -> Option<String> {
             let mut files: Vec<(Ms, &String)> = s.touches.iter().filter_map(|(r, by)| by.get(&a.id).filter(|t| t.writes > 0).map(|t| (t.last_write, r))).collect();
             files.sort_by_key(|(t, _)| Reverse(*t));
             if !files.is_empty() {
-                out.push(format!("- changed {}", some(files.into_iter().map(|(_, r)| short(r).to_string()).collect())));
+                out.push(format!("- changed {}", first(&files.into_iter().map(|(_, r)| short(r)).collect::<Vec<_>>(), ROWS, ", ")));
             }
             out.extend(s.commits.iter().filter(|c| c.agent.as_ref() == Some(&a.id)).take(3).map(|c| format!("- committed {} {}, {}", c.sha.get(..9).unwrap_or(&c.sha), quote_to(&c.subject, WORDS), ago(now - c.ts))));
             let held: Vec<String> = s.claims.values().filter(|c| c.agent == a.id).map(|c| short(&c.resource).to_string()).collect();
             if !held.is_empty() {
-                out.push(format!("- holds {}", some(held)));
+                out.push(format!("- holds {}", first(&held, ROWS, ", ")));
             }
             out.join("\n")
         };

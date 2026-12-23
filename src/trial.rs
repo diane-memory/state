@@ -418,8 +418,7 @@ fn in_order(g: &Git, base: &Base, clean: &[Branch], met: &Met) -> Result<(Vec<Va
 
 fn some_files(f: &Value) -> String {
     let f: Vec<&str> = f.as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
-    let more = f.len().saturating_sub(3);
-    format!("{}{}", f[..f.len() - more].join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
+    crate::replies::first(&f, 3, ", ")
 }
 
 pub fn text(v: &Value) -> String {
