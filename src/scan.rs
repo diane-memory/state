@@ -120,8 +120,13 @@ pub fn scan_one(engine: &Engine, w: &mut WtScan) {
     if let Some(wt) = worktree_state(engine, &w.info, &look, &runs) {
         bodies.insert(0, Body::WorktreeState { wt });
     }
+    let changed = bodies.iter().any(|b| matches!(b, Body::ContractChanged { .. }));
     if !record(engine, &w.info, bodies, seen) {
         return;
+    }
+    // the row was read before what this scan found was logged: once more, or it seems to lag behind it
+    if changed {
+        engine.request_scan(&w.info.toplevel);
     }
     if !look.busy {
         w.head = look.head;
@@ -351,11 +356,16 @@ fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run]) ->
         was: String::new(),
     };
     let news = engine.read(|s| match s.worktrees.get(&wt.path) {
+    // (on an edge the cloud's clock dates the changes)
+    let ahead = engine.clock.load(Relaxed);
         None => true,
         Some(was) => {
             // while someone types, the line counts of the same files are news once in a while
             let typing = now - was.updated < LINES_EVERY && was.dirty.iter().map(|f| (&f.path, &f.status)).eq(wt.dirty.iter().map(|f| (&f.path, &f.status)));
-            was.dirty != wt.dirty && !typing || differs(was, &wt)
+            // what is said of a change goes by whether the row is younger than it
+            let since = |c: &ContractChange| c.ts > was.updated + ahead && c.worktree.as_deref() == Some(wt.path.as_str());
+            let found = s.contract_changes.values().chain(s.other_changes.values().flatten()).any(since);
+            was.dirty != wt.dirty && !typing || found || differs(was, &wt)
         }
     });
     news.then_some(wt)
