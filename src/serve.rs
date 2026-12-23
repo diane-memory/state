@@ -37,6 +37,8 @@ pub fn local(cfg: hub::Config) {
         start_background(&hub);
         let listener = listen(&addr).await;
         say_started(&hub, &addr, &dir);
+        // (once the port is ours: no other daemon is at these runs)
+        std::iter::once(&hub.local).chain(hub.spaces.iter().map(|s| &s.engine)).for_each(crate::wake::take_up);
         let until = stopped(hub.clone());
         answer_until(until, |stop| axum::serve(listener, api::router(hub)).with_graceful_shutdown(stop).into_future()).await;
     });

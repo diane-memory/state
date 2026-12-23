@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WakeRun {
     pub agent: String,
     pub by: String,
@@ -25,11 +25,58 @@ pub struct WakeRun {
     pub finished: Option<Ms>,
     #[serde(default)]
     pub report: String,
+    /// the CLI's process, and when that started: a daemon that starts again looks for it
+    #[serde(default)]
+    process: Option<(String, String)>,
 }
 
 #[derive(Default)]
 pub struct Wakes {
     pub runs: HashMap<String, WakeRun>,
+}
+
+/// The runs under way, in a file beside the log: a restart of the daemon must not lose them.
+const TABLE: &str = "wakes.json";
+
+/// Change an agent's run, and keep those under way.
+fn change(engine: &Engine, agent: &str, how: impl FnOnce(&mut WakeRun)) {
+    let mut w = engine.wakes.lock().unwrap();
+    w.runs.get_mut(agent).map(how);
+    let under_way: Vec<&WakeRun> = w.runs.values().filter(|r| r.status == "running").collect();
+    crate::callers::keep(&engine.dir.join(TABLE), &under_way);
+}
+
+/// Take up the runs an earlier daemon left under way: each gets its end in the log, when its CLI is
+/// done, or now if that went with the daemon.
+pub fn take_up(engine: &Arc<Engine>) {
+    let left: Vec<WakeRun> = std::fs::read(engine.dir.join(TABLE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    for run in left {
+        engine.wakes.lock().unwrap().runs.insert(run.agent.clone(), run.clone());
+        let e = engine.clone();
+        std::thread::spawn(move || {
+            let runs = || run.process.as_ref().is_some_and(|(process, born)| !crate::process::over(&[(process, born)])[0]);
+            let outlived = runs();
+            while runs() {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            // (how it ended, only the daemon that started it could have heard: its words say it)
+            let said = final_report(&std::fs::read_to_string(&run.log).unwrap_or_default());
+            let (phase, detail) = if outlived && !said.is_empty() { ("finished", "State restarted meanwhile") } else { ("failed", "State restarted, and it stopped") };
+            end(&e, &run.agent, &run.by, phase, detail, said);
+        });
+    }
+}
+
+/// The end of a run: on the agent's page, and in the log with the agent's own closing words, so
+/// everyone sees what came of the wake-up.
+fn end(engine: &Engine, agent: &str, by: &str, phase: &str, how: &str, report: String) {
+    let _ = engine.commit(agent, None, vec![Body::Wake { agent: agent.into(), by: by.into(), text: report.clone(), phase: phase.into(), detail: how.into() }]);
+    change(engine, agent, |r| {
+        r.status = phase.into();
+        r.how = how.into();
+        r.finished = Some(now_ms());
+        r.report = report;
+    });
 }
 
 /// Why a wake-up failed, from its event: how it was tried and what the CLI said. (Without a try the
@@ -184,8 +231,9 @@ pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Op
     let dir: PathBuf = engine.dir.join("wake");
     let _ = std::fs::create_dir_all(&dir);
     let log = dir.join(format!("{agent}-{}.log", now_ms()));
-    let run = WakeRun { agent: agent.into(), by: by.into(), text: text.clone(), how: String::new(), started: now_ms(), status: "running".into(), log: log.to_string_lossy().to_string(), finished: None, report: String::new() };
+    let run = WakeRun { agent: agent.into(), by: by.into(), text: text.clone(), how: String::new(), started: now_ms(), status: "running".into(), log: log.to_string_lossy().to_string(), finished: None, report: String::new(), process: None };
     engine.wakes.lock().unwrap().runs.insert(agent.to_string(), run);
+    change(engine, agent, |_| ());
     engine.commit(by, None, vec![Body::Wake { agent: agent.into(), by: by.into(), text: text.clone(), phase: "started".into(), detail: String::new() }])?;
     let e = engine.clone();
     let agent = agent.to_string();
@@ -214,7 +262,11 @@ pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Op
             }
             let t0 = std::time::Instant::now();
             let status = match cmd.spawn() {
-                Ok(mut child) => child.wait().await.ok(),
+                Ok(mut child) => {
+                    let pid = child.id().map(|p| p.to_string()).unwrap_or_default();
+                    change(&e, &agent, |r| r.process = crate::process::birth(&pid).map(|born| (pid, born)));
+                    child.wait().await.ok()
+                }
                 Err(_) => None,
             };
             ok = status.map(|s| s.success()).unwrap_or(false);
@@ -225,18 +277,7 @@ pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Op
         }
         let phase = if ok { "finished" } else { "failed" };
         let report = final_report(&std::fs::read_to_string(&log).unwrap_or_default());
-        {
-            let mut w = e.wakes.lock().unwrap();
-            if let Some(r) = w.runs.get_mut(&agent) {
-                r.status = phase.into();
-                r.how = how.clone();
-                r.finished = Some(now_ms());
-                r.report = report.clone();
-            }
-        }
-        let e2 = e.clone();
-        // the agent's own closing words go into the log, so everyone sees what came of the wake-up
-        let _ = tokio::task::spawn_blocking(move || e2.commit(&agent, None, vec![Body::Wake { agent: agent.clone(), by: by.clone(), text: report, phase: phase.into(), detail: how }])).await;
+        let _ = tokio::task::spawn_blocking(move || end(&e, &agent, &by, phase, &how, report)).await;
     });
     Ok(json!({"ok": true, "text": "Waking it up — this starts the agent again and spends tokens.", "log": log_path}))
 }

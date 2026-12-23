@@ -90,6 +90,7 @@ On a machine (local daemon or edge):
   operator.token  the human's key to this daemon (mode 0600): see Security
   processes.json  which process each session runs in
   wake/           what woken agents printed
+  wakes.json      which of them are at work
   daemon.log      what the daemon logs (with systemd: `journalctl --user -u state`)
   edge/<hash>/    one folder per connected workspace (hash of its URL)
                   holds the edge's replica data and outbox.db, the unsent-batches queue

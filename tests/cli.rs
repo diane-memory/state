@@ -561,8 +561,14 @@ fn a_wake_up_that_a_restart_cuts_off_has_an_end() {
     wait_for(|| h.read("asked").contains("woken"));
     h.run(&["down"]);
     assert_eq!(h.run(&["up", "--no-service"]).0, 0);
-    std::thread::sleep(std::time::Duration::from_secs(5));
-    let events: Value = serde_json::from_str(&h.run(&["rpc", "events", r#"{"limit": 50}"#]).1).unwrap();
-    let wakes: Vec<&str> = events.as_array().unwrap().iter().filter(|e| e["kind"] == "wake").map(|e| e["text"].as_str().unwrap()).collect();
-    assert_eq!(wakes.len(), 2, "started, and then? {wakes:?}");
+    let wakes = || {
+        let events: Value = serde_json::from_str(&h.run(&["rpc", "events", r#"{"limit": 50}"#]).1).unwrap();
+        events.as_array().unwrap().iter().filter(|e| e["kind"] == "wake").map(|e| e["text"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    wait_for(|| wakes().len() > 1);
+    // the CLI outlived the daemon that started it, and is heard to the end; its end is told once
+    assert!(wakes().len() == 2 && wakes()[0].contains("reported after waking up") && wakes()[0].contains("done"), "{:?}", wakes());
+    h.run(&["down"]);
+    assert_eq!(h.run(&["up", "--no-service"]).0, 0);
+    assert_eq!(wakes().len(), 2);
 }
