@@ -64,7 +64,7 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
             f.note_git(cwd, i);
         }
         if !session.starts_with("mcp") {
-            f.local_agents.lock().unwrap().insert((kind.to_string(), cwd.to_string()), id.clone());
+            f.local_agents.lock().unwrap().insert((kind.to_string(), cwd.to_string()), (id.clone(), engine.now()));
         }
     }
     let (known, status, seen) = engine.read(|st| match st.agents.get(&id) {

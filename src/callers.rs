@@ -293,11 +293,13 @@ impl Call<'_> {
         })
     }
 
-    /// On an edge: a session that started here and that the cloud has not sent back yet.
+    /// On an edge: a session that started here and that the cloud has not sent back yet. (One that
+    /// ended after its last step here has no more calls.)
     fn not_in_the_replica_yet(&self) -> Option<String> {
         let follower = self.engine.follower.lock().unwrap().clone()?;
         let id = follower.local_agents.lock().unwrap().get(&(self.kind.to_string(), self.cwd.clone())).cloned();
-        id.filter(|a| !self.others.contains(a))
+        let over = |a: &String, at: Ms| self.engine.read(|s| s.agents.get(a).is_some_and(|x| x.status == "ended" && x.last_seen >= at));
+        id.filter(|(a, at)| !self.others.contains(a) && !over(a, *at)).map(|(a, _)| a)
     }
 
     /// First contact over MCP before any hook: register a session keyed by the folder, or by the

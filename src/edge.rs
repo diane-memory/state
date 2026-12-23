@@ -165,8 +165,8 @@ pub struct Follower {
     /// overlays over the replica while it catches up with what this edge just sent
     recent_touch: Mutex<HashMap<(String, String), Ms>>,
     pub delivered: Mutex<HashSet<String>>,
-    /// (kind, cwd) → agent id this edge registered, until the replica has it
-    pub local_agents: Mutex<HashMap<(String, String), String>>,
+    /// (kind, cwd) → agent id this edge registered, until the replica has it, and when it last took a step
+    pub local_agents: Mutex<HashMap<(String, String), (String, Ms)>>,
     /// calls the cloud did not answer: (method and parameters) → (their `call_id`, when)
     unanswered: Mutex<HashMap<String, (String, Ms)>>,
     pub connected: AtomicBool,
