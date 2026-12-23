@@ -789,3 +789,27 @@ fn work_left_on_this_machine_is_told_to_who_takes_the_task() {
         }
     }
 }
+
+/// A full disk for a moment, on a machine without the server: what was done then is on disk once there
+/// is room again, so a restart does not lose it.
+#[test]
+fn a_step_the_disk_had_no_room_for_is_written_when_it_has() {
+    let d = tmp("full");
+    let f = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    f.attach_store(&d).unwrap();
+    let db = rusqlite::Connection::open(d.join("outbox.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let on_disk = || db.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap();
+    f.enqueue("a", None, step(1));
+    until("the first step to be on disk", || on_disk() == 1);
+    // (as SQLite answers when the disk is full)
+    db.execute_batch("CREATE TRIGGER full BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END").unwrap();
+    f.enqueue("a", None, step(2));
+    std::thread::sleep(Duration::from_millis(500));
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    f.enqueue("a", None, step(3));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(f.queued(), 3);
+    let again = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    assert_eq!(again.attach_store(&d), Ok(3), "steps that a restart still has");
+}
