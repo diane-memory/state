@@ -733,3 +733,22 @@ fn a_workspace_address_leads_to_its_server() {
 fn up_said(file: &Path) -> bool {
     std::fs::metadata(file).is_ok_and(|m| m.len() > 0)
 }
+
+/// The daemon of the login service is down (it crashed, the machine just started) and `state up` runs
+/// where the service manager cannot be reached (cron, sudo, ssh): the service is still there at the
+/// next login.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shell_without_the_session_keeps_the_login_service() {
+    let h = Home::new("nobus-down");
+    let unit = with_a_service_manager(&h);
+    assert_eq!(h.run(&["up"]).0, 0);
+    let was = h.read(unit);
+    assert!(Command::new("kill").arg(health(&h)["pid"].to_string()).status().unwrap().success());
+    wait_for(|| health(&h).is_null());
+    h.write("nobus", "");
+    let (rc, out, err) = h.run(&["up"]);
+    let _ = h.run(&["down"]);
+    std::fs::remove_file(h.dir.join("nobus")).unwrap();
+    assert!(h.read(unit) == was || out.contains("login service"), "the service is gone, and all that is said is ({rc}):\n{out}{err}");
+}
