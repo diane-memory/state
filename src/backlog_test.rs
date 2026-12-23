@@ -262,3 +262,23 @@ fn a_subagents_finished_task_does_not_silently_take_its_leads_lock() {
     let taken = rpc(&f, "claim.acquire", json!({"agent": codex, "resources": ["db:test"]}))["granted"] == json!(true);
     assert!(!taken || told, "codex has the database the lead still works on, and the lead was not told");
 }
+
+/// "Waits for a cancelled task" is over when the task no longer waits for it, or is itself done or
+/// cancelled. Until then whoever made the waiting task, which nobody holds yet, is told of it.
+#[test]
+fn a_task_that_waited_for_a_cancelled_one_can_be_settled() {
+    let f = fixture("cancelled");
+    let (claude, codex) = ids();
+    let made = |by: &str, title: &str, deps: &[&str]| rpc(&f, "task.create", json!({"agent": by, "title": title, "deps": deps}))["id"].as_str().unwrap().to_string();
+    let base = made(&claude, "base", &[]);
+    let (freed, dropped) = (made(&codex, "freed", &[&base]), made(&codex, "dropped", &[&base]));
+    rpc(&f, "task.update", json!({"agent": claude, "id": base, "status": "cancelled"}));
+    let told = f.engine.read(|s| s.pending_for(&codex).iter().any(|n| n.text.contains("cancelled")));
+    rpc(&f, "task.update", json!({"agent": codex, "id": freed, "deps": []}));
+    rpc(&f, "task.claim", json!({"agent": codex, "id": freed}));
+    rpc(&f, "task.update", json!({"agent": codex, "id": freed, "status": "done"}));
+    rpc(&f, "task.update", json!({"agent": codex, "id": dropped, "status": "cancelled"}));
+    f.engine.tick_at(now_ms() + 60_000);
+    let left: Vec<String> = crate::attention::queue(&f.engine).iter().filter(|x| x["kind"] == "Task waits for a cancelled task").map(|x| x["title"].to_string()).collect();
+    assert!(told && left.is_empty(), "codex, who made both, was told: {told}; still asked of the human: {left:?}");
+}
