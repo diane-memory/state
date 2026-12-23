@@ -789,3 +789,25 @@ fn work_left_on_this_machine_is_told_to_who_takes_the_task() {
         }
     }
 }
+
+/// "Release your claims (all, or the given resources)": the human's assistant that names nothing gives
+/// back what the human holds, on a connected machine too, and not what the agents of the whole team hold.
+#[test]
+fn the_humans_assistant_that_names_nothing_releases_only_its_own() {
+    use crate::mcp::{handle_message, Ctx};
+    let (url, c) = cloud("own-locks");
+    let (e, _) = edge(&url, &c, "laptop");
+    let local = Engine::open(&tmp("own-locks-local")).unwrap();
+    let shop = repo(tmp("own-locks-shop"));
+    for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
+        hook_of(e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "add a column"}));
+        let ana = crate::sessions::agent_id("claude", "ana");
+        crate::rpc::call(e, "claim.acquire", &json!({"agent": ana, "resources": ["migrations/1.sql"]})).unwrap();
+        until("the lock", || e.read(|s| !s.claims.is_empty()));
+        let ctx = Ctx { kind: "human".into(), cwd: shop.clone(), process: None, agent: None, operator: true, channel: false };
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "state_release", "arguments": {}}});
+        let said = handle_message(&msg, &ctx, &|m, p, _| crate::rpc::call(e, m, &p)).unwrap()["result"]["content"][0]["text"].to_string();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(e.read(|s| s.claims.values().any(|c| c.agent == ana)), "{where_}: ana's lock is gone: {said}");
+    }
+}
