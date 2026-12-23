@@ -264,7 +264,7 @@ fn a_method_written_as_an_arrow_has_its_parameters() {
 
 #[test]
 fn an_import_finds_every_kind_of_script() {
-    let cases = [("src/ui/Card/index.jsx", "../ui/Card"), ("src/app/types.d.ts", "./types"), ("src/app/x.mts", "./x.mjs"), ("src/app/x.tsx", "./x.jsx"), ("src/app/x.cjs", "./x.cjs"), ("src/app/x.jsx", "./x")];
+    let cases = [("src/ui/Card/index.jsx", "../ui/Card"), ("src/app/types.d.ts", "./types"), ("src/app/x.mts", "./x.mjs"), ("src/app/x.tsx", "./x.jsx"), ("src/app/x.cjs", "./x.cjs"), ("src/app/x.jsx", "./x"), ("src/app/x.ts", "./x.js"), ("src/app/x/index.ts", "./x")];
     let mut lost = vec![];
     for (i, (file, spec)) in cases.iter().enumerate() {
         let page = format!("import {{ load }} from '{spec}';\nload('a');\n");

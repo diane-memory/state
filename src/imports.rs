@@ -25,23 +25,13 @@ fn normalize_path(p: &str) -> String {
 }
 
 /// The first file a module path names: itself, with a TS/JS extension (`./db.js` also stands
-/// for `./db.ts`), or a folder's index file.
+/// for `./db.ts`, `./db.mjs` for `./db.mts`), or a folder's index file.
 fn probe_js(base: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
     let base = normalize_path(base);
-    let stripped = base.trim_end_matches(".js").to_string();
-    let candidates = [
-        base.clone(),
-        format!("{stripped}.ts"),
-        format!("{stripped}.tsx"),
-        format!("{base}.ts"),
-        format!("{base}.tsx"),
-        format!("{base}.js"),
-        format!("{base}.jsx"),
-        format!("{base}.mjs"),
-        format!("{base}/index.ts"),
-        format!("{base}/index.tsx"),
-        format!("{base}/index.js"),
-    ];
+    let written = [(".js", &["ts", "tsx"][..]), (".jsx", &["tsx"]), (".mjs", &["mts"]), (".cjs", &["cts"])];
+    let sources = written.iter().find_map(|(js, ts)| Some((base.strip_suffix(js)?, *ts))).into_iter().flat_map(|(stem, ts)| ts.iter().map(move |e| format!("{stem}.{e}")));
+    let with = |stem: String| ["ts", "tsx", "js", "jsx", "mjs", "d.ts"].map(|e| format!("{stem}.{e}"));
+    let candidates = std::iter::once(base.clone()).chain(sources).chain(with(base.clone())).chain(with(format!("{base}/index")));
     candidates.into_iter().find(|c| Path::new(c).extension().is_some() && exists(c))
 }
 
@@ -279,7 +269,8 @@ pub struct Configs {
     root: PathBuf,
     /// folder -> the nearest config above it, resolved
     tsconfigs: Mutex<HashMap<String, Option<Arc<TsPaths>>>>,
-    packages: OnceLock<HashMap<String, Package>>,
+    /// folder of a workspace's root -> its packages by name; None: no workspace begins there
+    packages: Mutex<HashMap<String, Option<Arc<HashMap<String, Package>>>>>,
     /// folder of a Rust file -> the crates code there can name -> the folder of their lib.rs
     crates: Mutex<HashMap<String, Arc<HashMap<String, String>>>>,
     /// (folder, first part of a module name) -> whether that folder holds such a module
@@ -288,7 +279,7 @@ pub struct Configs {
 
 impl Configs {
     pub fn new(root: &Path) -> Self {
-        Configs { root: root.to_path_buf(), tsconfigs: Mutex::new(HashMap::new()), packages: OnceLock::new(), crates: Mutex::new(HashMap::new()), py_modules: Mutex::new(HashMap::new()) }
+        Configs { root: root.to_path_buf(), tsconfigs: Mutex::new(HashMap::new()), packages: Mutex::new(HashMap::new()), crates: Mutex::new(HashMap::new()), py_modules: Mutex::new(HashMap::new()) }
     }
 
     /// The text of a repository file, if it is there and not huge.
@@ -312,7 +303,8 @@ impl Configs {
     }
 
     /// One config's `baseUrl` and `paths` over those of the configs it `extends` (relative ones,
-    /// a few levels deep).
+    /// a few levels deep). One that has none itself and only refers to others (as Vite writes it) has
+    /// those of the first that does.
     fn load_tsconfig(&self, rel: &str, depth: u8) -> Option<TsPaths> {
         let v = self.json(rel)?;
         let dir = parent_dir(rel).unwrap_or_default();
@@ -338,7 +330,12 @@ impl Configs {
         if let Some(map) = co["paths"].as_object() {
             let list = |t: &Value| t.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
             out.paths = map.iter().map(|(k, t)| (k.clone(), list(t))).collect();
-            out.paths_dir = dir;
+            out.paths_dir = dir.clone();
+        }
+        if out.base_url.is_none() && out.paths.is_empty() && depth < 8 {
+            let to = v["references"].as_array().into_iter().flatten().filter_map(|r| r["path"].as_str()).map(|p| normalize_path(&join_rel(&dir, p)));
+            let others = to.filter_map(|p| self.load_tsconfig(&if p.ends_with(".json") { p } else { join_rel(&p, "tsconfig.json") }, depth + 7));
+            out = others.into_iter().find(|t| t.base_url.is_some() || !t.paths.is_empty()).unwrap_or(out);
         }
         Some(out)
     }
@@ -404,34 +401,39 @@ impl Configs {
         out
     }
 
-    /// Workspace packages by name, from the root package.json `workspaces` (a list, or an object
-    /// with `packages`) and pnpm-workspace.yaml.
-    fn packages(&self) -> &HashMap<String, Package> {
-        self.packages.get_or_init(|| {
-            let mut globs: Vec<String> = Vec::new();
-            if let Some(v) = self.json("package.json") {
-                let ws = &v["workspaces"];
-                let list = ws.as_array().or_else(|| ws["packages"].as_array());
-                globs.extend(list.into_iter().flatten().filter_map(|g| g.as_str().map(String::from)));
+    /// The packages by name of the workspace whose root is the folder `root`: its package.json has
+    /// `workspaces` (a list, or an object with `packages`), or there is a pnpm-workspace.yaml.
+    fn packages(&self, root: &str) -> Option<Arc<HashMap<String, Package>>> {
+        if let Some(known) = self.packages.lock().unwrap().get(root) {
+            return known.clone();
+        }
+        let mut globs: Vec<String> = Vec::new();
+        if let Some(v) = self.json(&join_rel(root, "package.json")) {
+            let ws = &v["workspaces"];
+            let list = ws.as_array().or_else(|| ws["packages"].as_array());
+            globs.extend(list.into_iter().flatten().filter_map(|g| g.as_str().map(String::from)));
+        }
+        globs.extend(self.read(&join_rel(root, "pnpm-workspace.yaml")).map(|y| pnpm_packages(&y)).unwrap_or_default());
+        let mut out = HashMap::new();
+        for dir in globs.iter().filter(|g| !g.starts_with('!')).flat_map(|g| self.expand(&join_rel(root, g))) {
+            let Some(manifest) = self.json(&join_rel(&dir, "package.json")) else { continue };
+            if let Some(name) = manifest["name"].as_str().map(String::from) {
+                out.entry(name).or_insert(Package { dir, manifest });
             }
-            globs.extend(self.read("pnpm-workspace.yaml").map(|y| pnpm_packages(&y)).unwrap_or_default());
-            let mut out = HashMap::new();
-            for dir in globs.iter().flat_map(|g| self.expand(g)) {
-                let Some(manifest) = self.json(&join_rel(&dir, "package.json")) else { continue };
-                if let Some(name) = manifest["name"].as_str().map(String::from) {
-                    out.entry(name).or_insert(Package { dir, manifest });
-                }
-            }
-            out
-        })
+        }
+        let out = (!globs.is_empty()).then(|| Arc::new(out));
+        self.packages.lock().unwrap().insert(root.to_string(), out.clone());
+        out
     }
 
     /// `@acme/ui` → the package's entry (`exports["."]`, `module`, `main`, `types`, then
     /// src/index, index); `@acme/ui/button` → that file inside it (`exports`, then the folder,
     /// then its src/).
-    fn package_import(&self, spec: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
+    fn package_import(&self, dir: &str, spec: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
         let (name, sub) = split_package(spec)?;
-        let pkg = self.packages().get(name)?;
+        let above = std::iter::successors(Some(dir.to_string()), |d| parent_dir(d));
+        let packages = above.into_iter().filter_map(|root| self.packages(&root)).find(|p| p.contains_key(name))?;
+        let pkg = packages.get(name)?;
         let m = &pkg.manifest;
         let key = if sub.is_empty() { ".".to_string() } else { format!("./{sub}") };
         let mut targets = export_targets(&m["exports"], &key);
@@ -515,7 +517,7 @@ impl Configs {
     fn resolve(&self, from_rel: &str, spec: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
         let dir = parent_dir(from_rel).unwrap_or_default();
         let via_ts = self.tsconfig_for(&dir).and_then(|cfg| cfg.targets(spec).iter().find_map(|t| locate_js(t, exists)));
-        via_ts.or_else(|| self.package_import(spec, exists))
+        via_ts.or_else(|| self.package_import(&dir, spec, exists))
     }
 }
 
