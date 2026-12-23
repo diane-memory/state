@@ -113,7 +113,7 @@ pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &
 /// Those of them who change it or are about to. An agent reads a file before it plans to change it,
 /// and `link` names one link, of these two the read: whoever asks about changes would take it for a
 /// reader and keep silent.
-fn changers_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &'static str> {
+pub fn changers_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &'static str> {
     linked(s, res, since, now, false)
 }
 
@@ -178,7 +178,8 @@ fn audience(s: &State, idx: &Index, d: &Decision, now: Ms) -> BTreeSet<String> {
             around.insert(r.clone());
             for x in around {
                 // on the decided file itself anyone counts; around it, only those changing code
-                who.extend(agents_on(s, &x, now - OVERLAP_WINDOW, now).into_iter().filter(|(_, how)| x == *r || *how != "read").map(|(a, _)| a));
+                let on = if x == *r { agents_on } else { changers_on };
+                who.extend(on(s, &x, now - OVERLAP_WINDOW, now).into_keys());
             }
         }
     }

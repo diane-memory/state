@@ -8,7 +8,7 @@ use crate::handover::ago;
 use crate::index::{path_of, same_repo};
 use crate::model::{now_ms, Agent, Ms, State};
 use crate::overlap::{carries, folder, unsettled};
-use crate::reactor::agents_on;
+use crate::reactor::changers_on;
 use crate::remains::how_to_see;
 use crate::words::{name, quote_to};
 use std::cmp::Reverse;
@@ -77,7 +77,7 @@ fn file(engine: &Engine, me: &str, res: &str) -> String {
         if by.is_empty() {
             out.push("- no agent changed it that State knows of.".into());
         }
-        let on: Vec<String> = agents_on(s, res, now - OVERLAP_WINDOW, now).into_iter().filter(|(a, how)| *how != "read" && a != me && s.agents.get(a).is_some_and(|a| a.status != "ended")).map(|(a, how)| format!("{} ({how})", s.agent_label(&a))).collect();
+        let on: Vec<String> = changers_on(s, res, now - OVERLAP_WINDOW, now).into_iter().filter(|(a, _)| a != me && s.agents.get(a).is_some_and(|a| a.status != "ended")).map(|(a, how)| format!("{} ({how})", s.agent_label(&a))).collect();
         out.push(if taken(s, res, now) && !on.is_empty() { format!("On it now: {}.", some(on)) } else { "Nobody else is on it now.".into() });
         // (first those somebody works on: of a file that many use, they are what the asker is after)
         let list = |d: std::collections::BTreeSet<crate::index::Dependent>| {

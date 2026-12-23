@@ -8,7 +8,7 @@ use crate::engine::{short, OVERLAP_WINDOW};
 use crate::index::{file_res, path_of, Index};
 use crate::model::{patterns_overlap, Body, CommitRec, Ms, Notification, State};
 use crate::overlap::folder;
-use crate::reactor::{agents_on, few, live, notify};
+use crate::reactor::{changers_on, few, live, notify};
 use crate::remains::how_to_see;
 use crate::words::name;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,7 +78,7 @@ const OVER: &str = "Its session is over: nobody will change it there.";
 
 /// Somebody at work changes the file, holds it or plans to change it.
 pub fn taken(s: &State, res: &str, now: Ms) -> bool {
-    agents_on(s, res, now - OVERLAP_WINDOW, now).iter().any(|(a, how)| *how != "read" && live(s, a))
+    changers_on(s, res, now - OVERLAP_WINDOW, now).keys().any(|a| live(s, a))
 }
 
 /// The commits of agents that are on their branches only.

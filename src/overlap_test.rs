@@ -730,6 +730,33 @@ fn an_agent_can_look_at_a_file_an_agent_a_branch_or_words() {
     assert!(look("ben", "src/list.js").len() < 600, "{}", look("ben", "src/list.js").len());
 }
 
+/// Agents read a file before they announce that they change it: they are on it, not its readers.
+#[test]
+fn who_read_a_file_and_plans_to_change_it_is_on_it() {
+    let s = neighbours("read-then-plan");
+    let id = |sid: &str| crate::sessions::agent_id("codex", sid);
+    let look = || crate::rpc::call(&s.engine, "state.overview", &json!({"agent": id("ben"), "about": "src/list.js"})).unwrap()["text"].as_str().unwrap().to_string();
+    s.reads("ana", "w1", "src/list.js");
+    assert!(look().contains("Nobody else is on it now."), "{}", look());
+    crate::rpc::call(&s.engine, "intent.set", &json!({"agent": id("ana"), "text": "sort the list", "resources": ["src/list.js"]})).unwrap();
+    assert!(look().contains("On it now: codex · w1 (plans to change)."), "{}", look());
+    // it reads the file again while it works
+    s.reads("ana", "w1", "src/list.js");
+    assert!(look().contains("On it now: codex · w1 (plans to change)."), "{}", look());
+}
+
+/// A decision about a file concerns who is about to change what is built on it, though it read that first.
+#[test]
+fn a_decision_reaches_who_read_and_plans_to_change_what_builds_on_its_file() {
+    let s = neighbours("decided-under-a-plan");
+    let id = |sid: &str| crate::sessions::agent_id("codex", sid);
+    s.reads("ana", "w1", "src/app.js");
+    crate::rpc::call(&s.engine, "intent.set", &json!({"agent": id("ana"), "text": "show the list", "resources": ["src/app.js"]})).unwrap();
+    crate::rpc::call(&s.engine, "decision.record", &json!({"agent": id("ben"), "title": "Lists are sorted by name", "rationale": "easy to find", "scope": ["src/list.js"]})).unwrap();
+    let heard = s.engine.read(|st| st.notifications.values().any(|n| n.agent == id("ana") && n.text.contains("Lists are sorted by name")));
+    assert!(heard, "the decision is not told");
+}
+
 /// Another project in the same workspace is none of its business.
 #[test]
 fn an_agent_looks_at_its_own_project_only() {
