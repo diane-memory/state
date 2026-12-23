@@ -403,12 +403,13 @@ fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: 
 /// copy is not known.
 fn view_of(s: &State, idx: &Index, res: &str, agent: &str) -> Option<BTreeSet<String>> {
     let wt = s.agents.get(agent)?.worktree.clone()?;
-    if let Some(f) = s.files.get(res).and_then(|m| m.get(&wt)) {
-        if !f.exports.is_empty() {
-            return Some(f.exports.iter().cloned().collect());
-        }
+    let indexed = idx.get(res, &wt);
+    // (not as an older State wrote it down)
+    let as_now = |f: &&crate::model::FileVer| !f.exports.is_empty() && indexed.is_none_or(|i| crate::analyze::comparable(&f.contract, &i.contract));
+    if let Some(f) = s.files.get(res).and_then(|m| m.get(&wt)).filter(as_now) {
+        return Some(f.exports.iter().cloned().collect());
     }
-    idx.get(res, &wt).map(|f| f.exports.clone()).or_else(|| idx.scanned.contains(&wt).then(BTreeSet::new))
+    indexed.map(|f| f.exports.clone()).or_else(|| idx.scanned.contains(&wt).then(BTreeSet::new))
 }
 
 /// What of the change `recipient` does not have (`ContractChange::news`), as (removed, added).

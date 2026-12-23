@@ -516,3 +516,40 @@ fn a_schema_with_a_check_is_its_fields() {
     assert_eq!((told("check-1", &form("", "value")), told("check-2", &form("\n    age: z.number().optional(),", "v"))), (0, 0), "another comment and check, an optional field");
     assert_eq!(told("check-3", &form("", "v").replace("name:", "title:")), 1, "a field that went");
 }
+
+/// The log of an older State has surfaces in its form, which cannot be compared with today's. A break in a
+/// file that an agent edited before the upgrade is told all the same, against what the file was at the
+/// start; and an edit that changes no API is no news.
+#[test]
+fn after_an_upgrade_a_change_is_measured_by_what_was_there() {
+    let user = |arg: &str| format!("import {{ make }} from './make';\nexport const {{ load }} = make({arg});\nexport function save({arg}: string) {{}}\n");
+    let page = "import { save, load } from './user';\nsave('a');\nload();\n";
+    let told = |name: &str, edits: &[&str], at: &str| {
+        let f = project(name, &[("src/make.ts", "export const make = (a: string) => ({ load() {} });\n"), ("src/user.ts", &user("id")), ("src/page.ts", page)]);
+        let wt = if at == "user" { f.a.clone() } else { f.u.clone() };
+        if at == "far" {
+            put(&f.u, "src/user.ts", &user("id"));
+            put(&f.u, "src/page.ts", page);
+            commit(&f.u);
+        }
+        write(&f, at, &wt, "src/page.ts", &format!("{page}\n"));
+        // what the older State wrote down when the two edited the file
+        for (sid, wt) in [("author", &f.a), (at, &wt)] {
+            let agent = crate::sessions::agent_id("claude", sid);
+            let resource = f.engine.read(|s| s.touches.keys().find(|r| r.ends_with("/src/page.ts")).unwrap().replace("page.ts", "user.ts"));
+            let file = crate::model::FileVer { hash: crate::index::hash_hex(user("id").as_bytes()), contract: Some("t2:0123456789ab".into()), exports: vec!["export const { load } = make(id)".into(), "export function save(id: string)".into()] };
+            let top = f.engine.read(|s| s.agents[&agent].worktree.clone());
+            f.engine.commit(&agent, None, vec![crate::model::Body::Touched { agent: agent.clone(), resource, action: "write".into(), worktree: top.or(Some(wt.clone())), file: Some(file), via: "hook".into() }]).unwrap();
+        }
+        edits.iter().for_each(|text| write(&f, "author", &f.a, "src/user.ts", text));
+        asked(&f, at)
+    };
+    let (same, broken) = (format!("{}// a word more\n", user("id")), user("id").replace("{ load }", "{ get }").replace("save(id: string)", "save(id: string, org: string)"));
+    for at in ["user", "far"] {
+        assert_eq!(told(&format!("upgrade-1-{at}"), &[&same], at), Vec::<String>::new());
+        for (n, edits) in [vec![broken.as_str()], vec![&same, &broken]].iter().enumerate() {
+            let news = told(&format!("upgrade-2-{n}-{at}"), edits, at);
+            assert!(matches!(&news[..], [one] if one.contains("save") && one.contains("load")), "{at}, edit {n}: {news:?}");
+        }
+    }
+}

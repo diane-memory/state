@@ -319,7 +319,8 @@ fn link_again(engine: &Engine, info: &GitInfo, res: &str, came: bool) {
     }
 }
 
-/// What a file was before: as the log last recorded it for this worktree, else as the index had it.
+/// What a file was before: as the log last recorded it for this worktree, else as the index had it. Also
+/// where an older State recorded it, in a form that today's cannot be held against.
 struct Before {
     hash: Option<String>,
     contract: Option<String>,
@@ -329,7 +330,8 @@ struct Before {
 impl Before {
     fn of(logged: Option<&FileVer>, indexed: Option<&FileInfo>) -> Before {
         let hash = logged.map(|b| &b.hash).or(indexed.map(|o| &o.hash)).cloned();
-        let (contract, exports) = match (logged.filter(|b| b.contract.is_some() || !b.exports.is_empty()), indexed) {
+        let older = |b: &FileVer| indexed.is_some_and(|o| !comparable(&b.contract, &o.contract));
+        let (contract, exports) = match (logged.filter(|b| (b.contract.is_some() || !b.exports.is_empty()) && !older(b)), indexed) {
             (Some(b), _) => (b.contract.clone(), b.exports.iter().cloned().collect()),
             (None, Some(o)) => (o.contract.clone(), o.exports.clone()),
             (None, None) => (None, BTreeSet::new()),
