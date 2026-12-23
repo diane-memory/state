@@ -300,3 +300,19 @@ fn a_task_that_waited_for_a_cancelled_one_can_be_settled() {
     let left: Vec<String> = crate::attention::queue(&f.engine).iter().filter(|x| x["kind"] == "Task waits for a cancelled task").map(|x| x["title"].to_string()).collect();
     assert!(told && left.is_empty(), "codex, who made both, was told: {told}; still asked of the human: {left:?}");
 }
+
+/// A cancelled task that is put back is waited for as before: nothing is asked of the human any more.
+#[test]
+fn a_task_waits_as_before_when_the_cancelled_one_is_put_back() {
+    let f = fixture("put-back");
+    let (claude, _) = ids();
+    let base = new(&f, "base", &[]);
+    let after = new(&f, "after", &[&base]);
+    let problems = || crate::attention::queue(&f.engine).iter().filter(|x| x["kind"] == "Task waits for a cancelled task").count();
+    rpc(&f, "task.update", json!({"kind": "human", "id": base, "status": "cancelled"}));
+    assert_eq!(problems(), 1);
+    rpc(&f, "task.update", json!({"kind": "human", "id": base, "status": "open"}));
+    rpc(&f, "task.claim", json!({"agent": claude, "id": base}));
+    f.engine.tick_at(now_ms() + 60_000);
+    assert_eq!((problems(), task(&f, &after).status.as_str()), (0, "blocked"));
+}
