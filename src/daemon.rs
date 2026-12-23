@@ -205,7 +205,7 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
     env.extend(own_dir().map(|d| ("STATE_DIR", d)));
     let was_service = now.as_ref().is_some_and(|h| h.started_by() == "service");
     if let Some(f) = service_file().filter(|_| service) {
-        let started = if cfg!(target_os = "macos") { launchd(&f, &env, &log, now.is_some(), restart).map(Some) } else { systemd(&f, &env, was_service, restart) };
+        let started = if cfg!(target_os = "macos") { launchd(&f, &env, &log, now.is_some(), restart).map(Some) } else { systemd(&f, &env, now.as_ref().map(|h| h.started_by()), restart) };
         if let Some(said) = started? {
             return wait(None, &log, said);
         }
@@ -291,9 +291,8 @@ fn boot_out() {
     }
 }
 
-/// Linux. `Ok(None)`: no service manager here for a user. `as_service`: the daemon that runs is the
-/// service.
-fn systemd(f: &Path, env: &[(&str, String)], as_service: bool, restart: bool) -> Result<Option<&'static str>, String> {
+/// Linux. `Ok(None)`: no service manager here for a user. `running`: who started the daemon that runs.
+fn systemd(f: &Path, env: &[(&str, String)], running: Option<&str>, restart: bool) -> Result<Option<&'static str>, String> {
     const SAID: &str = "runs in the background and starts at login (systemd)";
     let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
     let vars: String = env.iter().map(|(k, v)| format!("Environment={}\n", q(&format!("{k}={v}")))).collect();
@@ -308,9 +307,15 @@ fn systemd(f: &Path, env: &[(&str, String)], as_service: bool, restart: bool) ->
             return Ok(Some(SAID));
         }
         ctl(&["disable", "state.service"]);
-    } else if let Some(was) = was.filter(|_| as_service) {
+    } else if let Some(was) = was {
+        // it is there again at the next login
         let _ = std::fs::write(f, was);
-        return if restart { Err(OUT_OF_REACH.into()) } else { Ok(Some(SAID)) };
+        return match running {
+            Some("service") if !restart => Ok(Some(SAID)),
+            Some("service") => Err(OUT_OF_REACH.into()),
+            Some(_) => Ok(None),
+            None => Err("it is set up as a login service, which this shell cannot reach: run `state up` in your own login session, or `state up --no-service` here for a plain background process".into()),
+        };
     }
     let _ = std::fs::remove_file(f);
     Ok(None)
