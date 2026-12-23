@@ -112,6 +112,10 @@ resolves paths). A claim by the operator identity (`by`, or the caller as operat
 
 - **[M-FREEZE-1]** A freeze binds every resource it covers, code files included ([RES-4]): other
   agents' claims on them are refused and their edits are refused ([LOCK-6]).
+- **[M-FREEZE-2]** Without `as`, and with no `cwd` in a repository, a path that is no id is of the
+  one repository the server knows with such a file. When there is none or are several, and the
+  server knows more than one repository, it MUST refuse and append nothing: a freeze of the wrong
+  file leaves the right one open.
 
 ## 3. Tasks
 

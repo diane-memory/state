@@ -30,8 +30,15 @@ const SCENES = {
   async freeze(get) {
     const d = open(get); await until(() => d.run("S"));
     d.run(`PROJ = projects().find(p => p.startsWith("blog"))`);
-    d.run(`freeze("server/post.ts")`); await sleep(500);
-    return {claims: d.run("S.claims.map(c => c.resource)"), toast: d.el("toast").textContent};
+    d.run(`freeze("server/post.ts")`); await until(() => d.el("toast").textContent);
+    return {toast: d.el("toast").textContent};
+  },
+  // the same with all projects on the page: what the palette offers, and the choice of one
+  async freeze_of_all(get) {
+    const d = open(get); await until(() => d.run("S"));
+    const offers = d.run(`PROJ = ""; paletteItems("freeze server/post.ts").map(x => x.label)`);
+    d.run(`paletteItems("freeze server/post.ts").find(x => x.label.includes("blog")).run()`); await until(() => d.el("toast").textContent);
+    return {offers, toast: d.el("toast").textContent};
   },
   // the daemon restarts (or the network is away) while something happens, and comes back
   async reconnect(get) {

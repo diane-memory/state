@@ -1433,20 +1433,24 @@ function presets(kind) {
 
 // ------------------------------------------------------------------ ⌘K palette
 let palSel = 0, palItems = [];
-function freeze(f) {
-  const reason = prompt(`Freeze ${f}? Agents with hooks will not be able to edit it. Why?`, "under review");
+// a path is one of the project the page shows; with all of them on the page the palette asks which
+const inProject = (f, proj) => !proj || f.startsWith("/") || f.includes(":") ? f : `file:${proj}/${f.replace(/^\.\//, "")}`;
+const freezeIn = () => PROJ || projects().length < 2 ? [PROJ || projects()[0] || ""] : projects();
+function freeze(f, proj = freezeIn()[0]) {
+  const where = projects().length > 1 && inProject(f, proj) !== f ? ` in ${pname(proj)}` : "";
+  const reason = prompt(`Freeze ${f}${where}? Agents with hooks will not be able to edit it. Why?`, "under review");
   if (reason === null) return;
-  const anyAgent = (S.agents.find(a => a.status !== "ended") || {}).id;
-  doAct("lock.freeze", {by: "human", resources: [f], as: anyAgent, reason}, "Frozen");
+  doAct("lock.freeze", {by: "human", resources: [inProject(f, proj)], reason}, "Frozen" + where);
 }
 function paletteItems(q) {
   const raw = q; q = q.trim().toLowerCase();
   const out = [];
   for (const p of projects().length > 1 ? ["", ...projects()] : []) { const n = p ? pname(p) : "All projects"; if (p !== PROJ && q && (n.toLowerCase().includes(q) || "project".startsWith(q) || "switch".startsWith(q))) out.push({k: "Project", label: "Switch to " + n, run: () => { PROJ = p; store.set("project", p); render(); }}); }
-  const files = new Set();
+  const files = new Set(), homes = {}; // file -> the projects it is known in
+  const known = (f, repo) => { files.add(f); if (repo) (homes[f] = homes[f] || new Set()).add(repo); };
   for (const f of S.impact.files || []) files.add(f.res);
-  for (const a of S.agents) for (const f of a.editing || []) files.add(f);
-  for (const c of S.claims) files.add(short(c.resource));
+  for (const a of S.agents) for (const f of a.editing || []) known(f, a.repo);
+  for (const c of S.claims) known(short(c.resource), (String(c.resource).match(/^file:([^/]+)\//) || [])[1]);
   if (raw.toLowerCase().startsWith("pause")) {
     const n = q.slice(5).trim();
     for (const a of S.agents.filter(a => a.status !== "ended" && !a.paused && who(a.id).toLowerCase().includes(n))) out.push({k: "Pause", label: who(a.id), run: () => { go("agent", a.id); setTimeout(() => ask("agent", "Why pause it? It will see this.", "Pause", t => doAct("agent.control", {id: a.id, paused: true, reason: t}, "Paused")), 120); }});
@@ -1454,8 +1458,9 @@ function paletteItems(q) {
   }
   if (raw.toLowerCase().startsWith("freeze")) {
     const n = raw.slice(6).trim();
-    if (n) out.push({k: "Freeze", label: n, run: () => freeze(n)});
-    for (const f of [...files].filter(f => f.toLowerCase().includes(n.toLowerCase()) && f !== n).slice(0, 8)) out.push({k: "Freeze", label: f, run: () => freeze(f)});
+    const add = f => { for (const p of freezeIn().filter((p, i, all) => all.length < 2 || !homes[f] || homes[f].has(p))) out.push({k: "Freeze", label: f + (freezeIn().length > 1 ? ` in ${pname(p)}` : ""), run: () => freeze(f, p)}); };
+    if (n) add(n);
+    for (const f of [...files].filter(f => f.toLowerCase().includes(n.toLowerCase()) && f !== n).slice(0, 8)) add(f);
     return out;
   }
   const m = s => !q || s.toLowerCase().includes(q);
@@ -1604,9 +1609,12 @@ function webmcpTools() {
        const r = action === "wake" ? await rpc("agent.wake", {by: "human", id: a.id, text: text || "Continue where you left off."}) : await rpc("agent.control", {by: "human", id: a.id, paused: action === "pause", reason: text});
        said(`${action} ${who(a.id)}`); schedule(); return textOut((r && r.text) || "Done."); }},
     {name: "freeze_files", title: "Freeze files", annotations: {...ACTS, destructiveHint: true},
-     description: "Freeze files or folders (trailing *) so no agent edits them, for 4 hours or until unlocked. Only when the human asked.",
-     inputSchema: {type: "object", properties: {paths: {type: "array", items: {type: "string"}}, reason: {type: "string"}}, required: ["paths", "reason"]},
-     execute: async ({paths, reason}) => { await whenLoaded(); const r = await rpc("lock.freeze", {by: "human", resources: paths, reason}); await navigate("#work"); said("froze " + paths.join(", ")); return textOut(r.granted === false ? "Some paths are locked by an agent: " + JSON.stringify(r.denied) : "Frozen."); }},
+     description: "Freeze files or folders (trailing *) so no agent edits them, for 4 hours or until unlocked. The paths are of the project the page shows, unless one is named. Only when the human asked.",
+     inputSchema: {type: "object", properties: {paths: {type: "array", items: {type: "string"}}, project: {type: "string", description: "the project's name, when the page shows all of them"}, reason: {type: "string"}}, required: ["paths", "reason"]},
+     execute: async ({paths, project, reason}) => { await whenLoaded();
+       const of = project ? projects().filter(p => p === project || pname(p) === project) : freezeIn();
+       if (project ? of.length !== 1 : of.length > 1) return textOut(`Which project? ${projects().join(", ")}. Nothing was frozen.`);
+       const r = await rpc("lock.freeze", {by: "human", resources: paths.map(f => inProject(f, of[0])), reason}); await navigate("#work"); said("froze " + paths.join(", ")); return textOut(r.granted === false ? "Some paths are locked by an agent: " + JSON.stringify(r.denied) : "Frozen."); }},
   ];
 }
 async function registerWebMCP() {

@@ -9,12 +9,12 @@ use crate::claims;
 use crate::engine::Engine;
 use crate::history;
 use crate::hooks;
-use crate::index::Dependent;
+use crate::index::{file_res, Dependent};
 use crate::knowledge;
 use crate::model::*;
 use crate::params::{a_word, about, list, names_only, one_of, ps, req, res_list, resolve_res, R};
 use crate::reactor::is_operator;
-use crate::replies::{arr, str};
+use crate::replies::{arr, first, str};
 use crate::view;
 use crate::words::{line, quote, quote_to, MESSAGE};
 use serde_json::{json, Value};
@@ -515,12 +515,45 @@ fn freeze(engine: &Arc<Engine>, p: &Value) -> R {
     q["agent"] = json!(by);
     q["mode"] = json!("exclusive");
     q["force"] = json!(true);
-    if let Some(a) = ps(p, "as") {
+    if let Some(me) = ps(p, "as").and_then(|a| resolve_agents(engine, a).into_iter().next()) {
         // resolve paths against an agent's worktree when given
-        let me = resolve_agents(engine, a).into_iter().next().unwrap_or_default();
         q["resources"] = json!(res_list(engine, &me, p, "resources"));
+    } else if ps(p, "cwd").and_then(|c| engine.git_info(c)).is_none() {
+        q["resources"] = json!(list(p, "resources").iter().map(|r| in_its_project(engine, r)).collect::<Result<Vec<_>, _>>()?);
     }
     claims::acquire(engine, &q)
+}
+
+/// A path to freeze, from somebody who stands in no project: the project that has it. One that
+/// several could mean is asked about: a freeze in the wrong project leaves the right one open.
+fn in_its_project(engine: &Engine, r: &str) -> Result<String, String> {
+    let rel = r.trim_start_matches("./");
+    if r.contains(':') || r.starts_with('/') {
+        return Ok(r.to_string());
+    }
+    let path = rel.trim_end_matches('*');
+    let is_it = |p: &str| if rel.ends_with('*') { p.starts_with(path) } else { p.strip_prefix(path).is_some_and(|x| x.is_empty() || x.starts_with('/')) };
+    let mut files: Vec<String> = engine.index.read().unwrap().files.keys().cloned().collect();
+    let mut known: BTreeSet<String> = engine.read(|s| {
+        files.extend(s.touches.keys().chain(s.files.keys()).cloned());
+        s.worktrees.values().map(|w| w.repo.clone()).chain(s.agents.values().filter_map(|a| a.repo.clone())).filter(|r| !r.is_empty()).collect()
+    });
+    let mut having = BTreeSet::new();
+    for (repo, p) in files.iter().filter_map(|f| f.strip_prefix("file:")?.split_once('/')) {
+        known.insert(repo.to_string());
+        if is_it(p) {
+            having.insert(repo.to_string());
+        }
+    }
+    let could = if having.is_empty() { &known } else { &having };
+    match could.iter().collect::<Vec<_>>()[..] {
+        [] => Ok(r.to_string()),
+        [one] => Ok(file_res(one, rel)),
+        ref several => {
+            let names: Vec<String> = several.iter().map(|repo| file_res(repo, rel)).collect();
+            Err(format!("{} could be in several projects, so nothing was frozen: name it as {}", crate::words::name(r, 200), first(&names, 4, " or ")))
+        }
+    }
 }
 
 fn link(engine: &Engine, p: &Value, removed: bool) -> R {

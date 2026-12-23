@@ -771,6 +771,26 @@ def a_binding_claim_refuses_edits(srv):
         repo.close()
 
 
+@check("M-FREEZE-2", profiles=("local",), needs=("shared_fs",))
+def a_freeze_is_never_put_into_one_of_several_repositories(srv):
+    one = Repo(srv, ["a"], {"only/here.ts": "export const a = 1;\n"})
+    two = Repo(srv, ["b"])
+    try:
+        op = Operator(srv)
+        before = srv.version()
+        for path in ["server/auth.ts", "server/*", srv.uniq("nowhere") + ".ts"]:
+            r = srv.rpc("lock.freeze", {"resources": [path], "reason": "conformance"}, op)
+            expect(r.json.get("ok") is False, f"a freeze of {path}, which several repositories could mean: {r!r}")
+        claimed = [e for e in srv.events_since(before) if e["body"]["type"] == "claim_acquired"]
+        expect(not claimed, f"a refused freeze locked something: {claimed}")
+        srv.ok("lock.freeze", {"resources": ["only/here.ts"], "reason": "conformance"}, op)
+        r = one.agent("claude", "a").hook("PreToolUse", tool_name="Edit", tool_input={"file_path": one.path("a", "only/here.ts")})
+        expect(denied(r), f"the one file of that name was not frozen: {r!r}")
+    finally:
+        one.close()
+        two.close()
+
+
 @check("HOOK-1")
 def foreign_kinds_are_allowed_by_default(srv):
     tok = srv.token("machine", "agent")[0] if srv.profile == "cloud" else None

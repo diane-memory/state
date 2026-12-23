@@ -1,8 +1,9 @@
 //! The dashboard's script against a real daemon, run by node (`tests/dashboard.js` stands in for the
-//! browser). Without node there is nothing to run it with, and these tests pass.
+//! browser). Without node there is nothing to run it with: these tests say that they were skipped, and fail in CI.
 #![cfg(unix)]
 
 use serde_json::{json, Value};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -59,28 +60,65 @@ impl Daemon {
         std::fs::read_to_string(self.dir.join(".state/operator.token")).unwrap().trim().to_string()
     }
 
-    fn rpc(&self, method: &str, params: Value) -> Value {
+    fn answer(&self, method: &str, params: Value) -> Value {
         let r = ureq::post(&format!("http://127.0.0.1:{}/v1/rpc", self.port)).set("X-State", "1").set("X-State-Operator", &self.key()).send_json(json!({"method": method, "params": params}));
-        r.unwrap().into_json::<Value>().unwrap()["result"].clone()
+        match r {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r.into_json().unwrap(),
+            Err(e) => panic!("{method}: {e}"),
+        }
     }
 
-    /// What the page shows or does in a scene of `dashboard.js`; None without node.
+    fn rpc(&self, method: &str, params: Value) -> Value {
+        self.answer(method, params)["result"].clone()
+    }
+
+    /// What the page shows or does in a scene of `dashboard.js`; None without node, and then it says so
+    /// (past cargo, which shows nothing of a test that passes). CI has node: there it is a failure.
     fn page(&self, scene: &str) -> Option<Value> {
         let js = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/dashboard.js");
-        let o = Command::new("node").arg(js).args([scene, &format!("http://127.0.0.1:{}", self.port), &self.key()]).output().ok()?;
+        let o = match Command::new("node").arg(js).args([scene, &format!("http://127.0.0.1:{}", self.port), &self.key()]).output() {
+            Ok(o) => o,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "no node to run the dashboard with: {e}");
+                let _ = writeln!(std::io::stderr(), "SKIPPED: the dashboard's scene '{scene}' needs node ({e})");
+                return None;
+            }
+        };
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         Some(serde_json::from_slice(&o.stdout).unwrap())
     }
 }
 
-/// "Freeze a file…" while the page shows one project is about that project.
+/// "Freeze a file…" while the page shows one project is about that project; while it shows all of
+/// them, the palette asks which.
 #[test]
 fn a_freeze_from_the_page_is_of_the_project_it_shows() {
-    let d = Daemon::new("freeze");
-    let Some(page) = d.page("freeze") else { return };
-    assert_eq!(page["toast"], "Frozen");
-    let edit = d.hook("claude", "s-blog", "blog", json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": d.dir.join("blog/server/post.ts")}}));
-    assert!(edit.contains("\"deny\""), "the page shows the blog and said Frozen; frozen is {}, and the blog's file can be edited", page["claims"]);
+    for scene in ["freeze", "freeze_of_all"] {
+        let d = Daemon::new(scene);
+        let Some(page) = d.page(scene) else { return };
+        assert_eq!(page["toast"], "Frozen in blog", "{page}");
+        let edit = d.hook("claude", "s-blog", "blog", json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": d.dir.join("blog/server/post.ts")}}));
+        assert!(edit.contains("\"deny\""), "the page said {}, and the blog's file can be edited; frozen: {}", page["toast"], d.rpc("state.snapshot", json!({}))["claims"]);
+    }
+}
+
+/// An operator who stands in no project (`state_freeze` from the home folder) names a file that one
+/// project has, or hears that nothing was frozen.
+#[test]
+fn a_freeze_from_no_project_is_of_the_one_that_has_the_file_or_of_none() {
+    let d = Daemon::new("freeze-nowhere");
+    for repo in ["shop", "blog"] {
+        d.rpc("repo.scan", json!({"cwd": d.dir.join(repo)}));
+    }
+    let freeze = |path: &str| d.answer("lock.freeze", json!({"by": "human", "resources": [path], "reason": "audit"}));
+    let frozen = || d.rpc("state.snapshot", json!({}))["claims"].as_array().unwrap().iter().map(|c| c["resource"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(freeze("server/post.ts")["ok"], true);
+    assert!(frozen().len() == 1 && frozen()[0].starts_with("file:blog"), "{:?}", frozen());
+    for either in ["server/*", "README.md"] {
+        let said = freeze(either)["error"].as_str().unwrap_or("done").to_string();
+        assert!(said.contains("nothing was frozen") && said.contains("file:shop") && said.contains("file:blog"), "{either}: {said}");
+    }
+    assert_eq!(frozen().len(), 1);
 }
 
 /// What happened while the connection was away is on the page once it says "Live" again; and a stream the

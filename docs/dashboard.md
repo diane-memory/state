@@ -83,7 +83,7 @@ How the daemon is doing: speed, volume, storage and whether the browser offers W
 Press `⌘K` (or `Ctrl+K`, or `/` outside a text field) to open the palette. Type to find pages, agents, files, tasks, decisions and notes, and to run commands:
 
 - "Pause an agent…": or type `pause` and part of a name.
-- "Freeze a file…": or type `freeze` and a path.
+- "Freeze a file…": or type `freeze` and a path. It is a file of the project the page shows; with all projects shown, you choose which.
 - "Message everyone…".
 
 ## Keyboard shortcuts
