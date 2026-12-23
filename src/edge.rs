@@ -437,7 +437,7 @@ impl Follower {
 
     /// Ship the index of a worktree: manifest first, then only the files the cloud lacks.
     fn sync_index(&self, engine: &Engine, info: &GitInfo) -> Result<(), String> {
-        let entries: Vec<(String, FileInfo)> = {
+        let mut entries: Vec<(String, FileInfo)> = {
             let idx = engine.index.read().unwrap();
             let prefix = format!("file:{}/", info.repo);
             idx.files
@@ -445,6 +445,9 @@ impl Follower {
                 .filter_map(|(res, m)| m.get(&info.toplevel).and_then(|f| res.strip_prefix(&prefix).map(|rel| (rel.to_string(), (**f).clone()))))
                 .collect()
         };
+        // (what this machine keeps to itself, as in `enqueue`)
+        let w = crate::withhold::withhold();
+        entries.iter_mut().for_each(|(_, f)| w.file(f));
         let manifest: Vec<Value> = entries.iter().map(|(rel, f)| json!([rel, f.hash])).collect();
         let r = self.post("/v1/edge/manifest", &json!({"wt": info.toplevel, "repo": info.repo, "branch": info.branch, "entries": manifest}))?;
         let missing: HashSet<String> = r["result"]["missing"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();

@@ -212,11 +212,15 @@ where you run `state up` it does not reach the login service
 | `goals` | the line taken from each prompt | that the agent started a task |
 | `plans` | the text of plan items | their number and status |
 | `commits` | commit subjects and authors | sha, branch, files, time |
-| `api` | export signatures: sent as fingerprints (`api#…`) | that an API changed, and who depends on it |
+| `api` | export signatures: sent as fingerprints (`api#…`); what a check of a dependent file found | that an API changed, who depends on it, and whether their file fits it |
 
 Paths, branches and the import graph always go: coordination is about them. With `api`
 withheld, other machines still learn that a contract changed and who it affects, but notices
 say "the API changed" instead of showing the new signature.
+
+Versions up to 0.4.0 did not apply `api` to the first index of a worktree, which went to the server
+with its signatures. If you relied on it, update the machine, then restart the server: it keeps that
+index in memory only.
 
 ## Durability
 
