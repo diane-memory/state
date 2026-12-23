@@ -467,6 +467,8 @@ impl Follower {
         if n < found.len() {
             self.problems.lock().unwrap().push(format!("{} that waited for the team's server cannot be read by this State, so the team does not get them. They stay in outbox.db in {}: a State that can read them (a newer one, after a downgrade) sends them", crate::replies::plural(found.len() - n, "step"), dir.display()));
         }
+        // sessions are introduced (`introduce`) before their work, whenever that was queued
+        left.sort_by_key(|b| !(b.knows.is_none() && !b.bodies.is_empty() && b.bodies.iter().all(|x| matches!(x, Body::AgentSeen { .. }))));
         if let Some(top) = left.iter().map(|b| b.seq).max() {
             // batch numbers are idempotency keys on the cloud: never reuse one
             self.next_seq.fetch_max(top + 1, Relaxed);

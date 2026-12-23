@@ -886,3 +886,43 @@ fn a_step_that_waits_and_cannot_be_read_is_said() {
     assert_eq!(f.attach_store(&d), Ok(1));
     assert!(f.problems().iter().any(|p| p.starts_with("1 step ") && p.contains("cannot be read")), "{:?}", f.problems());
 }
+
+/// The sessions a restored server lacks are introduced before their work, after a restart of this
+/// machine too: the server takes no work of a session it does not know.
+#[test]
+fn an_introduction_goes_first_after_a_restart_too() {
+    let d = tmp("introduced");
+    let pushed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (p2, taking) = (pushed.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let t2 = taking.clone();
+    let url = stub(move |path, body| match (path, body["method"].as_str()) {
+        ("/v1/rpc", Some("log.snapshot")) => (200, json!({"ok": true, "result": {"state": crate::model::State::default(), "version": 0, "boot": 1, "now": 1}}).to_string()),
+        ("/v1/edge/push", _) if t2.load(std::sync::atomic::Ordering::Relaxed) => {
+            let kinds = body["batches"].as_array().unwrap().iter().map(|b| b["bodies"][0]["type"].as_str().unwrap().to_string());
+            p2.lock().unwrap().extend(kinds);
+            (200, json!({"ok": true, "result": {}}).to_string())
+        }
+        _ => (503, "{}".into()),
+    });
+    let e = Engine::open_edge(&d, "laptop").unwrap();
+    let mut known = crate::model::State::default();
+    let seen = Body::AgentSeen { agent: "claude-1".into(), kind: "claude".into(), name: "c".into(), session: "s".into(), cwd: "laptop:/x".into(), repo: None, worktree: None, branch: None };
+    known.apply(&crate::model::Event { seq: 1, ts: 1, v: 1, actor: "claude-1".into(), idem: None, cause: None, body: seen });
+    e.replace_state(known);
+    let f = Follower::new(&url, "t", "laptop");
+    f.attach_store(&d).unwrap();
+    f.enqueue("claude-1", None, vec![Body::AgentState { agent: "claude-1".into(), status: "idle".into() }]);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (f2, e2, h) = (f.clone(), e.clone(), rt.handle().clone());
+    std::thread::spawn(move || f2.downlink(e2, h));
+    let on_disk = || rusqlite::Connection::open(d.join("outbox.db")).unwrap().query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap();
+    until("the session to be introduced", || on_disk() == 2);
+    // (this machine is started again before the server took anything)
+    let again = Follower::new(&url, "t", "laptop");
+    again.attach_store(&d).unwrap();
+    taking.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (f3, e3) = (again.clone(), e.clone());
+    std::thread::spawn(move || f3.uplink(e3));
+    until("both to be sent", || pushed.lock().unwrap().len() >= 2);
+    assert_eq!(pushed.lock().unwrap()[..2], ["agent_seen", "agent_state"]);
+}
