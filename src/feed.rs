@@ -231,8 +231,9 @@ impl News<'_> {
                 let how = if detail.is_empty() { String::new() } else { format!(" ({detail})") };
                 self.say(format!("{} reported after waking up{how}: {}", self.who(agent), quote_to(text, 200)));
             }
-            Body::Wake { agent, phase, detail, .. } if phase == "failed" => {
-                let why = if detail.is_empty() { String::new() } else { format!(": {detail}") };
+            Body::Wake { agent, phase, text, detail, .. } if phase == "failed" => {
+                let why = crate::wake::why(detail, text);
+                let why = if why.is_empty() { why } else { format!(": {why}") };
                 self.say(format!("Waking {} failed{why}", self.who(agent)));
             }
             Body::AgentControl { agent, paused, by, reason } if !is_operator(by) => {

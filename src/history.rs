@@ -79,7 +79,10 @@ pub fn describe(s: &State, ev: &Event) -> String {
             "started" => format!("{} woke {}: {}", who(by), who(agent), quote_to(text, 100)),
             "requested" => format!("{} asked {}'s machine to wake it: {}", who(by), who(agent), quote_to(text, 100)),
             "finished" => format!("{} reported after waking up ({detail}): {}", who(agent), quote(text)),
-            _ => format!("Waking {} failed{}", who(agent), if detail.is_empty() { String::new() } else { format!(" ({detail})") }),
+            _ => {
+                let why = crate::wake::why(detail, text);
+                format!("Waking {} failed{}", who(agent), if why.is_empty() { why } else { format!(" ({why})") })
+            }
         },
         Body::Asked { agent, text } => format!("{} was asked: {}", who(agent), quote_to(text, 140)),
         Body::Forgotten { .. } => "What sessions left behind that ended long ago left the working state (the log keeps it)".into(),

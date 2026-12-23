@@ -32,6 +32,13 @@ pub struct Wakes {
     pub runs: HashMap<String, WakeRun>,
 }
 
+/// Why a wake-up failed, from its event: how it was tried and what the CLI said. (Without a try the
+/// reason is all in `detail`, and an older edge has the human's own message in `text`.)
+pub fn why(detail: &str, text: &str) -> String {
+    let said = text.lines().rev().find(|l| !l.trim().is_empty()).filter(|_| !detail.starts_with("its machine") && !detail.starts_with("its folder"));
+    [detail.to_string(), said.map(|l| format!("it said {}", crate::words::quote_to(l.trim(), 200))).unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("; ")
+}
+
 /// Whom a wake-up starts, and with what words: a subagent has no conversation of its own to go on
 /// with, it was part of its session's.
 pub fn aim(s: &State, agent: &str, text: &str) -> Result<(Agent, String), String> {
