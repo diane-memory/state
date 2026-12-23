@@ -347,8 +347,12 @@ fn authorize_decides_as_before() {
         // operator's token was seen; and the person a call names is the one behind the token (AUTH-C6)
         if info.role != "agent" {
             let me = json!(format!("human via {}", info.name));
-            let person = ["human", "the human"].iter().any(|n| a["agent"] == *n);
-            if a["by"] == "human" || person && a["by"].as_str().unwrap_or("").is_empty() && a["kind"].as_str().is_none_or(|k| k == "human") {
+            let person = ["human", "Human via x", "the human"].iter().any(|n| a["agent"] == *n);
+            if a["agent"].is_null() && a["kind"] == "humanoid" && !crate::callers::KIND_IS_ITS_OWN.contains(&method) {
+                a["kind"] = json!("human");
+            }
+            let own = (person || a["agent"].is_null()) && a["kind"].as_str().is_none_or(|k| k == "human");
+            if a["by"] == "human" || a["by"] == "x" && method != "agent.wake" || own && a["by"].as_str().unwrap_or("").is_empty() {
                 a["by"] = me.clone();
             }
             if person && a["agent"] != "human" {
@@ -549,6 +553,18 @@ fn an_operator_signs_with_their_own_token() {
         crate::rpc::call(&e, "note.send", &p).unwrap();
         let sent = e.history_after(0, 1_000).into_iter().filter_map(|ev| if let Body::Note { from, .. } = &ev.body { Some((ev.actor.clone(), from.clone())) } else { None }).next_back();
         assert_eq!(sent, Some(("human via bob".into(), "the human (via bob)".into())), "{p}");
+    }
+    // in any spelling, and by a bare name or a kind too; and what they write is a person's word
+    let reader = "claude-reader".to_string();
+    e.commit(&reader, None, vec![Body::AgentSeen { agent: reader.clone(), kind: "claude".into(), name: "claude".into(), session: "s-r".into(), cwd: "/r".into(), repo: None, worktree: None, branch: None }]).unwrap();
+    for (i, mut p) in [json!({"by": "Human via alice"}), json!({"by": "alice"}), json!({"agent": "HUMAN via alice"}), json!({"from": "The human (via alice)"}), json!({"kind": "the human (via alice)"}), json!({"by": "human\u{a0}via alice"})].into_iter().enumerate() {
+        let (given, text) = (p.to_string(), format!("word {i}"));
+        p["text"] = json!(text);
+        c.authorize(&e, &ws, &bob, "note.send", &mut p).unwrap();
+        crate::rpc::call(&e, "note.send", &p).unwrap();
+        let told = e.read(|s| s.pending_for(&reader).iter().find(|n| n.text.contains(&text)).map(|n| n.text.clone())).unwrap_or_default();
+        let actor = e.history_after(0, 1_000).into_iter().filter(|ev| matches!(ev.body, Body::Note { .. })).next_back().unwrap().actor.clone();
+        assert!(actor == "human via bob" && told.starts_with("Your human writes"), "{given}: {actor}: {told}");
     }
     // the supervisor an operator runs keeps its name, and so does an agent they speak as
     for (given, by) in [(json!({"by": "supervisor"}), json!("supervisor")), (json!({"agent": "claude-1"}), Value::Null)] {

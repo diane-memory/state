@@ -401,7 +401,9 @@ fn speaker(engine: &Engine, p: &Value) -> Result<(String, String), String> {
             return Ok((engine.read(|s| s.agent_label(&me)), me));
         }
     }
-    Ok((format!("the human ({})", who.trim_start_matches("human ")), who))
+    let from = format!("the human ({})", who.trim_start_matches("human "));
+    // (`by` may be a bare name: whose words these are is read off the actor)
+    Ok((from, if is_operator(&who) { who } else { format!("human via {who}") }))
 }
 
 /// Whom a message is for; None: everyone.

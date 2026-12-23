@@ -445,8 +445,10 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   M-NOTE-2), and set `params.agent` to the agent it speaks as. Other methods' `from` (such as
   `edge.add`'s source resource) stays.
 - **[AUTH-C6]** An operator token's call acts as `human via <token name>` unless it names an agent
-  or a non-human kind. A person that `by`, `agent` or a note's `from` names (`human`, `human <name>`,
-  or what begins with `the human`) is replaced by it: nobody signs as another token's person. An operator (not an admin) MAY pause or wake only agents whose owner is the
+  or a non-human kind. A person that `agent`, `kind` or a note's `from` names (ID-6, but not the
+  supervisor), and any `by` but `supervisor…`, is replaced by it: nobody signs as another token's
+  person. (`agent.wake` refuses a `by` that is no operator id, M-WAKE-1; and a `kind` that is the
+  note's or the problem's own stays.) An operator (not an admin) MAY pause or wake only agents whose owner is the
   token's owner (or agents with no owner when the token has none); the pause then acts on exactly
   the agents that were checked.
 - **[AUTH-C7]** Only an admin token may call `token.list` and `token.revoke`, and only an admin may

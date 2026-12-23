@@ -350,9 +350,16 @@ impl Cloud {
                 // operators act as "the human (via <token name>)" unless they speak as an agent or the
                 // supervisor; and whatever person a call names, it is the one behind this token
                 let me = format!("human via {}", info.name);
-                let person = |v: &str| v == "human" || v.starts_with("human ") || v.starts_with("the human");
+                // (in any spelling that reads as a person's, as `reserved` reads names)
+                let person = |v: &str| reserved(v) && !supervisor(v);
                 let named = |k: &str| ps(params, k).map(person);
-                let (agent, by, from) = (named("agent"), named("by"), method == "note.send" && named("from") == Some(true));
+                let (agent, from) = (named("agent"), method == "note.send" && named("from") == Some(true));
+                if agent.is_none() && named("kind") == Some(true) && !crate::callers::KIND_IS_ITS_OWN.contains(&method) {
+                    params["kind"] = json!("human");
+                }
+                // (`by` is who intervenes: this person, or the supervisor they run. A wake-up asked by
+                // anyone else is refused, spec M-WAKE-1)
+                let by = ps(params, "by").map(|by| !by.starts_with("supervisor") && (method != "agent.wake" || crate::reactor::is_operator(by)));
                 let own = agent != Some(false) && by.is_none() && ps(params, "kind").is_none_or(|kind| kind == "human");
                 if from {
                     params.as_object_mut().map(|p| p.remove("from"));
@@ -368,6 +375,12 @@ impl Cloud {
             }
         }
     }
+}
+
+/// Whether a reserved name is the supervisor's, not a person's.
+fn supervisor(name: &str) -> bool {
+    let word: String = name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    word.trim_start_matches("the").starts_with("supervisor")
 }
 
 /// The machine an agent works on, if State knows the agent and it is on an edge.
