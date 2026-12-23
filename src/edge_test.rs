@@ -842,7 +842,7 @@ fn a_rename_on_a_connected_machine_hears_what_uses_the_name_elsewhere() {
     write(&b, "cleo", &far, "count.ts", &text.replace("total", "size"));
     until("the news", || !news(&a, "ben").is_empty() && !news(&b, "cleo").is_empty());
     let (ben, cleo) = (news(&a, "ben").join(" "), news(&b, "cleo").join(" "));
-    assert!(ben.contains("It uses `total` of count.ts, which you removed or changed") && ben.contains("`git show sum:sum.ts`"), "{ben}");
-    assert!(cleo.contains("It uses `total` of count.ts, which you removed or changed") && cleo.contains("Its copy is on another machine.") && !cleo.contains("git show"), "{cleo}");
+    assert!(ben.contains("It uses `total` of count.ts, which you removed") && ben.contains("`git show sum:sum.ts`"), "{ben}");
+    assert!(cleo.contains("It uses `total` of count.ts, which you removed") && cleo.contains("Its copy is on another machine.") && !cleo.contains("git show"), "{cleo}");
     assert!(news(&a, "dan").is_empty(), "{:?}", news(&a, "dan"));
 }

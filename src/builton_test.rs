@@ -75,9 +75,68 @@ fn whoever_removes_a_name_hears_what_uses_it_elsewhere() {
     let s = shop("rename");
     leaves(&s, "ana", "w1", "src/sum.js", SUM);
     let said = write(&s, "ben", "w2", "src/count.js", &TWO.replace("total", "size"));
-    assert!(said.contains("[check] codex · w1, which has finished, committed src/sum.js on w1, not merged into your copy. It uses `total` of src/count.js, which you removed or changed") && said.contains("`git show w1:src/sum.js`"), "{said}");
+    assert!(said.contains("[check] codex · w1, which has finished, committed src/sum.js on w1, not merged into your copy. It uses `total` of src/count.js, which you removed") && said.contains("`git show w1:src/sum.js`"), "{said}");
     let more = s.edit("ben", "w2", "src/count.js", "// more") + &s.pending("ben").join(" ");
     assert!(!more.contains(USED), "once: {more}");
+}
+
+/// Recorded in the history of a real project: of two new files the line showed the one the change is
+/// nothing to.
+#[test]
+fn of_several_files_the_line_names_those_that_break() {
+    let s = shop("which-file");
+    put(&s, "w1", "src/head.js", "import { first } from './count.js';\nexport const head = first([1]);\n");
+    leaves(&s, "ana", "w1", "src/sum.js", SUM);
+    let said = write(&s, "ben", "w2", "src/count.js", &TWO.replace("total", "size"));
+    assert!(said.contains("committed src/sum.js on w1") && said.contains("`git show w1:src/sum.js`") && !said.contains("head.js"), "{said}");
+}
+
+/// Another parameter may be one that the caller can leave out, or need not mind.
+#[test]
+fn whoever_changes_a_name_is_not_told_that_it_is_gone() {
+    let s = shop("signature");
+    leaves(&s, "ana", "w1", "src/sum.js", SUM);
+    let said = write(&s, "ben", "w2", "src/count.js", &TWO.replace("total(list)", "total(list, by)"));
+    assert!(said.contains("[check]") && said.contains("It uses `total` of src/count.js, which you changed: merged, the two may not fit."), "{said}");
+}
+
+/// Nor of a member: the type is there, with another shape.
+#[test]
+fn a_changed_member_is_not_called_removed() {
+    let s = shop("member");
+    let plan = "export interface Plan {\n  open(id: string): number;\n}\n";
+    put(&s, "shop", "src/plan.ts", plan);
+    git(&s.dir("shop"), &["add", "."]);
+    git(&s.dir("shop"), &["commit", "-qm", "plan"]);
+    for w in ["w1", "w2"] {
+        git(&s.dir(w), &["merge", "-q", "main"]);
+        s.scan(w);
+    }
+    leaves(&s, "ana", "w1", "src/use.ts", "import { Plan } from './plan';\nexport const use = (p: Plan) => p.open('a');\n");
+    let said = write(&s, "ben", "w2", "src/plan.ts", &plan.replace("id: string", "id: number"));
+    assert!(said.contains("[check]") && said.contains("which you changed: merged, the two may not fit."), "{said}");
+}
+
+/// A Go file imports a package, not a file, and takes what is in its own without a word.
+#[test]
+fn a_go_package_is_what_its_files_offer() {
+    let s = shop("go");
+    let store = "package store\n\nfunc Open(name string) int { return len(name) }\n\nfunc Size() int { return 0 }\n";
+    for d in ["store", "cmd"] {
+        std::fs::create_dir_all(Path::new(&s.dir("shop")).join(d)).unwrap();
+    }
+    put(&s, "shop", "go.mod", "module example.com/shop\n\ngo 1.22\n");
+    put(&s, "shop", "store/store.go", store);
+    put(&s, "shop", "cmd/main.go", "package main\n\nfunc main() {}\n");
+    git(&s.dir("shop"), &["add", "."]);
+    git(&s.dir("shop"), &["commit", "-qm", "store"]);
+    for w in ["w1", "w2"] {
+        git(&s.dir(w), &["merge", "-q", "main"]);
+        s.scan(w);
+    }
+    leaves(&s, "ana", "w1", "cmd/open.go", "package main\n\nimport \"example.com/shop/store\"\n\nvar n = store.Open(\"a\")\n");
+    let said = write(&s, "ben", "w2", "store/store.go", &store.replace("Open", "Load"));
+    assert!(said.contains("committed cmd/open.go on w1") && said.contains("It uses `Open` of store/store.go, which you removed"), "{said}");
 }
 
 /// A shell writes the file, and State sees it a moment after the step: the next one brings it,
@@ -89,7 +148,7 @@ fn a_rename_by_the_shell_is_answered_at_the_next_step() {
     s.sh("ben", "w2", "sed -i.bak s/total/size/ src/count.js && rm src/count.js.bak");
     s.scan("w2");
     let said = s.sh("ben", "w2", "true");
-    assert!(said.contains(USED) && said.contains("which you removed or changed"), "{said}");
+    assert!(said.contains(USED) && said.contains("which you removed"), "{said}");
 }
 
 /// What a function does changed, and nothing in its declaration shows it.
@@ -99,7 +158,7 @@ fn a_change_the_declaration_does_not_show_is_to_know() {
     leaves(&s, "ana", "w1", "src/sum.js", SUM);
     let said = write(&s, "ben", "w2", "src/count.js", &TWO.replace("list.length", "list ? list.length : null"));
     assert!(said.contains("[fyi] codex · w1, which has finished,") && said.contains("It uses `total` of src/count.js."), "{said}");
-    assert!(!said.contains("removed or changed"), "{said}");
+    assert!(!said.contains("which you"), "{said}");
     // the name goes after that: it was told what uses it
     let more = write(&s, "ben", "w2", "src/count.js", &TWO.replace("total", "size"));
     assert!(!more.contains(USED), "{more}");
@@ -137,6 +196,23 @@ fn an_author_who_is_still_there_is_said_to_be_at_work() {
     assert!(said.contains("codex · w1, which is at work, committed src/sum.js on w1") && said.contains("They will be told."), "{said}");
     assert!(!said.contains("Your change to src/count.js affects"), "one line says it: {said}");
     assert!(s.pending("ana").join(" ").contains("changed the public API of src/count.js"), "{:?}", s.pending("ana"));
+}
+
+/// It has waited for its human for three hours, and no news of a change reaches it any more.
+#[test]
+fn an_author_who_is_not_told_is_not_said_to_be() {
+    let s = shop("idle");
+    let now = crate::model::now_ms();
+    crate::model::TEST_NOW.with(|t| t.set(Some(now - 3 * 3_600_000)));
+    write(&s, "ana", "w1", "src/sum.js", SUM);
+    s.sh("ana", "w1", "git add -A && git commit -qm work");
+    s.scan("w1");
+    s.hook("ana", "w1", "Stop", json!({}));
+    crate::model::TEST_NOW.with(|t| t.set(None));
+    let said = write(&s, "ben", "w2", "src/count.js", &TWO.replace("total", "size"));
+    assert!(said.contains(USED) && s.pending("ana").is_empty(), "{said} {:?}", s.pending("ana"));
+    assert!(!said.contains("is at work") && !said.contains("They will be told."), "{said}");
+    assert!(said.contains("which has stopped for now,") && said.contains("They are not told of it: tell them with state_tell."), "{said}");
 }
 
 /// The neighbour committed after the change, and left: the commit is the last chance to say it.
@@ -390,6 +466,24 @@ fn a_briefing_names_the_branches_that_wait_to_be_merged() {
     assert!(!said.contains("not merged"), "{said}");
 }
 
+#[test]
+fn a_branch_that_landed_as_one_commit_does_not_wait_to_be_merged() {
+    let s = shop("briefing-squash");
+    s.hook("ben", "w2", "SessionEnd", json!({}));
+    leaves(&s, "ana", "w1", "src/sum.js", SUM);
+    let start = |sid: &str| s.hook(sid, "w2", "SessionStart", json!({}));
+    assert!(start("cleo").contains("not merged: w1"));
+    s.hook("cleo", "w2", "SessionEnd", json!({}));
+    git(&s.dir("shop"), &["merge", "-q", "--squash", "w1"]);
+    git(&s.dir("shop"), &["commit", "-qm", "sum (#1)"]);
+    put(&s, "shop", "src/other.js", "export const other = 1;\n");
+    git(&s.dir("shop"), &["add", "-A"]);
+    git(&s.dir("shop"), &["commit", "-qm", "other (#2)"]);
+    s.scan("w1");
+    let said = start("dan");
+    assert!(!said.contains("not merged") && said.contains("nothing to sync"), "{said}");
+}
+
 /// Codex gives each session a worktree on no branch at all: two of them are two copies, and `git show
 /// HEAD:…` in one's own shows one's own.
 #[test]
@@ -416,25 +510,7 @@ fn an_agent_on_the_base_itself_hears_it() {
     leaves(&s, "ana", "w1", "src/sum.js", SUM);
     s.start("cleo", "shop");
     let said = write(&s, "cleo", "shop", "src/count.js", &TWO.replace("total", "size"));
-    assert!(said.contains(USED) && said.contains("which you removed or changed"), "{said}");
-}
-
-#[test]
-fn a_branch_that_landed_as_one_commit_does_not_wait_to_be_merged() {
-    let s = shop("briefing-squash");
-    s.hook("ben", "w2", "SessionEnd", json!({}));
-    leaves(&s, "ana", "w1", "src/sum.js", SUM);
-    let start = |sid: &str| s.hook(sid, "w2", "SessionStart", json!({}));
-    assert!(start("cleo").contains("not merged: w1"));
-    s.hook("cleo", "w2", "SessionEnd", json!({}));
-    git(&s.dir("shop"), &["merge", "-q", "--squash", "w1"]);
-    git(&s.dir("shop"), &["commit", "-qm", "sum (#1)"]);
-    put(&s, "shop", "src/other.js", "export const other = 1;\n");
-    git(&s.dir("shop"), &["add", "-A"]);
-    git(&s.dir("shop"), &["commit", "-qm", "other (#2)"]);
-    s.scan("w1");
-    let said = start("dan");
-    assert!(!said.contains("not merged") && said.contains("nothing to sync"), "{said}");
+    assert!(said.contains(USED) && said.contains("which you removed"), "{said}");
 }
 
 /// Landed as one new commit (squashed, or rebased), it still counts as ahead of the base for git.
@@ -447,6 +523,18 @@ fn what_was_squashed_into_the_copy_is_no_news() {
     s.scan("w2");
     let said = renames(&s);
     assert!(!said.contains(USED), "{said}");
+}
+
+/// Two in one folder: the one who did not make the change is not told that it did.
+#[test]
+fn a_change_somebody_else_made_in_the_folder_is_not_called_yours() {
+    let s = shop("shared");
+    s.start("dan", "w2");
+    write(&s, "dan", "w2", "src/count.js", &TWO.replace("total", "size"));
+    s.scan("w2");
+    leaves(&s, "ana", "w1", "src/sum.js", SUM);
+    let said = s.edit("ben", "w2", "src/count.js", "// ben");
+    assert!(!said.contains("which you removed"), "{said}");
 }
 
 /// A search that found nothing has shown nothing.
