@@ -160,6 +160,17 @@ def a_blocked_task_outlives_its_holder(srv):
     expect(r["claimed"] and any(n["text"] == "needs a key" for n in r["notes"]), f"{r}")
 
 
+@check("M-DEC-5")
+def a_narrower_decision_ends_the_old_one_for_all(srv):
+    a, b = srv.agent(), srv.agent()
+    old = srv.ok("decision.record", {"title": srv.uniq("Tabs everywhere"), "rationale": "one style"}, a)["id"]
+    srv.ok("notify.ack", {}, b)
+    before = srv.version()
+    new = srv.ok("decision.record", {"title": srv.uniq("Tabs in Go files"), "rationale": "the rest is formatted", "scope": [srv.uniq("file:conf/go")], "supersedes": old}, a)["id"]
+    told = [e["body"]["n"] for e in appended(srv, before, "notified") if e["body"]["n"]["agent"] == b.id]
+    expect(len(told) == 1 and told[0]["kind"] == "decision" and old in told[0]["text"] and new in told[0]["text"], f"who followed {old} heard: {told}")
+
+
 @check("M-DEC-1", "ID-1")
 def a_decision(srv):
     a = srv.agent()

@@ -637,11 +637,11 @@ fn no_longer_holds(s: &State, idx: &Index, now: Ms, actor: &str, id: &String, st
     let unheard: BTreeSet<&String> = s.notifications.values().filter(|n| n.key == key && !n.acked).map(|n| &n.agent).collect();
     out.extend(unheard.iter().map(|a| notify(a, "withdrawn", "info", String::new(), vec![], key.clone())));
     let new = by.and_then(|b| s.decisions.get(b));
-    let mut to = BTreeSet::from([d.by.clone()]);
-    // (a decision made to replace this one says so itself: reactions to it, above)
-    if new.is_none_or(|n| n.supersedes.as_ref() != Some(id)) {
-        to.extend(audience(s, idx, d, now));
-    }
+    // (a decision made to replace this one says so itself to those it concerns: reactions to it, above)
+    let told = new.filter(|n| n.supersedes.as_ref() == Some(id)).map(|n| audience(s, idx, n, now)).unwrap_or_default();
+    let mut to = audience(s, idx, d, now);
+    to.retain(|a| !told.contains(a));
+    to.insert(d.by.clone());
     for a in to.iter().filter(|a| live(s, a) && !is_operator(a) && !unheard.contains(a) && actor != a.as_str() && by != Some(a)) {
         let mine = *a == d.by;
         let title = quote(&d.title);

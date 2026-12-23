@@ -255,6 +255,9 @@ active. Errors: `title` missing;
   agents: their authors work in one repository or, outside any, in one folder or a folder inside
   it; or an operator made one of them; or their scopes share a resource.
 
+- **[M-DEC-5]** Whom a decision concerned and the one that replaces it does not (its `scope` is
+  narrower) MUST be told that it was replaced, unless the news of it had not reached them yet.
+
 ### `decision.status` — operator. Durable.
 Params: `id`, `status` (required: `active`, `superseded`, `revoked` or `rejected`). Result
 `{ok: true}`. Appends `decision_status`. Errors: bad status; unknown decision.
