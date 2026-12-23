@@ -46,6 +46,7 @@ mod branches;
 mod brand;
 mod briefing;
 mod broken;
+mod builton;
 mod callers;
 mod changes;
 mod chaos;
@@ -169,6 +170,8 @@ mod locktable_test;
 mod routing_test;
 #[cfg(test)]
 mod overlap_test;
+#[cfg(test)]
+mod builton_test;
 #[cfg(test)]
 mod broken_test;
 #[cfg(test)]

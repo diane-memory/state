@@ -366,12 +366,17 @@ fn what_to_do(s: &State, res: &str, cc: &ContractChange, to: &Link, answers: boo
 /// (a file this machine does not have the text of) all. `now`: the surface of `res`.
 #[allow(clippy::too_many_arguments)]
 fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: Vec<Ask>, now: &[String]) -> Vec<Ask> {
-    let wt = s.agents.get(recipient).and_then(|a| a.worktree.clone()).unwrap_or_default();
-    let file = idx.get(dep, &wt);
+    let wt = s.agents.get(recipient).and_then(|a| a.worktree.as_deref()).unwrap_or_default();
+    asked_in(idx, res, dep, via, wt, asks, now)
+}
+
+/// The same of the file as the copy `wt` has it.
+pub(crate) fn asked_in(idx: &Index, res: &str, dep: &str, via: &str, wt: &str, asks: Vec<Ask>, now: &[String]) -> Vec<Ask> {
+    let file = idx.get(dep, wt);
     if let Some(m) = via.strip_prefix(TYPE_BETWEEN) {
         // (the text of a file on another machine shows nothing)
         let Some(f) = file.filter(|f| !f.names.is_empty()) else { return vec![] };
-        let between = res.split_once('/').and_then(|(repo, _)| idx.get(&format!("{repo}/{m}"), &wt));
+        let between = res.split_once('/').and_then(|(repo, _)| idx.get(&format!("{repo}/{m}"), wt));
         // (`view::snapshot`: a name it takes from a file is no member of the type)
         let taken = |n: &str| n.strip_prefix('.').is_some_and(|n| f.uses.values().any(|u| u.contains(n)));
         return crate::contracts::of_type_between(asks, now, &between.iter().flat_map(|f| &f.exports).collect::<Vec<_>>(), &|n| f.has(n) && !taken(n));

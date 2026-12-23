@@ -14,7 +14,7 @@ use crate::words::name;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How long a commit nobody has merged counts as what a neighbour does now.
-const FRESH: Ms = 24 * 3600 * 1000;
+pub const FRESH: Ms = 24 * 3600 * 1000;
 const KIND: &str = "groundwork";
 pub const FINISHED: &str = "finished";
 
@@ -73,7 +73,7 @@ pub fn on_leaving(s: &State, idx: &Index, now: Ms, o: &str, out: &mut Vec<Body>)
     }
 }
 
-const OVER: &str = "Its session is over: nobody will change it there.";
+pub const OVER: &str = "Its session is over: nobody will change it there.";
 
 /// Somebody at work changes the file, holds it or plans to change it.
 pub fn taken(s: &State, res: &str, now: Ms) -> bool {
@@ -81,7 +81,7 @@ pub fn taken(s: &State, res: &str, now: Ms) -> bool {
 }
 
 /// The commits of agents that are on their branches only.
-fn open(s: &State, now: Ms) -> impl Iterator<Item = &CommitRec> {
+pub fn open(s: &State, now: Ms) -> impl Iterator<Item = &CommitRec> {
     s.commits.iter().filter(move |c| c.agent.is_some() && c.ts >= now - FRESH && s.worktrees.get(&c.worktree).is_some_and(|w| w.branch == c.branch && (w.ahead > 0 || w.unpushed > 0)))
 }
 

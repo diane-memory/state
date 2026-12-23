@@ -476,6 +476,20 @@ impl Index {
         said.then_some(false)
     }
 
+    /// The names of `res` that this version of a file takes from it, also through a file that hands them
+    /// on. Of one that takes the whole module, those in its text, if that is known.
+    pub fn taken(&self, res: &str, file: &FileInfo) -> BTreeSet<String> {
+        let offered = self.defines(res);
+        let mut out = BTreeSet::new();
+        for (p, names) in &file.uses {
+            if let Some(taken) = self.sources(repo_of(res), p, names.clone(), None).remove(path_of(res)) {
+                let all = taken.contains("*") && !file.names.is_empty();
+                out.extend(offered.iter().filter(|n| taken.contains(**n) || all && file.has(n)).map(|n| n.to_string()));
+            }
+        }
+        out
+    }
+
     /// What `res` depends on (union over worktrees).
     pub fn dependencies(&self, res: &str) -> BTreeSet<Dependent> {
         let mut out = BTreeSet::new();

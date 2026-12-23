@@ -6,18 +6,18 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-struct Shop {
-    engine: Arc<Engine>,
-    tmp: PathBuf,
+pub(crate) struct Shop {
+    pub engine: Arc<Engine>,
+    pub tmp: PathBuf,
 }
 
-fn git(dir: &str, args: &[&str]) {
+pub(crate) fn git(dir: &str, args: &[&str]) {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// A repository on main with worktrees `w1` and `w2` on branches of the same names.
-fn shop(name: &str) -> Shop {
+pub(crate) fn shop(name: &str) -> Shop {
     let tmp = crate::scratch::dir(&format!("overlap-{name}"));
     std::fs::create_dir_all(tmp.join("shop/src")).unwrap();
     let tmp = std::fs::canonicalize(&tmp).unwrap();
@@ -34,22 +34,22 @@ fn shop(name: &str) -> Shop {
 }
 
 impl Shop {
-    fn dir(&self, folder: &str) -> String {
+    pub fn dir(&self, folder: &str) -> String {
         self.tmp.join(folder).to_string_lossy().to_string()
     }
     /// One hook of a Codex session (which has no stale-file check of its own); what State adds.
-    fn hook(&self, sid: &str, folder: &str, event: &str, mut body: Value) -> String {
+    pub fn hook(&self, sid: &str, folder: &str, event: &str, mut body: Value) -> String {
         body["hook_event_name"] = json!(event);
         body["session_id"] = json!(sid);
         body["cwd"] = json!(self.dir(folder));
         let out = crate::hooks::handle(&self.engine, "codex", body.to_string().as_bytes());
         serde_json::from_str::<Value>(&out).ok().and_then(|v| v["hookSpecificOutput"]["additionalContext"].as_str().map(|s| s.to_string())).unwrap_or_default()
     }
-    fn start(&self, sid: &str, folder: &str) {
+    pub fn start(&self, sid: &str, folder: &str) {
         self.hook(sid, folder, "SessionStart", json!({}));
     }
     /// Append a line with the edit tool; everything State said before and after it.
-    fn edit(&self, sid: &str, folder: &str, file: &str, line: &str) -> String {
+    pub fn edit(&self, sid: &str, folder: &str, file: &str, line: &str) -> String {
         let p = Path::new(&self.dir(folder)).join(file);
         let input = json!({"file_path": p.to_string_lossy()});
         let before = self.hook(sid, folder, "PreToolUse", json!({"tool_name": "Edit", "tool_input": input}));
@@ -57,21 +57,21 @@ impl Shop {
         before + &self.hook(sid, folder, "PostToolUse", json!({"tool_name": "Edit", "tool_input": input, "tool_response": {}}))
     }
     /// A shell command, run for real; everything State said before and after it.
-    fn sh(&self, sid: &str, folder: &str, cmd: &str) -> String {
+    pub fn sh(&self, sid: &str, folder: &str, cmd: &str) -> String {
         let input = json!({"command": cmd});
         let before = self.hook(sid, folder, "PreToolUse", json!({"tool_name": "Bash", "tool_input": input}));
         let out = std::process::Command::new("sh").args(["-c", cmd]).current_dir(self.dir(folder)).envs([("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]).output().unwrap();
         assert!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
         before + &self.hook(sid, folder, "PostToolUse", json!({"tool_name": "Bash", "tool_input": input, "tool_response": {"stdout": ""}}))
     }
-    fn open(&self) -> usize {
+    pub fn open(&self) -> usize {
         self.engine.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count())
     }
-    fn scan(&self, folder: &str) {
+    pub fn scan(&self, folder: &str) {
         crate::scan::TestScanner::new().scan(&self.engine, &self.dir(folder));
     }
     /// Everything not delivered yet.
-    fn pending(&self, sid: &str) -> Vec<String> {
+    pub fn pending(&self, sid: &str) -> Vec<String> {
         let me = crate::sessions::agent_id("codex", sid);
         self.engine.read(|s| s.pending_for(&me).iter().map(|n| n.text.clone()).collect())
     }
@@ -600,7 +600,7 @@ fn who_plans_a_file_hears_what_the_other_left_in_it() {
 
 impl Shop {
     /// The session reads the file in its own copy, with a command of its shell.
-    fn reads(&self, sid: &str, folder: &str, file: &str) -> String {
+    pub fn reads(&self, sid: &str, folder: &str, file: &str) -> String {
         self.sh(sid, folder, &format!("cat {file}"))
     }
     /// The session commits a new body of `list.js`, which offers what it did before.
@@ -614,7 +614,7 @@ impl Shop {
 const BUILDS: &str = "Your src/app.js builds on it";
 
 /// Two worktrees; `ben` changes app.js, which imports list.js, and `ana` list.js.
-fn neighbours(name: &str) -> Shop {
+pub(crate) fn neighbours(name: &str) -> Shop {
     let s = shop(name);
     s.start("ana", "w1");
     s.start("ben", "w2");
