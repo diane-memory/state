@@ -651,6 +651,16 @@ fn up_after_a_move_of_the_program_leaves_no_dead_mcp_server() {
         let told = out.contains(&format!("{cli} mcp"));
         assert!(told || asked.contains(&format!("{cli} {args}")), "{cli} keeps a server at /gone/state, and nothing is said:\n{out}\n{status}");
     }
+    assert!(asked.contains("claude mcp remove --scope user state-operator\n") && h.run(&["status"]).1.contains("hooks, NOT WIRED"), "{asked}");
+    // what a person set stays theirs: a launcher in front of it, a bare name, settings of their own
+    let (claude, codex) = (r#"{"mcpServers": {"state": {"command": "doppler", "args": ["run", "--", "/gone/state", "mcp", "claude"]}, "state-operator": {"command": "state", "args": ["mcp", "operator"]}}}"#, "# [mcp_servers.state-operator]\n[mcp_servers.state]\ncommand = '/gone/state'\nstartup_timeout_sec = 20\n");
+    h.write(".claude.json", claude);
+    h.write(".codex/config.toml", codex);
+    h.write("asked", "");
+    let (_, out, _) = h.run(&["up", "--no-service"]);
+    let asked = h.read("asked");
+    assert!(!asked.lines().any(|l| l.starts_with("claude ")) && asked.contains("codex mcp add state-operator ") && !asked.contains("mcp remove"), "{asked}");
+    assert!(out.contains("codex mcp: the server state still runs /gone/state"), "{out}");
 }
 
 /// 0.1.0's daemon names neither a protocol nor its folder in its health answer; `state up` after an
@@ -734,8 +744,15 @@ fn agents_with_a_config_folder_of_their_own_are_wired_there() {
     let (rc, out, _) = run(&["up", "--no-service"]);
     assert_eq!(rc, 0, "{out}");
     for (file, var) in [("cc/settings.json", "CLAUDE_CONFIG_DIR"), ("cx/hooks.json", "CODEX_HOME")] {
-        assert!(h.read(file).contains("state-hook") || out.contains(var), "{file} has no hooks, and up says:\n{out}");
+        assert!(h.read(file).contains("state-hook") && out.contains(var), "{file} has no hooks, and up says:\n{out}");
     }
+    assert!(!h.dir.join(".claude").exists() && !h.dir.join(".codex").exists());
+    // agents started from a desktop read the usual folder: where it is, it is wired too
+    h.write(".claude/settings.json", "{}\n");
+    assert_eq!(run(&["up", "--no-service"]).0, 0);
+    assert!(h.read(".claude/settings.json").contains("state-hook"));
+    assert_eq!(run(&["down", "--unwire"]).0, 0);
+    assert!(!h.read(".claude/settings.json").contains("state-hook") && !h.read("cc/settings.json").contains("state-hook"));
 }
 
 /// "state up https://server/w/team" is what docs/connect.md shows and what State itself prints: on a
@@ -760,7 +777,7 @@ fn a_workspace_address_leads_to_its_server() {
     let _ = server.kill();
     let _ = server.wait();
     assert!(by_server.contains("Confirm this machine in your browser"), "{by_server}");
-    assert!(by_workspace.contains("Confirm this machine in your browser"), "{by_workspace}");
+    assert!(by_workspace.contains("Confirm this machine in your browser") && by_workspace.contains("&ws=team\n"), "{by_workspace}");
 }
 
 fn up_said(file: &Path) -> bool {
@@ -781,9 +798,14 @@ fn a_shell_without_the_session_keeps_the_login_service() {
     wait_for(|| health(&h).is_null());
     h.write("nobus", "");
     let (rc, out, err) = h.run(&["up"]);
-    let _ = h.run(&["down"]);
+    assert_eq!(h.read(unit), was, "the service is gone, and all that is said is ({rc}):\n{out}{err}");
+    assert!(rc == 1 && err.contains("login service") && err.contains("--no-service"), "{out}{err}");
+    // what it says to do works, and leaves the service for the next login
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    assert!(rc == 0 && health(&h)["started_by"] == "up" && h.read(unit) == was, "{out}{err}");
+    let (rc, out, err) = h.run(&["up"]);
+    assert!(rc == 0 && health(&h)["started_by"] == "up" && h.read(unit) == was, "{out}{err}");
     std::fs::remove_file(h.dir.join("nobus")).unwrap();
-    assert!(h.read(unit) == was || out.contains("login service"), "the service is gone, and all that is said is ({rc}):\n{out}{err}");
 }
 
 /// `state up --dry-run` shows the plan: a repository that is shared stays shared.

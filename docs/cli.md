@@ -22,6 +22,11 @@ nothing. Agent configs are only extended: everything else in them keeps its orde
 and each file gets a `.before-state` copy the first time. A file that is not plain JSON is left
 alone, and `state up` says that this agent has no hooks.
 
+Where `CLAUDE_CONFIG_DIR` or `CODEX_HOME` names another settings folder in your shell, that folder is
+wired, and the usual one (`~/.claude`, `~/.codex`) too if it is there: agents started from a desktop
+read that one. After State was installed in another place, `state up` puts the hooks and MCP
+servers right; an MCP server with settings of your own it leaves to you, and says so.
+
 If another program holds the port, it says so and changes nothing. `STATE_ADDR=127.0.0.1:7788 state
 up` picks another address and remembers it (`~/.state/addr`), so hooks, MCP servers and later
 commands find it. A daemon that runs on the old address moves: a data folder has one daemon. `STATE_DIR=/data/state state up` picks another data folder, and is remembered in the same way (`~/.state/dir`). After an upgrade, `state up` restarts the daemon with the new build.
