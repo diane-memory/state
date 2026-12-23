@@ -1,0 +1,31 @@
+name: restart lost macs
+# GitHub has too few Macs since November 2026 and cancels a job that finds none in 15 minutes.
+# tools/restart-lost-macs.sh starts such runs again and leaves real failures alone. It looks right
+# after a run ends, and twice an hour, since GitHub does not promise that the end of a run restarted
+# here starts this workflow again. To be removed when GitHub has enough Macs.
+on:
+  workflow_run:
+    workflows: [ci, release]
+    types: [completed]
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+concurrency:
+  group: restart-lost-macs
+jobs:
+  restart:
+    if: github.repository == 'one-state/state' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    steps:
+      # (the default branch, never the code of the run that ended)
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - run: tools/restart-lost-macs.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

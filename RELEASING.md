@@ -75,7 +75,9 @@ On the push to `main`, `.github/workflows/release.yml`:
    release, such as a hotfix to the docs);
 2. checks the proofs' receipt and the proved copies again, and the recorded logs;
 3. builds `state` and `state-hook` for macOS and Linux, attests them, tags `v<version>` on that
-   commit and publishes the GitHub release with `install.sh` and `SHA256SUMS`;
+   commit and publishes the GitHub release with `install.sh` and `SHA256SUMS`
+   (GitHub is short of Macs: a build that finds none in 15 minutes is cancelled without a step, and
+   `.github/workflows/restart-lost-macs.yml` starts it again until it has one);
 4. rolls the hosted server out, if it is configured (below), and waits for it to be healthy.
 
 ## The hosted server
