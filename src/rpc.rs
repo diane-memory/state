@@ -12,7 +12,7 @@ use crate::hooks;
 use crate::index::{file_res, Dependent};
 use crate::knowledge;
 use crate::model::*;
-use crate::params::{a_word, about, list, names_only, one_of, ps, req, res_list, resolve_res, R};
+use crate::params::{a_word, about, from_here, list, names_only, one_of, ps, req, res_list, resolve_res, R};
 use crate::reactor::is_operator;
 use crate::replies::{arr, first, str};
 use crate::view;
@@ -44,6 +44,11 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     let kind = ps(p, "kind").unwrap_or("agent");
     if kind != "human" && kind != "supervisor" && ps(p, "agent").is_none() && ps(p, "by").is_none() {
         q["agent"] = json!(caller(engine, p)?);
+    }
+    // which project the human stands in, and where a path leads, only this machine can see
+    if matches!(method, "lock.freeze" | "claim.release") && ps(&q, "agent").is_none_or(is_operator) && ps(p, "as").is_none() && p.get("resources").is_some() {
+        let cwd = ps(p, "cwd").unwrap_or("");
+        q["resources"] = json!(list(p, "resources").into_iter().map(|r| from_here(engine, cwd, &r).unwrap_or(r)).collect::<Vec<_>>());
     }
     // process numbers and steps mean something on this machine only
     if let Some(o) = q.as_object_mut() {
@@ -538,19 +543,36 @@ fn freeze(engine: &Arc<Engine>, p: &Value) -> R {
     if let Some(me) = ps(p, "as").and_then(|a| resolve_agents(engine, a).into_iter().next()) {
         // resolve paths against an agent's worktree when given
         q["resources"] = json!(res_list(engine, &me, p, "resources"));
-    } else if ps(p, "cwd").and_then(|c| engine.git_info(c)).is_none() {
-        q["resources"] = json!(list(p, "resources").iter().map(|r| in_its_project(engine, r)).collect::<Result<Vec<_>, _>>()?);
+    } else {
+        let cwd = ps(p, "cwd").unwrap_or("");
+        q["resources"] = json!(list(p, "resources").iter().map(|r| the_humans(engine, cwd, r)).collect::<Result<Vec<_>, _>>()?);
     }
     claims::acquire(engine, &q)
+}
+
+/// What a path means that the human freezes or lets go, who stands in `cwd`. A folder is all that is in
+/// it, also without the `*`: a lock on the folder's bare name would keep nobody out of anything.
+pub(crate) fn the_humans(engine: &Engine, cwd: &str, r: &str) -> Result<String, String> {
+    let res = from_here(engine, cwd, r).map_or_else(|| in_its_project(engine, r), Ok)?;
+    if !res.starts_with("file:") || res.ends_with('*') {
+        return Ok(res);
+    }
+    let inside = format!("{}/", res.trim_end_matches('/'));
+    let indexed = engine.index.read().unwrap().files.keys().any(|f| f.starts_with(&inside));
+    let folder = indexed || engine.read(|s| s.touches.keys().chain(s.files.keys()).any(|f| f.starts_with(&inside)));
+    Ok(if folder { inside + "*" } else { res })
 }
 
 /// A path to freeze, from somebody who stands in no project: the project that has it. One that
 /// several could mean is asked about: a freeze in the wrong project leaves the right one open.
 fn in_its_project(engine: &Engine, r: &str) -> Result<String, String> {
-    let rel = r.trim_start_matches("./");
-    if r.contains(':') || r.starts_with('/') {
+    if r.starts_with('/') {
+        return Err(format!("{} is in no project State can see, so nothing was frozen", crate::words::name(r, 200)));
+    }
+    if r.contains(':') {
         return Ok(r.to_string());
     }
+    let rel = r.trim_start_matches("./").trim_end_matches('/');
     let path = rel.trim_end_matches('*');
     let is_it = |p: &str| if rel.ends_with('*') { p.starts_with(path) } else { p.strip_prefix(path).is_some_and(|x| x.is_empty() || x.starts_with('/')) };
     let mut files: Vec<String> = engine.index.read().unwrap().files.keys().cloned().collect();

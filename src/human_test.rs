@@ -198,3 +198,59 @@ fn active_time_is_all_of_it() {
     let active = crate::view::agent_view(&f.engine, &claude)["stats"]["active_ms"].as_i64().unwrap() / 60_000;
     assert!((290..=300).contains(&active), "active {active} min of 299");
 }
+
+/// From outside every project: a folder may be typed with its slash, and a path may go through the
+/// folder that a project lies in.
+#[test]
+fn a_freeze_from_outside_takes_a_path_as_it_is_typed() {
+    let f = fixture("freeze-typed");
+    let other = f._tmp.join("blog");
+    std::fs::create_dir_all(other.join("posts")).unwrap();
+    std::fs::write(other.join("posts/one.ts"), "export const a = 1;\n").unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "blog"]] {
+        sh(&other, args);
+    }
+    let dir = std::fs::canonicalize(&other).unwrap().to_string_lossy().to_string();
+    hook(&f.engine, "claude", "s-blog", &dir, json!({"hook_event_name": "SessionStart"}));
+    for d in [&dir, &f.a] {
+        call(&f, "repo.scan", json!({"cwd": d}));
+    }
+    let above = std::fs::canonicalize(&f._tmp).unwrap().to_string_lossy().to_string();
+    let freeze = |path: &str| {
+        let r = crate::rpc::call(&f.engine, "lock.freeze", &json!({"kind": "human", "cwd": above, "resources": [path], "reason": "audit"}));
+        let held: Vec<String> = f.engine.read(|s| s.claims.values().map(|c| c.resource.clone()).collect());
+        call(&f, "claim.release", json!({"by": "human", "all": true}));
+        (r, held)
+    };
+    let mut wrong = vec![];
+    for path in ["posts", "posts/", "posts/*", "./posts/one.ts", "blog/posts/one.ts", "blog/posts/*"] {
+        let (r, held) = freeze(path);
+        if !(r.is_ok() && held.iter().any(|h| h.starts_with("file:blog") && h.split_once('/').unwrap().1.starts_with("posts"))) {
+            wrong.push(format!("{path}: {r:?} {held:?}"));
+        }
+    }
+    // all of a project: by its folder, or by whoever stands in it (also when another came first)
+    for (cwd, path) in [(&above, "blog/*"), (&above, "blog"), (&dir, "*")] {
+        let r = crate::rpc::call(&f.engine, "lock.freeze", &json!({"kind": "human", "cwd": cwd, "resources": [path], "reason": "audit"}));
+        let edit = |sid: &str, file: String| refused(&f, sid, Path::new(&file).parent().unwrap().to_str().unwrap(), "Edit", json!({"file_path": file}));
+        if !edit("s-blog", format!("{dir}/posts/one.ts")) || edit("s-claude", format!("{}/server/auth.ts", f.a)) {
+            wrong.push(format!("{path} from {cwd}: {r:?} {:?}", f.engine.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>())));
+        }
+        call(&f, "claim.release", json!({"by": "human", "all": true}));
+    }
+    // a folder is all that is in it, however it is written, and is let go by the same words
+    let id = format!("file:{}/posts", f.engine.git_info(&dir).unwrap().repo);
+    for path in ["posts", "posts/", "blog/posts", id.as_str()] {
+        let r = call(&f, "lock.freeze", json!({"kind": "human", "cwd": above, "resources": [path], "reason": "audit"}));
+        let edit = || refused(&f, "s-blog", &dir, "Edit", json!({"file_path": format!("{dir}/posts/one.ts")}));
+        let held = edit();
+        call(&f, "claim.release", json!({"kind": "human", "cwd": above, "others": true, "reason": "done", "resources": [path]}));
+        if !held || edit() {
+            wrong.push(format!("{path}, frozen: {held}, then let go: {}; {r}", !edit()));
+        }
+        call(&f, "claim.release", json!({"by": "human", "all": true}));
+    }
+    let nowhere = crate::rpc::call(&f.engine, "lock.freeze", &json!({"kind": "human", "resources": [format!("{above}/notes.txt")], "reason": "audit"}));
+    assert!(nowhere.as_ref().is_err_and(|e| e.contains("nothing was frozen")), "{nowhere:?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

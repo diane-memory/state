@@ -116,7 +116,9 @@ resolves paths). A claim by the operator identity (`by`, or the caller as operat
 - **[M-FREEZE-2]** Without `as`, and with no `cwd` in a repository, a path that is no id is of the
   one repository the server knows with such a file. When there is none or are several, and the
   server knows more than one repository, it MUST refuse and append nothing: a freeze of the wrong
-  file leaves the right one open.
+  file leaves the right one open. A path in full that lies in no repository the server can see is
+  refused, too. A folder named without `*` is frozen with all that is in it. (An edge names the files itself before it asks its server, which sees none of its
+  folders.)
 
 ## 3. Tasks
 

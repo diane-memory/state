@@ -119,7 +119,12 @@ pub fn claim_bodies(s: &State, w: &Wanted) -> Result<Vec<Body>, Vec<KeptOut>> {
 pub fn release(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = session_agent(engine, &caller(engine, p)?);
     let ids = list(p, "ids");
-    let resources = res_list(engine, &agent, p, "resources");
+    let mut resources = res_list(engine, &agent, p, "resources");
+    if crate::reactor::is_operator(&agent) {
+        // as they were frozen (rpc.rs)
+        let cwd = ps(p, "cwd").unwrap_or("");
+        resources.extend(list(p, "resources").iter().filter_map(|r| crate::rpc::the_humans(engine, cwd, r).ok()));
+    }
     let all = ids.is_empty() && resources.is_empty();
     // a human (dashboard) or an operator acting through its own agent may release anyone's claims
     let by = ps(p, "by");

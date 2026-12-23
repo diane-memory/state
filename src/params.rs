@@ -56,6 +56,40 @@ pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
     file_res(&repo, rel.trim_start_matches("./"))
 }
 
+/// The file that `r` names for somebody who stands in `cwd`: one of the project they stand in, or of the
+/// one a longer path leads into; a folder is all that is in it. None for an id, and for a path that is in no repository here.
+pub fn from_here(engine: &Engine, cwd: &str, r: &str) -> Option<String> {
+    if r.contains(':') && !r.starts_with('/') {
+        return None;
+    }
+    let path = r.trim_end_matches('*');
+    // (`billing/*` is that folder, not all that starts with its name)
+    let end = if path.len() == r.len() { "" } else if path.is_empty() || path.ends_with('/') { "/*" } else { "*" };
+    if engine.remote {
+        // a server has none of the files: only where an edge said that this folder is
+        let info = engine.git_info(cwd).filter(|_| !r.starts_with('/'))?;
+        let full = std::path::Path::new(cwd).join(path.trim_start_matches("./"));
+        let rel = full.strip_prefix(&info.toplevel).ok()?.to_string_lossy().trim_end_matches('/').to_string();
+        return Some(file_res(&info.repo, &rel) + if rel.is_empty() { end.trim_start_matches('/') } else { end });
+    }
+    let cwd = std::fs::canonicalize(engine.real(cwd)).unwrap_or_default();
+    let full = cwd.join(path);
+    let of = |d: &std::path::Path| {
+        let info = engine.git_info(&d.to_string_lossy())?;
+        if std::fs::canonicalize(&full).is_ok_and(|f| f == std::path::Path::new(&info.root)) {
+            return Some(file_res(&info.repo, "*"));
+        }
+        let end = if end.is_empty() && full.is_dir() { "/*" } else { end };
+        Some(file_res(&info.repo, &crate::git::rel_path(&info, &full.to_string_lossy(), "")?) + end)
+    };
+    if !full.is_absolute() {
+        return None;
+    }
+    // the project they stand in, else the one around it, else it is a project itself
+    let stands = Some(&cwd).filter(|_| !r.starts_with('/')).and_then(|d| of(d));
+    stands.or_else(|| full.ancestors().skip(1).find(|d| d.is_dir()).and_then(of)).or_else(|| Some(&full).filter(|d| d.is_dir()).and_then(|d| of(d)))
+}
+
 /// The files and ids a call names under `k`, as resource ids.
 pub fn res_list(engine: &Engine, agent: &str, p: &Value, k: &str) -> Vec<String> {
     // a human writes a backlog from the project's folder, often before any agent has worked there
