@@ -122,3 +122,17 @@ fn a_python_module_offers_the_names_it_sets() {
     }
     assert!(deaf.is_empty(), "gone, and nobody heard: {deaf:?}");
 }
+
+/// The usual React file: the props are exported, the component is the default export.
+#[test]
+fn whoever_uses_a_default_export_hears_of_the_type_it_takes() {
+    let files = |export: &str, more: &str| format!("export interface Props {{ label: string{more} }}\n{export}\n");
+    let page = "import Button from './Button';\nexport const Page = () => <Button label=\"x\" />;\n";
+    let mut deaf = vec![];
+    for (i, export) in ["export default function Button(props: Props) { return null }", "const Button = (props: Props) => null;\nexport default Button;", "function Button(props: Props) { return null }\nexport default memo(Button);"].iter().enumerate() {
+        if news(&format!("default-{i}"), &[("src/Button.tsx", &files(export, "")), ("src/Page.tsx", page)], "src/Page.tsx", &[("src/Button.tsx", &files(export, "; onPress: () => void"))]).is_empty() {
+            deaf.push(export);
+        }
+    }
+    assert!(deaf.is_empty(), "a required prop nobody heard of: {deaf:?}");
+}
