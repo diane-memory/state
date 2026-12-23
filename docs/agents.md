@@ -140,9 +140,10 @@ For a worker, each piece of news arrives as a channel message with its tag, `[fy
 
 Wake runs the agent's own CLI again. It never starts on its own: only a human or a supervisor can wake an agent, from the dashboard or with `state_wake`. It spends tokens.
 
-- Claude Code: `claude -p --resume <session>`, or `--continue` when the session id is not known.
-- Codex: `codex exec resume <session>`, or `--last`.
-- If nothing can be resumed, State starts a new session in the same worktree with a short hand-over: the agent's goal, its plan and its uncommitted files.
+- Claude Code: `claude -p --resume <session>`.
+- Codex: `codex exec resume <session>`.
+- A subagent has no session of its own: State wakes the session it was part of, unless that one is working. Send it a message then.
+- If nothing can be resumed, or the session id is not known, State starts a new session in the same worktree with a short hand-over: the agent's goal, its plan and its uncommitted files.
 
 Wake refuses an agent that is working right now, and agents other than Claude Code and Codex. Each wake is logged (started, finished or failed, by whom, with what message), its output goes to a file under `~/.state/wake/`, and the agent's closing message is stored and shown on its dashboard page.
 

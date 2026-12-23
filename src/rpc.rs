@@ -181,7 +181,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             };
             if engine.remote {
                 // the agent's machine does the waking: its edge picks this up from the log
-                let text = ps(p, "text").unwrap_or("Continue where you left off.").to_string();
+                let (agent, text) = engine.read(|s| crate::wake::aim(s, &target, ps(p, "text").unwrap_or("Continue where you left off.")))?;
+                let target = agent.id;
                 engine.commit(by.as_str(), None, vec![Body::WakeRequested(crate::wakes::Request { agent: target.clone(), by: by.clone(), text })])?;
                 return Ok(json!({"ok": true, "text": asked_to_wake(engine, &target)}));
             }

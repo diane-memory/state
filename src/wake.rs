@@ -32,6 +32,18 @@ pub struct Wakes {
     pub runs: HashMap<String, WakeRun>,
 }
 
+/// Whom a wake-up starts, and with what words: a subagent has no conversation of its own to go on
+/// with, it was part of its session's.
+pub fn aim(s: &State, agent: &str, text: &str) -> Result<(Agent, String), String> {
+    let a = s.agents.get(agent).ok_or(format!("no agent {agent}"))?;
+    let (target, text) = match s.lead_of(a) {
+        Some(lead) => (lead, format!("About your subagent {}: {text}", crate::words::quote(&s.agent_label(agent)))),
+        None if a.is_subagent() => return Err(format!("{} was a subagent, and State does not know its session", s.agent_label(agent))),
+        None => (a, text.to_string()),
+    };
+    Ok((target.clone(), text))
+}
+
 fn looks_like_uuid(s: &str) -> bool {
     let parts: Vec<&str> = s.split('-').collect();
     parts.len() == 5 && [8, 4, 4, 4, 12].iter().zip(&parts).all(|(n, p)| p.len() == *n && p.chars().all(|c| c.is_ascii_hexdigit()))
@@ -60,7 +72,10 @@ It was working on: {goal}\n{}{}\n{msg}\n\nStart with state_sync.",
     )
 }
 
+/// `fresh`: a new session, also where the agent's own cannot be named. (`claude --continue` and `codex
+/// resume --last` take whichever was last in the folder: another agent's, or one that is at work.)
 fn command(kind: &str, session: &str, cwd: &str, git_dir: Option<&str>, text: String, fresh: bool) -> Option<(tokio::process::Command, String)> {
+    let fresh = fresh || !looks_like_uuid(session);
     let bin = state_bin();
     let mut c;
     let how;
@@ -69,13 +84,8 @@ fn command(kind: &str, session: &str, cwd: &str, git_dir: Option<&str>, text: St
             c = tokio::process::Command::new("claude");
             c.arg("-p");
             if !fresh {
-                if looks_like_uuid(session) {
-                    c.args(["--resume", session]);
-                    how = "resumed its session".to_string();
-                } else {
-                    c.arg("--continue");
-                    how = "continued its last conversation".to_string();
-                }
+                c.args(["--resume", session]);
+                how = "resumed its session".to_string();
             } else {
                 how = "started a new session".to_string();
             }
@@ -94,14 +104,8 @@ fn command(kind: &str, session: &str, cwd: &str, git_dir: Option<&str>, text: St
             c = tokio::process::Command::new("codex");
             c.arg("exec");
             if !fresh {
-                c.arg("resume");
-                if looks_like_uuid(session) {
-                    c.arg(session);
-                    how = "resumed its thread".to_string();
-                } else {
-                    c.arg("--last");
-                    how = "resumed the last thread in its folder".to_string();
-                }
+                c.args(["resume", session]);
+                how = "resumed its thread".to_string();
             } else {
                 c.args(["--sandbox", "workspace-write", "--skip-git-repo-check"]);
                 how = "started a new session".to_string();
@@ -149,10 +153,14 @@ fn final_report(out: &str) -> String {
 /// operator may ask (`wakes::Operator`).
 pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Operator) -> Result<Value, String> {
     let by = by.as_str();
-    let a = engine.read(|s| s.agents.get(agent).cloned()).ok_or(format!("no agent {agent}"))?;
+    let text = if text.trim().is_empty() { "Continue where you left off." } else { text.trim() };
+    let (a, text) = engine.read(|s| aim(s, agent, text))?;
     if a.status == "active" {
-        return Err(format!("{} is working right now — send it a message instead", engine.read(|s| s.agent_label(agent))));
+        let label = |id: &str| engine.read(|s| s.agent_label(id));
+        let whose = if a.id == agent { String::new() } else { format!(" ({} was its subagent)", label(agent)) };
+        return Err(format!("{}{whose} is working right now — send it a message instead", label(&a.id)));
     }
+    let agent = a.id.as_str();
     if a.kind != "claude" && a.kind != "codex" {
         return Err(format!("don't know how to start a {} agent", a.kind));
     }
@@ -169,8 +177,6 @@ pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Op
     let dir: PathBuf = engine.dir.join("wake");
     let _ = std::fs::create_dir_all(&dir);
     let log = dir.join(format!("{agent}-{}.log", now_ms()));
-    let text = text.trim().to_string();
-    let text = if text.is_empty() { "Continue where you left off.".to_string() } else { text };
     let run = WakeRun { agent: agent.into(), by: by.into(), text: text.clone(), how: String::new(), started: now_ms(), status: "running".into(), log: log.to_string_lossy().to_string(), finished: None, report: String::new() };
     engine.wakes.lock().unwrap().runs.insert(agent.to_string(), run);
     engine.commit(by, None, vec![Body::Wake { agent: agent.into(), by: by.into(), text: text.clone(), phase: "started".into(), detail: String::new() }])?;
@@ -185,8 +191,9 @@ pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Op
         let mut how = String::new();
         let mut ok = false;
         // try to continue the agent's own session first, then fall back to a new one
-        for fresh in [false, true] {
-            let Some((mut cmd, h)) = command(&a.kind, a.session.split('@').next().unwrap_or(""), &cwd, git_dir.as_deref(), if fresh { fresh_prompt.clone() } else { resume_prompt.clone() }, fresh) else { break };
+        let session = a.session.split('@').next().unwrap_or("");
+        for fresh in [false, true].into_iter().filter(|fresh| *fresh || looks_like_uuid(session)) {
+            let Some((mut cmd, h)) = command(&a.kind, session, &cwd, git_dir.as_deref(), if fresh { fresh_prompt.clone() } else { resume_prompt.clone() }, fresh) else { break };
             how = h;
             let out = std::fs::OpenOptions::new().create(true).append(true).open(&log);
             if let Ok(f) = out {
@@ -235,7 +242,7 @@ mod tests {
     fn report_from_codex_and_claude_output() {
         let codex = "=== started a new session (new session) ===\ncodex\nworking...\nmcp: state/state_sync (completed)\ntokens used\n50.442\nI reviewed the changes and did not commit them.\n- LoginForm renders null\n";
         assert_eq!(final_report(codex), "I reviewed the changes and did not commit them.\n- LoginForm renders null");
-        let claude = "\n=== continued its last conversation (resume) ===\nNo conversation found\n\n=== started a new session (new session) ===\nCommitted as abc123. Nothing left.\n";
+        let claude = "\n=== resumed its session (resume) ===\nNo conversation found\n\n=== started a new session (new session) ===\nCommitted as abc123. Nothing left.\n";
         assert_eq!(final_report(claude), "Committed as abc123. Nothing left.");
         assert!(looks_like_uuid("0199a1f0-1c2d-7e3f-8a9b-0123456789ab"));
         assert!(!looks_like_uuid("0199a1f0-codex-session-1"));
@@ -249,6 +256,26 @@ mod tests {
         let (cmd, how) = command("claude", &format!("{lead}/ab12"), "/tmp", None, "fix it".into(), false).unwrap();
         let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert!(!args.contains(&"--continue".to_string()), "{how}: {args:?}");
+    }
+
+    /// The wake-up of a subagent is its session's, and says whom it is about; what cannot be started is said.
+    #[test]
+    fn a_wake_up_of_a_subagent_goes_to_its_session() {
+        let uuid = "0199a1f0-1c2d-7e3f-8a9b-0123456789ab";
+        let of = |session: &str| Agent { id: crate::sessions::agent_id("claude", session), kind: "claude".into(), name: "claude · shop".into(), session: session.into(), status: "ended".into(), ..Default::default() };
+        let (lead, sub) = (of(uuid), of(&format!("{uuid}/ab12")));
+        let mut s = State { agents: [(lead.id.clone(), lead.clone()), (sub.id.clone(), sub.clone())].into(), ..Default::default() };
+        let (target, text) = aim(&s, &sub.id, "fix it").unwrap();
+        assert!(target.id == lead.id && text.starts_with("About your subagent") && text.ends_with(": fix it"), "{} {text}", target.id);
+        assert_eq!(aim(&s, &lead.id, "fix it").unwrap().1, "fix it");
+        s.agents.remove(&lead.id);
+        assert!(aim(&s, &sub.id, "fix it").is_err());
+        // a session State cannot name (known through its MCP server only) starts anew
+        for kind in ["claude", "codex"] {
+            let (cmd, how) = command(kind, "mcp-4711", "/tmp", None, "go on".into(), false).unwrap();
+            let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().to_string()).collect();
+            assert!(how == "started a new session" && !args.iter().any(|a| a == "--continue" || a == "--last"), "{how}: {args:?}");
+        }
     }
 
     /// An agent that quotes its test run (pytest rules its lines with "=") is heard from its first word.
