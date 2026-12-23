@@ -354,3 +354,10 @@ fn the_same_api_written_another_way_is_no_break() {
     }
     assert!(wrong.is_empty(), "called a break:\n{}", wrong.join("\n"));
 }
+
+#[test]
+fn a_body_inside_a_namespace_is_no_api() {
+    let session = |value: &str| format!("export namespace Session {{\n  export function get(id: string) {{ return {value} }}\n}}\n");
+    let told = news("namespace", &[("src/session.ts", &session("1")), ("src/use.ts", "import { Session } from './session';\nSession.get('a');\n")], "src/use.ts", &[("src/session.ts", &session("2"))]);
+    assert!(told.is_empty(), "{told:?}");
+}
