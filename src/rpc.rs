@@ -38,7 +38,9 @@ const FORWARD: &[&str] = &[
 
 /// On an edge the cloud is asked these: its log goes back to the start, and it has the code of every
 /// machine. An edge has what came since it took its copy of the state, and the files on its own disk.
-const ASK: &[&str] = &["state.changes", "events", "events.search", "digest", "state.value", "deps.of", "view.file"];
+/// (The dashboard's timelines, asked for at every change, are answered here: `Engine::history_before`
+/// fetches what is missing once.)
+const ASK: &[&str] = &["state.changes", "events.search", "digest", "state.value", "deps.of", "view.file"];
 
 /// The answer of the cloud or, when that is silent, what is known here, which then says so.
 fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value) -> R {

@@ -1041,6 +1041,7 @@ fn a_connected_machine_knows_what_happened_before_its_copy_was_taken() {
     }
     let wrong: Vec<String> = all.iter().map(|(m, p)| (m, ask(&b, m, p.clone()))).filter(|(_, t)| !t.contains("Prices are in cents")).map(|(m, t)| format!("{m}: {t}")).collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(crate::rpc::call(&b, "events", &json!({"limit": 50})).unwrap().to_string().contains("Prices are in cents"), "the timeline of the dashboard");
     // and when nobody answers it, it says that it does not know rather than that nothing happened
     *line.lock().unwrap() = "http://127.0.0.1:9".into();
     for (method, p) in &all {
@@ -1329,13 +1330,13 @@ fn a_new_context_on_a_connected_machine_hears_the_decisions_again() {
         until("the decision to be in the copy", || e.read(|s| !s.decisions.is_empty()));
         hook_of(e, "ana", &shop, "SessionStart", json!({"source": "compact"}));
         assert!(about().contains("in cents"), "{where_} the decision that governs price.ts is kept from her");
-    }
         // the same with a task on that file
         let id = crate::rpc::call(e, "task.create", &json!({"agent": ben, "title": "Round it", "resources": ["price.ts"]})).unwrap()["id"].clone();
         hook_of(e, "ana", &shop, "SessionStart", json!({"source": "compact"}));
         until("the task", || e.read(|s| !s.tasks.is_empty()));
         let got = crate::rpc::call(e, "task.claim", &json!({"agent": ana, "id": id})).unwrap();
         assert!(got["about"].to_string().contains("in cents"), "{where_}: {got}");
+    }
 }
 
 /// An agent that `state_intend` told that nobody else is there hears when that is over, on a connected
