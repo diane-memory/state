@@ -198,4 +198,18 @@ mod tests {
             assert_eq!(name(said, read), want, "{said} read as {read}");
         }
     }
+
+    /// Every hook asks which project its folder is, and the answer is kept for 15 seconds: the walk through all commits to the
+    /// first one is made once (2 s for a million commits, and a hook waits for 1.5).
+    #[test]
+    fn the_first_commit_is_looked_for_once() {
+        let d = crate::scratch::dir("git-first");
+        for a in [&["init", "-q"][..], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init", "--allow-empty"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&d).args(a).status().unwrap().success());
+        }
+        let first = crate::git::resolve(d.to_str().unwrap()).unwrap().repo;
+        std::fs::remove_dir_all(d.join(".git/objects")).unwrap();
+        std::fs::create_dir(d.join(".git/objects")).unwrap();
+        assert_eq!(crate::git::resolve(d.to_str().unwrap()).unwrap().repo, first, "asked again");
+    }
 }
