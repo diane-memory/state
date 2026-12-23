@@ -304,6 +304,10 @@ async fn mcp(AxState(c): AxState<St>, Path(ws): Path<String>, headers: HeaderMap
             if crate::rpc::LINKS.contains(&m) {
                 p["dashboard"] = json!(dashboard);
             }
+            // (at home a seat is a folder's; this assistant has none)
+            if m == "feed.take" {
+                p["seat"] = json!(format!("token:{}", info.name));
+            }
             crate::rpc::call(&e, m, &p)
         };
         crate::mcp::handle_message(&msg, &ctx, &call)
