@@ -100,6 +100,11 @@ impl Config {
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
     }
 
+    /// Names what is shared with whom, without showing it: a daemon says which connections it runs with.
+    pub fn mark(&self) -> String {
+        key(&serde_json::to_string(&(&self.workspaces, &self.projects, &self.default)).unwrap_or_default())
+    }
+
     /// Where a project's agents coordinate: a workspace URL, or None for this machine.
     pub fn workspace_for(&self, project: Option<&str>) -> Option<&str> {
         let url = project.and_then(|p| self.projects.get(p)).or(self.default.as_ref())?;

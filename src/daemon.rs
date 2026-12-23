@@ -51,6 +51,11 @@ impl Health {
         self.0["build"] == json!(build())
     }
 
+    /// Whether it runs with the connections saved in config.json now: it reads them once, when it starts.
+    pub fn has_connections(&self, cfg: &crate::hub::Config) -> bool {
+        self.0["connections"] == json!(cfg.mark())
+    }
+
     pub fn pid(&self) -> String {
         self.0["pid"].as_u64().map(|p| p.to_string()).unwrap_or_default()
     }
@@ -136,12 +141,16 @@ fn uid() -> String {
 /// Start the daemon in the background and wait until it answers. With a service it also starts at
 /// login and restarts if it stops; without one it is a detached process remembered in daemon.pid.
 /// `now`: this folder's daemon, if it runs already. It is restarted when `restart` says so (the
-/// connections changed) or when it is another build than this command.
+/// connections are others now) or when it is another build than this command.
 pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String, String> {
     let restart = restart || now.as_ref().is_some_and(|h| !h.this_build());
     if let Some(h) = now.as_ref().filter(|h| h.by_hand()) {
         let pid = Some(h.pid()).filter(|p| !p.is_empty()).map(|p| format!(", pid {p}")).unwrap_or_default();
-        let old = if restart { ". IT IS OLDER THAN THIS COMMAND OR ITS SETTINGS: stop it and run `state up` again" } else { "" };
+        let old = match restart {
+            true if h.this_build() => ". IT STILL SHARES WHAT IT DID WHEN IT STARTED: stop it and run `state up` again",
+            true => ". IT IS ANOTHER BUILD THAN THIS COMMAND: stop it and run `state up` again",
+            false => "",
+        };
         return Ok(format!("runs in a `state serve` you started yourself{pid}{old}"));
     }
     let data = crate::data_dir();

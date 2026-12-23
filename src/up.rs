@@ -106,8 +106,8 @@ pub fn up(args: &[String]) {
         share(&o, &before, &cwd);
     }
     let after = Config::load();
-    let connections = |c: &Config| (serde_json::to_string(&c.workspaces).ok(), c.projects.clone(), c.default.clone());
-    let restart = moves || connections(&before) != connections(&after);
+    // (`state join` and `state logout` may have changed them before this command)
+    let restart = moves || now.as_ref().is_some_and(|h| !h.has_connections(&after));
     let repo = crate::git::resolve(&cwd);
     let cloud = if o.dry { o.url.clone() } else { after.workspace_for(repo.as_ref().map(|i| after.project(i)).as_deref()).map(str::to_string) };
 
@@ -255,7 +255,17 @@ pub fn status() {
     let (up, daemon) = match daemon::look() {
         Found::State(h) if h.mine() => {
             let version = h.0["build"].as_str().and_then(|b| b.split('+').next()).map(|v| format!("  version {v}, pid {}", h.pid())).unwrap_or_default();
-            (true, format!("{version}{}", if h.this_build() { "" } else { "  NOT THE BUILD OF THIS COMMAND: `state up` restarts it" }))
+            let old = match h.this_build() {
+                false => "  NOT THE BUILD OF THIS COMMAND: ",
+                true if !h.has_connections(&Config::load()) => "  STILL SHARES WHAT IT DID WHEN IT STARTED, not what is saved now: ",
+                true => "",
+            };
+            let cure = match h.by_hand() {
+                _ if old.is_empty() => "",
+                true => "stop it (you started it yourself), then `state up`",
+                false => "`state up` restarts it",
+            };
+            (true, format!("{version}{old}{cure}"))
         }
         Found::State(_) => (false, "  a State daemon with another data folder answers there".into()),
         Found::Other => (false, "  another program answers there".into()),
