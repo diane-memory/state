@@ -762,3 +762,25 @@ fn up_dry_run_says_where_a_shared_repository_goes() {
     let (rc, out, _) = said(h.cmd(&["up", "--dry-run"]).current_dir(&shop).output().unwrap());
     assert!(rc == 0 && out.contains("shared with http://127.0.0.1:1/w/team") && !out.contains("stays on this machine"), "{out}");
 }
+
+/// `STATE_DIR=… state up`: Claude Code starts the servers `state up` registered from a desktop or
+/// another shell, without that variable. They find the folder all the same (its operator key, its
+/// `addr`), or `state up` says what is missing. (`STATE_ADDR` stands for the usual port here.)
+#[test]
+fn the_operator_server_finds_a_data_folder_of_its_own() {
+    let h = Home::new("own-folder");
+    let data = h.dir.join("my-data");
+    let (rc, out, _) = said(h.cmd(&["up", "--no-service"]).env("STATE_DIR", &data).output().unwrap());
+    assert_eq!(rc, 0, "{out}");
+    use std::io::Write;
+    let mut mcp = h.cmd(&["mcp", "operator"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut to = mcp.stdin.take().unwrap();
+    for m in [json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "state_freeze", "arguments": {"resources": ["a.sql"], "reason": "release"}}})] {
+        writeln!(to, "{m}").unwrap();
+    }
+    drop(to);
+    let (_, answer, _) = said(mcp.wait_with_output().unwrap());
+    let _ = said(h.cmd(&["down"]).env("STATE_DIR", &data).output().unwrap());
+    let registered = h.read("asked").lines().any(|l| l.contains("state-operator") && l.contains("my-data"));
+    assert!(registered || out.contains("STATE_DIR") || answer.contains("Frozen"), "{answer}");
+}
