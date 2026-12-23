@@ -476,3 +476,16 @@ fn an_in_place_edit_with_joined_options_is_an_edit() {
     let edits: Vec<String> = ["-Ei", "-ri", "-n -i", "-ni", "-i -E"].iter().filter(|o| crate::shell::writes(&format!("sed {o} 's/a/b/' a.ts")) != ["a.ts"]).map(|o| o.to_string()).collect();
     assert_eq!((l.api("api.js"), l.told("ana"), edits), (vec![Some(id("ana"))], vec![], vec![]));
 }
+
+/// `npm test > log` writes the log, and looks at the rest like `npm test`.
+#[test]
+fn a_test_run_into_a_log_is_no_suspect() {
+    let mut l = lab("log", &["w"]);
+    l.start("ana", "w");
+    l.start("ben", "w");
+    let tests = "npm test > /tmp/test.log 2>&1";
+    l.pre("ben", "w", tests);
+    l.sh("ana", "w", "python3 -c \"p='src/api.js'; t=open(p).read().replace('price(cents)','price(amount)'); open(p,'w').write(t)\"");
+    l.post("ben", "w", tests);
+    assert_eq!((l.api("api.js"), l.writers("api.js")), (vec![Some(id("ana"))], vec![id("ana")]));
+}
