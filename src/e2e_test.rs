@@ -2220,3 +2220,30 @@ fn a_project_stays_itself_when_it_gets_a_remote_or_its_first_commit() {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+/// A session starts in the main checkout and works in another worktree, by full path or after a `cd` (the shell stays there):
+/// the freeze is on the file, wherever the session began.
+#[test]
+fn a_freeze_binds_a_session_that_works_outside_the_folder_it_started_in() {
+    let f = fixture("outside");
+    let above = f._tmp.to_string_lossy().to_string();
+    hook(&f.engine, "claude", "s-above", &above, json!({"hook_event_name": "SessionStart"}));
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let file = json!({"file_path": format!("{}/server/auth.ts", f.u)});
+    let rm = |c: &str| json!({"command": c});
+    let mut through = vec![];
+    for (sid, cwd, tool, input) in [
+        ("s-claude", &f.a, "Edit", file.clone()),
+        ("s-claude", &f.a, "Bash", rm("cd ../u && rm server/auth.ts")),
+        ("s-claude", &f.u, "Edit", file.clone()),
+        ("s-claude", &f.u, "Bash", rm("rm server/auth.ts")),
+        ("s-above", &above, "Edit", file.clone()),
+        ("s-above", &above, "Bash", rm("rm u/server/auth.ts")),
+    ] {
+        let said = pre(&f, "claude", sid, cwd, tool, input.clone());
+        if !said.contains("is frozen") {
+            through.push(format!("{sid} in {} {tool} {input}", cwd.rsplit('/').next().unwrap()));
+        }
+    }
+    assert!(through.is_empty(), "{through:#?}");
+}
