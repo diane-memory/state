@@ -94,6 +94,39 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     f.decide(method, addressed(engine, f, method, p)?)
 }
 
+/// What an agent was shown, and that it was told it works alone, is remembered where its hooks run:
+/// they know when its context starts anew, and tell it when others come. So the part of the cloud's
+/// answer that rests on it is made here.
+fn said_here(engine: &Engine, p: &Value, out: &mut Value) {
+    if out["about"].is_null() && out["alone"] != true {
+        return;
+    }
+    let Ok(me) = caller(engine, p) else { return };
+    if out["alone"] == true {
+        crate::company::says_alone(engine, &me);
+    }
+    // (what was decided a moment ago is not in the copy here yet)
+    let about = out["about"].take();
+    let newer = about.as_array().into_iter().flatten().filter_map(|l| l.as_str()).filter(|l| {
+        let id = l.split(' ').nth(1).unwrap_or("").trim_end_matches(':');
+        let new = (l.starts_with("decision ") || l.starts_with("note ")) && engine.read(|s| !s.decisions.contains_key(id) && !s.memories.contains_key(id));
+        if new {
+            knowledge::shown(engine, &me, id);
+        }
+        new
+    });
+    let mut about: Vec<String> = newer.map(str::to_string).collect();
+    about.extend(about_it(engine, &me, &res_list(engine, &me, p, "resources"), ps(p, "text").unwrap_or("")));
+    out["about"] = json!(about);
+}
+
+/// What an agent that says where it works has to know of that.
+fn about_it(engine: &Engine, agent: &str, resources: &[String], text: &str) -> Vec<String> {
+    let mut about = knowledge::about(engine, agent, resources);
+    about.extend(engine.read(|s| crate::broken::also_on_it(s, agent, text)));
+    about
+}
+
 /// A call of an agent here as the cloud can read it.
 fn addressed(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) -> R {
     let mut q = if p.is_object() { p.clone() } else { json!({}) };
@@ -151,6 +184,7 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             if method == "task.claim" && out["claimed"] == true {
                 backlog::not_arrived(engine, &caller(engine, p).unwrap_or_default(), ps(p, "id").unwrap_or_default(), held.as_deref(), &mut out);
             }
+            said_here(engine, p, &mut out);
             return Ok(out);
         }
     }
@@ -336,8 +370,7 @@ fn intend(engine: &Engine, p: &Value) -> R {
     let agent = caller(engine, p)?;
     let text = req(p, "text")?.to_string();
     let resources = res_list(engine, &agent, p, "resources");
-    let mut about = knowledge::about(engine, &agent, &resources);
-    about.extend(engine.read(|s| crate::broken::also_on_it(s, &agent, &text)));
+    let about = about_it(engine, &agent, &resources, &text);
     engine.commit(&agent, None, vec![Body::Intention { agent: agent.clone(), text, resources: resources.clone(), source: "declared".into(), plan: vec![] }])?;
     let alone = crate::company::says_alone(engine, &agent);
     Ok(json!({"ok": true, "notes": pending_text(engine, &agent), "about": about, "alone": alone}))

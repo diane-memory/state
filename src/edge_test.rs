@@ -1326,6 +1326,7 @@ fn who_was_told_by_the_server_that_it_is_alone_hears_when_others_come() {
     let local = Engine::open(&tmp("alone-again-local")).unwrap();
     let shop = repo(tmp("alone-again-shop"));
     let ana = crate::sessions::agent_id("claude", "ana");
+        until("the decision to be in the copy", || e.read(|s| !s.decisions.is_empty()));
     for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
         let on_edge = where_.contains("connected");
         let team = if on_edge { c.engine("team").unwrap() } else { e.clone() };
