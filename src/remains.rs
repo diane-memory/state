@@ -61,7 +61,7 @@ fn tell(s: &State, now: Ms, me: &str, o: &str, res: &str, out: &mut Vec<Body>) {
     let Some(theirs) = folder(s, o, res).and_then(|w| s.worktrees.get(w)) else { return };
     let mine = folder(s, me, res).and_then(|w| s.worktrees.get(w));
     let uncommitted = unsettled(s, o, res, now);
-    let open = if uncommitted { "not committed".into() } else { format!("on {} and not merged", name(&theirs.branch, 100)) };
+    let open = if uncommitted { "not committed".into() } else { format!("on {} and not merged", name(theirs.rev(), 100)) };
     let text = format!("{} changed {} and has finished. That change is {open}{}", s.agent_label(o), short(res), where_it_lies(theirs, mine, path_of(res), uncommitted));
     out.push(notify(me, "left", "warn", text, vec![res.to_string()], key));
 }
@@ -81,7 +81,7 @@ fn where_it_lies(w: &Worktree, mine: Option<&Worktree>, rel: &str, uncommitted: 
 pub(crate) fn how_to_see(w: &Worktree, mine: Option<&Worktree>, rel: &str, uncommitted: bool) -> Option<String> {
     let (machine, dir) = place(&w.path);
     if !uncommitted && mine.is_some_and(|m| m.one_store(w)) {
-        return Some(git_show(&w.branch, rel));
+        return Some(git_show(w.rev(), rel));
     }
     if mine.is_some_and(|m| place(&m.path).0 != machine) {
         return None;

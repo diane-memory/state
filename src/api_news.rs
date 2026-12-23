@@ -474,15 +474,18 @@ fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (S
     // a clone of its own does not have the other's branches before they are pushed
     let mine = s.agents.get(recipient).and_then(|a| s.worktrees.get(a.worktree.as_ref()?));
     let apart = theirs.zip(mine).is_some_and(|(t, m)| t.store != m.store && !t.store.is_empty() && !m.store.is_empty());
-    let one_branch = !branch.is_empty() && agent_branch(s, recipient).as_ref() == Some(&branch);
+    // (on no branch: "HEAD (no branch)")
+    let named = !branch.is_empty() && !branch.contains(' ');
+    let one_branch = named && agent_branch(s, recipient).as_ref() == Some(&branch);
     let meets = if one_branch {
         "you pull it".to_string()
-    } else if branch.is_empty() {
+    } else if !named {
         "the two are merged".to_string()
     } else {
         format!("{} is merged into yours", name(&branch, 100))
     };
     let shown = match theirs {
+        Some(w) if w.branch != branch && !named => "It is on no branch, and no longer checked out there".to_string(),
         Some(w) if w.branch != branch && apart => format!("It is in another clone, on {}", name(&branch, 100)),
         Some(w) if w.branch != branch => format!("See it: {}", git_show(&branch, rel)),
         Some(w) if w.updated >= cc.ts && !w.dirty.iter().any(|d| d.path == rel) => {
@@ -491,7 +494,7 @@ fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (S
             } else if one_branch || apart {
                 "It is committed there and not pushed yet".to_string()
             } else {
-                format!("See it: {}", git_show(&branch, rel))
+                format!("See it: {}", git_show(w.rev(), rel))
             }
         }
         _ => "It is not committed there yet".to_string(),
