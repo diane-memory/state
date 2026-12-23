@@ -361,3 +361,12 @@ fn a_body_inside_a_namespace_is_no_api() {
     let told = news("namespace", &[("src/session.ts", &session("1")), ("src/use.ts", "import { Session } from './session';\nSession.get('a');\n")], "src/use.ts", &[("src/session.ts", &session("2"))]);
     assert!(told.is_empty(), "{told:?}");
 }
+
+#[test]
+fn the_routes_of_next_are_where_next_serves_them() {
+    let page = "await fetch('/api/users');\n";
+    let handler = |m: &str| format!("export async function {m}() {{ return Response.json([]) }}\n");
+    let app = |name: &str, file: &str| news(name, &[(file, &handler("GET")), ("web/page.ts", page)], "web/page.ts", &[(file, "")]).len();
+    let pages = news("next-3", &[("pages/api/users.ts", "export default function handler(req, res) { res.json([]) }\n"), ("web/page.ts", page)], "web/page.ts", &[("pages/api/users.ts", "")]).len();
+    assert_eq!((app("next-1", "src/app/api/users/route.ts"), app("next-2", "src/app/(shop)/api/users/route.ts"), pages), (1, 1, 1), "app, a route group, pages/api");
+}
