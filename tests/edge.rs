@@ -215,3 +215,31 @@ fn a_message_from_a_server_with_an_older_log_is_heard() {
     let unread = t.ask("notify.list", json!({"agent": agent}))["result"].as_array().unwrap().len();
     assert_eq!(missed(&heard), Vec::<i32>::new(), "messages of the human that the session never got ({unread} count as unread)");
 }
+
+/// A server that comes back from its backup (or after a power cut) has an older log than its machines
+/// knew: a wake-up asked then is seen to like any other.
+#[test]
+fn a_machine_answers_a_wake_up_from_a_server_with_an_older_log() {
+    let mut t = Team::new("wake");
+    let agent = t.agent();
+    let answered = |t: &Team| t.log().contains("\"phase\":\"failed\"");
+    let wake = |t: &Team| assert_eq!(t.ask("agent.wake", json!({"id": agent, "text": "go on", "by": "human"}))["ok"], true);
+    t.stop_server();
+    t.copy(".state", "backup");
+    t.start_server();
+    (0..20).for_each(|i| t.say(&agent, &format!("note {i}")));
+    wake(&t);
+    until("the machine to answer (the session is at work)", || answered(&t));
+    let knew = t.copy_version();
+    t.stop_server();
+    t.copy("backup", ".state");
+    t.start_server();
+    assert!(!answered(&t));
+    until("the machine to follow the server again", || t.copy_version() < knew);
+    wake(&t);
+    let asked = Instant::now();
+    while !answered(&t) {
+        assert!(asked.elapsed() < Duration::from_secs(15), "nobody answers the wake-up");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
