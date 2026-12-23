@@ -168,7 +168,8 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   agent whose `cwd` has the form `<edge>:/…` lives on that machine.
 - A resource is about a repository, not a worktree: `file:<repo>/<path>` names the same file in
   every worktree of `<repo>` (section 4.1). `<repo>` is the project's identifier: the name of the
-  repository's common git directory, or an id derived from its remote.
+  repository's common git directory, or an id derived from its remote. It may get another one once
+  (EDGE-8).
 
 ### 3.5 Agent status
 
@@ -742,6 +743,12 @@ what happens on its machine.
 - **[EDGE-6]** A `worktree_state` with `wt.gone` says that a worktree was removed: the server MUST
   drop its row and its entries of the index, and MUST NOT ask for its index in `need_index`. A worktree
   reported later under the same path is a new one.
+- **[EDGE-8]** A project's identifier changes when its repository gets its first commit or a remote. A
+  `worktree_state` with `wt.was` says so: the project known as `wt.was` is `wt.repo` from then on. The
+  server MUST carry over what it holds under the old identifier (agents' and worktrees' `repo`, and every
+  resource `file:<was>/…`: claims, tasks, decisions, memories, touches), so that a lock taken before binds
+  after, and it keeps what it already had under the new one: of two claims that exclude each other the older
+  one there stays. `was` naming a project nobody works in changes nothing. The row in the state has no `was`.
 
 ## 11. Guarantees
 

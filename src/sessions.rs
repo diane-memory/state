@@ -38,14 +38,14 @@ pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (S
 /// was given) still works where it started.
 pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, role: Option<&str>, may_move: bool) -> (String, Option<GitInfo>, Vec<Body>) {
     let id = agent_id(kind, session);
-    let info = if cwd.is_empty() { None } else { engine.git_info(cwd) };
+    let info = if cwd.is_empty() { None } else { engine.place(cwd) };
     if !may_move {
         let home = engine.read(|st| st.agents.get(&id).and_then(|a| a.worktree.clone().map(|w| (w, a.cwd.clone(), a.status.clone(), a.last_seen))));
         // a home on another machine says nothing about the file here: the call's own folder counts
         if let Some((w, home_cwd, status, seen)) = home.filter(|(w, ..)| engine.here(w)) {
             if info.as_ref().map(|i| i.toplevel != w).unwrap_or(true) {
                 let bodies = sign_of_life(&id, &status, seen);
-                return (id, engine.git_info(&engine.real(&home_cwd)), bodies);
+                return (id, engine.place(&engine.real(&home_cwd)), bodies);
             }
         }
     }

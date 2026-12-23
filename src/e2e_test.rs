@@ -2338,3 +2338,24 @@ fn a_file_tool_of_an_mcp_server_writes_like_any_other() {
     let through: Vec<&str> = ["write_file", "mcp__filesystem__write_file", "mcp__filesystem__edit_file"].into_iter().filter(|t| !pre(&f, "codex", "s-codex", &f.u, t, json!({"path": format!("{}/server/auth.ts", f.u), "content": "x"})).contains("is frozen")).collect();
     assert!(through.is_empty(), "{through:?}");
 }
+
+/// One session finds the project's first commit while State still remembers, for the folder of another, that there is none.
+#[test]
+fn a_project_does_not_go_back_to_the_id_it_had() {
+    let f = fixture("stays");
+    let young = f._tmp.join("young");
+    std::fs::create_dir_all(young.join("web")).unwrap();
+    std::fs::write(young.join("a.ts"), "export const a = 1;\n").unwrap();
+    sh(&young, &["init", "-q"]);
+    let young = std::fs::canonicalize(&young).unwrap().to_string_lossy().to_string();
+    hook(&f.engine, "claude", "s1", &young, json!({"hook_event_name": "SessionStart"}));
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": young, "resources": [format!("{young}/a.ts")]})).unwrap();
+    let was = f.engine.git_info(&young).unwrap().repo;
+    ["add .", "-c user.email=t@t -c user.name=t commit -qm first"].iter().for_each(|c| sh(Path::new(&young), &c.split(' ').collect::<Vec<_>>()));
+    for (sid, cwd) in [("s2", format!("{young}/web")), ("s1", young.clone()), ("s2", format!("{young}/web"))] {
+        let said = hook(&f.engine, "claude", sid, &cwd, json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{young}/a.ts")}}));
+        assert!(said.contains("is frozen"), "{cwd}: {said}");
+    }
+    let now = f.engine.git_info(&young).unwrap().repo;
+    assert_eq!(f.engine.read(|s| s.renamed.clone().into_iter().collect::<Vec<_>>()), [(was, now)]);
+}

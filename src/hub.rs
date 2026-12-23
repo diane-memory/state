@@ -105,13 +105,12 @@ impl Config {
         self.workspaces.contains_key(url).then_some(url.as_str())
     }
 
-    /// The id a repository is listed under here: its own, or the one it had before State saw through
-    /// host aliases and the like (`project::former_id`).
+    /// The id a repository is listed under here: its own, or one it had before (`project::former_id`).
     pub fn project(&self, i: &crate::git::GitInfo) -> String {
         if self.projects.is_empty() || self.projects.contains_key(&i.repo) {
             return i.repo.clone();
         }
-        crate::project::former_id(i).filter(|f| self.projects.contains_key(f)).unwrap_or_else(|| i.repo.clone())
+        crate::project::former_id(i, |f| self.projects.contains_key(f)).unwrap_or_else(|| i.repo.clone())
     }
 
     /// Share the repository at `cwd` with a workspace (`all`: every repository); `None` for the
@@ -315,12 +314,12 @@ mod tests {
             crate::git::resolve(at.to_str().unwrap()).unwrap()
         };
         let plain = clone("a", "origin", "https://github.com/acme/shop");
-        assert_eq!((plain.origin.as_str(), crate::project::former_id(&plain)), ("github.com/acme/shop", Some(plain.repo.clone())));
+        assert_eq!((plain.origin.as_str(), crate::project::former_id(&plain, |_| true)), ("github.com/acme/shop", Some(plain.repo.clone())));
         for (i, (remote, url)) in [("origin", "gh:acme/shop.git"), ("origin", "ssh://git@ssh.github.com:443/acme/shop.git"), ("origin", "https://www.github.com/acme/shop"), ("github", "git@github.com:acme/shop.git")].into_iter().enumerate() {
             assert_eq!(clone(&format!("b{i}"), remote, url).repo, plain.repo, "{remote} {url}");
         }
         let short = crate::git::resolve(d.join("b0").to_str().unwrap()).unwrap();
-        let was = crate::project::former_id(&short).unwrap();
+        let was = crate::project::former_id(&short, |_| true).unwrap();
         assert_ne!(was, short.repo);
         let mut c = Config::default();
         c.workspaces.insert("https://s/w/team".into(), Conn { token: "t".into(), name: "mbp".into() });
@@ -328,5 +327,22 @@ mod tests {
         assert_eq!(c.workspace_for(Some(&c.project(&short))), Some("https://s/w/team"));
         c.share(Some("https://s/w/team"), d.join("b0").to_str().unwrap(), false);
         assert_eq!(c.projects.keys().collect::<Vec<_>>(), vec![&short.repo], "listed once, under its name now");
+    }
+
+    /// Shared before it had a remote, or even a commit: it goes on in that workspace.
+    #[test]
+    fn a_shared_project_stays_shared_when_it_gets_a_remote() {
+        let at = crate::scratch::dir("hub-young");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&at).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).status().unwrap().success());
+        git(&["init", "-q"]);
+        let mut c = Config::default();
+        c.workspaces.insert("https://s/w/team".into(), Conn { token: "t".into(), name: "mbp".into() });
+        c.share(Some("https://s/w/team"), at.to_str().unwrap(), false).unwrap();
+        for step in [&["commit", "-qm", "first", "--allow-empty"][..], &["remote", "add", "origin", "https://github.com/acme/shop"]] {
+            git(step);
+            let i = crate::git::resolve(at.to_str().unwrap()).unwrap();
+            assert!(!c.projects.contains_key(&i.repo));
+            assert_eq!(c.workspace_for(Some(&c.project(&i))), Some("https://s/w/team"), "{step:?}");
+        }
     }
 }

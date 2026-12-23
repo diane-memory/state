@@ -789,3 +789,26 @@ fn work_left_on_this_machine_is_told_to_who_takes_the_task() {
         }
     }
 }
+
+/// A project gets its remote on one machine: the freeze set before holds there at every moment, and on the machine where
+/// it is cloned from that remote.
+#[test]
+fn a_project_with_a_new_remote_is_the_same_on_every_machine() {
+    let (url, c) = cloud("remote");
+    let ((a, fa), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "devbox"));
+    let (here, there) = (repo(tmp("remote-a")), repo(tmp("remote-b")));
+    let remote = |at: &str| assert!(std::process::Command::new("git").arg("-C").arg(at).args(["remote", "add", "origin", "git@github.com:acme/shop.git"]).status().unwrap().success());
+    hook(&a, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    let was = a.git_info(&here).unwrap().repo;
+    until("the session to be known", || a.read(|s| !s.agents.is_empty()));
+    fa.decide("lock.freeze", json!({"resources": [format!("file:{was}/price.ts")], "reason": "release day", "kind": "human"})).unwrap();
+    until("the freeze to arrive", || a.read(|s| !s.claims.is_empty()));
+    let write = |e: &Arc<Engine>, at: &str| hook_of(e, "s2", at, "PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{at}/price.ts")}})).contains("is frozen");
+    assert!(write(&a, &here));
+    [&here, &there].into_iter().for_each(|at| remote(at));
+    a.git_cache.lock().unwrap().clear();
+    assert!(write(&a, &here), "before the team knows");
+    until("the team to know", || !a.read(|s| s.renamed.is_empty()) && !b.read(|s| s.renamed.is_empty()));
+    let now = a.git_info(&here).unwrap().repo;
+    assert!(now != was && now.starts_with("shop~") && write(&a, &here) && write(&b, &there), "{was} {now}");
+}

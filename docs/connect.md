@@ -163,7 +163,8 @@ folder name: `<name>~<hash>`, where the hash is taken from the normalized `origi
 aliases, git's `insteadOf`, `www.` and `ssh.github.com:443` are seen through, but a full domain name stays what
 it is, whatever address or mirror one machine reaches it by; a single remote with
 another name counts as `origin`), and without a remote, from the first commit. `state up` prints the id
-and the remote it stands for, to compare two machines. A fork is a project of its own. Two different `app` repositories from different
+and the remote it stands for, to compare two machines. When a repository gets its first commit or its remote while
+agents work in it, it goes on as the same project under its new id: locks, tasks and decisions stay, and so does the workspace it is shared with. A fork is a project of its own. Two different `app` repositories from different
 organizations will not merge, and clones of one repository in different folders will match. The
 same id decides which workspace a repository's agents coordinate in (see
 [One machine, several workspaces](#one-machine-several-workspaces)).

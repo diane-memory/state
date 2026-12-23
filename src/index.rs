@@ -188,6 +188,24 @@ impl Index {
         by.filter(|r| self.get(r, wt).is_some_and(|f| f.missing.contains(name))).map(|r| path_of(r).to_string()).collect()
     }
 
+    /// A project has another id now (`renamed.rs`).
+    pub fn rename(&mut self, was: &str, now: &str) {
+        let old = file_res(was, "");
+        let to = |res: &str| res.strip_prefix(&old).map(|rel| file_res(now, rel));
+        let had: Vec<(String, String)> = self.files.keys().filter_map(|r| Some((r.clone(), to(r)?))).collect();
+        for (res, new) in had {
+            for wt in self.files.get(&res).map(|m| m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+                if let Some(f) = self.remove(&res, &wt) {
+                    self.put(new.clone(), &wt, f);
+                }
+            }
+            self.files.remove(&res);
+        }
+        // (a cloud's keys begin with the machine)
+        let renamed = |k: &str| k.find(&old).map(|at| format!("{}{}", &k[..at], to(&k[at..]).unwrap_or_default()));
+        self.blobs = std::mem::take(&mut self.blobs).into_iter().map(|(k, f)| (renamed(&k).unwrap_or(k), f)).collect();
+    }
+
     /// A worktree is gone: what only it held depends on nothing any more.
     pub fn forget(&mut self, wt: &str) {
         let had: Vec<String> = self.files.iter().filter(|(_, m)| m.contains_key(wt)).map(|(r, _)| r.clone()).collect();

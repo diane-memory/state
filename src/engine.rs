@@ -554,7 +554,21 @@ impl Engine {
                 Self::undo(&mut g);
             }
         }
+        drop((g, idx));
+        self.follow_names(done.iter().flatten().map(|e| &e.body));
         done.map(|events| Committed { events, duplicate: false })
+    }
+
+    /// Projects that got another id (`Worktree::was`): what is kept beside the state goes by it, too.
+    fn follow_names<'a>(&self, bodies: impl Iterator<Item = &'a Body>) {
+        for body in bodies {
+            let Body::WorktreeState { wt: Worktree { was, repo, .. } } = body else { continue };
+            if !was.is_empty() {
+                self.index.write().unwrap().rename(was, repo);
+                self.git_cache.lock().unwrap().retain(|_, (_, i)| i.as_ref().is_none_or(|i| i.repo != *was));
+                self.remote_git.lock().unwrap().values_mut().filter(|i| i.repo == *was).for_each(|i| i.repo = repo.clone());
+            }
+        }
     }
 
     /// Take back a step that memory holds and the log does not: the state is rebuilt from the
@@ -752,6 +766,7 @@ impl Engine {
         if events.is_empty() {
             return;
         }
+        let renamed: Vec<Body> = events.iter().map(|e| &e.body).filter(|b| matches!(b, Body::WorktreeState { wt } if !wt.was.is_empty())).cloned().collect();
         let version = {
             let mut g = self.inner.lock().unwrap();
             for ev in events {
@@ -766,6 +781,7 @@ impl Engine {
             }
             g.state.version
         };
+        self.follow_names(renamed.iter());
         let _ = self.bus.send(json!({"v": version, "kinds": ["remote"]}).to_string());
     }
 

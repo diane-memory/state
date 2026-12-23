@@ -5,7 +5,7 @@
 use crate::credit::{committer, session, worktree_agent, working_in, writer};
 use crate::engine::Engine;
 use crate::git::*;
-use crate::index::{self, file_res};
+use crate::index::file_res;
 use crate::model::*;
 use crate::observe::{analyze_text, held, index_worktree, observe_write, touched, unsee, Held};
 use crate::under::Replaced;
@@ -50,6 +50,10 @@ struct Look {
 fn look(engine: &Engine, w: &mut WtScan) -> Option<Look> {
     // what this scan finds is true of this moment: an edit made while it runs is for the next one
     let at = now_ms();
+    // (it may have got its remote or its first commit, and with it the project's id)
+    if let Some(i) = engine.place(&w.info.root).filter(|i| i.toplevel == w.info.toplevel) {
+        (w.info.repo, w.info.origin) = (i.repo, i.origin);
+    }
     let (dir, root) = (&w.info.toplevel, &w.info.root);
     let line = |args: &[&str]| git(root, args).map(|s| s.trim().to_string()).unwrap_or_default();
     if git_writes(root) {
@@ -340,11 +344,11 @@ fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run]) ->
         unpushed: look.unpushed,
         unpulled: look.unpulled,
         trial: trial(engine, info, look, now),
-        // (with the machine's name, which stands before the path on an edge)
-        store: index::hash_hex(format!("{}{}", info.toplevel.strip_suffix(info.root.as_str()).unwrap_or(""), info.common).as_bytes()),
+        store: crate::project::store(info),
         more,
         runs: runs.to_vec(),
         gone: false,
+        was: String::new(),
     };
     let news = engine.read(|s| match s.worktrees.get(&wt.path) {
         None => true,
@@ -359,7 +363,7 @@ fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run]) ->
 
 /// Whether two rows of a worktree say different things, apart from the files in them.
 fn differs(was: &Worktree, now: &Worktree) -> bool {
-    let place = was.head != now.head || was.branch != now.branch || was.base != now.base || was.upstream != now.upstream;
+    let place = was.head != now.head || was.branch != now.branch || was.base != now.base || was.upstream != now.upstream || was.repo != now.repo || was.origin != now.origin;
     let counts = was.ahead != now.ahead || was.behind != now.behind || was.unpushed != now.unpushed || was.unpulled != now.unpulled || was.more != now.more;
     place || counts || was.trial != now.trial || was.runs != now.runs || now.agent.is_some() && was.agent != now.agent
 }

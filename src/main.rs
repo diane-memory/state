@@ -112,6 +112,7 @@ mod scan;
 mod secrets;
 mod tasks;
 mod remains;
+mod renamed;
 mod wakes;
 mod semantic;
 mod serve;

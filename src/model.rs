@@ -637,6 +637,10 @@ pub struct Worktree {
     /// it was removed: the row leaves the state (never set on a row of the state itself)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+    /// the project's id until now, when it got another one: from here on the two are one
+    /// (never set on a row of the state itself)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub was: String,
 }
 
 impl Worktree {
@@ -781,6 +785,9 @@ pub struct State {
     /// attention item id -> hidden until
     #[serde(default)]
     pub snoozed: BTreeMap<String, Ms>,
+    /// the ids projects had, and the one each has now (`renamed.rs`)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub renamed: BTreeMap<String, String>,
     /// Claims released by the step being applied, so the reactor can tell their owner and the
     /// agents waiting for them. Not part of the persisted state.
     #[serde(skip)]
@@ -1208,7 +1215,10 @@ impl State {
                 });
             }
             Body::WorktreeState { wt } => {
-                let mut w = wt.clone();
+                if !wt.was.is_empty() {
+                    self.rename_project(&wt.was, &wt.repo, ts);
+                }
+                let mut w = Worktree { was: String::new(), ..wt.clone() };
                 if w.agent.is_none() {
                     w.agent = self.worktrees.get(&wt.path).and_then(|o| o.agent.clone());
                 }

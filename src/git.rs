@@ -55,14 +55,7 @@ pub fn resolve(cwd: &str) -> Option<GitInfo> {
     let branch = lines.next().unwrap_or("HEAD").trim().to_string();
     let common_abs = if Path::new(&common).is_absolute() { common.clone() } else { Path::new(cwd).join(&common).to_string_lossy().to_string() };
     let common_abs = std::fs::canonicalize(&common_abs).map(|p| p.to_string_lossy().to_string()).unwrap_or(common_abs);
-    let repo_dir = Path::new(&common_abs);
-    let repo = if repo_dir.file_name().map(|n| n == ".git").unwrap_or(false) {
-        repo_dir.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().to_string())
-    } else {
-        repo_dir.file_name().map(|s| s.to_string_lossy().trim_end_matches(".git").to_string())
-    }
-    .unwrap_or_else(|| "repo".into());
-    let (repo, origin) = crate::project::project_id(&common_abs, &repo, cwd);
+    let (repo, origin) = crate::project::project_id(&common_abs, &crate::project::folder_name(&common_abs), cwd);
     let toplevel = std::fs::canonicalize(&toplevel).map(|p| p.to_string_lossy().to_string()).unwrap_or(toplevel);
     Some(GitInfo { root: toplevel.clone(), toplevel, repo, branch, common: common_abs, origin })
 }
@@ -75,17 +68,20 @@ impl Engine {
         }
         let cwd = &self.real(cwd);
         let now = now_ms();
-        if let Some((ts, info)) = self.git_cache.lock().unwrap().get(cwd) {
-            if now - ts < 15_000 {
-                return info.clone();
-            }
+        let cached = self.git_cache.lock().unwrap().get(cwd).filter(|(ts, _)| now - ts < 15_000).map(|(_, info)| info.clone());
+        let mut info = cached.unwrap_or_else(|| {
+            let info = resolve(cwd).map(|mut i| {
+                i.toplevel = self.ns(&i.root);
+                i
+            });
+            self.git_cache.lock().unwrap().insert(cwd.to_string(), (now, info.clone()));
+            info
+        })?;
+        // a copy without the remote that gave the project its id: the same project
+        if let Some(repo) = self.read(|s| s.renamed.get(&info.repo).cloned()).filter(|_| !crate::project::is_by_place(&info)) {
+            info.repo = repo;
         }
-        let info = resolve(cwd).map(|mut i| {
-            i.toplevel = self.ns(&i.root);
-            i
-        });
-        self.git_cache.lock().unwrap().insert(cwd.to_string(), (now, info.clone()));
-        info
+        Some(info)
     }
 }
 
