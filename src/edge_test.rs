@@ -1119,3 +1119,42 @@ fn a_connected_machine_looks_at_open_problems_again() {
     rt.shutdown_background();
     assert_eq!(left, 0, "the problem is still open after four ticks of the daemon; one look by hand leaves {}", open());
 }
+
+/// A tool call over the workspace's remote MCP endpoint, as an agent or an assistant without a machine makes it.
+fn remote_tool(url: &str, token: &str, name: &str, args: Value) -> String {
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let r = ureq::post(&format!("{url}/mcp")).set("Authorization", &format!("Bearer {token}")).set("X-State-Kind", "claude").send_json(msg).unwrap();
+    r.into_json::<Value>().unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+}
+
+/// An agent without a machine (in the cloud, in CI) works on files of a repository: to those who work
+/// there it is somebody. They are not told that nobody else is there, and what it decides for
+/// everyone reaches them, as theirs reaches it.
+#[test]
+fn an_agent_without_a_machine_is_somebody_where_it_works() {
+    let (url, c) = cloud("somebody");
+    let (e, _) = edge(&url, &c, "laptop");
+    let bot = c.accounts.lock().unwrap().create_token("team", "ci", "agent").unwrap();
+    let shop = repo(tmp("somebody-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    crate::scan::TestScanner::new().scan(&e, &shop);
+    let ana = crate::sessions::agent_id("claude", "ana");
+    let team = c.engine("team").unwrap();
+    until("the session and its files", || e.read(|s| s.agents.contains_key(&ana)) && !team.index.read().unwrap().files.is_empty());
+    remote_tool(&url, &bot, "state_intend", json!({"text": "round the prices", "resources": ["price.ts"]}));
+    until("ana's machine to know of it", || e.read(|s| s.agents.len() == 2));
+    let mut wrong = vec![];
+    let said = crate::rpc::call(&e, "state.sync", &json!({"agent": ana})).unwrap()["text"].as_str().unwrap().to_string();
+    if said.contains("no other agent works here") {
+        wrong.push(format!("ana hears: {said}"));
+    }
+    remote_tool(&url, &bot, "state_decide", json!({"title": "Prices are in cents", "rationale": "rounding"}));
+    crate::rpc::call(&e, "decision.record", &json!({"agent": ana, "title": "The currency is EUR", "rationale": "law"})).unwrap();
+    let told = |to: &str, what: &str| team.read(|s| s.notifications.values().any(|n| (n.agent == ana) == (to == "ana") && n.text.contains(what)));
+    for (to, what) in [("ana", "Prices are in cents"), ("the agent in the cloud", "The currency is EUR")] {
+        if !told(to, what) {
+            wrong.push(format!("{to} is not told of the decision for everyone: {what}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
