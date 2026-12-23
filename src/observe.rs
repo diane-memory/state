@@ -296,9 +296,14 @@ fn link_again(engine: &Engine, info: &GitInfo, res: &str, came: bool) {
         all.extend(if came { idx.waiting_for(res, &info.toplevel) } else { vec![] });
         all
     };
+    let place = crate::imports::same_place(index::path_of(res));
     // (a hundred: `utils` or `types` may be missing in every file, and a hook waits for this)
     for rel in importers.into_iter().take(100) {
         let Some(again) = analyze_path(Path::new(&info.root), &rel).filter(|f| !f.broken).map(Arc::new) else { continue };
+        // (what imports a file that is gone, and nothing in its place, still depends on it: it has to change)
+        if !came && !place.iter().any(|p| again.imports.contains(p)) {
+            continue;
+        }
         {
             let mut idx = engine.index.write().unwrap();
             let importer = file_res(&info.repo, &rel);
