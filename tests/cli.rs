@@ -899,3 +899,17 @@ fn the_installer_installs_the_release_asked_for() {
     let (rc, out, err) = install(None);
     assert!(rc == 0 && h.read(".local/bin/state").contains("the build of the server"), "{out}{err}");
 }
+
+/// `STATE_UPSTREAM` in the daemon's environment (docs/configuration.md says how a login service gets
+/// it) is not in config.json: that is no reason to call the daemon outdated and restart it every time.
+#[test]
+fn a_daemon_with_an_upstream_from_its_environment_is_left_running() {
+    let h = Home::new("env-upstream");
+    let run = |args: &[&str]| said(h.cmd(args).env("STATE_UPSTREAM", "http://127.0.0.1:1/w/team").env("STATE_TOKEN", "st_x").output().unwrap());
+    assert_eq!(run(&["up", "--no-service"]).0, 0);
+    let pid = health(&h)["pid"].clone();
+    let (_, status, _) = run(&["status"]);
+    let (rc, out, err) = run(&["up", "--no-service"]);
+    assert!(rc == 0 && health(&h)["pid"] == pid, "restarted, with nothing changed: {out}{err}");
+    assert!(!status.contains("STILL SHARES"), "{status}");
+}

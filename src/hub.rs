@@ -100,7 +100,7 @@ impl Config {
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
     }
 
-    /// Names what is shared with whom, without showing it: a daemon says which connections it runs with.
+    /// Names what is shared with whom, without showing it: a daemon says what was saved when it started.
     pub fn mark(&self) -> String {
         key(&serde_json::to_string(&(&self.workspaces, &self.projects, &self.default)).unwrap_or_default())
     }
@@ -164,6 +164,8 @@ pub struct Hub {
     pub local: Arc<Engine>,
     pub spaces: Vec<Space>,
     pub cfg: Config,
+    /// config.json when this daemon started (`Config::mark`): `cfg` may come from its environment instead
+    pub saved: String,
     /// session → the engine its first hook went to: a session never changes workspace midway
     pub sessions: Mutex<HashMap<String, Arc<Engine>>>,
     /// the human's key to this daemon (`localauth`)

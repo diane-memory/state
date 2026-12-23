@@ -339,7 +339,7 @@ pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
 
 async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
     let me = crate::daemon::identity();
-    Json(json!({"build": me["build"], "pid": me["pid"], "data": me["data"], "started_by": me["started_by"], "connections": hub.cfg.mark(), "ok": true, "protocol": PROTOCOL, "version": hub.local.durable_seq(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped, "failed_steps": hub.local.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed)}))
+    Json(json!({"build": me["build"], "pid": me["pid"], "data": me["data"], "started_by": me["started_by"], "connections": hub.saved, "ok": true, "protocol": PROTOCOL, "version": hub.local.durable_seq(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped, "failed_steps": hub.local.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed)}))
 }
 
 pub fn router(hub: Hb) -> Router {
@@ -408,7 +408,7 @@ mod tests {
         use axum::{extract::State, Json};
         let dir = crate::scratch::dir("signin");
         let key = format!("op_{}", "k".repeat(40));
-        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&dir).unwrap(), spaces: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: key.clone() });
+        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&dir).unwrap(), spaces: vec![], cfg: Default::default(), saved: Default::default(), sessions: Default::default(), operator_key: key.clone() });
         let call = |browser: bool, cookie: Option<String>, method: &str| {
             let mut h = HeaderMap::new();
             h.insert("x-state", "1".parse().unwrap());

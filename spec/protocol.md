@@ -344,7 +344,7 @@ starting with `-`.
   *(local)* It needs no credential and adds `workspaces` (how many it serves).
   *(local)* It MAY also say which daemon this is, for tools on the same machine: `build` (a string
   that differs between builds), `pid`, `data` (an opaque name of its data folder), `started_by`, `connections` (an opaque name of
-  the workspaces and tokens it started with).
+  the workspaces and tokens that were saved when it started).
   *(cloud)* It needs a token of the workspace (401 without one, as for RPC). The cloud's
   server-wide `GET /healthz` (`{"ok": true, "protocol", "workspaces_open", "skipped_events",
   "storage"}`) stays for the server's operators and is *deprecated* as the protocol's health: a
