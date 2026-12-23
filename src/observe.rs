@@ -346,7 +346,8 @@ impl Before {
 /// A file may have changed in a worktree: re-index it and return the coordination events that
 /// change implies (a deduplicated touch, a contract change). The contract baseline is the
 /// persisted state (`State.files`), falling back to the index, so restarts and the order in which
-/// hooks and the scanner see a change do not matter.
+/// hooks and the scanner see a change do not matter. (One between the look and the log of the other:
+/// `scan::Seen::said`.)
 pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: &str, via: &str) -> Vec<Body> {
     if engine.remote {
         return vec![];

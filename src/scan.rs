@@ -2,6 +2,7 @@
 //! changed since the last look, which goes the same way (`observe_write`) as an edit a hook reports.
 //! `watch.rs` decides when.
 
+use crate::analyze::FileInfo;
 use crate::credit::{committer, session, worktree_agent, working_in, writer};
 use crate::engine::Engine;
 use crate::git::*;
@@ -12,6 +13,7 @@ use crate::under::Replaced;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
 
 /// How many untracked files that no agent touched a worktree's state lists by name.
 const UNTRACKED_LISTED: u32 = 100;
@@ -78,13 +80,58 @@ fn look(engine: &Engine, w: &mut WtScan) -> Option<Look> {
     Some(Look { at, branch, head, subject, files, busy: git_busy(root), base, behind, ahead, upstream, unpulled, unpushed, agent: worktree_agent(engine, dir) })
 }
 
+/// What a scan compared the files with when it looked at them.
+#[derive(Default)]
+struct Seen {
+    index: Held,
+    /// the version last told of each (`Engine::told_version`)
+    told: Vec<(String, Option<FileVer>)>,
+}
+
+impl Seen {
+    fn look(&mut self, engine: &Engine, info: &GitInfo, rel: &str) -> Option<Arc<FileInfo>> {
+        let (res, was) = held(engine, info, rel);
+        self.told.push((res.clone(), engine.told_version(&res, &info.toplevel)));
+        self.index.push((res, was.clone()));
+        was
+    }
+
+    /// Whether `b` says of a file what was told of it since the scan looked: the hook of the edit came
+    /// in between. `now`: the version last told.
+    fn said(&self, b: &Body, dir: &str, now: impl Fn(&str) -> Option<FileVer>) -> bool {
+        let (Body::Touched { resource, worktree: Some(wt), .. } | Body::ContractChanged { resource, worktree: Some(wt), .. }) = b else { return false };
+        let Some((_, was)) = self.told.iter().find(|(r, _)| r == resource).filter(|_| wt == dir) else { return false };
+        let now = now(resource);
+        let there = |v: &Option<FileVer>| v.as_ref().map(|v| v.hash.clone()).filter(|h| !h.is_empty());
+        let offers = |v: &Option<FileVer>| v.as_ref().and_then(|v| v.contract.clone());
+        match b {
+            Body::Touched { action, .. } if action == "delete" => there(&now).is_none() && there(was).is_some(),
+            Body::Touched { file: Some(f), .. } => there(&now).as_ref() == Some(&f.hash) && there(was) != there(&now),
+            Body::ContractChanged { contract, .. } => offers(&now) == *contract && offers(was) != offers(&now),
+            _ => false,
+        }
+    }
+}
+
 /// Records what a scan found. What could not be recorded is news again for the next scan (false:
 /// stop here); but a step that State itself fails on would fail each time, and hold up all that
 /// happens here after it.
-fn record(engine: &Engine, info: &GitInfo, bodies: Vec<Body>, seen: Held) -> bool {
-    match engine.commit("git", None, bodies) {
+fn record(engine: &Engine, info: &GitInfo, mut bodies: Vec<Body>, seen: Seen) -> bool {
+    let dir = &info.toplevel;
+    let on_edge = engine.follower.lock().unwrap().is_some();
+    let done = if on_edge {
+        bodies.retain(|b| !seen.said(b, dir, |r| engine.told_version(r, dir)));
+        engine.commit("git", None, bodies).map(drop)
+    } else {
+        // (looked at once more under the writer's lock: nobody logs in between)
+        engine.commit_if("git", |s| {
+            bodies.retain(|b| !seen.said(b, dir, |r| s.files.get(r)?.get(dir).cloned()));
+            bodies
+        }).map(drop)
+    };
+    match done {
         Err(e) if e != crate::engine::BROKEN => {
-            unsee(engine, info, seen);
+            unsee(engine, info, seen.index);
             false
         }
         _ => true,
@@ -109,7 +156,7 @@ pub fn scan_one(engine: &Engine, w: &mut WtScan) {
         let between: Vec<String> = between.split('\0').filter(|l| !l.is_empty()).map(str::to_string).collect();
         let bodies;
         (bodies, own) = commits(engine, w, &look, moves.as_deref(), &between);
-        if !record(engine, &w.info, bodies, vec![]) {
+        if !record(engine, &w.info, bodies, Seen::default()) {
             return;
         }
         check.extend(between);
@@ -254,7 +301,7 @@ fn commits(engine: &Engine, w: &WtScan, look: &Look, moves: Option<&[Move]>, bet
 
 /// Reads the files again that may have changed (`check`), and says what came of it. `moves`: how
 /// HEAD moved since the last scan. None when some of it could not be recorded.
-fn read_again(engine: &Engine, w: &WtScan, look: &Look, check: &BTreeSet<String>, own: &Own, moves: Option<&[Move]>) -> Option<(Vec<Body>, Held)> {
+fn read_again(engine: &Engine, w: &WtScan, look: &Look, check: &BTreeSet<String>, own: &Own, moves: Option<&[Move]>) -> Option<(Vec<Body>, Seen)> {
     let (dir, root) = (&w.info.toplevel, &w.info.root);
     // files that are gone are told of before the others are read again: a file that imports one of
     // them no longer leads to it then, and nobody would know whom to tell. New files come before
@@ -266,14 +313,13 @@ fn read_again(engine: &Engine, w: &WtScan, look: &Look, check: &BTreeSet<String>
     // in a shared folder: what git replaced under the other sessions, and who had it do so
     let shared = moves.is_some() && working_in(engine, dir).iter().filter(|a| !a.is_subagent()).count() > 1;
     let mut replaced: Vec<Replaced> = Vec::new();
-    let (mut bodies, mut seen): (Vec<Body>, Held) = (vec![], vec![]);
+    let (mut bodies, mut seen): (Vec<Body>, Seen) = Default::default();
     let mut output = 0;
     for (i, rel) in new.into_iter().chain(gone).chain(known).enumerate() {
         if i == first && !record(engine, &w.info, std::mem::take(&mut bodies), std::mem::take(&mut seen)) {
             return None;
         }
-        let (res, was) = held(engine, &w.info, rel);
-        seen.push((res.clone(), was.clone()));
+        let (res, was) = (file_res(&w.info.repo, rel), seen.look(engine, &w.info, rel));
         // a file back in line with the commit (pulled, checked out, stashed, reset) moved the
         // baseline; one committed here was somebody's edit, also when the edit and the commit were
         // one command and nobody saw the file in between
@@ -459,5 +505,45 @@ impl TestScanner {
         for w in self.0.values_mut() {
             scan_one(engine, w);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hook of an edit comes while the scan is between its look at the file and the log: one change is logged once,
+    /// by whoever comes first, and what only the scan saw is logged too.
+    #[test]
+    fn a_scan_does_not_log_what_the_hook_logged_meanwhile() {
+        let f = crate::e2e_test::fixture("double");
+        let e = &f.engine;
+        let info = e.git_info(&f.a).unwrap();
+        let (rel, path) = ("server/auth.ts", format!("{}/server/auth.ts", f.a));
+        let claude = crate::sessions::agent_id("claude", "s-claude");
+        let hook = |n: u32| crate::e2e_test::hook(e, "claude", "s-claude", &f.a, serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": format!("e{n}"), "tool_input": {"file_path": path}}));
+        let write = |text: &str| std::fs::write(&path, text).unwrap();
+        // the scan looks, the hook logs, the scan logs; with what the file was before from the log
+        let race = |n: u32, text: Option<&str>| {
+            let before = e.version();
+            match text {
+                Some(t) => write(t),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            let mut seen = Seen::default();
+            seen.look(e, &info, rel);
+            let found = observe_write(e, Some(&claude), &info, rel, "git");
+            hook(n);
+            assert!(record(e, &info, found, seen));
+            let count = |kind: &str| e.history_after(before, 1000).iter().filter(|ev| ev.body.kind() == kind).count();
+            (count("contract_changed"), count("touched"))
+        };
+        write("export interface LoginRequest {\n  email: string;\n  password: string;\n}\nexport const VERSION = 1;\n");
+        hook(0);
+        assert_eq!(race(1, Some("export interface LoginRequest {\n  login: string;\n}\n")), (1, 1));
+        assert_eq!(race(2, None), (1, 1), "deleted");
+        assert_eq!(race(3, Some("export interface LoginRequest {\n  a: string;\n}\n")), (1, 1), "written again");
+        // (an edit back to a version from before is a change like any other)
+        assert_eq!(race(4, Some("export interface LoginRequest {\n  login: string;\n}\n")), (1, 1), "back");
     }
 }
