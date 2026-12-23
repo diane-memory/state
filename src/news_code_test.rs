@@ -414,3 +414,14 @@ fn another_variant_is_the_business_of_who_matches_them_all() {
     let one = told("variant-3", "pub fn opened(e: &Event) -> bool { matches!(e, Event::Opened { .. }) }");
     assert_eq!((all, makes, one), (1, 0, 0), "a match of all, a file that makes one, a file that asks for one");
 }
+
+/// The imports say that the page takes neither from the changed file.
+#[test]
+fn a_record_is_built_by_who_has_the_type() {
+    let model = |more: &str| format!("pub struct State {{ pub id: u64{more} }}\npub fn now() -> u64 {{ 1 }}\n");
+    let told = |name: &str, page: &str| news(name, &[("Cargo.toml", "[package]\nname = \"shop\"\n"), ("src/main.rs", "mod model;\nmod page;\nfn main() {}\n"), ("src/model.rs", &model("")), ("src/page.rs", page)], "src/page.rs", &[("src/model.rs", &model(", pub open: u64"))]).len();
+    let builds = told("built-1", "use crate::model::State;\npub fn new() -> State { State { id: 1 } }\n");
+    let axum = told("built-2", "use crate::model::now;\nuse axum::extract::State as AxState;\npub fn page(s: AxState<u8>) -> u64 { now() }\n");
+    let text = told("built-3", "use crate::model::now;\npub fn page() -> String { format!(\"State {} it is\", now()) }\n");
+    assert_eq!((builds, axum, text), (1, 0, 0), "builds one, has axum's, says the word");
+}
