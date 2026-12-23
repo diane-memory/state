@@ -354,3 +354,16 @@ fn a_module_that_only_its_test_ties_to_the_file_is_named_with_the_test() {
     let said = write(&s, "ben", "w2", "src/cache.js", &cache.replace("hit_count", "hits"));
     assert!(said.contains("[fyi]") && said.contains("committed src/rate.test.js (with src/rate.js, which it imports) on w1") && said.contains("It uses `Cache` of src/cache.js"), "{said}");
 }
+
+/// Claude looks at a function with its search tool and reads no file: it has seen it all the same.
+#[test]
+fn a_search_that_shows_the_lines_of_one_file_has_read_it() {
+    for (mode, seen) in [("content", true), ("files_with_matches", false)] {
+        let s = shop(&format!("grep-{mode}"));
+        leaves(&s, "ana", "w1", "src/count.js", &TWO.replace("list.length", "list ? list.length : null"));
+        let input = json!({"pattern": "function total", "path": "src/count.js", "output_mode": mode, "-A": 40});
+        s.hook("ben", "w2", "PostToolUse", json!({"tool_name": "Grep", "tool_input": input, "tool_response": {}}));
+        let said = write(&s, "ben", "w2", "src/sum.js", SUM);
+        assert_eq!(said.contains("codex · w1 committed src/count.js on w1") && said.contains("Your src/sum.js builds on it"), seen, "{mode}: {said}");
+    }
+}
