@@ -704,3 +704,32 @@ fn agents_with_a_config_folder_of_their_own_are_wired_there() {
         assert!(h.read(file).contains("state-hook") || out.contains(var), "{file} has no hooks, and up says:\n{out}");
     }
 }
+
+/// "state up https://server/w/team" is what docs/connect.md shows and what State itself prints: on a
+/// machine that is not connected it starts the login of that server.
+#[test]
+fn a_workspace_address_leads_to_its_server() {
+    let (h, cloud) = (Home::new("ws-address"), Home::new("ws-address-cloud"));
+    assert_eq!(cloud.run(&["cloud", "init", "team"]).0, 0);
+    let mut server = cloud.cmd(&["serve", "--cloud"]).env("STATE_DEV_LOGIN", "1").env("STATE_FIREBASE_PROJECT", "x").stderr(std::process::Stdio::null()).spawn().unwrap();
+    wait_for(|| std::net::TcpStream::connect(("127.0.0.1", cloud.port)).is_ok());
+    let said_by = |address: String| {
+        let file = h.dir.join("said");
+        let out = std::fs::File::create(&file).unwrap();
+        let mut up = h.cmd(&["up", "--no-service", &address]).stdout(out.try_clone().unwrap()).stderr(out).spawn().unwrap();
+        wait_for(|| up_said(&file) || !h.read("said").is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = up.kill();
+        let _ = up.wait();
+        h.read("said")
+    };
+    let (by_server, by_workspace) = (said_by(format!("http://127.0.0.1:{}", cloud.port)), said_by(format!("http://127.0.0.1:{}/w/team", cloud.port)));
+    let _ = server.kill();
+    let _ = server.wait();
+    assert!(by_server.contains("Confirm this machine in your browser"), "{by_server}");
+    assert!(by_workspace.contains("Confirm this machine in your browser"), "{by_workspace}");
+}
+
+fn up_said(file: &Path) -> bool {
+    std::fs::metadata(file).is_ok_and(|m| m.len() > 0)
+}
