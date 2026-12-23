@@ -267,7 +267,9 @@ pub fn check(dir: &Path, base: Option<&str>, all: bool) -> Result<Value, String>
         v
     }).collect();
     let (order, blocked) = in_order(&g, &base, &clean, &met)?;
-    let fetched = if base.name.contains('/') { last_fetch(&g) } else { None };
+    // (a branch of this repository may have a "/" in its name, too)
+    let remote = g.at_root(&["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{}", base.name)]).is_ok();
+    let fetched = if remote { last_fetch(&g) } else { None };
     Ok(json!({
         "base": base.name, "base_commit": base.commit, "fetched": fetched,
         "order": order, "blocked": blocked, "conflicts_with_base": with_base.into_iter().map(|x| x.1).collect::<Vec<_>>(),
@@ -275,10 +277,11 @@ pub fn check(dir: &Path, base: Option<&str>, all: bool) -> Result<Value, String>
     }))
 }
 
-/// When the remote was last asked for news (ms).
+/// When the remote was last asked for news (ms): in any worktree, each has a FETCH_HEAD of its own.
 fn last_fetch(g: &Git) -> Option<i64> {
-    let dir = g.at_root(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
-    modified(&Path::new(&dir).join("FETCH_HEAD")).map(|d| d.as_millis() as i64)
+    let dir = PathBuf::from(g.at_root(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?);
+    let worktrees = std::fs::read_dir(dir.join("worktrees")).into_iter().flatten().flatten().map(|e| e.path());
+    std::iter::once(dir.clone()).chain(worktrees).filter_map(|d| modified(&d.join("FETCH_HEAD"))).max().map(|d| d.as_millis() as i64)
 }
 
 fn modified(file: &Path) -> Option<std::time::Duration> {
@@ -294,7 +297,7 @@ fn candidates(g: &Git, base: &Base, all: bool) -> Result<(Vec<Candidate>, usize)
     let mut found: Vec<Candidate> = worktrees(g)?.into_iter().map(|(path, head, name)| (Some(path), head, name)).collect();
     let held: BTreeSet<String> = found.iter().map(|x| x.2.clone()).collect();
     let mut old = 0;
-    for l in g.at_root(&["for-each-ref", "refs/heads", "--format=%(objectname) %(committerdate:unix) %(refname:short)"])?.lines() {
+    for l in g.at_root(&["for-each-ref", "refs/heads", "--format=%(objectname) %(committerdate:unix) %(refname:lstrip=2)"])?.lines() {
         let [commit, ts, name] = l.splitn(3, ' ').collect::<Vec<_>>()[..] else { continue };
         let Ok(ts) = ts.parse::<i64>() else { continue };
         if held.contains(name) {
