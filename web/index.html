@@ -987,6 +987,7 @@ function branches() {
       <span class="mono clip">${projects().length > 1 && !PROJ ? `<span class="faint">${esc(pname(w.repo))} / </span>` : ""}${esc(w.branch)}${machine(w.path) ? ` <span class="faint" style="font-family:inherit;font-size:12px">on ${esc(machine(w.path))}</span>` : ""}</span>
       <span class="clip">${w.agent ? esc(who(w.agent)) : `<span class="faint">—</span>`}</span>
       <span class="small">${isBase ? `<span class="faint">base</span>` : `${w.ahead ? `<span class="plus">↑${w.ahead}</span>` : `<span class="faint">↑0</span>`} ${w.behind ? `<span class="minus">↓${w.behind}</span>` : `<span class="faint">↓0</span>`}`}</span>
+  if (!w.base) reasons.push("no base branch is known, so nothing was compared");
       <span class="small">${isBase || !w.trial ? `<span class="faint">—</span>` : collides(w).length ? `<span style="color:var(--orange)" title="${esc(collides(w).join("\n"))}">${plural(collides(w).length, "conflict")}</span>` : `<span class="faint">merges</span>`}</span>
       <span class="small">${w.dirty.length ? `<span style="color:var(--orange)">${plural(w.dirty.length + (w.more || 0), "file")}</span>` : `<span class="faint">clean</span>`}</span>
       <span class="small">${remote(w)}</span>
@@ -1009,7 +1010,7 @@ function branchPage() {
   return `
   <div class="faint small" style="margin-bottom:6px">${backLink("branches", "Branches")}</div>
   <h1 class="mono" style="font-size:26px">${esc(w.branch)}</h1>
-  <div class="sub">${w.agent ? `${agentLink(w.agent)} works here · ` : ""}folder ${esc(w.name)} · ${w.branch === w.base ? "this is the base branch" : `${plural(w.ahead, "commit")} ahead of ${esc(b.base)}, ${w.behind} behind`}</div>
+  <div class="sub">${w.agent ? `${agentLink(w.agent)} works here · ` : ""}folder ${esc(w.name)} · ${w.branch === w.base ? "this is the base branch" : !w.base ? "no base branch is known" : `${plural(w.ahead, "commit")} ahead of ${esc(b.base)}, ${w.behind} behind`}</div>
   <div style="margin:-12px 0 10px;display:flex;gap:6px;flex-wrap:wrap">
     ${w.dirty.length ? `<button class="btn" data-diff="${esc(w.path)}">See uncommitted changes</button>` : ""}
     ${agent && agent.status !== "active" && w.dirty.length ? `<button class="btn primary" data-wake-commit="${esc(agent.id)}" data-branch="${esc(w.branch)}">Wake to commit…</button>` : ""}
@@ -1571,7 +1572,7 @@ function webmcpTools() {
        if (!w) return textOut(`No branch matches. Known: ${S.worktrees.map(x => x.branch).join(", ")}`);
        await navigate("#branch/" + encodeURIComponent(w.path)); said("opened " + w.branch);
        const r = readiness(w), b = BRANCH || {};
-       return textOut([`${w.branch} — ${w.branch === w.base ? "base branch" : r.length ? "check before merging: " + r.join("; ") : "looks safe to merge"}`, `${w.ahead} ahead of ${w.base}, ${w.behind} behind; ${w.dirty.length + (w.more || 0)} uncommitted file(s).`, ...(b.ahead || []).map(c => `commit ${c.sha.slice(0, 7)} ${c.subject}`)].join("\n"), {worktree: w, log: b}); }},
+       return textOut([`${w.branch} — ${w.branch === w.base ? "base branch" : r.length ? "check before merging: " + r.join("; ") : "looks safe to merge"}`, `${w.base ? `${w.ahead} ahead of ${w.base}, ${w.behind} behind; ` : ""}${w.dirty.length + (w.more || 0)} uncommitted file(s).`, ...(b.ahead || []).map(c => `commit ${c.sha.slice(0, 7)} ${c.subject}`)].join("\n"), {worktree: w, log: b}); }},
     {name: "open_file", title: "Open a file", annotations: RO,
      description: "Open everything about one file across agents and branches: who edits or reads it, who depends on it, its public API, versions per branch, decisions and notes, history.",
      inputSchema: {type: "object", properties: {path: {type: "string", description: "repo-relative path, e.g. server/auth.ts"}}, required: ["path"]},
