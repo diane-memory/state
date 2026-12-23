@@ -268,7 +268,7 @@ METHODS = {
     "hook": m({"kind": S}, {"payload": ANY}, obj({"reply": S})),
     # views (informative results: only the top-level type is fixed)
     "state.snapshot": m(result=obj({"version": I})),
-    "state.overview": m(result=obj({"text": S, "version": I}), caller=True),
+    "state.overview": m(params_opt={"about": S}, result=obj({"text": S, "version": I}), caller=True),
     "state.report": m(None, {"format": S}, {"type": "object"}),
     "state.graph": m(result={"type": "object"}),
     "state.value": m(None, {"days": N}, {"type": "object"}),

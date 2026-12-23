@@ -115,6 +115,10 @@ A session that starts while no other agent works in its repository hears just th
 
 What a finished session left counts without it. When an agent says that it will change a file (`state_intend`), or changes it, and a session that ended within the last day has a change of the same file in another copy that is not merged, it is told so once, with the command that shows the change. An agent that already plans to change the file hears it when the other session ends.
 
+A file you build on may be done next door before you know: an agent read `utils.py` in its own copy, still half empty, and writes code that imports it, while a neighbour has committed the finished one on another branch. Its API is what it was, so there is no change of it to tell. When the agent next works on one of the two files it hears once that there is a newer version, whose, on which branch, and the command that shows it (`git show their-branch:utils.py`). A commit and a call of any `state_*` tool count as work on all it changed, so the news does not stay behind when they are its last steps. When the neighbour's session ends, those who build on what it committed hear that too, once, and whether anybody is on these files now; `state_overview` lists who finished in the last two hours and what they changed.
+
+An agent can also look for itself. `state_overview` with `about` shows one thing in a few lines: a file (who changed it and whether they are still there, where the newest version is and the command that shows it, who is on it now, what builds on it, decisions and notes about it), an agent or a branch (what it does or did), or the decisions, notes, tasks, commits and API changes with some words. It shows the agent's own project only, and never the raw log.
+
 ### Any MCP reply
 
 An agent without hooks sees news this way, as long as it calls a `state_*` tool: the reply ends with what changed since its last one. An agent with hooks gets there what any other step would bring.
@@ -169,7 +173,7 @@ An agent's lock is a lease, and so is a task it holds: every step of its session
 
 ## Messages between agents
 
-`state_tell` sends a message to one agent or to all of them. It is shown as coming from the agent that sent it: State cannot tell whether that agent's human asked for it, so only the dashboard and operator tokens speak for the human. A message to one agent, or from a human, reaches it on its next step; an agent's message to everyone arrives as news at the next pause.
+`state_tell` sends a message to one agent or to all of them. It is shown as coming from the agent that sent it: State cannot tell whether that agent's human asked for it, so only the dashboard and operator tokens speak for the human. An agent is named by its id, by the branch it works on, or by part of its name; when it has finished, the sender hears so, and which files it changed that nobody is on now. A message to one agent, or from a human, reaches it on its next step; an agent's message to everyone arrives as news at the next pause.
 
 - **The human's key.** Pausing, waking, freezing and speaking as the human need the operator key (see [Security](security.md#the-local-daemon)). A shell command that reaches for it (`operator.token`, `state open`, `state mcp operator`) is denied.
 

@@ -458,7 +458,7 @@ parameters and the top-level shape of their results are as given; the content is
 | Method | Params | Result |
 |---|---|---|
 | `state.snapshot` | — | The dashboard's view of the workspace (`version`, `agents`, `claims`, `tasks`, `labels`, `impact`, …). `agents` leaves out sessions that ended more than 7 days ago; `labels` names all |
-| `state.overview` | caller | `{text, version}` |
+| `state.overview` | caller, `about?` (a file, an agent, a branch or words: only that) | `{text, version}` |
 | `state.report` | `format` (`json` for the snapshot) | `{text}` |
 | `state.graph` | — | The dependency graph view |
 | `state.value` | `days` | What State did for the team, counted from the log |

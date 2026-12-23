@@ -31,9 +31,11 @@ What was done in a period, per agent, in a few lines: files changed, public API 
 
 ### `state_overview`
 
-The workspace as it concerns you: who else is working here and on what, what is claimed, open tasks, conflicts, active decisions and key knowledge.
+The workspace as it concerns you: who else is working here and on what, what is claimed, open tasks, conflicts, active decisions and key knowledge. With about, one thing of it: who changed a file, where its newest version is, whether anybody is on it now and what builds on it; or what an agent does or did.
 
-No parameters.
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `about` | string |  | a file, an agent, a branch, or words to look for |
 
 ### `state_report`
 
@@ -49,7 +51,7 @@ Send a message to another agent, or to all of them. It is shown as coming from y
 |---|---|---|---|
 | `all_matching` | boolean |  | send it to every agent the name matches |
 | `text` | string | yes | the message |
-| `to` | string |  | agent id or part of its name, e.g. codex or shop-ui; "human" for the person; omit for everyone |
+| `to` | string |  | agent id, its branch, or part of its name, e.g. codex or shop-ui; "human" for the person; omit for everyone |
 
 ### `state_intend`
 
@@ -178,7 +180,7 @@ Search what happened, like the Activity page: stories (an event and what followe
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `agent` | string |  | agent id or part of its name |
+| `agent` | string |  | agent id, its branch, or part of its name |
 | `period` | string (hour \| today \| week) |  |  |
 | `query` | string |  | words to look for |
 | `type` | string (all \| problems \| api \| decisions \| commits \| messages \| tasks \| files) |  |  |

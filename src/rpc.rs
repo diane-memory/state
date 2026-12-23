@@ -353,7 +353,7 @@ fn tell(engine: &Engine, p: &Value) -> R {
         [None] => "every active agent".to_string(),
         [Some(one)] => match s.agents.get(one).filter(|a| a.status == "ended") {
             // who takes over does not read another's messages
-            Some(a) => format!("{}, whose session ended {} min ago: it reads this only if it is resumed. What whoever continues must know belongs in a note on the task (state_task action=update) or in state_remember", s.agent_label(one), (now_ms() - a.last_seen).max(0) / 60_000),
+            Some(a) => format!("{}, whose session ended {} min ago: it reads this only if it is resumed.{} What whoever continues must know belongs in a note on the task (state_task action=update) or in state_remember", s.agent_label(one), (now_ms() - a.last_seen).max(0) / 60_000, free_now(s, one)),
             None => s.agent_label(one),
         },
         several => format!("{} agents: {}", several.len(), several.iter().flatten().map(|a| s.agent_label(a)).collect::<Vec<_>>().join(", ")),
@@ -365,6 +365,16 @@ fn tell(engine: &Engine, p: &Value) -> R {
     let answers = matches!(&to_one, Some(one) if !is_operator(one)) && !is_operator(&actor);
     let wait = if answers { " If you can only wait for its answer or its push: state_sync with wait_s=300 returns when it is there (a sleep does not)." } else { "" };
     Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.{wait}")}))
+}
+
+/// What an agent that is gone changed last and nobody at work is on: who waits for it to change that
+/// again would wait in vain.
+fn free_now(s: &State, gone: &str) -> String {
+    let since = now_ms() - crate::engine::OVERLAP_WINDOW;
+    let mut last: Vec<(Ms, &String)> = s.touches.iter().filter_map(|(r, by)| by.get(gone).filter(|t| t.last_write >= since).map(|t| (t.last_write, r))).filter(|(_, r)| !crate::groundwork::taken(s, r, now_ms())).collect();
+    last.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    let files: Vec<String> = last.iter().take(12).map(|(_, r)| crate::engine::short(r).to_string()).collect();
+    if files.is_empty() { String::new() } else { format!(" Nobody is on {} now: if it is yours to change, change it yourself.", crate::reactor::few(&files)) }
 }
 
 /// Whose words a message is shown as, and who the log says sent it. An agent speaks as itself:
@@ -523,7 +533,13 @@ fn spoken(label: &str) -> String {
     label.replace(['"', '\''], "").to_lowercase()
 }
 
-/// Active agents matching an id or a piece of their name ("codex", "shop-ui").
+/// The branch an agent works on, "" when that is not known.
+fn branch<'a>(s: &'a State, a: &crate::model::Agent) -> &'a str {
+    a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).map_or("", |w| &w.branch)
+}
+
+/// Active agents matching an id or a piece of their name ("codex", "shop-ui"), or the branch they work
+/// on: a team that split its work by branches knows each other by these.
 pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
     let q = q.to_lowercase();
     engine.read(|s| {
@@ -532,22 +548,27 @@ pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
         }
         let q = spoken(&q);
         let exact: Vec<String> = s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)) == q).map(|a| a.id.clone()).collect();
-        if !exact.is_empty() {
-            return exact;
-        }
-        s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)).contains(&q)).map(|a| a.id.clone()).collect()
+        let on = |what: &dyn Fn(&str) -> bool| -> Vec<String> { s.active_agents().filter(|a| what(&branch(s, a).to_lowercase())).map(|a| a.id.clone()).collect() };
+        let some = |found: Vec<String>| (!found.is_empty()).then_some(found);
+        let named = || s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)).contains(&q)).map(|a| a.id.clone()).collect();
+        some(exact).or_else(|| some(on(&|b| b == q))).or_else(|| some(named())).unwrap_or_else(|| on(&|b| b.contains(&q)))
     })
 }
 
 /// The agent that a question is about: by id, by the name of one at work, or of one that ended.
 pub(crate) fn one_agent(engine: &Engine, q: &str) -> Result<String, String> {
-    let ended = |s: &State| s.agents.values().filter(|a| a.id == q || spoken(&s.agent_label(&a.id)).contains(&spoken(q))).max_by_key(|a| a.last_seen).map(|a| a.id.clone());
+    let fits = |s: &State, a: &crate::model::Agent| a.id == q || spoken(&s.agent_label(&a.id)).contains(&spoken(q)) || branch(s, a).to_lowercase().contains(&spoken(q));
+    let ended = |s: &State| s.agents.values().filter(|a| fits(s, a)).max_by_key(|a| a.last_seen).map(|a| a.id.clone());
     resolve_agents(engine, q).into_iter().next().or_else(|| engine.read(ended)).ok_or_else(|| format!("no agent matches '{q}'. Working now: {}", working(engine)))
 }
 
 /// The names an agent can be called by, for an answer to a name that fits none.
 fn working(engine: &Engine) -> String {
-    let names: Vec<String> = engine.read(|s| s.active_agents().map(|a| s.agent_label(&a.id)).collect());
+    let with_branch = |s: &State, a: &crate::model::Agent| {
+        let (label, on) = (s.agent_label(&a.id), branch(s, a));
+        if on.is_empty() || label.contains(on) { label } else { format!("{label} on {}", crate::words::name(on, 60)) }
+    };
+    let names: Vec<String> = engine.read(|s| s.active_agents().map(|a| with_branch(s, a)).collect());
     if names.is_empty() { "nobody".into() } else { crate::replies::some(&names, 12) }
 }
 
@@ -594,6 +615,9 @@ pub(crate) fn pending_text(engine: &Engine, agent: &str) -> Vec<String> {
 fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
     crate::sessions::alive(engine, &agent);
+    if let Some(about) = ps(p, "about").filter(|a| !a.trim().is_empty()) {
+        return Ok(json!({"text": crate::look::look(engine, &agent, about), "version": engine.durable_seq()}));
+    }
     // reading must not consume anyone's messages
     let text = crate::briefing::briefing_sized(engine, &agent, crate::briefing::OVERVIEW_ROWS, 16_000);
     // the first line tells a new session how to work with State; whoever asks has read it

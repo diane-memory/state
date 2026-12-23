@@ -53,6 +53,7 @@ fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, 
         p.section("Your human decided", humans);
         p.parts.extend(me.filter(|a| !a.is_subagent()).and_then(|me| crate::handover::from_the_last(s, me, p.now)));
         p.others();
+        p.finished();
         // news may have come before this session did: the state of its own branch is always current
         let mine = me.and_then(|a| s.worktrees.get(a.worktree.as_ref()?));
         p.parts.extend(mine.filter(|w| w.trial.as_ref().is_some_and(|t| !t.files.is_empty())).map(crate::reactor::diverged));
@@ -143,6 +144,23 @@ impl<'a> Picture<'a> {
         (rows(humans.into_iter().map(line).collect(), 8), rows(agents.into_iter().map(by).collect(), 6))
     }
 
+    /// Who was here lately and has finished, with what it changed: only for whoever asks for the overview.
+    fn finished(&mut self) {
+        if self.rows < OVERVIEW_ROWS {
+            return;
+        }
+        let (me, s, since) = (self.me, self.s, self.now - crate::engine::OVERLAP_WINDOW);
+        let mut gone: Vec<&Agent> = s.agents.values().filter(|a| a.status == "ended" && a.last_seen >= since && self.is_other(&a.id) && me.is_none_or(|me| crate::company::beside(me, a))).collect();
+        gone.sort_by_key(|a| Reverse(a.last_seen));
+        let line = |a: &Agent| {
+            let files: Vec<String> = s.touches.iter().filter(|(_, by)| by.get(&a.id).is_some_and(|t| t.last_write >= since)).map(|(r, _)| crate::engine::short(r).to_string()).collect();
+            let on = a.branch.as_ref().map(|b| format!(" on {}", name(b, 100))).unwrap_or_default();
+            (!files.is_empty()).then(|| format!("- {}{on}, {}: changed {}", s.agent_label(&a.id), crate::handover::ago(self.now - a.last_seen), crate::reactor::few(&files)))
+        };
+        let lines = rows(gone.into_iter().filter_map(line).collect(), 8);
+        self.section("Finished in the last 2 hours", lines);
+    }
+
     /// Who else works here. Of many, the few that matter to this agent are named (same folder or branch,
     /// the files it said it will work on) and the rest is counted: a briefing must stay short.
     fn others(&mut self) {
@@ -170,6 +188,9 @@ impl<'a> Picture<'a> {
         let mut lines: Vec<String> = others.into_iter().take(shown).map(line).collect();
         if n > shown {
             lines.push(format!("- … and {} more agents ({})", n - shown, if self.rows < OVERVIEW_ROWS { "state_overview lists more" } else { "the dashboard lists them all" }));
+        }
+        if n > 0 && self.rows < OVERVIEW_ROWS {
+            lines.push("- (who changed a file and is on it now, what one of them does or did → state_overview with about)".into());
         }
         self.section(&format!("Agents ({n})"), lines);
     }

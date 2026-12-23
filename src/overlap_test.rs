@@ -597,3 +597,270 @@ fn who_plans_a_file_hears_what_the_other_left_in_it() {
     let said = news("ben");
     assert!(said.contains("codex · w1 changed src/list.js and has finished"), "{said}");
 }
+
+impl Shop {
+    /// The session reads the file in its own copy, with a command of its shell.
+    fn reads(&self, sid: &str, folder: &str, file: &str) -> String {
+        self.sh(sid, folder, &format!("cat {file}"))
+    }
+    /// The session commits a new body of `list.js`, which offers what it did before.
+    fn rewrites_list(&self, sid: &str, folder: &str, line: &str) {
+        self.edit(sid, folder, "src/list.js", line);
+        self.sh(sid, folder, "git commit -qam list");
+        self.scan(folder);
+    }
+}
+
+const BUILDS: &str = "Your src/app.js builds on it";
+
+/// Two worktrees; `ben` changes app.js, which imports list.js, and `ana` list.js.
+fn neighbours(name: &str) -> Shop {
+    let s = shop(name);
+    s.start("ana", "w1");
+    s.start("ben", "w2");
+    s.scan("w1");
+    s.scan("w2");
+    s
+}
+
+#[test]
+fn what_an_agent_builds_on_is_told_when_a_neighbour_commits_it() {
+    let s = neighbours("ground");
+    s.reads("ben", "w2", "src/list.js");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    s.edit("ana", "w1", "src/list.js", "// ana is at it");
+    s.scan("w1");
+    assert!(!s.pending("ben").join(" ").contains(BUILDS), "nothing is committed yet: {:?}", s.pending("ben"));
+    s.sh("ana", "w1", "git commit -qam list");
+    s.scan("w1");
+    let said = s.edit("ben", "w2", "src/app.js", "// next");
+    assert!(said.contains("codex · w1 committed src/list.js on w1, not merged into your copy") && said.contains(BUILDS) && said.contains("`git show w1:src/list.js`"), "{said}");
+    // once, whatever comes on top; the command shows the last of it
+    s.rewrites_list("ana", "w1", "// more");
+    let more = s.reads("ben", "w2", "src/list.js") + &s.edit("ben", "w2", "src/app.js", "// again");
+    assert!(!more.contains(BUILDS), "{more}");
+    // nor of the next branch that changes the same file
+    s.start("cleo", "shop");
+    s.scan("shop");
+    s.sh("cleo", "shop", "git checkout -q -b w3");
+    s.rewrites_list("cleo", "shop", "// cleo");
+    let more = s.edit("ben", "w2", "src/app.js", "// and again") + &s.pending("ben").join(" ");
+    assert!(!more.contains(BUILDS), "{more}");
+}
+
+/// The next step is the last: it commits, or turns to State once more, and touches no file.
+#[test]
+fn what_waits_for_an_agent_goes_with_its_commit_and_its_calls_of_state() {
+    for (name, last) in [("commit", "git add -A && git commit -qm app"), ("tell", "")] {
+        let s = neighbours(&format!("ground-last-{name}"));
+        s.reads("ben", "w2", "src/list.js");
+        s.edit("ben", "w2", "src/app.js", "// ben");
+        s.rewrites_list("ana", "w1", "// ana");
+        assert!(!s.sh("ben", "w2", "true").contains(BUILDS), "a step on nothing waits");
+        let said = match last {
+            "" => s.hook("ben", "w2", "PostToolUse", json!({"tool_name": "mcp__state__state_tell", "tool_input": {}, "tool_response": {}})),
+            cmd => s.sh("ben", "w2", cmd),
+        };
+        assert!(said.contains(BUILDS), "{name}: {said}");
+    }
+}
+
+/// That a neighbour is done stands in the log, and those who build on its work hear it without asking.
+#[test]
+fn whoever_builds_on_a_neighbour_hears_that_it_has_finished() {
+    let s = neighbours("ground-left");
+    s.start("cleo", "shop");
+    s.reads("ben", "w2", "src/list.js");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    s.rewrites_list("ana", "w1", "// ana");
+    assert!(s.edit("ben", "w2", "src/app.js", "// heard").contains(BUILDS));
+    let before = s.engine.version();
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    let said = s.edit("ben", "w2", "src/app.js", "// next");
+    assert!(said.contains("codex · w1 has finished: src/list.js stays as it is on w1, and your src/app.js builds on it. Nobody is on src/list.js now."), "{said}");
+    assert!(s.pending("cleo").is_empty(), "it builds on nothing of it: {:?}", s.pending("cleo"));
+    // and when it asks: in the overview, and among the changes
+    let ask = |method: &str, more: Value| {
+        let mut p = json!({"agent": crate::sessions::agent_id("codex", "ben")});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        crate::rpc::call(&s.engine, method, &p).unwrap()["text"].as_str().unwrap().to_string()
+    };
+    let all = ask("state.overview", json!({}));
+    assert!(all.contains("Finished in the last 2 hours:\n- codex · w1 on w1, ") && all.contains(": changed src/list.js"), "{all}");
+    let since = ask("state.sync", json!({"since": before}));
+    assert!(since.contains("codex · w1's session ended"), "{since}");
+    // one that had not heard of the commit yet hears both in one line
+    let s = neighbours("ground-left-both");
+    s.reads("ben", "w2", "src/list.js");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    s.rewrites_list("ana", "w1", "// ana");
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    let said = s.edit("ben", "w2", "src/app.js", "// next");
+    assert!(said.contains(BUILDS) && said.contains("Its session is over") && !said.contains("has finished"), "{said}");
+}
+
+/// An agent looks at one thing by itself: State cannot guess all it wants to know.
+#[test]
+fn an_agent_can_look_at_a_file_an_agent_a_branch_or_words() {
+    let s = neighbours("look");
+    let look = |sid: &str, about: &str| crate::rpc::call(&s.engine, "state.overview", &json!({"agent": crate::sessions::agent_id("codex", sid), "about": about})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(look("ben", "list").contains("no agent changed it that State knows of.\nNobody else is on it now.\nBuilt on it: src/app.js."), "{}", look("ben", "list"));
+    crate::rpc::call(&s.engine, "intent.set", &json!({"agent": crate::sessions::agent_id("codex", "ana"), "text": "keep the list sorted", "resources": ["src/list.js"]})).unwrap();
+    s.edit("ana", "w1", "src/list.js", "// ana");
+    s.scan("w1");
+    let said = look("ben", "src/list.js");
+    assert!(said.starts_with("src/list.js:\n- changed by codex · w1 on w1, just now, not committed; see it: `git -C ") && said.contains("On it now: codex · w1 (edits)."), "{said}");
+    s.sh("ana", "w1", "git commit -qam 'Sort the list'");
+    s.scan("w1");
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    // who made it, where it is, that nobody will change it, and what stands on it; by any of its names
+    for called in ["src/list.js", "list.js", "list"] {
+        let said = look("ben", called);
+        assert!(said.contains("changed by codex · w1 on w1, just now, has finished, committed and not merged; see it: `git show w1:src/list.js`"), "{said}");
+        assert!(said.contains("Nobody else is on it now.") && said.contains("Built on it: src/app.js."), "{said}");
+    }
+    for called in ["w1", "codex · w1"] {
+        let said = look("ben", called);
+        assert!(said.starts_with("codex · w1 on w1: finished just now.") && said.contains("- worked on \"keep the list sorted\"") && said.contains("- changed src/list.js") && said.contains("\"Sort the list\""), "{said}");
+    }
+    crate::rpc::call(&s.engine, "decision.record", &json!({"agent": crate::sessions::agent_id("codex", "ben"), "title": "Prices are in cents", "rationale": "no rounding", "scope": ["src/app.js"]})).unwrap();
+    assert!(look("ben", "sort list").contains("commit ") && look("ben", "prices cents").contains("\"Prices are in cents\"") && look("ben", "app.js").contains("\"Prices are in cents\""), "{}", look("ben", "prices cents"));
+    assert!(look("ben", "nonsense").starts_with("Nothing here goes by \"nonsense\""));
+    // it is a look: nothing is marked as read, and it is short
+    assert!(look("ben", "src/list.js").len() < 600, "{}", look("ben", "src/list.js").len());
+}
+
+/// Agents read a file before they announce that they change it: they are on it, not its readers.
+#[test]
+fn who_read_a_file_and_plans_to_change_it_is_on_it() {
+    let s = neighbours("read-then-plan");
+    let id = |sid: &str| crate::sessions::agent_id("codex", sid);
+    let look = || crate::rpc::call(&s.engine, "state.overview", &json!({"agent": id("ben"), "about": "src/list.js"})).unwrap()["text"].as_str().unwrap().to_string();
+    s.reads("ana", "w1", "src/list.js");
+    assert!(look().contains("Nobody else is on it now."), "{}", look());
+    crate::rpc::call(&s.engine, "intent.set", &json!({"agent": id("ana"), "text": "sort the list", "resources": ["src/list.js"]})).unwrap();
+    assert!(look().contains("On it now: codex · w1 (plans to change)."), "{}", look());
+    // it reads the file again while it works
+    s.reads("ana", "w1", "src/list.js");
+    assert!(look().contains("On it now: codex · w1 (plans to change)."), "{}", look());
+}
+
+/// A decision about a file concerns who is about to change what is built on it, though it read that first.
+#[test]
+fn a_decision_reaches_who_read_and_plans_to_change_what_builds_on_its_file() {
+    let s = neighbours("decided-under-a-plan");
+    let id = |sid: &str| crate::sessions::agent_id("codex", sid);
+    s.reads("ana", "w1", "src/app.js");
+    crate::rpc::call(&s.engine, "intent.set", &json!({"agent": id("ana"), "text": "show the list", "resources": ["src/app.js"]})).unwrap();
+    crate::rpc::call(&s.engine, "decision.record", &json!({"agent": id("ben"), "title": "Lists are sorted by name", "rationale": "easy to find", "scope": ["src/list.js"]})).unwrap();
+    let heard = s.engine.read(|st| st.notifications.values().any(|n| n.agent == id("ana") && n.text.contains("Lists are sorted by name")));
+    assert!(heard, "the decision is not told");
+}
+
+/// Another project in the same workspace is none of its business.
+#[test]
+fn an_agent_looks_at_its_own_project_only() {
+    let (s, other) = (shop("look-here"), crate::scratch::dir("look-there"));
+    let there = std::fs::canonicalize(&other).unwrap().to_string_lossy().to_string();
+    std::fs::write(other.join("secret.js"), "export const secret = 1;\n").unwrap();
+    for a in [&["init", "-q", "-b", "main"][..], &["add", "."], &["commit", "-qm", "plan the merger"]] {
+        git(&there, a);
+    }
+    s.start("ben", "w2");
+    s.scan("w2");
+    crate::hooks::handle(&s.engine, "codex", json!({"hook_event_name": "SessionStart", "session_id": "eve", "cwd": there}).to_string().as_bytes());
+    crate::scan::TestScanner::new().scan(&s.engine, &there);
+    let eve = crate::sessions::agent_id("codex", "eve");
+    crate::rpc::call(&s.engine, "decision.record", &json!({"agent": eve, "title": "The merger is secret", "rationale": "x"})).unwrap();
+    let name = s.engine.read(|st| st.agent_label(&eve));
+    let look = |about: &str| crate::rpc::call(&s.engine, "state.overview", &json!({"agent": crate::sessions::agent_id("codex", "ben"), "about": about})).unwrap()["text"].as_str().unwrap().to_string();
+    for about in ["secret.js", "secret", "merger", &name, &eve] {
+        assert!(look(about).starts_with("Nothing here goes by"), "{about}: {}", look(about));
+    }
+}
+
+/// Agents that split the work by branches call each other by these, also when one is gone.
+#[test]
+fn a_message_finds_an_agent_by_its_branch() {
+    let s = shop("by-branch");
+    git(&s.dir("w1"), &["checkout", "-qb", "events_agent"]);
+    git(&s.dir("w2"), &["checkout", "-qb", "core_agent"]);
+    let (ana, ben) = (crate::sessions::agent_id("codex", "ana"), crate::sessions::agent_id("codex", "ben"));
+    s.start("ana", "w1");
+    s.start("ben", "w2");
+    s.scan("w1");
+    s.scan("w2");
+    let tell = |to: &str| crate::rpc::call(&s.engine, "note.send", &json!({"agent": ana, "to": to, "text": "until (-1), not (-1.0)"}));
+    for to in ["core_agent", "core", &ben] {
+        let said = tell(to).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(said.starts_with("Sent to codex · w2.") && !said.contains("ended"), "{to}: {said}");
+    }
+    let none = tell("timer").unwrap_err();
+    assert!(none.contains("codex · w2 on core_agent"), "{none}");
+    // gone, with a file nobody else is on
+    s.edit("ben", "w2", "src/list.js", "// ben");
+    s.hook("ben", "w2", "SessionEnd", json!({}));
+    let said = tell("core_agent").unwrap()["text"].as_str().unwrap().to_string();
+    assert!(said.contains("whose session ended") && said.contains("Nobody is on src/list.js now: if it is yours to change, change it yourself."), "{said}");
+    s.edit("ana", "w1", "src/list.js", "// ana");
+    let said = tell("core_agent").unwrap()["text"].as_str().unwrap().to_string();
+    assert!(!said.contains("Nobody is on"), "{said}");
+}
+
+#[test]
+fn what_an_agent_comes_to_build_on_was_committed_before() {
+    // it reads first, then writes; the neighbour is long gone
+    let s = neighbours("ground-late");
+    s.rewrites_list("ana", "w1", "// ana");
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    assert!(!s.reads("ben", "w2", "src/list.js").contains(BUILDS));
+    assert!(s.edit("ben", "w2", "src/app.js", "// ben").contains(BUILDS));
+    // it writes first
+    let s = neighbours("ground-read");
+    s.rewrites_list("ana", "w1", "// ana");
+    assert!(!s.edit("ben", "w2", "src/app.js", "// ben").contains(BUILDS));
+    assert!(s.reads("ben", "w2", "src/list.js").contains(BUILDS));
+}
+
+#[test]
+fn what_nobody_builds_on_is_told_to_nobody() {
+    // it never looked at the file, or looks at both and changes neither
+    let s = neighbours("ground-none");
+    s.start("cleo", "shop");
+    s.scan("shop");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    s.reads("cleo", "shop", "src/list.js src/app.js");
+    s.rewrites_list("ana", "w1", "// ana");
+    let said = s.edit("ben", "w2", "src/app.js", "// next") + &s.reads("cleo", "shop", "src/app.js") + &s.pending("cleo").join(" ");
+    assert!(!said.contains("builds on"), "{said}");
+    // it has the new version: merged, and read again
+    let s = neighbours("ground-merged");
+    s.rewrites_list("ana", "w1", "// ana");
+    s.sh("ben", "w2", "git merge -q w1");
+    s.scan("w2");
+    let said = s.reads("ben", "w2", "src/list.js") + &s.edit("ben", "w2", "src/app.js", "// ben");
+    assert!(!said.contains("builds on"), "{said}");
+    // its own change of the same file is an overlap, told as one
+    let s = neighbours("ground-both");
+    s.reads("ben", "w2", "src/list.js");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    s.edit("ben", "w2", "src/list.js", "// ben");
+    s.rewrites_list("ana", "w1", "// ana");
+    let said = s.edit("ben", "w2", "src/app.js", "// next") + &s.pending("ben").join(" ");
+    assert!(said.contains("also changed src/list.js") && !said.contains("builds on"), "{said}");
+}
+
+/// What the file offers changed: that news says more, and one is enough.
+#[test]
+fn a_changed_api_is_not_told_twice() {
+    let s = neighbours("ground-api");
+    s.reads("ben", "w2", "src/list.js");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    std::fs::write(Path::new(&s.dir("w1")).join("src/list.js"), "export const items = [];\n").unwrap();
+    let input = json!({"file_path": format!("{}/src/list.js", s.dir("w1"))});
+    s.hook("ana", "w1", "PostToolUse", json!({"tool_name": "Write", "tool_input": input, "tool_response": {}}));
+    s.sh("ana", "w1", "git commit -qam items");
+    s.scan("w1");
+    let said = s.edit("ben", "w2", "src/app.js", "// next");
+    assert!(said.contains("list.js") && !said.contains(BUILDS), "{said}");
+}

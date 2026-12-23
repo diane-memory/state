@@ -140,7 +140,9 @@ impl<'a> Listener<'a> {
     }
 
     fn is_about_this_step(&self, n: &Notification) -> bool {
-        n.refs.iter().any(|r| self.works_on(r)) && self.is_fresh(n) && !n.refs.iter().any(|r| self.was_told(n, |asks| Told::File { resource: r.clone(), asks }))
+        // (that it is over is no second heads-up that the file is busy)
+        let over = n.kind == crate::groundwork::FINISHED;
+        n.refs.iter().any(|r| self.works_on(r)) && self.is_fresh(n) && (over || !n.refs.iter().any(|r| self.was_told(n, |asks| Told::File { resource: r.clone(), asks })))
     }
 
     fn just_edited(&self, s: &State, resource: &String) -> bool {
