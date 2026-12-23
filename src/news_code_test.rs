@@ -283,3 +283,13 @@ fn the_files_of_a_go_package_use_what_is_not_exported() {
     let told = |name: &str, f: &str| news(name, &[("go.mod", "module example.com/shop\n"), ("store.go", &store(f, "id string")), ("main.go", &format!("package main\n\nfunc main() {{ println({f}(\"1\")) }}\n"))], "main.go", &[("store.go", &store(f, "id string, org string"))]).len();
     assert_eq!((told("go-own-1", "LoadUser"), told("go-own-2", "loadUser")), (1, 1), "exported, not exported");
 }
+
+#[test]
+fn a_go_route_is_served_below_its_group() {
+    let gin = |path: &str| format!("package main\n\nfunc routes(r *gin.Engine) {{\n\tv1 := r.Group(\"/api/v1\")\n\tv1.GET(\"{path}\", list)\n}}\n");
+    let chi = |path: &str| format!("package main\n\nfunc routes(r chi.Router) {{\n\tr.Route(\"/api/v1\", func(r chi.Router) {{\n\t\tr.Get(\"{path}\", list)\n\t}})\n}}\n");
+    let flat = |path: &str| format!("package main\n\nfunc routes(r *gin.Engine) {{\n\tr.GET(\"/api/v1{path}\", list)\n}}\n");
+    let told = |name: &str, old: String, new: String| news(name, &[("go.mod", "module example.com/shop\n"), ("routes.go", &old), ("web/page.ts", "fetch('/api/v1/users');\n")], "web/page.ts", &[("routes.go", &new)]).len();
+    let got = [told("group-1", flat("/users"), flat("/people")), told("group-2", gin("/users"), gin("/people")), told("group-3", chi("/users"), chi("/people"))];
+    assert_eq!(got, [1, 1, 1], "written out, gin's Group, chi's Route");
+}
