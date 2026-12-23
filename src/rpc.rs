@@ -530,7 +530,7 @@ fn link(engine: &Engine, p: &Value, removed: bool) -> R {
 
 /// A label as it is typed: a folder with a space in its name stands in quotes in it (`words::name`),
 /// and who asks for it may leave them out.
-fn spoken(label: &str) -> String {
+pub(crate) fn spoken(label: &str) -> String {
     label.replace(['"', '\''], "").to_lowercase()
 }
 

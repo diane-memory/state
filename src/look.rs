@@ -12,6 +12,7 @@ use crate::overlap::{agent_branch, carries, folder, unsettled};
 use crate::reactor::changers_on;
 use crate::remains::how_to_see;
 use crate::replies::first;
+use crate::rpc::spoken;
 use crate::words::{name, quote_to};
 use std::cmp::Reverse;
 
@@ -113,12 +114,12 @@ fn change(s: &State, idx: &crate::index::Index, now: Ms, me: &str, mine: Option<
 }
 
 fn agents(engine: &Engine, me: &str, about: &str) -> Option<String> {
-    let q = about.replace(['"', '\''], "").to_lowercase();
+    let q = spoken(about);
     engine.read(|s| {
         let now = now_ms();
         let branch = |a: &Agent| agent_branch(s, &a.id).unwrap_or_default();
         let near = |a: &&Agent| s.agents.get(me).is_none_or(|m| crate::company::beside(m, a));
-        let fits = |a: &&Agent| a.id == q || branch(a).to_lowercase() == q || s.agent_label(&a.id).replace(['"', '\''], "").to_lowercase() == q;
+        let fits = |a: &&Agent| a.id == q || branch(a).to_lowercase() == q || spoken(&s.agent_label(&a.id)) == q;
         let part = |a: &&Agent| q.len() > 2 && (branch(a).to_lowercase().contains(&q) || s.agent_label(&a.id).to_lowercase().contains(&q));
         let all = || s.agents.values().filter(near);
         let mut found: Vec<&Agent> = all().filter(fits).collect();
