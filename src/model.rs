@@ -899,7 +899,7 @@ pub fn serial(resource: &str) -> bool {
 }
 
 /// `STATE_LOCKS=all`: every lock keeps other writers out, code included.
-pub fn lock_all() -> bool {
+fn lock_all() -> bool {
     std::env::var("STATE_LOCKS").map(|v| v.eq_ignore_ascii_case("all")).unwrap_or(false)
 }
 

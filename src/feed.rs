@@ -25,7 +25,7 @@ use std::sync::Arc;
 /// assistant. Only these two: `state up` gives every Claude Code and Codex session the operator
 /// server, so a worker may well call `state_file` or `state_agent` to read, and must not start
 /// getting news meant for a person.
-pub const SEAT_TOOLS: &[&str] = &["state_attention", "state_watch"];
+const SEAT_TOOLS: &[&str] = &["state_attention", "state_watch"];
 
 /// `state_attention`, `mcp__state-operator__state_attention`, `state.state_attention`…: whatever
 /// the harness calls the MCP server, the tool's own name ends it.
@@ -97,7 +97,7 @@ type Line = (Level, String);
 
 /// What happened in `events`, as lines for a person, most telling first. `me` is the operator's
 /// own session: what it did itself it knows.
-pub fn summarize(s: &State, events: &[Arc<Event>], me: Option<&str>) -> Vec<Line> {
+fn summarize(s: &State, events: &[Arc<Event>], me: Option<&str>) -> Vec<Line> {
     let mut told: HashMap<&str, Vec<(Seq, &str)>> = HashMap::new();
     for e in events {
         match &e.body {
