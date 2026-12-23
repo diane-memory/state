@@ -1017,3 +1017,33 @@ fn a_connected_machine_knows_what_happened_before_its_copy_was_taken() {
     let wrong: Vec<String> = all.iter().map(|(m, p)| (m, ask(&b, m, p.clone()))).filter(|(_, t)| !t.contains("Prices are in cents")).map(|(m, t)| format!("{m}: {t}")).collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// What an earlier holder of a task committed and never pushed lies on another machine: whoever claims the
+/// task hears that it is there, as on one machine, also when there is no command that brings it.
+#[test]
+fn commits_left_on_another_machine_are_told_with_the_task() {
+    let (url, c) = cloud("left-there");
+    let ((a, fa), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "desk"));
+    let local = Engine::open(&tmp("left-there-local")).unwrap();
+    let (ana, ben) = (crate::sessions::agent_id("claude", "ana"), crate::sessions::agent_id("claude", "ben"));
+    for (e, other, where_) in [(&local, &local, "on one machine"), (&a, &b, "from another machine")] {
+        let (here, there) = (clone_of_shop("left-there-a"), clone_of_shop("left-there-b"));
+        hook_of(e, "ana", &here, "UserPromptSubmit", json!({"prompt": "use the price"}));
+        hook_of(other, "ben", &there, "UserPromptSubmit", json!({"prompt": "help"}));
+        let mut scan = crate::scan::TestScanner::new();
+        scan.scan(e, &here);
+        until("both sessions", || [e, other].iter().all(|e| e.read(|s| s.agents.len() == 2)));
+        let id = crate::rpc::call(e, "task.create", &json!({"agent": ana, "title": "Use the price", "assignee": "me"})).unwrap()["id"].clone();
+        std::thread::sleep(Duration::from_millis(1200)); // (git keeps whole seconds)
+        edit(e, "ana", &here, "use.ts", "import { price } from './price';\nexport const twice = 2 * price;\n");
+        for args in [&["checkout", "-qb", "uses"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "twice the price"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&here).args(args).status().unwrap().success());
+        }
+        scan.scan(e, &here);
+        until("the commit to be known", || fa.queued() == 0 && other.read(|s| !s.commits.is_empty()));
+        crate::rpc::call(e, "task.update", &json!({"agent": ana, "id": id, "status": "open"})).unwrap();
+        until("the task to be free", || other.read(|s| s.tasks.values().any(|t| t.status == "open")));
+        let got = crate::rpc::call(other, "task.claim", &json!({"agent": ben, "id": id})).unwrap();
+        assert!(got["claimed"] == json!(true) && got["work"].to_string().contains("twice the price"), "{where_}: {got}");
+    }
+}
