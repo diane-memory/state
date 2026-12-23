@@ -440,6 +440,7 @@ fn what_takes_more_or_gives_more_asks_nothing() {
         ("ts", "export function f(a: Rest & { id: string }) {}", "export function f(a: Rest & { id?: string; on?: boolean }) {}", "export function f(a: Rest & { id: string; on: boolean }) {}"),
         ("ts", "export function f(a: Partial<Pick<Song, 'title' | 'key'>>) {}", "export function f(a: Partial<Pick<Song, 'title' | 'bpm' | 'key'>>) {}", "export function f(a: Partial<Pick<Song, 'title'>>) {}"),
         ("ts", "export async function f(): Promise<{ a: string }> {}", "export async function f(): Promise<{ a: string; b: number }> {}", "export async function f(): Promise<{ b: number }> {}"),
+        ("ts", "export function f(): { error: string } | { id: string } {}", "export function f(): { error: string } | { id: string; undo?: string } {}", "export function f(): { error: string } | { id: string } | null {}"),
         ("ts", "export function f(): void {}", "export function f(): boolean {}", "export async function f(): Promise<void> {}"),
         ("ts", "export const f = z.object({ v: z.enum(['a', 'b']) })", "export const f = z.object({ v: z.enum(['a', 'c', 'b']) })", "export const f = z.object({ v: z.enum(['a']) })"),
         ("ts", "export interface P { on(e: 'a'): void; on(e: 'b'): void }", "export interface P { on(e: 'a'): void; on(e: 'c'): void; on(e: 'b'): void }", "export interface P { on(e: 'a'): void; on(e: 'c'): void }"),

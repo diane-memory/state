@@ -576,3 +576,12 @@ fn a_note_written_after_an_upgrade_is_not_outdated_by_what_was_before() {
     f.engine.commit(&author, None, vec![crate::model::Body::ContractChanged { agent: Some(author.clone()), resource, worktree: f.engine.read(|s| s.agents[&author].worktree.clone()), removed: vec!["export function old()".into()], added: vec![], contract: Some(older), exports }]).unwrap();
     assert_eq!(remember("save needs an organisation"), "active");
 }
+
+/// A table with more columns than an object may have keys to be shown is a table still.
+#[test]
+fn a_schema_that_grows_long_keeps_its_fields() {
+    let table = |n: usize| format!("export const habit = sqliteTable('habit', {{\n  id: text('id'),\n{}}});\n", (0..n).map(|i| format!("  f{i}: text('f{i}'),\n")).collect::<String>());
+    let page = "import { habit } from './schema';\nshow(habit.id);\n";
+    let told = |name: &str, new: &str| news(name, &[("src/schema.ts", &table(39)), ("src/page.ts", page)], "src/page.ts", &[("src/schema.ts", new)]).len();
+    assert_eq!((told("long-1", &table(45)), told("long-2", &table(45).replace("  id: text('id'),\n", ""))), (0, 1));
+}

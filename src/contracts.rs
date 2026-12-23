@@ -332,6 +332,10 @@ fn gives_all(old: &str, new: &str) -> bool {
     if let (Some(o), Some(n)) = (within(old, "Promise<", ">"), within(new, "Promise<", ">")) {
         return gives_all(o, n);
     }
+    let (o, n) = (split(old, &['|']), split(new, &['|']));
+    if o.len() > 1 {
+        return n.iter().all(|n| o.iter().any(|o| gives_all(o, n)));
+    }
     let more = |(_, what): &(String, What)| matches!(what, What::Give(_));
     matches!(old, "void" | "None") || same_type(old, new) || matches!((bracket(old, '{'), bracket(new, '{')), (Some(("", o, "")), Some(("", n, ""))) if fields(o, n).iter().all(more))
 }

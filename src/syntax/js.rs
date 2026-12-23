@@ -845,7 +845,7 @@ fn js_shape(v: Node, b: &[u8]) -> Vec<String> {
         }
     };
     let keys = named(object);
-    if keys.len() > SHAPE_KEYS {
+    if keys.len() > SHAPE_KEYS && !schema {
         return vec![];
     }
     let mut out = Vec::new();
