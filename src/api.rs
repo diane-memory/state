@@ -80,6 +80,11 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: HeaderMap, Json(mut body): Json
     if body["method"] == "whoami" {
         return ok(whoami(&hub, &e, operator));
     }
+    if !operator {
+        if let Err(m) = crate::callers::of_this_machine(&e, body["method"].as_str().unwrap_or(""), &body["params"]) {
+            return crate::errors::answer(StatusCode::FORBIDDEN, m);
+        }
+    }
     rpc_body(e, body).await
 }
 

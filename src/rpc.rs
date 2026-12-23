@@ -31,7 +31,7 @@ const DURABLE: &[&str] = &[
 
 /// On an edge these are decided by the cloud (claims, tasks, interventions, shared knowledge);
 /// everything else is answered from the local replica, and hook facts flow through the outbox.
-const FORWARD: &[&str] = &[
+pub const FORWARD: &[&str] = &[
     "intent.set", "claim.acquire", "claim.release", "task.create", "task.claim", "task.update", "decision.record", "decision.status", "memory.remember", "memory.status",
     "edge.add", "edge.remove", "conflict.resolve", "conflict.open", "note.send", "state.report", "agent.control", "agent.wake", "attention.snooze", "lock.freeze",
 ];

@@ -404,8 +404,13 @@ the dashboard and an operator's MCP server present it; agents do not have it.
   (`/v1/hook/<kind>`), 403 for a call's `params.kind` (except where `kind` is the note's or the
   problem's own).
 
+- **[AUTH-L10]** *(edge)* Without the key, a call that the cloud decides (the edge forwards it with
+  the machine's token) MUST be refused with 403 when its `params.agent` lives elsewhere than on
+  this machine (ID-7).
+
 In the local profile an agent names itself (`agent`, or `kind` and `cwd`): every process of the
-machine's user is trusted to say which session it is. Only the operator's powers are guarded.
+machine's user is trusted to say which session of this machine it is. Only the operator's powers are
+guarded.
 
 ### 6.2 Cloud profile: tokens and roles
 

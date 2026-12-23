@@ -166,6 +166,17 @@ pub fn by_the_human(method: &str, p: &mut Value) {
 /// Methods whose `kind` may be the note's or the problem's (spec M-MEM-2 and M-CONF-1).
 pub const KIND_IS_ITS_OWN: &[&str] = &["memory.remember", "conflict.open"];
 
+/// Whether a call without the operator's key may speak for the agent it names: on a connected machine
+/// for this machine's only. What the cloud decides (`rpc::FORWARD`) goes there with the machine's own
+/// token, which may be an operator's, and that is believed whoever it speaks for.
+pub fn of_this_machine(engine: &Engine, method: &str, p: &Value) -> Result<(), String> {
+    let named = ps(p, "agent").filter(|_| crate::rpc::FORWARD.contains(&method));
+    match named.filter(|a| engine.read(|s| s.agents.get(*a).is_some_and(|a| !engine.here(&a.cwd)))) {
+        Some(a) => Err(format!("{a} works on another machine: without the operator key a call speaks for this machine's agents only")),
+        None => Ok(()),
+    }
+}
+
 /// Resolve who is calling: explicit `agent`, or `{kind, cwd, process, ancestors, tool_use}` (all an
 /// MCP server knows).
 pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
