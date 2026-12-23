@@ -188,6 +188,20 @@ impl Index {
         by.filter(|r| self.get(r, wt).is_some_and(|f| f.missing.contains(name))).map(|r| path_of(r).to_string()).collect()
     }
 
+    /// The files of a worktree whose imports may lead to another file since `res` came or went there:
+    /// those that import it, or a file it stands beside (`user.ts` and `user/index.ts`).
+    pub fn led_here(&self, res: &str, wt: &str) -> Vec<String> {
+        let path = path_of(res);
+        let beside = same_place(path).into_iter().map(|p| file_res(repo_of(res), &p)).filter(|r| self.get(r, wt).is_some());
+        let mut out: Vec<String> = std::iter::once(res.to_string()).chain(beside).flat_map(|r| {
+            let of = path_of(&r).to_string();
+            self.importers.of(&r).filter(|by| self.get(by, wt).is_some_and(|f| f.imports.contains(&of))).map(|by| path_of(by).to_string()).collect::<Vec<_>>()
+        }).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// A worktree is gone: what only it held depends on nothing any more.
     pub fn forget(&mut self, wt: &str) {
         let had: Vec<String> = self.files.iter().filter(|(_, m)| m.contains_key(wt)).map(|(r, _)| r.clone()).collect();

@@ -141,19 +141,23 @@ fn committed_files(engine: &Engine, info: &GitInfo) -> Vec<Committed> {
     let listing = git(&info.root, &["ls-files", "-s"]).unwrap_or_default();
     let edits = git(&info.root, &["diff", "--name-only", "HEAD"]).unwrap_or_default();
     let edits: HashSet<&str> = edits.lines().collect();
+    let tracked: HashSet<&str> = listing.lines().filter_map(|l| l.split_once('\t')).map(|(_, rel)| rel).collect();
     for line in listing.lines() {
         let Some((meta, rel)) = line.split_once('\t').filter(|(_, rel)| is_code(rel)) else { continue };
         let res = file_res(&info.repo, rel);
         let blob = format!("{res}@{}", meta.split_whitespace().nth(1).unwrap_or(""));
         let known = engine.index.read().unwrap().blobs.get(&blob).cloned();
-        match known {
+        // (its imports may lead to files that this branch does not have: `./user` to user.ts there, and to
+        // user/index.ts here)
+        let leads = |said: &Arc<FileInfo>| said.imports.iter().all(|i| i.ends_with('/') || tracked.contains(i.as_str()));
+        match known.filter(leads) {
             Some(said) => out.push(Committed { res, edited: edits.contains(rel), said, blob: None }),
             None => todo.push((rel, res, blob)),
         }
     }
-    let exists = |r: &str| root.join(r).is_file();
     // tsconfig paths, workspace packages and crates, read once for this scan
     let cfg = Configs::new(root);
+    let exists = |r: &str| root.join(r).is_file();
     // edited while this runs, after git looked
     let late = |r: &str| std::fs::metadata(root.join(r)).and_then(|m| m.modified()).is_ok_and(|t| t >= began);
     let read = |(rel, res, blob): &(&str, String, String)| {
@@ -283,17 +287,26 @@ fn reread(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> Option<(Opti
     Some((new, old))
 }
 
-/// A file that was imported before it was there: whoever did depends on it from now on.
-fn link_waiting(engine: &Engine, info: &GitInfo, res: &str) {
-    let waiting = engine.index.read().unwrap().waiting_for(res, &info.toplevel);
+/// A file came or went. Who imported it before it was there depends on it from now on, and whose import
+/// leads elsewhere now (`./user` was user.ts and is user/index.ts), on that.
+fn link_again(engine: &Engine, info: &GitInfo, res: &str, came: bool) {
+    let importers = {
+        let idx = engine.index.read().unwrap();
+        let mut all = idx.led_here(res, &info.toplevel);
+        all.extend(if came { idx.waiting_for(res, &info.toplevel) } else { vec![] });
+        all
+    };
     // (a hundred: `utils` or `types` may be missing in every file, and a hook waits for this)
-    for rel in waiting.into_iter().take(100) {
+    for rel in importers.into_iter().take(100) {
         let Some(again) = analyze_path(Path::new(&info.root), &rel).filter(|f| !f.broken).map(Arc::new) else { continue };
         {
             let mut idx = engine.index.write().unwrap();
             let importer = file_res(&info.repo, &rel);
             if idx.get(&importer, &info.toplevel).is_none_or(|f| f.hash != again.hash) {
                 continue; // it changed too, which is looked at on its own
+            }
+            if idx.get(&importer, &info.toplevel) == Some(&*again) {
+                continue;
             }
             idx.put(importer, &info.toplevel, again.clone());
         }
@@ -337,8 +350,8 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
         return out;
     }
     let Some((new, indexed)) = reread(engine, info, rel, &res) else { return out };
-    if indexed.is_none() && new.is_some() {
-        link_waiting(engine, info, &res);
+    if indexed.is_some() != new.is_some() {
+        link_again(engine, info, &res, new.is_some());
     }
     let logged = engine.read(|s| s.files.get(&res)?.get(&info.toplevel).cloned());
     let before = Before::of(logged.as_ref(), indexed.as_deref());
