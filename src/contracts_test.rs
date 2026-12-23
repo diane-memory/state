@@ -346,3 +346,17 @@ fn a_new_field_asks_nothing_of_a_record_that_takes_the_rest() {
     let private = asked("rs", "pub struct Login { pub email: String }", "pub struct Login { pub email: String, tenant: String }");
     assert!(verdict(&private, "let l = Login { email, ..base };", true).2, "nobody else can build one now");
 }
+
+/// One more field to give is asked of who writes the record, not of everybody who calls something that
+/// the type leads to: most of them have the record from elsewhere and only read it.
+#[test]
+fn a_new_field_is_asked_of_who_writes_the_record() {
+    let old = "export interface Face { id: string; area: number; flat: boolean }\nexport function faces(k: Kernel): Face[] {}\nexport function draw(f: Face): void {}";
+    let more = asked("ts", old, &old.replace("flat: boolean", "flat: boolean; carried: boolean"));
+    let v = |text: &str| verdict(&more, text, true);
+    assert_eq!(v("import { faces } from './kernel'\nexpect(faces(k).length).toBe(6)\nexpect(faces(k)[0].area).toBe(2)"), ("ok".into(), "does not use `Face`".into(), false));
+    assert!(!v("import { draw, faces } from './kernel'\nfaces(k).forEach(draw)").2);
+    assert_eq!(v("import { draw } from './kernel'\ndraw({ id: 'f1', area: 2, flat: true })").0, "missing");
+    assert_eq!(v("import { draw } from './kernel'\ndraw({ id: 'f1', area: 2, flat: true, carried: false })").0, "ok");
+    assert_eq!(v("import { Face } from './kernel'\nconst f: Face = { id: 'f1', area: 2, flat: true }").0, "missing");
+}

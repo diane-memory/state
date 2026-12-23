@@ -30,7 +30,11 @@ pub fn for_task(engine: &Engine, me: &str, task: &str, last: Option<&str>) -> Ve
     if engine.remote {
         return vec![];
     }
-    let (mine, found) = engine.read(|s| (s.agents.get(me).and_then(|a| s.worktrees.get(a.worktree.as_ref()?)).cloned(), s.tasks.get(task).map(|t| left_for(s, me, t, last)).unwrap_or_default()));
+    let (mut mine, mut found) = engine.read(|s| (s.agents.get(me).and_then(|a| s.worktrees.get(a.worktree.as_ref()?)).cloned(), s.tasks.get(task).map(|t| left_for(s, me, t, last)).unwrap_or_default()));
+    // (git and the reader know the copies on this machine by their paths on the disk)
+    for w in mine.iter_mut().chain(found.iter_mut().map(|l| &mut l.copy)) {
+        w.path = engine.real(&w.path);
+    }
     let mut said = Vec::new();
     for mut left in found.into_iter().filter(|l| mine.as_ref().is_none_or(|m| m.path != l.copy.path)) {
         // their copy may not know what was pushed since; the reader's own may be newer

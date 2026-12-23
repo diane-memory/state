@@ -1269,3 +1269,35 @@ fn a_word_in_a_file_that_both_copies_share_is_no_use() {
         assert_eq!(problems(&f), open, "{user}");
     }
 }
+
+/// Python: a function that moved to another module and is imported back can be taken from the old one as before.
+#[test]
+fn a_python_name_that_is_imported_back_is_not_gone() {
+    let f = shop("py-shim");
+    let old = "def tidy(name):\n    return name.strip()\n\ndef scan(rows):\n    return [tidy(r) for r in rows]\n";
+    for (sid, wt) in [("ab", &f.a), ("ua", &f.u)] {
+        std::fs::create_dir_all(Path::new(wt).join("core")).unwrap();
+        edit(&f, sid, wt, "core/__init__.py", "");
+        edit(&f, sid, wt, "core/scan.py", old);
+    }
+    edit(&f, "ua", &f.u, "bench.py", "from core.scan import scan, tidy\n\nprint(tidy(' a '), scan([]))\n");
+    edit(&f, "ab", &f.a, "core/text.py", "def tidy(name):\n    return name.strip()\n");
+    edit(&f, "ab", &f.a, "core/scan.py", "from core.text import tidy\n\ndef scan(rows):\n    return [tidy(r) for r in rows]\n");
+    let news = told(&f, "ua");
+    assert!(news.iter().all(|(_, t)| !t.contains("removed")) && problems(&f) == 0, "{news:?}");
+}
+
+/// The word is in its text, in a title: the type it does not import.
+#[test]
+fn a_word_like_a_type_is_no_use_of_it() {
+    let f = shop("title");
+    let types = "export interface Settings { sound: boolean; theme: string }\nexport type Row = { id: string }\n";
+    std::fs::write(Path::new(&f.a).join("src/types.ts"), types).unwrap();
+    commit(&f.a, "types");
+    sh(Path::new(&f.u), &["merge", "-q", "a"]);
+    edit(&f, "ua", &f.u, "src/find.ts", "import { Row } from './types';\nexport const rows: Row[] = [{ id: 'Settings' }];\n");
+    edit(&f, "ab", &f.a, "src/types.ts", &types.replace("theme: string", "theme: string; width: number"));
+    assert!(told(&f, "ua").iter().all(|(s, _)| s == "info") && problems(&f) == 0, "{:?}", told(&f, "ua"));
+    edit(&f, "ua", &f.u, "src/set.ts", "import { Settings } from './types';\nexport const now: Settings = { sound: true, theme: 'dark' };\n");
+    assert!(told(&f, "ua").iter().any(|(_, t)| t.contains("width")), "{:?}", told(&f, "ua"));
+}

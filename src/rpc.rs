@@ -71,7 +71,13 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         let f = engine.follower.lock().unwrap().clone();
         if let Some(f) = f {
             // the cloud decides
-            return forward(engine, &f, method, p);
+            let held = engine.read(|s| s.tasks.get(ps(p, "id")?)?.left_by.clone());
+            let mut out = forward(engine, &f, method, p)?;
+            // and has no copy to look into for what an earlier holder left
+            if method == "task.claim" && out["claimed"] == true {
+                backlog::not_arrived(engine, &caller(engine, p).unwrap_or_default(), ps(p, "id").unwrap_or_default(), held.as_deref(), &mut out);
+            }
+            return Ok(out);
         }
     }
     // the same call again (its first answer never arrived, or is still being worked on): the first
@@ -375,7 +381,7 @@ fn free_now(s: &State, gone: &str) -> String {
         return String::new();
     }
     last.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
-    format!(" Nobody is on {} now: if it is yours to change, change it yourself.", crate::reactor::few_files(last.into_iter().take(12).map(|(r, _)| r)))
+    format!(" Nobody is on {} now: if it is yours to change, change it yourself.", crate::reactor::few_files(last.into_iter().map(|(r, _)| r)))
 }
 
 /// Whose words a message is shown as, and who the log says sent it. An agent speaks as itself:
@@ -535,8 +541,8 @@ pub(crate) fn spoken(label: &str) -> String {
 }
 
 /// The branch an agent works on, "" when that is not known.
-fn branch<'a>(s: &'a State, a: &crate::model::Agent) -> &'a str {
-    a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).map_or("", |w| &w.branch)
+fn branch(s: &State, a: &crate::model::Agent) -> String {
+    crate::overlap::agent_branch(s, &a.id).unwrap_or_default()
 }
 
 /// Active agents matching an id or a piece of their name ("codex", "shop-ui"), or the branch they work
@@ -567,7 +573,7 @@ pub(crate) fn one_agent(engine: &Engine, q: &str) -> Result<String, String> {
 fn working(engine: &Engine) -> String {
     let with_branch = |s: &State, a: &crate::model::Agent| {
         let (label, on) = (s.agent_label(&a.id), branch(s, a));
-        if on.is_empty() || label.contains(on) { label } else { format!("{label} on {}", crate::words::name(on, 60)) }
+        if on.is_empty() || label.contains(&on) { label } else { format!("{label} on {}", crate::words::name(&on, 60)) }
     };
     let names: Vec<String> = engine.read(|s| s.active_agents().map(|a| with_branch(s, a)).collect());
     if names.is_empty() { "nobody".into() } else { crate::replies::some(&names, 12) }
