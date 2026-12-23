@@ -246,6 +246,53 @@ fn who_loses_a_task_to_another_hears_so() {
     assert!(silent.is_empty(), "claude still works on a task it no longer has: {silent:?}");
 }
 
+/// Locks taken for a task go with it also when it is given straight to somebody else, as when it is put back and taken
+/// again: else the next one is kept out by who has nothing to do there any more, and neither knows.
+#[test]
+fn the_locks_of_a_task_that_is_given_to_another_go_with_it() {
+    let f = fixture("handed-on");
+    let (claude, codex) = ids();
+    let held = || f.engine.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>());
+    let lost = |of: &str| f.engine.read(|s| s.pending_for(&claude).iter().filter(|n| n.kind == "lock_lost" && n.severity == "high" && n.text.contains(of)).count());
+    let taken = |title: &str, lock: &str| {
+        let t = new(&f, title, &[]);
+        rpc(&f, "task.claim", json!({"agent": claude, "id": t}));
+        rpc(&f, "claim.acquire", json!({"agent": claude, "resources": [lock]}));
+        t
+    };
+    for (by, lock) in [("human", "db:orders"), ("human via bo", "db:prices")] {
+        let t = taken("migrate", lock);
+        rpc(&f, "claim.acquire", json!({"agent": codex, "resources": [lock]}));
+        let r = rpc(&f, "task.update", json!({"agent": by, "id": t, "assignee": codex}));
+        assert_eq!((held().len(), r["locks_released"].as_u64(), lost(lock)), (0, Some(1), 1), "{by}: {r}");
+        assert!(f.engine.read(|s| s.pending_for(&codex).iter().any(|n| n.kind == "lock_free" && n.text.contains(lock))), "who waited for {lock} hears that it is free");
+        rpc(&f, "task.update", json!({"agent": codex, "id": t, "status": "done"}));
+    }
+    // a subagent works in its session's name: what is given to it stays in the house
+    crate::e2e_test::hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "SubagentStart", "agent_id": "s1", "agent_type": "Explore"}));
+    let t = taken("count", "db:counts");
+    rpc(&f, "task.update", json!({"agent": claude, "id": t, "assignee": crate::sessions::agent_id("claude", "s-claude/s1")}));
+    assert_eq!(held(), ["db:counts"]);
+    rpc(&f, "task.update", json!({"agent": claude, "id": t, "assignee": claude}));
+    // nor do the locks go with one of two tasks
+    let other = new(&f, "round", &[]);
+    rpc(&f, "task.claim", json!({"agent": claude, "id": other}));
+    rpc(&f, "task.update", json!({"agent": "human", "id": other, "assignee": codex}));
+    assert_eq!(held(), ["db:counts"]);
+}
+
+/// A task that is only meant for an agent, and that it has not taken, has none of its locks.
+#[test]
+fn a_task_nobody_took_takes_no_locks_along() {
+    let f = fixture("meant-for");
+    let (claude, _) = ids();
+    let t = rpc(&f, "task.create", json!({"agent": "human", "title": "later"}))["id"].clone();
+    rpc(&f, "task.update", json!({"agent": "human", "id": t, "status": "open", "assignee": claude}));
+    rpc(&f, "claim.acquire", json!({"agent": claude, "resources": ["db:test"]}));
+    rpc(&f, "task.update", json!({"agent": "human", "id": t, "status": "cancelled"}));
+    assert_eq!(f.engine.read(|s| s.claims.len()), 1);
+}
+
 /// A lock belongs to the whole session. When a subagent finishes a small task, what its lead holds for
 /// its own work is not taken away, or at least not without a word ([LOCK-10]).
 #[test]

@@ -143,6 +143,22 @@ def who_loses_a_task_hears_so(srv):
         expect("cancelled" in change.values() or [n["kind"] for n in told] == ["task_lost"], f"{told}")
 
 
+@check("M-TASK-9")
+def the_locks_of_a_task_go_with_it(srv):
+    a, b, c = srv.agent(), srv.agent(), srv.agent()
+    res = srv.uniq("db:handed")
+    t = srv.ok("task.create", {"title": srv.uniq("handed")}, a)["id"]
+    srv.ok("task.claim", {"id": t}, b)
+    expect(b.claim(res)["granted"], "claim")
+    srv.ok("task.update", {"id": t, "assignee": c.id}, a)
+    expect(c.claim(res)["granted"], "the new holder is kept out by who had the task before")
+    meant = srv.ok("task.create", {"title": srv.uniq("meant")}, a)["id"]
+    srv.ok("task.update", {"id": meant, "status": "open", "assignee": c.id}, a)
+    srv.ok("task.update", {"id": meant, "status": "cancelled"}, a)
+    held = [x["agent"] for x in srv.snapshot()["state"]["claims"].values() if x["resource"] == res]
+    expect(held == [c.id], f"a task that nobody took released a lock: {held}")
+
+
 @check("M-TASK-3", "M-TASK-7")
 def a_blocked_task_outlives_its_holder(srv):
     a, b, c = srv.agent(), srv.agent(), srv.agent()

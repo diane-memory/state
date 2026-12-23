@@ -433,8 +433,15 @@ fn changed(engine: &Engine, s: &State, c: &Change) -> Result<(Body, Vec<Body>, O
         }
         return Err(refusal(s, t, &asked, &waits));
     }
-    let released = match holder {
-        Some(h) if matches!(c.to(), Some("done" | "open" | "cancelled")) => locks_of(s, t, h, c),
+    // (given to somebody of another session, it is over for its holder)
+    let next = assignee.as_deref().filter(|a| holder.is_some_and(|h| !a.is_empty() && !s.same_family(a, h)));
+    let ends = match (c.to(), next) {
+        (Some(to @ ("done" | "open" | "cancelled")), _) => Some(to.to_string()),
+        (_, Some(a)) => Some(format!("given to {}", s.agent_label(a))),
+        _ => None,
+    };
+    let released = match (holder.filter(|_| asked.held), ends) {
+        (Some(h), Some(ends)) => locks_of(s, t, h, c, &ends),
         _ => vec![],
     };
     let lost = holder.filter(|h| asked.held && assignee.as_deref().is_some_and(|a| a != *h)).and_then(|h| lost(s, t, h, assignee.as_deref().unwrap_or_default(), c));
@@ -480,18 +487,18 @@ fn refusal(s: &State, t: &Task, asked: &Asked, waits: &[&str]) -> String {
     }
 }
 
-/// A task that ends takes its holder's locks with it, unless the holder has another one: they were
-/// for this work, and carried into the agent's next task they keep others out of files it no longer
+/// A task that ends, or is given to another session, takes its holder's locks with it, unless the
+/// holder has another one: they were for this work, and carried into the agent's next task they keep others out of files it no longer
 /// needs. A subagent holds its locks in its session's name: with its task go those it asked for, not
 /// what its lead or another subagent holds.
-fn locks_of(s: &State, task: &Task, holder: &str, c: &Change) -> Vec<Body> {
+fn locks_of(s: &State, task: &Task, holder: &str, c: &Change, ends: &str) -> Vec<Body> {
     let works_on = |t: &Task| t.id != task.id && t.status == "claimed" && t.assignee.as_ref().is_some_and(|a| s.same_family(a, holder));
     if is_operator(holder) || s.tasks.values().any(works_on) {
         return vec![];
     }
     let sub = s.agents.get(holder).is_some_and(|a| a.is_subagent());
     let its = |l: &&Claim| l.lease_ms > 0 && s.same_family(&l.agent, holder) && (!sub || l.asker.as_deref() == Some(holder));
-    s.claims.values().filter(its).map(|l| Body::ClaimReleased { id: l.id.clone(), by: c.agent.clone(), reason: format!("task {} {}", task.id, c.to().unwrap_or_default()), resource: l.resource.clone() }).collect()
+    s.claims.values().filter(its).map(|l| Body::ClaimReleased { id: l.id.clone(), by: c.agent.clone(), reason: format!("task {} {ends}", task.id), resource: l.resource.clone() }).collect()
 }
 
 /// The task list as an agent needs it: what it can take now, what waits on what, who has what;

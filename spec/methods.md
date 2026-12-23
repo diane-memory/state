@@ -181,7 +181,8 @@ Appends `task_changed`.
 Result `{ok: true, locks_released?: n, can_start?: [{id, title}]}`: `can_start` are the tasks that
 waited for one now `done` and can be claimed, named as in `task.claim`. `claimed` without
 `assignee` claims for the caller, also an `open` task meant for another agent. Appends `task_changed`, and `claim_released` for the
-holder family's leases when the task ends (`done`, `open`, `cancelled`) and the family holds no
+holder family's leases when the task ends (`done`, `open`, `cancelled`) or is given to an agent of
+another family ([M-TASK-9]) and the family holds no
 other claimed task; when a subagent held it, only for those it asked for itself (`asker`). `by` is
 the caller, so a holder whose task another agent ended is told of its locks ([LOCK-10]). Anyone may add a note. The status, the holder and the text of a task an agent
 holds are changed only by that agent's family, the task's creator or an operator, and those of a
@@ -204,6 +205,9 @@ unknown assignee; a change the rule refuses, `done` on a `done` task among them;
 - **[M-TASK-8]** A live holder that is no operator MUST be notified when an agent of another family
   or an operator ends its task, changes it, or takes it away: gives it to another agent or puts it
   back (kind `task_lost`), though it is not the task's holder any more by then.
+- **[M-TASK-9]** Leases go with the task they were taken for: a task that is given to an agent of
+  another family MUST release its holder's as one that is put back does, so that the new holder can
+  claim them. A task that nobody has taken (`open`, meant for an agent) releases none.
 
 ### `task.get` — caller
 Params: `id` (required). Result: as a granted `task.claim`, with `status`, `holder` (label or null)
