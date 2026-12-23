@@ -588,10 +588,12 @@ pub fn caught_up(s: &State, idx: &Index, res: &str, wt: Option<&str>, out: &mut 
 /// now, and for whoever uses it be where it was (`Index::still_there`). News of that change that still
 /// waits is taken back when it asks nothing more, and the problem it made is closed.
 pub fn moved_here(s: &State, idx: &Index, res: &str, wt: Option<&str>, out: &mut Vec<Body>) {
-    let Some(wt) = wt else { return };
+    let Some((wt, now)) = wt.and_then(|wt| Some((wt, idx.get(res, wt)?))) else { return };
+    let serves = now.exports.iter().any(|l| l.starts_with("route "));
+    let here = |l: &String| if crate::contracts::route_path(l).is_some() { serves } else { now.exports.contains(l) };
     let others = s.contract_changes.keys().filter(|r| r.as_str() != res && crate::index::same_repo(r, res));
     for (r, cc) in others.flat_map(|r| s.changes_of(r).map(move |cc| (r, cc))).filter(|(_, cc)| cc.worktree.as_deref() == Some(wt) && !cc.notified.is_empty()) {
-        if !cc.removed.iter().any(|l| idx.still_there(r, wt, l)) {
+        if !cc.removed.iter().any(|l| here(l) && idx.still_there(r, wt, l)) {
             continue;
         }
         for a in cc.notified.iter().filter(|a| live(s, a)) {
