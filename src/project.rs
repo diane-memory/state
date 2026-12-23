@@ -125,16 +125,27 @@ pub fn folder_name(common: &str) -> String {
 }
 
 /// The first commit of a repository, found once: git walks the whole history for it, and every hook
-/// asks which project its folder is.
+/// asks which project its folder is. Another repository in the same place has moved its HEAD at another
+/// time, or is another folder.
 fn first_commit(common: &str, cwd: &str) -> Option<String> {
     static FIRST: std::sync::OnceLock<crate::sync::Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
     let known = FIRST.get_or_init(Default::default);
-    if let Some(first) = known.lock().unwrap().get(common) {
+    let made = std::fs::metadata(common).and_then(|m| m.created()).ok();
+    let repository = format!("{common}\n{made:?}\n{}", first_moves(common).lines().next().unwrap_or(""));
+    if let Some(first) = known.lock().unwrap().get(&repository) {
         return Some(first.clone());
     }
     let first = git(cwd, &["rev-list", "--max-parents=0", "HEAD"]).and_then(|o| o.lines().last().map(|l| l.trim().to_string())).filter(|s| !s.is_empty())?;
-    known.lock().unwrap().insert(common.to_string(), first.clone());
+    known.lock().unwrap().insert(repository, first.clone());
     Some(first)
+}
+
+/// How HEAD moved at first, as git keeps it.
+fn first_moves(common: &str) -> String {
+    use std::io::Read;
+    let mut began = Vec::new();
+    let _ = std::fs::File::open(Path::new(common).join("logs/HEAD")).and_then(|f| f.take(4096).read_to_end(&mut began));
+    String::from_utf8_lossy(&began).into_owned()
 }
 
 /// The id of a repository that has neither a remote nor a commit: where it is.
@@ -145,12 +156,9 @@ pub fn is_by_place(i: &GitInfo) -> bool {
 /// The ids this repository had before it got what names it now, a remote or its first commit (or
 /// another first commit: `git commit --amend`).
 fn earlier_ids(i: &GitInfo) -> Vec<String> {
-    use std::io::Read;
     let name = folder_name(&i.common);
-    // how HEAD moved at first, as git keeps it: a clone says so, and it was never without commits
-    let mut began = Vec::new();
-    let _ = std::fs::File::open(Path::new(&i.common).join("logs/HEAD")).and_then(|f| f.take(4096).read_to_end(&mut began));
-    let began = String::from_utf8_lossy(&began);
+    // (a clone says so, and it was never without commits)
+    let began = first_moves(&i.common);
     let place = Some(i.common.clone()).filter(|_| !began.contains("\tclone: from"));
     let commits = began.lines().filter_map(|l| l.split(' ').nth(1)).map(str::to_string);
     let mut ids: Vec<String> = first_commit(&i.common, &i.root).into_iter().chain(commits).chain(place).map(|key| id(&name, &key)).collect();
@@ -282,6 +290,21 @@ mod tests {
         ] {
             assert_eq!(name(said, read), want, "{said} read as {read}");
         }
+    }
+
+    /// A repository that is made anew in the place of another one is not that one.
+    #[test]
+    fn another_repository_in_the_same_place_is_another_project() {
+        let d = crate::scratch::dir("git-anew").join("shop");
+        let made = |first: &str| {
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            for a in [&["init", "-q"][..], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", first, "--allow-empty"]] {
+                assert!(std::process::Command::new("git").arg("-C").arg(&d).args(a).status().unwrap().success());
+            }
+            crate::git::resolve(d.to_str().unwrap()).unwrap().repo
+        };
+        assert_ne!(made("one"), made("two"));
     }
 
     /// Every hook asks which project its folder is, and the answer is kept for 15 seconds: the walk through all commits to the
