@@ -204,3 +204,28 @@ fn say(s: &State, now: Ms, me: &str, res: &str, mut uses: Vec<Use>, out: &mut Ve
     let refs = std::iter::once(res.to_string()).chain(uses.iter().flat_map(|u| u.files.iter().cloned())).collect::<Vec<_>>();
     out.push(notify(me, KIND, if breaks { "warn" } else { "info" }, text, refs, key));
 }
+
+/// The branches of `repo` with work of the last day that is not merged and that nobody at work here is
+/// on: what an agent alone in the repository would take for nothing. As one line.
+pub fn waiting(s: &State, now: Ms, me: &Agent) -> Option<String> {
+    let mut found: Vec<(&Worktree, &str, BTreeSet<&String>)> = Vec::new();
+    let at_work = |w: &Worktree| s.active_agents().any(|a| a.worktree.as_ref() == Some(&w.path));
+    for c in s.commits.iter().filter(|c| c.ts >= now - FRESH && Some(&c.repo) == me.repo.as_ref()) {
+        // (a commit without an agent may have come with a pull, and is no work of this branch)
+        let Some(by) = c.agent.as_deref() else { continue };
+        let Some(w) = s.worktrees.get(&c.worktree).filter(|w| w.branch == c.branch && w.ahead > 0) else { continue };
+        if Some(&w.path) == me.worktree.as_ref() || me.branch.as_ref() == Some(&w.branch) {
+            continue;
+        }
+        match found.iter_mut().find(|(x, ..)| x.path == w.path) {
+            Some((.., files)) => files.extend(&c.files),
+            None if at_work(w) => {}
+            None => found.push((w, by, c.files.iter().collect())),
+        }
+    }
+    let rows: Vec<String> = found.iter().map(|(w, by, files)| {
+        let files: Vec<String> = files.iter().map(|f| name(f, 100)).collect();
+        format!("{} ({}: {})", name(&w.branch, 60), s.agent_label(by), few(&files))
+    }).collect();
+    (!rows.is_empty()).then(|| format!("Committed in the last day and not merged: {}. You hear of it when it uses what you change.", few(&rows)))
+}

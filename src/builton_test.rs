@@ -367,3 +367,25 @@ fn a_search_that_shows_the_lines_of_one_file_has_read_it() {
         assert_eq!(said.contains("codex · w1 committed src/count.js on w1") && said.contains("Your src/sum.js builds on it"), seen, "{mode}: {said}");
     }
 }
+
+/// Nobody is there, and work is: the briefing says so.
+#[test]
+fn a_briefing_names_the_branches_that_wait_to_be_merged() {
+    let s = shop("briefing");
+    let start = |sid: &str| s.hook(sid, "w2", "SessionStart", json!({}));
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    s.hook("ben", "w2", "SessionEnd", json!({}));
+    let said = start("cleo");
+    assert!(said.contains("No other agent works in this repository now: nothing to sync or announce") && !said.contains("not merged"), "{said}");
+    s.hook("cleo", "w2", "SessionEnd", json!({}));
+    s.start("dan", "w1");
+    leaves(&s, "dan", "w1", "src/sum.js", SUM);
+    let said = start("eve");
+    assert!(said.contains("No other agent works in this repository now") && !said.contains("nothing to sync"), "{said}");
+    assert!(said.contains("Committed in the last day and not merged: w1 (codex · w1 #2: src/sum.js)."), "{said}");
+    s.hook("eve", "w2", "SessionEnd", json!({}));
+    git(&s.dir("shop"), &["merge", "-q", "--no-ff", "-m", "land", "w1"]);
+    s.scan("w1");
+    let said = start("fay");
+    assert!(!said.contains("not merged"), "{said}");
+}
