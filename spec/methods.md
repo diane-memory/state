@@ -96,14 +96,17 @@ missing or empty; `mode` not `exclusive`/`shared`.
 | `by` | string | An operator releasing anyone's claims (operators only, [AUTH-L4]) |
 
 Releases the matching claims of the caller's session family; with neither `ids` nor `resources`,
-all of them. With `others` or `by`, matching claims of anyone; `others` without `by` releases
-nothing unless `ids` or `resources` name what. Result `{released: n}`. Appends `claim_released`
+all of them. With `others` or `by`, matching claims of anyone, as long as `ids` or `resources` name
+them ([M-CLAIM-6]). Result `{released: n}`. Appends `claim_released`
 per claim (`by`: the caller or `by`; `reason` default `released`). Errors: `others` without
 `reason` or `by`.
 
 - **[M-CLAIM-4]** After `claim.release`, the released claims are gone from the table and the
   resources may be claimed by others.
 - **[M-CLAIM-5]** Without `others`/`by`, a caller releases only its own family's claims.
+- **[M-CLAIM-6]** A call that names neither `ids` nor `resources` MUST NOT release another's claim,
+  whatever `by` and `others` say: with `by` it releases what `by` or the caller holds, with `others`
+  nothing. (A cloud server adds `by` to every call of the human's assistant, [AUTH-C6].)
 
 ### `lock.freeze` — operator. Durable.
 Params: `resources` (required), `reason`, `ttl_s` (default 4 h), `as` (an agent whose worktree

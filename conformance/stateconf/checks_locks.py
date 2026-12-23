@@ -232,6 +232,18 @@ def a_lost_lock_and_a_free_one_are_told(srv):
     expect(free, f"the waiter was not told the lock is free (SHOULD): {told}")
 
 
+@check("M-CLAIM-6")
+def an_operator_that_names_nothing_releases_only_its_own(srv):
+    op = Operator(srv)
+    a = srv.agent()
+    res = srv.uniq("db:kept")
+    expect(a.claim(res)["granted"], "claim")
+    srv.ok("claim.release", {"by": "human", "reason": "conformance"}, op)
+    srv.ok("claim.release", {"reason": "conformance"}, op)
+    held = [c["agent"] for c in srv.snapshot()["state"]["claims"].values() if c["resource"] == res]
+    expect(held == [a.id], f"a release that names nothing took an agent's claim: {held}")
+
+
 @check("M-CLAIM-1", "HTTP-4")
 def bad_claims_are_refused(srv):
     a = srv.agent()

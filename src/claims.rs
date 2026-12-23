@@ -129,10 +129,11 @@ pub fn release(engine: &Arc<Engine>, p: &Value) -> R {
     }
     let named = |c: &Claim| ids.contains(&c.id) || resources.iter().any(|r| lock_key(r) == lock_key(&c.resource));
     let let_go = |s: &State, c: &Claim| match (others, all) {
-        // operators must name what to release
-        (true, true) => by.is_some(),
+        // others' must be named; who names nothing means its own (a server says of each call of the
+        // human's assistant that it is `by` them)
+        (_, true) => p["others"] != true && (by == Some(c.agent.as_str()) || s.same_family(&c.agent, &agent)),
         (true, false) => named(c),
-        (false, _) => s.same_family(&c.agent, &agent) && (all || named(c)),
+        (false, false) => s.same_family(&c.agent, &agent) && named(c),
     };
     let bodies: Vec<Body> = engine.read(|s| {
         s.claims.values().filter(|c| let_go(s, c)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: by.unwrap_or(&agent).to_string(), reason: ps(p, "reason").unwrap_or("released").to_string(), resource: c.resource.clone() }).collect()
