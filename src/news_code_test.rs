@@ -152,3 +152,29 @@ fn a_type_that_an_export_names_is_part_of_it() {
     ];
     assert_eq!(told.map(|(_, n)| n), [1, 1, 1, 1], "{told:?}");
 }
+
+/// `./user` leads to user.ts, then to user.tsx or user/index.ts: the importers need no edit, and go on
+/// depending on it.
+#[test]
+fn an_import_that_leads_to_another_file_now_is_followed() {
+    let (old, new) = ("export function load(id: string) {}\n", "export function load(id: string, org: string) {}\n");
+    let (py_old, py_new) = ("def load(id): pass\n", "def load(id, org): pass\n");
+    let ts = ("src/page.ts", "import { load } from './user';\nload('a');\n");
+    let py = ("shop/page.py", "from shop.user import load\nload(1)\n");
+    let cases = [("src/user.ts", "src/user.tsx", ts, old, new), ("src/user.ts", "src/user/index.ts", ts, old, new), ("shop/user.py", "shop/user/__init__.py", py, py_old, py_new)];
+    let mut wrong = vec![];
+    for (i, (from, to, page, old, new)) in cases.iter().enumerate() {
+        let f = project(&format!("moved-{i}"), &[("shop/__init__.py", ""), (from, old), *page]);
+        write(&f, "user", &f.a, page.0, &format!("{}\n", page.1));
+        write(&f, "author", &f.a, to, old);
+        write(&f, "author", &f.a, from, "");
+        if !asked(&f, "user").is_empty() {
+            wrong.push(format!("{from} is {to}, nothing to do: {:?}", asked(&f, "user")));
+        }
+        write(&f, "author", &f.a, to, new);
+        if !asked(&f, "user").iter().any(|n| n.contains("org")) {
+            wrong.push(format!("{to} takes one more argument, and nobody heard"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
