@@ -212,6 +212,7 @@ pub fn start(dir: &Path, cfg: &StoreCfg, copy: bool, recent: usize, problems: &m
     }
     match go() {
         Err(why) if damaged(&why) && matches!(cfg, StoreCfg::Sqlite) => {
+            nobody_else(dir)?;
             eprintln!("state: {} is damaged ({why}); reading what is whole into a new file", file.display());
             if copy {
                 let aside = salvage(dir).or_else(|_| set_aside(dir, "state.db"))?;
@@ -229,6 +230,17 @@ pub fn start(dir: &Path, cfg: &StoreCfg, copy: bool, recent: usize, problems: &m
 /// Whether a database's error says that its file is damaged (and not busy, full or out of reach).
 pub fn damaged(err: &str) -> bool {
     err.contains("malformed") || err.contains("not a database")
+}
+
+/// Whether no other process has `state.db` open: one that has would go on writing into the file that is
+/// set aside. SQLite leaves its write-ahead log only when nobody else uses the file.
+fn nobody_else(dir: &Path) -> Res<()> {
+    let Ok(conn) = Connection::open(dir.join("state.db")) else { return Ok(()) };
+    match conn.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get::<_, String>(0)) {
+        Err(err) if damaged(&err.to_string()) => Ok(()),
+        Ok(mode) if mode == "delete" => Ok(()),
+        _ => Err(format!("state.db in {} is damaged, and another State is using it. Stop that one (state down) and start again: what can be read is then kept", dir.display())),
+    }
 }
 
 /// Move a damaged database out of the way, under a new name beside it, which is returned.

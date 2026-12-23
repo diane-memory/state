@@ -521,6 +521,10 @@ fn damage(d: &Dir, is_it: impl Fn(&[u8]) -> bool) {
     let mut all = std::fs::read(&file).unwrap();
     let page = all.chunks(4096).skip(1).position(|p| is_it(p)).unwrap() + 1;
     all[page * 4096..(page + 1) * 4096].fill(0xff);
+    // (a file of its own: the threads of the State before still have the old one open)
+    for f in ["state.db-wal", "state.db-shm", "state.db"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
     std::fs::write(&file, all).unwrap();
 }
 
@@ -566,6 +570,13 @@ fn a_damaged_end_of_the_log_is_not_the_end_of_state() {
     let last = e.version();
     drop(e);
     damage(&d, |p| p[0] == 13 && holds(p, "task_created") && holds(p, "task 299."));
+    // while another State has the file open, it stays where it is
+    let other = rusqlite::Connection::open(d.0.join("state.db")).unwrap();
+    other.query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get::<_, i64>(0)).unwrap();
+    let err = Engine::open(&d.0).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("another State is using it"), "{err}");
+    assert!(!std::fs::read_dir(&d.0).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("damaged")));
+    drop(other);
     let e = d.engine();
     let left = e.read(|s| s.tasks.len());
     assert!(e.skipped > 0 && left > 250 && left + e.skipped >= 300, "{left} are left, {} skipped", e.skipped);
