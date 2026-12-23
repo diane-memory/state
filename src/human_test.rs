@@ -89,3 +89,29 @@ fn a_question_to_the_human_needs_the_human() {
     let next = boss(json!({"hook_event_name": "UserPromptSubmit", "prompt": "Did any of the agents ask me something today?"}));
     assert!([&asked, &after, &next].iter().any(|t| t.contains("cents or in decimals")), "asked what needs them: {asked:?}; then {after:?}; then {next:?}");
 }
+
+/// "Only what happened is listed": six edits of one API are one piece of news to one agent, who has not
+/// taken a step since and so heard nothing yet; and an agent's decision is not the human's.
+#[test]
+fn value_counts_what_was_told_and_once() {
+    let f = fixture("value");
+    let form = |body: &str| {
+        std::fs::write(Path::new(&f.u).join("web/src/LoginForm.tsx"), format!("import type {{ LoginRequest }} from '../../server/auth';\nfetch('/api/auth/login', {{ body: '{body}' }});\n")).unwrap();
+        hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": format!("{}/web/src/LoginForm.tsx", f.u)}}));
+    };
+    form("");
+    for n in 1..=6 {
+        std::fs::write(Path::new(&f.a).join("server/auth.ts"), format!("export interface LoginRequest {{\n  email: string;\n  password: string;\n  field{n}: string;\n}}\nrouter.post('/api/auth/login', h);\n")).unwrap();
+        hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}}));
+    }
+    let codex = session(&f, "s-codex");
+    assert_eq!(f.engine.read(|s| s.pending_for(&codex).len()), 1, "one piece of news waits for codex");
+    call(&f, "decision.record", json!({"agent": session(&f, "s-claude"), "title": "Validate with zod", "scope": ["server/auth.ts", "web/src/LoginForm.tsx"]}));
+    let caught = |k: &str| call(&f, "state.value", json!({}))["caught"][k].as_u64().unwrap();
+    // `state value` prints: "API changes told to the agents that use them", "acted on within 30 min",
+    // "Human decisions delivered to agents"
+    let before = caught("api_changes_delivered");
+    form("x");
+    let seen = (before, caught("api_changes_delivered"), caught("api_changes_acted_on"), caught("decisions_delivered"));
+    assert!(seen.0 == 0 && seen.1 <= 1 && seen.2 <= 1 && seen.3 == 0, "told before codex took a step, told, acted on, decisions of the human: {seen:?}");
+}
