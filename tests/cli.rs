@@ -538,3 +538,33 @@ fn a_woken_agent_gets_no_operator_server() {
     }
     assert!(!h.dir.join(".state/operator.token").exists());
 }
+
+/// The daemon takes the payload of a big file as it takes a small one's: a lockfile or generated code has megabytes, and
+/// Claude Code sends the old text and the new.
+#[test]
+fn a_big_file_is_frozen_like_a_small_one() {
+    use std::io::Write;
+    let h = Home::new("big");
+    h.write("shop/a.lock", "x\n");
+    for args in [&["init", "-q"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]] {
+        assert!(Command::new("git").args(args).current_dir(h.dir.join("shop")).status().unwrap().success());
+    }
+    let mut daemon = h.cmd(&["serve"]).stderr(std::process::Stdio::null()).spawn().unwrap();
+    wait_for(|| health(&h)["ok"] == true);
+    let shop = std::fs::canonicalize(h.dir.join("shop")).unwrap();
+    let froze = said(h.cmd(&["rpc", "lock.freeze", r#"{"resources": ["a.lock"], "reason": "release"}"#]).current_dir(&shop).output().unwrap());
+    let write = |size: usize| {
+        let payload = json!({"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": shop, "tool_name": "Write", "tool_input": {"file_path": shop.join("a.lock"), "content": "x".repeat(size)}}).to_string();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_state-hook"));
+        c.arg("claude").env_clear().env("HOME", &h.dir).env("STATE_ADDR", format!("127.0.0.1:{}", h.port));
+        let mut hook = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        hook.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
+        said(hook.wait_with_output().unwrap()).1
+    };
+    let (small, big) = (write(1_000), write(2_100_000));
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    assert_eq!(froze.0, 0, "{froze:?}");
+    assert!(small.contains("is frozen"), "{small}");
+    assert!(big.contains("is frozen"), "2.1 MB: {big:?}");
+}
