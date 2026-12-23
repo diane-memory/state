@@ -61,7 +61,7 @@ fn tell(s: &State, now: Ms, me: &str, o: &str, res: &str, out: &mut Vec<Body>) {
     let Some(theirs) = folder(s, o, res).and_then(|w| s.worktrees.get(w)) else { return };
     let mine = folder(s, me, res).and_then(|w| s.worktrees.get(w));
     let uncommitted = unsettled(s, o, res, now);
-    let open = if uncommitted { "not committed".into() } else { format!("on {} and not merged", name(theirs.rev(), 100)) };
+    let open = if uncommitted { "not committed".into() } else { format!("{} and not merged", on(theirs)) };
     let text = format!("{} changed {} and has finished. That change is {open}{}", s.agent_label(o), short(res), where_it_lies(theirs, mine, path_of(res), uncommitted));
     out.push(notify(me, "left", "warn", text, vec![res.to_string()], key));
 }
@@ -88,6 +88,11 @@ pub(crate) fn how_to_see(w: &Worktree, mine: Option<&Worktree>, rel: &str, uncom
     }
     let what = if uncommitted { format!("diff HEAD -- {}", safe(rel)?) } else { format!("show {}", safe(&format!("HEAD:{rel}"))?) };
     Some(format!("`git -C {} {what}`", safe(dir)?))
+}
+
+/// Where a commit in the copy `w` is, in words.
+pub(crate) fn on(w: &Worktree) -> String {
+    if w.detached() { format!("in {} (on no branch)", name(&w.name, 100)) } else { format!("on {}", name(&w.branch, 100)) }
 }
 
 /// The machine a path is on, "" in a workspace of one, and the path as it is there.

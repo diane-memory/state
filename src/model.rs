@@ -669,12 +669,22 @@ impl Worktree {
     /// What git knows its commits by: the branch, or the commit itself where none is checked out
     /// (git says "HEAD (no branch)" then, which names nothing).
     pub fn rev(&self) -> &str {
-        if self.branch.contains(' ') { crate::git::short_sha(&self.head) } else { &self.branch }
+        if self.detached() { crate::git::short_sha(&self.head) } else { &self.branch }
     }
 
     /// Whether what is committed in one is there in the other, pushed or not.
     pub fn one_store(&self, other: &Worktree) -> bool {
         !self.store.is_empty() && self.store == other.store
+    }
+
+    /// Whether it is on this branch. (Git calls every worktree on no branch `HEAD (no branch)`: two of
+    /// them have no branch in common.)
+    pub fn is_on(&self, branch: &str) -> bool {
+        self.branch == branch && !self.detached()
+    }
+
+    pub fn detached(&self) -> bool {
+        self.branch == "HEAD" || self.branch.starts_with("HEAD (")
     }
 }
 

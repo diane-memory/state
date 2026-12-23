@@ -208,6 +208,9 @@ pub(crate) fn by_name(resource: &str) -> bool {
     resource.starts_with("file:") && !resource.ends_with('*')
 }
 
+/// So many files of one commit are looked at for what builds on them elsewhere.
+const COMMIT_FILES: usize = 50;
+
 pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
     let now = ev.ts;
     let mut out = Vec::new();
@@ -217,9 +220,17 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         Body::Touched { via, resource, worktree, .. } if via == "sync" => caught_up(s, idx, resource, worktree.as_deref(), &mut out),
         Body::Touched { agent, resource, action, file, worktree, .. } => touched(s, idx, now, agent, resource, action, file.as_ref(), worktree.as_deref(), &mut out),
         Body::ConflictChecked { id, agent, verdict, evidence } => api_news::checked(s, idx, id, agent, verdict, evidence, &mut out),
-        Body::ContractChanged { .. } => api_news::changed(s, idx, ev, &mut out),
+        Body::ContractChanged { agent, resource, .. } => {
+            api_news::changed(s, idx, ev, &mut out);
+            if let Some(a) = agent {
+                crate::builton::edited(s, idx, now, a, resource, &mut out);
+            }
+        }
         Body::MemoryStored { memory } => noted(s, now, memory, &mut out),
-        Body::ClaimAcquired { claim } => claimed(s, now, claim, &mut out),
+        Body::ClaimAcquired { claim } => {
+            claimed(s, now, claim, &mut out);
+            crate::builton::tell(s, idx, now, &claim.agent, &claim.resource, &mut out);
+        }
         Body::Intention { agent, text, resources, source, .. } if !resources.is_empty() && !text.is_empty() => planned(s, idx, now, agent, text, resources, source == "declared", &mut out),
         Body::DecisionRecorded { decision } => decided(s, idx, now, decision, &mut out),
         Body::DecisionStatus { id, status, by } if status != "active" => no_longer_holds(s, idx, now, &ev.actor, id, status, by.as_ref(), &mut out),
@@ -235,6 +246,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             if let (Some("claimed"), Some(t)) = (status.as_deref(), s.tasks.get(id)) {
                 if let Some(h) = t.holder() {
                     plan_arrival(s, idx, h, &t.resources, now, &mut out);
+                    t.resources.iter().for_each(|r| crate::builton::tell(s, idx, now, h, r, &mut out));
                 }
             }
             told_of_its_task(s, ev, &mut out);
@@ -262,7 +274,13 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             let n = notify(agent, kind, "high", text, vec![], format!("pause:{agent}"));
             out.push(said(by, n));
         }
-        Body::Commit { commit } => crate::groundwork::committed(s, idx, now, commit, &mut out),
+        Body::Commit { commit } => {
+            crate::groundwork::committed(s, idx, now, commit, &mut out);
+            // (each was looked at when it was edited: a commit of a thousand files is none to look at again)
+            for (a, f) in commit.agent.iter().flat_map(|a| commit.files.iter().take(COMMIT_FILES).map(move |f| (a, f))) {
+                crate::builton::edited(s, idx, now, a, &crate::index::file_res(&commit.repo, f), &mut out);
+            }
+        }
         Body::WorktreeState { wt } => {
             still_waiting(s, wt, &mut out);
             merges(s, wt, &mut out);
@@ -320,6 +338,10 @@ fn touched(s: &State, idx: &Index, now: Ms, agent: &String, resource: &String, a
     // events must not matter
     late_arrival(s, idx, agent, resource, if action == "read" { "read" } else { "edits" }, now, out);
     crate::groundwork::touched(s, idx, now, agent, resource, out);
+    match action {
+        "read" => crate::builton::read(s, idx, now, agent, resource, out),
+        _ => crate::builton::edited(s, idx, now, agent, resource, out),
+    }
 }
 
 /// Two new migrations with one number: git keeps both files, so nothing conflicts and the numbers
@@ -536,6 +558,9 @@ fn planned(s: &State, idx: &Index, now: Ms, agent: &str, text: &str, resources: 
     for r in resources {
         if declared && !private_file(s, r) {
             crate::remains::left_in(s, now, agent, r, out);
+        }
+        if declared {
+            crate::builton::tell(s, idx, now, agent, r, out);
         }
         // who else is on this file, grouped: one line for the announcer, however many
         let mut elsewhere = false;

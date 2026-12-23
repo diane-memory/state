@@ -9,12 +9,12 @@ use crate::index::{file_res, path_of, Index};
 use crate::model::{Body, CommitRec, Ms, Notification, State};
 use crate::overlap::{folder, says_it_changes};
 use crate::reactor::{changers_on, few_files, live, notify};
-use crate::remains::how_to_see;
+use crate::remains::{how_to_see, on};
 use crate::words::name;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How long a commit nobody has merged counts as what a neighbour does now.
-const FRESH: Ms = 24 * 3600 * 1000;
+pub const FRESH: Ms = 24 * 3600 * 1000;
 const KIND: &str = "groundwork";
 pub const FINISHED: &str = "finished";
 
@@ -73,7 +73,7 @@ pub fn on_leaving(s: &State, idx: &Index, now: Ms, o: &str, out: &mut Vec<Body>)
     }
 }
 
-const OVER: &str = "Its session is over: nobody will change it there.";
+pub const OVER: &str = "Its session is over: nobody will change it there.";
 
 /// Somebody at work changes the file, holds it or plans to change it.
 pub fn taken(s: &State, res: &str, now: Ms) -> bool {
@@ -82,7 +82,11 @@ pub fn taken(s: &State, res: &str, now: Ms) -> bool {
 
 /// The commits of agents that are on their branches only.
 fn open(s: &State, now: Ms) -> impl Iterator<Item = &CommitRec> {
-    s.commits.iter().filter(move |c| c.agent.is_some() && c.ts >= now - FRESH && s.worktrees.get(&c.worktree).is_some_and(|w| w.branch == c.branch && (w.ahead > 0 || w.unpushed > 0)))
+    s.commits.iter().filter(move |c| is_open(s, now, c))
+}
+
+pub fn is_open(s: &State, now: Ms, c: &CommitRec) -> bool {
+    c.agent.is_some() && c.ts >= now - FRESH && s.worktrees.get(&c.worktree).is_some_and(|w| w.branch == c.branch && (w.ahead > 0 || w.unpushed > 0))
 }
 
 /// One line for each neighbour with commits in `there` (newest first) that `me` builds on; of `only`
@@ -112,7 +116,7 @@ fn tell(s: &State, idx: &Index, now: Ms, me: &str, there: &[&CommitRec], only: O
         let my_copy = folder(s, me, &files[0]).and_then(|w| s.worktrees.get(w));
         let (them, it, how) = if files.len() > 1 { ("them", "older versions", "See them this way") } else { ("it", "an older version", "See it") };
         let see = how_to_see(theirs, my_copy, path_of(&files[0]), false).map(|c| format!(" {how}: {c}.")).unwrap_or_default();
-        let text = format!("{} committed {} on {}, not merged into your copy, where you read {it}. Your {} builds on {them}.{see}", s.agent_label(by), few_files(&files), name(&theirs.branch, 100), short(&mine));
+        let text = format!("{} committed {} {}, not merged into your copy, where you read {it}. Your {} builds on {them}.{see}", s.agent_label(by), few_files(&files), on(theirs), short(&mine));
         let key = format!("{KIND}:{me}:{place}:{}", files[0]);
         let text = if live(s, by) { text } else { format!("{text} {OVER}") };
         // (it goes with a step on any of these files, its own too)
@@ -127,7 +131,7 @@ fn behind(s: &State, idx: &Index, now: Ms, me: &str, c: &CommitRec, res: &str) -
     let Some(mine) = folder(s, me, res).filter(|w| **w != c.worktree) else { return false };
     let version = |w: &str| idx.get(res, w).map(|f| &f.hash);
     let same = version(mine).is_some() && version(mine) == version(&c.worktree);
-    t.last_read > 0 && t.last_write < now - OVERLAP_WINDOW && !same && s.worktrees.get(mine).is_some_and(|w| w.branch != c.branch)
+    t.last_read > 0 && t.last_write < now - OVERLAP_WINDOW && !same && s.worktrees.get(mine).is_some_and(|w| !w.is_on(&c.branch))
 }
 
 /// What `me` changes that builds on the file.

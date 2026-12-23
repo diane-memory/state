@@ -2030,3 +2030,60 @@ fn a_change_that_waits_for_the_server_is_not_found_again() {
     let removed = sent.lock().unwrap().iter().rfind(|b| b["type"] == "contract_changed").unwrap()["removed"].to_string();
     assert!(removed.contains("rate") && removed.contains("tax"), "{removed}");
 }
+
+/// Behind a server: it knows what each file imports, not its text, and so whose new code uses the name
+/// that another agent removes. One machine has the command that shows it, another is told where it is.
+#[test]
+fn a_rename_on_a_connected_machine_hears_what_uses_the_name_elsewhere() {
+    let (url, c) = cloud("builton");
+    let ((a, _), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "desk"));
+    let git = |at: &str, args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(at).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).output().unwrap().status.success(), "{args:?}");
+    let main = repo(tmp("builton-a"));
+    std::fs::write(format!("{main}/count.ts"), "export function total(n: number[]): number { return n.length; }\nexport function first(n: number[]): number { return n[0]; }\n").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "count"]);
+    git(&main, &["remote", "add", "origin", "https://git.example/team/shop.git"]);
+    let there = std::fs::canonicalize(tmp("builton-b")).unwrap();
+    let copy = |name: &str| there.join(name).to_string_lossy().to_string();
+    let (near, far, twin) = (copy("near"), copy("far"), copy("twin"));
+    for (at, branch) in [(&near, "near"), (&twin, "twin")] {
+        git(&main, &["worktree", "add", "-q", at, "-b", branch]);
+    }
+    git(&main, &["clone", "-q", &main, &far]);
+    git(&far, &["remote", "set-url", "origin", "https://git.example/team/shop.git"]);
+    git(&far, &["checkout", "-qb", "far"]);
+    git(&main, &["checkout", "-qb", "sum"]);
+    let mut scan = crate::scan::TestScanner::new();
+    for (e, sid, at) in [(&a, "ana", &main), (&a, "ben", &near), (&a, "dan", &twin)] {
+        hook_of(e, sid, at, "SessionStart", json!({}));
+        scan.scan(e, at);
+    }
+    let mut desk = crate::scan::TestScanner::new();
+    hook_of(&b, "cleo", &far, "SessionStart", json!({}));
+    desk.scan(&b, &far);
+    let write = |e: &Arc<Engine>, sid: &str, at: &str, file: &str, text: &str| {
+        std::fs::write(format!("{at}/{file}"), text).unwrap();
+        hook_of(e, sid, at, "PostToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{at}/{file}")}, "tool_response": {}}))
+    };
+    write(&a, "ana", &main, "sum.ts", "import { total } from './count';\nexport const sum = total([1]);\n");
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "sum"]);
+    scan.scan(&a, &main);
+    hook_of(&a, "ana", &main, "SessionEnd", json!({}));
+    let ana = crate::sessions::agent_id("claude", "ana");
+    until("the end of ana's session", || [&a, &b].iter().all(|e| e.read(|s| s.session_over(&ana) && s.commits.iter().any(|c| c.agent.as_ref() == Some(&ana)))));
+    let text = std::fs::read_to_string(format!("{near}/count.ts")).unwrap();
+    let news = |e: &Arc<Engine>, sid: &str| {
+        let me = crate::sessions::agent_id("claude", sid);
+        e.read(|s| s.pending_for(&me).iter().filter(|n| n.kind == crate::builton::KIND).map(|n| n.text.clone()).collect::<Vec<_>>())
+    };
+    // (the twin first: it renames what the new code does not use)
+    write(&a, "dan", &twin, "count.ts", &text.replace("first", "head"));
+    write(&a, "ben", &near, "count.ts", &text.replace("total", "size"));
+    write(&b, "cleo", &far, "count.ts", &text.replace("total", "size"));
+    until("the news", || !news(&a, "ben").is_empty() && !news(&b, "cleo").is_empty());
+    let (ben, cleo) = (news(&a, "ben").join(" "), news(&b, "cleo").join(" "));
+    assert!(ben.contains("It uses `total` of count.ts, which you removed") && ben.contains("`git show sum:sum.ts`"), "{ben}");
+    assert!(cleo.contains("It uses `total` of count.ts, which you removed") && cleo.contains("Its copy is on another machine.") && !cleo.contains("git show"), "{cleo}");
+    assert!(news(&a, "dan").is_empty(), "{:?}", news(&a, "dan"));
+}

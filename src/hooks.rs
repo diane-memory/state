@@ -252,8 +252,9 @@ impl Step<'_> {
             engine.live.lock().unwrap().checks.entry(o.at.toplevel.clone()).or_default().push(o.clone());
             engine.request_scan(&o.at.toplevel);
         }
-        // (a call that failed read and wrote no file)
-        let named = self.paths.iter().filter(|_| !failed_call).cloned();
+        // (a call that failed read and wrote no file, a search without a match showed none)
+        let nothing = failed_call || self.tool == "Grep" && self.response["content"] == "";
+        let named = self.paths.iter().filter(|_| !nothing).cloned();
         let read = self.command.as_deref().map(shell::reads).unwrap_or_default().into_iter().map(|p| (p, false));
         let mut files: Vec<(GitInfo, Vec<(String, bool)>)> = vec![];
         for (path, write) in named.chain(read) {
@@ -599,7 +600,9 @@ fn is_edit_tool(tool: &str) -> bool {
 /// The files a tool call names: (path, whether it writes it).
 fn tool_paths(tool: &str, input: &Value) -> Vec<(String, bool)> {
     if matches!(tool, "Glob" | "Grep" | "LS") {
-        return vec![]; // (`path` is where the search begins, not a file)
+        // (`path` is where the search begins; when that is one file, and its lines are shown, it was read)
+        let shown = input["path"].as_str().filter(|p| input["output_mode"] == "content" && crate::analyze::is_code(p));
+        return shown.map(|p| (p.to_string(), false)).into_iter().collect();
     }
     let named: Vec<&str> = ["file_path", "notebook_path", "path", "filePath"].iter().filter_map(|k| input[*k].as_str()).collect();
     if !named.is_empty() {
