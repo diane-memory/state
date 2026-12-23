@@ -701,9 +701,11 @@ fn broken_dependencies(s: &State, id: &String, by: &str, out: &mut Vec<Body>) {
         if t.deps.contains(id) && t.status != "done" && t.status != "cancelled" {
             let key = format!("broken:{}:{}", t.id, id);
             let mut agents = vec![by.to_string()];
-            if let Some(a) = &t.assignee {
-                agents.push(a.clone());
-                out.push(notify(a, "broken_dependency", "high", format!("Task {} ({}) waited for {id}, which was cancelled.", quote(&t.title), t.id), vec![t.id.clone(), id.clone()], format!("c:{key}")));
+            // whoever it is meant for, else who made it, as when it can start (`unblocked`)
+            let who = t.holder().or(Some(t.created_by.as_str())).filter(|a| t.assignee.is_some() || !s.same_family(a, by) && !is_operator(a) && live(s, a));
+            if let Some(a) = who {
+                agents.push(a.to_string());
+                out.push(notify(a, "broken_dependency", "high", format!("Task {} ({}) waits for {id}, which was cancelled: it cannot start until its deps are changed (state_task action=update) or it is cancelled too.", quote(&t.title), t.id), vec![t.id.clone(), id.clone()], format!("c:{key}")));
             }
             out.push(conflict(key, "broken_dependency", "warn", format!("{} waits for a cancelled task", quote(&t.title)), quote(&t.title), agents, t.resources.clone(), vec![t.id.clone(), id.clone()]));
         }

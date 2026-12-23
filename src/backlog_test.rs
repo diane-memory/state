@@ -290,6 +290,8 @@ fn a_task_that_waited_for_a_cancelled_one_can_be_settled() {
     let (freed, dropped) = (made(&codex, "freed", &[&base]), made(&codex, "dropped", &[&base]));
     rpc(&f, "task.update", json!({"agent": claude, "id": base, "status": "cancelled"}));
     let told = f.engine.read(|s| s.pending_for(&codex).iter().any(|n| n.text.contains("cancelled")));
+    let refused = rpc(&f, "task.claim", json!({"agent": codex, "id": freed}))["reason"].to_string();
+    assert!(refused.contains(&format!("{base} was cancelled")), "{refused}");
     rpc(&f, "task.update", json!({"agent": codex, "id": freed, "deps": []}));
     rpc(&f, "task.claim", json!({"agent": codex, "id": freed}));
     rpc(&f, "task.update", json!({"agent": codex, "id": freed, "status": "done"}));

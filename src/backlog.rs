@@ -154,6 +154,10 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
         let undone = undone(s, &t.deps);
         if !undone.is_empty() {
             why = format!("waiting on {}", undone.join(", "));
+            let gone: Vec<&str> = undone.into_iter().filter(|d| s.tasks[*d].status == "cancelled").collect();
+            if !gone.is_empty() {
+                why += &format!("; {} was cancelled, so it cannot start until its deps are changed (state_task action=update)", gone.join(", "));
+            }
             return vec![];
         }
         last = t.left_by.clone();

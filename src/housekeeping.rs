@@ -90,6 +90,14 @@ fn settled_problems(s: &State, now: Ms, out: &mut Vec<Body>) {
             settle(c, "The worktree with the code that depended on it was removed.");
         }
     }
+    // a task that waited for a cancelled one waits for it no longer, or is over itself
+    for c in open("broken_dependency") {
+        let [task, gone] = &c.refs[..] else { continue };
+        let waits = |t: &Task| t.status != "done" && t.status != "cancelled" && t.deps.contains(gone);
+        if !s.tasks.get(task).is_some_and(waits) {
+            settle(c, "The task does not wait for it any more.");
+        }
+    }
 }
 
 /// A task is a lease too: its agent (or its subagents) must keep working on it. One that waits for
