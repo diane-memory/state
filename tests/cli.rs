@@ -752,3 +752,13 @@ fn a_shell_without_the_session_keeps_the_login_service() {
     std::fs::remove_file(h.dir.join("nobus")).unwrap();
     assert!(h.read(unit) == was || out.contains("login service"), "the service is gone, and all that is said is ({rc}):\n{out}{err}");
 }
+
+/// `state up --dry-run` shows the plan: a repository that is shared stays shared.
+#[test]
+fn up_dry_run_says_where_a_shared_repository_goes() {
+    let h = Home::new("dry-shared");
+    let shop = repository(&h, "shop");
+    h.write(".state/config.json", r#"{"machine": "laptop", "workspaces": {"http://127.0.0.1:1/w/team": {"token": "st_x", "name": "laptop"}}, "projects": {}, "default": "http://127.0.0.1:1/w/team"}"#);
+    let (rc, out, _) = said(h.cmd(&["up", "--dry-run"]).current_dir(&shop).output().unwrap());
+    assert!(rc == 0 && out.contains("shared with http://127.0.0.1:1/w/team") && !out.contains("stays on this machine"), "{out}");
+}
