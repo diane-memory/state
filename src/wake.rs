@@ -126,15 +126,21 @@ fn command(kind: &str, session: &str, cwd: &str, git_dir: Option<&str>, text: St
     Some((c, how))
 }
 
+const RESUME: &str = "resume";
+const NEW: &str = "new session";
+
 /// The agent's closing message from its run output: Codex prints it after "tokens used <n>",
 /// Claude's print mode outputs only the answer.
 fn final_report(out: &str) -> String {
-    let out = out.trim();
-    let tail = match out.rfind("tokens used") {
-        Some(i) => out[i..].splitn(3, '\n').nth(2).unwrap_or("").to_string(),
-        None => out.rsplit("=== ").next().map(|b| b.split_once('\n').map(|x| x.1).unwrap_or(b)).unwrap_or(out).to_string(),
+    let lines: Vec<&str> = out.trim().lines().collect();
+    // (the line State wrote above each try; the agent's own words may have such rules, too)
+    let head = |l: &&str| l.starts_with("=== ") && [RESUME, NEW].iter().any(|what| l.ends_with(&format!(" ({what}) ===")));
+    let own = &lines[lines.iter().rposition(head).map_or(0, |i| i + 1)..];
+    let own = match own.iter().rposition(|l| l.starts_with("tokens used")) {
+        Some(i) => own.get(i + 2..).unwrap_or(&[]),
+        None => own,
     };
-    let tail = tail.lines().filter(|l| !l.contains("rmcp::transport") && !l.starts_with("warning:")).collect::<Vec<_>>().join("\n");
+    let tail = own.iter().copied().filter(|l| !l.contains("rmcp::transport") && !l.starts_with("warning:")).collect::<Vec<_>>().join("\n");
     let t = tail.trim();
     if t.chars().count() > 1200 { format!("{}…", t.chars().take(1200).collect::<String>()) } else { t.to_string() }
 }
@@ -187,7 +193,7 @@ pub fn wake(engine: &Arc<Engine>, agent: &str, text: &str, by: &crate::wakes::Op
                 use std::io::Write;
                 let mut f2 = f.try_clone().ok();
                 if let Some(f2) = f2.as_mut() {
-                    let _ = writeln!(f2, "\n=== {} ({}) ===", how, if fresh { "new session" } else { "resume" });
+                    let _ = writeln!(f2, "\n=== {} ({}) ===", how, if fresh { NEW } else { RESUME });
                 }
                 cmd.stdout(f.try_clone().map(std::process::Stdio::from).unwrap_or(std::process::Stdio::null()));
                 cmd.stderr(f.try_clone().map(std::process::Stdio::from).unwrap_or(std::process::Stdio::null()));
