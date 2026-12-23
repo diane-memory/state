@@ -56,12 +56,15 @@ fn read_json(path: &Path) -> Result<Value, String> {
 }
 
 /// Only what changed is written anew: the rest of the file keeps its order and formatting.
-fn write_json(path: &Path, v: &Value, dry: bool) -> Result<(), String> {
-    if dry {
+fn write_json(path: &Path, v: &Value, plan: &Plan) -> Result<(), String> {
+    if plan.dry {
         return Ok(());
     }
     let e = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
-    backup(path).map_err(e)?;
+    // (what State is taken out of is no copy from before State: it made that file itself)
+    if plan.add {
+        backup(path).map_err(e)?;
+    }
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(e)?;
     }
@@ -114,7 +117,7 @@ fn merge_antigravity_hooks(path: &Path, plan: &Plan) -> Result<bool, String> {
     } else if cfg.as_object_mut().unwrap().remove("state").is_none() {
         return Ok(false);
     }
-    write_json(path, &cfg, plan.dry)?;
+    write_json(path, &cfg, plan)?;
     Ok(true)
 }
 
@@ -149,7 +152,7 @@ fn merge_grok_hooks(path: &Path, plan: &Plan) -> Result<bool, String> {
     if cfg == before {
         return Ok(false);
     }
-    write_json(path, &cfg, plan.dry)?;
+    write_json(path, &cfg, plan)?;
     Ok(true)
 }
 
@@ -161,7 +164,7 @@ pub fn wire_hooks(path: &Path, kind: &str, plan: &Plan) -> Result<bool, String> 
     if !merge_hooks(&mut cfg, kind, plan.add).map_err(|e| by_hand(format!("{} {e}, left it alone", path.display())))? {
         return Ok(false);
     }
-    write_json(path, &cfg, plan.dry)?;
+    write_json(path, &cfg, plan)?;
     Ok(true)
 }
 
@@ -247,7 +250,7 @@ pub fn merge_mcp(path: &Path, args: &[&str], plan: &Plan) -> Result<bool, String
     } else {
         return Ok(false);
     }
-    write_json(path, &cfg, plan.dry)?;
+    write_json(path, &cfg, plan)?;
     Ok(true)
 }
 
