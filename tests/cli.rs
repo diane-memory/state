@@ -672,3 +672,22 @@ fn up_replaces_a_daemon_of_the_first_release() {
     let (_, out, _) = h.run(&["status"]);
     assert!(!out.contains("another program answers there"), "{out}");
 }
+
+/// `~/.state/config.json` that this user may not read (made by `sudo state up`) is not an empty one:
+/// its workspaces are not forgotten without a word, and nothing is written over them.
+#[test]
+fn a_config_that_cannot_be_read_is_not_taken_for_an_empty_one() {
+    let h = Home::new("unreadable");
+    let config = r#"{"machine": "laptop", "workspaces": {"http://127.0.0.1:1/w/team": {"token": "st_x", "name": "laptop"}}, "projects": {}, "default": "http://127.0.0.1:1/w/team"}"#;
+    h.write(".state/config.json", config);
+    let file = h.dir.join(".state/config.json");
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o000)).unwrap();
+    if std::fs::read(&file).is_ok() {
+        return; // root reads everything
+    }
+    let (rc, out, err) = h.run(&["logout", "http://127.0.0.1:1/w/other"]);
+    let all = h.run(&["logout"]);
+    let _ = std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600));
+    assert!(rc == 1 && err.contains("config.json"), "{out}{err}");
+    assert_eq!((all.0, h.read(".state/config.json").as_str()), (1, config), "{all:?}");
+}
