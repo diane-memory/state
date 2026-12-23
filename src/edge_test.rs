@@ -1292,3 +1292,21 @@ fn who_was_told_by_the_server_that_it_is_alone_hears_when_others_come() {
         assert!(said.contains("works here too now"), "{where_}: {said:?}");
     }
 }
+
+/// A session is over, and an agent of the same kind that has no hooks goes on in its folder: its calls are
+/// its own, not those of the session that is gone.
+#[test]
+fn a_call_after_a_session_ended_is_not_that_sessions() {
+    let (url, c) = cloud("after-end");
+    let (e, _) = edge(&url, &c, "laptop");
+    let local = Engine::open(&tmp("after-end-local")).unwrap();
+    let shop = repo(tmp("after-end-shop"));
+    let ana = crate::sessions::agent_id("claude", "ana");
+    for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
+        hook_of(e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "add a column"}));
+        hook_of(e, "ana", &shop, "SessionEnd", json!({}));
+        until("the session to be over", || e.read(|s| s.agents.get(&ana).is_some_and(|a| a.status == "ended")));
+        let r = crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": shop, "resources": ["migrations/1.sql"]}));
+        assert!(r.as_ref().is_ok_and(|r| r["granted"] == json!(true)), "{where_}: {r:?}");
+    }
+}
