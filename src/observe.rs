@@ -263,7 +263,7 @@ fn reread(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> Option<(Opti
     // not one removed, so the file keeps what it last was (after a restart only the log knows)
     // until it parses again
     let whole = |f: &&FileVer| !f.exports.is_empty() && !f.exports.iter().any(|l| withheld(l));
-    let logged = new.as_ref().filter(|n| n.broken).and_then(|_| engine.read(|s| s.files.get(res)?.get(&info.toplevel).filter(whole).cloned()));
+    let logged = new.as_ref().filter(|n| n.broken).and_then(|_| engine.told_version(res, &info.toplevel).filter(|f| whole(&f)));
     let mut idx = engine.index.write().unwrap();
     if let (Some(n), Some(o)) = (new.as_mut().filter(|n| n.broken), idx.get(res, &info.toplevel).filter(|o| !o.broken)) {
         let (contract, exports) = logged.map(|f| (f.contract, f.exports.into_iter().collect())).unwrap_or_else(|| (o.contract.clone(), o.exports.clone()));
@@ -340,7 +340,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
     if indexed.is_none() && new.is_some() {
         link_waiting(engine, info, &res);
     }
-    let logged = engine.read(|s| s.files.get(&res)?.get(&info.toplevel).cloned());
+    let logged = engine.told_version(&res, &info.toplevel);
     let before = Before::of(logged.as_ref(), indexed.as_deref());
     // (an "edit": of a migration that is there already)
     let wrote = || if new.is_none() { "delete" } else if migration(&res).is_some() && on_base(engine, info, rel) { "edit" } else { "write" };

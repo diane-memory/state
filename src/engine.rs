@@ -545,10 +545,22 @@ impl Engine {
         // on an edge the cloud decides: queue the step and let the replica catch up
         let follower = self.follower.lock().unwrap().clone();
         if let Some(f) = follower {
-            f.enqueue(actor, idem, with_staged(bodies));
+            let bodies = with_staged(bodies);
+            f.note(self, &bodies);
+            f.enqueue(actor, idem, bodies);
             return Ok(Committed { events: vec![], duplicate: false });
         }
         self.step(actor, idem, 0, |_| bodies)
+    }
+
+    /// The version of a file in a worktree that was last told (on an edge also what the cloud has not
+    /// answered yet: `Follower::version`).
+    pub fn told_version(&self, res: &str, wt: &str) -> Option<FileVer> {
+        let follower = self.follower.lock().unwrap().clone();
+        match follower {
+            Some(f) => f.version(self, res, wt),
+            None => self.read(|s| s.files.get(res)?.get(wt).cloned()),
+        }
     }
 
     /// `commit` for a step that happened `late` ms ago, on a machine that could not send it then.

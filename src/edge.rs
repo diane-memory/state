@@ -252,6 +252,9 @@ pub struct Follower {
     announced: Mutex<HashSet<String>>,
     /// overlays over the replica while it catches up with what this edge just sent
     recent_touch: Mutex<HashMap<(String, String), Ms>>,
+    /// (file, worktree) → the version this machine told last and the replica does not show yet (None:
+    /// the file is gone), and when it told
+    said: Mutex<HashMap<(String, String), (Option<FileVer>, Ms)>>,
     pub delivered: Mutex<HashSet<String>>,
     /// (kind, cwd) → agent id this edge registered, until the replica has it, and when it last took a step
     pub local_agents: Mutex<HashMap<(String, String), (String, Ms)>>,
@@ -294,6 +297,7 @@ impl Follower {
             announce: Mutex::new(VecDeque::new()),
             announced: Mutex::new(HashSet::new()),
             recent_touch: Mutex::new(HashMap::new()),
+            said: Default::default(),
             delivered: Mutex::new(HashSet::new()),
             local_agents: Mutex::new(HashMap::new()),
             unanswered: Mutex::new(HashMap::new()),
@@ -527,6 +531,42 @@ impl Follower {
         *self.store.lock().unwrap() = Some(tx);
         self.cv.notify_one();
         failed.map_or(Ok(n), Err)
+    }
+
+    /// The version of a file that was last told: by a step that waits here, or that the replica does
+    /// not show yet, else as the replica has it. What is compared with the replica alone is found
+    /// changed at every look, for as long as the cloud does not answer.
+    pub fn version(&self, engine: &Engine, res: &str, wt: &str) -> Option<FileVer> {
+        let said = self.said.lock().unwrap().get(&(res.to_string(), wt.to_string())).map(|(v, _)| v.clone());
+        said.unwrap_or_else(|| engine.read(|s| s.files.get(res)?.get(wt).cloned()))
+    }
+
+    /// These steps are told: what they make of the files, as `State::apply` does it.
+    pub fn note(&self, engine: &Engine, bodies: &[Body]) {
+        for b in bodies {
+            let (Body::Touched { resource, worktree: Some(wt), .. } | Body::ContractChanged { resource, worktree: Some(wt), .. }) = b else { continue };
+            let mut v = self.version(engine, resource, wt);
+            match b {
+                Body::Touched { action, .. } if action == "delete" => v = None,
+                Body::Touched { file: Some(f), .. } => {
+                    let same = f.exports.is_empty() && v.as_ref().is_some_and(|v| v.contract == f.contract);
+                    let exports = if same { v.unwrap_or_default().exports } else { f.exports.clone() };
+                    v = Some(FileVer { exports, ..f.clone() });
+                }
+                Body::ContractChanged { contract, exports, .. } => {
+                    let f = v.get_or_insert_with(Default::default);
+                    (f.contract, f.exports) = (contract.clone(), exports.clone());
+                }
+                _ => continue,
+            }
+            self.said.lock().unwrap().insert((resource.clone(), wt.clone()), (v, now_ms()));
+        }
+    }
+
+    /// After a start: what an earlier run told and did not get to the cloud (`attach_store`) is told.
+    pub fn recall(&self, engine: &Engine) {
+        let left: Vec<Body> = self.out.lock().unwrap().iter().flat_map(|b| b.bodies.clone()).collect();
+        self.note(engine, &left);
     }
 
     /// Wait until the cloud has everything queued so far, `wait` at most: a call that follows on what
@@ -908,6 +948,21 @@ impl Follower {
     fn retire_overlays(&self, engine: &Engine) {
         let cutoff = now_ms() - 120_000;
         self.recent_touch.lock().unwrap().retain(|_, t| *t > cutoff);
+        // (or the cloud did not take it, and never will)
+        let sent = self.out.lock().unwrap().is_empty();
+        let told = self.said.lock().unwrap().clone();
+        let there = |v: &Option<FileVer>, has: Option<&FileVer>| match (v, has) {
+            (Some(v), Some(h)) => v.hash == h.hash && (v.contract == h.contract || !crate::analyze::comparable(&v.contract, &h.contract)),
+            (v, h) => v.is_none() && h.is_none(),
+        };
+        let over: Vec<_> = engine.read(|s| told.into_iter().filter(|((res, wt), (v, at))| there(v, s.files.get(res).and_then(|m| m.get(wt))) || sent && *at < cutoff).collect());
+        let mut said = self.said.lock().unwrap();
+        for (k, (_, at)) in over {
+            if said.get(&k).is_some_and(|(_, last)| *last == at) {
+                said.remove(&k);
+            }
+        }
+        drop(said);
         let mut acked = self.delivered.lock().unwrap().clone();
         engine.read(|s| acked.retain(|id| s.notifications.get(id).is_some_and(|n| n.acked)));
         self.delivered.lock().unwrap().retain(|id| !acked.contains(id));

@@ -1979,3 +1979,54 @@ fn an_introduction_goes_first_after_a_restart_too() {
     until("both to be sent", || pushed.lock().unwrap().len() >= 2);
     assert_eq!(pushed.lock().unwrap()[..2], ["agent_seen", "agent_state"]);
 }
+
+/// What a machine found changed and the server has not answered yet is said: the next scans do not say it again.
+/// (While the server was away, each scan put the same change into the outbox once more.)
+#[test]
+fn a_change_that_waits_for_the_server_is_not_found_again() {
+    let (url, c) = cloud("said-once");
+    let (e, _) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("said-once-shop"));
+    let write = |text: &str| std::fs::write(PathBuf::from(&shop).join("price.ts"), text).unwrap();
+    let mut scan = crate::scan::TestScanner::new();
+    hook(&e, &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    scan.scan(&e, &shop);
+    write("export const price = 1;\nexport const tax = 2;\n");
+    scan.scan(&e, &shop);
+    until("the first change to come back", || e.read(|s| s.files.iter().any(|(r, m)| r.ends_with("/price.ts") && m.values().any(|f| f.exports.len() == 2))));
+    // the server takes the steps and says nothing of them; then the machine starts again without it
+    let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let s2 = sent.clone();
+    let line = stub(move |_, body| {
+        s2.lock().unwrap().extend(body["batches"].as_array().into_iter().flatten().flat_map(|b| b["bodies"].as_array().cloned().unwrap_or_default()));
+        (200, json!({"ok": true}).to_string())
+    });
+    let dir = tmp("said-once-outbox");
+    let follow = |url: &str| {
+        let f = Follower::new(url, "t", "laptop");
+        f.attach_store(&dir).unwrap();
+        f.recall(&e);
+        *e.follower.lock().unwrap() = Some(f.clone());
+        f
+    };
+    follow("http://127.0.0.1:1");
+    write("export const price = 1;\nexport const tax = 'none';\nexport const rate = 3;\n");
+    (0..3).for_each(|_| scan.scan(&e, &shop));
+    let f = follow(&line);
+    (0..3).for_each(|_| scan.scan(&e, &shop));
+    let f2 = f.clone();
+    let e2 = e.clone();
+    std::thread::spawn(move || f2.uplink(e2));
+    f.settle(Duration::from_secs(10));
+    (0..3).for_each(|_| scan.scan(&e, &shop));
+    f.settle(Duration::from_secs(10));
+    let count = |kind: &str| sent.lock().unwrap().iter().filter(|b| b["type"] == kind).count();
+    assert_eq!((count("touched"), count("contract_changed")), (1, 1), "{:#?}", sent.lock().unwrap());
+    // another change is one of its own, told against the one that waits
+    write("export const price = 5;\n");
+    (0..3).for_each(|_| scan.scan(&e, &shop));
+    f.settle(Duration::from_secs(10));
+    assert_eq!(count("contract_changed"), 2);
+    let removed = sent.lock().unwrap().iter().rfind(|b| b["type"] == "contract_changed").unwrap()["removed"].to_string();
+    assert!(removed.contains("rate") && removed.contains("tax"), "{removed}");
+}
