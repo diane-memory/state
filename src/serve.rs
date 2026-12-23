@@ -43,7 +43,7 @@ pub fn local(cfg: hub::Config) {
 }
 
 /// What the daemon does beside answering.
-fn start_background(hub: &hub::Hub) {
+pub(crate) fn start_background(hub: &hub::Hub) {
     let edges: Vec<Arc<Engine>> = hub.spaces.iter().map(|s| s.engine.clone()).collect();
     let engine = hub.local.clone();
     for e in std::iter::once(&engine).chain(&edges) {

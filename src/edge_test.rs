@@ -1067,3 +1067,55 @@ fn what_is_built_on_a_file_on_another_machine_is_told() {
         assert!(deps.contains("use.ts") && about.contains("Built on it: use.ts"), "{where_}: state_deps {deps}, state_overview {about}");
     }
 }
+
+/// A problem whose file fits already ends by itself a few minutes later, since State looks at open
+/// problems again. On a connected machine only that machine can look, and has to.
+#[test]
+fn a_connected_machine_looks_at_open_problems_again() {
+    let (url, c) = cloud("look-again");
+    // (started a while ago: the next tick looks)
+    crate::model::TEST_NOW.with(|t| t.set(Some(crate::model::now_ms() - 3_600_000)));
+    let e = Engine::open_edge(&tmp("look-again-e"), "desk").unwrap();
+    crate::model::TEST_NOW.with(|t| t.set(None));
+    let token = c.accounts.lock().unwrap().create_token("team", "desk", "operator").unwrap();
+    let f = Follower::new(&url, &token, "desk");
+    *e.follower.lock().unwrap() = Some(f.clone());
+    let (f1, e1, f2, e2) = (f.clone(), e.clone(), f.clone(), e.clone());
+    std::thread::spawn(move || f1.uplink(e1));
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        f2.downlink(e2, rt.handle().clone());
+    });
+    let (a, _) = edge(&url, &c, "laptop");
+    let (here, there) = (clone_of_shop("look-again-a"), clone_of_shop("look-again-b"));
+    for dir in [&here, &there] {
+        std::fs::write(PathBuf::from(dir).join("price.ts"), "export function price(cents: number) {}\n").unwrap();
+        assert!(std::process::Command::new("git").args(["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "price"]).status().unwrap().success());
+    }
+    edit(&a, "ana", &here, "price.ts", "export function price(cents: number, rate: number) {}\n");
+    until("the change to be known", || e.read(|s| s.contract_changes.keys().any(|r| r.ends_with("price.ts"))));
+    // ben's file is written for the new version from the start; the server cannot see that
+    edit(&e, "ben", &there, "use.ts", "import { price } from './price';\nprice(1, 2);\n");
+    let open = || e.read(|s| s.conflicts.values().filter(|c| c.kind == "dependency" && c.status == "open" && c.resources[1].ends_with("use.ts")).count());
+    until("the problem", || open() == 1);
+    // the daemon as `state serve` runs it
+    let hub = crate::hub::Hub {
+        local: Engine::open(&tmp("look-again-local")).unwrap(),
+        spaces: vec![crate::hub::Space { key: crate::hub::key(&url), url: url.clone(), machine: "desk".into(), engine: e.clone(), follower: f }],
+        cfg: Default::default(),
+        sessions: Default::default(),
+        operator_key: String::new(),
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    rt.block_on(async { crate::serve::start_background(&hub) });
+    let t = Instant::now();
+    while open() == 1 && t.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let left = open();
+    // what the daemon should have done
+    crate::observe::look_again(&e);
+    std::thread::sleep(Duration::from_secs(2));
+    rt.shutdown_background();
+    assert_eq!(left, 0, "the problem is still open after four ticks of the daemon; one look by hand leaves {}", open());
+}
