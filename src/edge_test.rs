@@ -1243,3 +1243,26 @@ fn a_freeze_binds_an_agent_whose_hooks_go_straight_to_the_server() {
     let out = hook("PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("/runner/{place}/price.ts")}}));
     assert!(out.contains("release day"), "it may write the frozen file: {out:?}");
 }
+
+/// What an agent was shown before its context was summarized is gone from it. When it says again where it
+/// works, it hears the decisions on that again, on a connected machine too.
+#[test]
+fn a_new_context_on_a_connected_machine_hears_the_decisions_again() {
+    let (url, c) = cloud("context");
+    let (e, _) = edge(&url, &c, "laptop");
+    let local = Engine::open(&tmp("context-local")).unwrap();
+    let shop = repo(tmp("context-shop"));
+    let (ana, ben) = (crate::sessions::agent_id("claude", "ana"), crate::sessions::agent_id("claude", "ben"));
+    for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
+        for who in ["ana", "ben"] {
+            hook_of(e, who, &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+        }
+        until("both sessions", || e.read(|s| s.agents.len() == 2));
+        crate::rpc::call(e, "decision.record", &json!({"agent": ben, "title": "Prices are in cents", "rationale": "rounding", "scope": ["price.ts"]})).unwrap();
+        let about = || crate::rpc::call(e, "intent.set", &json!({"agent": ana, "text": "raise it", "resources": ["price.ts"]})).unwrap()["about"].to_string();
+        assert!(about().contains("in cents"));
+        assert!(!about().contains("in cents"), "she has just read it");
+        hook_of(e, "ana", &shop, "SessionStart", json!({"source": "compact"}));
+        assert!(about().contains("in cents"), "{where_} the decision that governs price.ts is kept from her");
+    }
+}
