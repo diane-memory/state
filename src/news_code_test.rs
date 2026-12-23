@@ -293,3 +293,10 @@ fn a_go_route_is_served_below_its_group() {
     let got = [told("group-1", flat("/users"), flat("/people")), told("group-2", gin("/users"), gin("/people")), told("group-3", chi("/users"), chi("/people"))];
     assert_eq!(got, [1, 1, 1], "written out, gin's Group, chi's Route");
 }
+
+#[test]
+fn another_method_of_a_path_is_another_route() {
+    let api = |more: &str| format!("app.get('/api/users', (req, res) => res.json([]));\n{more}");
+    let told = news("method", &[("src/api.ts", &api("app.delete('/api/users', (req, res) => res.json(1));\n")), ("web/page.ts", "axios.get('/api/users');\n")], "web/page.ts", &[("src/api.ts", &api(""))]);
+    assert!(told.is_empty(), "{told:?}");
+}
