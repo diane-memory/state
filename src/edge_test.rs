@@ -1399,3 +1399,50 @@ fn a_link_in_an_answer_of_the_server_leads_to_the_workspace() {
     let report = link(crate::rpc::call(&e, "state.report", &json!({"kind": "human", "cwd": shop})).unwrap()["text"].as_str().unwrap().to_string());
     assert!(agent.contains("/w/team/") && report.contains("/w/team/"), "state_agent: {agent}, state_report: {report}");
 }
+
+/// A server that takes its time for a question must not cost the agent the answer: its MCP server waits
+/// `mcp::CALL_MS`, and by then what this machine knows has to be there.
+#[test]
+fn a_slow_server_does_not_cost_the_answer_from_here() {
+    let slow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (url, c) = cloud("slow");
+    let token = c.accounts.lock().unwrap().create_token("team", "laptop", "operator").unwrap();
+    let s = slow.clone();
+    let line = stub(move |path, body| {
+        let asked = body["method"].as_str().unwrap_or("").to_string();
+        if s.load(std::sync::atomic::Ordering::Relaxed) && !matches!(asked.as_str(), "state.wait" | "") {
+            std::thread::sleep(Duration::from_secs(20));
+        }
+        match ureq::post(&format!("{url}{path}")).set("Authorization", &format!("Bearer {token}")).set("X-State", "1").send_json(body) {
+            Ok(r) => (200, r.into_string().unwrap()),
+            Err(_) => (502, String::new()),
+        }
+    });
+    let (e, f) = (Engine::open_edge(&tmp("slow-laptop"), "laptop").unwrap(), Follower::new(&line, "t", "laptop"));
+    *e.follower.lock().unwrap() = Some(f.clone());
+    let (f1, e1, f2, e2) = (f.clone(), e.clone(), f.clone(), e.clone());
+    std::thread::spawn(move || f1.uplink(e1));
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        f2.downlink(e2, rt.handle().clone());
+    });
+    let shop = repo(tmp("slow-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    until("the session", || e.read(|s| !s.agents.is_empty()));
+    std::thread::sleep(Duration::from_secs(1));
+    // (as after a new copy, before the last events are there)
+    e.replace_state(e.read(|s| s.clone()));
+    slow.store(true, std::sync::atomic::Ordering::Relaxed);
+    let ana = crate::sessions::agent_id("claude", "ana");
+    let mut late = vec![];
+    for (method, p) in [("events.search", json!({"query": "price"})), ("digest", json!({"period": "today", "format": "text"})), ("view.file", json!({"resource": "price.ts"})), ("deps.of", json!({"resource": "price.ts"})), ("state.overview", json!({"about": "price.ts"})), ("state.sync", json!({"since": 1}))] {
+        let mut p = p;
+        p["agent"] = json!(ana);
+        let t = Instant::now();
+        let said = crate::rpc::call(&e, method, &p).unwrap();
+        if t.elapsed() > Duration::from_secs(6) || !said.to_string().contains("does not answer now") {
+            late.push((method, t.elapsed(), said));
+        }
+    }
+    assert!(late.is_empty(), "the agent's MCP server gave up before, or it is not said: {late:?}");
+}

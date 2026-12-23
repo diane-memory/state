@@ -177,6 +177,8 @@ pub struct Follower {
     pub connected: AtomicBool,
     pub sent: AtomicU64,
     pub dropped: AtomicU64,
+    /// when a question last got no answer (`ask`)
+    unheard: AtomicI64,
     /// when the cloud last answered the downlink (0: not since this daemon started)
     heard: AtomicI64,
     started: Ms,
@@ -211,6 +213,7 @@ impl Follower {
             connected: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
+            unheard: AtomicI64::new(0),
             heard: AtomicI64::new(0),
             started: now_ms(),
             boot: AtomicI64::new(0),
@@ -323,12 +326,17 @@ impl Follower {
     }
 
     /// A question about what the cloud knows and this machine does not. Not asked while the link is
-    /// down: the answer from here is then all there is, and waiting for it helps nobody.
+    /// down, nor right after one that got no answer: the answer from here may need the log too, and whoever
+    /// waits for it (`mcp::CALL_MS`) has waited once already.
     pub fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
-        match self.cut_off() {
-            Some(_) => Err(unreachable_text("no contact")),
-            None => self.rpc(method, params, CALL_WAIT),
+        if self.cut_off().is_some() || now_ms() - self.unheard.load(Relaxed) < CALL_WAIT.as_millis() as Ms {
+            return Err(unreachable_text("no contact"));
         }
+        let r = self.rpc(method, params, CALL_WAIT);
+        if r.as_ref().is_err_and(|e| silent(e)) {
+            self.unheard.store(now_ms(), Relaxed);
+        }
+        r
     }
 
     /// Up to `limit` events before `before` from the cloud's log, the oldest first; none when it
