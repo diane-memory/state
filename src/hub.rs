@@ -178,6 +178,12 @@ impl Hub {
         self.cfg.workspace_for(project.as_deref()).and_then(|u| self.space(u)).map(|s| s.engine.clone()).unwrap_or_else(|| self.local.clone())
     }
 
+    /// What is lost or damaged on this machine, here and in its copies of workspaces.
+    pub fn problems(&self) -> Vec<String> {
+        let teams = self.spaces.iter().flat_map(|s| s.engine.problems().into_iter().map(|p| format!("workspace {}: {p}", team(&s.url))));
+        self.local.problems().into_iter().chain(teams).collect()
+    }
+
     fn engines(&self) -> impl Iterator<Item = &Arc<Engine>> {
         std::iter::once(&self.local).chain(self.spaces.iter().map(|s| &s.engine))
     }
@@ -252,11 +258,15 @@ impl Hub {
         let mut out = vec![json!({"key": "local", "name": "This machine", "url": null, "version": self.local.version(), "default": default.is_none() || self.space(default.as_deref().unwrap_or("")).is_none()})];
         for s in &self.spaces {
             let projects: Vec<&String> = self.cfg.projects.iter().filter(|(_, u)| **u == s.url).map(|(p, _)| p).collect();
-            let name = s.url.rsplit("/w/").next().unwrap_or(&s.url).to_string();
-            out.push(json!({"key": s.key, "name": name, "url": s.url, "machine": s.machine, "version": s.engine.version(), "projects": projects, "default": default.as_deref() == Some(s.url.as_str()), "queued": s.follower.queued(), "cut_off": s.follower.cut_off()}));
+            out.push(json!({"key": s.key, "name": team(&s.url), "url": s.url, "machine": s.machine, "version": s.engine.version(), "projects": projects, "default": default.as_deref() == Some(s.url.as_str()), "queued": s.follower.queued(), "cut_off": s.follower.cut_off()}));
         }
         Value::Array(out)
     }
+}
+
+/// A workspace's name, the end of its URL.
+fn team(url: &str) -> &str {
+    url.rsplit("/w/").next().unwrap_or(url)
 }
 
 /// The working folders a hook payload names, whatever the agent's format; the first is the one it

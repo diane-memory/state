@@ -340,7 +340,8 @@ starting with `-`.
 - **[HTTP-6]** `GET <base>/v1/health` answers 200 with `{"ok": true, "protocol": "0.1",
   "version": <seq>, "skipped_events": <n>}` in both profiles, where `version` is the workspace's
   durable version (LOG-10) and `skipped_events` counts events the server could not decode at
-  start (LOG-3). It MAY add `failed_steps`: steps it could not record since it started (LOG-4).
+  start (LOG-3). It MAY add `failed_steps`: steps it could not record since it started (LOG-4), and
+  `problems`: what is lost or damaged and what to do about it, as sentences for a person.
   *(local)* It needs no credential and adds `workspaces` (how many it serves).
   *(local)* It MAY also say which daemon this is, for tools on the same machine: `build` (a string
   that differs between builds), `pid`, `data` (an opaque name of its data folder), `started_by`.
@@ -939,7 +940,8 @@ copy or in one without that export: its code may use it. A change that was stash
   (Tested in `src/replay_test.rs`: five ways of rebuilding, a log recorded by an earlier build,
   and a check of `apply`'s source; not proved.)
 - **[G-REPLAY-2]** An event the server cannot decode on start MUST be counted and reported
-  (`skipped_events` in the health check), never silently dropped.
+  (`skipped_events` in the health check), never silently dropped, and at every later start too, for
+  as long as the state lacks it.
 
 ## 12. Security considerations
 

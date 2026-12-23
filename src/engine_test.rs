@@ -541,6 +541,53 @@ fn a_damaged_page_costs_what_was_on_it() {
     let left = e.read(|s| s.tasks.values().map(|t| t.title.clone()).collect::<Vec<_>>());
     assert!(e.skipped > 0, "{} of 300 tasks are gone and State counts {} events it could not read", 300 - left.len(), e.skipped);
     assert!(left.contains(&"task 299.".into()), "every task after the bad page is gone: {} are left", left.len());
+    // the damaged file is kept, a person is told, and each later start still knows what is missing
+    let lost = e.skipped;
+    let names = |d: &Dir| std::fs::read_dir(&d.0).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).filter(|n| n.starts_with("state.db.") && !n.ends_with("-wal") && !n.ends_with("-shm")).collect::<Vec<_>>();
+    let kept = names(&d);
+    assert!(kept.len() == 1 && kept[0].starts_with("state.db.damaged-"), "{kept:?}");
+    let said = e.problems().join("\n");
+    assert!(said.contains(&kept[0]) && said.contains(&format!("{lost} events")), "{said}");
+    let state = json(&e);
+    drop(e);
+    let e = d.engine();
+    assert_eq!((e.skipped, names(&d)), (lost, kept));
+    assert!(json(&e) == state);
+}
+
+/// The last page is the one State writes to: with it gone, State still goes on, and gives no number
+/// out twice.
+#[test]
+fn a_damaged_end_of_the_log_is_not_the_end_of_state() {
+    let d = Dir::new("end");
+    let e = d.engine();
+    let task = |e: &Arc<Engine>, n: usize| crate::rpc::call(e, "task.create", &serde_json::json!({"title": format!("task {n}."), "detail": "x".repeat(150), "by": "human"})).unwrap()["id"].as_str().unwrap().to_string();
+    let ids: Vec<String> = (0..300).map(|n| task(&e, n)).collect();
+    let last = e.version();
+    drop(e);
+    damage(&d, |p| p[0] == 13 && holds(p, "task_created") && holds(p, "task 299."));
+    let e = d.engine();
+    let left = e.read(|s| s.tasks.len());
+    assert!(e.skipped > 0 && left > 250 && left + e.skipped >= 300, "{left} are left, {} skipped", e.skipped);
+    assert_eq!(e.version(), last);
+    let new = task(&e, 300);
+    assert!(!ids.contains(&new) && e.version() > last);
+    let lost = e.skipped;
+    drop(e);
+    let e = d.engine();
+    assert!(e.skipped == lost && e.read(|s| s.tasks.contains_key(&new)));
+}
+
+/// Nothing of the log can be read: State does not start with an empty one as if nothing were there. It
+/// says which file it is and what to do, and leaves it alone.
+#[test]
+fn a_log_that_is_none_is_said_and_left_alone() {
+    let d = Dir::new("none");
+    let none = "not a database ".repeat(400);
+    std::fs::write(d.0.join("state.db"), &none).unwrap();
+    let err = Engine::open(&d.0).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("state.db is damaged") && err.contains("backup"), "{err}");
+    assert_eq!(std::fs::read_to_string(d.0.join("state.db")).unwrap(), none);
 }
 
 /// A snapshot only saves time: with a damaged one, State starts from an older one or from the log.

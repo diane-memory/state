@@ -252,8 +252,10 @@ fn say_next(wired: &[Wired], upgraded: bool) {
 
 /// `state status`: does it run, who is wired, who was heard from. Changes nothing.
 pub fn status() {
+    let mut problems = vec![];
     let (up, daemon) = match daemon::look() {
         Found::State(h) if h.mine() => {
+            problems.extend(h.0["problems"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)));
             let version = h.0["build"].as_str().and_then(|b| b.split('+').next()).map(|v| format!("  version {v}, pid {}", h.pid())).unwrap_or_default();
             (true, format!("{version}{}", if h.this_build() { "" } else { "  NOT THE BUILD OF THIS COMMAND: `state up` restarts it" }))
         }
@@ -288,6 +290,7 @@ pub fn status() {
             line("WATCHING", p);
         }
     }
+    problems.iter().for_each(|p| line("PROBLEM", p));
     if !up {
         std::process::exit(1)
     }

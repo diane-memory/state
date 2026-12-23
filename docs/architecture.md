@@ -46,7 +46,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | File | Responsibility |
 |---|---|
 | `model.rs` | event schema (every event has a version `v`), entities, `State::apply` |
-| `store.rs` | the log: `state.db` (events, snapshots) or Postgres; recovery: snapshot + replay; an event that can no longer be read is skipped and counted, the count logged at start and shown in `/v1/health` (`skipped_events`) and on the dashboard |
+| `store.rs` | the log: `state.db` (events, snapshots) or Postgres; recovery: snapshot + replay; an event that can no longer be read is skipped, counted and tried again at each start; what is whole in a damaged `state.db` goes into a new one and the damaged file is kept beside it, the count logged at start and shown in `/v1/health` (`skipped_events`) and on the dashboard |
 | `engine.rs` | the single writer: `commit`, `commit_if` (check-and-append under one lock, which makes claims and task grabs atomic; a step that cannot be written or hits a bug is taken back whole and counted, `failed_steps` in `/v1/health`), `survey` (whatever looks at the whole workspace reads a second copy of the state, so no hook waits for a dashboard), snapshots written in the background, metrics |
 | `housekeeping.rs` | what time alone brings about: claims that ran out, idle and ended sessions, tasks given back, and once a day what sessions that ended over `STATE_KEEP_DAYS` ago left behind leaves the state, not the log |
 | `traces.rs` | `traces.db`, the raw tool calls: one thread writes it, and what it cannot keep up with is dropped |

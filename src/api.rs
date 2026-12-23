@@ -346,7 +346,7 @@ pub fn sse(e: St) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
 
 async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
     let me = crate::daemon::identity();
-    Json(json!({"build": me["build"], "pid": me["pid"], "data": me["data"], "started_by": me["started_by"], "ok": true, "protocol": PROTOCOL, "version": hub.local.durable_seq(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped, "failed_steps": hub.local.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed)}))
+    Json(json!({"build": me["build"], "pid": me["pid"], "data": me["data"], "started_by": me["started_by"], "ok": true, "protocol": PROTOCOL, "version": hub.local.durable_seq(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped, "failed_steps": hub.local.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed), "problems": hub.problems()}))
 }
 
 pub fn router(hub: Hb) -> Router {

@@ -8,7 +8,7 @@ use crate::index::Index;
 use crate::model::*;
 use crate::persist;
 use crate::settings::number;
-use crate::store::{Log, StoreCfg};
+use crate::store::{self, Log, Start, StoreCfg};
 use crate::sync::{Mutex, RwLock};
 use crate::traces::TraceDb;
 pub use crate::traces::TraceRow;
@@ -106,6 +106,8 @@ pub struct Metrics {
     /// steps that could not be recorded (the disk is full, the log is locked, a bug): nothing of
     /// them was kept, and whoever sent them was told
     pub failed_steps: AtomicU64,
+    /// why the last of them could not be
+    pub last_failed: Mutex<String>,
     /// events whose reactions were lost to a bug: the event stands, its news went to nobody
     pub failed_reactions: AtomicU64,
     /// events whose own reactions were dropped because the step's event they follow from had set
@@ -213,11 +215,10 @@ pub struct Inner {
 }
 
 impl Inner {
-    fn new(mut log: Log, state: State, replayed: usize) -> Inner {
-        let mut recent: VecDeque<Arc<Event>> = log.events_before(u64::MAX / 2, RECENT_MAX).unwrap_or_default().into_iter().map(Arc::new).collect();
-        recent.make_contiguous().reverse();
+    fn new(start: Start) -> Inner {
+        let recent: VecDeque<Arc<Event>> = start.recent.into_iter().rev().map(Arc::new).collect();
         let idems = idems(&recent);
-        Inner { state, log, since_snapshot: replayed, snapshot_bytes: 0, recent, idems }
+        Inner { state: start.state, log: start.log, since_snapshot: start.replayed, snapshot_bytes: 0, recent, idems }
     }
 
     fn snapshot_due(&self) -> bool {
@@ -256,8 +257,10 @@ pub struct Engine {
     pub dir: PathBuf,
     pub started: Ms,
     pub replayed: usize,
-    /// events after the snapshot that could not be read on start and were skipped
+    /// events of the log that could not be read, at this start or an earlier one, and were skipped
     pub skipped: usize,
+    /// what a person should know of this State's files since it started, a sentence or two each
+    problems: Mutex<Vec<String>>,
     pub git_cache: Mutex<HashMap<String, (Ms, Option<crate::git::GitInfo>)>>,
     pub scan_tx: Mutex<Option<tokio::sync::mpsc::Sender<String>>>,
     pub semantic_tx: Mutex<Option<tokio::sync::mpsc::Sender<crate::semantic::Job>>>,
@@ -333,6 +336,10 @@ pub fn bare(res: &str) -> String {
     crate::words::line(within(res), crate::words::SHORT)
 }
 
+fn skipped_text(n: usize) -> String {
+    format!("{} of the log could not be read, so what {} recorded (a lock, a task, a decision) may be missing. After an upgrade or a downgrade, the State that wrote them reads them again; if state.db was damaged, a backup may still have them", crate::replies::plural(n, "event"), if n == 1 { "it" } else { "they" })
+}
+
 impl Engine {
     pub fn open(dir: &Path) -> anyhow_lite::Result<Arc<Engine>> {
         Self::open_cfg(dir, &StoreCfg::Sqlite, false)
@@ -357,22 +364,23 @@ impl Engine {
             StoreCfg::Postgres { url, workspace } => Some(persist::acquire_epoch(url, workspace)?),
             StoreCfg::Sqlite => None,
         };
-        let mut log = Log::open_cfg(dir, cfg)?;
-        let (mut state, replayed, skipped) = log.recover_counted()?;
+        let mut problems = vec![];
+        let mut start = store::start(dir, cfg, RECENT_MAX, &mut problems)?;
+        let (replayed, skipped) = (start.replayed, start.skipped);
         if skipped > 0 {
-            eprintln!("state: WARNING: {skipped} event(s) in {} could not be read and were skipped: the state lacks their effects (a lock, a task or a decision may be missing). This usually follows an upgrade that changed an event's shape; the events stay in the log.", dir.display());
+            eprintln!("state: WARNING: {}: {}", dir.display(), skipped_text(skipped));
         }
-        state.reindex();
+        start.state.reindex();
         let persister = match (cfg, epoch) {
-            (StoreCfg::Postgres { url, workspace }, Some(epoch)) => Some(persist::Persister::start(url, workspace, epoch, state.version)?),
+            (StoreCfg::Postgres { url, workspace }, Some(epoch)) => Some(persist::Persister::start(url, workspace, epoch, start.state.version)?),
             _ => None,
         };
         let (bus, _) = broadcast::channel(1024);
         let (traces_tx, traces_rx) = mpsc::sync_channel::<TraceRow>(20_000);
         let (snapshot_tx, snapshot_rx) = mpsc::sync_channel::<()>(1);
         let engine = Arc::new(Engine {
-            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: if remote { HashSet::new() } else { crate::company::load(dir, &state) }, ..Default::default() }),
-            inner: Mutex::new(Inner::new(log, state, replayed)),
+            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: if remote { HashSet::new() } else { crate::company::load(dir, &start.state) }, ..Default::default() }),
+            inner: Mutex::new(Inner::new(start)),
             copy: Mutex::new((None, 0)),
             past: Mutex::new(None),
             cfg: cfg.clone(),
@@ -388,6 +396,7 @@ impl Engine {
             started: now_ms(),
             replayed,
             skipped,
+            problems: Mutex::new(problems),
             git_cache: Mutex::new(HashMap::new()),
             scan_tx: Mutex::new(None),
             trials: Default::default(),
@@ -415,6 +424,20 @@ impl Engine {
             }
         })?;
         Ok(engine)
+    }
+
+    /// What is lost or damaged here, for the health answer and `state status`: what it means, and what
+    /// to do about it.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = self.problems.lock().unwrap().clone();
+        if self.skipped > 0 {
+            out.push(skipped_text(self.skipped));
+        }
+        let failed = self.metrics.failed_steps.load(Relaxed);
+        if failed > 0 {
+            out.push(format!("{} could not be recorded since State started, so what an agent did or asked for then is missing (the last time: {}). If the disk is full, make room; State goes on by itself", crate::replies::plural(failed as usize, "step"), self.metrics.last_failed.lock().unwrap()));
+        }
+        out
     }
 
     pub fn version(&self) -> Seq {
@@ -549,6 +572,7 @@ impl Engine {
             .unwrap_or_else(|_| Err(BROKEN.into()));
         if let Err(e) = &done {
             self.metrics.failed_steps.fetch_add(1, Relaxed);
+            *self.metrics.last_failed.lock().unwrap() = e.clone();
             eprintln!("state: a step of {actor} was not recorded: {e}");
             if g.state.version != before {
                 Self::undo(&mut g);

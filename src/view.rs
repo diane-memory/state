@@ -27,6 +27,7 @@ pub fn metrics(engine: &Engine) -> Value {
         "uptime_s": (now_ms() - engine.started) / 1000,
         "replayed_on_start": engine.replayed,
         "skipped_on_start": engine.skipped,
+        "problems": engine.problems(),
         "failed_steps": g(&m.failed_steps),
         "failed_reactions": g(&m.failed_reactions),
         "reactions_cut": g(&m.reactions_cut),
