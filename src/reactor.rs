@@ -241,6 +241,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         Body::AgentState { agent, status } if status == "ended" => {
             ended(s, agent, &mut out);
             crate::remains::on_leaving(s, now, agent, &mut out);
+            crate::groundwork::on_leaving(s, idx, now, agent, &mut out);
         }
         Body::AgentControl { agent, paused, by, reason } => {
             let from = if is_operator(by) { "your human".to_string() } else { s.agent_label(by) };

@@ -8,7 +8,7 @@ use crate::engine::{short, OVERLAP_WINDOW};
 use crate::index::{file_res, path_of, Index};
 use crate::model::{patterns_overlap, Body, CommitRec, Ms, Notification, State};
 use crate::overlap::folder;
-use crate::reactor::{few, live, notify};
+use crate::reactor::{agents_on, few, live, notify};
 use crate::remains::how_to_see;
 use crate::words::name;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// How long a commit nobody has merged counts as what a neighbour does now.
 const FRESH: Ms = 24 * 3600 * 1000;
 const KIND: &str = "groundwork";
+pub const FINISHED: &str = "finished";
 
 /// A commit was made: those who build on a file in it.
 pub fn committed(s: &State, idx: &Index, now: Ms, c: &CommitRec, out: &mut Vec<Body>) {
@@ -41,6 +42,43 @@ pub fn touched(s: &State, idx: &Index, now: Ms, me: &str, res: &str, out: &mut V
 pub fn arrives(s: &State, idx: &Index, now: Ms, me: &str, out: &mut Vec<Body>) {
     let there: Vec<&CommitRec> = open(s, now).collect();
     tell(s, idx, now, me, &there, None, out);
+}
+
+/// The session of `o` is over: those who build on what it committed hear that it is done and that nobody
+/// is there any more to change it. (In the log it stands for all to see, but no agent reads the log.)
+pub fn on_leaving(s: &State, idx: &Index, now: Ms, o: &str, out: &mut Vec<Body>) {
+    let mut left: BTreeMap<String, (Vec<String>, String, String)> = BTreeMap::new();
+    for c in open(s, now).filter(|c| c.agent.as_deref() == Some(o)) {
+        for res in c.files.iter().map(|f| file_res(&c.repo, f)) {
+            let readers = s.touches.get(&res).into_iter().flatten().filter(|(me, _)| live(s, me) && !s.same_family(me, o) && behind(s, idx, now, me, c, &res));
+            for me in readers.map(|(me, _)| me.clone()).collect::<Vec<_>>() {
+                let Some(mine) = idx.dependents(&res).into_iter().map(|d| d.resource).find(|d| changes(s, now, &me, d)) else { continue };
+                let (files, ..) = left.entry(me).or_insert_with(|| (vec![], mine, c.branch.clone()));
+                if !files.contains(&res) {
+                    files.push(res.clone());
+                }
+            }
+        }
+    }
+    for (me, (files, mine, branch)) in left {
+        // what still waits for it says so in the same line
+        if let Some(n) = s.pending_for(&me).into_iter().find(|n| n.kind == KIND && n.refs.iter().any(|r| files.contains(r))) {
+            out.push(Body::Notified { n: Notification { id: String::new(), text: format!("{} {OVER}", n.text), ..n.clone() } });
+            continue;
+        }
+        let free: Vec<String> = files.iter().filter(|r| !taken(s, r, now)).map(|f| short(f).to_string()).collect();
+        let free = if free.is_empty() { String::new() } else { format!(" Nobody is on {} now.", few(&free)) };
+        let names: Vec<String> = files.iter().map(|f| short(f).to_string()).collect();
+        let text = format!("{} has finished: {} stays as it is on {}, and your {} builds on it.{free}", s.agent_label(o), few(&names), name(&branch, 100), short(&mine));
+        out.push(notify(&me, FINISHED, "info", text, files.into_iter().chain([mine]).collect(), format!("{FINISHED}:{me}:{o}")));
+    }
+}
+
+const OVER: &str = "Its session is over: nobody will change it there.";
+
+/// Somebody at work changes the file, holds it or plans to change it.
+pub fn taken(s: &State, res: &str, now: Ms) -> bool {
+    agents_on(s, res, now - OVERLAP_WINDOW, now).iter().any(|(a, how)| *how != "read" && live(s, a))
 }
 
 /// The commits of agents that are on their branches only.
@@ -79,7 +117,7 @@ fn tell(s: &State, idx: &Index, now: Ms, me: &str, there: &[&CommitRec], only: O
         let text = format!("{} committed {} on {}, not merged into your copy, where you read {it}. Your {} builds on {them}.{see}", s.agent_label(by), few(&names), name(&theirs.branch, 100), short(&mine));
         let key = format!("{KIND}:{me}:{place}:{}", files[0]);
         // (it goes with a step on any of these files, its own too)
-        let text = if live(s, by) { text } else { format!("{text} Its session is over: nobody will change it there.") };
+        let text = if live(s, by) { text } else { format!("{text} {OVER}") };
         out.push(notify(me, KIND, "info", text, files.into_iter().chain([mine]).collect(), key));
     }
 }

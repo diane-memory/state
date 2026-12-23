@@ -126,7 +126,9 @@ fn event_repo(e: &Event) -> Option<String> {
 fn relevant(s: &State, ev: &Event, agent: &str) -> bool {
     let r = match &ev.body {
         Body::Notified { n } => n.agent == agent,
-        Body::Acked { .. } | Body::Asked { .. } | Body::AgentState { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. } | Body::Forgotten { .. } => false,
+        // (that a neighbour is gone tells whoever read or changed the same files whom not to wait for)
+        Body::AgentState { agent: a, status } => a != agent && status == "ended" && s.touches.values().any(|by| by.contains_key(agent) && by.get(a).is_some_and(|t| t.writes > 0)),
+        Body::Acked { .. } | Body::Asked { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. } | Body::Forgotten { .. } => false,
         Body::Touched { agent: a, action, .. } => a != agent && action != "read",
         Body::AgentSeen { agent: a, .. } | Body::Intention { agent: a, .. } => a != agent,
         Body::ClaimAcquired { claim } => claim.agent != agent,

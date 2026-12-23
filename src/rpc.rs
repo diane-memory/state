@@ -367,8 +367,7 @@ fn tell(engine: &Engine, p: &Value) -> R {
 /// again would wait in vain.
 fn free_now(s: &State, gone: &str) -> String {
     let since = now_ms() - crate::engine::OVERLAP_WINDOW;
-    let taken = |r: &str| crate::reactor::agents_on(s, r, since, now_ms()).iter().any(|(a, how)| *how != "read" && s.agents.get(a).is_some_and(|a| a.status != "ended"));
-    let mut last: Vec<(Ms, &String)> = s.touches.iter().filter_map(|(r, by)| by.get(gone).filter(|t| t.last_write >= since).map(|t| (t.last_write, r))).filter(|(_, r)| !taken(r)).collect();
+    let mut last: Vec<(Ms, &String)> = s.touches.iter().filter_map(|(r, by)| by.get(gone).filter(|t| t.last_write >= since).map(|t| (t.last_write, r))).filter(|(_, r)| !crate::groundwork::taken(s, r, now_ms())).collect();
     last.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
     let files: Vec<String> = last.iter().take(12).map(|(_, r)| crate::engine::short(r).to_string()).collect();
     if files.is_empty() { String::new() } else { format!(" Nobody is on {} now: if it is yours to change, change it yourself.", crate::reactor::few(&files)) }

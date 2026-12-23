@@ -665,6 +665,40 @@ fn what_waits_for_an_agent_goes_with_its_commit_and_its_calls_of_state() {
     }
 }
 
+/// That a neighbour is done stands in the log, and those who build on its work hear it without asking.
+#[test]
+fn whoever_builds_on_a_neighbour_hears_that_it_has_finished() {
+    let s = neighbours("ground-left");
+    s.start("cleo", "shop");
+    s.reads("ben", "w2", "src/list.js");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    s.rewrites_list("ana", "w1", "// ana");
+    assert!(s.edit("ben", "w2", "src/app.js", "// heard").contains(BUILDS));
+    let before = s.engine.version();
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    let said = s.edit("ben", "w2", "src/app.js", "// next");
+    assert!(said.contains("codex · w1 has finished: src/list.js stays as it is on w1, and your src/app.js builds on it. Nobody is on src/list.js now."), "{said}");
+    assert!(s.pending("cleo").is_empty(), "it builds on nothing of it: {:?}", s.pending("cleo"));
+    // and when it asks: in the overview, and among the changes
+    let ask = |method: &str, more: Value| {
+        let mut p = json!({"agent": crate::sessions::agent_id("codex", "ben")});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        crate::rpc::call(&s.engine, method, &p).unwrap()["text"].as_str().unwrap().to_string()
+    };
+    let all = ask("state.overview", json!({}));
+    assert!(all.contains("Finished in the last 2 hours:\n- codex · w1 on w1, ") && all.contains(": changed src/list.js"), "{all}");
+    let since = ask("state.sync", json!({"since": before}));
+    assert!(since.contains("codex · w1's session ended"), "{since}");
+    // one that had not heard of the commit yet hears both in one line
+    let s = neighbours("ground-left-both");
+    s.reads("ben", "w2", "src/list.js");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    s.rewrites_list("ana", "w1", "// ana");
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    let said = s.edit("ben", "w2", "src/app.js", "// next");
+    assert!(said.contains(BUILDS) && said.contains("Its session is over") && !said.contains("has finished"), "{said}");
+}
+
 /// Agents that split the work by branches call each other by these, also when one is gone.
 #[test]
 fn a_message_finds_an_agent_by_its_branch() {
