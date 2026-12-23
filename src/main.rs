@@ -197,6 +197,8 @@ mod watch_test;
 mod wakes_test;
 #[cfg(test)]
 mod knowledge_test;
+#[cfg(test)]
+mod human_test;
 
 pub(crate) use address::data_dir;
 use serde_json::{json, Value};
