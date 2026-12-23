@@ -326,17 +326,21 @@ pub struct Ask {
     pub exports: bool,
     /// the type it is about: the changed one, or whose member changed
     pub of: Option<String>,
+    /// for a field to give: the exports among `users`, which an importer names, and the other fields
+    /// that the record must have. Who only calls something the type leads to has written the record
+    /// if it names these, too; else it has it from elsewhere
+    pub record: Option<(Vec<String>, Vec<String>)>,
 }
 
 impl Ask {
     /// Something asked of whoever has one of these names, wherever from.
     fn of(users: Vec<String>, what: What) -> Ask {
-        Ask { users, what, exports: false, of: None }
+        Ask { users, what, exports: false, of: None, record: None }
     }
 
     /// No longer to use this export.
     fn dropped(export: &str) -> Ask {
-        Ask { users: vec![export.to_string()], what: What::Drop(export.to_string()), exports: true, of: None }
+        Ask { users: vec![export.to_string()], what: What::Drop(export.to_string()), exports: true, of: None, record: None }
     }
 
     /// The path (`mount`) of a router that is not mounted there any more.
@@ -400,7 +404,12 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
             (Some((h0, o, t0)), Some((h1, n, t1))) if fits && h0 == h1 && t0 == t1 && (has("interface") || has("type") || has("enum")) => {
                 let field = |(f, what): (String, What)| match what {
                     What::Drop(_) => ask(vec![f], what),
-                    What::Give(_) if !has("enum") => ask(leading_to(t, now), what),
+                    What::Give(_) if !has("enum") => {
+                        let others = split(n, &[';', ',']).into_iter().map(part).filter(|p| !p.optional && p.name != f).map(|p| p.name.to_string()).collect();
+                        let exports = now.iter().filter(|l| l.exported()).map(|l| l.name.to_string()).collect();
+                        let users = if old.unnamed { vec![] } else { leading_to(t, now) };
+                        vec![Ask { record: Some((exports, others)), ..Ask::of(users, what) }]
+                    }
                     _ => ask(vec![if has("enum") { t.to_string() } else { f }], What::Fit),
                 };
                 fields(o, n).into_iter().flat_map(field).collect()
@@ -617,11 +626,14 @@ impl Uses<'_> {
     /// Whether it uses the name `n` of what `a` is about: a word of its text that it imports from
     /// another file, or never imported, is no export of the changed one.
     fn uses_of(&self, a: &Ask, n: &str) -> bool {
-        Some(n).filter(|_| a.exports).and_then(self.takes).unwrap_or_else(|| self.uses(n))
+        let export = |n: &&str| a.exports || a.record.as_ref().is_some_and(|(exports, _)| exports.iter().any(|e| e == n));
+        Some(n).filter(export).and_then(self.takes).unwrap_or_else(|| self.uses(n))
     }
 
     fn concerned(&self, a: &Ask) -> bool {
-        a.users.is_empty() || !self.imports && !a.users[0].starts_with('/') || a.users.iter().any(|u| self.uses_of(a, u))
+        let [first, rest @ ..] = &a.users[..] else { return true };
+        let writes = || a.record.as_ref().is_none_or(|(_, others)| others.iter().all(|f| (self.has)(f)));
+        !self.imports && !first.starts_with('/') || self.uses_of(a, first) || rest.iter().any(|u| self.uses_of(a, u)) && writes()
     }
 }
 
