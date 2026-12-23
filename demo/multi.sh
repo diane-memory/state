@@ -25,8 +25,8 @@ for r in shop lib private; do
   git -C "$WORK/$r" init -q -b main; git -C "$WORK/$r" add .; git -C "$WORK/$r" -c user.email=t@t -c user.name=t commit -qm "$r"
 done
 # join each workspace from inside the repository to share
-(cd "$WORK/shop" && STATE_DIR="$WORK/m" STATE_UP=1 "$BIN" join "http://127.0.0.1:$CPORT/w/$TEAM#token=$T1")
-(cd "$WORK/lib" && STATE_DIR="$WORK/m" STATE_UP=1 "$BIN" join "http://127.0.0.1:$CPORT/w/$OSS#token=$T2")
+(cd "$WORK/shop" && STATE_DIR="$WORK/m" "$BIN" join "http://127.0.0.1:$CPORT/w/$TEAM#token=$T1")
+(cd "$WORK/lib" && STATE_DIR="$WORK/m" "$BIN" join "http://127.0.0.1:$CPORT/w/$OSS#token=$T2")
 STATE_DIR="$WORK/m" STATE_ADDR="127.0.0.1:$MPORT" "$BIN" serve 2> "$WORK/daemon.log" > /dev/null & pids+=($!)
 for _ in $(seq 80); do curl -sf "http://127.0.0.1:$MPORT/v1/health" >/dev/null && break; sleep 0.1; done
 

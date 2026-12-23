@@ -78,6 +78,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `remains.rs` | what a finished session left changed in a file, for whoever is about to change it |
 | `look.rs` | what an agent sees when it looks at one thing by itself: a file, an agent, a branch, or words |
 | `groundwork.rs` | a file that an agent builds on has a newer version, committed on a neighbour's branch |
+| `landed.rs` | what others have committed or pushed, for an agent that waits for it (`state_sync` with `wait_s`) |
 | `broken.rs` | which commit does not build or pass its tests, from runs in folders with nothing uncommitted: who is told, who is on it, where it passed again |
 | `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
