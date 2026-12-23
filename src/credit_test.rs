@@ -489,3 +489,18 @@ fn a_test_run_into_a_log_is_no_suspect() {
     l.post("ben", "w", tests);
     assert_eq!((l.api("api.js"), l.writers("api.js")), (vec![Some(id("ana"))], vec![id("ana")]));
 }
+
+/// Git writes such a name in quotes and with backslashes also with `core.quotePath=false`.
+#[test]
+fn a_name_that_git_escapes_is_one_file() {
+    let mut l = lab("escaped", &["w"]);
+    l.start("ana", "w");
+    let missed: Vec<&str> = ["say \"hi\".js", "back\\slash.js", "new\nline.js"].into_iter().filter(|name| {
+        std::fs::write(l.tmp.join("w/src").join(name), "export const a = 1;\n").unwrap();
+        l.pre("ana", "w", "node gen.js");
+        l.post("ana", "w", "node gen.js");
+        l.look("w");
+        l.writers(name).is_empty()
+    }).collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
