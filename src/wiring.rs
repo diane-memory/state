@@ -377,6 +377,16 @@ impl Server {
     }
 }
 
+/// The settings folders that were wired because a variable named them: `VAR=/folder`, one a line.
+fn folders_file() -> PathBuf {
+    crate::address::usual_dir().join("agent-folders")
+}
+
+fn remembered() -> Vec<(String, PathBuf)> {
+    let text = std::fs::read_to_string(folders_file()).unwrap_or_default();
+    text.lines().filter_map(|l| l.split_once('=')).map(|(v, d)| (v.to_string(), PathBuf::from(d))).collect()
+}
+
 /// A folder an agent keeps its settings in.
 struct Folder {
     at: PathBuf,
@@ -387,13 +397,29 @@ struct Folder {
 
 impl Folder {
     /// The usual one, and the one `var` names in this shell: agents started here read that one, and
-    /// those started from a desktop the usual one. None: this agent is not on this machine.
+    /// those started from a desktop the usual one. Those another shell named to an earlier `state up`
+    /// too: they have hooks to put right, or to take out. None: this agent is not on this machine.
     fn of(cli: &str, var: &'static str, usual: &str) -> Vec<Folder> {
         let usual = home().join(usual);
         let named = std::env::var_os(var).filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| *d != usual);
         let there = usual.exists() || named.is_none() && on_path(cli);
-        let named = named.map(|at| Folder { at, var, named: true });
-        there.then_some(Folder { at: usual, var, named: false }).into_iter().chain(named).collect()
+        let named = named.map(|d| std::path::absolute(&d).unwrap_or(d));
+        let earlier = remembered().into_iter().filter(|(v, d)| v == var && d.exists() && Some(d) != named.as_ref()).map(|(_, d)| d);
+        let others: Vec<Folder> = named.clone().into_iter().chain(earlier).map(|at| Folder { at, var, named: true }).collect();
+        there.then_some(Folder { at: usual, var, named: false }).into_iter().chain(others).collect()
+    }
+
+    /// For the next `state up` or `state down --unwire`, whose shell may not name this folder.
+    fn remember(&self, plan: &Plan) {
+        let mut all = remembered();
+        let me = (self.var.to_string(), self.at.clone());
+        if plan.dry || !self.named || plan.add == all.contains(&me) {
+            return;
+        }
+        all.retain(|f| *f != me && f.1.exists());
+        all.extend(plan.add.then_some(me));
+        let text: String = all.iter().map(|(v, d)| format!("{v}={}\n", d.display())).collect();
+        let _ = if text.is_empty() { std::fs::remove_file(folders_file()) } else { std::fs::write(folders_file(), text) };
     }
 
     fn for_cli<'a>(&self, c: &'a mut Command) -> &'a mut Command {
@@ -422,6 +448,7 @@ pub fn agents(plan: &Plan) -> Vec<Wired> {
                 w.cli_mcp(plan, &f, "claude", server, mode, Server::in_claude(&user, server, mode));
             }
         }
+        f.remember(plan);
         out.push(w);
     }
 
@@ -440,6 +467,7 @@ pub fn agents(plan: &Plan) -> Vec<Wired> {
                 w.cli_mcp(plan, &f, "codex", server, mode, Server::in_codex(&toml, server, mode));
             }
         }
+        f.remember(plan);
         out.push(w);
     }
 

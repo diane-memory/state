@@ -1054,3 +1054,15 @@ fn a_remembered_folder_that_is_gone_is_not_made_anew() {
     let (rc, out, err) = said(h.cmd(&["up", "--no-service"]).env("STATE_DIR", h.dir.join("moved/state")).output().unwrap());
     assert!(rc == 0 && h.run(&["status"]).1.contains("moved/state"), "{out}{err}");
 }
+
+/// A folder that only one shell's CLAUDE_CONFIG_DIR named is unwired from every shell, and put right
+/// from every shell when State moves: a hook that is not there any more fails at each step.
+#[test]
+fn a_config_folder_wired_once_is_not_forgotten() {
+    let h = Home::new("config-dir-later");
+    let (rc, out, _) = said(h.cmd(&["up", "--no-service"]).env("CLAUDE_CONFIG_DIR", h.dir.join("work")).output().unwrap());
+    assert!(rc == 0 && h.read("work/settings.json").contains("state-hook"), "{out}");
+    let (_, out, _) = h.run(&["down", "--unwire"]);
+    assert!(!h.read("work/settings.json").contains("state-hook"), "hooks stay behind, and all that is said is:\n{out}");
+    assert!(h.read("asked").contains("claude mcp add") && !h.dir.join(".state/agent-folders").exists());
+}
