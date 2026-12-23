@@ -989,6 +989,18 @@ fn a_path_in_full_is_the_same_file_on_a_connected_machine() {
         until("the lock", || e.read(|s| !s.claims.is_empty()));
         let out = hook_of(e, "ben", &shop, "PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{shop}/migrations/1.sql")}}));
         assert!(out.contains("is locked by"), "{where_} ben may write what ana holds: {out:?}; she holds {:?}", e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>()));
+        // also from an agent that nobody has met yet, in a link, and in a question
+        let codex = |method: &str, mut p: Value| {
+            (p["kind"], p["cwd"]) = (json!("codex"), json!(shop));
+            crate::rpc::call(e, method, &p).unwrap()
+        };
+        codex("claim.acquire", json!({"resources": [format!("{shop}/migrations/2.sql"), "/api/prices"]}));
+        codex("edge.add", json!({"from": format!("{shop}/price.ts"), "to": format!("{shop}/migrations/1.sql")}));
+        until("the lock and the link", || e.read(|s| s.claims.len() == 3 && !s.edges.is_empty()));
+        let ids = e.read(|s| (s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>(), s.edges.iter().map(|e| (e.from.clone(), e.to.clone())).collect::<Vec<_>>()));
+        assert!(!format!("{ids:?}").contains(&shop), "{where_}: {ids:?}");
+        let on = codex("deps.of", json!({"resource": format!("{shop}/migrations/1.sql")}));
+        assert!(on["dependents"].to_string().contains("price.ts"), "{where_}: {on}");
     }
 }
 

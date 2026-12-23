@@ -36,14 +36,38 @@ const FORWARD: &[&str] = &[
     "edge.add", "edge.remove", "conflict.resolve", "conflict.open", "note.send", "state.report", "agent.control", "agent.wake", "attention.snooze", "lock.freeze",
 ];
 
+/// A file named by its path in full, as a resource id; any other name as it is.
+fn in_full(engine: &Engine, r: &str) -> String {
+    if !r.starts_with('/') {
+        return r.to_string();
+    }
+    // (one that is in no repository here comes back with all of it after a name that is a guess)
+    res_list(engine, "", &json!({"resources": [r]}), "resources").pop().filter(|id| !id.ends_with(r)).unwrap_or_else(|| r.to_string())
+}
+
 fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) -> R {
     let mut q = if p.is_object() { p.clone() } else { json!({}) };
     if let Some(cwd) = ps(p, "cwd") {
         q["cwd"] = json!(engine.ns(cwd));
     }
+    // a path in full means something on this machine only
+    for k in ["resources", "anchors", "scope"].into_iter().filter(|k| !p[*k].is_null()) {
+        q[k] = list(p, k).iter().map(|r| in_full(engine, r)).collect();
+    }
+    for k in ["from", "to"].into_iter().filter(|_| method.starts_with("edge.")) {
+        if let Some(r) = ps(p, k) {
+            q[k] = json!(in_full(engine, r));
+        }
+    }
     let kind = ps(p, "kind").unwrap_or("agent");
     if kind != "human" && kind != "supervisor" && ps(p, "agent").is_none() && ps(p, "by").is_none() {
         q["agent"] = json!(caller(engine, p)?);
+    }
+    // so do its folders: what a path names is found out here, and the cloud gets its id
+    let me = ps(p, "as").and_then(|a| resolve_agents(engine, a).into_iter().next()).or_else(|| caller(engine, p).ok()).unwrap_or_default();
+    let known = is_operator(&me) || engine.read(|s| s.agents.contains_key(&me));
+    for k in ["resources", "anchors", "scope"].into_iter().filter(|k| known && !p[*k].is_null()) {
+        q[k] = json!(res_list(engine, &me, p, k));
     }
     // process numbers and steps mean something on this machine only
     if let Some(o) = q.as_object_mut() {
@@ -120,7 +144,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "digest" => digest(engine, p),
         "feed.take" => feed(engine, p),
         "view.agent" => agent_page(engine, p),
-        "view.file" => Ok(view::file_view(engine, &resolve_res(engine, &caller(engine, p).unwrap_or_default(), req(p, "resource")?))),
+        "view.file" => Ok(view::file_view(engine, &resolve_res(engine, &caller(engine, p).unwrap_or_default(), &in_full(engine, req(p, "resource")?)))),
         "events" => history::events(engine, p),
         "events.search" => history::search(engine, p),
         "traces" => traces(engine, p),
@@ -267,7 +291,7 @@ fn intend(engine: &Engine, p: &Value) -> R {
 /// (state_link).
 fn deps(engine: &Engine, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
-    let res = resolve_res(engine, &agent, req(p, "resource")?);
+    let res = resolve_res(engine, &agent, &in_full(engine, req(p, "resource")?));
     let (mut uses, mut used) = (Vec::new(), Vec::new());
     engine.read(|s| {
         for e in &s.edges {
@@ -525,11 +549,11 @@ fn freeze(engine: &Arc<Engine>, p: &Value) -> R {
 
 fn link(engine: &Engine, p: &Value, removed: bool) -> R {
     let agent = caller(engine, p)?;
-    let from = resolve_res(engine, &agent, req(p, "from")?);
+    let from = resolve_res(engine, &agent, &in_full(engine, req(p, "from")?));
     let rel = ps(p, "rel").unwrap_or("depends_on");
     // (one that was recorded before links were single words can still be taken out)
     let rel = if removed { rel.to_string() } else { a_word(rel, "rel")? };
-    let to = resolve_res(engine, &agent, req(p, "to")?);
+    let to = resolve_res(engine, &agent, &in_full(engine, req(p, "to")?));
     engine.commit(&agent, None, vec![Body::EdgeSet { edge: Edge { from, rel, to, by: agent.clone() }, removed }])?;
     Ok(json!({"ok": true}))
 }
