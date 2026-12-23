@@ -193,3 +193,18 @@ fn a_function_that_moved_inside_its_go_package_is_no_break() {
     let open = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency").count());
     assert!(told.is_empty() && open == 0, "{open} open: {told:?}");
 }
+
+/// To whoever calls it the route is where it was.
+#[test]
+fn a_route_that_another_file_serves_now_is_no_break() {
+    let router = |paths: &[&str]| format!("import {{ Router }} from 'express';\nconst r = Router();\n{}export default r;\n", paths.iter().map(|p| format!("r.get('{p}', (req, res) => res.json([]));\n")).collect::<String>());
+    let page = "fetch('/api/users');\n";
+    let f = project("route-moved", &[("src/all.ts", &router(&["/api/users", "/api/x"])), ("src/users.ts", &router(&["/api/y"])), ("web/page.ts", page)]);
+    write(&f, "user", &f.a, "web/page.ts", &format!("{page}\n"));
+    write(&f, "author", &f.a, "src/users.ts", &router(&["/api/y", "/api/users"]));
+    write(&f, "author", &f.a, "src/all.ts", &router(&["/api/x"]));
+    let told = asked(&f, "user");
+    write(&f, "user", &f.a, "web/page.ts", &format!("{page}// on\n"));
+    let open = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency").count());
+    assert!(told.is_empty() && open == 0, "{open} open: {told:?}");
+}
