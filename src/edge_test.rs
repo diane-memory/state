@@ -789,3 +789,25 @@ fn work_left_on_this_machine_is_told_to_who_takes_the_task() {
         }
     }
 }
+
+/// A session whose context was summarized has forgotten the decisions it was shown: saying where it
+/// works brings them again, on a connected machine as on one alone.
+#[test]
+fn a_summarized_session_on_an_edge_is_shown_the_decisions_again() {
+    let (url, c) = cloud("summarized");
+    let (e, f) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("summarized-shop"));
+    let id = |s: &str| crate::sessions::agent_id("claude", s);
+    for s in ["s1", "s2"] {
+        hook_of(&e, s, &shop, "SessionStart", json!({}));
+    }
+    until("the sessions to be known", || e.read(|s| ["s1", "s2"].iter().all(|x| s.agents.contains_key(&id(x)))));
+    crate::rpc::call(&e, "decision.record", &json!({"agent": id("s2"), "title": "Prices are in cents", "rationale": "no rounding", "scope": ["price.ts"]})).unwrap();
+    let plan = || crate::rpc::call(&e, "intent.set", &json!({"agent": id("s1"), "text": "raise the price", "resources": ["price.ts"]})).unwrap()["about"].to_string();
+    assert!(plan().contains("in cents"));
+    assert!(!plan().contains("in cents"), "it has just read it");
+    hook_of(&e, "s1", &shop, "SessionStart", json!({"source": "compact"}));
+    f.settle(Duration::from_secs(10));
+    let after = plan();
+    assert!(after.contains("in cents"), "{after}");
+}
