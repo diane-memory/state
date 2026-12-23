@@ -2312,3 +2312,20 @@ fn comments_and_heredocs_neither_hide_a_write_nor_make_one() {
     let stopped: Vec<_> = texts.into_iter().filter(|c| refused(c.clone())).collect();
     assert!(through.is_empty() && stopped.is_empty(), "through: {through:#?}\nstopped for nothing: {stopped:#?}");
 }
+
+/// `~/shop` is often a link to where the disk is, and a new file's folder is made with it.
+#[cfg(unix)]
+#[test]
+fn a_new_folder_is_the_folder_it_will_be() {
+    let f = fixture("link");
+    let link = f._tmp.join("link");
+    std::os::unix::fs::symlink(&f.u, &link).unwrap();
+    let link = link.to_string_lossy().to_string();
+    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["db/migrations/0002_tenant.sql"], "reason": "mine"})).unwrap();
+    let (new, web) = ("db/migrations/0002_other.sql", format!("{}/web", f.u));
+    let refused = |cwd: &str, tool: &str, input| pre(&f, "codex", "s-codex", cwd, tool, input).contains("is locked");
+    assert!(refused(&f.u, "Write", json!({"file_path": format!("{}/{new}", f.u)})));
+    let by_link = refused(&link, "Write", json!({"file_path": format!("{link}/{new}")}));
+    let from_below = refused(&web, "Bash", json!({"command": format!("mkdir -p ../db/migrations && echo x > ../{new}")}));
+    assert_eq!((by_link, from_below), (true, true), "(through a link, from a folder below)");
+}
