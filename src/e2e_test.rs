@@ -2189,3 +2189,16 @@ fn the_marks_are_explained_with_the_first_news() {
     let news = read("r2");
     assert!(news.contains("ping") && news.contains("not your human's"), "{news}");
 }
+
+/// "You will be told when it is free" holds also when the holder claims again what it holds (it
+/// changes the reason, or goes on after a compaction), and that is no renewal of a waited-for lock.
+#[test]
+fn a_lock_claimed_again_keeps_who_waits_for_it() {
+    let f = fixture("reclaim");
+    let id = |kind: &str| crate::sessions::agent_id(kind, &format!("s-{kind}"));
+    let claim = |kind: &str| crate::rpc::call(&f.engine, "claim.acquire", &json!({"agent": id(kind), "resources": ["package-lock.json"], "reason": "add zod"})).unwrap()["granted"].clone();
+    assert_eq!((claim("claude"), claim("codex"), claim("claude")), (json!(true), json!(false), json!(true)));
+    assert_eq!(f.engine.read(|s| s.claims.values().map(|c| c.waiters.len()).collect::<Vec<_>>()), [1], "codex still waits: the lock must not be renewed");
+    crate::rpc::call(&f.engine, "claim.release", &json!({"agent": id("claude")})).unwrap();
+    assert!(f.engine.read(|s| s.pending_for(&id("codex")).iter().any(|n| n.kind == "lock_free")), "codex was promised to hear that it is free");
+}
