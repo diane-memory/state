@@ -1158,3 +1158,19 @@ fn an_agent_without_a_machine_is_somebody_where_it_works() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// `state_overview` with `about`: an agent without a machine asks about a file it is told of, and State,
+/// which knows the file and who changed it, does not say that there is no such file.
+#[test]
+fn an_agent_without_a_machine_can_look_at_a_file() {
+    let (url, c) = cloud("look-remote");
+    let (e, f) = edge(&url, &c, "laptop");
+    let bot = c.accounts.lock().unwrap().create_token("team", "ci", "agent").unwrap();
+    let shop = repo(tmp("look-remote-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    edit(&e, "ana", &shop, "price.ts", "export const price = 2;\n");
+    let team = c.engine("team").unwrap();
+    until("the edit to be known", || f.queued() == 0 && team.read(|s| s.touches.keys().any(|r| r.ends_with("price.ts"))));
+    let said = remote_tool(&url, &bot, "state_overview", json!({"about": "price.ts"}));
+    assert!(said.contains("changed by claude"), "{said}");
+}
