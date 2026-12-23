@@ -28,9 +28,11 @@ fn hostname() -> String {
     if said.is_empty() { "machine".into() } else { said }
 }
 
-/// `state login URL`: the machine shows a code, the person confirms it in the browser.
+/// `state login URL`: the machine shows a code, the person confirms it in the browser. A workspace's
+/// own address (`https://server/w/team`) leads to its server, whose page has that one picked.
 pub fn login(url: &str, all: bool) {
-    let base = url.trim_end_matches('/');
+    let (base, team) = url.split_once("/w/").unwrap_or((url, ""));
+    let (base, team) = (base.trim_end_matches('/'), team.trim_end_matches('/'));
     let name = hostname();
     let start: Value = match ureq::post(&format!("{base}/v1/device/start")).send_json(json!({"name": name})) {
         Ok(r) => r.into_json().unwrap_or_default(),
@@ -38,7 +40,10 @@ pub fn login(url: &str, all: bool) {
         Err(e) => fail(format!("cannot reach {base}: {e}")),
     };
     let said = |k: &str| start[k].as_str().unwrap_or("").to_string();
-    let (device, code, verify) = (said("device_code"), said("user_code"), said("verify_url"));
+    let (device, code, mut verify) = (said("device_code"), said("user_code"), said("verify_url"));
+    if !team.is_empty() && team.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        verify += &format!("&ws={team}");
+    }
     println!("Confirm this machine in your browser:\n\n    {verify}\n\nCode: {code}   (machine \"{name}\")\nWaiting…");
     // (an opener may stay until its browser is closed)
     std::thread::spawn(move || open_in_browser(&verify));
