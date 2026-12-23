@@ -558,3 +558,17 @@ fn a_damaged_snapshot_does_not_keep_state_from_starting() {
     assert_eq!(e.as_ref().err(), None, "State does not start");
     assert!(json(&e.unwrap()) == whole);
 }
+
+/// Raw tool calls are only telemetry: a damaged `traces.db` costs itself, not the daemon.
+#[test]
+fn a_damaged_trace_file_does_not_keep_state_from_starting() {
+    let d = Dir::new("traces");
+    d.engine().commit("claude-1", None, vec![seen(1)]).unwrap();
+    for f in ["traces.db-wal", "traces.db-shm"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
+    std::fs::write(d.0.join("traces.db"), "not a database ".repeat(400)).unwrap();
+    let e = Engine::open(&d.0).map_err(|e| e.to_string());
+    assert_eq!(e.as_ref().err(), None, "State does not start");
+    assert!(e.unwrap().read(|s| s.agents.contains_key("claude-1")));
+}
