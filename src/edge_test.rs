@@ -1216,3 +1216,30 @@ fn the_humans_assistant_over_remote_mcp_is_kept_posted() {
     let said = remote_tool(&url, &boss, "state_recall", json!({"query": "price"}));
     assert!(said.contains("which currency?"), "{said}");
 }
+
+/// Hooks sent straight to the server (docs/connect.md): what the human froze is refused there as well.
+#[test]
+fn a_freeze_binds_an_agent_whose_hooks_go_straight_to_the_server() {
+    let (url, c) = cloud("straight");
+    let token = |name: &str, role: &str| c.accounts.lock().unwrap().create_token("team", name, role).unwrap();
+    let (bot, boss) = (token("runner", "agent"), token("phone", "operator"));
+    let (e, _) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("straight-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    crate::scan::TestScanner::new().scan(&e, &shop);
+    let team = c.engine("team").unwrap();
+    until("the shop to be known", || !team.index.read().unwrap().files.is_empty());
+    remote_tool(&url, &boss, "state_freeze", json!({"resources": ["price.ts"], "reason": "release day"}));
+    assert!(team.read(|s| s.claims.values().any(|c| c.resource.ends_with("/price.ts"))));
+    // the runner has a clone of the shop, where no State runs
+    let place = shop.rsplit('/').next().unwrap();
+    let hook = |event: &str, tool: Value| {
+        let mut v = json!({"session_id": "r1", "cwd": format!("/runner/{place}"), "hook_event_name": event, "prompt": "raise the price"});
+        v.as_object_mut().unwrap().extend(tool.as_object().unwrap().clone());
+        let r = ureq::post(&format!("{url}/v1/hook/claude")).set("Authorization", &format!("Bearer {bot}")).set("X-State", "1").send_string(&v.to_string());
+        r.unwrap().into_string().unwrap()
+    };
+    hook("UserPromptSubmit", json!({}));
+    let out = hook("PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("/runner/{place}/price.ts")}}));
+    assert!(out.contains("release day"), "it may write the frozen file: {out:?}");
+}
