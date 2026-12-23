@@ -174,3 +174,19 @@ fn in_worktrees_a_commit_is_enough() {
     assert!(then.news.len() == 1 && then.news[0].contains("\"newer work\"") && then.news[0].contains("on u in the copy of"), "{:?}", then.news);
     assert!(crate::landed::landed(&f.engine, &me, &[], Some(&then.seen)).news.is_empty());
 }
+
+/// Asked for by name, a file that a neighbour has finished is there, however long: she would wait for
+/// what she can read, or hear that nobody is left to wait for.
+#[test]
+fn a_file_that_is_already_there_is_told_at_once() {
+    let f = crate::e2e_test::fixture("landed-before");
+    commit(&f.u, "web/src/day.ts", "export const day = 6;\n", "days start at six");
+    let mut scan = TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    let me = crate::sessions::agent_id("claude", "s-claude");
+    let file = |rel: &str| f.engine.read(|s| format!("file:{}/{rel}", s.agents[&me].repo.clone().unwrap()));
+    let there = crate::landed::landed(&f.engine, &me, &[file("web/src/day.ts")], None);
+    assert!(there.news.len() == 1 && there.news[0].contains("days start at six") && there.news[0].contains("on u in the copy of"), "{:?}", there.news);
+    assert!(crate::landed::landed(&f.engine, &me, &[file("web/src/other.ts")], None).news.is_empty());
+}

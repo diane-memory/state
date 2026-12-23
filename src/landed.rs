@@ -28,7 +28,7 @@ struct Copy {
 
 /// What is there for `me` and not in its copy. `wanted`: only work on these files. `seen`: from the
 /// last look of the same wait; None on the first, when the commits on others' branches are what
-/// there was, not what came.
+/// there was, not what came, except for files asked for by name: those are what it waits for.
 pub fn landed(engine: &Engine, me: &str, wanted: &[String], seen: Option<&[String]>) -> Landed {
     let known = seen.unwrap_or_default();
     let mut out = Landed { news: vec![], seen: known.to_vec() };
@@ -38,7 +38,7 @@ pub fn landed(engine: &Engine, me: &str, wanted: &[String], seen: Option<&[Strin
         if out.seen.contains(head) {
             continue;
         }
-        if c.shared && seen.is_none() || has(engine, &mine, head) {
+        if c.shared && seen.is_none() && wanted.is_empty() || has(engine, &mine, head) {
             out.seen.push(head.clone());
         } else if wanted.is_empty() || wanted.iter().any(|res| differs(engine, &mine, &c.at, res)) {
             out.news.push(line(&c));
