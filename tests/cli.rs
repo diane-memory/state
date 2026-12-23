@@ -622,3 +622,16 @@ fn up_after_a_logout_stops_sharing() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
+
+/// A machine whose token was revoked comes back with a new link, also when it is given to `state up`.
+#[test]
+fn up_with_a_new_link_takes_the_new_token() {
+    let (h, team) = (Home::new("relink"), Team::new("relink-cloud"));
+    let shop = repository(&h, "shop");
+    let run = |args: &[&str]| said(h.cmd(args).current_dir(&shop).output().unwrap());
+    let new = team.token("laptop");
+    assert_eq!(run(&["up", "--no-service", &team.link("laptop")]).0, 0);
+    let (rc, out, err) = run(&["up", "--no-service", &format!("{}#token={new}", team.url())]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert_eq!(h.json(".state/config.json")["workspaces"][team.url()]["token"], json!(new), "the link's token was dropped without a word:\n{out}");
+}
