@@ -365,12 +365,13 @@ async fn sign_in(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<V
     Ok((session_cookie(&headers, Some(&sess)), Json(json!({"ok": true, "user": {"email": p.email, "name": p.name}}))).into_response())
 }
 
-async fn sign_out(AxState(c): AxState<St>, headers: HeaderMap) -> Response {
+async fn sign_out(AxState(c): AxState<St>, headers: HeaderMap) -> Answer {
+    from_our_page(&headers)?;
     if let Some(sess) = cookie(&headers, SESSION) {
         c.with_accounts(|acc| acc.drop_session(&sess));
         c.forget_session(&sess);
     }
-    (session_cookie(&headers, None), Json(json!({"ok": true}))).into_response()
+    Ok((session_cookie(&headers, None), Json(json!({"ok": true}))).into_response())
 }
 
 async fn me(AxState(c): AxState<St>, headers: HeaderMap) -> Answer {
