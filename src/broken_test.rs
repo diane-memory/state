@@ -498,3 +498,18 @@ fn a_commit_that_is_none_breaks_no_hook() {
     assert_eq!(t.ran("ben", "ls", 0, ""), "");
     crate::rpc::call(&t.engine, "intent.set", &json!({"agent": crate::sessions::agent_id("claude", "ben"), "text": "x"})).unwrap();
 }
+
+/// A new worktree or clone has no `node_modules` and no virtual environment: what fails for that is the machine's own trouble.
+#[test]
+fn a_copy_without_its_packages_breaks_no_commit() {
+    let t = team("packages", &["ana", "ben"]);
+    std::fs::write(t.tmp.join("ana/.gitignore"), "node_modules\n.venv\n").unwrap();
+    std::fs::write(t.tmp.join("ana/package.json"), r#"{"dependencies": {"express": "4"}}"#).unwrap();
+    t.push("ana", "one");
+    t.git("ben", &["pull", "-q"]);
+    let told: Vec<String> = [("npm test", "Error: Cannot find module 'express'\nRequire stack:\n- src/app.js"), ("pytest", "E   ModuleNotFoundError: No module named 'fastapi'")].into_iter().map(|(cmd, out)| {
+        t.ran("ana", cmd, 1, out);
+        t.ran("ben", "ls", 0, "")
+    }).filter(|s| !s.is_empty()).collect();
+    assert!(told.is_empty(), "{told:#?}");
+}
