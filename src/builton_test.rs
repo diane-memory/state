@@ -389,3 +389,32 @@ fn a_briefing_names_the_branches_that_wait_to_be_merged() {
     let said = start("fay");
     assert!(!said.contains("not merged"), "{said}");
 }
+
+/// Codex gives each session a worktree on no branch at all: two of them are two copies, and `git show
+/// HEAD:…` in one's own shows one's own.
+#[test]
+fn worktrees_on_no_branch_are_told_apart() {
+    for (theirs, mine) in [(true, true), (true, false), (false, true)] {
+        let s = shop(&format!("detached-{theirs}-{mine}"));
+        for (w, off) in [("w1", theirs), ("w2", mine)] {
+            if off {
+                git(&s.dir(w), &["checkout", "-q", "--detach"]);
+                s.scan(w);
+            }
+        }
+        leaves(&s, "ana", "w1", "src/sum.js", SUM);
+        let said = write(&s, "ben", "w2", "src/count.js", &TWO.replace("total", "size"));
+        let (place, see) = if theirs { ("in w1 (on no branch)", format!("`git -C {} show HEAD:src/sum.js`", s.dir("w1"))) } else { ("on w1", "`git show w1:src/sum.js`".into()) };
+        assert!(said.contains(&format!("committed src/sum.js {place}, not merged into your copy")) && said.contains(&see), "{theirs} {mine}: {said}");
+    }
+}
+
+/// The agent on the branch that all is merged into, whatever its name, is as blind to the others'.
+#[test]
+fn an_agent_on_the_base_itself_hears_it() {
+    let s = shop("on-base");
+    leaves(&s, "ana", "w1", "src/sum.js", SUM);
+    s.start("cleo", "shop");
+    let said = write(&s, "cleo", "shop", "src/count.js", &TWO.replace("total", "size"));
+    assert!(said.contains(USED) && said.contains("which you removed or changed"), "{said}");
+}

@@ -80,7 +80,7 @@ fn where_it_lies(w: &Worktree, mine: Option<&Worktree>, rel: &str, uncommitted: 
 /// works in `mine`; None: the copy is on another machine, or a name in it is not safe in a shell.
 pub(crate) fn how_to_see(w: &Worktree, mine: Option<&Worktree>, rel: &str, uncommitted: bool) -> Option<String> {
     let (machine, dir) = place(&w.path);
-    if !uncommitted && mine.is_some_and(|m| m.one_store(w)) {
+    if !uncommitted && !w.detached() && mine.is_some_and(|m| m.one_store(w)) {
         return Some(git_show(&w.branch, rel));
     }
     if mine.is_some_and(|m| place(&m.path).0 != machine) {
@@ -88,6 +88,11 @@ pub(crate) fn how_to_see(w: &Worktree, mine: Option<&Worktree>, rel: &str, uncom
     }
     let what = if uncommitted { format!("diff HEAD -- {}", safe(rel)?) } else { format!("show {}", safe(&format!("HEAD:{rel}"))?) };
     Some(format!("`git -C {} {what}`", safe(dir)?))
+}
+
+/// Where a commit in the copy `w` is, in words.
+pub(crate) fn on(w: &Worktree) -> String {
+    if w.detached() { format!("in {} (on no branch)", name(&w.name, 100)) } else { format!("on {}", name(&w.branch, 100)) }
 }
 
 /// The machine a path is on, "" in a workspace of one, and the path as it is there.

@@ -12,7 +12,7 @@ use crate::index::{file_res, path_of, Index};
 use crate::model::{Agent, Body, CommitRec, ContractChange, Ms, Notification, State, Touch, Worktree};
 use crate::overlap::{folder, says_it_changes};
 use crate::reactor::{by_name, few, few_files, live, notify};
-use crate::remains::how_to_see;
+use crate::remains::{how_to_see, on};
 use crate::words::name;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -97,7 +97,7 @@ fn uses<'a>(s: &'a State, idx: &Index, now: Ms, me: &str, res: &str) -> Vec<Use<
         return out;
     }
     let repo = file_res(&mine.repo, "");
-    let there = |c: &&CommitRec| elsewhere.contains_key(c.worktree.as_str()) && c.branch != mine.branch && c.repo == mine.repo && res.starts_with(&repo);
+    let there = |c: &&CommitRec| elsewhere.contains_key(c.worktree.as_str()) && !mine.is_on(&c.branch) && c.repo == mine.repo && res.starts_with(&repo);
     let open: Vec<&CommitRec> = s.commits.iter().filter(there).filter(|c| is_open(s, now, c)).collect();
     // (a branch that changed the file itself fits its own version, which is told as an overlap or as
     // `groundwork`: only what its code uses and `me` took away is news)
@@ -204,12 +204,12 @@ fn say(s: &State, now: Ms, me: &str, res: &str, mut uses: Vec<Use>, out: &mut Ve
     let names: Vec<String> = if breaks { &first.broken } else { &first.names }.iter().map(|n| format!("`{}`", name(n, 80))).collect();
     let with: Vec<&String> = first.with.iter().filter(|w| !first.files.contains(w)).collect();
     let mut text = format!(
-        "{}, which {}, committed {}{} on {}, not merged into your copy. It uses {} of {}",
+        "{}, which {}, committed {}{} {}, not merged into your copy. It uses {} of {}",
         s.agent_label(first.by),
         if there { "is at work" } else { "has finished" },
         few_files(&first.files),
         if with.is_empty() { String::new() } else { format!(" (with {}, which {})", few_files(with), if first.files.len() == 1 { "it imports" } else { "they import" }) },
-        name(&first.place.branch, 100),
+        on(first.place),
         few(&names),
         short(res),
     );
@@ -222,7 +222,7 @@ fn say(s: &State, now: Ms, me: &str, res: &str, mut uses: Vec<Use>, out: &mut Ve
         text += &format!(" {} Keep what it uses, bring that branch into yours and adapt it, or say in your answer that the two must be fitted.", if there { "They will be told." } else { OVER });
     }
     if uses.len() > 1 {
-        let more: Vec<String> = uses[1..].iter().map(|u| name(&u.place.branch, 60)).collect();
+        let more: Vec<String> = uses[1..].iter().map(|u| label(u.place)).collect();
         text += &format!(" So does code on {} more branch{}: {}.", more.len(), if more.len() == 1 { "" } else { "es" }, few(&more));
     }
     // (that they will be told is said here, with what they have)
@@ -235,6 +235,11 @@ fn say(s: &State, now: Ms, me: &str, res: &str, mut uses: Vec<Use>, out: &mut Ve
     out.push(notify(me, KIND, if breaks { "warn" } else { "info" }, text, refs, key));
 }
 
+/// A branch by its name, a copy on none by that of its folder.
+fn label(w: &Worktree) -> String {
+    name(if w.detached() { &w.name } else { &w.branch }, 60)
+}
+
 /// The branches of `repo` with work of the last day that is not merged and that nobody at work here is
 /// on: what an agent alone in the repository would take for nothing. As one line.
 pub fn waiting(s: &State, now: Ms, me: &Agent) -> Option<String> {
@@ -244,7 +249,7 @@ pub fn waiting(s: &State, now: Ms, me: &Agent) -> Option<String> {
         // (a commit without an agent may have come with a pull, and is no work of this branch)
         let Some(by) = c.agent.as_deref() else { continue };
         let Some(w) = s.worktrees.get(&c.worktree).filter(|w| w.branch == c.branch && w.ahead > 0) else { continue };
-        if Some(&w.path) == me.worktree.as_ref() || me.branch.as_ref() == Some(&w.branch) {
+        if Some(&w.path) == me.worktree.as_ref() || me.branch.as_ref().is_some_and(|b| w.is_on(b)) {
             continue;
         }
         match found.iter_mut().find(|(x, ..)| x.path == w.path) {
@@ -255,7 +260,7 @@ pub fn waiting(s: &State, now: Ms, me: &Agent) -> Option<String> {
     }
     let rows: Vec<String> = found.iter().map(|(w, by, files)| {
         let files: Vec<String> = files.iter().map(|f| name(f, 100)).collect();
-        format!("{} ({}: {})", name(&w.branch, 60), s.agent_label(by), few(&files))
+        format!("{} ({}: {})", label(w), s.agent_label(by), few(&files))
     }).collect();
     (!rows.is_empty()).then(|| format!("Committed in the last day and not merged: {}. You hear of it when it uses what you change.", few(&rows)))
 }

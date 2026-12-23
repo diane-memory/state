@@ -9,7 +9,7 @@ use crate::index::{file_res, path_of, Index};
 use crate::model::{Body, CommitRec, Ms, Notification, State};
 use crate::overlap::{folder, says_it_changes};
 use crate::reactor::{changers_on, few_files, live, notify};
-use crate::remains::how_to_see;
+use crate::remains::{how_to_see, on};
 use crate::words::name;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -116,7 +116,7 @@ fn tell(s: &State, idx: &Index, now: Ms, me: &str, there: &[&CommitRec], only: O
         let my_copy = folder(s, me, &files[0]).and_then(|w| s.worktrees.get(w));
         let (them, it, how) = if files.len() > 1 { ("them", "older versions", "See them this way") } else { ("it", "an older version", "See it") };
         let see = how_to_see(theirs, my_copy, path_of(&files[0]), false).map(|c| format!(" {how}: {c}.")).unwrap_or_default();
-        let text = format!("{} committed {} on {}, not merged into your copy, where you read {it}. Your {} builds on {them}.{see}", s.agent_label(by), few_files(&files), name(&theirs.branch, 100), short(&mine));
+        let text = format!("{} committed {} {}, not merged into your copy, where you read {it}. Your {} builds on {them}.{see}", s.agent_label(by), few_files(&files), on(theirs), short(&mine));
         let key = format!("{KIND}:{me}:{place}:{}", files[0]);
         let text = if live(s, by) { text } else { format!("{text} {OVER}") };
         // (it goes with a step on any of these files, its own too)
@@ -131,7 +131,7 @@ fn behind(s: &State, idx: &Index, now: Ms, me: &str, c: &CommitRec, res: &str) -
     let Some(mine) = folder(s, me, res).filter(|w| **w != c.worktree) else { return false };
     let version = |w: &str| idx.get(res, w).map(|f| &f.hash);
     let same = version(mine).is_some() && version(mine) == version(&c.worktree);
-    t.last_read > 0 && t.last_write < now - OVERLAP_WINDOW && !same && s.worktrees.get(mine).is_some_and(|w| w.branch != c.branch)
+    t.last_read > 0 && t.last_write < now - OVERLAP_WINDOW && !same && s.worktrees.get(mine).is_some_and(|w| !w.is_on(&c.branch))
 }
 
 /// What `me` changes that builds on the file.

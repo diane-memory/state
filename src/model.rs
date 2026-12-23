@@ -644,6 +644,16 @@ impl Worktree {
     pub fn one_store(&self, other: &Worktree) -> bool {
         !self.store.is_empty() && self.store == other.store
     }
+
+    /// Whether it is on this branch. (Git calls every worktree on no branch `HEAD (no branch)`: two of
+    /// them have no branch in common.)
+    pub fn is_on(&self, branch: &str) -> bool {
+        self.branch == branch && !self.detached()
+    }
+
+    pub fn detached(&self) -> bool {
+        self.branch == "HEAD" || self.branch.starts_with("HEAD (")
+    }
 }
 
 fn none(n: &u32) -> bool {
