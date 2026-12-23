@@ -27,6 +27,10 @@ async fn listen(addr: &str) -> TcpListener {
 /// `state serve [--local | --upstream URL --token T]`
 pub fn local(cfg: hub::Config) {
     let dir = data_dir();
+    // the log has one writer
+    if let Some(pid) = daemon::holder() {
+        fail(format!("a State daemon (pid {pid}) runs with {} already: `state status`", dir.display()))
+    }
     let engine = Engine::open(&dir).unwrap_or_else(|e| fail(format!("cannot open {}: {e}", dir.display())));
     let addr = address::listen();
     daemon::identity();

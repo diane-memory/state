@@ -97,7 +97,7 @@ pub fn up(args: &[String]) {
         println!("Dry run: nothing is changed.\n");
     }
     let (now, moves) = daemon_now();
-    let upgraded = !moves && now.as_ref().is_some_and(|h| !h.this_build());
+    let upgraded = now.as_ref().is_some_and(|h| !h.this_build());
 
     // 1. where this repository's agents coordinate: a cloud workspace, or here
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
@@ -114,7 +114,7 @@ pub fn up(args: &[String]) {
     // 2. the daemon, on an address its hooks and MCP servers can find
     let daemon = match (&now, o.service) {
         _ if !o.dry => start(o.service, now, restart),
-        _ if moves => format!("runs on {}, would move here", address::remembered()),
+        _ if moves => "runs on another address, would move here".to_string(),
         (Some(_), _) => "runs already".to_string(),
         (None, true) => "would install a login service and start it".into(),
         (None, false) => "would start in the background".into(),
@@ -155,21 +155,16 @@ pub fn up(args: &[String]) {
 /// This folder's daemon, if it runs, and whether it has to move here from another address. Ends
 /// here, with nothing touched, when State cannot run on this one.
 fn daemon_now() -> (Option<Health>, bool) {
-    match daemon::look() {
-        Found::Nothing => {}
-        Found::State(h) if h.mine() => return (Some(h), false),
-        found => {
+    match daemon::find() {
+        (Found::Nothing, _) => (None, false),
+        // asked for on another address than the one it has: it moves there
+        (Found::State(h), true) if h.by_hand() => fail(format!("A `state serve` you started yourself (pid {}) runs with this data folder on another address. Nothing was changed.\nStop it first, then run `state up` again.", h.pid())),
+        (Found::State(h), moves) if h.mine() => (Some(h), moves),
+        (found, _) => {
             let who = if matches!(found, Found::Other) { "Another program" } else { "A State daemon with another data folder" };
             fail(format!("{who} answers on {}, so State cannot run there. Nothing was changed.\nStop it, or give State another address (it is remembered): STATE_ADDR=127.0.0.1:7788 state up", address::call()))
         }
     }
-    // the same daemon, asked for on another address: it moves there
-    let moves = daemon::elsewhere();
-    if let Some(h) = moves.as_ref().filter(|h| h.by_hand()) {
-        fail(format!("A `state serve` you started yourself (pid {}) runs with this data folder on {}. Nothing was changed.\nStop it first, then run `state up` again.", h.pid(), address::remembered()))
-    }
-    let there = moves.is_some();
-    (moves, there)
 }
 
 /// Connects this repository to the workspace that was named, or keeps it on this machine.
@@ -269,7 +264,7 @@ pub fn status() {
         }
         Found::State(_) => (false, "  a State daemon with another data folder answers there".into()),
         Found::Other => (false, "  another program answers there".into()),
-        Found::Nothing => (false, "  nothing answers there".into()),
+        Found::Nothing => (false, daemon::holder().map(|pid| format!("  nothing answers there; a daemon with this data folder (pid {pid}) runs on another address")).unwrap_or("  nothing answers there".into())),
     };
     println!("{}", if up { "State is up." } else { "State is NOT running. Start it: state up" });
     line("daemon", &format!("http://{}{daemon}", address::call()));

@@ -653,10 +653,10 @@ fn up_after_a_move_of_the_program_leaves_no_dead_mcp_server() {
     }
 }
 
-/// 0.1.0's daemon names no protocol in its health answer; `state up` after an upgrade meets it, and
-/// knows it for State's.
+/// 0.1.0's daemon names neither a protocol nor its folder in its health answer; `state up` after an
+/// upgrade meets it, and knows it for State's, and by the log it has open for this folder's own.
 #[test]
-fn up_replaces_a_daemon_of_the_first_release() {
+fn up_knows_a_daemon_of_the_first_release() {
     let h = Home::new("first-release");
     let l = std::net::TcpListener::bind(("127.0.0.1", h.port)).unwrap();
     std::thread::spawn(move || {
@@ -667,10 +667,43 @@ fn up_replaces_a_daemon_of_the_first_release() {
             let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });
-    let (_, out, err) = h.run(&["up", "--no-service"]);
-    assert!(!err.contains("Another program answers"), "{out}{err}");
-    let (_, out, _) = h.run(&["status"]);
-    assert!(!out.contains("another program answers there"), "{out}");
+    // another person's: this folder's log is open nowhere
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    assert!(rc == 1 && err.contains("A State daemon with another data folder answers"), "{out}{err}");
+    // ours: a process has it open (a daemon of this build stands in for that part of the old one)
+    let port = Home::new("first-release-port").port;
+    let mut open = h.cmd(&["serve"]).env("STATE_ADDR", format!("127.0.0.1:{port}")).stderr(std::process::Stdio::null()).spawn().unwrap();
+    wait_for(|| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    let (up, status) = (h.run(&["up", "--no-service"]), h.run(&["status"]));
+    let _ = open.kill();
+    let _ = open.wait();
+    assert!(up.0 == 0 && up.1.contains(&format!("pid {}. IT IS ANOTHER BUILD", open.id())), "{up:?}");
+    assert!(status.0 == 0 && status.1.contains("NOT THE BUILD OF THIS COMMAND"), "{status:?}");
+}
+
+/// A folder has one daemon, also when only the shell that started it knows its address (before 0.4.0
+/// no daemon said whose folder it has): a second one would write into the same log.
+#[test]
+fn a_second_daemon_never_opens_the_same_folder() {
+    let h = Home::new("one-writer");
+    let other = Home { dir: h.dir.clone(), port: Home::new("one-writer-port").port };
+    let mut own = other.cmd(&["serve"]).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let pid = own.id();
+    wait_for(|| !health(&other).is_null());
+    let (up, serve) = (h.run(&["up", "--no-service"]), h.cmd(&["serve"]).output().unwrap());
+    let (_, status, _) = h.run(&["status"]);
+    let two = !health(&h).is_null();
+    let _ = own.kill();
+    let _ = own.wait();
+    assert!(up.0 == 1 && up.2.contains(&format!("pid {pid}")) && !two, "{up:?}");
+    assert!(said(serve).2.contains(&format!("pid {pid}")) && status.contains(&format!("pid {pid}")), "{status}");
+    // one that `state up` started moves here, and says so to nobody but daemon.pid
+    let (rc, out, _) = other.run(&["up", "--no-service"]);
+    assert_eq!(rc, 0, "{out}");
+    std::fs::remove_file(h.dir.join(".state/addr")).unwrap();
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    assert!(rc == 0 && health(&other).is_null() && health(&h)["pid"].is_u64(), "{out}{err}");
+    std::mem::forget(other); // the folder is h's
 }
 
 /// `~/.state/config.json` that this user may not read (made by `sudo state up`) is not an empty one:

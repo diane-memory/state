@@ -42,9 +42,10 @@ pub enum Found {
 pub struct Health(pub Value);
 
 impl Health {
-    /// The daemon of this data folder (one from before daemons told is taken for it).
+    /// The daemon of this data folder. (Before 0.4.0 it did not say whose it is: ours if one has our
+    /// log open, and not that of another person on this machine.)
     pub fn mine(&self) -> bool {
-        self.0["data"].as_str().is_none_or(|d| d == data_key())
+        self.0["data"].as_str().map_or_else(|| holder().is_some(), |d| d == data_key())
     }
 
     pub fn this_build(&self) -> bool {
@@ -57,7 +58,8 @@ impl Health {
     }
 
     pub fn pid(&self) -> String {
-        self.0["pid"].as_u64().map(|p| p.to_string()).unwrap_or_default()
+        // (before 0.4.0 it did not say)
+        self.0["pid"].as_u64().or_else(|| holder().map(u64::from)).map(|p| p.to_string()).unwrap_or_default()
     }
 
     /// "service", "up" or "" (a person's own `state serve`).
@@ -88,19 +90,53 @@ pub fn look_at(url: &str) -> Found {
         return Found::Nothing;
     }
     let health = ureq::get(&format!("http://{addr}/v1/health")).timeout(Duration::from_millis(1500)).call().ok().and_then(|r| r.into_json::<Value>().ok());
-    match health.filter(|v| v["ok"] == json!(true) && v["protocol"].is_string()) {
+    // (0.1.0 names no protocol)
+    match health.filter(|v| v["ok"] == json!(true) && (v["protocol"].is_string() || v["version"].is_u64() && v["workspaces"].is_u64())) {
         Some(v) => Found::State(Health(v)),
         None => Found::Other,
     }
 }
 
-/// This folder's daemon on the address remembered so far, for a `state up` that is given another
-/// one: a folder has one daemon. (One too old to name its folder may be anybody's.)
-pub fn elsewhere() -> Option<Health> {
-    match look_at(&format!("http://{}", address::to_call(address::remembered()))) {
-        Found::State(h) if h.0["data"] == json!(data_key()) => Some(h),
-        _ => None,
+/// Who answers on the daemon's address; when nobody does, this folder's daemon on another one (then
+/// true): the address remembered so far, or one that only its own shell knew. A folder has one daemon.
+pub fn find() -> (Found, bool) {
+    let t0 = Instant::now();
+    loop {
+        let here = look();
+        if !matches!(here, Found::Nothing) {
+            return (here, false);
+        }
+        match look_at(&format!("http://{}", address::to_call(address::remembered()))) {
+            Found::State(h) if h.0["data"] == json!(data_key()) => return (Found::State(h), true),
+            _ => {}
+        }
+        let Some(pid) = holder() else { return (Found::Nothing, false) };
+        // (one that is just starting has the log open before it answers)
+        if t0.elapsed() > Duration::from_secs(5) {
+            return (Found::State(Health(json!({"pid": pid}))), true);
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The process that has this folder's log open: its daemon, of any version and on any address.
+/// While a log is open SQLite holds a lock on byte 128 of the file beside it.
+pub fn holder() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let file = std::fs::canonicalize(crate::data_dir().join("state.db-shm")).ok()?;
+    let inode = std::fs::metadata(&file).ok()?.ino().to_string();
+    let Ok(locks) = std::fs::read_to_string("/proc/locks") else {
+        // macOS
+        let open = Command::new("/usr/sbin/lsof").arg("-t").arg(&file).output().ok()?.stdout;
+        return String::from_utf8_lossy(&open).lines().next()?.parse().ok();
+    };
+    // (a file on another disk can have the same number; another user's files we may not see)
+    let has_it = |pid: &u32| std::fs::read_dir(format!("/proc/{pid}/fd")).map_or(true, |fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|f| f == file)));
+    // 1: POSIX  ADVISORY  READ 4711 08:01:1234 128 128
+    locks.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).find_map(|l| match l[..] {
+        [.., pid, at, "128", "128"] if at.rsplit(':').next() == Some(&inode) => pid.parse().ok().filter(has_it),
+        _ => None,
+    })
 }
 
 fn mine_answers() -> bool {
@@ -278,7 +314,8 @@ fn wait(mut child: Option<Child>, log: &Path, said: &str) -> Result<String, Stri
     while t0.elapsed() < Duration::from_secs(20) {
         let ended = child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some());
         if let Found::State(h) = look() {
-            if h.mine() {
+            // (an older one that a person started may hold the port)
+            if h.mine() && h.this_build() {
                 // of two `state up` at once one daemon got the port: that is the one to stop later
                 if child.is_some() {
                     let _ = std::fs::write(pid_file(), h.pid());
@@ -296,6 +333,9 @@ fn wait(mut child: Option<Child>, log: &Path, said: &str) -> Result<String, Stri
             println!("Waiting for the daemon…");
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+    if let Found::State(h) = look() {
+        return Err(format!("another build still answers on {} (pid {}): stop it and run `state up` again", address::call(), h.pid()));
     }
     let why = if said.contains("systemd") { "journalctl --user -u state".to_string() } else { log.display().to_string() };
     Err(format!("it does not answer on {}; see {why}", address::call()))
