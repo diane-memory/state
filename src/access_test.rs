@@ -520,3 +520,15 @@ fn a_cloud_server_reads_none_of_its_own_files_for_a_hook() {
     let goal = e.read(|s| s.agents.values().find_map(|a| a.intention.as_ref().map(|i| i.text.clone()))).unwrap();
     assert!(!goal.contains("only for the server"), "{goal}");
 }
+
+/// What an operator does is recorded as done through their token, whatever name the call gives.
+#[test]
+fn an_operator_signs_with_their_own_token() {
+    let c = crate::cloud::Cloud::open(crate::scratch::dir("access-sign")).unwrap();
+    let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+    let e = c.engine(&ws).unwrap();
+    let bob = TokenInfo { workspace: ws.clone(), name: "bob".into(), role: "operator".into(), owner: None, owner_name: None };
+    let mut p = json!({"by": "human via alice", "id": "d1", "status": "revoked"});
+    let r = c.authorize(&e, &ws, &bob, "decision.status", &mut p);
+    assert!(r.is_err() || p["by"] == "human via bob", "bob's token signs as {}", p["by"]);
+}
