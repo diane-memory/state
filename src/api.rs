@@ -22,15 +22,13 @@ use tokio::sync::broadcast::error::RecvError;
 pub const INDEX: &str = include_str!("../web/index.html");
 
 /// The dashboard, with a policy of what it may run: its own script and nothing else, so that markup
-/// which gets into the page (it shows names and texts of agents) runs nothing.
+/// which gets into the page (it shows names and texts of agents) runs nothing. The word that names
+/// the script is a new one each time: anybody can fetch this page, and one they know lets theirs run.
+/// No other page may show it in a frame, where a click meant for that page would land here.
 pub fn dashboard() -> Response {
-    static PAGE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
-    let (page, policy) = PAGE.get_or_init(|| {
-        let nonce = crate::accounts::new_token().replacen("st_", "", 1);
-        let policy = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'");
-        (INDEX.replace("<script>", &format!("<script nonce=\"{nonce}\">")), policy)
-    });
-    ([(header::CONTENT_SECURITY_POLICY, policy.as_str())], Html(page.as_str())).into_response()
+    let nonce = crate::accounts::new_token().replacen("st_", "", 1);
+    let policy = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    ([(header::CONTENT_SECURITY_POLICY, policy)], Html(INDEX.replacen("<script>", &format!("<script nonce=\"{nonce}\">"), 1))).into_response()
 }
 
 type St = Arc<Engine>;
@@ -500,6 +498,8 @@ mod tests {
         assert_eq!((super::INDEX.matches("<script").count(), super::INDEX.matches("<script>").count()), (1, 1));
         let handler = regex::Regex::new(r#"<[a-z][^>]*\son[a-z]+\s*="#).unwrap();
         assert!(!super::INDEX.lines().any(|l| handler.is_match(l)));
+        // the word is another one each time, and no other page shows this one in a frame
+        assert!(super::dashboard().headers()["content-security-policy"] != policy && policy.contains("frame-ancestors 'none'"));
     }
 
     #[tokio::test]
