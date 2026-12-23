@@ -136,3 +136,19 @@ fn whoever_uses_a_default_export_hears_of_the_type_it_takes() {
     }
     assert!(deaf.is_empty(), "a required prop nobody heard of: {deaf:?}");
 }
+
+/// `interface Props` without `export`, as most components have it; the options of a function.
+#[test]
+fn a_type_that_an_export_names_is_part_of_it() {
+    let button = |more: &str, props: &str| format!("interface Props {{ label: string{more} }}\nexport function Button({props}: Props) {{ return null }}\n");
+    let page = "import { Button } from './Button';\nexport const Page = () => <Button label=\"x\" size=\"s\" />;\n";
+    let component = |name: &str, old: String, new: String| news(name, &[("src/Button.tsx", &old), ("src/Page.tsx", page)], "src/Page.tsx", &[("src/Button.tsx", &new)]).len();
+    let load = |more: &str| format!("type Options = {{ id: string{more} }};\nexport function load(o: Options) {{}}\n");
+    let told = [
+        ("a required prop", component("props-1", button("", "props"), button("; onPress: () => void", "props"))),
+        ("the same, taken apart", component("props-2", button("", "{ label }"), button("; onPress: () => void", "{ label, onPress }"))),
+        ("a prop is gone", component("props-3", button("; size: string", "{ label, size }"), button("", "{ label }"))),
+        ("a required option", news("props-4", &[("src/load.ts", &load("")), ("src/use.ts", "import { load } from './load';\nload({ id: 'a' });\n")], "src/use.ts", &[("src/load.ts", &load("; org: string"))]).len()),
+    ];
+    assert_eq!(told.map(|(_, n)| n), [1, 1, 1, 1], "{told:?}");
+}
