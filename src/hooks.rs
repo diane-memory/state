@@ -251,8 +251,9 @@ impl Step<'_> {
         }
         let mut seen: Held = vec![];
         if let Some(i) = &self.place {
-            // (a call that failed read and wrote no file)
-            let named = self.paths.iter().filter(|_| !failed_call).cloned();
+            // (a call that failed read and wrote no file, a search without a match showed none)
+            let nothing = failed_call || self.tool == "Grep" && self.response["content"] == "";
+            let named = self.paths.iter().filter(|_| !nothing).cloned();
             let read = self.command.as_deref().map(shell::reads).unwrap_or_default().into_iter().map(|p| (p, false));
             let files: Vec<(String, bool)> = named.chain(read).filter_map(|(p, w)| Some((git::rel_path(i, &p, self.cwd)?, w))).collect();
             seen.extend(files.iter().filter(|(_, write)| *write).map(|(rel, _)| held(engine, i, rel)));

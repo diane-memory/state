@@ -448,3 +448,14 @@ fn what_was_squashed_into_the_copy_is_no_news() {
     let said = renames(&s);
     assert!(!said.contains(USED), "{said}");
 }
+
+/// A search that found nothing has shown nothing.
+#[test]
+fn a_search_without_a_match_has_not_read_the_file() {
+    let s = shop("grep-none");
+    leaves(&s, "ana", "w1", "src/count.js", &TWO.replace("list.length", "list ? list.length : null"));
+    let input = json!({"pattern": "nothing", "path": "src/count.js", "output_mode": "content"});
+    s.hook("ben", "w2", "PostToolUse", json!({"tool_name": "Grep", "tool_input": input, "tool_response": {"mode": "content", "numFiles": 0, "filenames": [], "content": "", "numLines": 0}}));
+    let said = write(&s, "ben", "w2", "src/sum.js", SUM);
+    assert!(!said.contains("where you read an older version"), "{said}");
+}
