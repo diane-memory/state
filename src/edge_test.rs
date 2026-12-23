@@ -1174,3 +1174,28 @@ fn an_agent_without_a_machine_can_look_at_a_file() {
     let said = remote_tool(&url, &bot, "state_overview", json!({"about": "price.ts"}));
     assert!(said.contains("changed by claude"), "{said}");
 }
+
+/// An agent without hooks gets its news with the answers to its calls, all of it. So does one over
+/// remote MCP, which has no hooks either.
+#[test]
+fn an_agent_over_remote_mcp_gets_its_news_with_each_answer() {
+    use crate::mcp::{handle_message, Ctx};
+    let (url, c) = cloud("remote-news");
+    let bot = c.accounts.lock().unwrap().create_token("team", "ci", "agent").unwrap();
+    let team = c.engine("team").unwrap();
+    let local = Engine::open(&tmp("remote-news-local")).unwrap();
+    let shop = repo(tmp("remote-news-shop"));
+    let here = |name: &str, args: Value| {
+        let ctx = Ctx { kind: "gemini".into(), cwd: shop.clone(), process: None, agent: None, operator: false, channel: false };
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        handle_message(&msg, &ctx, &|m, p, _| crate::rpc::call(&local, m, &p)).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    let there = |name: &str, args: Value| remote_tool(&url, &bot, name, args);
+    let both: [(&str, &Arc<Engine>, &dyn Fn(&str, Value) -> String); 2] = [("over MCP on one machine", &local, &here), ("over remote MCP", &team, &there)];
+    for (how, e, tool) in both {
+        tool("state_sync", json!({}));
+        crate::rpc::call(e, "note.send", &json!({"by": "supervisor", "from": "ana", "text": "the rates come from rates.ts now"})).unwrap();
+        let said = tool("state_recall", json!({"query": "rounding"}));
+        assert!(said.contains("rates.ts"), "{how}: {said}");
+    }
+}
