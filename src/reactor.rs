@@ -878,7 +878,8 @@ fn closed(s: &State, id: &String, by: &str, note: &str, out: &mut Vec<Body>) {
     if let Some(c) = s.conflicts.get(id) {
         let key = format!("c:{}", c.key);
         for a in &c.agents {
-            if a.as_str() != by && live(s, a) {
+            // (what is over by itself asks nothing of the human)
+            if a.as_str() != by && live(s, a) && !(by == "system" && is_operator(a)) {
                 // a problem that went away by itself before the agent heard of it: take the
                 // warning back instead of sending "it is closed" about something never said
                 let unheard = by == "system" && s.notifications.values().any(|n| n.agent == *a && n.key == key && !n.acked);

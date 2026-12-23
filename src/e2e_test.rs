@@ -2355,3 +2355,17 @@ fn a_lead_keeps_what_it_locked_while_its_subagent_worked() {
     held.sort();
     assert_eq!(held, ["db:both", "db:test"]);
 }
+
+/// A problem that ends by itself is no message to the human who froze the file.
+#[test]
+fn a_lock_problem_that_is_over_is_no_news_for_the_human() {
+    let f = fixture("over");
+    let e = &f.engine;
+    crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["db:test"]})).unwrap();
+    crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "resources": ["db:test"], "reason": "maintenance"})).unwrap();
+    crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    e.tick_at(crate::model::now_ms() + 60_000);
+    let to_human = e.read(|s| s.notifications.values().filter(|n| n.agent == "human").map(|n| n.text.clone()).collect::<Vec<_>>());
+    let all = e.read(|s| s.notifications.values().map(|n| format!("{} {} acked={} {}", n.agent, n.kind, n.acked, n.text)).collect::<Vec<_>>());
+    assert!(to_human.is_empty(), "{all:#?}");
+}
