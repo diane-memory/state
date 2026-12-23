@@ -82,3 +82,13 @@ fn a_freeze_from_the_page_is_of_the_project_it_shows() {
     let edit = d.hook("claude", "s-blog", "blog", json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": d.dir.join("blog/server/post.ts")}}));
     assert!(edit.contains("\"deny\""), "the page shows the blog and said Frozen; frozen is {}, and the blog's file can be edited", page["claims"]);
 }
+
+/// What happened while the connection was away is on the page once it says "Live" again; and a stream the
+/// browser gave up (a proxy's 502 during a restart) is opened anew.
+#[test]
+fn the_page_catches_up_after_a_lost_connection() {
+    let d = Daemon::new("reconnect");
+    let Some(page) = d.page("reconnect") else { return };
+    let closed = d.page("closed").unwrap();
+    assert!(page["live"] == true && page["tasks"] == json!(["While you were away"]) && closed["streams"].as_u64() > Some(1), "after it came back: {page}; after the browser closed the stream: {closed}");
+}
