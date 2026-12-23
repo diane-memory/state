@@ -90,6 +90,10 @@ fn settled_problems(s: &State, now: Ms, out: &mut Vec<Body>) {
             settle(c, "The worktree with the code that depended on it was removed.");
         }
     }
+    // (a claim made again is another one, and opens its own)
+    for c in open("claim_overlap").filter(|c| c.refs.iter().any(|id| !s.claims.contains_key(id))) {
+        settle(c, "One of the two locks is gone.");
+    }
     // a task that waited for a cancelled one waits for it no longer, or is over itself
     for c in open("broken_dependency") {
         let [task, gone] = &c.refs[..] else { continue };
