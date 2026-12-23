@@ -76,6 +76,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `under.rs` | what a pull, a merge or a checkout replaced under the other sessions of a shared folder |
 | `overlap.rs` | several agents changing one file: whose copy still has an open change, and what that means in one folder, on one branch, on several |
 | `remains.rs` | what a finished session left changed in a file, for whoever is about to change it |
+| `groundwork.rs` | a file that an agent builds on has a newer version, committed on a neighbour's branch |
 | `broken.rs` | which commit does not build or pass its tests, from runs in folders with nothing uncommitted: who is told, who is on it, where it passed again |
 | `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
@@ -117,6 +118,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |
 | write to a file that another agent in the **same worktree** read | notification "changed since you read it", once until it reads the file again (another branch's edit does not change the reader's copy; Claude Code notices by itself and is not told) |
 | file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that claim, plan or edit the file itself (an edit only from another copy) or read it in the same copy, never the author's own session or subagents, except those working in another worktree; the news is what the author changed, over all its edits (`changes.rs`), less what the recipient's copy already has, and is withdrawn when it is no longer true; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for. A change that only adds to the API, or changes nothing the dependent file names (`contracts.rs`), is told to nobody until a file comes to use it; `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
+| a commit, on a branch not merged, of a file that an agent read in its own copy, while it changes or plans a file that depends on it; also when it comes to read or change them later | one `[fyi]` per neighbour, with the files, the branch and the command that shows them, once for each file; not when the agent has that version, changed the file itself (`overlap`), or heard what its API changed |
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
 | note stored | an `[fyi]` to the agents that work on what it is anchored to; one anchored to nothing is named, with the others, in the answer to a team-mate's next `state_*` call |

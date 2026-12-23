@@ -252,6 +252,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             let n = notify(agent, kind, "high", text, vec![], format!("pause:{agent}"));
             out.push(said(by, n));
         }
+        Body::Commit { commit } => crate::groundwork::committed(s, idx, now, commit, &mut out),
         Body::WorktreeState { wt } => {
             still_waiting(s, wt, &mut out);
             merges(s, wt, &mut out);
@@ -307,6 +308,7 @@ fn touched(s: &State, idx: &Index, now: Ms, agent: &String, resource: &String, a
     // the agent now works on something whose dependency already changed elsewhere: the order of
     // events must not matter
     late_arrival(s, idx, agent, resource, if action == "read" { "read" } else { "edits" }, now, out);
+    crate::groundwork::touched(s, idx, now, agent, resource, out);
 }
 
 /// Two new migrations with one number: git keeps both files, so nothing conflicts and the numbers
@@ -515,6 +517,9 @@ fn claimed(s: &State, now: Ms, claim: &Claim, out: &mut Vec<Body>) {
 #[allow(clippy::too_many_arguments)]
 fn planned(s: &State, idx: &Index, now: Ms, agent: &str, text: &str, resources: &[String], declared: bool, out: &mut Vec<Body>) {
     plan_arrival(s, idx, agent, resources, now, out);
+    if declared {
+        crate::groundwork::arrives(s, idx, now, agent, out);
+    }
     let me = s.agent_label(agent);
     let mut told = BTreeSet::new();
     for r in resources {

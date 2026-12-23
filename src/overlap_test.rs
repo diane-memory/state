@@ -597,3 +597,111 @@ fn who_plans_a_file_hears_what_the_other_left_in_it() {
     let said = news("ben");
     assert!(said.contains("codex · w1 changed src/list.js and has finished"), "{said}");
 }
+
+impl Shop {
+    /// The session reads the file in its own copy, with a command of its shell.
+    fn reads(&self, sid: &str, folder: &str, file: &str) -> String {
+        self.sh(sid, folder, &format!("cat {file}"))
+    }
+    /// The session commits a new body of `list.js`, which offers what it did before.
+    fn rewrites_list(&self, sid: &str, folder: &str, line: &str) {
+        self.edit(sid, folder, "src/list.js", line);
+        self.sh(sid, folder, "git commit -qam list");
+        self.scan(folder);
+    }
+}
+
+const BUILDS: &str = "Your src/app.js builds on it";
+
+/// Two worktrees; `ben` changes app.js, which imports list.js, and `ana` list.js.
+fn neighbours(name: &str) -> Shop {
+    let s = shop(name);
+    s.start("ana", "w1");
+    s.start("ben", "w2");
+    s.scan("w1");
+    s.scan("w2");
+    s
+}
+
+#[test]
+fn what_an_agent_builds_on_is_told_when_a_neighbour_commits_it() {
+    let s = neighbours("ground");
+    s.reads("ben", "w2", "src/list.js");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    s.edit("ana", "w1", "src/list.js", "// ana is at it");
+    s.scan("w1");
+    assert!(!s.pending("ben").join(" ").contains(BUILDS), "nothing is committed yet: {:?}", s.pending("ben"));
+    s.sh("ana", "w1", "git commit -qam list");
+    s.scan("w1");
+    let said = s.edit("ben", "w2", "src/app.js", "// next");
+    assert!(said.contains("codex · w1 committed src/list.js on w1, not merged into your copy") && said.contains(BUILDS) && said.contains("`git show w1:src/list.js`"), "{said}");
+    // once, whatever comes on top; the command shows the last of it
+    s.rewrites_list("ana", "w1", "// more");
+    let more = s.reads("ben", "w2", "src/list.js") + &s.edit("ben", "w2", "src/app.js", "// again");
+    assert!(!more.contains(BUILDS), "{more}");
+    // nor of the next branch that changes the same file
+    s.start("cleo", "shop");
+    s.scan("shop");
+    s.sh("cleo", "shop", "git checkout -q -b w3");
+    s.rewrites_list("cleo", "shop", "// cleo");
+    let more = s.edit("ben", "w2", "src/app.js", "// and again") + &s.pending("ben").join(" ");
+    assert!(!more.contains(BUILDS), "{more}");
+}
+
+#[test]
+fn what_an_agent_comes_to_build_on_was_committed_before() {
+    // it reads first, then writes; the neighbour is long gone
+    let s = neighbours("ground-late");
+    s.rewrites_list("ana", "w1", "// ana");
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    assert!(!s.reads("ben", "w2", "src/list.js").contains(BUILDS));
+    assert!(s.edit("ben", "w2", "src/app.js", "// ben").contains(BUILDS));
+    // it writes first
+    let s = neighbours("ground-read");
+    s.rewrites_list("ana", "w1", "// ana");
+    assert!(!s.edit("ben", "w2", "src/app.js", "// ben").contains(BUILDS));
+    assert!(s.reads("ben", "w2", "src/list.js").contains(BUILDS));
+}
+
+#[test]
+fn what_nobody_builds_on_is_told_to_nobody() {
+    // it never looked at the file, or looks at both and changes neither
+    let s = neighbours("ground-none");
+    s.start("cleo", "shop");
+    s.scan("shop");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    s.reads("cleo", "shop", "src/list.js src/app.js");
+    s.rewrites_list("ana", "w1", "// ana");
+    let said = s.edit("ben", "w2", "src/app.js", "// next") + &s.reads("cleo", "shop", "src/app.js") + &s.pending("cleo").join(" ");
+    assert!(!said.contains("builds on"), "{said}");
+    // it has the new version: merged, and read again
+    let s = neighbours("ground-merged");
+    s.rewrites_list("ana", "w1", "// ana");
+    s.sh("ben", "w2", "git merge -q w1");
+    s.scan("w2");
+    let said = s.reads("ben", "w2", "src/list.js") + &s.edit("ben", "w2", "src/app.js", "// ben");
+    assert!(!said.contains("builds on"), "{said}");
+    // its own change of the same file is an overlap, told as one
+    let s = neighbours("ground-both");
+    s.reads("ben", "w2", "src/list.js");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    s.edit("ben", "w2", "src/list.js", "// ben");
+    s.rewrites_list("ana", "w1", "// ana");
+    let said = s.edit("ben", "w2", "src/app.js", "// next") + &s.pending("ben").join(" ");
+    assert!(said.contains("also changed src/list.js") && !said.contains("builds on"), "{said}");
+}
+
+/// What the file offers changed: that news says more, and one is enough.
+#[test]
+fn a_changed_api_is_not_told_twice() {
+    let s = neighbours("ground-api");
+    s.reads("ben", "w2", "src/list.js");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    std::fs::write(Path::new(&s.dir("w1")).join("src/list.js"), "export const items = [];\n").unwrap();
+    let input = json!({"file_path": format!("{}/src/list.js", s.dir("w1"))});
+    s.hook("ana", "w1", "PostToolUse", json!({"tool_name": "Write", "tool_input": input, "tool_response": {}}));
+    s.sh("ana", "w1", "git commit -qam items");
+    s.scan("w1");
+    let said = s.edit("ben", "w2", "src/app.js", "// next");
+    assert!(said.contains("list.js") && !said.contains(BUILDS), "{said}");
+}

@@ -115,6 +115,8 @@ A session that starts while no other agent works in its repository hears just th
 
 What a finished session left counts without it. When an agent says that it will change a file (`state_intend`), or changes it, and a session that ended within the last day has a change of the same file in another copy that is not merged, it is told so once, with the command that shows the change. An agent that already plans to change the file hears it when the other session ends.
 
+A file you build on may be done next door before you know: an agent read `utils.py` in its own copy, still half empty, and writes code that imports it, while a neighbour has committed the finished one on another branch. Its API is what it was, so there is no change of it to tell. When the agent next works on one of the two files it hears once that there is a newer version, whose, on which branch, and the command that shows it (`git show their-branch:utils.py`).
+
 ### Any MCP reply
 
 An agent without hooks sees news this way, as long as it calls a `state_*` tool: the reply ends with what changed since its last one. An agent with hooks gets there what any other step would bring.

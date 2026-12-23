@@ -73,15 +73,20 @@ fn where_it_lies(w: &Worktree, mine: Option<&Worktree>, rel: &str, uncommitted: 
     if mine.is_some_and(|m| place(&m.path).0 != machine) {
         return format!("; its copy is on {}. Build on it if you can get it, or say in your answer that the two must be merged.", name(machine, 100));
     }
-    let one_store = mine.is_some_and(|m| m.store == w.store && !m.store.is_empty());
-    let show = match (shell(dir), shell(rel)) {
-        _ if one_store && !uncommitted => Some(git_show(&w.branch, rel)),
-        (Some(d), Some(f)) if uncommitted => Some(format!("`git -C {d} diff HEAD -- {f}`")),
-        (Some(d), Some(_)) => Some(git_show("HEAD", rel).replacen("git show", &format!("git -C {d} show"), 1)),
-        _ => None,
-    };
-    let see = show.map(|c| format!(" See it: {c}.")).unwrap_or_default();
+    let see = how_to_see(w, mine, rel, uncommitted).map(|c| format!(" See it: {c}.")).unwrap_or_default();
     format!("; its copy is {}.{see} Build on it, or the two may collide when they are merged.", name(dir, 300))
+}
+
+/// The command that shows the file as the copy `w` has it (its change, when `uncommitted`), for whoever
+/// works in `mine`; None: the copy is on another machine, or a name in it is not safe in a shell.
+pub(crate) fn how_to_see(w: &Worktree, mine: Option<&Worktree>, rel: &str, uncommitted: bool) -> Option<String> {
+    let (machine, dir) = place(&w.path);
+    if mine.is_some_and(|m| m.store == w.store && !m.store.is_empty()) && !uncommitted {
+        return Some(git_show(&w.branch, rel));
+    }
+    let (d, f) = (shell(dir)?, shell(rel)?);
+    let near = mine.is_none_or(|m| place(&m.path).0 == machine);
+    near.then(|| if uncommitted { format!("`git -C {d} diff HEAD -- {f}`") } else { git_show("HEAD", rel).replacen("git show", &format!("git -C {d} show"), 1) })
 }
 
 /// The machine a path is on, "" in a workspace of one, and the path as it is there.
