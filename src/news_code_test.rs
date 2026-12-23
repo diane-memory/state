@@ -243,3 +243,11 @@ fn a_type_inside_a_type_leads_to_who_writes_it() {
     let base = news("inner-2", &[("src/user.ts", &user("")), ("src/use.ts", "import { save } from './user';\nsave({ id: '1', name: 'a' });\n")], "src/use.ts", &[("src/user.ts", &user("; org: string"))]);
     assert_eq!((inner.len(), base.len()), (1, 1), "an item of an order, the base of a user");
 }
+
+/// `login = async (email: string) => {…}` in a class body.
+#[test]
+fn a_method_written_as_an_arrow_has_its_parameters() {
+    let auth = |method: &str, args: &str| format!("export class Auth {{\n  {}\n}}\nexport const auth = new Auth();\n", method.replace("ARGS", args));
+    let told = |name: &str, method: &str| news(name, &[("src/auth.ts", &auth(method, "email: string")), ("src/use.ts", "import { auth } from './auth';\nauth.login('a');\n")], "src/use.ts", &[("src/auth.ts", &auth(method, "email: string, org: string"))]).len();
+    assert_eq!((told("arrow-1", "async login(ARGS) { return 1 }"), told("arrow-2", "login = async (ARGS) => { return 1 };")), (1, 1), "a method, an arrow");
+}
