@@ -74,7 +74,13 @@ fn file(engine: &Engine, me: &str, res: &str) -> String {
             out.push("- no agent changed it that State knows of.".into());
         }
         let on: Vec<String> = changers_on(s, res, now - OVERLAP_WINDOW, now).into_iter().filter(|(a, _)| a != me && s.session_open(a)).map(|(a, how)| format!("{} ({how})", s.agent_label(&a))).collect();
-        out.push(if on.is_empty() { "Nobody else is on it now.".into() } else { format!("On it now: {}.", first(&on, ROWS, ", ")) });
+        let frozen = s.claims.values().find(|c| crate::reactor::is_operator(&c.agent) && c.expires > now && crate::model::lock_covers(&c.resource, res));
+        out.extend(frozen.map(|c| format!("Your human froze it{}.", if c.reason.is_empty() { String::new() } else { format!(": {}", quote_to(&c.reason, WORDS)) })));
+        if !on.is_empty() {
+            out.push(format!("On it now: {}.", first(&on, ROWS, ", ")));
+        } else if frozen.is_none() {
+            out.push("Nobody else is on it now.".into());
+        }
         // (first those somebody works on: of a file that many use, they are what the asker is after)
         let list = |d: std::collections::BTreeSet<crate::index::Dependent>| {
             let quiet = |r: &String| !s.touches.get(r).is_some_and(|by| by.values().any(|t| t.last_write >= now - OVERLAP_WINDOW)) && !taken(s, r, now);

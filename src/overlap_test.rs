@@ -864,3 +864,38 @@ fn a_changed_api_is_not_told_twice() {
     let said = s.edit("ben", "w2", "src/app.js", "// next");
     assert!(said.contains("list.js") && !said.contains(BUILDS), "{said}");
 }
+
+/// A file the human froze is on hold, and who looks at it hears that and not that it is free.
+#[test]
+fn a_frozen_file_is_not_called_free() {
+    let s = neighbours("frozen-look");
+    let look = || crate::rpc::call(&s.engine, "state.overview", &json!({"agent": crate::sessions::agent_id("codex", "ben"), "about": "src/list.js"})).unwrap()["text"].as_str().unwrap().to_string();
+    let file = s.engine.read(|st| st.agents[&crate::sessions::agent_id("codex", "ben")].repo.clone()).map(|r| crate::index::file_res(&r, "src/list.js")).unwrap();
+    crate::rpc::call(&s.engine, "lock.freeze", &json!({"by": "human", "resources": [file], "reason": "release day"})).unwrap();
+    assert!(look().contains("Your human froze it: \"release day\"") && !look().contains("Nobody else is on it"), "{}", look());
+    // somebody at work on it all the same is named, too
+    s.reads("ana", "w1", "src/list.js");
+    crate::rpc::call(&s.engine, "intent.set", &json!({"agent": crate::sessions::agent_id("codex", "ana"), "text": "sort the list", "resources": ["src/list.js"]})).unwrap();
+    assert!(look().contains("froze it") && look().contains("On it now: codex · w1 (plans to change)."), "{}", look());
+}
+
+/// A message by branch finds the agent that said it is on it, also before State has scanned its folder.
+#[test]
+fn an_agent_is_found_by_its_branch_before_the_first_scan() {
+    let s = shop("early-branch");
+    s.start("ben", "w2");
+    s.engine.commit("test", None, vec![crate::model::Body::AgentSeen { agent: "codex-early".into(), kind: "codex".into(), name: "early".into(), session: "early".into(), cwd: "/elsewhere/copy".into(), worktree: Some("/elsewhere/copy".into()), repo: None, branch: Some("feature/pages".into()) }]).unwrap();
+    assert_eq!(crate::rpc::resolve_agents(&s.engine, "feature/pages"), ["codex-early"]);
+}
+
+/// Who writes to an agent that is gone hears how many of its files are free, all of them counted.
+#[test]
+fn all_free_files_are_counted() {
+    let s = neighbours("many-free");
+    for i in 0..15 {
+        s.edit("ana", "w1", &format!("src/part{i}.js"), "export const part = 1;");
+    }
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    let sent = crate::rpc::call(&s.engine, "note.send", &json!({"agent": crate::sessions::agent_id("codex", "ben"), "to": crate::sessions::agent_id("codex", "ana"), "text": "is part3 done?"})).unwrap()["text"].to_string();
+    assert!(sent.contains("and 12 more now"), "{sent}");
+}
