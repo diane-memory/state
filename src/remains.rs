@@ -6,10 +6,10 @@
 use crate::api_news::git_show;
 use crate::engine::short;
 use crate::index::path_of;
-use crate::model::{patterns_overlap, Body, Ms, State, Worktree};
-use crate::overlap::{carries, committed, folder, one_folder, unsettled};
+use crate::model::{Body, Ms, State, Worktree};
+use crate::overlap::{carries, changed_since, committed, folder, one_folder, says_it_changes, unsettled};
 use crate::reactor::{live, notify};
-use crate::stranded::shell;
+use crate::shell::safe;
 use crate::words::name;
 
 /// How long the trace of a finished session counts: a branch nobody came back to for longer is
@@ -28,10 +28,9 @@ pub fn left_in(s: &State, now: Ms, me: &str, res: &str, out: &mut Vec<Body>) {
 /// The session of `o` is over: those who said that they will change what it leaves changed, and do
 /// not know yet that it did.
 pub fn on_leaving(s: &State, now: Ms, o: &str, out: &mut Vec<Body>) {
-    let changed = s.touches.iter().filter(|(_, by)| by.get(o).is_some_and(|t| t.last_write >= now - FRESH)).map(|(r, _)| r);
-    for res in changed {
+    for (res, _) in changed_since(s, o, now - FRESH) {
         let knows = |a: &str| s.open_conflict_by_key(&format!("overlap:{res}")).is_some_and(|c| c.agents.iter().any(|x| x == a));
-        let plans = s.agents.values().filter(|a| a.status != "ended" && a.id != o && a.intention.as_ref().is_some_and(|i| i.source == "declared" && i.resources.iter().any(|r| patterns_overlap(r, res))));
+        let plans = s.agents.values().filter(|a| a.status != "ended" && a.id != o && says_it_changes(a, res));
         for me in plans.filter(|a| !knows(&a.id) && lies(s, now, &a.id, o, res)) {
             tell(s, now, &me.id, o, res, out);
         }
@@ -81,12 +80,14 @@ fn where_it_lies(w: &Worktree, mine: Option<&Worktree>, rel: &str, uncommitted: 
 /// works in `mine`; None: the copy is on another machine, or a name in it is not safe in a shell.
 pub(crate) fn how_to_see(w: &Worktree, mine: Option<&Worktree>, rel: &str, uncommitted: bool) -> Option<String> {
     let (machine, dir) = place(&w.path);
-    if mine.is_some_and(|m| m.store == w.store && !m.store.is_empty()) && !uncommitted {
+    if !uncommitted && mine.is_some_and(|m| m.one_store(w)) {
         return Some(git_show(&w.branch, rel));
     }
-    let (d, f) = (shell(dir)?, shell(rel)?);
-    let near = mine.is_none_or(|m| place(&m.path).0 == machine);
-    near.then(|| if uncommitted { format!("`git -C {d} diff HEAD -- {f}`") } else { git_show("HEAD", rel).replacen("git show", &format!("git -C {d} show"), 1) })
+    if mine.is_some_and(|m| place(&m.path).0 != machine) {
+        return None;
+    }
+    let what = if uncommitted { format!("diff HEAD -- {}", safe(rel)?) } else { format!("show {}", safe(&format!("HEAD:{rel}"))?) };
+    Some(format!("`git -C {} {what}`", safe(dir)?))
 }
 
 /// The machine a path is on, "" in a workspace of one, and the path as it is there.

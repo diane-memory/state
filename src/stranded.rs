@@ -4,7 +4,7 @@
 //! all over again.
 
 use crate::engine::Engine;
-use crate::git::git;
+use crate::git::{git, short_sha};
 use crate::model::{CommitRec, Ms, State, Task, Worktree};
 use crate::words::{name, quote_to};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,7 +39,7 @@ pub fn for_task(engine: &Engine, me: &str, task: &str, last: Option<&str>) -> Ve
         }
         drop_those_in(&mut left.commits, &left.copy, &[towards(&left.copy)]);
         left.commits.retain(|c| git(&left.copy.path, &["cat-file", "-e", &format!("{}^{{commit}}", c.sha)]).is_some());
-        let one_store = mine.as_ref().is_some_and(|m| m.store == left.copy.store && !m.store.is_empty());
+        let one_store = mine.as_ref().is_some_and(|m| m.one_store(&left.copy));
         said.extend(told(&left, one_store));
     }
     said
@@ -104,28 +104,15 @@ fn told(left: &Left, one_store: bool) -> Option<String> {
     let mut what = Vec::new();
     let mut how = String::new();
     if let Some(newest) = commits.last() {
-        let list: Vec<String> = commits.iter().map(|c| format!("{} {} ({})", short(&c.sha), quote_to(&c.subject, 100), crate::replies::plural(c.files.len(), "file"))).collect();
+        let list: Vec<String> = commits.iter().map(|c| format!("{} {} ({})", short_sha(&c.sha), quote_to(&c.subject, 100), crate::replies::plural(c.files.len(), "file"))).collect();
         let on = if towards(w).is_empty() { "your branch".into() } else { name(towards(w), 100) };
         what.push(format!("committed and not on {on}: {}", list.join(", ")));
-        let pick = format!("git cherry-pick {}", commits.iter().map(|c| short(&c.sha)).collect::<Vec<_>>().join(" "));
-        let command = if one_store { Some(pick) } else { shell(&w.path).map(|p| format!("git fetch {p} {} && {pick}", newest.sha)) };
+        let pick = format!("git cherry-pick {}", commits.iter().map(|c| short_sha(&c.sha)).collect::<Vec<_>>().join(" "));
+        let command = if one_store { Some(pick) } else { crate::shell::safe(&w.path).map(|p| format!("git fetch {p} {} && {pick}", newest.sha)) };
         how = command.map(|c| format!(". To take the commits over: `{c}`")).unwrap_or_default();
     }
     if !left.files.is_empty() {
         what.push(format!("not committed: {}", crate::replies::some(&left.files.iter().map(|f| name(f, 200)).collect::<Vec<_>>(), 8)));
     }
     (!what.is_empty()).then(|| format!("{} left work in {} that nobody else has; {}{how}", left.who, name(&w.path, 300), what.join("; ")))
-}
-
-fn short(sha: &str) -> &str {
-    sha.get(..9).unwrap_or(sha)
-}
-
-/// A path as a shell takes it; None for one that cannot be shown as it is.
-pub(crate) fn shell(path: &str) -> Option<String> {
-    if path.chars().any(|c| c.is_control() || c == '\'' || c == '`') {
-        return None;
-    }
-    let plain = path.chars().all(|c| c.is_alphanumeric() || "/._-@+:".contains(c));
-    Some(if plain { path.to_string() } else { format!("'{path}'") })
 }

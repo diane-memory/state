@@ -5,10 +5,6 @@ from .core import Operator, base36, check, expect, parallel
 from .checks_transport import Raw
 
 
-def seq_of(id_):
-    return int(id_[1:], 36)
-
-
 def appended(srv, before, kind):
     return [e for e in srv.events_since(before) if e["body"]["type"] == kind]
 

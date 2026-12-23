@@ -692,6 +692,6 @@ pub(crate) fn wakes_to_start(engine: &Engine, prefix: &str, events: &[Event]) ->
 
 /// What an agent is told when something only the cloud decides (a lock, a task, a decision)
 /// cannot be decided now.
-pub fn unreachable_text(why: &str) -> String {
+fn unreachable_text(why: &str) -> String {
     format!("{UNREACHABLE} ({why}), so locks, tasks and decisions are unavailable for the moment. What you do is still recorded on this machine and reaches the team when the connection is back. Go on with work that needs no lock, and try again in a minute.")
 }

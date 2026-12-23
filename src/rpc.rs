@@ -53,7 +53,7 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     }
     // an agent the cloud has not heard of yet: its registration goes first
     if let Some(a) = ps(&q, "agent") {
-        if !engine.read(|s| s.agents.get(a).is_some_and(|x| x.status != "ended")) {
+        if !engine.read(|s| s.session_open(a)) {
             f.settle(Duration::from_secs(2));
         }
     }
@@ -358,11 +358,10 @@ fn tell(engine: &Engine, p: &Value) -> R {
         },
         several => format!("{} agents: {}", several.len(), several.iter().flatten().map(|a| s.agent_label(a)).collect::<Vec<_>>().join(", ")),
     });
-    let to_one = if let [Some(one)] = &to[..] { Some(one.clone()).filter(|a| engine.read(|s| s.agents.get(a).is_some_and(|a| a.status != "ended"))) } else { None };
+    // one agent, asked by another: the sender may have nothing to do until it answers
+    let answers = !is_operator(&actor) && matches!(&to[..], [Some(one)] if !is_operator(one) && engine.read(|s| s.session_open(one)));
     let bodies = to.into_iter().map(|to| Body::Note { from: from.clone(), to, text: text.clone() }).collect();
     engine.commit(&actor, None, bodies)?;
-    // one agent, asked by another: the sender may have nothing to do until it answers
-    let answers = matches!(&to_one, Some(one) if !is_operator(one)) && !is_operator(&actor);
     let wait = if answers { " If you can only wait for its answer or its push: state_sync with wait_s=300 returns when it is there (a sleep does not)." } else { "" };
     Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.{wait}")}))
 }
@@ -370,11 +369,13 @@ fn tell(engine: &Engine, p: &Value) -> R {
 /// What an agent that is gone changed last and nobody at work is on: who waits for it to change that
 /// again would wait in vain.
 fn free_now(s: &State, gone: &str) -> String {
-    let since = now_ms() - crate::engine::OVERLAP_WINDOW;
-    let mut last: Vec<(Ms, &String)> = s.touches.iter().filter_map(|(r, by)| by.get(gone).filter(|t| t.last_write >= since).map(|t| (t.last_write, r))).filter(|(_, r)| !crate::groundwork::taken(s, r, now_ms())).collect();
-    last.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
-    let files: Vec<String> = last.iter().take(12).map(|(_, r)| crate::engine::short(r).to_string()).collect();
-    if files.is_empty() { String::new() } else { format!(" Nobody is on {} now: if it is yours to change, change it yourself.", crate::reactor::few(&files)) }
+    let now = now_ms();
+    let mut last: Vec<(&String, Ms)> = crate::overlap::changed_since(s, gone, now - crate::engine::OVERLAP_WINDOW).filter(|(r, _)| !crate::groundwork::taken(s, r, now)).collect();
+    if last.is_empty() {
+        return String::new();
+    }
+    last.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
+    format!(" Nobody is on {} now: if it is yours to change, change it yourself.", crate::reactor::few_files(last.into_iter().take(12).map(|(r, _)| r)))
 }
 
 /// Whose words a message is shown as, and who the log says sent it. An agent speaks as itself:
@@ -529,7 +530,7 @@ fn link(engine: &Engine, p: &Value, removed: bool) -> R {
 
 /// A label as it is typed: a folder with a space in its name stands in quotes in it (`words::name`),
 /// and who asks for it may leave them out.
-fn spoken(label: &str) -> String {
+pub(crate) fn spoken(label: &str) -> String {
     label.replace(['"', '\''], "").to_lowercase()
 }
 

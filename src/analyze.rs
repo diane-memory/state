@@ -10,15 +10,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
-pub const CODE_EXT: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "py", "pyi", "rs", "go", "vue", "svelte"];
+const CODE_EXT: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "py", "pyi", "rs", "go", "vue", "svelte"];
 
 /// Contracts are hashed under a scheme: a contract computed by another scheme (an older State)
 /// is not comparable, so the first version seen under the new one becomes the baseline instead
 /// of a change everyone hears about. None: regular expressions; `t1`: syntax trees (tree-sitter);
 /// `t2`: with defaults, abstract members and private fields marked, and without formatting.
-pub const CONTRACT_SCHEME: &str = "t2";
+const CONTRACT_SCHEME: &str = "t2";
 
-pub fn contract_scheme(c: &str) -> &str {
+fn contract_scheme(c: &str) -> &str {
     c.split_once(':').map(|x| x.0).unwrap_or("")
 }
 

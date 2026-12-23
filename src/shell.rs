@@ -159,6 +159,16 @@ pub fn quoted(word: &str) -> String {
     if plain { word.into() } else { format!("'{}'", word.replace('\'', "'\\''")) }
 }
 
+/// A path or a name for a command that an agent may run as it is shown; None for one that a shell could
+/// read as more than a name.
+pub fn safe(name: &str) -> Option<String> {
+    if name.chars().any(|c| c.is_control() || c == '\'' || c == '`') {
+        return None;
+    }
+    let plain = name.chars().all(|c| c.is_alphanumeric() || "/._-@+:".contains(c));
+    Some(if plain { name.to_string() } else { format!("'{name}'") })
+}
+
 /// The text without its here-documents, whose lines are data, not commands.
 pub fn without_heredocs(cmd: &str) -> String {
     let mut out = Vec::new();

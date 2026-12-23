@@ -79,7 +79,7 @@ pub fn bury(engine: &Engine) {
         save(engine, &live.processes);
     }
     for (id, _) in gone {
-        if engine.read(|s| s.agents.get(&id).map(|a| a.status != "ended").unwrap_or(false)) {
+        if engine.read(|s| s.session_open(&id)) {
             let _ = engine.commit(&id, None, vec![Body::AgentState { agent: id.clone(), status: "ended".into() }]);
         }
     }
@@ -223,7 +223,7 @@ impl Call<'_> {
     }
 
     fn at_work(&self, id: &str) -> bool {
-        self.engine.read(|s| s.agents.get(id).is_some_and(|a| a.status != "ended"))
+        self.engine.read(|s| s.session_open(id))
     }
 
     /// The session whose hooks run in the same process. An app may run many sessions in one
@@ -232,7 +232,7 @@ impl Call<'_> {
         let process = self.process?;
         let same: Vec<(String, Ms)> = self.engine.live.lock().unwrap().processes.iter().filter(|(_, b)| b.kind == self.kind && b.process == process).map(|(id, b)| (id.clone(), b.at)).collect();
         let (id, _) = self.engine.read(|s| {
-            let ended = |id: &str| s.agents.get(id).is_some_and(|a| a.status == "ended");
+            let ended = |id: &str| s.session_over(id);
             same.into_iter().filter(|(id, _)| !ended(id)).max_by_key(|(id, at)| (s.agents.get(id).is_some_and(|a| self.is_here(a)), *at))
         })?;
         self.bind(&id);
@@ -335,7 +335,7 @@ pub fn closed(engine: &Engine, p: &Value) -> Result<bool, String> {
     } else {
         ids.push(plain);
     }
-    let live: Vec<String> = engine.read(|s| ids.into_iter().filter(|id| s.agents.get(id).map(|a| a.status != "ended").unwrap_or(false)).collect());
+    let live: Vec<String> = engine.read(|s| ids.into_iter().filter(|id| s.session_open(id)).collect());
     for id in &live {
         engine.commit(id, None, vec![Body::AgentState { agent: id.clone(), status: "ended".into() }])?;
         let mut l = engine.live.lock().unwrap();

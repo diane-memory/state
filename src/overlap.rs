@@ -27,6 +27,17 @@ pub fn one_party(s: &State, a: &str, at: Option<&String>, b: &str, bt: Option<&S
     a == b || s.same_family(a, b) && (at.is_none() || bt.is_none() || at == bt)
 }
 
+/// The files `agent` changed since `since`, each with the time of its last change.
+pub fn changed_since<'a>(s: &'a State, agent: &'a str, since: Ms) -> impl Iterator<Item = (&'a String, Ms)> {
+    s.touches.iter().filter_map(move |(r, by)| by.get(agent).filter(|t| t.last_write >= since).map(|t| (r, t.last_write)))
+}
+
+/// Whether the agent said that it will change the file (state_intend). A prompt that names it is no
+/// plan yet.
+pub fn says_it_changes(a: &Agent, resource: &str) -> bool {
+    a.intention.as_ref().is_some_and(|i| i.source == "declared" && i.resources.iter().any(|r| patterns_overlap(r, resource)))
+}
+
 /// How long after an edit the scan of its folder may still not have seen it.
 const SCAN_LAG: Ms = 30_000;
 
@@ -157,10 +168,8 @@ pub fn copies_line(s: &State, agent: &str, pull: bool, news: &[&Notification]) -
         f.0.extend(others.iter().map(|o| s.agent_label(o)));
         f.1 |= api;
     }
-    let mut said: Vec<String> = files.into_iter().map(|(res, (who, api))| format!("{} ({}{})", short(res), some(&who), if api { "; its API too" } else { "" })).collect();
-    let more = said.len().saturating_sub(10);
-    said.truncate(10);
-    let files = format!("{}{}", said.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() });
+    let said: Vec<String> = files.into_iter().map(|(res, (who, api))| format!("{} ({}{})", short(res), some(&who), if api { "; its API too" } else { "" })).collect();
+    let files = crate::replies::first(&said, 10, ", ");
     match pull {
         true => format!("Also changed in others' copies of {}, not pushed yet: {files}. Pull (git pull --rebase) before you push; only changes to the same lines conflict.", agent_branch(s, agent).map(|b| name(&b, 100)).unwrap_or("your branch".into())),
         false => format!("Also changed on other branches: {files}. Changes to the same lines conflict in the merge."),
@@ -222,8 +231,7 @@ pub fn unfinished_by_others(s: &State, agent: &str, place: &str, now: Ms) -> Vec
         let open: Vec<(&String, Ms)> = touched.iter().filter(|(_, t)| t.worktree.as_deref() == Some(place) && t.last_write >= since).map(|(a, t)| (a, t.last_write)).collect();
         let mine = open.iter().any(|(a, _)| s.same_family(a, agent));
         if let Some((who, at)) = open.into_iter().filter(|(a, _)| !s.same_family(a, agent)).max_by_key(|(_, at)| *at) {
-            let gone = s.agents.get(who).map(|a| a.status == "ended").unwrap_or(true);
-            out.push((path.to_string(), format!("{}{}", s.agent_label(who), if gone { ", session ended" } else { "" }), at, mine));
+            out.push((path.to_string(), format!("{}{}", s.agent_label(who), if s.session_open(who) { "" } else { ", session ended" }), at, mine));
         }
     }
     out.sort_by_key(|x| std::cmp::Reverse(x.2));

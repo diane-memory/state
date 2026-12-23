@@ -458,7 +458,7 @@ fn taken_back(engine: &Engine, info: &GitInfo, rel: &str, res: &str, new: &FileI
     if gone.is_empty() || stashed() { vec![] } else { gone }
 }
 
-pub fn observe_read(engine: &Engine, agent: &str, info: &GitInfo, rel: &str) -> Vec<Body> {
+fn observe_read(engine: &Engine, agent: &str, info: &GitInfo, rel: &str) -> Vec<Body> {
     let mut out = index_worktree(engine, info);
     if engine.remote || !Path::new(&info.root).join(rel).is_file() {
         return out;

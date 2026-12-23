@@ -4,9 +4,8 @@
 //! on its machines have pushed.)
 
 use crate::engine::Engine;
-use crate::git::git;
-use crate::index::hash_hex;
-use crate::index::path_of;
+use crate::git::{git, short_sha};
+use crate::index::{hash_hex, path_of};
 use crate::model::{now_ms, CommitRec, Ms, State, Worktree};
 use crate::words::quote;
 use std::path::Path;
@@ -53,21 +52,17 @@ fn copies(engine: &Engine, me: &str) -> Option<(Worktree, Vec<Copy>)> {
         let mine = s.worktrees.get(s.agents.get(me)?.worktree.as_ref()?)?;
         let ready = |o: &&Worktree| {
             let pushed = !o.upstream.is_empty() && o.upstream == mine.upstream && o.unpushed == 0;
-            o.path != mine.path && o.repo == mine.repo && !o.head.is_empty() && o.head != mine.head && (shared(o, mine) || pushed) && !o.agent.as_ref().is_some_and(|a| s.same_family(a, me))
+            o.path != mine.path && o.repo == mine.repo && !o.head.is_empty() && o.head != mine.head && (o.one_store(mine) || pushed) && !o.agent.as_ref().is_some_and(|a| s.same_family(a, me))
         };
-        let copy = |o: &Worktree| Copy { at: o.clone(), who: o.agent.as_ref().map_or_else(|| o.name.clone(), |a| owner(s, a)), shared: shared(o, mine) };
+        let copy = |o: &Worktree| Copy { at: o.clone(), who: o.agent.as_ref().map_or_else(|| o.name.clone(), |a| owner(s, a)), shared: o.one_store(mine) };
         Some((mine.clone(), s.worktrees.values().filter(ready).map(copy).collect()))
     })
 }
 
 /// Whose copy it is, and whether anybody will still change it there.
 fn owner(s: &State, a: &str) -> String {
-    let over = s.agents.get(a).is_some_and(|x| x.status == "ended");
+    let over = s.session_over(a);
     format!("{}{}", s.agent_label(a), if over { ", whose session is over" } else { "" })
-}
-
-fn shared(a: &Worktree, b: &Worktree) -> bool {
-    !a.store.is_empty() && a.store == b.store
 }
 
 /// Whether the commit is part of what this copy is on. (One that was never fetched is not.)
@@ -130,7 +125,7 @@ fn version(engine: &Engine, wt: &str, res: &str) -> Option<String> {
 
 fn line(c: &Copy) -> String {
     let (w, who) = (&c.at, &c.who);
-    let commit = format!("{} {}", w.head.get(..9).unwrap_or(&w.head), quote(&w.subject));
+    let commit = format!("{} {}", short_sha(&w.head), quote(&w.subject));
     if c.shared {
         format!("There now: {commit}, on {} in the copy of {who}.", w.branch)
     } else {

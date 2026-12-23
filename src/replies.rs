@@ -56,6 +56,15 @@ pub fn some(items: &[String], max: usize) -> String {
     format!("{} and {} more", items[..max].join(", "), items.len() - max)
 }
 
+/// "a, b, c and 4 more": never more than `max` of them, where `some` shows one more rather than
+/// count one.
+pub fn first<S: std::borrow::Borrow<str>>(items: &[S], max: usize, sep: &str) -> String {
+    if items.len() <= max {
+        return items.join(sep);
+    }
+    format!("{} and {} more", items[..max].join(sep), items.len() - max)
+}
+
 /// The first `max` lines, and a line that counts the rest.
 pub fn rows(lines: Vec<String>, max: usize) -> Vec<String> {
     let n = lines.len();

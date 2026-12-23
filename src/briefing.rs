@@ -153,9 +153,9 @@ impl<'a> Picture<'a> {
         let mut gone: Vec<&Agent> = s.agents.values().filter(|a| a.status == "ended" && a.last_seen >= since && self.is_other(&a.id) && me.is_none_or(|me| crate::company::beside(me, a))).collect();
         gone.sort_by_key(|a| Reverse(a.last_seen));
         let line = |a: &Agent| {
-            let files: Vec<String> = s.touches.iter().filter(|(_, by)| by.get(&a.id).is_some_and(|t| t.last_write >= since)).map(|(r, _)| crate::engine::short(r).to_string()).collect();
+            let files: Vec<&String> = crate::overlap::changed_since(s, &a.id, since).map(|(r, _)| r).collect();
             let on = a.branch.as_ref().map(|b| format!(" on {}", name(b, 100))).unwrap_or_default();
-            (!files.is_empty()).then(|| format!("- {}{on}, {}: changed {}", s.agent_label(&a.id), crate::handover::ago(self.now - a.last_seen), crate::reactor::few(&files)))
+            (!files.is_empty()).then(|| format!("- {}{on}, {}: changed {}", s.agent_label(&a.id), crate::handover::ago(self.now - a.last_seen), crate::reactor::few_files(files)))
         };
         let lines = rows(gone.into_iter().filter_map(line).collect(), 8);
         self.section("Finished in the last 2 hours", lines);

@@ -3,13 +3,16 @@
 //! to know, and State cannot guess. A few lines, never the log, and only of the agent's own project.
 
 use crate::engine::{short, Engine, OVERLAP_WINDOW};
+use crate::git::short_sha;
 use crate::groundwork::taken;
 use crate::handover::ago;
 use crate::index::{path_of, same_repo};
 use crate::model::{now_ms, Agent, Ms, State};
-use crate::overlap::{carries, folder, unsettled};
+use crate::overlap::{agent_branch, carries, folder, unsettled};
 use crate::reactor::changers_on;
 use crate::remains::how_to_see;
+use crate::replies::first;
+use crate::rpc::spoken;
 use crate::words::{name, quote_to};
 use std::cmp::Reverse;
 
@@ -22,16 +25,9 @@ pub fn look(engine: &Engine, me: &str, about: &str) -> String {
     let found = match &files[..] {
         [one] => Some(file(engine, me, one)),
         [] => None,
-        several => Some(format!("Several files are called that: {}. Ask for one by its path.", some(several.iter().map(|f| path_of(f).to_string()).collect()))),
+        several => Some(format!("Several files are called that: {}. Ask for one by its path.", first(&several.iter().map(|f| path_of(f)).collect::<Vec<_>>(), ROWS, ", "))),
     };
     found.or_else(|| agents(engine, me, about)).unwrap_or_else(|| words(engine, me, about))
-}
-
-/// Up to `ROWS` of the lines and how many more there are.
-fn some(mut lines: Vec<String>) -> String {
-    let more = lines.len().saturating_sub(ROWS);
-    lines.truncate(ROWS);
-    if more > 0 { format!("{} and {more} more", lines.join(", ")) } else { lines.join(", ") }
 }
 
 fn here(s: &State, me: &str, res: &str) -> bool {
@@ -68,7 +64,7 @@ fn file(engine: &Engine, me: &str, res: &str) -> String {
     engine.read(|s| {
         let now = now_ms();
         let mut out = vec![format!("{}:", path_of(res))];
-        let mine = folder(s, me, res).or_else(|| s.agents.get(me)?.worktree.as_ref());
+        let mine = folder(s, me, res);
         let mut by: Vec<(&String, Ms)> = s.touches.get(res).into_iter().flatten().filter(|(_, t)| t.writes > 0).map(|(a, t)| (a, t.last_write)).collect();
         by.sort_by_key(|(_, t)| Reverse(*t));
         for (a, at) in by.iter().take(ROWS) {
@@ -77,15 +73,15 @@ fn file(engine: &Engine, me: &str, res: &str) -> String {
         if by.is_empty() {
             out.push("- no agent changed it that State knows of.".into());
         }
-        let on: Vec<String> = changers_on(s, res, now - OVERLAP_WINDOW, now).into_iter().filter(|(a, _)| a != me && s.agents.get(a).is_some_and(|a| a.status != "ended")).map(|(a, how)| format!("{} ({how})", s.agent_label(&a))).collect();
-        out.push(if taken(s, res, now) && !on.is_empty() { format!("On it now: {}.", some(on)) } else { "Nobody else is on it now.".into() });
+        let on: Vec<String> = changers_on(s, res, now - OVERLAP_WINDOW, now).into_iter().filter(|(a, _)| a != me && s.session_open(a)).map(|(a, how)| format!("{} ({how})", s.agent_label(&a))).collect();
+        out.push(if on.is_empty() { "Nobody else is on it now.".into() } else { format!("On it now: {}.", first(&on, ROWS, ", ")) });
         // (first those somebody works on: of a file that many use, they are what the asker is after)
         let list = |d: std::collections::BTreeSet<crate::index::Dependent>| {
             let quiet = |r: &String| !s.touches.get(r).is_some_and(|by| by.values().any(|t| t.last_write >= now - OVERLAP_WINDOW)) && !taken(s, r, now);
             let mut all: Vec<(bool, String)> = d.into_iter().map(|d| (quiet(&d.resource), short(&d.resource).to_string())).collect();
             all.sort();
             all.dedup();
-            some(all.into_iter().map(|(_, f)| f).collect())
+            first(&all.into_iter().map(|(_, f)| f).collect::<Vec<_>>(), ROWS, ", ")
         };
         for (what, which) in [("Built on it", idx.dependents(res)), ("It builds on", idx.dependencies(res))] {
             if !which.is_empty() {
@@ -103,14 +99,14 @@ fn file(engine: &Engine, me: &str, res: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 fn change(s: &State, idx: &crate::index::Index, now: Ms, me: &str, mine: Option<&String>, a: &str, at: Ms, res: &str) -> String {
     let who = if a == me { "you".to_string() } else { s.agent_label(a) };
-    let gone = if s.agents.get(a).is_some_and(|a| a.status == "ended") { ", has finished" } else { "" };
+    let gone = if s.session_over(a) { ", has finished" } else { "" };
     let theirs = folder(s, a, res).and_then(|w| s.worktrees.get(w));
     let on = theirs.map(|w| format!(" on {}", name(&w.branch, 100))).unwrap_or_default();
     let version = |w: &str| idx.get(res, w).map(|f| &f.hash);
     let same = theirs.zip(mine).is_some_and(|(w, m)| w.path == *m || version(&w.path).is_some() && version(&w.path) == version(m));
-    let state = if unsettled(s, a, res, now) { ", not committed" } else if carries(s, a, res, now, false) { ", committed and not merged" } else { "" };
+    let uncommitted = unsettled(s, a, res, now);
+    let state = if uncommitted { ", not committed" } else if carries(s, a, res, now, false) { ", committed and not merged" } else { "" };
     let yours = if same { "; your copy has it".to_string() } else {
-        let uncommitted = unsettled(s, a, res, now);
         let show = theirs.and_then(|w| how_to_see(w, mine.and_then(|m| s.worktrees.get(m)), path_of(res), uncommitted));
         show.map(|c| format!("; see it: {c}")).unwrap_or_default()
     };
@@ -118,12 +114,12 @@ fn change(s: &State, idx: &crate::index::Index, now: Ms, me: &str, mine: Option<
 }
 
 fn agents(engine: &Engine, me: &str, about: &str) -> Option<String> {
-    let q = about.replace(['"', '\''], "").to_lowercase();
+    let q = spoken(about);
     engine.read(|s| {
         let now = now_ms();
-        let branch = |a: &Agent| a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).map(|w| w.branch.clone()).or_else(|| a.branch.clone()).unwrap_or_default();
+        let branch = |a: &Agent| agent_branch(s, &a.id).unwrap_or_default();
         let near = |a: &&Agent| s.agents.get(me).is_none_or(|m| crate::company::beside(m, a));
-        let fits = |a: &&Agent| a.id == q || branch(a).to_lowercase() == q || s.agent_label(&a.id).replace(['"', '\''], "").to_lowercase() == q;
+        let fits = |a: &&Agent| a.id == q || branch(a).to_lowercase() == q || spoken(&s.agent_label(&a.id)) == q;
         let part = |a: &&Agent| q.len() > 2 && (branch(a).to_lowercase().contains(&q) || s.agent_label(&a.id).to_lowercase().contains(&q));
         let all = || s.agents.values().filter(near);
         let mut found: Vec<&Agent> = all().filter(fits).collect();
@@ -141,12 +137,12 @@ fn agents(engine: &Engine, me: &str, about: &str) -> Option<String> {
             let mut files: Vec<(Ms, &String)> = s.touches.iter().filter_map(|(r, by)| by.get(&a.id).filter(|t| t.writes > 0).map(|t| (t.last_write, r))).collect();
             files.sort_by_key(|(t, _)| Reverse(*t));
             if !files.is_empty() {
-                out.push(format!("- changed {}", some(files.into_iter().map(|(_, r)| short(r).to_string()).collect())));
+                out.push(format!("- changed {}", first(&files.into_iter().map(|(_, r)| short(r)).collect::<Vec<_>>(), ROWS, ", ")));
             }
-            out.extend(s.commits.iter().filter(|c| c.agent.as_ref() == Some(&a.id)).take(3).map(|c| format!("- committed {} {}, {}", c.sha.get(..9).unwrap_or(&c.sha), quote_to(&c.subject, WORDS), ago(now - c.ts))));
+            out.extend(s.commits.iter().filter(|c| c.agent.as_ref() == Some(&a.id)).take(3).map(|c| format!("- committed {} {}, {}", short_sha(&c.sha), quote_to(&c.subject, WORDS), ago(now - c.ts))));
             let held: Vec<String> = s.claims.values().filter(|c| c.agent == a.id).map(|c| short(&c.resource).to_string()).collect();
             if !held.is_empty() {
-                out.push(format!("- holds {}", some(held)));
+                out.push(format!("- holds {}", first(&held, ROWS, ", ")));
             }
             out.join("\n")
         };
@@ -182,7 +178,7 @@ fn words(engine: &Engine, me: &str, about: &str) -> String {
         }
         for c in s.commits.iter().filter(|c| has(&[&c.subject, &c.files.join(" ")]) && repo.as_ref().is_none_or(|r| *r == c.repo)) {
             let by = c.agent.as_ref().map(|a| s.agent_label(a)).unwrap_or_else(|| name(&c.author, 60));
-            hits.push((c.ts, format!("commit {} {} by {by} on {}", c.sha.get(..9).unwrap_or(&c.sha), quote_to(&c.subject, WORDS), name(&c.branch, 100))));
+            hits.push((c.ts, format!("commit {} {} by {by} on {}", short_sha(&c.sha), quote_to(&c.subject, WORDS), name(&c.branch, 100))));
         }
         for (r, cc) in s.contract_changes.keys().filter(|r| here(s, me, r)).flat_map(|r| s.changes_of(r).map(move |cc| (r, cc))) {
             for l in cc.added.iter().map(|l| ("offers", l)).chain(cc.removed.iter().map(|l| ("lost", l))).filter(|(_, l)| has(&[l])) {

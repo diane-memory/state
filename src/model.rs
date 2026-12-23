@@ -639,6 +639,13 @@ pub struct Worktree {
     pub gone: bool,
 }
 
+impl Worktree {
+    /// Whether what is committed in one is there in the other, pushed or not.
+    pub fn one_store(&self, other: &Worktree) -> bool {
+        !self.store.is_empty() && self.store == other.store
+    }
+}
+
 fn none(n: &u32) -> bool {
     *n == 0
 }
@@ -892,7 +899,7 @@ pub fn serial(resource: &str) -> bool {
 }
 
 /// `STATE_LOCKS=all`: every lock keeps other writers out, code included.
-pub fn lock_all() -> bool {
+fn lock_all() -> bool {
     std::env::var("STATE_LOCKS").map(|v| v.eq_ignore_ascii_case("all")).unwrap_or(false)
 }
 
@@ -1345,6 +1352,16 @@ impl State {
             || self.touches.iter().any(|(r, by)| by.keys().any(|a| over.contains(a) && !kept.contains(&(a.clone(), r.clone()))))
     }
 
+    /// Whether State knows the agent and its session is not over (it may be quiet).
+    pub fn session_open(&self, agent: &str) -> bool {
+        self.agents.get(agent).is_some_and(|a| a.status != "ended")
+    }
+
+    /// Whether State knows the agent and its session is over.
+    pub fn session_over(&self, agent: &str) -> bool {
+        self.agents.get(agent).is_some_and(|a| a.status == "ended")
+    }
+
     pub fn active_agents(&self) -> impl Iterator<Item = &Agent> {
         self.agents.values().filter(|a| a.status != "ended")
     }
@@ -1425,7 +1442,7 @@ impl State {
         self.claims
             .values()
             .filter(|c| c.expires > now && lock_covers(&c.resource, res) && lock_binds(c, res) && !mine(&c.agent))
-            .filter(|c| crate::reactor::is_operator(&c.agent) || self.agents.get(&c.agent).map(|a| a.status != "ended").unwrap_or(false))
+            .filter(|c| crate::reactor::live(self, &c.agent))
             // a freeze first: it is never negotiable
             .min_by_key(|c| (!crate::reactor::is_operator(&c.agent), c.created))
     }

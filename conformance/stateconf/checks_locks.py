@@ -2,7 +2,7 @@
 import random
 import time
 
-from .core import Operator, Skip, base36, check, expect, now_ms, overlap, parallel, wait_for
+from .core import Operator, base36, check, expect, now_ms, overlap, parallel, wait_for
 
 
 def claims_on(srv, resources, waiters=True):

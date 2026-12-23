@@ -254,7 +254,7 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
 }
 
 /// How long a call waits for the daemon, which itself waits a little less for a cloud (edge.rs).
-pub const CALL_MS: u64 = 8_000;
+const CALL_MS: u64 = 8_000;
 
 /// The daemon, asked as the agent on the other end of a connection.
 struct Daemon<'a> {

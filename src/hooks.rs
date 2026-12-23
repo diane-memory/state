@@ -389,7 +389,7 @@ impl Step<'_> {
     /// The files this agent changed within the time two changes count as one work.
     fn changed_lately(&self) -> Vec<String> {
         let since = now_ms() - crate::engine::OVERLAP_WINDOW;
-        self.engine.read(|s| s.touches.iter().filter(|(_, by)| by.get(&self.agent).is_some_and(|t| t.last_write >= since)).map(|(r, _)| r.clone()).collect())
+        self.engine.read(|s| crate::overlap::changed_since(s, &self.agent, since).map(|(r, _)| r.clone()).collect())
     }
 
     /// News that goes out with this step: what is urgent, and what is about the files it works on.

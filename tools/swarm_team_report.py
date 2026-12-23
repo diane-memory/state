@@ -3,7 +3,6 @@ still passes its tests, how often pushes and rebases ran into each other, and wh
 was done twice."""
 import collections
 import json
-import os
 import sqlite3
 import subprocess
 import sys
@@ -68,7 +67,6 @@ else:
 status = {}
 claimed_by = collections.defaultdict(set)
 done_by = collections.Counter()
-grab_fail = 0
 for kind, actor, body in (db.execute("SELECT kind, actor, body FROM events ORDER BY seq") if db else []):
     b = json.loads(body)
     if kind == "task_created":

@@ -170,7 +170,7 @@ impl Hub {
     }
 
     /// The engine for a folder: the workspace its repository is shared with, or this machine.
-    pub fn for_cwd(&self, cwd: &str) -> Arc<Engine> {
+    fn for_cwd(&self, cwd: &str) -> Arc<Engine> {
         if self.spaces.is_empty() {
             return self.local.clone();
         }

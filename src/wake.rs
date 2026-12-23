@@ -128,7 +128,7 @@ fn command(kind: &str, session: &str, cwd: &str, git_dir: Option<&str>, text: St
 
 /// The agent's closing message from its run output: Codex prints it after "tokens used <n>",
 /// Claude's print mode outputs only the answer.
-pub fn final_report(out: &str) -> String {
+fn final_report(out: &str) -> String {
     let out = out.trim();
     let tail = match out.rfind("tokens used") {
         Some(i) => out[i..].splitn(3, '\n').nth(2).unwrap_or("").to_string(),
