@@ -585,3 +585,30 @@ fn a_schema_that_grows_long_keeps_its_fields() {
     let told = |name: &str, new: &str| news(name, &[("src/schema.ts", &table(39)), ("src/page.ts", page)], "src/page.ts", &[("src/schema.ts", new)]).len();
     assert_eq!((told("long-1", &table(45)), told("long-2", &table(45).replace("  id: text('id'),\n", ""))), (0, 1));
 }
+
+/// `ui/index.ts` hands on another file with the same names now: who imports them from there has them, as far
+/// as they are what they were.
+#[test]
+fn what_a_barrel_takes_from_another_file_did_not_go() {
+    let (card, pill) = ("export function Card(title: string) {}\n", "export function Pill(name: string) {}\n");
+    let told = |name: &str, kit: &str, page: &str| {
+        let files = [("ui/index.ts", "export * from './old';\n"), ("ui/old.ts", &format!("{card}{pill}")), ("ui/kit.ts", kit), ("src/page.ts", page)];
+        // (on another branch, where the barrel is as it was)
+        let f = project(name, &files);
+        for (rel, text) in &files {
+            put(&f.u, rel, text);
+        }
+        commit(&f.u);
+        hook(&f.engine, "claude", "mate", &f.u, json!({"hook_event_name": "SessionStart"}));
+        write(&f, "mate", &f.u, "src/page.ts", &format!("{page}\n"));
+        for (rel, text) in [("ui/index.ts", "export * from './kit';\n"), ("ui/old.ts", "")] {
+            write(&f, "author", &f.a, rel, text);
+        }
+        asked(&f, "mate")
+    };
+    let page = "import { Card } from '../ui';\nCard('a');\n";
+    assert_eq!(told("barrel-1", &format!("{card}{pill}"), page), Vec::<String>::new());
+    assert_ne!(told("barrel-2", &format!("{}{pill}", card.replace("string", "string, size: number")), page).len(), 0, "it takes more now");
+    assert_ne!(told("barrel-3", pill, page).len(), 0, "it is gone");
+    assert_ne!(told("barrel-4", card, "import { Card } from '../ui/old';\nCard('a');\n").len(), 0, "it is not where it is imported from");
+}

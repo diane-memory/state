@@ -380,7 +380,17 @@ fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: 
         return crate::contracts::of_type_between(asks, now, &between.iter().flat_map(|f| &f.exports).collect::<Vec<_>>(), &|n| f.has(n) && !taken(n));
     }
     let Some(f) = file else { return asks };
-    let asks = idx.without_replaced(res, f, asks, now);
+    let mut asks = idx.without_replaced(res, f, asks, now);
+    // (a barrel has it from another file now: there it asks what differs)
+    let elsewhere = |n: &str| idx.from_elsewhere(res, f, n, cc.worktree.as_deref()?).map(|new| {
+        let old: Vec<String> = cc.removed.iter().filter(|l| crate::analyze::exported_name(l) == Some(n)).cloned().collect();
+        let (gone, come): (Vec<_>, Vec<_>) = (old.iter().filter(|l| !new.contains(l)).cloned().collect(), new.iter().filter(|l| !old.contains(l)).cloned().collect());
+        !gone.is_empty() && !crate::contracts::asks(&gone, &come, &new).is_empty()
+    });
+    asks.retain(|a| match &a.what {
+        crate::contracts::What::Drop(n) if a.exports => elsewhere(n) != Some(false),
+        _ => true,
+    });
     let imports = via.starts_with("imports") || f.imports.iter().any(|i| res.split_once('/').is_some_and(|(_, p)| p == i));
     let by_route = via.strip_prefix(SPEAKS).and_then(|v| v.rsplit_once(" of "));
     if by_route.is_some() || via.starts_with("calls ") && !imports {

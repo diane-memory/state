@@ -514,6 +514,27 @@ impl Index {
         said.then_some(false)
     }
 
+    /// The lines that say what the export `name` of `res` is now, in the worktree `wt`, for `file`, which takes it
+    /// from another file that handed it on and has it from elsewhere now. None: it takes it from `res`, or it is
+    /// nowhere.
+    pub fn from_elsewhere(&self, res: &str, file: &FileInfo, name: &str, wt: &str) -> Option<Vec<String>> {
+        let repo = repo_of(res);
+        let offered = self.offered(res, [name.to_string()].into());
+        let mut out = Vec::new();
+        for (p, names) in &file.uses {
+            if !offered.get(&file_res(repo, p)).is_some_and(|there| names.iter().any(|n| there.contains(n))) {
+                continue;
+            }
+            let from = self.sources(repo, p, [name.to_string()].into(), Some(wt));
+            let mut lines = from.iter().filter(|(f, _)| *f != path_of(res)).filter_map(|(f, names)| Some((self.get(&file_res(repo, f), wt)?, names))).flat_map(|(f, names)| f.exports.iter().filter(move |l| exported_name(l) == Some(name) && names.contains(name))).peekable();
+            if p == path_of(res) || lines.peek().is_none() {
+                return None;
+            }
+            out.extend(lines.cloned());
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
     /// Whether `file` takes a name from `res`, or from a file that hands it on, that nobody offers there any
     /// more in the worktree `wt`: it came through an `export * from` that is gone. None: it takes any name.
     pub fn misses(&self, res: &str, file: &FileInfo, wt: &str) -> Option<bool> {
