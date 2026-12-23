@@ -308,3 +308,13 @@ fn a_required_field_of_a_schema_is_asked_of_who_writes_the_record() {
     let told = |name: &str, new: String| news(name, &[("src/user.ts", &zod("")), ("src/use.ts", "import { save, type User } from './user';\nconst u: User = { name: 'a' };\nsave(u);\n")], "src/use.ts", &[("src/user.ts", &new)]).len();
     assert_eq!((told("zod-1", zod(", org: z.string()")), told("zod-2", zod(", org: z.string().optional()"))), (1, 0), "required, optional");
 }
+
+#[test]
+fn a_vue_component_offers_its_props() {
+    let setup = |props: &str| format!("<script setup lang=\"ts\">\ndefineProps<{{ {props} }}>()\n</script>\n<template><b>x</b></template>\n");
+    let options = |prop: &str| format!("<script>\nexport default {{ props: {{ {prop}: String }} }}\n</script>\n");
+    let page = "<script setup lang=\"ts\">\nimport Card from './Card.vue'\n</script>\n<template><Card title=\"x\" /></template>\n";
+    let told = |name: &str, old: String, new: String| news(name, &[("src/Card.vue", &old), ("src/Page.vue", page)], "src/Page.vue", &[("src/Card.vue", &new)]).len();
+    let got = [told("vue-1", setup("title: string"), setup("title: string; user: string")), told("vue-2", setup("title: string"), setup("heading: string")), told("vue-3", options("title"), options("heading"))];
+    assert_eq!(got, [1, 1, 1], "a required prop, a renamed one, a renamed one in the options");
+}
