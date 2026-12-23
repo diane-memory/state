@@ -113,3 +113,28 @@ fn a_withheld_api_stays_on_its_machine() {
     until("the index to arrive", || api().len() > 4);
     assert!(!api().contains("ofAcme"), "the cloud has the signature: {}", api());
 }
+
+/// Without the operator key a program on a connected machine speaks for this machine's agents. The
+/// machine's own token is an operator's, and does not make it the voice of another machine's agent.
+#[test]
+fn without_the_key_nobody_speaks_for_another_machines_agent() {
+    let ((cloud, cport), (home, port)) = (folder("voice-cloud"), folder("voice"));
+    state(&cloud, cport, &["cloud", "init", "team"]).output().unwrap();
+    let token = |name: &str, role: &str| String::from_utf8(state(&cloud, cport, &["cloud", "token", "team", name, role]).output().unwrap().stdout).unwrap().trim().to_string();
+    let (laptop, ci) = (token("laptop", "operator"), token("ci", "agent"));
+    let _server = serve(&cloud, cport, &["serve", "--cloud"]);
+    let ws = format!("http://127.0.0.1:{cport}/w/team");
+    post(&format!("{ws}/v1/hook/claude"), &ci, json!({"hook_event_name": "SessionStart", "session_id": "s-ci", "cwd": "/work/shop"}));
+    let me: Value = serde_json::from_str(&post(&format!("{ws}/v1/rpc"), &ci, json!({"method": "agents.list"}))).unwrap();
+    let me = me["result"][0]["id"].as_str().unwrap().to_string();
+    let granted = post(&format!("{ws}/v1/rpc"), &ci, json!({"method": "claim.acquire", "params": {"agent": me, "resources": ["db:orders"]}}));
+    assert!(granted.contains("\"granted\":true"), "{granted}");
+    let _daemon = serve(&home, port, &["serve", "--upstream", &ws, "--token", &laptop]);
+    let local = |body: Value| match ureq::post(&format!("http://127.0.0.1:{port}/v1/rpc")).set("X-State", "1").send_json(body) {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r.into_string().unwrap(),
+        Err(e) => panic!("{e}"),
+    };
+    until("the link to be up", || local(json!({"method": "agents.list"})).contains(&me));
+    let said = local(json!({"method": "claim.release", "params": {"agent": me, "resources": ["db:orders"]}}));
+    assert!(!said.contains("\"released\":1"), "a program on the laptop, without the key, gave back the lock of {me}, which works for ci: {said}");
+}
