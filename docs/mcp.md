@@ -55,7 +55,7 @@ Send a message to another agent, or to all of them. It is shown as coming from y
 
 ### `state_intend`
 
-Say what you are about to do and what it will change, so other agents can avoid it or adapt, and so that you hear what they do to it. It need not be a file: any id you agree on works, e.g. exp:ph-scan or topic:pricing.
+Say what you are about to do and what it will change, so other agents can avoid it or adapt, and so that you hear what they do to it and which code of theirs uses it. It need not be a file: any id you agree on works, e.g. exp:ph-scan or topic:pricing.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
