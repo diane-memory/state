@@ -753,8 +753,13 @@ fn released(s: &State, now: Ms, id: &str, by: &str, reason: &str, out: &mut Vec<
         }
     }
     let owner = s.agent_label(&c.agent);
-    for w in c.waiters.keys() {
-        if !s.same_family(w, &c.agent) && live(s, w) && s.blocking_claim(w, &c.resource, now).is_none() {
+    for w in c.waiters.keys().filter(|w| !s.same_family(w, &c.agent) && live(s, w)) {
+        if let Some(b) = s.blocking_claim(w, &c.resource, now) {
+            // (it was told that it hears when it can have it: it waits for the lock that is still there)
+            if !b.waiters.contains_key(w) {
+                out.push(Body::ClaimBlocked { agent: w.clone(), claim: b.id.clone(), resource: c.resource.clone() });
+            }
+        } else {
             out.push(notify(w, "lock_free", "info", format!("{what} is free now ({owner} no longer holds it). Claim it before editing."), vec![c.resource.clone()], format!("free:{id}:{w}")));
         }
     }

@@ -2369,3 +2369,20 @@ fn a_lock_problem_that_is_over_is_no_news_for_the_human() {
     let all = e.read(|s| s.notifications.values().map(|n| format!("{} {} acked={} {}", n.agent, n.kind, n.acked, n.text)).collect::<Vec<_>>());
     assert!(to_human.is_empty(), "{all:#?}");
 }
+
+/// "You will be told when it frees" holds also when a freeze was set over the lock meanwhile: who
+/// waits hears when the last of them is gone.
+#[test]
+fn who_waits_for_a_lock_that_is_frozen_meanwhile_hears_when_it_is_free() {
+    let f = fixture("frozen-over");
+    let e = &f.engine;
+    let codex = crate::sessions::agent_id("codex", "s-codex");
+    let claim = |kind: &str, cwd: &str| crate::rpc::call(e, "claim.acquire", &json!({"kind": kind, "cwd": cwd, "resources": ["db:test"]})).unwrap()["granted"].clone();
+    assert_eq!((claim("claude", &f.a), claim("codex", &f.u)), (json!(true), json!(false)));
+    let frozen = crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "resources": ["db:test"], "reason": "maintenance"})).unwrap();
+    let free = || e.read(|s| s.pending_for(&codex).iter().filter(|n| n.kind == "lock_free").count());
+    crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    assert_eq!(free(), 0, "it is frozen still");
+    crate::rpc::call(e, "claim.release", &json!({"kind": "human", "ids": frozen["claims"], "others": true, "reason": "over"})).unwrap();
+    assert_eq!(free(), 1);
+}

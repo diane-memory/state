@@ -260,7 +260,8 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   `waiters` and, if it is a lease that still lives, expires no later. Claims of other members of its family stay beside it.
 - **[LOCK-5]** When a claim is refused, the server appends `claim_blocked {agent, claim, resource}`
   for each blocking claim (unless the call carries `retry`), so the holder is told someone waits
-  and the waiter is told when it frees.
+  and the waiter is told when it frees. If another claim keeps the waiter out by then (a freeze
+  set over it), it waits for that one: `claim_blocked` is appended for it.
 - **[LOCK-6]** An agent's edit of a resource is refused (hook `PreToolUse`, section 9.3) while a
   live exclusive claim of another family binds it, held by an operator identity or by an agent
   that is known and not ended (LOCK-11 makes these every holder in the table). A server
