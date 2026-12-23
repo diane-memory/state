@@ -142,3 +142,16 @@ fn a_branch_without_a_known_base_is_not_called_safe() {
     let said = call(&f, "branch.report", json!({"kind": "human", "branch": "feature"}))["text"].as_str().unwrap().to_string();
     assert!(!said.contains("looks safe to merge"), "it collides with production on price.ts, yet: {said}");
 }
+
+/// What the assistant passes on, and the activity list, say why: the CLI's own words are in the log.
+#[test]
+fn a_wake_up_that_failed_says_why() {
+    let f = fixture("wake-why");
+    let codex = session(&f, "s-codex");
+    crate::feed::take(&f.engine, "seat:/desk", crate::feed::Mode::All, None, true);
+    // (as `wake::wake` records it: `text` is what the CLI said, `detail` how it was started)
+    f.engine.commit(&codex, None, vec![crate::model::Body::Wake { agent: codex.clone(), by: "human".into(), text: "API Error: 401 invalid api key".into(), phase: "failed".into(), detail: "started a new session".into() }]).unwrap();
+    let news = crate::feed::take(&f.engine, "seat:/desk", crate::feed::Mode::All, None, true).unwrap()["text"].as_str().unwrap().to_string();
+    let line = news.lines().find(|l| l.contains("failed")).unwrap().to_string();
+    assert!(line.contains("401"), "the human hears: {line}");
+}
