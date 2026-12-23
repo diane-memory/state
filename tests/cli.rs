@@ -652,3 +652,23 @@ fn up_after_a_move_of_the_program_leaves_no_dead_mcp_server() {
         assert!(told || asked.contains(&format!("{cli} {args}")), "{cli} keeps a server at /gone/state, and nothing is said:\n{out}\n{status}");
     }
 }
+
+/// 0.1.0's daemon names no protocol in its health answer; `state up` after an upgrade meets it, and
+/// knows it for State's.
+#[test]
+fn up_replaces_a_daemon_of_the_first_release() {
+    let h = Home::new("first-release");
+    let l = std::net::TcpListener::bind(("127.0.0.1", h.port)).unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut s in l.incoming().flatten() {
+            let _ = s.read(&mut [0; 1024]);
+            let body = r#"{"ok":true,"version":0,"workspaces":0}"#;
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let (_, out, err) = h.run(&["up", "--no-service"]);
+    assert!(!err.contains("Another program answers"), "{out}{err}");
+    let (_, out, _) = h.run(&["status"]);
+    assert!(!out.contains("another program answers there"), "{out}");
+}
