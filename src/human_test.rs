@@ -75,3 +75,17 @@ fn a_command_on_a_folder_is_one_on_the_frozen_file_in_it() {
     ].into_iter().filter(|c| !sh(c)).collect();
     assert!(through.is_empty(), "went through with the files frozen: {through:#?}");
 }
+
+/// `state_tell` to "human" is for a question only the human can answer. Whoever then asks "what needs
+/// me?" must see it, on the dashboard or through an assistant that looks for the first time.
+#[test]
+fn a_question_to_the_human_needs_the_human() {
+    let f = fixture("ask-human");
+    call(&f, "note.send", json!({"agent": session(&f, "s-codex"), "to": "human", "text": "Are totals in cents or in decimals?"}));
+    let boss = |v: Value| hook(&f.engine, "claude", "s-boss", &f.a, v);
+    boss(json!({"hook_event_name": "SessionStart"}));
+    let asked = call(&f, "attention", json!({"kind": "human", "format": "text"}))["text"].as_str().unwrap().to_string();
+    let after = boss(json!({"hook_event_name": "PostToolUse", "tool_name": "mcp__state-operator__state_attention", "tool_input": {}}));
+    let next = boss(json!({"hook_event_name": "UserPromptSubmit", "prompt": "Did any of the agents ask me something today?"}));
+    assert!([&asked, &after, &next].iter().any(|t| t.contains("cents or in decimals")), "asked what needs them: {asked:?}; then {after:?}; then {next:?}");
+}
