@@ -76,6 +76,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `under.rs` | what a pull, a merge or a checkout replaced under the other sessions of a shared folder |
 | `overlap.rs` | several agents changing one file: whose copy still has an open change, and what that means in one folder, on one branch, on several |
 | `remains.rs` | what a finished session left changed in a file, for whoever is about to change it |
+| `look.rs` | what an agent sees when it looks at one thing by itself: a file, an agent, a branch, or words |
 | `groundwork.rs` | a file that an agent builds on has a newer version, committed on a neighbour's branch |
 | `broken.rs` | which commit does not build or pass its tests, from runs in folders with nothing uncommitted: who is told, who is on it, where it passed again |
 | `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |

@@ -189,6 +189,9 @@ impl<'a> Picture<'a> {
         if n > shown {
             lines.push(format!("- … and {} more agents ({})", n - shown, if self.rows < OVERVIEW_ROWS { "state_overview lists more" } else { "the dashboard lists them all" }));
         }
+        if n > 0 && self.rows < OVERVIEW_ROWS {
+            lines.push("- (who changed a file and is on it now, what one of them does or did → state_overview with about)".into());
+        }
         self.section(&format!("Agents ({n})"), lines);
     }
 

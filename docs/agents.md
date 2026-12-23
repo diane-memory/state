@@ -117,6 +117,8 @@ What a finished session left counts without it. When an agent says that it will 
 
 A file you build on may be done next door before you know: an agent read `utils.py` in its own copy, still half empty, and writes code that imports it, while a neighbour has committed the finished one on another branch. Its API is what it was, so there is no change of it to tell. When the agent next works on one of the two files it hears once that there is a newer version, whose, on which branch, and the command that shows it (`git show their-branch:utils.py`). A commit and a call of any `state_*` tool count as work on all it changed, so the news does not stay behind when they are its last steps. When the neighbour's session ends, those who build on what it committed hear that too, once, and whether anybody is on these files now; `state_overview` lists who finished in the last two hours and what they changed.
 
+An agent can also look for itself. `state_overview` with `about` shows one thing in a few lines: a file (who changed it and whether they are still there, where the newest version is and the command that shows it, who is on it now, what builds on it, decisions and notes about it), an agent or a branch (what it does or did), or the decisions, notes, tasks, commits and API changes with some words. It shows the agent's own project only, and never the raw log.
+
 ### Any MCP reply
 
 An agent without hooks sees news this way, as long as it calls a `state_*` tool: the reply ends with what changed since its last one. An agent with hooks gets there what any other step would bring.

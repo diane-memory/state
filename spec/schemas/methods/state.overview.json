@@ -15,6 +15,9 @@
     },
     "cwd": {
      "type": "string"
+    },
+    "about": {
+     "type": "string"
     }
    }
   },

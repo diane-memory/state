@@ -611,6 +611,9 @@ pub(crate) fn pending_text(engine: &Engine, agent: &str) -> Vec<String> {
 fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
     crate::sessions::alive(engine, &agent);
+    if let Some(about) = ps(p, "about").filter(|a| !a.trim().is_empty()) {
+        return Ok(json!({"text": crate::look::look(engine, &agent, about), "version": engine.durable_seq()}));
+    }
     // reading must not consume anyone's messages
     let text = crate::briefing::briefing_sized(engine, &agent, crate::briefing::OVERVIEW_ROWS, 16_000);
     // the first line tells a new session how to work with State; whoever asks has read it

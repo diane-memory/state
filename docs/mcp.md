@@ -29,9 +29,11 @@ What was done in a period, per agent, in a few lines: files changed, public API 
 
 ### `state_overview`
 
-The workspace as it concerns you: who else is working here and on what, what is claimed, open tasks, conflicts, active decisions and key knowledge.
+The workspace as it concerns you: who else is working here and on what, what is claimed, open tasks, conflicts, active decisions and key knowledge. With about, one thing of it: who changed a file, where its newest version is, whether anybody is on it now and what builds on it; or what an agent does or did.
 
-No parameters.
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `about` | string |  | a file, an agent, a branch, or words to look for |
 
 ### `state_report`
 

@@ -699,6 +699,59 @@ fn whoever_builds_on_a_neighbour_hears_that_it_has_finished() {
     assert!(said.contains(BUILDS) && said.contains("Its session is over") && !said.contains("has finished"), "{said}");
 }
 
+/// An agent looks at one thing by itself: State cannot guess all it wants to know.
+#[test]
+fn an_agent_can_look_at_a_file_an_agent_a_branch_or_words() {
+    let s = neighbours("look");
+    let look = |sid: &str, about: &str| crate::rpc::call(&s.engine, "state.overview", &json!({"agent": crate::sessions::agent_id("codex", sid), "about": about})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(look("ben", "list").contains("no agent changed it that State knows of.\nNobody else is on it now.\nBuilt on it: src/app.js."), "{}", look("ben", "list"));
+    crate::rpc::call(&s.engine, "intent.set", &json!({"agent": crate::sessions::agent_id("codex", "ana"), "text": "keep the list sorted", "resources": ["src/list.js"]})).unwrap();
+    s.edit("ana", "w1", "src/list.js", "// ana");
+    s.scan("w1");
+    let said = look("ben", "src/list.js");
+    assert!(said.starts_with("src/list.js:\n- changed by codex · w1 on w1, just now, not committed; see it: `git -C ") && said.contains("On it now: codex · w1 (edits)."), "{said}");
+    s.sh("ana", "w1", "git commit -qam 'Sort the list'");
+    s.scan("w1");
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    // who made it, where it is, that nobody will change it, and what stands on it; by any of its names
+    for called in ["src/list.js", "list.js", "list"] {
+        let said = look("ben", called);
+        assert!(said.contains("changed by codex · w1 on w1, just now, has finished, committed and not merged; see it: `git show w1:src/list.js`"), "{said}");
+        assert!(said.contains("Nobody else is on it now.") && said.contains("Built on it: src/app.js."), "{said}");
+    }
+    for called in ["w1", "codex · w1"] {
+        let said = look("ben", called);
+        assert!(said.starts_with("codex · w1 on w1: finished just now.") && said.contains("- worked on \"keep the list sorted\"") && said.contains("- changed src/list.js") && said.contains("\"Sort the list\""), "{said}");
+    }
+    crate::rpc::call(&s.engine, "decision.record", &json!({"agent": crate::sessions::agent_id("codex", "ben"), "title": "Prices are in cents", "rationale": "no rounding", "scope": ["src/app.js"]})).unwrap();
+    assert!(look("ben", "sort list").contains("commit ") && look("ben", "prices cents").contains("\"Prices are in cents\"") && look("ben", "app.js").contains("\"Prices are in cents\""), "{}", look("ben", "prices cents"));
+    assert!(look("ben", "nonsense").starts_with("Nothing here goes by \"nonsense\""));
+    // it is a look: nothing is marked as read, and it is short
+    assert!(look("ben", "src/list.js").len() < 600, "{}", look("ben", "src/list.js").len());
+}
+
+/// Another project in the same workspace is none of its business.
+#[test]
+fn an_agent_looks_at_its_own_project_only() {
+    let (s, other) = (shop("look-here"), crate::scratch::dir("look-there"));
+    let there = std::fs::canonicalize(&other).unwrap().to_string_lossy().to_string();
+    std::fs::write(other.join("secret.js"), "export const secret = 1;\n").unwrap();
+    for a in [&["init", "-q", "-b", "main"][..], &["add", "."], &["commit", "-qm", "plan the merger"]] {
+        git(&there, a);
+    }
+    s.start("ben", "w2");
+    s.scan("w2");
+    crate::hooks::handle(&s.engine, "codex", json!({"hook_event_name": "SessionStart", "session_id": "eve", "cwd": there}).to_string().as_bytes());
+    crate::scan::TestScanner::new().scan(&s.engine, &there);
+    let eve = crate::sessions::agent_id("codex", "eve");
+    crate::rpc::call(&s.engine, "decision.record", &json!({"agent": eve, "title": "The merger is secret", "rationale": "x"})).unwrap();
+    let name = s.engine.read(|st| st.agent_label(&eve));
+    let look = |about: &str| crate::rpc::call(&s.engine, "state.overview", &json!({"agent": crate::sessions::agent_id("codex", "ben"), "about": about})).unwrap()["text"].as_str().unwrap().to_string();
+    for about in ["secret.js", "secret", "merger", &name, &eve] {
+        assert!(look(about).starts_with("Nothing here goes by"), "{about}: {}", look(about));
+    }
+}
+
 /// Agents that split the work by branches call each other by these, also when one is gone.
 #[test]
 fn a_message_finds_an_agent_by_its_branch() {
