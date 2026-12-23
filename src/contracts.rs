@@ -86,7 +86,22 @@ fn parse(line: &str) -> Line<'_> {
     }
     let whole = l == "module.exports" || l.starts_with("module.exports =");
     l = l.strip_prefix("module.exports.").or_else(|| l.strip_prefix("exports.")).unwrap_or(l);
-    let (name, rest) = named(l);
+    let (name, mut rest) = named(l);
+    let variable = |k: &str| matches!(k, "const" | "let" | "var");
+    if let Some(value) = rest.strip_prefix(" = ").filter(|_| kind.last().is_some_and(|k| variable(k)) || owner.is_some_and(|(k, _)| k == "class" || variable(k))) {
+        // `const f = async (a) => …` is `async function f(a)`, and in a class a method
+        let (is_async, function) = value.strip_prefix("async ").map_or((false, value), |f| (true, f));
+        if function.starts_with(['(', '<']) {
+            let of_its_own = owner.is_none().then(|| kind.pop()).is_some();
+            kind.extend(is_async.then_some("async").into_iter().chain(of_its_own.then_some("function")));
+            rest = function;
+        }
+    } else if kind.last() == Some(&"type") && rest.starts_with(" = {") && bracket(rest, '{').is_some_and(|(_, _, tail)| tail.is_empty()) {
+        // `type L = { … }` is `interface L { … }`
+        kind.pop();
+        kind.push("interface");
+        rest = &rest[2..];
+    }
     let unnamed = whole || name.is_empty() || name == "default" || kind.contains(&"default") || line.starts_with("api#");
     let record = line.starts_with("class ") && rest.starts_with(':');
     Line { owner, kind, name, rest, unnamed, inner, record }
@@ -125,11 +140,12 @@ impl Line<'_> {
     }
 
     /// Whether the words before the name promise all that those of `old` did: the same words, but
-    /// that `pub(crate)` became `pub`, or `abstract` went.
+    /// that `pub(crate)` became `pub`, `abstract` went, or a function of Rust is `const` now.
     fn as_open_as(&self, old: &Line) -> bool {
         let public = self.kind.contains(&"pub");
         let promised = |k: &&&str| self.kind.contains(*k) || !matches!(**k, "abstract" | "@abstractmethod");
-        old.kind.iter().filter(promised).map(|k| if public && k.starts_with("pub") { "pub" } else { k }).eq(self.kind.iter().copied())
+        let more = |k: &str| k == "const" && self.kind.contains(&"fn") && !old.kind.contains(&"const");
+        old.kind.iter().filter(promised).map(|k| if public && k.starts_with("pub") { "pub" } else { k }).eq(self.kind.iter().copied().filter(|k| !more(k)))
     }
 }
 
@@ -219,14 +235,41 @@ fn pieces(mut s: &str) -> Vec<&str> {
     out
 }
 
+/// A Python type as it is written since 3.10: `Optional[X]` → `X | None`, `typing.List[X]` → `list[X]`.
+fn modern(ty: &str) -> String {
+    let mut s = ty.replace("typing.", "");
+    let mut at = 0;
+    while let Some(i) = s[at..].find('[').map(|i| at + i) {
+        let from = s[..i].rfind(|c| !word(c) && c != '.').map_or(0, |b| b + s[b..].chars().next().map_or(1, char::len_utf8));
+        let inner = bracket(&s[i..], '[').map(|(_, inner, _)| inner);
+        let new = match (&s[from..i], inner) {
+            (w @ ("List" | "Dict" | "Set" | "Tuple" | "FrozenSet" | "Type"), _) => Some((i, w.to_lowercase())),
+            ("Optional", Some(x)) => Some((i + x.len() + 2, format!("{x} | None"))),
+            ("Union", Some(x)) => Some((i + x.len() + 2, split(x, &[',']).join(" | "))),
+            _ => None,
+        };
+        match new {
+            Some((to, new)) => {
+                s.replace_range(from..to, &new);
+                at = from;
+            }
+            None => at = i + 1,
+        }
+    }
+    s
+}
+
 /// Whether two types are written the same, or one with the path in front of a name that the other
 /// has imported: `serde_json::Value`, `Value`. (Of `Error` and `Result` every other module has its own.
 /// And a dot says less: `time.Duration` and `Duration` are two types in Go, `React.MouseEvent` and
 /// `MouseEvent` in TypeScript, `'user.created'` and `'created'` two texts.)
 fn same_type(old: &str, new: &str) -> bool {
     let longer = |a: &str, b: &str| a.strip_suffix(b).is_some_and(|path| path.ends_with("::")) && !matches!(b, "Error" | "Result");
+    if old == new || old.contains('[') && modern(old) == modern(new) {
+        return true;
+    }
     let (o, n) = (pieces(old), pieces(new));
-    old == new || o.len() == n.len() && o.iter().zip(&n).all(|(o, n)| o == n || longer(o, n) || longer(n, o))
+    o.len() == n.len() && o.iter().zip(&n).all(|(o, n)| o == n || longer(o, n) || longer(n, o))
 }
 
 /// Whether what fitted the type `old` fits `new`: the same, or a shape that gained optional fields.
@@ -265,18 +308,55 @@ fn arity(params: &[&str]) -> What {
     What::Call(given.iter().filter(|p| !p.optional).count(), if open { usize::MAX } else { given.len() })
 }
 
+/// The parameters of a Go function as `name: type`: of `a, b string` each has the type, and one
+/// without a name is its type.
+fn go_parameters(params: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut last = "";
+    for p in params.iter().rev() {
+        let (name, ty) = p.split_once(' ').unwrap_or(if last.is_empty() { ("_", *p) } else { (*p, last) });
+        last = if p.contains(' ') { ty } else { last };
+        out.push(format!("{}{name}: {ty}", if ty.starts_with("...") { "..." } else { "" }));
+    }
+    out.reverse();
+    out
+}
+
+/// What stands around the parameters of a Rust function without the bounds of its type parameters,
+/// and those bounds, which it may have here or there: `<T: Clone>`, `where T: Clone`.
+fn bounds<'a>(before: &'a str, after: &'a str) -> (Vec<&'a str>, &'a str, BTreeSet<(&'a str, &'a str)>) {
+    let (after, last) = after.split_once(" where ").unwrap_or((after, ""));
+    let given = split(before.strip_prefix('<').and_then(|b| b.strip_suffix('>')).unwrap_or(before), &[',']);
+    let of = |p: &&'a str| p.split_once(": ").map(|(t, b)| split(b, &['+']).into_iter().map(move |b| (t, b)));
+    let all = given.iter().filter_map(of).flatten().chain(split(last, &[',']).iter().filter_map(of).flatten()).collect();
+    (given.iter().map(|p| p.split(": ").next().unwrap_or(p)).collect(), after, all)
+}
+
 /// What a changed parameter list asks of a call: nothing, or something.
 fn call(old: &Line, new: &Line) -> Option<What> {
     let (Some((b0, p0, a0)), Some((b1, p1, a1))) = (bracket(old.rest, '('), bracket(new.rest, '(')) else { return Some(What::Fit) };
     let has = |k: &str| old.kind.contains(&k);
+    let ((t0, a0, w0), (t1, a1, w1)) = if has("fn") { (bounds(b0, a0), bounds(b1, a1)) } else { ((vec![b0], a0, BTreeSet::new()), (vec![b1], a1, BTreeSet::new())) };
     // a return type written down where there was none, or left to be inferred, changes nothing
-    if b0 != b1 || !same_type(a0, a1) && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
+    if t0 != t1 || !w1.is_subset(&w0) || !same_type(a0, a1) && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
         return Some(What::Fit);
     }
     let (mut before, mut after) = (split(p0, &[',']), split(p1, &[',']));
+    let go = has("func").then(|| (go_parameters(&before), go_parameters(&after)));
+    if let Some((o, n)) = &go {
+        (before, after) = (o.iter().map(String::as_str).collect(), n.iter().map(String::as_str).collect());
+    }
     if before.last().is_some_and(|l| l.starts_with("**")) && before.last() == after.last() {
         before.pop();
         after.pop();
+    }
+    // after `*` a caller gives the names: their order says nothing
+    let star = |of: &[&str]| of.iter().position(|p| p.starts_with('*')).filter(|_| has("def"));
+    if let (Some(i), Some(j)) = (star(&before), star(&after)) {
+        let place = |p: &&str| before[i..].iter().position(|o| part(o).name == part(p).name).unwrap_or(usize::MAX);
+        let mut named = after.split_off(j);
+        named.sort_by_key(place);
+        after.append(&mut named);
     }
     let there = |of: &[&str], name: &str| of.iter().any(|p| part(p).name == name);
     let fits = |o: &&str, n: &&str| {
@@ -284,7 +364,9 @@ fn call(old: &Line, new: &Line) -> Option<What> {
         // the name of a parameter matters where callers may give it, where it says all there is, and
         // where it now stands at another place
         let renamed = !has("def") && !o.ty.is_empty() && !there(&after, o.name) && !there(&before, n.name);
-        let same = o.name == n.name || renamed || same_keys(o.name, n.name);
+        // (which keys a function takes out of a parameter with a type is its own affair)
+        let taken = [&o, &n].iter().all(|p| p.name.starts_with('{') && !p.ty.is_empty());
+        let same = o.name == n.name || renamed || taken || same_keys(o.name, n.name);
         same && (o.ty.is_empty() || n.ty.is_empty() || widened(o.ty, n.ty)) && (n.optional || !o.optional)
     };
     if !before.iter().zip(&after).all(|(o, n)| fits(o, n)) {
