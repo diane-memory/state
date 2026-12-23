@@ -439,7 +439,7 @@ impl Index {
 
     /// Whether what this line of the surface of `res` said is where it was for whoever uses it, though
     /// the worktree `wt` has another surface there: `res` hands it on, another file of its Go package has
-    /// it, another file serves the route, or the file that took its place (`user.ts`, now
+    /// it, the method of a Rust type is in another file (nobody imports a method), another file serves the route, or the file that took its place (`user.ts`, now
     /// `user/index.ts`) has it.
     pub fn still_there(&self, res: &str, wt: &str, line: &str) -> bool {
         let has = |r: &str, line: &str| r != res && self.get(r, wt).is_some_and(|f| f.exports.contains(line));
@@ -447,7 +447,13 @@ impl Index {
             return self.served_elsewhere(res, wt, line, path);
         }
         let package = package_of(path_of(res)).map(|p| file_res(repo_of(res), &p));
+        // (the other file, as this one, declares the type or imports the file that does)
+        let method = || {
+            let types = self.any_version(res).flat_map(|f| &f.imports).map(|i| file_res(repo_of(res), i)).chain([res.to_string()]).collect::<BTreeSet<String>>();
+            types.iter().any(|t| has(t, line) || self.importers.of(t).any(|r| has(r, line)))
+        };
         self.hands_on(res, wt, line)
+            || res.ends_with(".rs") && line.starts_with("impl ") && method()
             || package.is_some_and(|p| self.packages.of(&p).any(|r| has(r, line)))
             || self.get(res, wt).is_none() && same_place(path_of(res)).iter().any(|p| has(&file_res(repo_of(res), p), line))
     }

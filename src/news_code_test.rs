@@ -254,6 +254,17 @@ fn moved(name: &str, files: Files, user: (&str, &str), from: (&str, &str), to: (
     }
 }
 
+/// `impl Store` in another file of the crate: `store.load()` is what it was.
+#[test]
+fn a_method_that_moved_to_another_file_is_no_break() {
+    let (load, rest) = ("impl Store {\n    pub fn load(&self) -> u8 { 1 }\n}\n", "pub struct Store { pub id: u64 }\n");
+    let other = "use crate::store::Store;\nimpl Store {\n    pub fn size(&self) -> u8 { 1 }\n}\n";
+    let page = "use crate::store::Store;\npub fn page(s: &Store) -> u8 { s.load() }\n";
+    let files = [("Cargo.toml", "[package]\nname = \"shop\"\n"), ("src/main.rs", "mod store;\nmod more;\nmod page;\nfn main() {}\n"), ("src/store.rs", &format!("{rest}{load}")), ("src/more.rs", other), ("src/page.rs", page)];
+    let there = format!("{other}{load}");
+    moved("method-moved", &files, ("src/page.rs", &format!("{page}// on\n")), ("src/store.rs", rest), ("src/more.rs", &there), ("src/more.rs", &there.replace("load(&self)", "loaded(&self)")));
+}
+
 /// To whoever calls it the route is where it was.
 #[test]
 fn a_route_that_another_file_serves_now_is_no_break() {
