@@ -386,6 +386,12 @@ impl Step<'_> {
         named.chain(by_shell).filter_map(|p| self.resource(&p)).collect()
     }
 
+    /// The files this agent changed within the time two changes count as one work.
+    fn changed_lately(&self) -> Vec<String> {
+        let since = now_ms() - crate::engine::OVERLAP_WINDOW;
+        self.engine.read(|s| s.touches.iter().filter(|(_, by)| by.get(&self.agent).is_some_and(|t| t.last_write >= since)).map(|(r, _)| r.clone()).collect())
+    }
+
     /// News that goes out with this step: what is urgent, and what is about the files it works on.
     /// The rest waits for a digest.
     fn news(&self) -> String {
@@ -394,7 +400,13 @@ impl Step<'_> {
             paths.extend(shell::writes(c));
             paths.extend(shell::reads(c));
         }
-        let focus: Vec<String> = paths.iter().filter_map(|p| self.resource(p)).collect();
+        let mut focus: Vec<String> = paths.iter().filter_map(|p| self.resource(p)).collect();
+        // A commit is a step on all it changed, and an agent that turns to State looks up from its
+        // work: often the last of either before it ends, so what waits about its files goes along.
+        let commits = || self.command.as_deref().and_then(|c| git_work(self.engine, c, self.cwd)).is_some_and(|(verb, _)| verb == "add" || verb == "commit");
+        if self.tool.starts_with("mcp__state__") || commits() {
+            focus.extend(self.changed_lately());
+        }
         deliver_for(self.engine, &self.agent, 4, Some(&focus))
     }
 

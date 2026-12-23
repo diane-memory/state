@@ -79,6 +79,7 @@ fn tell(s: &State, idx: &Index, now: Ms, me: &str, there: &[&CommitRec], only: O
         let text = format!("{} committed {} on {}, not merged into your copy, where you read {it}. Your {} builds on {them}.{see}", s.agent_label(by), few(&names), name(&theirs.branch, 100), short(&mine));
         let key = format!("{KIND}:{me}:{place}:{}", files[0]);
         // (it goes with a step on any of these files, its own too)
+        let text = if live(s, by) { text } else { format!("{text} Its session is over: nobody will change it there.") };
         out.push(notify(me, KIND, "info", text, files.into_iter().chain([mine]).collect(), key));
     }
 }

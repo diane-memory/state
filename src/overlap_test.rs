@@ -648,6 +648,51 @@ fn what_an_agent_builds_on_is_told_when_a_neighbour_commits_it() {
     assert!(!more.contains(BUILDS), "{more}");
 }
 
+/// The next step is the last: it commits, or turns to State once more, and touches no file.
+#[test]
+fn what_waits_for_an_agent_goes_with_its_commit_and_its_calls_of_state() {
+    for (name, last) in [("commit", "git add -A && git commit -qm app"), ("tell", "")] {
+        let s = neighbours(&format!("ground-last-{name}"));
+        s.reads("ben", "w2", "src/list.js");
+        s.edit("ben", "w2", "src/app.js", "// ben");
+        s.rewrites_list("ana", "w1", "// ana");
+        assert!(!s.sh("ben", "w2", "true").contains(BUILDS), "a step on nothing waits");
+        let said = match last {
+            "" => s.hook("ben", "w2", "PostToolUse", json!({"tool_name": "mcp__state__state_tell", "tool_input": {}, "tool_response": {}})),
+            cmd => s.sh("ben", "w2", cmd),
+        };
+        assert!(said.contains(BUILDS), "{name}: {said}");
+    }
+}
+
+/// Agents that split the work by branches call each other by these, also when one is gone.
+#[test]
+fn a_message_finds_an_agent_by_its_branch() {
+    let s = shop("by-branch");
+    git(&s.dir("w1"), &["checkout", "-qb", "events_agent"]);
+    git(&s.dir("w2"), &["checkout", "-qb", "core_agent"]);
+    let (ana, ben) = (crate::sessions::agent_id("codex", "ana"), crate::sessions::agent_id("codex", "ben"));
+    s.start("ana", "w1");
+    s.start("ben", "w2");
+    s.scan("w1");
+    s.scan("w2");
+    let tell = |to: &str| crate::rpc::call(&s.engine, "note.send", &json!({"agent": ana, "to": to, "text": "until (-1), not (-1.0)"}));
+    for to in ["core_agent", "core", &ben] {
+        let said = tell(to).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(said.starts_with("Sent to codex · w2.") && !said.contains("ended"), "{to}: {said}");
+    }
+    let none = tell("timer").unwrap_err();
+    assert!(none.contains("codex · w2 on core_agent"), "{none}");
+    // gone, with a file nobody else is on
+    s.edit("ben", "w2", "src/list.js", "// ben");
+    s.hook("ben", "w2", "SessionEnd", json!({}));
+    let said = tell("core_agent").unwrap()["text"].as_str().unwrap().to_string();
+    assert!(said.contains("whose session ended") && said.contains("Nobody is on src/list.js now: if it is yours to change, change it yourself."), "{said}");
+    s.edit("ana", "w1", "src/list.js", "// ana");
+    let said = tell("core_agent").unwrap()["text"].as_str().unwrap().to_string();
+    assert!(!said.contains("Nobody is on"), "{said}");
+}
+
 #[test]
 fn what_an_agent_comes_to_build_on_was_committed_before() {
     // it reads first, then writes; the neighbour is long gone
