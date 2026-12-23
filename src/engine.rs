@@ -279,6 +279,8 @@ pub struct Engine {
     /// edge mode: this machine's name (prefixes its worktree ids) and the link to the cloud
     pub edge: Option<String>,
     pub follower: Mutex<Option<Arc<crate::edge::Follower>>>,
+    /// on an edge: whether a repository of this machine is shared with its workspace (not set: all are)
+    pub shares: std::sync::OnceLock<Box<dyn Fn(&crate::git::GitInfo) -> bool + Send + Sync>>,
     /// what to add to this machine's clock to get the cloud's (0 where State is not shared)
     pub clock: AtomicI64,
 }
@@ -402,6 +404,7 @@ impl Engine {
             persister,
             edge,
             follower: Mutex::new(None),
+            shares: Default::default(),
             clock: Default::default(),
         });
         let traces = TraceDb::open(dir)?;

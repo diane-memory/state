@@ -5,7 +5,7 @@
 use crate::engine::Engine;
 use crate::model::*;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
@@ -83,16 +83,46 @@ impl Engine {
         }
         Some(info)
     }
+
+    /// A file by the repository it lies in and its path there ("": the worktree itself). That need not
+    /// be where its session began (`home`): an agent makes a worktree and works there, or it was
+    /// started above its repositories. None: in no repository, or in one that is not shared with the
+    /// workspace this engine is an edge of.
+    pub fn locate(&self, home: Option<&GitInfo>, path: &str, cwd: &str) -> Option<(GitInfo, String)> {
+        // (a cloud server has no such disk)
+        if self.remote {
+            return Some((home?.clone(), rel_path(home?, path, cwd)?));
+        }
+        let at = on_disk(path, cwd);
+        let root = at.ancestors().find(|d| d.join(".git").exists());
+        let info = match (root, home) {
+            (Some(root), Some(home)) if root == Path::new(&home.root) => home.clone(),
+            (Some(root), _) => self.place(&root.to_string_lossy()).filter(|i| self.shares.get().is_none_or(|shares| shares(i)))?,
+            (None, home) => home?.clone(),
+        };
+        let rel = at.strip_prefix(&info.root).ok()?.to_string_lossy().to_string();
+        (!rel.starts_with(".git/")).then_some((info, rel))
+    }
+}
+
+/// Where a path is on this disk, its links followed. Of a file or a folder that is not there (yet)
+/// as far as it is: `~/shop/db/new.sql` is where `~/shop` leads.
+pub fn on_disk(path: &str, cwd: &str) -> PathBuf {
+    let abs = Path::new(cwd).join(path);
+    let there = abs.ancestors().find_map(|a| Some((a, std::fs::canonicalize(a).ok()?)));
+    let Some((known, mut out)) = there else { return abs };
+    for part in abs.strip_prefix(known).unwrap_or(Path::new("")).components() {
+        match part {
+            Component::ParentDir => drop(out.pop()),
+            Component::Normal(name) => out.push(name),
+            _ => {}
+        }
+    }
+    out
 }
 
 pub fn rel_path(info: &GitInfo, path: &str, cwd: &str) -> Option<String> {
-    let p = Path::new(path);
-    let abs = if p.is_absolute() { p.to_path_buf() } else { Path::new(cwd).join(p) };
-    let abs = std::fs::canonicalize(&abs).unwrap_or_else(|_| {
-        // a deleted file: canonicalize its parent
-        abs.parent().and_then(|d| std::fs::canonicalize(d).ok()).map(|d| d.join(abs.file_name().unwrap_or_default())).unwrap_or(abs.clone())
-    });
-    abs.strip_prefix(&info.root).ok().map(|r| r.to_string_lossy().to_string()).filter(|r| !r.is_empty() && !r.starts_with(".git/"))
+    on_disk(path, cwd).strip_prefix(&info.root).ok().map(|r| r.to_string_lossy().to_string()).filter(|r| !r.is_empty() && !r.starts_with(".git/"))
 }
 
 pub fn parse_status(out: &str) -> (String, Vec<(String, String)>) {

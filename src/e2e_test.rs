@@ -2359,3 +2359,19 @@ fn a_project_does_not_go_back_to_the_id_it_had() {
     let now = f.engine.git_info(&young).unwrap().repo;
     assert_eq!(f.engine.read(|s| s.renamed.clone().into_iter().collect::<Vec<_>>()), [(was, now)]);
 }
+
+/// What a session writes in a repository that its workspace does not share stays out of it; another worktree of its own is in.
+#[test]
+fn a_repository_that_is_not_shared_is_none_of_the_workspaces() {
+    let f = fixture("not-shared");
+    let other = f._tmp.join("notes");
+    std::fs::create_dir_all(&other).unwrap();
+    sh(&other, &["init", "-q"]);
+    let (e, home) = (&f.engine, f.engine.git_info(&f.a).unwrap());
+    let there = |at: String| e.locate(Some(&home), &at, &f.a).map(|(i, rel)| (i.root, rel));
+    let diary = format!("{}/diary.md", other.display());
+    assert!(there(diary.clone()).is_some());
+    let shared = home.repo.clone();
+    let _ = e.shares.set(Box::new(move |i| i.repo == shared));
+    assert_eq!((there(diary), there(format!("{}/web/new/a.ts", f.u))), (None, Some((f.u.clone(), "web/new/a.ts".into()))));
+}
