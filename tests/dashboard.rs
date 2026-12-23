@@ -92,3 +92,11 @@ fn the_page_catches_up_after_a_lost_connection() {
     let closed = d.page("closed").unwrap();
     assert!(page["live"] == true && page["tasks"] == json!(["While you were away"]) && closed["streams"].as_u64() > Some(1), "after it came back: {page}; after the browser closed the stream: {closed}");
 }
+
+/// The banner counts what happened since the human looked, however much came after it.
+#[test]
+fn since_you_last_looked_is_all_of_it() {
+    let d = Daemon::new("since");
+    let Some(page) = d.page("since") else { return };
+    assert!(page["banner"].as_str().unwrap().contains("30 decisions"), "30 decisions and 320 tasks later the banner is: {page}");
+}
