@@ -180,6 +180,8 @@ pub struct Follower {
     /// the cloud's last answer was that this machine's token doesn't work
     token_refused: AtomicBool,
 }
+    /// which start of the cloud answered last (0: none yet)
+    boot: AtomicI64,
 
 impl Follower {
     pub fn new(upstream: &str, token: &str, name: &str) -> Arc<Follower> {
@@ -211,6 +213,7 @@ impl Follower {
         })
     }
 
+            boot: AtomicI64::new(0),
     /// One request with this machine's token. A refused token may have been replaced meanwhile
     /// (`state join` again): then once more with the new one.
     fn send(&self, path: &str, body: &Value, wait: Duration) -> Result<ureq::Response, Box<ureq::Error>> {
@@ -542,7 +545,11 @@ impl Follower {
             eprintln!("state edge: the cloud refused {k} event(s): they are about agents or folders it does not count as this machine's (\"{}\"), or it is older than this State, or failed on them (its log says where)", self.name);
         }
         // the cloud lost a worktree's index (restart): send it again
-        for wt in said["need_index"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+        self.index_again(engine, said["need_index"].as_array().into_iter().flatten().filter_map(|v| v.as_str()));
+    }
+
+    fn index_again<'a>(&self, engine: &Engine, worktrees: impl Iterator<Item = &'a str>) {
+        for wt in worktrees {
             self.announced.lock().unwrap().remove(wt);
             if let Some(info) = engine.git_info(&engine.real(wt)) {
                 self.announce(&info);
@@ -582,7 +589,8 @@ impl Follower {
         Ok(())
     }
 
-    /// The link is up; leases run by the server's clock, whatever this machine's says.
+    /// The link is up; leases run by the server's clock, whatever this machine's says. One that was
+    /// started again knows no file: it gets the index of every copy here, also where nobody edits now.
     fn answered(&self, engine: &Engine, v: &Value) {
         self.heard.store(now_ms(), Relaxed);
         if let Some(theirs) = v["now"].as_i64() {
@@ -608,12 +616,27 @@ impl Follower {
         for (i, ev) in events.iter().enumerate() {
             if self.woke.fetch_max(ev.seq, Relaxed) >= ev.seq {
                 continue;
+        if let Some(boot) = v["boot"].as_i64() {
+            let had = self.boot.swap(boot, Relaxed);
+            if had != 0 && had != boot {
+                let here: Vec<String> = engine.index.read().unwrap().scanned.iter().cloned().collect();
+                self.index_again(engine, here.iter().map(String::as_str));
+            }
+        }
             }
             for (agent, text, by) in wakes_to_start(engine, &prefix, std::slice::from_ref(ev)) {
                 // this machine answered it before it restarted
                 if events[i..].iter().any(|e| matches!(&e.body, Body::Wake { agent: a, .. } if *a == agent)) {
                     continue;
                 }
+    /// Asked without waiting for news: whether the cloud is there, and still the same one. In a quiet
+    /// night a new one would show with the first event otherwise, which it could not react to as it should.
+    fn greet(&self, engine: &Engine) {
+        if let Ok(v) = self.rpc("log.after", json!({"since": engine.version(), "limit": 0}), CALL_WAIT) {
+            self.answered(engine, &v);
+        }
+    }
+
                 let late = engine.now() - ev.ts;
                 let eng = engine.clone();
                 rt.spawn_blocking(move || {
@@ -670,6 +693,7 @@ impl Follower {
         let mut acked = self.delivered.lock().unwrap().clone();
         engine.read(|s| acked.retain(|id| s.notifications.get(id).is_some_and(|n| n.acked)));
         self.delivered.lock().unwrap().retain(|id| !acked.contains(id));
+                self.greet(engine);
     }
 }
 
@@ -686,6 +710,9 @@ pub(crate) fn wakes_to_start(engine: &Engine, prefix: &str, events: &[Event]) ->
                 crate::wakes::starts(&asked, prefix).then(|| (r.agent.clone(), r.text.clone(), r.by.clone()))
             }
             _ => None,
+            if engine.version() == since {
+                self.greet(engine);
+            }
         })
         .collect()
 }

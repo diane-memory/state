@@ -906,11 +906,22 @@ fn cloud_in(dir: &std::path::Path) -> Arc<crate::cloud::Cloud> {
 /// API is told to none of those who use it on other machines.
 #[test]
 fn a_server_started_again_still_knows_who_uses_a_file() {
-    let dir = tmp("again-data");
+    a_change_after_a_restart("again", true);
+}
+
+/// The same when the change comes before the index does: who builds on it is told as soon as that is there.
+#[test]
+fn a_change_that_a_new_server_hears_of_too_early_is_told_later() {
+    a_change_after_a_restart("early", false);
+}
+
+fn a_change_after_a_restart(name: &str, settled: bool) {
+    let tmp = |what: &str| tmp(&format!("{name}-{what}"));
+    let dir = tmp("data");
     let c = cloud_in(&dir);
     let url = serve(c.clone());
     let ((a, fa, la), (b, fb, lb)) = (edge_on_a_line(&url, &c, "laptop"), edge_on_a_line(&url, &c, "desk"));
-    let (here, there) = (clone_of_shop("again-a"), clone_of_shop("again-b"));
+    let (here, there) = (clone_of_shop(&format!("{name}-a")), clone_of_shop(&format!("{name}-b")));
     edit(&a, "ana", &here, "use.ts", "import { price } from './price';\nexport const twice = 2 * price;\n");
     edit(&b, "ben", &there, "other.ts", "export const other = 1;\n");
     until("the team to know both", || fa.queued() + fb.queued() == 0 && b.read(|s| s.touches.keys().any(|r| r.ends_with("use.ts"))));
@@ -921,14 +932,16 @@ fn a_server_started_again_still_knows_who_uses_a_file() {
     let url = serve(again.clone());
     (*la.lock().unwrap(), *lb.lock().unwrap()) = (url.clone(), url);
     // both machines are connected again, and Ben goes on
-    until("both to follow the new server", || again.engine("team").unwrap().live.lock().unwrap().edges.len() == 2);
-    std::thread::sleep(Duration::from_secs(5));
+    if settled {
+        until("both to follow the new server", || again.engine("team").unwrap().live.lock().unwrap().edges.len() == 2);
+        std::thread::sleep(Duration::from_secs(5));
+    }
     let known = files(&again);
     edit(&b, "ben", &there, "price.ts", "export const cents = 1;\n");
     let ana = crate::sessions::agent_id("claude", "ana");
     let told = || again.engine("team").unwrap().read(|s| s.notifications.values().any(|n| n.agent == ana && n.kind == "contract_changed"));
     let t = Instant::now();
-    while !told() && t.elapsed() < Duration::from_secs(10) {
+    while !told() && t.elapsed() < Duration::from_secs(if settled { 10 } else { 60 }) {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(told(), "ana, whose use.ts imports the price that ben took away, heard nothing; of 4 files the server knew {known} when he did");

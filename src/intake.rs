@@ -197,9 +197,35 @@ pub fn files(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String>
         idx.blobs.insert(format!("{edge}|{res}#{}", a.hash), a.clone());
         idx.put(res, &wt, a);
     }
-    if body["done"] == json!(true) {
-        idx.scanned.insert(wt);
-    }
+    let new = body["done"] == json!(true) && idx.scanned.insert(wt.clone());
     engine.metrics.index_files.store(idx.file_count() as u64, Relaxed);
+    drop(idx);
+    if new {
+        missed(engine, &wt)?;
+    }
     Ok(json!({"ok": true}))
+}
+
+/// A copy whose files this server knows only now (it was started a moment ago, or the copy is new): what
+/// changed meanwhile in the APIs its agents build on is told to them, as if it had known them then.
+fn missed(engine: &Engine, wt: &str) -> Result<(), String> {
+    let news = {
+        let idx = engine.index.read().unwrap();
+        engine.read(|s| {
+            let now = engine.now();
+            let mut out = Vec::new();
+            for a in s.active_agents().filter(|a| a.worktree.as_deref() == Some(wt)) {
+                let plans = a.intention.as_ref().map_or(&[][..], |i| &i.resources);
+                crate::api_news::plan_arrival(s, &idx, &a.id, plans, now, &mut out);
+                for (r, t) in s.touches.iter().filter_map(|(r, by)| Some((r, by.get(&a.id)?))) {
+                    let lately = |at: Ms| at > now - crate::engine::OVERLAP_WINDOW;
+                    if lately(t.last_write) || lately(t.last_read) {
+                        crate::api_news::late_arrival(s, &idx, &a.id, r, if lately(t.last_write) { "edits" } else { "read" }, now, &mut out);
+                    }
+                }
+            }
+            out
+        })
+    };
+    engine.commit("reactor", None, news).map(|_| ())
 }
