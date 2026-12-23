@@ -275,3 +275,11 @@ fn a_script_project_in_a_folder_of_the_repository_resolves_its_imports() {
     let vite = news("folder-2", &[("frontend/tsconfig.json", r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.node.json"}]}"#), ("frontend/tsconfig.app.json", r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["./src/*"]}},"include":["src"]}"#), ("frontend/src/lib/load.ts", old), ("frontend/src/use.ts", &use_of("@/lib/load"))], "frontend/src/use.ts", &[("frontend/src/lib/load.ts", new)]);
     assert_eq!((workspace.len(), vite.len()), (1, 1), "a workspace, an app made by Vite");
 }
+
+/// In a `package main` nearly nothing is exported, and its files use each other all the same.
+#[test]
+fn the_files_of_a_go_package_use_what_is_not_exported() {
+    let store = |f: &str, args: &str| format!("package main\n\nfunc {f}({args}) string {{ return id }}\n");
+    let told = |name: &str, f: &str| news(name, &[("go.mod", "module example.com/shop\n"), ("store.go", &store(f, "id string")), ("main.go", &format!("package main\n\nfunc main() {{ println({f}(\"1\")) }}\n"))], "main.go", &[("store.go", &store(f, "id string, org string"))]).len();
+    assert_eq!((told("go-own-1", "LoadUser"), told("go-own-2", "loadUser")), (1, 1), "exported, not exported");
+}
