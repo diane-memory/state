@@ -1268,47 +1268,6 @@ fn the_humans_assistant_over_remote_mcp_is_kept_posted() {
     assert!(said.contains("which currency?"), "{said}");
 }
 
-/// Hooks sent straight to the server (docs/connect.md): what the human froze is refused there as well.
-#[test]
-fn a_freeze_binds_an_agent_whose_hooks_go_straight_to_the_server() {
-    let (url, c) = cloud("straight");
-    let token = |name: &str, role: &str| c.accounts.lock().unwrap().create_token("team", name, role).unwrap();
-    let (bot, boss) = (token("runner", "agent"), token("phone", "operator"));
-    let (e, _) = edge(&url, &c, "laptop");
-    let shop = repo(tmp("straight-shop"));
-    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
-    crate::scan::TestScanner::new().scan(&e, &shop);
-    let team = c.engine("team").unwrap();
-    until("the shop to be known", || !team.index.read().unwrap().files.is_empty());
-    remote_tool(&url, &boss, "state_freeze", json!({"resources": ["price.ts"], "reason": "release day"}));
-    assert!(team.read(|s| s.claims.values().any(|c| c.resource.ends_with("/price.ts"))));
-    // the runner has a clone of the shop, where no State runs
-    let place = shop.rsplit('/').next().unwrap();
-    let hook = |event: &str, tool: Value| {
-        let mut v = json!({"session_id": "r1", "cwd": format!("/runner/{place}"), "hook_event_name": event, "prompt": "raise the price"});
-        v.as_object_mut().unwrap().extend(tool.as_object().unwrap().clone());
-        let r = ureq::post(&format!("{url}/v1/hook/claude")).set("Authorization", &format!("Bearer {bot}")).set("X-State", "1").send_string(&v.to_string());
-        r.unwrap().into_string().unwrap()
-    };
-    assert!(hook("SessionStart", json!({})).contains("frozen or locked there is kept from you"));
-    hook("UserPromptSubmit", json!({}));
-    let write = |path: String| hook("PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": path}}));
-    for path in [format!("/runner/{place}/price.ts"), "price.ts".into()] {
-        let out = write(path.clone());
-        assert!(out.contains("release day"), "it may write the frozen file: {out:?}");
-    }
-    assert!(!write(format!("/runner/{place}/other.ts")).contains("release day"));
-    // its folder says where it works, to the others too
-    let ana = crate::sessions::agent_id("claude", "ana");
-    until("ana's machine to know of it", || e.read(|s| s.agents.len() == 2));
-    let said = crate::rpc::call(&e, "state.sync", &json!({"agent": ana})).unwrap()["text"].to_string();
-    assert!(!said.contains("no other agent works here"), "{said}");
-    // where a name says nothing, State says that it does not know
-    let v = json!({"session_id": "r2", "cwd": "/runner/work", "hook_event_name": "SessionStart"});
-    let r = ureq::post(&format!("{url}/v1/hook/claude")).set("Authorization", &format!("Bearer {bot}")).set("X-State", "1").send_string(&v.to_string());
-    assert!(r.unwrap().into_string().unwrap().contains("cannot tell which repository"));
-}
-
 /// What an agent was shown before its context was summarized is gone from it. When it says again where it
 /// works, it hears the decisions on that again, on a connected machine too.
 #[test]
@@ -1480,6 +1439,47 @@ fn the_humans_assistant_on_a_machine_with_an_agents_token_knows_what_happened() 
         b.replace_state(b.read(|s| s.clone()));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Hooks that go straight to a server name a folder it cannot see. Its name says nothing for sure: `app`
+/// is a folder of the shop here, and a project of its own there.
+#[test]
+fn a_folder_is_not_taken_for_the_project_of_its_name() {
+    let (url, c) = cloud("names");
+    let bot = c.accounts.lock().unwrap().create_token("team", "runner", "agent").unwrap();
+    let (e, _) = edge(&url, &c, "laptop");
+    let mut ids = vec![];
+    for name in ["shop", "app"] {
+        let at = tmp("names-repos").join(name);
+        std::fs::create_dir_all(&at).unwrap();
+        let at = repo(at);
+        hook_of(&e, name, &at, "UserPromptSubmit", json!({"prompt": "go"}));
+        ids.push(e.git_info(&at).unwrap().repo);
+    }
+    let team = c.engine("team").unwrap();
+    until("both", || team.read(|s| s.agents.len() == 2));
+    let app = format!("file:{}/price.ts", ids[1]);
+    crate::rpc::call(&team, "lock.freeze", &json!({"by": "human", "resources": [app], "reason": "release day of the app"})).unwrap();
+    let hook = |event: &str, tool: Value| {
+        let mut v = json!({"session_id": "r1", "cwd": "/ci/shop/app", "hook_event_name": event});
+        v.as_object_mut().unwrap().extend(tool.as_object().unwrap().clone());
+        let r = ureq::post(&format!("{url}/v1/hook/claude")).set("Authorization", &format!("Bearer {bot}")).set("X-State", "1").send_string(&v.to_string());
+        r.unwrap().into_string().unwrap()
+    };
+    let start = hook("SessionStart", json!({}));
+    let write = hook("PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": "/ci/shop/app/price.ts"}}));
+    let repo = team.read(|s| s.agents[&crate::sessions::agent_id("claude", "r1")].repo.clone());
+    assert!(!write.contains("release day") && repo.is_none(), "the shop's agent is held for one of the app: {repo:?}, {start}, {write}");
+    assert!(start.contains("nothing keeps you from a file that is frozen or locked"), "{start}");
+    // nor does a path that both projects have; one that names its project does
+    let works_in = || team.read(|s| s.agents.values().find(|a| a.session == "remote:runner").unwrap().repo.clone());
+    remote_tool(&url, &bot, "state_intend", json!({"text": "round the prices", "resources": ["price.ts"]}));
+    assert_eq!(works_in(), None);
+    remote_tool(&url, &bot, "state_intend", json!({"text": "round the prices", "resources": [app]}));
+    assert_eq!(works_in().as_ref(), Some(&ids[1]));
+    // (a pause needs no path)
+    crate::rpc::call(&team, "agent.control", &json!({"by": "human", "id": crate::sessions::agent_id("claude", "r1"), "paused": true, "reason": "wait for me"})).unwrap();
+    assert!(hook("PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": "/ci/shop/app/price.ts"}})).contains("wait for me"));
 }
 
 /// A human who stands in no project freezes a path. Which project is meant this machine can only guess,

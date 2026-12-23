@@ -89,30 +89,6 @@ impl Engine {
     }
 }
 
-/// Which file of the workspace a path in a folder is that no State runs beside, for a server its hooks
-/// go to directly: it sees neither the folder nor its git. A clone is called like its repository, so the
-/// one of that name is it, if there is one.
-pub fn file_by_name(engine: &Engine, cwd: &str, path: &str) -> Option<String> {
-    let (repo, root) = repo_by_name(engine, cwd)?;
-    let at = Path::new(cwd).join(path);
-    let rel = at.strip_prefix(root).ok()?.to_string_lossy().to_string();
-    (!rel.is_empty()).then(|| crate::index::file_res(&repo, &rel))
-}
-
-/// The repository such a folder is a clone of, and the clone's top folder.
-pub fn repo_by_name(engine: &Engine, cwd: &str) -> Option<(String, std::path::PathBuf)> {
-    if !engine.remote || cwd.is_empty() || crate::identities::edge_of(cwd).is_some() {
-        return None;
-    }
-    let known: HashSet<String> = engine.read(|s| s.worktrees.values().map(|w| w.repo.clone()).chain(s.agents.values().filter_map(|a| a.repo.clone())).collect());
-    Path::new(cwd).ancestors().find_map(|dir| {
-        let name = dir.file_name()?.to_str()?;
-        let mut called = known.iter().filter(|r| r.rsplit_once('~').map_or(r.as_str(), |x| x.0) == name);
-        let one = called.next()?.clone();
-        called.next().is_none().then(|| (one, dir.to_path_buf()))
-    })
-}
-
 pub fn rel_path(info: &GitInfo, path: &str, cwd: &str) -> Option<String> {
     let p = Path::new(path);
     let abs = if p.is_absolute() { p.to_path_buf() } else { Path::new(cwd).join(p) };

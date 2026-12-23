@@ -26,7 +26,7 @@ pub fn acquire(engine: &Arc<Engine>, p: &Value) -> R {
     if resources.is_empty() {
         return Err("missing 'resources'".into());
     }
-    crate::sessions::works_on(engine, &agent, &resources);
+    crate::sessions::works_on(engine, &agent, &list(p, "resources"), &resources);
     let mode = ps(p, "mode").unwrap_or("exclusive");
     if mode != "exclusive" && mode != "shared" {
         return Err("mode must be exclusive|shared".into());

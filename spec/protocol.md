@@ -523,7 +523,7 @@ endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per r
   `X-State-Kind` (default `agent`); an operator token's session acts as `human via <token>`.
 - **[MCP-10]** An agent that lives on no machine (remote MCP, or hooks sent straight to a cloud server)
   works in the repository of the files it names in `intent.set` or `claim.acquire`, if the workspace
-  knows that repository: the server appends an `agent_seen` with that `repo`, and again when the agent
+  knows that repository and no other one that the name could mean: the server appends an `agent_seen` with that `repo`, and again when the agent
   names files of another one. It counts there as any other agent does (`alone`, decisions without a
   scope, broadcast notes).
 - **[MCP-6]** A tool MUST NOT route an agent to an operator-only method. `state_resolve` with a
@@ -676,10 +676,9 @@ file system: a local server does; a cloud server does not, and gets these facts 
 (section 10). A server without access to agents' files MAY skip this part.
 
 - **[HOOK-20]** A hook may come to a cloud server from a folder that is on no edge. The server knows
-  nothing of the folder but its name: when exactly one repository of the workspace has the name of
-  the folder, or of the nearest folder above it, the folder is taken for a clone of that one, and
-  [HOOK-7] holds for its files. Otherwise no claim is checked, and the answer to `SessionStart` MUST
-  say so.
+  nothing of the folder but its name, and MUST NOT take it for a repository of that name (`app` may be
+  a folder of one and the name of another). No claim is checked there, and the answer to
+  `SessionStart` MUST say so. Pauses bind as anywhere ([HOOK-6]).
 
 What a shell command or a script changed is found by scanning the worktree, and several sessions
 may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran:

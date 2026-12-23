@@ -138,19 +138,19 @@ def a_remote_agent_works_where_its_files_are(srv):
 
 
 @check("HOOK-20", profiles=("cloud",))
-def hooks_without_an_edge_go_by_the_folders_name(srv):
+def hooks_without_an_edge_are_not_told_apart_by_the_folders_name(srv):
     repo, name = an_edge_with_a_repository(srv)
     t, _ = srv.token("runner", "agent")
     srv.ok("lock.freeze", {"resources": [f"file:{repo}/src/price.ts"], "reason": "conformance"}, Admin(srv))
 
-    def write(folder, path):
-        r = srv.hook("claude", {"hook_event_name": "PreToolUse", "session_id": srv.uniq("s"), "cwd": folder, "tool_name": "Write", "tool_input": {"file_path": path}}, t)
-        return '"deny"' in str(r.raw)
+    session, folder = srv.uniq("s"), f"/runner/another/{name}"
 
-    for folder, path in [(f"/runner/{name}", f"/runner/{name}/src/price.ts"), (f"/runner/{name}/src", "price.ts")]:
-        expect(write(folder, path), f"a frozen file may be written from {folder}")
-    expect(not write(f"/runner/{name}", f"/runner/{name}/src/other.ts"), "a file that is not frozen was refused")
-    expect(not write("/runner/elsewhere", "/runner/elsewhere/src/price.ts"), "a folder of another name was taken for the repository")
+    def hook(event, **more):
+        return str(srv.hook("claude", {"hook_event_name": event, "session_id": session, "cwd": folder, **more}, t).raw)
+
+    expect("frozen" in hook("SessionStart"), "the session is not told that no freeze binds it")
+    said = hook("PreToolUse", tool_name="Write", tool_input={"file_path": f"{folder}/src/price.ts"})
+    expect('"deny"' not in said, f"a folder was taken for the repository of its name: {said}")
 
 
 @check("EDGE-1", "EDGE-2", "EDGE-3", "ID-7", profiles=("cloud",))

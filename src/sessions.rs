@@ -72,7 +72,7 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
         None => (false, String::new(), 0),
     });
     if !known {
-        bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: called, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()).or_else(|| crate::git::repo_by_name(engine, cwd).map(|(repo, _)| repo)), worktree: wt, branch });
+        bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: called, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()), worktree: wt, branch });
     } else {
         bodies.extend(sign_of_life(&id, &status, seen));
     }
@@ -81,9 +81,26 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
 
 /// An agent on no machine (remote MCP, or hooks that go straight to a server) says which files it is
 /// on, and nothing else says where it works: in their repository, until it names files of another one.
-/// Else it would be nobody to those who work there, and they to it.
-pub fn works_on(engine: &Engine, agent: &str, resources: &[String]) {
-    let Some(repo) = resources.iter().find_map(|r| r.strip_prefix("file:")?.split_once('/')).map(|(repo, _)| repo.to_string()).filter(|r| engine.remote && !r.is_empty()) else { return };
+/// Else it would be nobody to those who work there, and they to it. `named`: as it wrote them, where a
+/// path that several projects have says nothing.
+pub fn works_on(engine: &Engine, agent: &str, named: &[String], resources: &[String]) {
+    if !engine.remote {
+        return;
+    }
+    let parts = |r: &str| r.strip_prefix("file:")?.split_once('/').map(|(repo, rel)| (repo.to_string(), rel.to_string()));
+    let sure = |repo: &str, rel: &str| {
+        let end = format!("/{rel}");
+        let has = |r: &&String| r.ends_with(&end) && parts(r).is_some_and(|(_, x)| x == rel);
+        let mut in_: std::collections::BTreeSet<String> = engine.index.read().unwrap().files.keys().filter(has).filter_map(|r| Some(parts(r)?.0)).collect();
+        engine.read(|s| {
+            in_.extend(s.touches.keys().filter(has).filter_map(|r| Some(parts(r)?.0)));
+            if in_.is_empty() {
+                in_.extend(s.worktrees.values().map(|w| w.repo.clone()).chain(s.agents.values().filter_map(|a| a.repo.clone())));
+            }
+        });
+        in_.len() == 1 && in_.contains(repo)
+    };
+    let Some(repo) = named.iter().zip(resources).find_map(|(n, r)| parts(r).filter(|(repo, rel)| !repo.is_empty() && (n.starts_with("file:") || sure(repo, rel)))).map(|(repo, _)| repo) else { return };
     let me = engine.read(|s| s.agents.get(agent).filter(|a| a.worktree.is_none() && crate::identities::edge_of(&a.cwd).is_none() && a.repo.as_ref() != Some(&repo)).filter(|_| s.worktrees.values().any(|w| w.repo == repo) || s.agents.values().any(|a| a.repo.as_ref() == Some(&repo))).cloned());
     if let Some(a) = me {
         let _ = engine.commit(agent, None, vec![Body::AgentSeen { agent: a.id, kind: a.kind, name: a.name, session: a.session, cwd: a.cwd, repo: Some(repo), worktree: None, branch: None }]);

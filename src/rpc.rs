@@ -151,9 +151,6 @@ fn addressed(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value
         q["cwd"] = json!(engine.ns(cwd));
     }
     // a path in full means something on this machine only
-    for k in ["resources", "anchors", "scope"].into_iter().filter(|k| !p[*k].is_null()) {
-        q[k] = list(p, k).iter().map(|r| in_full(engine, r)).collect();
-    }
     for k in ["from", "to"].into_iter().filter(|_| method.starts_with("edge.")) {
         if let Some(r) = ps(p, k) {
             q[k] = json!(in_full(engine, r));
@@ -163,7 +160,8 @@ fn addressed(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value
     if kind != "human" && kind != "supervisor" && ps(p, "agent").is_none() && ps(p, "by").is_none() {
         q["agent"] = json!(caller(engine, p)?);
     }
-    // so do its folders: what a path names is found out here, and the cloud gets its id
+    // so do its folders: what a path names is found out here, and the cloud gets its id. (Not what it
+    // may name: of a path from outside every project the cloud says whose it is, or refuses to guess)
     let me = ps(p, "as").and_then(|a| resolve_agents(engine, a).into_iter().next()).or_else(|| caller(engine, p).ok()).unwrap_or_default();
     for k in ["resources", "anchors", "scope"].into_iter().filter(|k| !p[*k].is_null()) {
         q[k] = json!(res_known(engine, &me, p, k));
@@ -386,7 +384,7 @@ fn intend(engine: &Engine, p: &Value) -> R {
     let agent = caller(engine, p)?;
     let text = req(p, "text")?.to_string();
     let resources = res_list(engine, &agent, p, "resources");
-    crate::sessions::works_on(engine, &agent, &resources);
+    crate::sessions::works_on(engine, &agent, &list(p, "resources"), &resources);
     let about = about_it(engine, &agent, &resources, &text);
     engine.commit(&agent, None, vec![Body::Intention { agent: agent.clone(), text, resources: resources.clone(), source: "declared".into(), plan: vec![] }])?;
     let alone = crate::company::says_alone(engine, &agent);

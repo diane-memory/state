@@ -40,10 +40,8 @@ pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
     let (repo, wt) = engine.read(|s| s.agents.get(agent).map(|a| (a.repo.clone(), a.worktree.clone()))).or_else(|| engine.staged_place(agent)).unwrap_or((None, None));
     if let (Some(repo), None) = (&repo, &wt) {
         // an agent on no machine works where it last named files, and may go on to another project's
-        let cwd = engine.read(|s| s.agents.get(agent).map(|a| a.cwd.clone())).unwrap_or_default();
-        if let Some(res) = Some(r).filter(|r| r.starts_with('/')).and_then(|r| crate::git::file_by_name(engine, &cwd, r)) {
-            return res;
-        }
+        let cwd = engine.read(|s| s.agents.get(agent).map(|a| a.cwd.clone())).filter(|c| !c.is_empty()).unwrap_or_else(|| "/".into());
+        let r = std::path::Path::new(r).strip_prefix(&cwd).ok().and_then(|p| p.to_str()).unwrap_or(r);
         let (own, other) = (file_res(repo, r.trim_start_matches("./")), resolve_res(engine, "", r));
         let known = |res: &String| engine.index.read().unwrap().files.contains_key(res) || engine.read(|s| s.touches.contains_key(res));
         return if known(&other) && !known(&own) { other } else { own };
@@ -64,6 +62,8 @@ pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
     };
     let rel = wt.as_ref().and_then(|wt| r.strip_prefix(&format!("{wt}/"))).unwrap_or(r);
     file_res(&repo, rel.trim_start_matches("./"))
+}
+
 /// The same as far as this machine knows for sure: which project a path is in that is given in full or
 /// from a folder in it, or by an agent that works in one. Another stays as it was typed: the cloud, which
 /// knows every machine's files, decides what it means, or that it could mean several.
@@ -78,8 +78,6 @@ pub fn res_known(engine: &Engine, agent: &str, p: &Value, k: &str) -> Vec<String
     let by = if at_home { agent } else { "human" };
     let id = |r: &String| res_list(engine, by, &serde_json::json!({"cwd": cwd, "r": [r]}), "r").pop();
     list(p, k).into_iter().map(|r| Some(&r).filter(|r| at_home || stands(r)).and_then(id).unwrap_or(r)).collect()
-}
-
 }
 
 /// The files and ids a call names under `k`, as resource ids.
