@@ -116,6 +116,9 @@ answered by the local daemon and never reach the workspace. See
   these kinds of facts: agent seen and state, intentions, touched files, contract changes,
   worktree state, commits, acknowledgements, locks renewed or waited for, conflict checks, and wake
   progress (not wake requests).
+- What an edge calls its agents is checked: an id, a kind and a status have a fixed form, and a name
+  that State would not make is replaced by one made of the agent's kind and folder. Whether a message
+  is the human's is decided by who sent it, never by a name.
 - Tokens are never accepted in a query string, because query strings end up in logs. Use the
   `Authorization: Bearer` header.
 

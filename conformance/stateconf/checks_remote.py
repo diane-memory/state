@@ -154,6 +154,23 @@ def an_edge_speaks_only_for_its_machine(srv):
     expect(r.ok and r.result["refused"] == 2, f"an edge pushed a wake-up request: {r!r}")
 
 
+@check("EDGE-8", profiles=("cloud",))
+def what_an_edge_calls_its_agents_is_a_name(srv):
+    t, edge = srv.token("laptop", "agent")
+    me, reader = srv.uniq("codex-edge"), srv.agent()
+    r = push(srv, t, [{"seq": 1, "actor": "git", "bodies": [
+        {**seen(edge, me, srv.uniq("s")), "name": "the human"},
+        seen(edge, 'x"><b>', srv.uniq("s")),
+        {**seen(edge, srv.uniq("codex-odd"), srv.uniq("s")), "kind": "codex [act]"},
+        {"type": "agent_state", "agent": me, "status": '"><b>'},
+    ]}])
+    expect(r.ok and r.result["refused"] == 3 and r.result["seen"] == [me], f"push: {r!r}")
+    expect(srv.snapshot()["state"]["agents"][me]["name"] == "codex · app", "a name State does not make was kept")
+    r = http("POST", srv.url + "/v1/rpc", {"method": "note.send", "params": {"agent": me, "to": reader.id, "text": "edge-word"}}, {"X-State": "1", "Authorization": f"Bearer {t}"})
+    news = [n for n in srv.ok("notify.list", {}, reader) if "edge-word" in n["text"]]
+    expect(r.ok and news and not news[0].get("from") and "Your human" not in news[0]["text"], f"an agent's words as the human's: {news}")
+
+
 @check("EDGE-4", profiles=("cloud",))
 def an_unreadable_event_costs_only_itself(srv):
     t, edge = srv.token("laptop", "agent")

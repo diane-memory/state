@@ -727,6 +727,11 @@ what happens on its machine.
   worktrees under `<edge>:/`. A path under `<edge>:/` is on the edge's machine (ID-7), and one
   under `<edge>:` but not `<edge>:/` is not. A `claim_renewed` MUST be for a claim of the agent's
   own family.
+- **[EDGE-8]** An `agent_seen` MUST have an `agent` of 1 to 64 ASCII letters, digits, `-` and `_` and a
+  `kind` as in AUTH-C9, and an `agent_state` a status of section 3.5; else it is refused. A `name`
+  that is reserved (ID-6), or is not made of parts joined by ` · ` that are each one word or stand in
+  double quotes (HOOK-10), MUST NOT be shown: the server puts one made of the kind and the folder in
+  its place. Whose words a note is follows from the step's actor, not from `from`.
 - **[EDGE-3]** A batch's `actor` is kept only if it is `git` or an agent the edge speaks for; else
   the step's actor is `<edge> (edge)`.
 - **[EDGE-4]** A push whose `batches` is a list MUST NOT be refused as a whole: a body the server

@@ -60,6 +60,23 @@ pub(crate) fn admitted(engine: &Engine, prefix: &str, fresh: &mut HashSet<String
     ok
 }
 
+/// An agent's id, kind and status as State makes them (spec ID-2), and a name an agent can have: they
+/// are shown to people and to other agents as State's own words. An agent that is called something
+/// else gets the name its kind and folder give it. False: not an agent's id, kind or status.
+fn proper(b: &mut Body) -> bool {
+    match b {
+        Body::AgentSeen { agent, kind, name, cwd, worktree, .. } => {
+            if !crate::sessions::is_name(name) {
+                *name = crate::sessions::called(kind, worktree.as_deref().unwrap_or(cwd), None);
+            }
+            let id = !agent.is_empty() && agent.len() <= 64 && agent.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            id && crate::callers::is_kind(kind)
+        }
+        Body::AgentState { status, .. } => ["active", "idle", "ended"].contains(&status.as_str()),
+        _ => true,
+    }
+}
+
 /// A batch as an edge sent it. What this server can't read (an event kind of a newer edge) is
 /// refused by itself: the rest of the step counts.
 fn read_batch(v: &Value, refused: &mut usize) -> Option<Batch> {
@@ -93,7 +110,7 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
         }
         take_index(engine, index.into_iter().filter(|d| crate::push::on(&prefix, &d.wt)).collect(), &mut need_index);
         let sent = bodies.len();
-        let bodies: Vec<Body> = bodies.into_iter().filter(|x| admitted(engine, &prefix, &mut fresh, x)).collect();
+        let bodies: Vec<Body> = bodies.into_iter().filter_map(|mut x| (proper(&mut x) && admitted(engine, &prefix, &mut fresh, &x)).then_some(x)).collect();
         refused += sent - bodies.len();
         let mut gone: Vec<String> = Vec::new();
         for body in &bodies {

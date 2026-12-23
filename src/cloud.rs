@@ -262,7 +262,8 @@ impl Cloud {
     pub fn own(&self, e: &Engine, info: &TokenInfo, agents: impl IntoIterator<Item = String>) {
         let (Some(owner), Some(owner_name)) = (&info.owner, &info.owner_name) else { return };
         let others = |agent: &String| e.read(|s| s.agents.get(agent).is_some_and(|a| a.owner.as_ref() != Some(owner)));
-        let owned = agents.into_iter().filter(others).map(|agent| Body::AgentOwner { agent, owner: owner.clone(), owner_name: owner_name.clone() }).collect();
+        // (a person's name is their own words, and stands in front of their agents' names)
+        let owned = agents.into_iter().filter(others).map(|agent| Body::AgentOwner { agent, owner: owner.clone(), owner_name: crate::words::line(owner_name, 80) }).collect();
         let _ = e.commit("system", None, owned);
     }
 
