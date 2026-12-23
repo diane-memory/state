@@ -667,4 +667,42 @@ mod tests {
         let daemon = collisions(&removes, "main", "HEAD", &["b.txt".into(), "c.txt".into()]);
         assert!(arr(&v, "skipped").is_empty() && daemon == Ok(vec!["c.txt".into()]), "not checked: {:#}\nthe daemon: {daemon:?}", v["skipped"]);
     }
+
+    #[test]
+    fn a_branch_with_a_tags_name_is_one_branch() {
+        let tmp = crate::scratch::dir("trial-tag");
+        let repo = tmp.join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "init"]);
+        sh(&repo, &["tag", "v2"]);
+        sh(&repo, &["worktree", "add", "-q", "../v2", "-b", "v2", "main"]);
+        std::fs::write(tmp.join("v2/a.txt"), "2\n").unwrap();
+        sh(&tmp.join("v2"), &["commit", "-qam", "two"]);
+        let t = text(&check(&repo, None, false).unwrap());
+        assert!(t.starts_with("1 branch with work"), "{t}");
+    }
+
+    /// Agents fetch in their worktrees, and git keeps a FETCH_HEAD for each.
+    #[test]
+    fn a_fetch_in_a_worktree_is_a_fetch() {
+        let tmp = crate::scratch::dir("trial-fetch");
+        let (origin, repo) = (tmp.join("origin"), tmp.join("shop"));
+        std::fs::create_dir_all(&origin).unwrap();
+        std::fs::write(origin.join("a.txt"), "1\n").unwrap();
+        sh(&origin, &["init", "-q", "-b", "main"]);
+        sh(&origin, &["add", "."]);
+        sh(&origin, &["commit", "-qm", "init"]);
+        sh(&tmp, &["clone", "-q", "origin", "shop"]);
+        sh(&repo, &["fetch", "-q"]);
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+        std::fs::File::options().write(true).open(repo.join(".git/FETCH_HEAD")).unwrap().set_modified(long_ago).unwrap();
+        sh(&repo, &["worktree", "add", "-q", "../b", "-b", "b"]);
+        std::fs::write(tmp.join("b/b.txt"), "b\n").unwrap();
+        sh(&tmp.join("b"), &["fetch", "-q"]);
+        let t = text(&check(&tmp.join("b"), None, false).unwrap());
+        assert!(!t.contains("3 days ago"), "fetched a moment ago: {t}");
+    }
 }
