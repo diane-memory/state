@@ -743,11 +743,56 @@ fn released(s: &State, now: Ms, id: &str, by: &str, reason: &str, out: &mut Vec<
         let severity = if s.same_family(by, &c.agent) { "info" } else { "high" };
         out.push(said(by, notify(&c.agent, "lock_lost", severity, format!("Your lock on {what} was released{who}: {}. If you still need it, claim it again (state_claim) before editing; someone else may have taken it.", if by == "system" { line(reason, 200) } else { quote(reason) }), vec![c.resource.clone()], format!("lost:{id}"))));
     }
+    // a deadlock is over when none of its sessions waits in a circle any more; the next is a new one
+    for d in s.conflicts.values().filter(|d| d.status == "open" && d.kind == "deadlock") {
+        let waits = Waits::since(s, Ms::MIN);
+        if !d.agents.iter().any(|a| waits.in_a_circle(&family(s, a))) {
+            out.push(Body::ConflictResolved { id: d.id.clone(), by: "system".into(), note: format!("the lock on {what} was released") });
+        }
+    }
     let owner = s.agent_label(&c.agent);
     for w in c.waiters.keys() {
         if !s.same_family(w, &c.agent) && live(s, w) && s.blocking_claim(w, &c.resource, now).is_none() {
             out.push(notify(w, "lock_free", "info", format!("{what} is free now ({owner} no longer holds it). Claim it before editing."), vec![c.resource.clone()], format!("free:{id}:{w}")));
         }
+    }
+}
+
+fn family(s: &State, a: &str) -> String {
+    s.agents.get(a).map(|x| format!("{}:{}", x.kind, x.family())).unwrap_or_else(|| a.to_string())
+}
+
+/// Which session families wait for each other's locks.
+struct Waits {
+    /// (who waits, for whom)
+    pairs: BTreeSet<(String, String)>,
+    /// a family -> the agent of it that waits or holds
+    who: BTreeMap<String, String>,
+}
+
+impl Waits {
+    /// The waits that began after `since`.
+    fn since(s: &State, since: Ms) -> Waits {
+        let mut all = Waits { pairs: BTreeSet::new(), who: BTreeMap::new() };
+        for cl in s.claims.values() {
+            for (w, _) in cl.waiters.iter().filter(|(w, t)| **t >= since && live(s, w) && !s.same_family(w, &cl.agent)) {
+                let (waiter, holder) = (family(s, w), family(s, &cl.agent));
+                all.who.entry(waiter.clone()).or_insert_with(|| w.clone());
+                all.who.entry(holder.clone()).or_insert_with(|| cl.agent.clone());
+                all.pairs.insert((waiter, holder));
+            }
+        }
+        all
+    }
+
+    fn list(&self) -> Vec<crate::deadlock::Wait<'_>> {
+        self.pairs.iter().map(|(w, h)| crate::deadlock::Wait { waiter: w, holder: h }).collect()
+    }
+
+    /// Whether the family waits, through others, for itself.
+    fn in_a_circle(&self, family: &str) -> bool {
+        let waits = self.list();
+        waits.iter().any(|w| w.waiter == family && crate::deadlock::told(&waits, family, w.holder, family))
     }
 }
 
@@ -763,20 +808,9 @@ fn refused(s: &State, now: Ms, agent: &str, claim: &String, out: &mut Vec<Body>)
     // agents waiting for each other's locks wait forever while both keep working: gather
     // the waits between session families (within the last 30 min) and tell those stuck in
     // a cycle with this one (`deadlock::told`)
-    let fam = |a: &str| s.agents.get(a).map(|x| format!("{}:{}", x.kind, x.family())).unwrap_or_else(|| a.to_string());
-    let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut who: BTreeMap<String, String> = BTreeMap::new();
-    for cl in s.claims.values() {
-        for (w, t) in &cl.waiters {
-            if *t >= now - 30 * 60_000 && live(s, w) && !s.same_family(w, &cl.agent) {
-                pairs.insert((fam(w), fam(&cl.agent)));
-                who.entry(fam(w)).or_insert_with(|| w.clone());
-                who.entry(fam(&cl.agent)).or_insert_with(|| cl.agent.clone());
-            }
-        }
-    }
-    let waits: Vec<crate::deadlock::Wait> = pairs.iter().map(|(w, h)| crate::deadlock::Wait { waiter: w, holder: h }).collect();
-    let (holder, blocked) = (fam(&c.agent), fam(agent));
+    let recent = Waits::since(s, now - 30 * 60_000);
+    let (waits, who) = (recent.list(), &recent.who);
+    let (holder, blocked) = (family(s, &c.agent), family(s, agent));
     let members: Vec<String> = who.keys().filter(|f| crate::deadlock::told(&waits, &blocked, &holder, f)).cloned().collect();
     if !members.is_empty() {
         let ids: Vec<String> = members.iter().filter_map(|f| who.get(f).cloned()).collect();
