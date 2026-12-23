@@ -264,3 +264,14 @@ fn an_import_finds_every_kind_of_script() {
     }
     assert!(lost.is_empty(), "{lost:?}");
 }
+
+/// `frontend/` next to a backend: a workspace root there, or an app made by Vite, whose tsconfig.json only
+/// refers to the one with the `paths`.
+#[test]
+fn a_script_project_in_a_folder_of_the_repository_resolves_its_imports() {
+    let (old, new) = ("export function load(a: string) {}\n", "export function load(a: string, b: string) {}\n");
+    let use_of = |spec: &str| format!("import {{ load }} from '{spec}';\nload('a');\n");
+    let workspace = news("folder-1", &[("frontend/package.json", r#"{"workspaces":["packages/*"]}"#), ("frontend/packages/ui/package.json", r#"{"name":"@acme/ui","main":"src/index.ts"}"#), ("frontend/packages/ui/src/index.ts", old), ("frontend/packages/web/package.json", r#"{"name":"web"}"#), ("frontend/packages/web/src/use.ts", &use_of("@acme/ui"))], "frontend/packages/web/src/use.ts", &[("frontend/packages/ui/src/index.ts", new)]);
+    let vite = news("folder-2", &[("frontend/tsconfig.json", r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.node.json"}]}"#), ("frontend/tsconfig.app.json", r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["./src/*"]}},"include":["src"]}"#), ("frontend/src/lib/load.ts", old), ("frontend/src/use.ts", &use_of("@/lib/load"))], "frontend/src/use.ts", &[("frontend/src/lib/load.ts", new)]);
+    assert_eq!((workspace.len(), vite.len()), (1, 1), "a workspace, an app made by Vite");
+}
