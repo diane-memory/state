@@ -233,3 +233,13 @@ fn an_export_taken_out_of_an_object_has_its_name() {
     ];
     assert_eq!(got.map(|(_, n)| n), [0, 0, 1, 1], "{got:?}");
 }
+
+/// `createOrder({ items: [{ sku }] })`: the caller imports only the function, and writes both records.
+#[test]
+fn a_type_inside_a_type_leads_to_who_writes_it() {
+    let order = |more: &str| format!("export interface Item {{ sku: string{more} }}\nexport interface Order {{ items: Item[] }}\nexport function createOrder(o: Order) {{}}\n");
+    let user = |more: &str| format!("export interface Base {{ id: string{more} }}\nexport interface User extends Base {{ name: string }}\nexport function save(u: User) {{}}\n");
+    let inner = news("inner-1", &[("src/order.ts", &order("")), ("src/use.ts", "import { createOrder } from './order';\ncreateOrder({ items: [{ sku: 'a' }] });\n")], "src/use.ts", &[("src/order.ts", &order("; quantity: number"))]);
+    let base = news("inner-2", &[("src/user.ts", &user("")), ("src/use.ts", "import { save } from './user';\nsave({ id: '1', name: 'a' });\n")], "src/use.ts", &[("src/user.ts", &user("; org: string"))]);
+    assert_eq!((inner.len(), base.len()), (1, 1), "an item of an order, the base of a user");
+}
