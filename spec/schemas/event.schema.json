@@ -71,6 +71,9 @@
      "additionalProperties": {
       "type": "integer"
      }
+    },
+    "asker": {
+     "type": "string"
     }
    },
    "required": [

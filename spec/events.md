@@ -15,8 +15,9 @@ in the same step), the timer tick, git scanning, or an edge push.
 
 ## Shared object types
 
-**Claim** `{id, agent, resource, mode, reason, created, expires, lease_ms (opt, 0), waiters (opt, {})}`:
-`mode` is `exclusive` or `shared`; `waiters` maps agent id → ms of its last refusal.
+**Claim** `{id, agent, resource, mode, reason, created, expires, lease_ms (opt, 0), waiters (opt, {}), asker (opt)}`:
+`mode` is `exclusive` or `shared`; `waiters` maps agent id → ms of its last refusal;
+`asker` is the subagent that asked for a claim held in its session's name.
 
 **Task** `{id, title, detail (opt ""), status, assignee (opt null), created_by, deps (opt []), resources (opt []), created, updated, note (opt null), notes (opt []), left_by (opt null), taken (opt)}`:
 `status` is `open`, `claimed`, `blocked`, `done` or `cancelled`; `notes` holds the notes left on it,

@@ -482,15 +482,15 @@ fn refusal(s: &State, t: &Task, asked: &Asked, waits: &[&str]) -> String {
 
 /// A task that ends takes its holder's locks with it, unless the holder has another one: they were
 /// for this work, and carried into the agent's next task they keep others out of files it no longer
-/// needs. A subagent holds its locks in its session's name: with its task go those taken since it has
-/// the task, not what its lead held before.
+/// needs. A subagent holds its locks in its session's name: with its task go those it asked for, not
+/// what its lead or another subagent holds.
 fn locks_of(s: &State, task: &Task, holder: &str, c: &Change) -> Vec<Body> {
     let works_on = |t: &Task| t.id != task.id && t.status == "claimed" && t.assignee.as_ref().is_some_and(|a| s.same_family(a, holder));
     if is_operator(holder) || s.tasks.values().any(works_on) {
         return vec![];
     }
-    let since = task.taken.filter(|_| s.agents.get(holder).is_some_and(|a| a.is_subagent())).unwrap_or(Ms::MIN);
-    let its = |l: &&Claim| l.lease_ms > 0 && l.created >= since && s.same_family(&l.agent, holder);
+    let sub = s.agents.get(holder).is_some_and(|a| a.is_subagent());
+    let its = |l: &&Claim| l.lease_ms > 0 && s.same_family(&l.agent, holder) && (!sub || l.asker.as_deref() == Some(holder));
     s.claims.values().filter(its).map(|l| Body::ClaimReleased { id: l.id.clone(), by: c.agent.clone(), reason: format!("task {} {}", task.id, c.to().unwrap_or_default()), resource: l.resource.clone() }).collect()
 }
 

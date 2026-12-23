@@ -49,7 +49,7 @@ def ref(name):
 DEFS = {
     "Claim": obj(
         {"id": S, "agent": S, "resource": S, "mode": {"enum": ["exclusive", "shared"]}, "reason": S, "created": I, "expires": I},
-        {"lease_ms": I, "waiters": {"type": "object", "additionalProperties": I}},
+        {"lease_ms": I, "waiters": {"type": "object", "additionalProperties": I}, "asker": S},
     ),
     "Task": obj(
         {"id": S, "title": S, "status": {"enum": ["open", "claimed", "blocked", "done", "cancelled"]}, "created_by": S, "created": I, "updated": I},

@@ -36,7 +36,7 @@ pub fn acquire(engine: &Arc<Engine>, p: &Value) -> R {
     // an agent's lock is a lease renewed by its own activity; a human's freeze runs its time
     let operator = is_operator(&agent);
     let ttl = p["ttl_s"].as_i64().unwrap_or(if operator { 4 * 3600 } else { crate::engine::lease_ms() / 1000 }).clamp(30, 24 * 3600);
-    let wanted = Wanted { agent: &agent, resources: &resources, mode, ttl, force: p["force"] == true, reason: ps(p, "reason").unwrap_or(""), now: now_ms() };
+    let wanted = Wanted { agent: &agent, asker: Some(asker.as_str()).filter(|a| *a != agent), resources: &resources, mode, ttl, force: p["force"] == true, reason: ps(p, "reason").unwrap_or(""), now: now_ms() };
     // all-or-nothing: check and append under the writer lock
     let mut kept_out = Vec::new();
     let result = engine.commit_if(&agent, |s| claim_bodies(s, &wanted).unwrap_or_else(|by| {
@@ -91,6 +91,8 @@ pub fn waited_for(s: &State, c: &Claim) -> bool {
 /// A claim as it is asked for.
 pub struct Wanted<'a> {
     pub agent: &'a str,
+    /// the subagent of `agent` that asks, if one does
+    pub asker: Option<&'a str>,
     pub resources: &'a [String],
     /// exclusive or shared
     pub mode: &'a str,
@@ -134,9 +136,11 @@ pub fn claim_bodies(s: &State, w: &Wanted) -> Result<Vec<Body>, Vec<KeptOut>> {
             continue;
         }
         let lease_ms = if operator { 0 } else { w.ttl * 1000 };
-        let mut claim = Claim { id: String::new(), agent: w.agent.to_string(), resource: r.clone(), mode: w.mode.to_string(), reason: w.reason.to_string(), created: w.now, expires, lease_ms, waiters: Default::default() };
+        let mut claim = Claim { id: String::new(), agent: w.agent.to_string(), resource: r.clone(), mode: w.mode.to_string(), reason: w.reason.to_string(), created: w.now, expires, lease_ms, waiters: Default::default(), asker: w.asker.map(str::to_string) };
         // refresh my own claim on the same resource instead of stacking
         for c in s.claims.values().filter(|c| c.agent == w.agent && c.resource == *r) {
+            // (what two of a session asked for is the session's, and goes with the task of neither)
+            claim.asker.take_if(|a| c.asker.as_ref() != Some(a));
             // (who waits for it goes on waiting, and it is no renewal: it ends when it would have)
             if waited_for(s, c) {
                 claim.waiters.extend(c.waiters.clone());

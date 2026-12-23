@@ -239,7 +239,7 @@ there. What git cannot merge is **serial**.
 
 ### 4.3 Claims
 
-A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lease_ms, waiters}`.
+A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lease_ms, waiters, asker}`.
 `resource` is a pattern; `mode` is `exclusive` or `shared`.
 
 - **[LOCK-1]** A held claim `h` **blocks** a new claim on resource `r` in mode `m` by agent `a`

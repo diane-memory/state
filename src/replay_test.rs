@@ -119,7 +119,7 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
             }
             _ => {
                 // a lease that runs out, then the tick
-                let claim = Claim { id: String::new(), agent: a.clone(), resource: f, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() - 1, lease_ms: 60_000, waiters: Default::default() };
+                let claim = Claim { id: String::new(), agent: a.clone(), resource: f, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() - 1, lease_ms: 60_000, waiters: Default::default(), asker: None };
                 engine.commit(&a, None, vec![Body::ClaimAcquired { claim }]).unwrap();
                 engine.tick_at(now_ms());
                 Ok(())

@@ -413,6 +413,10 @@ pub struct Claim {
     /// Agents refused an edit or a claim because of this one (-> when, last): told when it frees.
     #[serde(default)]
     pub waiters: BTreeMap<String, Ms>,
+    /// The subagent that asked for it, if one did: it is held in its session's name, and goes with
+    /// that subagent's task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

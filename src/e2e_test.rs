@@ -850,7 +850,7 @@ fn a_lease_lives_while_its_owner_works_and_dies_when_it_stops() {
     let claude = crate::sessions::agent_id("claude", "s-claude");
     let res = f.engine.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/auth.ts")).unwrap();
     // a one-minute lease with five seconds left
-    let lease = |expires| Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires, lease_ms: 60_000, waiters: Default::default() } };
+    let lease = |expires| Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires, lease_ms: 60_000, waiters: Default::default(), asker: None } };
     f.engine.commit(&claude, None, vec![lease(now_ms() + 5_000)]).unwrap();
     let id = f.engine.read(|s| s.claims.keys().next().cloned()).unwrap();
     // any tool call of the owner renews it to a full minute from now
@@ -881,7 +881,7 @@ fn a_lease_that_ran_out_is_not_revived_over_a_newer_claim() {
     let claude = crate::sessions::agent_id("claude", "s-claude");
     let res = f.engine.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/migrations/0002_tenant.sql")).unwrap();
     // claude's one-minute lease on a migration ran out a second ago; the tick hasn't run yet
-    let lease = Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms() - 61_000, expires: now_ms() - 1_000, lease_ms: 60_000, waiters: Default::default() };
+    let lease = Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms() - 61_000, expires: now_ms() - 1_000, lease_ms: 60_000, waiters: Default::default(), asker: None };
     f.engine.commit(&claude, None, vec![Body::ClaimAcquired { claim: lease }]).unwrap();
     // codex takes the migration: the lease that ran out keeps nobody out
     let got = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
@@ -1320,7 +1320,7 @@ fn locks_end_with_the_task_and_stop_renewing_when_someone_waits() {
     // a one-minute lease with five seconds left: the holder's next step would renew it
     use crate::model::{now_ms, Body, Claim};
     let res = e.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/migrations/0002_tenant.sql")).unwrap();
-    e.commit(&claude, None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() + 5_000, lease_ms: 60_000, waiters: Default::default() } }]).unwrap();
+    e.commit(&claude, None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() + 5_000, lease_ms: 60_000, waiters: Default::default(), asker: None } }]).unwrap();
     // codex waits: the holder is told, and its activity no longer renews the lock
     let b = crate::rpc::call(e, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
     assert_eq!(b["granted"], json!(false));
@@ -2285,7 +2285,7 @@ fn a_waited_for_lock_frees_itself_when_it_was_said_to() {
     let id = |kind: &str| crate::sessions::agent_id(kind, &format!("s-{kind}"));
     // claimed twelve minutes ago for the usual fifteen; codex was refused a minute later
     let min = |n: i64| now_ms() + n * 60_000;
-    e.commit(&id("claude"), None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: id("claude"), resource: "db:test".into(), mode: "exclusive".into(), reason: "x".into(), created: min(-12), expires: min(3), lease_ms: 15 * 60_000, waiters: Default::default() } }]).unwrap();
+    e.commit(&id("claude"), None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: id("claude"), resource: "db:test".into(), mode: "exclusive".into(), reason: "x".into(), created: min(-12), expires: min(3), lease_ms: 15 * 60_000, waiters: Default::default(), asker: None } }]).unwrap();
     {
         let claims = &mut e.inner.lock().unwrap().state.claims;
         let c = claims.keys().next().unwrap().clone();
@@ -2332,4 +2332,26 @@ fn a_file_is_no_folder_for_a_slash_or_for_another_branch() {
         assert_eq!(crate::rpc::call(e, "claim.release", &p).unwrap()["released"], 1, "{who}: {named}");
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// What the lead locks for itself while a subagent is on a task is the lead's: the subagent's finish
+/// leaves it, also when the subagent had asked for the same lock.
+#[test]
+fn a_lead_keeps_what_it_locked_while_its_subagent_worked() {
+    let f = fixture("lead-later");
+    let e = &f.engine;
+    let ask = |method: &str, p: serde_json::Value| crate::rpc::call(e, method, &p).unwrap();
+    let claude = crate::sessions::agent_id("claude", "s-claude");
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "SubagentStart", "agent_id": "s1", "agent_type": "Explore"}));
+    let sub = crate::sessions::agent_id("claude", "s-claude/s1");
+    ask("claim.acquire", json!({"agent": claude, "resources": ["db:both"]}));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let t = ask("task.create", json!({"kind": "human", "title": "write the docs"}))["id"].clone();
+    ask("task.claim", json!({"agent": sub, "id": t}));
+    ask("claim.acquire", json!({"agent": claude, "resources": ["db:test"], "reason": "a long migration run"}));
+    ask("claim.acquire", json!({"agent": sub, "resources": ["db:prices", "db:both"]}));
+    ask("task.update", json!({"agent": sub, "id": t, "status": "done"}));
+    let mut held = e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>());
+    held.sort();
+    assert_eq!(held, ["db:both", "db:test"]);
 }
