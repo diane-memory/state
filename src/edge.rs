@@ -626,7 +626,7 @@ impl Follower {
                         crate::wake::wake(&eng, &agent, &text, &by).map(|_| ())
                     };
                     if let Err(why) = r {
-                        let _ = eng.commit(&agent, None, vec![Body::Wake { agent: agent.clone(), by: by.as_str().into(), text, phase: "failed".into(), detail: why }]);
+                        let _ = eng.commit(&agent, None, vec![Body::Wake { agent: agent.clone(), by: by.as_str().into(), text: String::new(), phase: "failed".into(), detail: why }]);
                     }
                 });
             }

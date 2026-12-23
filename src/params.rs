@@ -124,7 +124,7 @@ fn in_repo(res: &str) -> Option<(&str, &str)> {
 /// Only a name that ends in `*` covers more than itself, and nobody claims, freezes or plans to
 /// change a folder's bare name: a folder, however it is written (`x/`, `./x`, `x/**`, or `x` where
 /// that is one), is all that is in it (`x/*`). A file with a slash behind it is that file.
-fn whole(engine: &Engine, agent: &str, cwd: &str, res: String) -> String {
+pub fn whole(engine: &Engine, agent: &str, cwd: &str, res: String) -> String {
     let Some(path) = res.strip_prefix("file:").filter(|p| !p.is_empty()) else { return res };
     let name = path.trim_end_matches(['*', '/']);
     let end = &path[name.len()..];
@@ -156,6 +156,39 @@ pub fn no_such(engine: &Engine, agent: &str, cwd: &str, resources: &[String]) ->
         !copies.is_empty() && !copies.iter().any(|c| c.join(p).exists())
     });
     resources.iter().filter(bare).filter(missing).map(|r| crate::engine::bare(r).to_string()).collect()
+}
+
+/// The file that `r` names for somebody who stands in `cwd`: one of the project they stand in, or of the
+/// one a longer path leads into (`whole` says what a folder is). None for an id, and for a path that is in no repository here.
+pub fn from_here(engine: &Engine, cwd: &str, r: &str) -> Option<String> {
+    if r.contains(':') && !r.starts_with('/') {
+        return None;
+    }
+    let path = r.trim_end_matches('*');
+    // (`billing/*` is that folder, not all that starts with its name)
+    let end = if path.len() == r.len() { if r.ends_with('/') { "/" } else { "" } } else if path.is_empty() || path.ends_with('/') { "/*" } else { "*" };
+    if engine.remote {
+        // a server has none of the files: only where an edge said that this folder is
+        let info = engine.git_info(cwd).filter(|_| !r.starts_with('/'))?;
+        let full = std::path::Path::new(cwd).join(path.trim_start_matches("./"));
+        let rel = full.strip_prefix(&info.toplevel).ok()?.to_string_lossy().trim_end_matches('/').to_string();
+        return Some(file_res(&info.repo, &rel) + if rel.is_empty() { end.trim_start_matches('/') } else { end });
+    }
+    let cwd = std::fs::canonicalize(engine.real(cwd)).unwrap_or_default();
+    let full = cwd.join(path);
+    let of = |d: &std::path::Path| {
+        let info = engine.git_info(&d.to_string_lossy())?;
+        if std::fs::canonicalize(&full).is_ok_and(|f| f == std::path::Path::new(&info.root)) {
+            return Some(file_res(&info.repo, "*"));
+        }
+        Some(file_res(&info.repo, &crate::git::rel_path(&info, &full.to_string_lossy(), "")?) + end)
+    };
+    if !full.is_absolute() {
+        return None;
+    }
+    // the project they stand in, else the one around it, else it is a project itself
+    let stands = Some(&cwd).filter(|_| !r.starts_with('/')).and_then(|d| of(d));
+    stands.or_else(|| full.ancestors().skip(1).find(|d| d.is_dir()).and_then(of)).or_else(|| Some(&full).filter(|d| d.is_dir()).and_then(|d| of(d)))
 }
 
 /// The files and ids a call names under `k`, as resource ids.

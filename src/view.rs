@@ -272,8 +272,6 @@ pub fn agent_view(engine: &Engine, id: &str) -> Value {
         let live = engine.live.lock().unwrap();
         (live.agents.get(id).cloned().unwrap_or_default(), live.traces.iter().filter(|t| t.agent == id).take(80).cloned().collect::<Vec<_>>())
     };
-    // active time: sum of gaps between this agent's tool calls shorter than 5 minutes
-    let active_ms: Ms = traces.windows(2).map(|w| (w[0].ts - w[1].ts).max(0)).filter(|g| *g < 5 * 60_000).sum();
     let evs = engine.history_before(u64::MAX / 2, 3000);
     let evs: Vec<&Event> = evs.iter().map(|e| &**e).filter(|e| crate::history::event_agent(e).as_deref() == Some(id)).collect();
     engine.survey(|s| {
@@ -317,7 +315,7 @@ pub fn agent_view(engine: &Engine, id: &str) -> Value {
             "wake": engine.wakes.lock().unwrap().runs.get(id).cloned(),
             "stats": {
                 "session_ms": a.last_seen - a.first_seen,
-                "active_ms": active_ms,
+                "active_ms": stats.active_ms,
                 "quiet_for_ms": now - a.last_seen,
                 "uncommitted": dirty.len(),
                 "commits": commits.len(),

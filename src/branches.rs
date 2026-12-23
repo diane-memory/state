@@ -47,8 +47,10 @@ pub fn report(engine: &Engine, p: &Value) -> R {
     let agent = w["agent"].as_str().map(|a| engine.read(|s| s.agent_label(a))).unwrap_or("nobody".into());
     let mut text = vec![
         format!("Branch {} (folder {}, agent {agent}) — {verdict}", name(str(w, "branch"), 100), name(str(w, "name"), 100)),
-        format!("{} commit(s) ahead of {base}, {} behind.", w["ahead"], w["behind"].as_u64().unwrap_or(0)),
     ];
+    if !str(w, "base").is_empty() {
+        text.push(format!("{} commit(s) ahead of {base}, {} behind.", w["ahead"], w["behind"].as_u64().unwrap_or(0)));
+    }
     for (title, side) in [("Its commits:", "ahead"), ("Missing from it:", "behind")] {
         let commits = arr(&log, side);
         if !commits.is_empty() {
@@ -63,9 +65,14 @@ pub fn report(engine: &Engine, p: &Value) -> R {
     Ok(json!({"text": text.join("\n")}))
 }
 
+const NO_BASE: &str = "State does not know what it is merged into (it looks for origin's default branch, then main, master, trunk and develop), so nothing was compared";
+
 /// What speaks against merging a worktree's branch as it is now.
 fn in_the_way(engine: &Engine, w: &Value, base: &str, dirty: &[String]) -> Vec<String> {
     let mut why = Vec::new();
+    if str(w, "base").is_empty() {
+        why.push(NO_BASE.into());
+    }
     if !dirty.is_empty() {
         why.push(format!("{} uncommitted file(s): {}", dirty.len(), dirty.join(", ")));
     }

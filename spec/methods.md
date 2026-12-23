@@ -24,7 +24,8 @@ Normative rules carry ids `M-<area>-<n>`; the conformance suite reports by them.
 ### `whoami`
 Answered by the transport ([AUTH-W1], [AUTH-L7], [AUTH-C8]). Access: anyone (also a signed-out
 browser). Result in both profiles: `{role: string, operator: bool, owner: string|null}`; local adds
-`{machine: string|null, local: true}` (`local` deprecated), cloud adds `{name: string}`.
+`{machine: string|null, local: true}` (`local` deprecated), cloud adds `{name: string}`
+and MAY add `token`, the name of the caller's token (operators act as `human via <token>`).
 
 ### `workspaces` *(local)*
 Result: array of `{key, name, url, version, default, machine?, projects?, queued?}`: the local
@@ -117,6 +118,12 @@ resolves paths). A claim by the operator identity (`by`, or the caller as operat
 
 - **[M-FREEZE-1]** A freeze binds every resource it covers, code files included ([RES-4]): other
   agents' claims on them are refused and their edits are refused ([LOCK-6]).
+- **[M-FREEZE-2]** Without `as`, and with no `cwd` in a repository, a path that is no id is of the
+  one repository the server knows with such a file. When there is none or are several, and the
+  server knows more than one repository, it MUST refuse and append nothing: a freeze of the wrong
+  file leaves the right one open. A path in full that lies in no repository the server can see is
+  refused, too. A folder named without `*` is frozen with all that is in it. (An edge names the files itself before it asks its server, which sees none of its
+  folders.)
 
 ## 3. Tasks
 
@@ -359,6 +366,8 @@ several and `all_matching` is not set.
   the agent: only operators set `from` (local: with the operator key, [AUTH-L4]; cloud: an
   operator token, [AUTH-C5]). A reserved `from` without the key is refused ([AUTH-L3]); any other
   is dropped.
+- **[M-NOTE-4]** A note of an agent to `human` waits in the state (`questions`) until the human
+  writes to that agent or settles it (`conflict.resolve` with `q<n>`); of each agent the 20 latest.
 - **[M-NOTE-3]** A `text` of more than 3,000 characters is refused, not cut: the sender hears that
   it was not sent.
 
@@ -376,6 +385,9 @@ that key is open. Appends `conflict_opened`.
 ### `conflict.resolve` — caller. Durable.
 Params: `id` (required), `note`. Result `{ok: true}`, or `{ok: true, already: true}` if it was
 not open. Appends `conflict_resolved`. Errors: unknown conflict.
+With an `id` `q<n>`, the message of an agent to the human that the event `n` was (`note.send` to
+`human`): the human has read it and that agent's earlier ones. Appends `acked`; anyone but the human
+is refused.
 - **[M-CONF-2]** Afterwards the conflict's status is `resolved`, with `resolved_by` the caller.
 - **[M-CONF-3]** The conflict's kind is `conflict_kind` when given, else the deprecated `kind`,
   else `issue`. A server MUST accept both names in 0.1. It MAY refuse a kind that is not a short
@@ -430,7 +442,7 @@ Leases run by that clock: an edge checks and renews claims by it, not by its mac
 ### `log.snapshot`
 Result `{state, version, boot, now}`: the whole folded state (the `State` structure: `version,
 owners, agents, claims, tasks, decisions, memories, edges, worktrees, commits, conflicts,
-notifications, touches, files, notes, contract_changes, other_changes, snoozed`), after waiting for durability.
+notifications, touches, files, notes, questions, contract_changes, other_changes, snoozed`), after waiting for durability.
 - **[M-LOG-2]** `state.version` equals `version` and the `seq` of the last event in the log.
 
 ### `state.wait` — caller

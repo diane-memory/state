@@ -121,9 +121,14 @@ pub struct Metrics {
     pub watch_problem: Mutex<String>,
 }
 
+/// A pause between two tool calls that is this long is not work.
+const ACTIVE_GAP: Ms = 5 * 60_000;
+
 #[derive(Default, Clone, serde::Serialize)]
 pub struct AgentStats {
     pub tool_calls: u64,
+    /// the time between its tool calls, where one came within `ACTIVE_GAP` of the last
+    pub active_ms: Ms,
     pub errors: u64,
     pub last_tool: String,
     pub last_target: String,
@@ -862,6 +867,9 @@ impl Engine {
             if !row.tool.is_empty() {
                 st.last_tool = row.tool.clone();
                 st.last_target = row.target.clone();
+            }
+            if st.last_ts > 0 && (0..ACTIVE_GAP).contains(&(row.ts - st.last_ts)) {
+                st.active_ms += row.ts - st.last_ts;
             }
             st.last_ts = row.ts;
             live.traces.push_front(row.clone());

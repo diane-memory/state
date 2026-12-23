@@ -9,12 +9,12 @@ use crate::claims;
 use crate::engine::Engine;
 use crate::history;
 use crate::hooks;
-use crate::index::Dependent;
+use crate::index::{file_res, Dependent};
 use crate::knowledge;
 use crate::model::*;
-use crate::params::{a_word, about, list, names_only, one_of, ps, req, res_list, resolve_res, R};
+use crate::params::{a_word, about, from_here, list, names_only, one_of, ps, req, res_list, resolve_res, whole, R};
 use crate::reactor::is_operator;
-use crate::replies::{arr, str};
+use crate::replies::{arr, first, str};
 use crate::view;
 use crate::words::{line, quote, quote_to, MESSAGE};
 use serde_json::{json, Value};
@@ -45,10 +45,16 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     if kind != "human" && kind != "supervisor" && ps(p, "agent").is_none() && ps(p, "by").is_none() {
         q["agent"] = json!(caller(engine, p)?);
     }
+    // which project the human stands in, and where a path leads, only this machine can see
+    let by_a_human = matches!(method, "lock.freeze" | "claim.release") && ps(&q, "agent").is_none_or(is_operator) && ps(p, "as").is_none() && p.get("resources").is_some();
+    if by_a_human {
+        let cwd = ps(p, "cwd").unwrap_or("");
+        q["resources"] = json!(list(p, "resources").into_iter().map(|r| whole(engine, "human", cwd, from_here(engine, cwd, &r).unwrap_or(r))).collect::<Vec<_>>());
+    }
     // so do its folders: what a path names is found out here, and the cloud gets its id
     let me = ps(p, "as").and_then(|a| resolve_agents(engine, a).into_iter().next()).or_else(|| caller(engine, p).ok()).unwrap_or_default();
     let known = is_operator(&me) || engine.read(|s| s.agents.contains_key(&me));
-    for k in ["resources", "anchors", "scope"].into_iter().filter(|k| known && !p[*k].is_null()) {
+    for k in ["resources", "anchors", "scope"].into_iter().filter(|k| known && !p[*k].is_null() && !(by_a_human && *k == "resources")) {
         q[k] = json!(res_list(engine, &me, p, k));
     }
     // whose locks an agent may give back depends on the machine it calls from (`claims::release`)
@@ -203,7 +209,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             };
             if engine.remote {
                 // the agent's machine does the waking: its edge picks this up from the log
-                let text = ps(p, "text").unwrap_or("Continue where you left off.").to_string();
+                let (agent, text) = engine.read(|s| crate::wake::aim(s, &target, ps(p, "text").unwrap_or("Continue where you left off.")))?;
+                let target = agent.id;
                 engine.commit(by.as_str(), None, vec![Body::WakeRequested(crate::wakes::Request { agent: target.clone(), by: by.clone(), text })])?;
                 return Ok(json!({"ok": true, "text": asked_to_wake(engine, &target)}));
             }
@@ -320,11 +327,30 @@ fn ack(engine: &Engine, p: &Value) -> R {
 fn close_problem(engine: &Engine, p: &Value) -> R {
     let agent = caller(engine, p)?;
     let id = req(p, "id")?.to_string();
+    if let Some(seq) = id.strip_prefix('q').and_then(|n| n.parse::<Seq>().ok()) {
+        return heard(engine, &agent, seq);
+    }
     let open = engine.read(|s| s.conflicts.get(&id).map(|c| c.status == "open")).ok_or(format!("no conflict {id}"))?;
     if !open {
         return Ok(json!({"ok": true, "already": true}));
     }
     engine.commit(&agent, None, vec![Body::ConflictResolved { id, by: agent.clone(), note: ps(p, "note").unwrap_or("").to_string() }])?;
+    Ok(json!({"ok": true}))
+}
+
+/// The human is done with what an agent wrote to them, up to this message.
+fn heard(engine: &Engine, by: &str, message: Seq) -> R {
+    if !by.starts_with("human") {
+        return Err("it was written to the human, and only they say that it is settled".into());
+    }
+    let ids: Vec<String> = engine.read(|s| {
+        let of = s.questions.get(&message).map(|q| &q.agent);
+        s.questions.range(..=message).filter(|(_, q)| Some(&q.agent) == of).map(|(seq, _)| format!("q{seq}")).collect()
+    });
+    if ids.is_empty() {
+        return Ok(json!({"ok": true, "already": true}));
+    }
+    engine.commit(by, None, vec![Body::Acked { agent: by.to_string(), ids }])?;
     Ok(json!({"ok": true}))
 }
 
@@ -539,12 +565,55 @@ fn freeze(engine: &Arc<Engine>, p: &Value) -> R {
     q["agent"] = json!(by);
     q["mode"] = json!("exclusive");
     q["force"] = json!(true);
-    if let Some(a) = ps(p, "as") {
+    if let Some(me) = ps(p, "as").and_then(|a| resolve_agents(engine, a).into_iter().next()) {
         // resolve paths against an agent's worktree when given
-        let me = resolve_agents(engine, a).into_iter().next().unwrap_or_default();
         q["resources"] = json!(res_list(engine, &me, p, "resources"));
+    } else {
+        let cwd = ps(p, "cwd").unwrap_or("");
+        q["resources"] = json!(list(p, "resources").iter().map(|r| the_humans(engine, cwd, r)).collect::<Result<Vec<_>, _>>()?);
     }
     claims::acquire(engine, &q)
+}
+
+/// What a path means that the human freezes or lets go, who stands in `cwd`.
+pub(crate) fn the_humans(engine: &Engine, cwd: &str, r: &str) -> Result<String, String> {
+    let res = from_here(engine, cwd, r).map_or_else(|| in_its_project(engine, r), Ok)?;
+    Ok(whole(engine, "human", cwd, res))
+}
+
+/// A path to freeze, from somebody who stands in no project: the project that has it. One that
+/// several could mean is asked about: a freeze in the wrong project leaves the right one open.
+fn in_its_project(engine: &Engine, r: &str) -> Result<String, String> {
+    if r.starts_with('/') {
+        return Err(format!("{} is in no project State can see, so nothing was frozen", crate::words::name(r, 200)));
+    }
+    if r.contains(':') {
+        return Ok(r.to_string());
+    }
+    let rel = r.trim_start_matches("./").trim_end_matches('/');
+    let path = rel.trim_end_matches('*');
+    let is_it = |p: &str| if rel.ends_with('*') { p.starts_with(path) } else { p.strip_prefix(path).is_some_and(|x| x.is_empty() || x.starts_with('/')) };
+    let mut files: Vec<String> = engine.index.read().unwrap().files.keys().cloned().collect();
+    let mut known: BTreeSet<String> = engine.read(|s| {
+        files.extend(s.touches.keys().chain(s.files.keys()).cloned());
+        s.worktrees.values().map(|w| w.repo.clone()).chain(s.agents.values().filter_map(|a| a.repo.clone())).filter(|r| !r.is_empty()).collect()
+    });
+    let mut having = BTreeSet::new();
+    for (repo, p) in files.iter().filter_map(|f| f.strip_prefix("file:")?.split_once('/')) {
+        known.insert(repo.to_string());
+        if is_it(p) {
+            having.insert(repo.to_string());
+        }
+    }
+    let could = if having.is_empty() { &known } else { &having };
+    match could.iter().collect::<Vec<_>>()[..] {
+        [] => Ok(r.to_string()),
+        [one] => Ok(file_res(one, rel) + if r.ends_with('/') { "/" } else { "" }),
+        ref several => {
+            let names: Vec<String> = several.iter().map(|repo| file_res(repo, rel)).collect();
+            Err(format!("{} could be in several projects, so nothing was frozen: name it as {}", crate::words::name(r, 200), first(&names, 4, " or ")))
+        }
+    }
 }
 
 fn link(engine: &Engine, p: &Value, removed: bool) -> R {

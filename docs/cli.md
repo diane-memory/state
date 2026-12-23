@@ -193,7 +193,9 @@ What it cost the agents
     99.3  notes per agent-hour, 2.3 of them urgent
 ```
 
-Only what happened is listed. An agent-hour is an hour of an agent's steps; breaks longer than 20
+Only what happened is listed: news counts once an agent has heard it, and a change that went on
+counts once for each agent that heard of it, however often it was told. (The run above was counted
+before that rule, by every notice State made.) An agent-hour is an hour of an agent's steps; breaks longer than 20
 minutes do not count. A last line gives the share of what agents read that came from State's hooks, counted since the
 daemon started.
 

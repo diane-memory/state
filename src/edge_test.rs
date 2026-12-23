@@ -910,3 +910,35 @@ fn a_folder_claimed_on_an_edge_is_what_is_in_it() {
         }
     }
 }
+
+/// The human stands in a project on a connected machine, where no agent has worked: `state rpc lock.freeze`
+/// or their assistant's `state_freeze` there is about that project, and a path in full about the one it is in.
+#[test]
+fn a_freeze_on_a_connected_machine_is_of_the_folder_the_human_stands_in() {
+    let (url, c) = cloud("freeze-here");
+    let (e, _) = edge(&url, &c, "laptop");
+    let team = c.engine("team").unwrap();
+    let mut dirs = vec![];
+    for name in ["shop", "blog"] {
+        let at = tmp("freeze-here-repos").join(name);
+        std::fs::create_dir_all(at.join("lib")).unwrap();
+        std::fs::write(at.join("lib/a.ts"), format!("export const {name} = 1;\n")).unwrap();
+        dirs.push(repo(at));
+    }
+    for (i, d) in dirs.iter().enumerate() {
+        hook_of(&e, &format!("s{i}"), &format!("{d}/lib"), "UserPromptSubmit", json!({"prompt": "go"}));
+        hook_of(&e, &format!("s{i}"), &format!("{d}/lib"), "PostToolUse", json!({"tool_name": "Edit", "tool_input": {"file_path": format!("{d}/price.ts")}}));
+    }
+    until("both to reach the team", || team.read(|s| s.agents.values().filter(|a| a.repo.is_some()).count() == 2));
+    let blog = format!("file:{}/", e.git_info(&dirs[1]).unwrap().repo);
+    let mut wrong = vec![];
+    for (cwd, path, want) in [(dirs[1].clone(), "price.ts".to_string(), "price.ts"), (dirs[1].clone(), "lib/*".into(), "lib/*"), (dirs[1].clone(), "*".into(), "*"), (format!("{}/lib", dirs[1]), "a.ts".into(), "lib/a.ts"), ("/".into(), format!("{}/price.ts", dirs[1]), "price.ts")] {
+        let r = crate::rpc::call(&e, "lock.freeze", &json!({"kind": "human", "cwd": cwd, "resources": [path], "reason": "audit"}));
+        let held: Vec<String> = team.read(|s| s.claims.values().map(|c| c.resource.clone()).collect());
+        if held != [format!("{blog}{want}")] {
+            wrong.push(format!("{path} from {cwd}: {r:?}, frozen: {held:?}"));
+        }
+        crate::rpc::call(&e, "claim.release", &json!({"kind": "human", "all": true})).unwrap();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

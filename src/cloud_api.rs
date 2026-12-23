@@ -131,7 +131,7 @@ async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, headers: HeaderMap
     // who is looking: the dashboard's "Mine" filter
     if method == "whoami" {
         let name = info.owner_name.as_ref().unwrap_or(&info.name);
-        return Ok(ok(json!({"owner": info.owner, "name": name, "role": info.role, "operator": info.role != "agent"})));
+        return Ok(ok(json!({"owner": info.owner, "name": name, "token": info.name, "role": info.role, "operator": info.role != "agent"})));
     }
     c.authorize(&e, &ws, &info, &method, &mut body["params"]).map_err(refuse(StatusCode::FORBIDDEN))?;
     if matches!(method.as_str(), "token.create" | "token.list" | "token.revoke") {

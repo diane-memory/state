@@ -787,6 +787,10 @@ pub struct State {
     /// resource -> worktree -> last known version (from agent touches)
     pub files: BTreeMap<String, BTreeMap<String, FileVer>>,
     pub notes: VecDeque<(Ms, String, Option<String>, String)>,
+    /// what agents wrote to the human, by the event's number, until the human answers that agent or
+    /// settles it ("q<number>" in calls)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub questions: BTreeMap<Seq, Question>,
     /// The latest contract change of a resource, kept so that agents who start depending on it
     /// later (in any order) are still told; and those of other authors, copies and branches that
     /// still stand. Read them all with `changes_of`.
@@ -818,6 +822,14 @@ pub struct State {
     /// line State writes has a label.
     #[serde(skip)]
     pub named: BTreeMap<String, BTreeSet<(Ms, String)>>,
+}
+
+/// A message from an agent that waits for the human.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Question {
+    pub agent: String,
+    pub text: String,
+    pub ts: Ms,
 }
 
 /// Take an id out of `State::open` or `State::unacked`.
@@ -882,6 +894,8 @@ fn still_open(conflicts: &BTreeMap<String, Conflict>, over: &BTreeSet<String>, b
 
 const MAX_COMMITS: usize = 300;
 const MAX_NOTES: usize = 100;
+/// How many of one agent's messages wait for the human: the latest (the log has all).
+pub const MAX_QUESTIONS: usize = 20;
 const MAX_ACKED_NOTIFICATIONS: usize = 400;
 
 /// Whether a claim keeps others out: one on what git cannot merge, or an operator's.
@@ -1339,6 +1353,9 @@ impl State {
                         unindex(&mut self.unacked, &(n.agent.clone(), n.key.clone()), id);
                     }
                 }
+                if agent.starts_with("human") {
+                    self.questions.retain(|seq, _| !ids.contains(&format!("q{seq}")));
+                }
                 if self.notifications.values().filter(|n| n.acked).count() > MAX_ACKED_NOTIFICATIONS {
                     let mut acked: Vec<(Ms, String)> = self.notifications.values().filter(|n| n.acked).map(|n| (n.created, n.id.clone())).collect();
                     acked.sort();
@@ -1351,6 +1368,7 @@ impl State {
                 let over = over_since(&self.agents, *before);
                 self.conflicts.retain(|_, c| !conflict_over(c, &over, *before));
                 self.notifications.retain(|_, n| !(n.created < *before && over.contains(&n.agent)));
+                self.questions.retain(|_, q| !(q.ts < *before && over.contains(&q.agent)));
                 let kept = still_open(&self.conflicts, &over, *before);
                 self.touches.retain(|r, by| {
                     by.retain(|a, _| !over.contains(a) || kept.contains(&(a.clone(), r.clone())));
@@ -1362,6 +1380,19 @@ impl State {
             Body::Note { from, to, text } => {
                 self.notes.push_front((ts, from.clone(), to.clone(), text.clone()));
                 self.notes.truncate(MAX_NOTES);
+                let by_agent = self.agents.contains_key(&ev.actor);
+                match to {
+                    Some(to) if to == "human" && by_agent => {
+                        self.questions.insert(ev.seq, Question { agent: ev.actor.clone(), text: text.clone(), ts });
+                        let of: Vec<Seq> = self.questions.iter().filter(|(_, q)| q.agent == ev.actor).map(|(seq, _)| *seq).collect();
+                        if of.len() > MAX_QUESTIONS {
+                            self.questions.remove(&of[0]);
+                        }
+                    }
+                    // the human wrote back
+                    Some(to) if !by_agent && ev.actor.starts_with("human") => self.questions.retain(|_, q| q.agent != *to),
+                    _ => {}
+                }
             }
         }
     }
@@ -1372,6 +1403,7 @@ impl State {
         let kept = still_open(&self.conflicts, &over, before);
         self.conflicts.values().any(|c| conflict_over(c, &over, before))
             || self.notifications.values().any(|n| n.created < before && over.contains(&n.agent))
+            || self.questions.values().any(|q| q.ts < before && over.contains(&q.agent))
             || self.touches.iter().any(|(r, by)| by.keys().any(|a| over.contains(a) && !kept.contains(&(a.clone(), r.clone()))))
     }
 

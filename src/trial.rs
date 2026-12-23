@@ -144,13 +144,21 @@ impl Git {
         let index = self.tmp.join(format!("index-{n}"));
         let own = self.run(wt, &["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
         std::fs::copy(&own, &index).map_err(|e| format!("cannot read its index: {e}"))?;
-        let mut child = self.cmd(wt, &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"]).env("GIT_INDEX_FILE", &index).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-        if let Some(mut i) = child.stdin.take() {
-            let _ = i.write_all(paths.join("\0").as_bytes());
-        }
-        let o = child.wait_with_output().map_err(|e| e.to_string())?;
-        if !o.status.success() {
-            return Err(said(&o, "git add failed"));
+        // what `git mv` or `git rm` took away is out of the index already, and `git add` stops at a path
+        // that is neither there nor in the folder
+        let gone = self.run(wt, &["diff", "--cached", "--name-only", "--diff-filter=D", "--no-renames", "-z"])?;
+        let gone: BTreeSet<&str> = gone.split('\0').filter(|p| wt.join(p).symlink_metadata().is_err()).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).filter(|p| !gone.contains(p)).collect();
+        // (without a path, `git add -A` would take everything)
+        if !paths.is_empty() {
+            let mut child = self.cmd(wt, &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"]).env("GIT_INDEX_FILE", &index).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+            if let Some(mut i) = child.stdin.take() {
+                let _ = i.write_all(paths.join("\0").as_bytes());
+            }
+            let o = child.wait_with_output().map_err(|e| e.to_string())?;
+            if !o.status.success() {
+                return Err(said(&o, "git add failed"));
+            }
         }
         let o = self.cmd(wt, &["write-tree"]).env("GIT_INDEX_FILE", &index).output().map_err(|e| e.to_string())?;
         if !o.status.success() {
@@ -259,7 +267,9 @@ pub fn check(dir: &Path, base: Option<&str>, all: bool) -> Result<Value, String>
         v
     }).collect();
     let (order, blocked) = in_order(&g, &base, &clean, &met)?;
-    let fetched = if base.name.contains('/') { last_fetch(&g) } else { None };
+    // (a branch of this repository may have a "/" in its name, too)
+    let remote = g.at_root(&["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{}", base.name)]).is_ok();
+    let fetched = if remote { last_fetch(&g) } else { None };
     Ok(json!({
         "base": base.name, "base_commit": base.commit, "fetched": fetched,
         "order": order, "blocked": blocked, "conflicts_with_base": with_base.into_iter().map(|x| x.1).collect::<Vec<_>>(),
@@ -267,10 +277,11 @@ pub fn check(dir: &Path, base: Option<&str>, all: bool) -> Result<Value, String>
     }))
 }
 
-/// When the remote was last asked for news (ms).
+/// When the remote was last asked for news (ms): in any worktree, each has a FETCH_HEAD of its own.
 fn last_fetch(g: &Git) -> Option<i64> {
-    let dir = g.at_root(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
-    modified(&Path::new(&dir).join("FETCH_HEAD")).map(|d| d.as_millis() as i64)
+    let dir = PathBuf::from(g.at_root(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?);
+    let worktrees = std::fs::read_dir(dir.join("worktrees")).into_iter().flatten().flatten().map(|e| e.path());
+    std::iter::once(dir.clone()).chain(worktrees).filter_map(|d| modified(&d.join("FETCH_HEAD"))).max().map(|d| d.as_millis() as i64)
 }
 
 fn modified(file: &Path) -> Option<std::time::Duration> {
@@ -286,7 +297,7 @@ fn candidates(g: &Git, base: &Base, all: bool) -> Result<(Vec<Candidate>, usize)
     let mut found: Vec<Candidate> = worktrees(g)?.into_iter().map(|(path, head, name)| (Some(path), head, name)).collect();
     let held: BTreeSet<String> = found.iter().map(|x| x.2.clone()).collect();
     let mut old = 0;
-    for l in g.at_root(&["for-each-ref", "refs/heads", "--format=%(objectname) %(committerdate:unix) %(refname:short)"])?.lines() {
+    for l in g.at_root(&["for-each-ref", "refs/heads", "--format=%(objectname) %(committerdate:unix) %(refname:lstrip=2)"])?.lines() {
         let [commit, ts, name] = l.splitn(3, ' ').collect::<Vec<_>>()[..] else { continue };
         let Ok(ts) = ts.parse::<i64>() else { continue };
         if held.contains(name) {
@@ -637,5 +648,72 @@ mod tests {
         assert_eq!(v["blocked"][0]["with"][0]["files"], json!(["a.txt"]), "{v:#}");
         let t = text(&v);
         assert!(t.contains("2 merge cleanly, all together, in this order") && t.contains("all of it is in top"), "{t}");
+    }
+
+    /// `git mv` and `git rm` stage what they do: such a branch is tried like any other, by hand and by the
+    /// daemon, which tells an agent that its branch began to collide.
+    #[test]
+    fn a_staged_move_or_removal_is_tried_too() {
+        let tmp = crate::scratch::dir("trial-staged");
+        let repo = tmp.join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+        let write = |d: &Path, f: &str, t: &str| std::fs::write(d.join(f), t).unwrap();
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            write(&repo, f, &format!("{f}\n"));
+        }
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "init"]);
+        for name in ["moves", "removes"] {
+            sh(&repo, &["worktree", "add", "-q", &format!("../{name}"), "-b", name]);
+        }
+        let (moves, removes) = (tmp.join("moves"), tmp.join("removes"));
+        sh(&moves, &["mv", "a.txt", "z.txt"]);
+        sh(&removes, &["rm", "-q", "b.txt"]);
+        // this one collides: main changes the same line
+        write(&removes, "c.txt", "removes\n");
+        write(&repo, "c.txt", "main\n");
+        sh(&repo, &["commit", "-qam", "main moves"]);
+        let v = check(&repo, None, false).unwrap();
+        let daemon = collisions(&removes, "main", "HEAD", &["b.txt".into(), "c.txt".into()]);
+        assert!(arr(&v, "skipped").is_empty() && daemon == Ok(vec!["c.txt".into()]), "not checked: {:#}\nthe daemon: {daemon:?}", v["skipped"]);
+    }
+
+    #[test]
+    fn a_branch_with_a_tags_name_is_one_branch() {
+        let tmp = crate::scratch::dir("trial-tag");
+        let repo = tmp.join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "init"]);
+        sh(&repo, &["tag", "v2"]);
+        sh(&repo, &["worktree", "add", "-q", "../v2", "-b", "v2", "main"]);
+        std::fs::write(tmp.join("v2/a.txt"), "2\n").unwrap();
+        sh(&tmp.join("v2"), &["commit", "-qam", "two"]);
+        let t = text(&check(&repo, None, false).unwrap());
+        assert!(t.starts_with("1 branch with work"), "{t}");
+    }
+
+    /// Agents fetch in their worktrees, and git keeps a FETCH_HEAD for each.
+    #[test]
+    fn a_fetch_in_a_worktree_is_a_fetch() {
+        let tmp = crate::scratch::dir("trial-fetch");
+        let (origin, repo) = (tmp.join("origin"), tmp.join("shop"));
+        std::fs::create_dir_all(&origin).unwrap();
+        std::fs::write(origin.join("a.txt"), "1\n").unwrap();
+        sh(&origin, &["init", "-q", "-b", "main"]);
+        sh(&origin, &["add", "."]);
+        sh(&origin, &["commit", "-qm", "init"]);
+        sh(&tmp, &["clone", "-q", "origin", "shop"]);
+        sh(&repo, &["fetch", "-q"]);
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+        std::fs::File::options().write(true).open(repo.join(".git/FETCH_HEAD")).unwrap().set_modified(long_ago).unwrap();
+        sh(&repo, &["worktree", "add", "-q", "../b", "-b", "b"]);
+        std::fs::write(tmp.join("b/b.txt"), "b\n").unwrap();
+        sh(&tmp.join("b"), &["fetch", "-q"]);
+        let t = text(&check(&tmp.join("b"), None, false).unwrap());
+        assert!(!t.contains("3 days ago"), "fetched a moment ago: {t}");
     }
 }

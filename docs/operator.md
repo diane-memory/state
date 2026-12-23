@@ -76,7 +76,8 @@ it has to be done, ask your assistant to stop the agent and start it again with 
 
 It pauses the agent, waits until it has stopped, resumes it and wakes it with your words, which then arrive as
 a prompt. This works for Claude Code and Codex, whose CLI the daemon must find: `state up` tells it where
-your shell does. A wake that failed is told to your assistant and shown on the agent's page. If the agent's own window is open in front of you, type it there.
+your shell does. When the agent's session is not known or is gone, a new session starts in its folder instead, with its
+goal, its plan and its uncommitted files as a hand-over, but without the old conversation. A wake that failed is told to your assistant and shown on the agent's page. If the agent's own window is open in front of you, type it there.
 
 ## What it can do
 
@@ -100,6 +101,7 @@ The worker tools also work: for example `state_tell` sends a directive to one ag
 
 `state_attention` lists items like these:
 
+- what an agent wrote to you (`state_tell` to "human"), until you answer it or mark it as handled;
 - a problem between agents: a breaking change, the same file on several branches, an edit to a locked file, decisions that disagree, two locks on one file, a task waiting for a cancelled task;
 - an agent that is paused;
 - unread messages for an agent;

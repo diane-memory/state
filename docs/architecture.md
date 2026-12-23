@@ -156,8 +156,8 @@ agent works on that machine.
 
 ## Human and supervisor
 
-- **Attention queue (`attention`)** is built from state on every request: open problems, unread
-  messages older than 3 minutes, quiet agents with locks, tasks, or uncommitted work, notes
+- **Attention queue (`attention`)** is built from state on every request: what agents wrote to
+  the human and is not answered or marked as handled, open problems, unread messages older than 3 minutes, quiet agents with locks, tasks, or uncommitted work, notes
   marked "needs check", blocked tasks, frequent tool errors. Each item contains
   `actions: [{label, method, params}]`. The dashboard renders buttons from them, and the
   supervisor calls them directly.

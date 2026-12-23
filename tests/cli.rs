@@ -1066,3 +1066,37 @@ fn a_config_folder_wired_once_is_not_forgotten() {
     assert!(!h.read("work/settings.json").contains("state-hook"), "hooks stay behind, and all that is said is:\n{out}");
     assert!(h.read("asked").contains("claude mcp add") && !h.dir.join(".state/agent-folders").exists());
 }
+
+/// "Each wake is logged (started, finished or failed)", also when the daemon is restarted meanwhile, as
+/// `state up` does after an upgrade.
+#[test]
+fn a_wake_up_that_a_restart_cuts_off_has_an_end() {
+    let h = Home::new("wake-restart");
+    std::fs::write(h.dir.join("bin/claude"), "#!/bin/sh\necho woken >> \"$HOME/asked\"\nsleep 3\necho done\n").unwrap();
+    let at = h.dir.to_string_lossy().to_string();
+    assert_eq!(h.run(&["up", "--no-service"]).0, 0);
+    for event in ["SessionStart", "Stop"] {
+        let payload = json!({"hook_event_name": event, "session_id": "0199a1f0-1c2d-7e3f-8a9b-0123456789ab", "cwd": at}).to_string();
+        h.write("payload", &payload);
+        let mut hook = h.cmd(&["hook", "claude"]);
+        hook.env("STATE_URL", format!("http://127.0.0.1:{}", h.port)).stdin(std::fs::File::open(h.dir.join("payload")).unwrap());
+        assert!(hook.output().unwrap().status.success());
+    }
+    let agents: Value = serde_json::from_str(&h.run(&["rpc", "agents.list"]).1).unwrap();
+    let id = agents[0]["id"].as_str().unwrap().to_string();
+    let woke = h.run(&["rpc", "agent.wake", &json!({"id": id, "text": "commit your work"}).to_string()]);
+    assert_eq!(woke.0, 0, "{woke:?}");
+    wait_for(|| h.read("asked").contains("woken"));
+    h.run(&["down"]);
+    assert_eq!(h.run(&["up", "--no-service"]).0, 0);
+    let wakes = || {
+        let events: Value = serde_json::from_str(&h.run(&["rpc", "events", r#"{"limit": 50}"#]).1).unwrap();
+        events.as_array().unwrap().iter().filter(|e| e["kind"] == "wake").map(|e| e["text"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    wait_for(|| wakes().len() > 1);
+    // the CLI outlived the daemon that started it, and is heard to the end; its end is told once
+    assert!(wakes().len() == 2 && wakes()[0].contains("reported after waking up") && wakes()[0].contains("done"), "{:?}", wakes());
+    h.run(&["down"]);
+    assert_eq!(h.run(&["up", "--no-service"]).0, 0);
+    assert_eq!(wakes().len(), 2);
+}

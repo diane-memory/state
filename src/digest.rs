@@ -190,18 +190,26 @@ const CAUGHT: &[&str] = &[
     "tasks_done",
 ];
 
+/// Which of `CAUGHT` news counts for once an agent has heard it, and what makes it the same piece as
+/// another (a change that goes on is told again, and replaces what was not heard yet).
+fn heard(n: &Notification) -> Option<(&'static str, String)> {
+    let each = format!("{} {}", n.agent, n.key);
+    Some(match n.kind.as_str() {
+        // (its author hears of it, too, as `impact`: that is not somebody who uses it)
+        "contract_changed" => ("api_changes_delivered", each),
+        // (an agent's decision is told, too, and is not the human's)
+        "decision" if n.from.is_some() => ("decisions_delivered", each),
+        "diverged" => ("branches_diverged", n.key.clone()),
+        "lock_wanted" => ("lock_holders_asked", each),
+        "task_long" => ("long_tasks_flagged", each),
+        _ => return None,
+    })
+}
+
 /// Which of `CAUGHT` an event counts for.
 fn caught(body: &Body) -> Option<&'static str> {
     Some(match body {
-        Body::Notified { n } => match n.kind.as_str() {
-            "contract_changed" | "impact" => "api_changes_delivered",
-            "decision" => "decisions_delivered",
-            "migration_number" if n.severity == "high" => "migration_collisions",
-            "diverged" => "branches_diverged",
-            "lock_wanted" => "lock_holders_asked",
-            "task_long" => "long_tasks_flagged",
-            _ => return None,
-        },
+        Body::Notified { n } if n.kind == "migration_number" && n.severity == "high" => "migration_collisions",
         Body::ConflictOpened { conflict } => match (conflict.kind.as_str(), conflict.severity.as_str()) {
             ("overlap", "info") => "same_file_same_branch",
             ("overlap", _) => "merge_conflicts_foreseen",
@@ -211,7 +219,6 @@ fn caught(body: &Body) -> Option<&'static str> {
             _ => return None,
         },
         Body::ConflictResolved { .. } => "problems_resolved",
-        Body::ClaimBlocked { .. } => "lock_waits",
         Body::TaskChanged { status: Some(status), by, .. } => match status.as_str() {
             "open" if by == "system" => "tasks_recovered",
             "done" => "tasks_done",
@@ -222,7 +229,8 @@ fn caught(body: &Body) -> Option<&'static str> {
 }
 
 /// What State did for the team over the last `days`, and what it cost them in attention: the
-/// numbers a team needs to decide whether it pays. Counted from the log, so they survive a
+/// numbers a team needs to decide whether it pays. News counts when an agent has heard it, and one
+/// piece of it once; what it cost counts each time. Counted from the log, so they survive a
 /// restart; the refusals the log does not keep (a task already taken, a second "done") count
 /// since the daemon started.
 pub fn value(engine: &Engine, days: f64) -> Value {
@@ -233,15 +241,17 @@ pub fn value(engine: &Engine, days: f64) -> Value {
     // working time: from one step of an agent to its next, where that is no longer than a break
     let mut worked: Ms = 0;
     let mut last_step: HashMap<String, Ms> = HashMap::new();
-    // who was told of a changed API, when, and the files the news named; who changed what when
-    let mut told: Vec<(String, Ms, Vec<String>)> = vec![];
-    let mut writes: HashMap<String, Vec<(Ms, String)>> = HashMap::new();
+    // the news on its way, by id; the pieces that were heard, and who was refused which lock
+    let mut on_its_way: HashMap<String, Notification> = HashMap::new();
+    let mut pieces: BTreeSet<(&str, String)> = BTreeSet::new();
+    // who heard of a changed API, which piece, when, and the files the news named; who changed what when
+    let mut told: Vec<(String, String, (Seq, Ms), Vec<String>)> = vec![];
+    let mut writes: HashMap<String, Vec<((Seq, Ms), String)>> = HashMap::new();
     let mut seq = engine.seq_before(since);
     loop {
         let page = engine.history_after(seq, 5000);
         for e in page.iter().filter(|e| e.ts >= since) {
-            let caught = caught(&e.body);
-            if let Some(what) = caught {
+            if let Some(what) = caught(&e.body) {
                 *counts.entry(what).or_default() += 1;
             }
             match &e.body {
@@ -249,15 +259,25 @@ pub fn value(engine: &Engine, days: f64) -> Value {
                     let gap = e.ts - last_step.insert(agent.clone(), e.ts).unwrap_or(e.ts);
                     worked += if gap < BREAK { gap.max(0) } else { 0 };
                     if action != "read" && via != "sync" {
-                        writes.entry(agent.clone()).or_default().push((e.ts, resource.clone()));
+                        writes.entry(agent.clone()).or_default().push(((e.seq, e.ts), resource.clone()));
                     }
                 }
                 Body::Notified { n } => {
-                    notes += 1;
-                    urgent += (n.severity == "high") as usize;
-                    if caught == Some("api_changes_delivered") {
-                        told.push((n.agent.clone(), e.ts, n.refs.clone()));
+                    on_its_way.insert(n.id.clone(), n.clone());
+                }
+                Body::Acked { ids, .. } => {
+                    for n in ids.iter().filter_map(|id| on_its_way.remove(id)) {
+                        notes += 1;
+                        urgent += (n.severity == "high") as usize;
+                        let Some((what, piece)) = heard(&n) else { continue };
+                        if what == "api_changes_delivered" {
+                            told.push((n.agent, piece.clone(), (e.seq, e.ts), n.refs));
+                        }
+                        pieces.insert((what, piece));
                     }
+                }
+                Body::ClaimBlocked { agent, claim, .. } => {
+                    pieces.insert(("lock_waits", format!("{agent} {claim}")));
                 }
                 _ => {}
             }
@@ -267,10 +287,13 @@ pub fn value(engine: &Engine, days: f64) -> Value {
             _ => break,
         }
     }
+    for (what, _) in &pieces {
+        *counts.entry(what).or_default() += 1;
+    }
     // news about a changed API counts as acted on when its reader then changed one of the files
     // it named within half an hour
-    let acted = |(agent, at, files): &&(String, Ms, Vec<String>)| writes.get(agent).is_some_and(|w| w.iter().any(|(ts, file)| ts > at && *ts < at + 30 * 60_000 && files.contains(file)));
-    counts.insert("api_changes_acted_on", told.iter().filter(acted).count());
+    let acted = |(agent, _, (seq, at), files): &&(String, String, (Seq, Ms), Vec<String>)| writes.get(agent).is_some_and(|w| w.iter().any(|((later, ts), file)| later > seq && *ts < at + 30 * 60_000 && files.contains(file)));
+    counts.insert("api_changes_acted_on", told.iter().filter(acted).map(|(_, piece, ..)| piece).collect::<BTreeSet<_>>().len());
     let tenth = |x: f64| (x * 10.0).round() / 10.0;
     let agent_hours = worked as f64 / 3_600_000.0;
     // a rate from the first minutes says nothing: up to an hour of work it is the plain count

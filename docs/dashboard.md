@@ -14,7 +14,7 @@ Fold the sidebar with `⌘\` and bring it back the same way.
 
 ### Home
 
-- **Needs you.** Problems between agents, unread messages, locks held by quiet agents, notes to re-check and more. Each item has buttons for the actions that resolve it, such as "Mark as handled", "Message …", "Wake … to fix it", "Resume", "Unlock", "Put task back", "Still true", and "Later" (hides the item for four hours). What is not urgent sits below under "Can wait"; leftovers of work that stopped hours ago are one line per repository, which opens to the items.
+- **Needs you.** What agents wrote to you, problems between agents, unread messages, locks held by quiet agents, notes to re-check and more. Each item has buttons for the actions that resolve it, such as "Mark as handled", "Message …", "Wake … to fix it", "Resume", "Unlock", "Put task back", "Still true", and "Later" (hides the item for four hours). What is not urgent sits below under "Can wait"; leftovers of work that stopped hours ago are one line per repository, which opens to the items.
 - **Agents.** A map of who affects whom and a card per active agent.
 - **Tell the agents.** Send a message to everyone or to one agent. It shows how far each message got: sent, delivered, or waiting. Shortcuts: "Pause an agent…", "Freeze a file…", "Stop and commit".
 - **What happened.** The latest stories. A banner at the top summarizes what changed since you last looked.
@@ -83,7 +83,7 @@ How the daemon is doing: speed, volume, storage and whether the browser offers W
 Press `⌘K` (or `Ctrl+K`, or `/` outside a text field) to open the palette. Type to find pages, agents, files, tasks, decisions and notes, and to run commands:
 
 - "Pause an agent…": or type `pause` and part of a name.
-- "Freeze a file…": or type `freeze` and a path.
+- "Freeze a file…": or type `freeze` and a path. It is a file of the project the page shows; with all projects shown, you choose which.
 - "Message everyone…".
 
 ## Keyboard shortcuts

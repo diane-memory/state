@@ -420,6 +420,29 @@ def an_agents_words_stay_its_own(srv):
     expect(r.status == 400 and not appended(srv, before, "note"), f"a message too long to deliver: {r!r}")
 
 
+@check("M-NOTE-4")
+def what_an_agent_writes_to_the_human_waits_for_them(srv):
+    a, b, op = srv.agent(), srv.agent(), srv.operator()
+
+    def waits():
+        return [n for n, q in sorted(srv.snapshot()["state"].get("questions", {}).items(), key=lambda x: int(x[0])) if q["agent"] == a.id]
+
+    def ask():
+        srv.ok("note.send", {"to": "human", "text": "cents or decimals?"}, a)
+        return waits()
+
+    asked = ask()
+    expect(len(asked) == 1, f"a note to the human does not wait for them: {asked}")
+    srv.ok("note.send", {"to": a.id, "text": "ask the human"}, b)
+    r = srv.rpc("conflict.resolve", {"id": f"q{asked[0]}"}, b, validate=False)
+    expect(r.json.get("ok") is False and waits() == asked, f"another agent settled it: {r!r}, {waits()}")
+    srv.ok("note.send", {"to": a.id, "text": "cents"}, op)
+    expect(not waits(), f"answered, and it still waits: {waits()}")
+    ask()
+    srv.ok("conflict.resolve", {"id": f"q{ask()[-1]}"}, op)
+    expect(not waits(), f"settled, and it still waits: {waits()}")
+
+
 @check("HOOK-11")
 def the_humans_word_comes_first(srv):
     a, b = srv.agent(), srv.agent()
