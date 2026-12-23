@@ -773,7 +773,7 @@ fn a_place_is_of_one_log() {
 #[test]
 fn a_postgres_server_that_is_behind_has_the_same_log() {
     let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
-    let cfg = StoreCfg::Postgres { url, workspace: format!("behind-{}", now_ms()) };
+    let cfg = StoreCfg::Postgres { url, workspace: format!("two-servers-{}", now_ms()) };
     let (a, b) = (Dir::new("behind-a"), Dir::new("behind-b"));
     let old = Engine::open_cfg(&a.0, &cfg, true).unwrap();
     old.commit("claude-1", None, vec![seen(1)]).unwrap();
