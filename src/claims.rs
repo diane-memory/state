@@ -3,10 +3,11 @@
 
 use crate::callers::{caller, session_agent};
 use crate::engine::{bare, Engine};
+use crate::identities::edge_of;
 use crate::locktable::{admits, held, keeps_out, Held};
 use crate::model::*;
 use crate::params::{list, ps, res_list, R};
-use crate::reactor::is_operator;
+use crate::reactor::{because, is_operator};
 use crate::rpc::pending_text;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -121,13 +122,17 @@ pub fn release(engine: &Arc<Engine>, p: &Value) -> R {
     let ids = list(p, "ids");
     let resources = res_list(engine, &agent, p, "resources");
     let all = ids.is_empty() && resources.is_empty();
-    // a human (dashboard) or an operator acting through its own agent may release anyone's claims
+    // a human (dashboard, their assistant) or a supervisor may release anyone's claims, an agent some
+    // of the others' (`lifts`)
     let by = ps(p, "by");
     let others = by.is_some() || p["others"] == true;
     if others && by.is_none() && ps(p, "reason").is_none() {
         return Err("releasing another agent's lock needs a 'reason'".into());
     }
     let named = |c: &Claim| ids.contains(&c.id) || resources.iter().any(|r| lock_key(r) == lock_key(&c.resource));
+    if others && by.is_none() && !is_operator(&agent) {
+        engine.read(|s| s.claims.values().filter(|c| named(c)).try_for_each(|c| lifts(engine, s, &agent, p, c)))?;
+    }
     let let_go = |s: &State, c: &Claim| match (others, all) {
         // operators must name what to release
         (true, true) => by.is_some(),
@@ -138,6 +143,35 @@ pub fn release(engine: &Arc<Engine>, p: &Value) -> R {
         s.claims.values().filter(|c| let_go(s, c)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: by.unwrap_or(&agent).to_string(), reason: ps(p, "reason").unwrap_or("released").to_string(), resource: c.resource.clone() }).collect()
     });
     let n = bodies.len();
+    // named, and not the caller's: it hears whose they are
+    let whose = |s: &State| s.claims.values().filter(|c| named(c)).map(|c| s.agent_label(&c.agent)).collect::<std::collections::BTreeSet<_>>();
+    let held_by = if n == 0 { engine.read(whose) } else { Default::default() };
     engine.commit(&agent, None, bodies)?;
-    Ok(json!({"released": n}))
+    let mut out = json!({"released": n});
+    if !held_by.is_empty() {
+        out["held_by"] = json!(held_by);
+    }
+    Ok(out)
+}
+
+/// Whether an agent may give back `c`, which is another's (spec LOCK-12): not what the human or a
+/// supervisor holds, which only they lift; and at a server only what an agent of its own machine
+/// holds. An agent is who speaks as one, whatever token the call came with: a connected machine sends
+/// its agents' calls with its own token, which may be an operator's.
+fn lifts(engine: &Engine, s: &State, agent: &str, p: &Value, c: &Claim) -> Result<(), String> {
+    if s.same_family(&c.agent, agent) {
+        return Ok(());
+    }
+    let what = format!("Nothing released: {} is locked by {}{} for {} min more", bare(&c.resource), s.agent_label(&c.agent), because(&c.reason), ((c.expires - now_ms()) / 60_000).max(1));
+    if is_operator(&c.agent) {
+        return Err(format!("{what}, and only the human or their supervisor lifts that. Ask your human (state_tell to=human), or wait for it: state_claim with wait_s."));
+    }
+    let machine = |cwd: &str| edge_of(cwd).map(str::to_string);
+    let home = |a: &str| s.agents.get(a).and_then(|a| machine(&a.cwd));
+    // (a connected machine says in `cwd` that the call is from there)
+    let here = ps(p, "cwd").and_then(machine).or_else(|| home(agent));
+    if engine.remote && (here.is_none() || here != home(&c.agent)) {
+        return Err(format!("{what}, on another machine, and only the human lifts that from here. Ask its holder (state_tell) or your human, or wait for it: state_claim with wait_s."));
+    }
+    Ok(())
 }

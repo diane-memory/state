@@ -24,7 +24,8 @@ attention list, changing a decision's status or replacing a human's decision, is
   so is any `kind`, `agent`, `by` or `from` that names the human or the supervisor. A script that
   calls the daemon without the key and does not say who it is (`kind`, or `kind` and `cwd`) is
   shown as `agent-anon`. On a machine connected to a workspace it can speak for that machine's
-  agents, not for another's. `state rpc`
+  agents, not for another's, and give back only their locks (`others`). What the human or a
+  supervisor locked or froze, no call that speaks as an agent lifts. `state rpc`
   and `state open` refuse to use the key inside an agent's shell (Claude Code, Codex, Gemini
   CLI, Cursor, or an agent State woke), and State's own `PreToolUse` hook denies a shell command
   that reaches for the key, or that hides from the CLI that it runs in an agent's

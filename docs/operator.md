@@ -94,7 +94,7 @@ your shell does. A wake that failed is told to your assistant and shown on the a
 | `state_wake` | Start a quiet agent again with a message. Spends tokens. |
 | `state_watch` | Wait until something changes after a given version, up to 55 seconds, then report. Use it in a loop instead of polling. |
 
-The worker tools also work: for example `state_tell` sends a directive to one agent or everyone, `state_release` with `others` releases another agent's lock, and `state_resolve` closes a conflict, note or decision. See the [MCP reference](mcp.md).
+The worker tools also work: for example `state_tell` sends a directive to one agent or everyone, `state_release` with `others` releases another agent's lock or a freeze (an ordinary agent cannot lift a freeze), and `state_resolve` closes a conflict, note or decision. See the [MCP reference](mcp.md).
 
 ### The attention queue
 

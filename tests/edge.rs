@@ -138,3 +138,50 @@ fn without_the_key_nobody_speaks_for_another_machines_agent() {
     let said = local(json!({"method": "claim.release", "params": {"agent": me, "resources": ["db:orders"]}}));
     assert!(!said.contains("\"released\":1"), "a program on the laptop, without the key, gave back the lock of {me}, which works for ci: {said}");
 }
+
+/// `others` without the operator key: on a connected machine an agent gives back the locks of that
+/// machine's agents, not a colleague's and no freeze, though the machine's token is an operator's.
+#[test]
+fn without_the_key_a_machine_gives_back_its_own_agents_locks_only() {
+    let ((cloud, cport), (home, port)) = (folder("others-cloud"), folder("others"));
+    state(&cloud, cport, &["cloud", "init", "team"]).output().unwrap();
+    let token = |name: &str, role: &str| String::from_utf8(state(&cloud, cport, &["cloud", "token", "team", name, role]).output().unwrap().stdout).unwrap().trim().to_string();
+    let (laptop, devbox, boss) = (token("laptop", "operator"), token("devbox", "agent"), token("boss", "operator"));
+    let _server = serve(&cloud, cport, &["serve", "--cloud"]);
+    let ws = format!("http://127.0.0.1:{cport}/w/team");
+    let team = |token: &str, method: &str, params: Value| post(&format!("{ws}/v1/rpc"), token, json!({"method": method, "params": params}));
+    post(&format!("{ws}/v1/hook/claude"), &devbox, json!({"hook_event_name": "SessionStart", "session_id": "s-dev", "cwd": "devbox:/work"}));
+    let agents: Value = serde_json::from_str(&team(&boss, "agents.list", json!({}))).unwrap();
+    let theirs = agents["result"][0]["id"].as_str().unwrap().to_string();
+    assert!(team(&devbox, "claim.acquire", json!({"agent": theirs, "resources": ["db:theirs"]})).contains("\"granted\":true"));
+    assert!(team(&boss, "lock.freeze", json!({"resources": ["db:frozen"], "reason": "release day"})).contains("\"granted\":true"));
+
+    let _daemon = serve(&home, port, &["serve", "--upstream", &ws, "--token", &laptop]);
+    let key = std::fs::read_to_string(home.join(".state/operator.token")).unwrap();
+    let ask = |key: &str, params: Value| match ureq::post(&format!("http://127.0.0.1:{port}/v1/rpc")).set("X-State", "1").set("X-State-Operator", key.trim()).send_json(json!({"method": params["m"], "params": params["p"]})) {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r.into_string().unwrap(),
+        Err(e) => panic!("{e}"),
+    };
+    let (one, two) = (home.join("one"), home.join("two"));
+    for (d, s) in [(&one, "s1"), (&two, "s2")] {
+        std::fs::create_dir_all(d).unwrap();
+        post(&format!("http://127.0.0.1:{port}/v1/hook/codex"), "", json!({"hook_event_name": "SessionStart", "session_id": s, "cwd": d}));
+    }
+    until("the team to know both sessions", || team(&boss, "agents.list", json!({})).matches("laptop:/").count() >= 2);
+    assert!(ask("", json!({"m": "claim.acquire", "p": {"kind": "codex", "cwd": one, "resources": ["db:mine", "db:script"]}})).contains("\"granted\":true"));
+
+    let give_back = |key: &str, r: &str| ask(key, json!({"m": "claim.release", "p": {"kind": "codex", "cwd": two, "resources": [r], "others": true, "reason": "it is in my way"}}));
+    for r in ["db:theirs", "db:frozen"] {
+        let said = give_back("", r);
+        assert!(!said.contains("\"released\":1") && said.contains("human") && said.contains("wait_s"), "{r}: {said}");
+    }
+    assert!(give_back("", "db:mine").contains("\"released\":1"), "an agent of the same machine");
+    // a script that does not say who it is, is this machine's too
+    let script = |r: &str| ask("", json!({"m": "claim.release", "p": {"resources": [r], "others": true, "reason": "clean up"}}));
+    assert!(script("db:script").contains("\"released\":1") && !script("db:theirs").contains("\"released\":1"));
+    // the human of this machine, with the key
+    for r in ["db:theirs", "db:frozen"] {
+        let said = ask(&key, json!({"m": "claim.release", "p": {"resources": [r], "others": true, "reason": "asked"}}));
+        assert!(said.contains("\"released\":1"), "{r}: {said}");
+    }
+}

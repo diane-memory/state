@@ -271,6 +271,13 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   step that ends an agent MUST release its claims (`claim_released`, reason `session ended`).
   A server MAY ignore holders that are not live in LOCK-1 as well; State need not, since its
   table holds none.
+- **[LOCK-12]** With `others`, a caller that is not an operator identity and gives no `by` (so it
+  speaks as an agent, whatever key or token the call carries) MUST NOT release a claim that an
+  operator identity holds. On a cloud server it MUST NOT release a claim of an agent that works on
+  another machine than the call comes from either (ID-7: the machine of `cwd`, which an edge gives in
+  every `claim.release` it forwards, else of the caller; a caller on no machine releases only its own
+  family's). If the call names such a claim it is refused and releases nothing, and the refusal says
+  who can lift it.
 
 ### 4.4 Leases and expiry
 

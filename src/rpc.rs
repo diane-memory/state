@@ -45,6 +45,10 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     if kind != "human" && kind != "supervisor" && ps(p, "agent").is_none() && ps(p, "by").is_none() {
         q["agent"] = json!(caller(engine, p)?);
     }
+    // whose locks an agent may give back depends on the machine it calls from (`claims::release`)
+    if method == "claim.release" && ps(p, "cwd").is_none() {
+        q["cwd"] = json!(engine.ns("/"));
+    }
     // process numbers and steps mean something on this machine only
     if let Some(o) = q.as_object_mut() {
         for k in ["process", "ancestors", "tool_use"] {

@@ -76,7 +76,7 @@ Reserve what git cannot merge before changing it: a migration number (migrations
 
 ### `state_release`
 
-Release your claims (all, or the given resources). With others=true and ids or resources, release another agent's claim — only when the user asks you to.
+Release your claims (all, or the given resources). With others=true and ids or resources, release another agent's claim, with a reason — only when the user asks you to. What the human or a supervisor locked, only they release.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
