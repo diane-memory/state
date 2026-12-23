@@ -571,6 +571,9 @@ def a_change_reaches_the_code_that_uses_it(srv):
         "lib/index.ts": "export * from './user';\nexport { loadOrder as order } from './order';\n",
         "lib/all.ts": "export * from './index';\n",
         "server/routes.ts": "app.get('/api/users/:id', h);\napp.get('/api/orders', h);\n",
+        "server/stock.ts": "app.get('/api/stock', h);\napp.delete('/api/stock', h);\n",
+        "server/more.ts": "app.get('/api/more', h);\n",
+        "lib/kind.ts": "export enum Kind { Open, Held }\n",
         "server/orders.ts": "app.get('/api/list', (req, res) => {\n  res.json([]);\n});\n",
         "server/items.ts": "const router = express.Router();\nrouter.get('/all', h);\nexport default router;\n",
         "server/log.ts": "export function log(req, res, next) {}\n",
@@ -590,6 +593,10 @@ def a_change_reaches_the_code_that_uses_it(srv):
             "takes order": "import { order } from '../../lib';\n",
             "calls a user": "fetch('/api/users/' + id);\n",
             "calls orders": "fetch('/api/orders');\n",
+            "gets the stock": "fetch('/api/stock');\n",
+            "deletes the stock": "fetch('/api/stock', { method: 'DELETE' });\n",
+            "names each kind": "import { Kind } from '../../lib/kind';\nconst t = { [Kind.Open]: 1, [Kind.Held]: 2 };\n",
+            "names one kind": "import { Kind } from '../../lib/kind';\nconst k = Kind.Open;\n",
             "calls the list": "fetch('/api/list');\n",
             "calls the items": "fetch('/api/items/all');\n",
             "calls the carts": "fetch('/api/carts/all');\n",
@@ -620,6 +627,19 @@ def a_change_reaches_the_code_that_uses_it(srv):
         expect(got == ["takes order"], f"told of a function a barrel renames: {got}")
         got = told("server/routes.ts", "/api/users/", "/api/people/")
         expect(got == ["calls a user"], f"told of a renamed route: {got}")
+
+        # another method of a path is another route, and what moved to another file did not go
+        got = told("server/more.ts", "h);\n", "h);\napp.get('/api/stock', h);\n")
+        got += told("server/stock.ts", "app.get('/api/stock', h);\n", "// moved\n")
+        expect(got == [], f"told of a route that another file serves now: {got}")
+        got = told("server/stock.ts", "app.delete('/api/stock', h);\n", "// gone\n")
+        expect(got == ["deletes the stock"], f"told of another method of the path: {got}")
+        got = told("lib/kind.ts", "Held }", "Held, Gone }")
+        expect(got == ["names each kind"], f"told of one more member of an enum: {got}")
+        got = told("pkg/user/store.go", "return User{} }\n", "return User{} }\n\nfunc Size() int { return 0 }\n") + told("pkg/user/size.go", "func Size() int { return 0 }\n", "// moved\n")
+        expect(got == [], f"told of a function that moved inside its Go package: {got}")
+        told("pkg/user/size.go", "return 0 }\n", "return 0 }\n// here again\n")
+        told("pkg/user/store.go", "return User{} }\n", "return User{} }\n// without Size\n")
 
         # a route whose path is in two files: the router's, and the one that mounts it
         got = told("server/items.ts", "/all", "/every")

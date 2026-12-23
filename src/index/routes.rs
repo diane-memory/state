@@ -46,6 +46,25 @@ impl Index {
         rests.any(|rest| files.iter().any(|f| self.has_route(f, rest, 4)))
     }
 
+    /// Whether the route `path` of this line of `res` is served at the same paths by other files of the
+    /// worktree `wt`; of a line about its answer, also whether `res` serves it no more.
+    pub(super) fn served_elsewhere(&self, res: &str, wt: &str, line: &str, path: &str) -> bool {
+        let there = |r: &str, line: &str| self.get(r, wt).is_some_and(|f| f.exports.contains(line));
+        if mount(path).is_some() {
+            return self.mounting.of(repo_of(res)).any(|r| r != res && there(r, line));
+        }
+        let method = line.split(' ').nth(1).unwrap_or("");
+        let serves = |r: &str, path: &str| there(r, &format!("route {method} {path}")) || there(r, &format!("route ANY {path}"));
+        let mut at = self.mounted_at(res);
+        if at.len() > 1 {
+            at.remove("");
+        }
+        // (a router says only the end of the path)
+        let ends = |full: &str| full.match_indices('/').map(|(i, _)| full[i..].to_string()).chain(["/".to_string()]).collect::<Vec<_>>();
+        let by_another = |full: String| ends(&full).iter().any(|p| self.api_providers.of(p).any(|r| r != res && repo_of(r) == repo_of(res) && serves(r, p) && self.mounted_at(r).iter().any(|q| join_route(q, p) == full)));
+        (line.starts_with("route ") || !serves(res, path)) && at.iter().all(|q| by_another(join_route(q, path)))
+    }
+
     /// Whether `res`, or a router it mounts, has the route `path` (empty: `/`).
     fn has_route(&self, res: &str, path: &str, deep: u8) -> bool {
         let own = self.any_version(res).any(|f| f.api_provided.contains(if path.is_empty() { "/" } else { path }));
@@ -137,15 +156,18 @@ impl Index {
         let types = self.spoken(res, calls);
         let hidden = now.iter().any(|l| withheld(l));
         asks.into_iter().filter(|a| match a.users.first() {
-            Some(p) if p.starts_with('/') => calls(p),
+            Some(p) if p.starts_with('/') => self.calls(file, res, &a.route()),
             Some(u) if !withheld(u) => crate::contracts::of_route(a, &types.takes, &types.gives, now, has),
             _ => hidden,
         }).collect()
     }
 
-    /// Whether `file` calls the route `p` of `res`.
+    /// Whether `file` calls the route `p` of `res`, as far as its code says with that method: `/api/users`,
+    /// `DELETE /api/users`.
     pub fn calls(&self, file: &FileInfo, res: &str, p: &str) -> bool {
         let at = self.mounted_at(res);
-        file.api_used.iter().any(|api| self.serves(res, &at, p, api))
+        let (method, p) = p.split_once(' ').filter(|_| !p.starts_with('/')).unwrap_or(("", p));
+        let so = |api: &&String| method.is_empty() || file.api_methods.get(*api).is_none_or(|m| m.contains(method));
+        file.api_used.iter().filter(so).any(|api| self.serves(res, &at, p, api))
     }
 }

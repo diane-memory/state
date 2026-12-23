@@ -149,6 +149,8 @@ mod e2e_test;
 #[cfg(test)]
 mod mcp_test;
 #[cfg(test)]
+mod news_code_test;
+#[cfg(test)]
 mod news_test;
 #[cfg(test)]
 mod engine_test;

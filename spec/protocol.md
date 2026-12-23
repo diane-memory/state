@@ -898,8 +898,14 @@ copy or in one without that export: its code may use it. A change that was stash
   that the edited file uses already is told as `info`: its later versions are news then.
 - **[G-ROUTE-4]** A change **asks nothing** when code that worked with the old API works with the
   new one as it is: exports, routes and members were only added, a type gained only optional
-  fields, a function takes all it took (its new parameters are optional or have a default), or, in Rust,
-  a type is written with or without the path of its module (`serde_json::Value`, `Value`). A
+  fields, a function takes all it took (its new parameters are optional or have a default, one that was
+  there is of a wider type) and gives all it gave, or, in Rust,
+  a type is written with or without the path of its module (`serde_json::Value`, `Value`). So does one
+  that leaves what it takes away where its users find it: another file of a Go package declares it,
+  another file serves the route at the same path, or another file has the place of the old one
+  (`user/index.ts` for `user.ts`); when the old one goes first, news of it that still waits is withdrawn
+  and the problem it opened is resolved once the other is there. Another variant of an enum asks
+  something only of a file that names all the variants there were. A
   member that whoever builds or implements a type must now give (a field of a struct whose fields
   are all public, a field of a record without a default, a function of a trait or an abstract
   method without a body, an argument of a constructor) asks something, and so does everything
@@ -938,14 +944,17 @@ copy or in one without that export: its code may use it. A change that was stash
   imported name exported again, a name a Python module imported, `pub use`) depends directly
   on the file that defines the name, however many re-exporting files are in between. It MUST NOT
   be linked through them to a file that defines none of the names it takes. An import counts from
-  when the file it names is there, also when it was written first. A Go file depends directly on the
+  when the file it names is there, also when it was written first, and leads to the file it names in
+  that worktree now, also when that is another one than before or than on another branch. A Go file depends directly on the
   files of a package it imports, and of its own, that declare a name it takes or a type such a name
   leads to (a parameter, a result, a field), and on no other file of the package.
 - **[G-ROUTE-10]** Lines of the export surface about an HTTP route are news for the files of the
   same repository that call that route, the other lines for the files that import `res` (but for a type
   that a route speaks, G-ROUTE-13): a change MUST link only the
   dependents its removed and added lines are about. A file that calls a route the change removed
-  is linked although nobody serves the route any more. The route of a router that another file mounts
+  is linked although nobody serves the route any more. When other methods of the path are served still, a
+  change of one is news only for the files that call the path with that method, or with one that their
+  code does not say. The route of a router that another file mounts
   is called by its whole path: a caller of `/api/users/list` depends on the file that serves
   `/list` and, for that line, on the one that mounts it at `/api/users`
   (`route MOUNT /api/users/** = <name> from <file>`), and on no other router. Another router in its
