@@ -572,3 +572,23 @@ fn a_damaged_trace_file_does_not_keep_state_from_starting() {
     assert_eq!(e.as_ref().err(), None, "State does not start");
     assert!(e.unwrap().read(|s| s.agents.contains_key("claude-1")));
 }
+
+/// A machine's copy of a workspace whose server came back with an older log: started again without the
+/// server, the machine goes on from what it knew last, not from what was before.
+#[test]
+fn a_copy_that_went_back_is_the_one_a_restart_finds() {
+    let d = Dir::new("copy-back");
+    let e = Engine::open_edge(&d.0, "laptop").unwrap();
+    let at = |version: Seq, id: &str| {
+        let mut s = State::default();
+        s.apply(&Event { seq: version, ts: 1, v: 1, actor: "human".into(), idem: None, cause: None, body: Body::Snoozed { id: id.into(), until: 9, by: "human".into() } });
+        s
+    };
+    e.replace_state(at(100, "before"));
+    e.snapshot_now();
+    e.replace_state(at(10, "restored"));
+    e.snapshot_now();
+    drop(e);
+    let e = Engine::open_edge(&d.0, "laptop").unwrap();
+    assert_eq!(e.read(|s| (s.version, s.snoozed.keys().cloned().collect::<Vec<_>>())), (10, vec!["restored".to_string()]));
+}
