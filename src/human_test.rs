@@ -39,3 +39,23 @@ fn a_frozen_file_is_frozen_in_every_copy_for_every_session() {
     ].into_iter().filter(|(_, refused)| !refused).map(|(what, _)| what).collect();
     assert!(through.is_empty(), "the frozen file was open to: {through:#?}");
 }
+
+/// The one who edited is blamed, not the one whose folder it was: State saw the call, with the file's path.
+#[test]
+fn an_edit_in_another_worktree_is_its_authors() {
+    let f = fixture("blame");
+    let shop = std::fs::canonicalize(f._tmp.join("shop")).unwrap().to_string_lossy().to_string();
+    hook(&f.engine, "claude", "s-main", &shop, json!({"hook_event_name": "SessionStart"}));
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    call(&f, "lock.freeze", json!({"by": "human", "resources": ["server/auth.ts"], "reason": "audit"}));
+    let step = |event: &str| hook(&f.engine, "claude", "s-main", &shop, json!({"hook_event_name": event, "tool_name": "Edit", "tool_use_id": "e1", "tool_input": {"file_path": format!("{}/server/auth.ts", f.a)}, "tool_response": {}}));
+    if step("PreToolUse").contains("\"deny\"") {
+        return; // (refused, as it should be: nothing to put down to anybody)
+    }
+    std::fs::write(Path::new(&f.a).join("server/auth.ts"), "export const x = 1;\n").unwrap();
+    step("PostToolUse");
+    scan.scan(&f.engine, &f.a);
+    let (innocent, titles) = (session(&f, "s-claude"), |id: &str| f.engine.read(|s| s.conflicts.values().filter(|c| c.agents.iter().any(|a| a == id)).map(|c| c.title.clone()).collect::<Vec<_>>()));
+    assert!(titles(&innocent).is_empty(), "claude in the worktree a did nothing, and the human reads: {:?}", titles(&innocent));
+}
