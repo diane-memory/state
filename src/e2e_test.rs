@@ -2256,3 +2256,24 @@ fn a_frozen_file_is_not_removed_with_its_folder() {
     let through: Vec<&str> = ["rm -rf server", "rm -rf server/", "mv server api", "git rm -rq server", "rm server/*.ts", "cp /tmp/auth.ts server/", "mv web/auth.ts server"].into_iter().filter(|c| !pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen")).collect();
     assert!(through.is_empty(), "{through:#?}");
 }
+
+/// The guard of the human's key reads `then state open` and `env -u X state open`; the one of the locks reads less.
+#[test]
+fn a_frozen_file_is_frozen_after_then_env_and_timeout() {
+    let f = fixture("before-words");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let commands = [
+        "if grep -q x server/auth.ts; then sed -i 's/a/b/' server/auth.ts; fi",
+        "for i in 1 2; do rm server/auth.ts; done",
+        "{ rm server/auth.ts; }",
+        "! rm server/auth.ts",
+        "env LC_ALL=C sed -i 's/a/b/' server/auth.ts",
+        "timeout 5 rm server/auth.ts",
+        "sudo -u me rm server/auth.ts",
+        "bash -l -c 'rm server/auth.ts'",
+        "bash -euo pipefail -c 'rm server/auth.ts'",
+        "timeout 5 bash -c 'rm server/auth.ts'",
+    ];
+    let through: Vec<&str> = commands.into_iter().filter(|c| !pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen")).collect();
+    assert!(through.is_empty(), "{through:#?}");
+}
