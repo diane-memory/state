@@ -731,7 +731,7 @@ fn sync(engine: &Arc<Engine>, p: &Value) -> R {
     let since = p["since"].as_u64();
     // `resources`: news that goes with another answer. An agent with hooks gets what a step on these
     // files brings, the rest comes as its digest; one without hooks has no other step to get it on
-    let hooked = engine.read(|s| s.agents.get(&agent).is_some_and(|a| !a.session.starts_with("mcp")));
+    let hooked = engine.read(|s| s.agents.get(&agent).is_some_and(|a| a.has_hooks()));
     let step = p.get("resources").filter(|_| hooked).map(|_| res_list(engine, &agent, p, "resources"));
     let notes = crate::delivery::deliver_for(engine, &agent, if step.is_some() { 4 } else { 10 }, step.as_deref());
     let mut text: Vec<String> = engine.cut_off().map(|c| format!("[state] {c}")).into_iter().collect();
