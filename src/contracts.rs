@@ -438,6 +438,9 @@ pub struct Ask {
     /// for a member of a type: the exports that lead to that type. That a word of a text is the name of
     /// the member says little where the file imports none of these; `.name` does
     pub leads: Vec<String>,
+    /// a field or a method of a Rust type: used as `.f`, `T::f` or `T { f }`, and never by the word
+    /// alone, which stands in a comment
+    pub member: bool,
 }
 
 /// A field to give to a record, or a variant more of an enum.
@@ -456,7 +459,7 @@ pub struct Record {
 impl Ask {
     /// Something asked of whoever has one of these names, wherever from.
     fn of(users: Vec<String>, what: What) -> Ask {
-        Ask { users, what, exports: false, of: None, method: None, record: None, leads: vec![] }
+        Ask { users, what, exports: false, of: None, method: None, record: None, leads: vec![], member: false }
     }
 
     /// No longer to use this export.
@@ -721,7 +724,8 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     // each says which type it is about, the one declared in the line or whose member that is
     let about = |line: &Line, asks: Vec<Ask>| {
         let of = line.owner.map(|(_, t)| t).or(line.is_type().then_some(line.name)).map(String::from);
-        asks.into_iter().map(move |a| Ask { of: of.clone(), ..a })
+        let (member, name) = (line.owner.is_some_and(|(k, _)| matches!(k, "impl" | "struct")), line.name.to_string());
+        asks.into_iter().map(move |a| Ask { of: of.clone(), member: member && a.users.iter().eq([&name]), ..a })
     };
     // `export { f } from './x'`, `pub use x::f`: it moved, and is here under the same name
     let moved = |n: &str| c.new.iter().any(|a| a.name == n && a.kind == ["export"] && a.rest.is_empty() || a.name == "use" && handed_on(a.rest).contains(&n));
@@ -762,13 +766,15 @@ fn takes_the_rest(t: &str, text: &str) -> bool {
 /// is written out (`T{..` where only in part), `impl T` where a type names it as what it implements
 /// or extends, and, to tell its own things from others' of the same name, `own f` where it declares
 /// one, `.f` where it reaches into something for one, and `{f` where it gives or takes the field of a
-/// record by a name of its own: `login({ email, password })`, `Login { email, org }`.
+/// record, also by a name of its own: `login({ email, password })`, `Login { email, org: 1 }`.
 pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
     // the words since `impl` or `class`, and the last word
     let (mut heads, mut last): (Vec<&str>, &str) = (Vec::new(), "");
     // of each bracket that is open, whether a record is written in it; the last character that is no
     // space (`a`: a word); whether a text in double quotes is open on this line (`"{org}"`)
     let (mut open, mut before, mut quoted): (Vec<bool>, char, bool) = (Vec::new(), ' ', false);
+    // whether the last word is the name of a type that is declared there
+    let mut declared = false;
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
         let (w, _) = named(&text[at..]);
@@ -780,7 +786,7 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
             }
             match c {
                 '{' => open.push(!quoted && match before {
-                    'a' => last.starts_with(char::is_uppercase) || matches!(last, "return" | "const" | "let" | "var"),
+                    'a' => last.starts_with(char::is_uppercase) && !declared || matches!(last, "return" | "const" | "let" | "var"),
                     // (not `value={email}` of JSX)
                     '=' => !text[..at - 1].ends_with('='),
                     b => matches!(b, '(' | ',' | ':' | '[' | '?'),
@@ -796,7 +802,8 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
         }
         at += w.len();
         found(w);
-        if matches!(before, '{' | ',') && open.last() == Some(&true) && text[at..].trim_start().starts_with([',', '}']) {
+        // (`Login { org: 1 }` gives it as much)
+        if matches!(before, '{' | ',') && open.last() == Some(&true) && text[at..].trim_start().starts_with([',', '}', ':']) {
             found(&format!("{{{w}"));
         }
         before = 'a';
@@ -817,6 +824,7 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
         // not where it is declared: `fn f(`, `struct T {`, `impl T {`, `-> T {`
         let before = text[..at - w.len()].trim_end_matches(|c| word(c) || c == ':').trim_end();
         let after = |k: &[&str]| k.contains(&last) && text[..at - w.len()].trim_end().ends_with(last);
+        declared = after(&["class", "struct", "enum", "trait", "union", "interface", "type"]);
         let own = after(&["fn", "def", "func", "function", "class", "struct", "enum", "trait", "union", "interface"]);
         if own || after(&["let", "const", "var", "mut", "type"]) {
             found(&format!("own {w}"));
@@ -853,6 +861,9 @@ impl Uses<'_> {
     fn uses_of(&self, a: &Ask, n: &str) -> bool {
         if n.starts_with('/') {
             return self.uses(&a.route());
+        }
+        if a.member {
+            return [".", "{"].iter().any(|how| (self.has)(&format!("{how}{n}")));
         }
         let name = if n == STAR { n } else { n.trim_start_matches("impl ").trim_end_matches(|c| !word(c)) };
         let export = a.exports || a.record.as_ref().is_some_and(|r| r.exports.iter().any(|e| e == name));

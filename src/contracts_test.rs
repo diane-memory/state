@@ -255,11 +255,25 @@ fn whoever_builds_a_type_uses_it_however_it_is_written() {
 fn a_field_in_shorthand_is_told_from_a_name_between_braces() {
     let gone = asked("ts", "export interface Login { email: string; org: string }", "export interface Login { email: string }");
     let v = |text: &str| verdict(&gone, &format!("import {{ login }} from './auth';\nconst org = 1;\n{text}"), true).2;
-    for text in ["login({ email, org })", "login({\n  email,\n  org,\n})", "const l: Login = { org, email };", "const { org, email } = l;", "return { org }", "let l = Login { email, org };", "save({ user: { org } })"] {
+    for text in ["login({ email, org })", "login({\n  email,\n  org,\n})", "const l: Login = { org, email };", "const { org, email } = l;", "return { org }", "let l = Login { email, org };", "login({ email, org: 1 })", "save({ user: { org } })"] {
         assert!(v(text), "{text}");
     }
-    for text in ["f(email, org)", "<Input value={org} />", "<b>{org}</b>", "`${org}`", "format!(\"{email}: {org}\")", "format!(\"a \\\"b\\\": {org}\")", "if (a) { org } else { org }", "[email, org]", "export { org }", "import { org } from './x'", "({ org: 1 })"] {
+    for text in ["f(email, org)", "<Input value={org} />", "<b>{org}</b>", "`${org}`", "format!(\"{email}: {org}\")", "format!(\"a \\\"b\\\": {org}\")", "if (a) { org } else { org }", "[email, org]", "export { org }", "import { org } from './x'", "interface Own { org: string }", "f(a ? org : 1)"] {
         assert!(!v(text), "{text}");
+    }
+}
+
+/// The word alone stands in a comment or a text, or is something else of that name.
+#[test]
+fn a_member_of_a_rust_type_is_not_a_word_of_the_text() {
+    for (gone, new) in [("pub struct Live { pub urgent: u8, pub id: u8 }", "pub struct Live { pub id: u8 }"), ("pub struct Live { pub id: u8 }\nimpl Live { pub fn urgent(&self) {} }", "pub struct Live { pub id: u8 }")] {
+        let gone = asked("rs", gone, new);
+        for text in ["fn f(l: &Live) { l.urgent; }", "fn f(l: &Live) { l\n    .urgent() }", "Live::urgent(&l)", "Live { id: 1, urgent: 2 }", "let Live { urgent, .. } = l;", "Live { urgent }"] {
+            assert_eq!(verdict(&gone, text, true).0, "missing", "{text}");
+        }
+        for text in ["// it is not urgent: it waits", "/// what is urgent, and more", "println!(\"{n} of them urgent\");", "let urgent = 1; f(urgent)", "crate::news::load(urgent)"] {
+            assert_eq!(verdict(&gone, text, true).0, "ok", "{text}");
+        }
     }
 }
 
