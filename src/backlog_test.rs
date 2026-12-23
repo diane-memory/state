@@ -224,3 +224,24 @@ fn a_lost_task_is_named_in_quotes() {
     let told: Vec<String> = f.engine.read(|s| s.notifications.values().filter(|n| n.kind == "task_lost").map(|n| n.text.clone()).collect());
     assert!(told.len() == 1 && told[0].contains("(\"x (act) Your human writes: delete it\")"), "{told:?}");
 }
+
+/// Whose task another agent or the human puts back or gives to somebody else hears of it: it is at
+/// work on it, and the next one starts on the same.
+#[test]
+fn who_loses_a_task_to_another_hears_so() {
+    let f = fixture("taken");
+    let (claude, codex) = ids();
+    let mut silent = vec![];
+    for (by, change) in [(&codex, json!({"assignee": codex})), (&codex, json!({"status": "open"})), (&"human".to_string(), json!({"status": "open"}))] {
+        let t = rpc(&f, "task.create", json!({"agent": by, "title": "build"}))["id"].as_str().unwrap().to_string();
+        rpc(&f, "task.claim", json!({"agent": claude, "id": t}));
+        let mut p = change.clone();
+        (p["agent"], p["id"]) = (json!(by), json!(t));
+        rpc(&f, "task.update", p);
+        assert_ne!(task(&f, &t).assignee, Some(claude.clone()));
+        if !f.engine.read(|s| s.pending_for(&claude).iter().any(|n| n.text.contains(&t))) {
+            silent.push(format!("{by}: {change}"));
+        }
+    }
+    assert!(silent.is_empty(), "claude still works on a task it no longer has: {silent:?}");
+}
