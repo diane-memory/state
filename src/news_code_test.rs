@@ -382,3 +382,20 @@ fn a_file_the_grammar_cannot_read_whole_still_has_news() {
     write(&f, "author", &f.a, "src/m.ts", &format!("export function load(a: string, b: string, c: string) {{}}\n{odd}"));
     assert_eq!(asked(&f, "user").len(), 1, "{:?}", asked(&f, "user"));
 }
+
+/// `./user` is user.ts on one branch and user/index.ts on the other; the file that imports it is the same.
+#[test]
+fn an_import_is_resolved_in_the_worktree_it_is_in() {
+    let (old, new) = ("export function load(id: string) {}\n", "export function load(id: string, org: string) {}\n");
+    let page = "import { load } from './user';\nload('a');\n";
+    let f = project("branches", &[("src/user.ts", old), ("src/page.ts", page)]);
+    put(&f.u, "src/user/index.ts", old);
+    put(&f.u, "src/page.ts", page);
+    commit(&f.u);
+    for (sid, wt) in [("user", &f.a), ("far", &f.u)] {
+        hook(&f.engine, "claude", sid, wt, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": sid, "tool_input": {"file_path": format!("{wt}/src/page.ts")}}));
+    }
+    hook(&f.engine, "claude", "mate", &f.u, json!({"hook_event_name": "SessionStart"}));
+    write(&f, "mate", &f.u, "src/user/index.ts", new);
+    assert_eq!(asked(&f, "far").len(), 1, "it read src/page.ts, which calls load");
+}
