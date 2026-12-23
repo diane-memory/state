@@ -126,6 +126,9 @@ async fn rpc(AxState(c): AxState<St>, Path(ws): Path<String>, headers: HeaderMap
         return Ok(ok(json!({"owner": info.owner, "name": name, "role": info.role, "operator": info.role != "agent"})));
     }
     c.authorize(&e, &ws, &info, &method, &mut body["params"]).map_err(refuse(StatusCode::FORBIDDEN))?;
+    if crate::rpc::LINKS.contains(&method.as_str()) {
+        body["params"]["dashboard"] = json!(dashboard(&headers, &ws));
+    }
     if matches!(method.as_str(), "token.create" | "token.list" | "token.revoke") {
         return tokens(&c, &ws, &headers, &info, &method, &body["params"]);
     }
@@ -278,6 +281,7 @@ async fn mcp(AxState(c): AxState<St>, Path(ws): Path<String>, headers: HeaderMap
         return Err(deny(StatusCode::BAD_REQUEST, "unknown agent kind"));
     }
     let operator = info.role != "agent";
+    let dashboard = dashboard(&headers, &ws);
     let said = tokio::task::spawn_blocking(move || {
         let agent = if operator {
             format!("human via {}", info.name)
@@ -296,6 +300,9 @@ async fn mcp(AxState(c): AxState<St>, Path(ws): Path<String>, headers: HeaderMap
             // a remote long-poll must not hold a server thread for long
             if m == "state.wait" {
                 p["timeout_s"] = json!(p["timeout_s"].as_u64().unwrap_or(10).min(10));
+            }
+            if crate::rpc::LINKS.contains(&m) {
+                p["dashboard"] = json!(dashboard);
             }
             crate::rpc::call(&e, m, &p)
         };
@@ -329,6 +336,11 @@ fn base_url(headers: &HeaderMap) -> String {
     let host = header_text(headers, "host").unwrap_or("localhost:8080");
     let proto = header_text(headers, "x-forwarded-proto").unwrap_or("http");
     format!("{proto}://{host}")
+}
+
+/// The dashboard of a workspace, for links in answers.
+fn dashboard(headers: &HeaderMap, ws: &str) -> String {
+    format!("{}/w/{ws}", base_url(headers))
 }
 
 fn page(c: &Cloud, headers: &HeaderMap, html: &str) -> Html<String> {

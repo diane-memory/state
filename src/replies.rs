@@ -597,7 +597,7 @@ pub fn report(snap: &Value, recent: Vec<String>, url: &str) -> String {
     section("Notes to verify", arr(snap, "memories").iter().filter(|m| m["status"] == "stale").map(|m| format!("{} {} ({})", str(m, "id"), quote(str(m, "title")), line(str(m, "status_reason"), 200))).collect(), 6);
     section("Uncommitted work", arr(snap, "worktrees").iter().filter(|w| !arr(w, "dirty").is_empty()).map(|w| format!("{} ({}): {}", name(str(w, "name"), 100), name(str(w, "branch"), 100), plural(arr(w, "dirty").len(), "file"))).collect(), ROWS);
     section("Recent", recent, 10);
-    out.push(format!("\nDashboard: {url}"));
+    out.push(format!("\nDashboard: {url}/"));
     out.join("\n")
 }
 

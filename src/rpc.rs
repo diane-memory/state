@@ -524,7 +524,7 @@ fn attention(engine: &Engine, p: &Value) -> R {
     let all = p["all"] == true;
     let items = if all { crate::attention::all_items(engine) } else { crate::attention::queue(engine) };
     if ps(p, "format") == Some("text") {
-        return Ok(json!({"text": crate::replies::attention(&items, all, &dashboard_url()), "count": items.len()}));
+        return Ok(json!({"text": crate::replies::attention(&items, all, &dashboard_url(engine, p)), "count": items.len()}));
     }
     Ok(json!({"items": items}))
 }
@@ -532,7 +532,7 @@ fn attention(engine: &Engine, p: &Value) -> R {
 fn agent_page(engine: &Engine, p: &Value) -> R {
     let id = one_agent(engine, req(p, "id")?)?;
     let mut page = view::agent_view(engine, &id);
-    page["url"] = json!(format!("{}/#agent/{id}", dashboard_url()));
+    page["url"] = json!(format!("{}/#agent/{id}", dashboard_url(engine, p)));
     Ok(page)
 }
 
@@ -669,11 +669,20 @@ fn report(engine: &Arc<Engine>, p: &Value) -> R {
     let quiet = ["notified", "worktree_state", "agent_state", "touched"];
     let events = history::events(engine, &json!({"limit": 60})).unwrap_or_default();
     let recent = events.as_array().into_iter().flatten().filter(|e| !quiet.contains(&str(e, "kind"))).take(10).map(|e| str(e, "text").to_string()).collect();
-    Ok(json!({"text": crate::replies::report(&snap, recent, &dashboard_url())}))
+    Ok(json!({"text": crate::replies::report(&snap, recent, &dashboard_url(engine, p))}))
 }
 
-/// Where the dashboard lives, for links in answers to operators.
-pub fn dashboard_url() -> String {
+/// Where the dashboard lives, for links in answers to operators. A server has one for each workspace,
+/// and knows the address it is reached by from the request (`cloud_api.rs`).
+pub fn dashboard_url(engine: &Engine, p: &Value) -> String {
+    let at = ps(p, "dashboard").filter(|_| engine.remote);
+    at.map(str::to_string).unwrap_or_else(own_url)
+}
+
+/// The methods whose answers link to the dashboard.
+pub const LINKS: &[&str] = &["attention", "view.agent", "events.search", "branch.report", "state.report"];
+
+fn own_url() -> String {
     std::env::var("STATE_PUBLIC_URL").unwrap_or_else(|_| format!("http://{}", std::env::var("STATE_ADDR").unwrap_or_else(|_| "127.0.0.1:7777".into())))
 }
 
