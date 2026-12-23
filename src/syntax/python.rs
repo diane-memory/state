@@ -114,7 +114,14 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
                 members.entry(text(o, b).to_string()).or_default().insert(text(a, b).to_string());
             }
         }
-        "call" => calls.push(n),
+        "call" => {
+            // (a test names what it replaces in a text)
+            if let Some((object, name)) = py_named_in(n, b) {
+                members.entry(object).or_default().insert(name);
+            }
+            f.imports.extend(py_patched(n, b));
+            calls.push(n);
+        }
         _ => {}
     });
     for n in imported {
@@ -130,6 +137,26 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
             _ => {}
         }
     }
+}
+
+/// `patch.object(mail, "send")`, `monkeypatch.setattr(mail, "send", …)`, `getattr(mail, "send")`: as good
+/// as `mail.send`.
+fn py_named_in(call: Node, b: &[u8]) -> Option<(String, String)> {
+    field(call, "function").map(|f| text(f, b)).filter(|f| ["patch.object", ".setattr", ".delattr", ".spy"].iter().any(|e| f.ends_with(e)) || *f == "getattr")?;
+    let object = *named(field(call, "arguments")?).first()?;
+    let name = arg_string(call, b, 1).filter(|_| matches!(object.kind(), "identifier" | "attribute"))?;
+    Some((text(object, b).to_string(), name))
+}
+
+/// `patch("shop.mail.send")`, `monkeypatch.setattr("shop.mail.send", …)`: as good as importing `send` from
+/// `shop.mail`, and with `shop.mail.Box.send` as importing `Box`.
+fn py_patched(call: Node, b: &[u8]) -> Option<Import> {
+    let called = field(call, "function").map(|f| text(f, b))?;
+    let path = arg_string(call, b, 0).filter(|_| called == "patch" || [".patch", ".setattr", ".delattr"].iter().any(|e| called.ends_with(e)))?;
+    let parts: Vec<&str> = path.split('.').collect();
+    let word = |p: &&str| !p.is_empty() && !p.starts_with(|c: char| c.is_ascii_digit()) && p.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let at = parts.iter().position(|p| p.starts_with(char::is_uppercase)).unwrap_or(parts.len() - 1);
+    (at > 0 && parts.iter().all(word)).then(|| Import::of(Module::Py { dots: String::new(), module: parts[..at].join("."), whole: false }, [parts[at]]))
 }
 
 /// `requests`, `httpx`, `self.client`: its `.get("/x")` calls an API.

@@ -488,3 +488,21 @@ fn a_record_is_built_by_who_has_the_type() {
     let text = told("built-3", "use crate::model::now;\npub fn page() -> String { format!(\"State {} it is\", now()) }\n");
     assert_eq!((builds, axum, text), (1, 0, 0), "builds one, has axum's, says the word");
 }
+
+/// A test that puts a stand-in in the place of a name says it in a text: `patch("shop.mail.send")`,
+/// `patch.object(mail, "send")`. It breaks when the name goes, as one that calls it does.
+#[test]
+fn a_python_test_that_patches_a_name_depends_on_it() {
+    let mail = "LIMIT = 3\n\ndef send(to: str) -> None:\n    pass\n\ndef other() -> int:\n    return 1\n";
+    let told = |name: &str, test: &str| {
+        let files = [("shop/__init__.py", ""), ("shop/mail.py", mail), ("tests/test_mail.py", test)];
+        let new = mail.replace("def send(", "def deliver(").replace("LIMIT", "MOST");
+        news(name, &files, "tests/test_mail.py", &[("shop/mail.py", &new)]).len()
+    };
+    let by_path = told("patch-1", "from unittest.mock import patch\nfrom shop.mail import other\n\n@patch(\"shop.mail.send\")\ndef test_other(send):\n    assert other() == 1\n");
+    let alone = told("patch-2", "from unittest.mock import patch\n\ndef test_other():\n    with patch(\"shop.mail.send\"):\n        pass\n");
+    let object = told("patch-3", "from unittest.mock import patch\nfrom shop import mail\n\ndef test_other():\n    with patch.object(mail, \"LIMIT\", 2):\n        assert mail.other() == 1\n");
+    let monkey = told("patch-4", "from shop import mail\n\ndef test_other(monkeypatch):\n    monkeypatch.setattr(mail, \"send\", None)\n    assert mail.other() == 1\n");
+    let not = told("patch-5", "from unittest.mock import patch\nfrom shop.mail import other\n\n@patch(\"shop.post.send\")\ndef test_other(send):\n    assert other() == 1\n");
+    assert_eq!((by_path, alone, object, monkey, not), (1, 1, 1, 1, 0));
+}
