@@ -486,7 +486,7 @@ function renderNav() {
     ${PAGES.map(([id, label]) => `<a class="${route.page === id ? "on" : ""}" data-p="${id}">${label}<span class="count ${id === "home" && att ? "hot" : ""}">${counts[id] ?? ""}</span></a>`).join("")}
     ${projs.length > 1 ? `<div class="group">Projects</div>${projRows(projs)}` : ""}
     <div class="group">Agents</div>
-    ${activeAgents.length ? activeAgents.map(a => `<a class="${route.page === "agent" && route.arg === a.id ? "on" : ""}" data-agent-link="${a.id}"><span class="dot ${agentStatus(a)}"></span><span class="clip">${esc(who(a.id))}</span>${attOf(a.id) ? `<span class="count hot">${attOf(a.id)}</span>` : ""}</a>`).join("") : `<div class="foot">None yet</div>`}
+    ${activeAgents.length ? activeAgents.map(a => `<a class="${route.page === "agent" && route.arg === a.id ? "on" : ""}" data-agent-link="${esc(a.id)}"><span class="dot ${esc(agentStatus(a))}"></span><span class="clip">${esc(who(a.id))}</span>${attOf(a.id) ? `<span class="count hot">${attOf(a.id)}</span>` : ""}</a>`).join("") : `<div class="foot">None yet</div>`}
     <div class="spacer"></div>
     <div class="foot"><span class="dot ${live ? "live" : "off"}"></span>${live ? "Live" : "Reconnecting…"}</div>
     ${BASE !== "/" ? `<div class="foot"><a class="link" id="add-machine">Add machine</a> · <a class="link" href="/app">All workspaces</a> · <a class="link" id="sign-out">Sign out</a></div>` : ME && ME.operator ? `<div class="foot">Signed in as you · <a class="link" id="sign-out">Sign out</a></div>` : ""}
@@ -639,7 +639,7 @@ function inboxItem(a) {
   const k = a.id;
   return `<div class="item">
     <div class="main">
-      <div class="kind"><span class="sevdot ${a.severity}"></span>${esc(a.kind)} · ${ago(a.since)}${projects().length > 1 && !PROJ && a.repo ? ` · ${esc(pname(a.repo))}` : ""}</div>
+      <div class="kind"><span class="sevdot ${esc(a.severity)}"></span>${esc(a.kind)} · ${ago(a.since)}${projects().length > 1 && !PROJ && a.repo ? ` · ${esc(pname(a.repo))}` : ""}</div>
       <div class="title">${esc(a.title)}</div>
       ${a.detail ? `<div class="detail ${clc("d:" + k)}" data-cl="d:${esc(k)}">${esc(a.detail)}</div>` : ""}
       ${(a.agents || []).length ? `<div class="meta">${a.agents.map(agentLink).join(", ")}</div>` : ""}
@@ -678,8 +678,8 @@ function threadList(evs, limit) {
     const told = kids.filter(k => k.kind === "notified").length, problems = kids.filter(k => k.kind === "conflict_opened").length;
     const rest = kids.length - told - problems;
     const summary = [problems ? plural(problems, "problem") : "", told ? `${told} told` : "", rest > 0 ? plural(rest, "follow-up") : ""].filter(Boolean).join(" · ");
-    return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main"><div class="${clc("t:" + t.root)}" data-cl="t:${t.root}">${esc(t.head.text)}</div>
-      ${kids.length ? ` <span class="more" data-thread="${t.root}">${open ? "▾" : "▸"} ${summary}</span>` : ""}
+    return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main"><div class="${clc("t:" + t.root)}" data-cl="t:${esc(t.root)}">${esc(t.head.text)}</div>
+      ${kids.length ? ` <span class="more" data-thread="${esc(t.root)}">${open ? "▾" : "▸"} ${summary}</span>` : ""}
       ${open ? `<div class="kids">${kids.map(k => `<div>${esc(k.text)}</div>`).join("")}</div>` : ""}</div></div>`;
   }).join("");
 }
@@ -692,8 +692,8 @@ function agentCard(a) {
   const affects = [...new Set(links.filter(l => l.a === who(a.id)).map(l => l.b))];
   const affected = [...new Set(links.filter(l => l.b === who(a.id)).map(l => l.a))];
   const s = a.stats || {};
-  return `<div class="card" data-agent-link="${a.id}">
-    <div class="head"><span class="dot ${agentStatus(a)}"></span><span class="title">${esc(who(a.id))}</span>${{active: tag("working", "green"), idle: tag("quiet", "yellow"), paused: tag("paused", "orange")}[agentStatus(a)] || ""}<span class="faint small" style="margin-left:auto;white-space:nowrap">${agentStatus(a) === "active" ? "now" : "last active " + ago(a.last_seen)}</span></div>
+  return `<div class="card" data-agent-link="${esc(a.id)}">
+    <div class="head"><span class="dot ${esc(agentStatus(a))}"></span><span class="title">${esc(who(a.id))}</span>${{active: tag("working", "green"), idle: tag("quiet", "yellow"), paused: tag("paused", "orange")}[agentStatus(a)] || ""}<span class="faint small" style="margin-left:auto;white-space:nowrap">${agentStatus(a) === "active" ? "now" : "last active " + ago(a.last_seen)}</span></div>
     <div class="faint small mono clip">${esc(a.branch || "")}</div>
     <div class="what">${a.paused ? `<span style="color:var(--orange)">Paused: ${esc(a.paused.reason || "by you")}</span>` : i.text ? esc(i.text) : `<span class="faint">Hasn't said what it's doing</span>`}</div>
     ${plan.length ? `<div class="bar"><i style="width:${Math.round(done / plan.length * 100)}%"></i></div><div class="faint small clip">${done}/${plan.length}${now ? " · now: " + esc(now.text) : ""}</div>` : ""}
@@ -761,7 +761,7 @@ function couplingMap(agents) {
       <text x="${mx}" y="${my - 8}" text-anchor="middle" class="edge">${esc(label)}</text>
       <text x="${mx}" y="${my + 16}" text-anchor="middle" class="edge-state" fill="${col}">${state}</text>`;
   }).join("");
-  const nodes = involved.map(a => { const [x, y] = pos[who(a.id)]; return `<g class="ag" data-agent-link="${a.id}"><circle cx="${x}" cy="${y}" r="7" fill="${color(a)}"/><text x="${x}" y="${y + 24}" text-anchor="middle">${esc(who(a.id))}</text><text x="${x}" y="${y + 39}" text-anchor="middle" class="sw">${esc(statusWord(a))}</text></g>`; }).join("");
+  const nodes = involved.map(a => { const [x, y] = pos[who(a.id)]; return `<g class="ag" data-agent-link="${esc(a.id)}"><circle cx="${x}" cy="${y}" r="7" fill="${color(a)}"/><text x="${x}" y="${y + 24}" text-anchor="middle">${esc(who(a.id))}</text><text x="${x}" y="${y + 39}" text-anchor="middle" class="sw">${esc(statusWord(a))}</text></g>`; }).join("");
   const marker = (id, c) => `<marker id="arr-${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`;
   return `<svg class="map" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" style="height:${H}px"><defs>${marker("r", "var(--red)")}${marker("o", "var(--orange)")}${marker("g", "var(--faint)")}</defs>${lines}${nodes}</svg>
     <div class="faint small">An arrow goes from the agent who changed something to the agent whose work depends on it (both ways when each depends on the other); the label says which files.</div>`;
@@ -796,7 +796,7 @@ function home() {
 
   <h2>Tell the agents</h2>
   <div class="compose">
-    <select id="note-to"><option value="">Everyone</option>${agents.map(a => `<option value="${a.id}">${esc(who(a.id))}</option>`).join("")}</select>
+    <select id="note-to"><option value="">Everyone</option>${agents.map(a => `<option value="${esc(a.id)}">${esc(who(a.id))}</option>`).join("")}</select>
     <input id="note-text" placeholder="They see it on their next step, e.g. “Don't touch the billing module today”" autocomplete="off">
     <button class="btn primary" id="note-send">Send</button>
   </div>
@@ -836,7 +836,7 @@ function agentPicker(key, counts) {
   const label = sel.size === 0 ? "All agents" : sel.size === 1 ? who([...sel][0]) : `${who([...sel][0])} +${sel.size - 1}`;
   return `<span class="picker"><button class="btn pick ${sel.size ? "on" : ""}" data-picker="${key}" title="${esc([...sel].map(who).join(", "))}">${esc(label)} ▾</button>${sel.size ? `<a class="pick-x" data-pick-clear="${key}" title="Show everyone">×</a>` : ""}${open ? `<div class="pop">
     <input id="picker-q" placeholder="Find an agent" value="${esc(picker.q)}" autocomplete="off">
-    <div class="pop-list">${list.map(a => `<label class="pop-opt"><input type="checkbox" data-pick="${key}" value="${a.id}" ${sel.has(a.id) ? "checked" : ""}><span class="dot ${agentStatus(a)}"></span><span class="clip">${esc(who(a.id))}</span><span class="faint small">${counts[a.id] || ""}</span></label>`).join("") || `<div class="faint small" style="padding:6px">No match</div>`}</div>
+    <div class="pop-list">${list.map(a => `<label class="pop-opt"><input type="checkbox" data-pick="${key}" value="${esc(a.id)}" ${sel.has(a.id) ? "checked" : ""}><span class="dot ${esc(agentStatus(a))}"></span><span class="clip">${esc(who(a.id))}</span><span class="faint small">${counts[a.id] || ""}</span></label>`).join("") || `<div class="faint small" style="padding:6px">No match</div>`}</div>
     <div class="pop-foot"><button class="btn" data-pick-clear="${key}">Everyone</button><button class="btn primary" data-picker-close>Done</button></div></div>` : ""}</span>`;
 }
 
@@ -887,11 +887,11 @@ function activity() {
   </div>
 
   <h2>Summary <span class="n">${esc(dg.headline || "")}</span></h2>
-  ${visibleRows.length ? visibleRows.map(r => `<div class="drow" data-agent-link="${r.agent}">
-      <div class="dname"><span class="dot ${r.status}"></span><span class="clip">${esc(r.label)}</span></div>
+  ${visibleRows.length ? visibleRows.map(r => `<div class="drow" data-agent-link="${esc(r.agent)}">
+      <div class="dname"><span class="dot ${esc(r.status)}"></span><span class="clip">${esc(r.label)}</span></div>
       ${spark(r.buckets)}
-      <div class="dsum ${clc("s:" + r.agent)}" data-cl="s:${r.agent}">${esc(r.summary)}</div>
-      <button class="btn only" data-focus="${r.agent}" title="Show only this agent's stories">${sel.has(r.agent) && sel.size === 1 ? "Showing" : "Only this"}</button>
+      <div class="dsum ${clc("s:" + r.agent)}" data-cl="s:${esc(r.agent)}">${esc(r.summary)}</div>
+      <button class="btn only" data-focus="${esc(r.agent)}" title="Show only this agent's stories">${sel.has(r.agent) && sel.size === 1 ? "Showing" : "Only this"}</button>
     </div>`).join("") + (rows.length > 8 ? `<button class="btn" id="digest-all">${showAllDigest ? "Show fewer" : `Show all ${rows.length} agents`}</button>` : "") : `<div class="empty">Nothing happened in this period.</div>`}
   <div class="faint small" style="margin-top:4px">Bars show when each agent was busy across the period. Click an agent to open it; “Only this” filters the stories below.</div>
 
@@ -911,8 +911,8 @@ function threadRow(t, q) {
   const rest = kids.length - told - problems;
   const summary = [problems ? plural(problems, "problem") : "", told ? `${told} told` : "", rest > 0 ? plural(rest, "follow-up") : ""].filter(Boolean).join(" · ");
   const kindTag = {contract_changed: tag("API change", "orange"), conflict_opened: tag("problem", "red"), conflict_resolved: tag("handled", "green"), decision_recorded: tag("decision", "purple"), commit: tag("commit", "blue"), wake: tag("woken", "blue"), agent_control: tag("pause", "orange"), note: tag("message", "")}[t.head.kind] || "";
-  return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main"><div class="${clc("t:" + t.root)}" data-cl="t:${t.root}">${kindTag ? kindTag + " " : ""}${mark(t.head.text, q)}</div>
-    ${kids.length ? ` <span class="more" data-thread="${t.root}">${open ? "▾" : "▸"} ${summary}</span>` : ""}
+  return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main"><div class="${clc("t:" + t.root)}" data-cl="t:${esc(t.root)}">${kindTag ? kindTag + " " : ""}${mark(t.head.text, q)}</div>
+    ${kids.length ? ` <span class="more" data-thread="${esc(t.root)}">${open ? "▾" : "▸"} ${summary}</span>` : ""}
     ${open ? `<div class="kids">${kids.map(k => `<div>${mark(k.text, q)}</div>`).join("")}</div>` : ""}</div></div>`;
 }
 function toolCalls(list) {
@@ -935,7 +935,7 @@ function work() {
         <div class="meta">${t.assignee ? `<span><b>Owner</b> ${agentLink(t.assignee)}</span>` : `<span>no owner yet</span>`}${t.deps.length ? `<span><b>Waits for</b> ${t.deps.map(d => esc((S.tasks.find(x => x.id === d) || {}).title || d)).join(", ")}</span>` : ""}${t.resources.length ? `<span><b>Files</b> ${t.resources.map(fileLink).join(", ")}</span>` : ""}<span><b>Added by</b> ${agentLink(t.created_by)}</span>${t.note ? `<span>${esc(t.note)}</span>` : ""}</div>
       </div>
       <span class="side">${ago(t.updated)}</span>
-      ${["open", "claimed", "blocked"].includes(t.status) ? `${t.status === "claimed" ? `<button class="btn" data-task="${t.id}" data-st="open">Put back</button>` : ""}<button class="btn" data-task="${t.id}" data-st="done">Done</button><button class="btn" data-task="${t.id}" data-st="cancelled">Cancel</button>` : ""}
+      ${["open", "claimed", "blocked"].includes(t.status) ? `${t.status === "claimed" ? `<button class="btn" data-task="${esc(t.id)}" data-st="open">Put back</button>` : ""}<button class="btn" data-task="${esc(t.id)}" data-st="done">Done</button><button class="btn" data-task="${esc(t.id)}" data-st="cancelled">Cancel</button>` : ""}
     </div>`;
   const label = {blocked: "Blocked", claimed: "Taken", open: "Open — anyone can take these", done: "Done", cancelled: "Cancelled"};
   return `
@@ -953,7 +953,7 @@ function work() {
       <span style="width:84px;flex:none">${c.agent.startsWith("human") || c.agent.startsWith("supervisor") ? tag("frozen", "red") : st(c.mode)}</span>
       <div class="main">${fileLink(c.resource)} <span class="muted">· ${agentLink(c.agent)}</span>${c.reason ? `<div class="muted small">${esc(c.reason)}</div>` : ""}</div>
       <span class="side">ends in ${dur(Math.max(0, c.expires - Date.now()))}</span>
-      <button class="btn" data-release="${c.id}">Unlock</button></div>`).join("") : `<div class="empty">Nothing is locked.</div>`}`;
+      <button class="btn" data-release="${esc(c.id)}">Unlock</button></div>`).join("") : `<div class="empty">Nothing is locked.</div>`}`;
 }
 
 // ---- Branches: one compact line each; click for the branch's story
@@ -1032,22 +1032,22 @@ function knowledge() {
   ${ds.length ? ds.map(d => `<div class="row">
       <div class="main"><span class="title">${esc(d.title)}</span> <span class="tags">${d.status !== "active" ? st(d.status) : ""}${d.topic ? tag(d.topic, "purple") : ""}</span>
         ${d.choice ? `<div class="choice">${esc(d.choice)}</div>` : ""}
-        ${d.rationale ? `<div class="muted ${clc("r:" + d.id)}" data-cl="r:${d.id}">${esc(d.rationale)}</div>` : ""}
+        ${d.rationale ? `<div class="muted ${clc("r:" + d.id)}" data-cl="r:${esc(d.id)}">${esc(d.rationale)}</div>` : ""}
         <div class="meta"><span><b>By</b> ${agentLink(d.by)}</span>${d.scope.length ? `<span><b>Applies to</b> ${d.scope.map(fileLink).join(", ")}</span>` : ""}${d.supersedes ? `<span><b>Replaces</b> ${esc((S.decisions.find(x => x.id === d.supersedes) || {}).title || d.supersedes)}</span>` : ""}</div>
       </div>
       <span class="side">${ago(d.created)}</span>
-      ${d.status === "active" ? `<button class="btn" data-dec="${d.id}">Revoke</button>` : ""}
+      ${d.status === "active" ? `<button class="btn" data-dec="${esc(d.id)}">Revoke</button>` : ""}
     </div>`).join("") : `<div class="empty">No decisions recorded.</div>`}
   <h2>Notes <span class="n">${ms.length}${S.memories_archived ? ` · ${S.memories_archived} archived` : ""}</span></h2>
   ${S.memories_archived ? `<div class="faint small" style="margin:-4px 0 8px">Notes marked wrong leave after 14 days, outdated ones nobody re-confirmed after 30. Archived notes stay in the history; your assistant can find and restore them (state_recall with all).</div>` : ""}
   ${ms.length ? ms.map(m => `<div class="row">
       <div class="main"><span class="title">${esc(m.title)}</span> <span class="tags">${m.status !== "active" ? st(m.status) : ""}${m.confirmations ? tag("confirmed by " + (m.confirmations + 1), "green") : ""}</span>
-        <div class="muted ${clc("m:" + m.id)}" data-cl="m:${m.id}">${esc(m.body)}</div>
+        <div class="muted ${clc("m:" + m.id)}" data-cl="m:${esc(m.id)}">${esc(m.body)}</div>
         ${m.status_reason ? `<div class="small" style="color:var(--orange);margin-top:2px">${esc(m.status_reason)}</div>` : ""}
         <div class="meta"><span><b>From</b> ${m.provenance.map(agentLink).join(", ")}</span>${m.anchors.length ? `<span><b>About</b> ${m.anchors.map(a => fileLink(a.resource)).join(", ")}</span>` : ""}</div>
       </div>
       <span class="side">${ago(m.updated)}</span>
-      ${m.status !== "active" ? `<button class="btn primary" data-mem="${m.id}" data-st="active">Still true</button>` : ""}${m.status !== "invalid" ? `<button class="btn" data-mem="${m.id}" data-st="invalid">Wrong</button>` : ""}
+      ${m.status !== "active" ? `<button class="btn primary" data-mem="${esc(m.id)}" data-st="active">Still true</button>` : ""}${m.status !== "invalid" ? `<button class="btn" data-mem="${esc(m.id)}" data-st="invalid">Wrong</button>` : ""}
     </div>`).join("") : `<div class="empty">No shared notes yet.</div>`}`;
 }
 
@@ -1070,8 +1070,8 @@ function agentsPage() {
   const row = (a, depth) => {
     const i = a.intention || {}, plan = i.plan || [], now = plan.find(p => p.status === "in_progress");
     const what = a.paused ? `<span style="color:var(--orange)">Paused: ${esc(a.paused.reason || "by you")}</span>` : now ? esc(now.text) : i.text ? esc(i.text) : `<span class="faint">no stated goal</span>`;
-    return `<div class="row" style="padding-left:${8 + depth * 22}px" data-agent-link="${a.id}">
-      <span class="dot ${agentStatus(a)}"></span>
+    return `<div class="row" style="padding-left:${8 + depth * 22}px" data-agent-link="${esc(a.id)}">
+      <span class="dot ${esc(agentStatus(a))}"></span>
       <div class="main"><span class="title">${esc(depth ? "↳ " + who(a.id).split(" ↳ ").pop() : who(a.id))}</span> <span class="faint small mono">${esc(a.branch || "")}</span>
         <div class="faint small clip">${what}${plan.length ? ` · ${plan.filter(p => p.status === "completed").length}/${plan.length}` : ""}${a.editing && a.editing.length ? ` · ${plural(a.editing.length, "file")} changed` : ""}</div></div>
       <span class="side">${attOf(a.id) ? tag(attOf(a.id) + " need you", "red") : ""}<span class="when">${a.status === "active" ? "now" : ago(a.last_seen)}</span></span>
@@ -1099,7 +1099,7 @@ function agentsPage() {
   const lanes = list.filter(a => a.last_seen >= t0).slice(0, 14);
   const ticks = id => EVENTS.filter(e => e.actor === id && e.ts >= t0);
   const color = k => ({conflict_opened: "var(--red)", contract_changed: "var(--orange)", decision_recorded: "#4f6bed", commit: "#0f9d58", notified: "var(--yellow)"})[k] || "var(--faint)";
-  const timeline = lanes.length ? `<div style="position:relative;margin-top:6px">${lanes.map(a => `<div class="row small" style="align-items:center"><span class="clip" style="width:190px;flex:none"><a class="link" data-agent-link="${a.id}">${esc(who(a.id))}</a></span>
+  const timeline = lanes.length ? `<div style="position:relative;margin-top:6px">${lanes.map(a => `<div class="row small" style="align-items:center"><span class="clip" style="width:190px;flex:none"><a class="link" data-agent-link="${esc(a.id)}">${esc(who(a.id))}</a></span>
       <div style="position:relative;flex:1;height:14px;border-bottom:1px solid var(--line)">${ticks(a.id).map(e => `<i title="${esc(clock(e.ts) + " " + e.text)}" style="position:absolute;left:${((e.ts - t0) / span * 100).toFixed(2)}%;bottom:0;width:2px;height:${["touched", "intention"].includes(e.kind) ? 6 : 12}px;background:${color(e.kind)}"></i>`).join("")}</div></div>`).join("")}
     <div class="faint small" style="display:flex;justify-content:space-between;margin-left:202px"><span>2 h ago</span><span>1 h ago</span><span>now</span></div></div>` : `<div class="empty">Nobody did anything in the last two hours.</div>`;
 
@@ -1229,14 +1229,14 @@ function agentPage() {
   const wakeLine = w ? `<div class="small" style="margin:6px 0;color:${w.status === "running" ? "var(--accent)" : w.status === "failed" ? "var(--red)" : "var(--muted)"}">${w.status === "running" ? `Waking it up — started ${ago(w.started)}` : w.status === "failed" ? `Waking failed ${ago(w.finished)}${w.how ? " (" + esc(w.how) + ")" : ""}` : `Woken ${ago(w.started)}: ${esc(w.how)}, finished ${ago(w.finished)}`} · “${esc(w.text)}” <span class="faint mono" title="${esc(w.log)}">log: ${esc(w.log.split("/").pop())}</span></div>` : "";
   return `
   <div class="faint small" style="margin-bottom:6px">${backLink("home", "Workspace")}</div>
-  <h1 style="display:flex;align-items:center;gap:10px"><span class="dot ${status}" style="width:10px;height:10px"></span>${esc(v.label)}</h1>
-  <div class="sub">${esc(v.kind)} · branch <span class="mono">${esc(v.branch || "—")}</span> · ${{active: "working", idle: `quiet for ${dur(s.quiet_for_ms)}`, paused: "paused", ended: "session ended"}[status] || status} · session ${dur(s.session_ms)} · last seen ${ago(v.last_seen)}</div>
+  <h1 style="display:flex;align-items:center;gap:10px"><span class="dot ${esc(status)}" style="width:10px;height:10px"></span>${esc(v.label)}</h1>
+  <div class="sub">${esc(v.kind)} · branch <span class="mono">${esc(v.branch || "—")}</span> · ${{active: "working", idle: `quiet for ${dur(s.quiet_for_ms)}`, paused: "paused", ended: "session ended"}[status] || esc(status)} · session ${dur(s.session_ms)} · last seen ${ago(v.last_seen)}</div>
   <div style="display:flex;gap:6px;flex-wrap:wrap;margin:-12px 0 6px">
-    <button class="btn solid" data-msg-agent="${v.id}">Message</button>
-    ${v.status !== "active" && !(w && w.status === "running") ? `<button class="btn primary" data-wake="${v.id}">Wake…</button>` : ""}
-    ${v.paused ? `<button class="btn" data-resume="${v.id}">Resume</button>` : `<button class="btn" data-pause="${v.id}">Pause</button>`}
+    <button class="btn solid" data-msg-agent="${esc(v.id)}">Message</button>
+    ${v.status !== "active" && !(w && w.status === "running") ? `<button class="btn primary" data-wake="${esc(v.id)}">Wake…</button>` : ""}
+    ${v.paused ? `<button class="btn" data-resume="${esc(v.id)}">Resume</button>` : `<button class="btn" data-pause="${esc(v.id)}">Pause</button>`}
     ${v.files.some(f => f.uncommitted) && v.worktree ? `<button class="btn" data-diff="${esc(v.worktree)}">See changes</button>` : ""}
-    ${v.locks.length ? `<button class="btn" data-release-all="${v.id}">Unlock its files</button>` : ""}
+    ${v.locks.length ? `<button class="btn" data-release-all="${esc(v.id)}">Unlock its files</button>` : ""}
   </div>
   ${inline}${wakeLine}${report}
 

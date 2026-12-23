@@ -149,6 +149,8 @@ powers, never speaks as the human or the supervisor, and speaks only for its own
   `STATE_COOKIE_SECURE` is set.
 - Every request authenticated by a cookie must carry the `X-State` header, which proves it came
   from State's own page. The live event stream, which cannot set headers, only reads.
+- The dashboard escapes every name and text it shows, and its content security policy lets the page
+  run its own script only and talk to its own server only.
 - Tokens are stored only as SHA-256 hashes. A workspace link keeps its token in the `#fragment`,
   which the browser does not send.
 - Each edge has its own file-parsing cache on the server (keyed by edge), so one edge cannot plant

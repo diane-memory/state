@@ -21,6 +21,18 @@ use tokio::sync::broadcast::error::RecvError;
 
 pub const INDEX: &str = include_str!("../web/index.html");
 
+/// The dashboard, with a policy of what it may run: its own script and nothing else, so that markup
+/// which gets into the page (it shows names and texts of agents) runs nothing.
+pub fn dashboard() -> Response {
+    static PAGE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    let (page, policy) = PAGE.get_or_init(|| {
+        let nonce = crate::accounts::new_token().replacen("st_", "", 1);
+        let policy = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'");
+        (INDEX.replace("<script>", &format!("<script nonce=\"{nonce}\">")), policy)
+    });
+    ([(header::CONTENT_SECURITY_POLICY, policy.as_str())], Html(page.as_str())).into_response()
+}
+
 type St = Arc<Engine>;
 type Hb = Arc<crate::hub::Hub>;
 
@@ -352,7 +364,7 @@ async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
 pub fn router(hub: Hb) -> Router {
     let ours: Vec<String> = ["STATE_ADDR", "STATE_PUBLIC_URL"].iter().filter_map(|k| std::env::var(k).ok()).map(|a| authority(&a).to_ascii_lowercase()).filter(|a| !a.is_empty()).collect();
     crate::brand::routes(Router::new())
-        .route("/", get(|| async { Html(INDEX) }))
+        .route("/", get(|| async { dashboard() }))
         .route("/v1/rpc", post(rpc))
         .route("/v1/session", post(session).delete(end_session))
         .route("/v1/hook/:kind", post(hook))
@@ -475,6 +487,19 @@ mod tests {
             let note = s.memories.values().next().unwrap();
             assert_eq!((note.kind.as_str(), note.provenance[0].as_str()), ("fact", "human"));
         });
+    }
+
+    /// The dashboard runs its own script and no other: the policy names it by a word that stands in
+    /// the page's one script tag, and the page has no handler written into its markup.
+    #[test]
+    fn the_dashboard_runs_its_own_script_only() {
+        let r = super::dashboard();
+        let policy = r.headers()["content-security-policy"].to_str().unwrap();
+        let nonce = policy.split("'nonce-").nth(1).unwrap().split('\'').next().unwrap();
+        assert!(nonce.len() > 40 && !policy.contains("script-src 'unsafe"), "{policy}");
+        assert_eq!((super::INDEX.matches("<script").count(), super::INDEX.matches("<script>").count()), (1, 1));
+        let handler = regex::Regex::new(r#"<[a-z][^>]*\son[a-z]+\s*="#).unwrap();
+        assert!(!super::INDEX.lines().any(|l| handler.is_match(l)));
     }
 
     #[tokio::test]
