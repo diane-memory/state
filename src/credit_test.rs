@@ -451,3 +451,14 @@ fn a_rebase_is_no_new_work_where_commits_are_withheld() {
     l.sh("b", "b", "git pull -q --rebase");
     assert_eq!((l.commits().len(), l.api("api.js").len()), (2, 1), "{:?}", l.commits());
 }
+
+/// ana names a file in the folder where ben works: her command ran when it changed, his did nothing.
+#[test]
+fn a_change_made_from_another_folder_is_not_of_who_sits_there() {
+    let mut l = lab("across", &["w", "v"]);
+    l.start("ana", "w");
+    l.start("ben", "v");
+    l.sh("ana", "w", "sed -i 's/price(cents)/price(amount)/' ../v/src/api.js");
+    assert!(!l.writers("api.js").contains(&id("ben")) && !l.api("api.js").contains(&Some(id("ben"))), "ben did nothing: {:?} {:?}", l.writers("api.js"), l.api("api.js"));
+    assert_eq!(l.api("api.js"), vec![Some(id("ana"))]);
+}
