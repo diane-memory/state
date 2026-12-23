@@ -488,3 +488,21 @@ fn a_session_family_belongs_to_one_token() {
     assert!(c.bind_family(&ws, "bob", "claude", "s-alice/y").is_err(), "after a restart");
     assert!(c.bind_family(&ws, "alice", "claude", "s-alice/sub-2").is_ok());
 }
+
+/// An agent token that names an empty agent still speaks as an agent of its own: not as the human,
+/// and not as whoever works in the folder it names.
+#[test]
+fn an_empty_agent_is_nobody_else() {
+    let c = crate::cloud::Cloud::open(crate::scratch::dir("access-empty")).unwrap();
+    let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+    let e = c.engine(&ws).unwrap();
+    e.commit("claude-1", None, vec![Body::AgentSeen { agent: "claude-1".into(), kind: "claude".into(), name: "claude".into(), session: "s-1".into(), cwd: "laptop:/repo".into(), repo: None, worktree: None, branch: None }]).unwrap();
+    let ci = TokenInfo { workspace: ws.clone(), name: "ci".into(), role: "agent".into(), owner: None, owner_name: None };
+    let mut spoke = vec![];
+    for mut p in [json!({"agent": ""}), json!({"agent": "", "kind": "claude", "cwd": "laptop:/repo"})] {
+        if c.authorize(&e, &ws, &ci, "note.send", &mut p).is_ok() {
+            spoke.push(crate::callers::caller(&e, &p).unwrap());
+        }
+    }
+    assert!(!spoke.iter().any(|a| a == "human" || a == "claude-1"), "an agent token speaks as {spoke:?}");
+}
