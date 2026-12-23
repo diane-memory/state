@@ -88,6 +88,9 @@
         "type": "string"
        }
       },
+      "waited_for": {
+       "type": "boolean"
+      },
       "advisory": {
        "type": "array",
        "items": {

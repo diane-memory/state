@@ -109,10 +109,9 @@ pub fn renewals(engine: &Engine, agent: &str, kind: &str, session: &str) -> Vec<
     let family = session.split('/').next().unwrap_or(session);
     // a lock someone is waiting for is not renewed: it runs out unless its holder releases it first;
     // nor is one that ran out (`locktable::renews`)
-    let waited = |c: &crate::model::Claim| c.waiters.values().any(|t| now - *t < 10 * 60_000);
     let lease = crate::engine::lease_ms();
     let due: Vec<(String, Ms)> = engine.read(|st| {
-        let mut due: Vec<(String, Ms)> = st.claims.values().filter(|c| st.in_family(&c.agent, kind, family) && crate::locktable::renews(c.lease_ms, c.expires, now, waited(c))).map(|c| (c.id.clone(), c.lease_ms)).collect();
+        let mut due: Vec<(String, Ms)> = st.claims.values().filter(|c| st.in_family(&c.agent, kind, family) && crate::locktable::renews(c.lease_ms, c.expires, now, crate::claims::waited_for(st, c))).map(|c| (c.id.clone(), c.lease_ms)).collect();
         // a task is held on a lease too, which runs from the last thing its session did that the
         // log knows of: a step that leaves no other mark there (a test run, a file read again)
         // renews it like a lock

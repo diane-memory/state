@@ -256,7 +256,8 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   force, on purpose: the freeze is granted and older claims stay beside it.
 - **[LOCK-4]** A claim on a resource the claimant itself already holds (same agent, same
   pattern) replaces it: the server appends `claim_released` (reason `renewed`) for the old claim,
-  then `claim_acquired`. Claims of other members of its family stay beside it.
+  then `claim_acquired`. While somebody waits for the old claim (LOCK-8) the new one keeps its
+  `waiters` and, if it is a lease that still lives, expires no later. Claims of other members of its family stay beside it.
 - **[LOCK-5]** When a claim is refused, the server appends `claim_blocked {agent, claim, resource}`
   for each blocking claim (unless the call carries `retry`), so the holder is told someone waits
   and the waiter is told when it frees.
@@ -283,8 +284,9 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   fixed expiry (default 4 h).
 - **[LOCK-8]** A lease MAY be renewed by its family's activity (State renews on hooks and tool calls), by
   appending `claim_renewed {id, agent, expires}`. A renewal MUST only happen while the lease
-  still lives (`expires` after now), past half its time, and while nobody waits for it (a waiter
-  within the last 10 minutes); a lease that ran out MUST NOT be renewed. (`locktable::renews`,
+  still lives (`expires` after now), past half its time, and while nobody waits for it (nobody among
+  its `waiters` of another family is live: a waiter was told that it hears when the lock is free, and
+  need not ask again); a lease that ran out MUST NOT be renewed. (`locktable::renews`,
   proved in Rattle.)
 - **[LOCK-9]** A claim whose `expires` has passed keeps nobody out (LOCK-1). The server MUST
   remove it from the table by appending `claim_released` with `by: "system"` within a bounded

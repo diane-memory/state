@@ -444,8 +444,9 @@ impl Step<'_> {
                 let text = if frozen {
                     format!("[state] {file} is frozen by {holder}{why}. Do not change it; work around it or ask.")
                 } else if block {
-                    let until = if c.lease_ms > 0 { format!("held while it keeps working, and freed {} min after it stops", c.lease_ms / 60_000) } else { format!("for about {} more min", ((c.expires - now) / 60_000).max(1)) };
-                    format!("[state] {file} is locked by {holder}{why}, {until}. Do not change it now: work on something else (you will be told when it frees); if there is nothing else, wait for it with state_claim and wait_s; or ask {holder} with state_tell.")
+                    // (the session waits for it from here on, so it is not renewed)
+                    let min = ((c.expires - now) / 60_000).max(1);
+                    format!("[state] {file} is locked by {holder}{why}, for about {min} more min. Do not change it now: work on something else (you will be told when it frees); if there is nothing else, wait for it with state_claim and wait_s; or ask {holder} with state_tell.")
                 } else {
                     format!("{file} is locked by {holder}{why}. Editing it will open a problem for both of you.")
                 };

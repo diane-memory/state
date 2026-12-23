@@ -235,7 +235,9 @@ fn claim(args: &Value, v: &Value) -> String {
     let mut out = Vec::new();
     if !kept.is_empty() || code.is_empty() {
         // an operator's claim is no lease that ends with its work: it runs its time
-        let until = if v["lease"] == false { format!("for {}, or until state_release", minutes(v["expires_in_s"].as_i64().unwrap_or(0) / 60)) } else { "until you finish your task, stop working or call state_release".into() };
+        let until = if v["waited_for"] == true {
+            format!("for {} more: somebody waits for it, so it is not renewed. Call state_release as soon as you can", minutes((v["expires_in_s"].as_i64().unwrap_or(0) / 60).max(1)))
+        } else if v["lease"] == false { format!("for {}, or until state_release", minutes(v["expires_in_s"].as_i64().unwrap_or(0) / 60)) } else { "until you finish your task, stop working or call state_release".into() };
         out.push(format!("Yours: {} ({ids}), {until}.", kept.iter().map(|r| short(r)).collect::<Vec<_>>().join(", ")));
     }
     if !code.is_empty() {

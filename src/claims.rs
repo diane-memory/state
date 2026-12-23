@@ -6,7 +6,7 @@ use crate::engine::{bare, Engine};
 use crate::locktable::{admits, held, keeps_out, Held};
 use crate::model::*;
 use crate::params::{list, ps, res_list, R};
-use crate::reactor::is_operator;
+use crate::reactor::{is_operator, live};
 use crate::rpc::pending_text;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -50,13 +50,22 @@ pub fn acquire(engine: &Arc<Engine>, p: &Value) -> R {
             // (the subagent that asked waits, not its session: it is the one that was promised news)
             let waits = kept_out.iter().map(|k| Body::ClaimBlocked { agent: asker.clone(), claim: k.claim.clone(), resource: k.resource.clone() }).collect();
             let _ = engine.commit(&asker, None, waits);
+            if live {
+                kept_out.iter_mut().for_each(|k| k.says["renewed_while_active"] = json!(false));
+            }
         }
         let denied: Vec<Value> = kept_out.into_iter().map(|k| k.says).collect();
         return Ok(json!({"granted": false, "denied": denied, "next": "Work on something else meanwhile: you will be told when it frees. If there is nothing else to do, call state_claim again with wait_s (up to 600) to wait for it. If you cannot proceed without it, ask its holder with state_tell, or tell your human."}));
     }
+    let first_ends = result.iter().filter_map(|e| if let Body::ClaimAcquired { claim } = &e.body { Some(claim.expires) } else { None }).min();
+    let waited = first_ends.is_some_and(|t| t < wanted.now + ttl * 1000);
+    let ttl = first_ends.map_or(ttl, |t| (t - wanted.now) / 1000);
     let ids: Vec<String> = result.iter().filter_map(|e| if let Body::ClaimAcquired { claim } = &e.body { Some(claim.id.clone()) } else { None }).collect();
     let code: Vec<&String> = resources.iter().filter(|r| !serial(r)).collect();
     let mut out = json!({"granted": true, "claims": ids, "expires_in_s": ttl, "lease": !operator, "resources": resources.iter().map(|r| bare(r)).collect::<Vec<_>>(), "notes": pending_text(engine, &agent), "about": crate::knowledge::about(engine, &asker, &resources)});
+    if waited {
+        out["waited_for"] = json!(true);
+    }
     if !code.is_empty() && !operator {
         out["advisory"] = json!(code.iter().map(|r| bare(r)).collect::<Vec<_>>());
         out["note"] = json!("These are code files git merges line by line: your claim tells the others you work there, and it does not stop them or you. You do not need a lock to edit code: pull (git pull --rebase) before you push. Locks keep others out only of what git cannot merge, such as migrations, lockfiles and generated files.");
@@ -71,6 +80,12 @@ pub fn no_such(engine: &Engine, agent: &str, p: &Value, out: &mut Value) {
     if !names.is_empty() {
         out["no_such"] = json!(names);
     }
+}
+
+/// Whether somebody waits for the claim: whoever was refused it, while its session lasts. It was
+/// told that it will hear when the claim is free, and to do something else until then.
+pub fn waited_for(s: &State, c: &Claim) -> bool {
+    c.waiters.keys().any(|w| live(s, w) && !s.same_family(w, &c.agent))
 }
 
 /// A claim as it is asked for.
@@ -113,17 +128,25 @@ pub fn claim_bodies(s: &State, w: &Wanted) -> Result<Vec<Body>, Vec<KeptOut>> {
         if !admits(&table, &claim, w.now) && !w.force {
             for ((b, _), _) in families.iter().zip(&table).filter(|(_, held)| keeps_out(held, &claim, w.now)) {
                 let mins = ((b.expires - w.now) / 60_000).max(1);
-                let says = json!({"resource": r, "held_by": s.agent_label(&b.agent), "claim": b.id, "mode": b.mode, "reason": b.reason, "expires_in_min": mins, "renewed_while_active": b.lease_ms > 0});
+                let says = json!({"resource": r, "held_by": s.agent_label(&b.agent), "claim": b.id, "mode": b.mode, "reason": b.reason, "expires_in_min": mins, "renewed_while_active": b.lease_ms > 0 && !waited_for(s, b)});
                 kept_out.push(KeptOut { claim: b.id.clone(), resource: r.clone(), says });
             }
             continue;
         }
+        let lease_ms = if operator { 0 } else { w.ttl * 1000 };
+        let mut claim = Claim { id: String::new(), agent: w.agent.to_string(), resource: r.clone(), mode: w.mode.to_string(), reason: w.reason.to_string(), created: w.now, expires, lease_ms, waiters: Default::default() };
         // refresh my own claim on the same resource instead of stacking
         for c in s.claims.values().filter(|c| c.agent == w.agent && c.resource == *r) {
+            // (who waits for it goes on waiting, and it is no renewal: it ends when it would have)
+            if waited_for(s, c) {
+                claim.waiters.extend(c.waiters.clone());
+                if c.lease_ms > 0 && c.expires > w.now {
+                    claim.expires = claim.expires.min(c.expires);
+                }
+            }
             bodies.push(Body::ClaimReleased { id: c.id.clone(), by: w.agent.to_string(), reason: "renewed".into(), resource: c.resource.clone() });
         }
-        let lease_ms = if operator { 0 } else { w.ttl * 1000 };
-        bodies.push(Body::ClaimAcquired { claim: Claim { id: String::new(), agent: w.agent.to_string(), resource: r.clone(), mode: w.mode.to_string(), reason: w.reason.to_string(), created: w.now, expires, lease_ms, waiters: Default::default() } });
+        bodies.push(Body::ClaimAcquired { claim });
     }
     if kept_out.is_empty() { Ok(bodies) } else { Err(kept_out) }
 }

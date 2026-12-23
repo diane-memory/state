@@ -72,12 +72,14 @@ operator.
 | `retry` | any | Present: a refusal appends no `claim_blocked` |
 
 Result when granted: `{granted: true, claims: [id], expires_in_s, lease: bool, notes: [string],
-resources: [string], no_such?: [string], advisory?: [string], note?: string, about?: [string]}`
+resources: [string], no_such?: [string], waited_for?: bool, advisory?: [string], note?: string, about?: [string]}`
 ([M-INTENT-2]). `resources` is what is held, a folder as the pattern it stands for ([RES-6]); `no_such`,
-the names among them that neither a file nor a folder has yet: they were taken for files. `advisory` lists the resources that are not serial: the
+the names among them that neither a file nor a folder has yet: they were taken for files; `waited_for`, that somebody
+waits for a claim this one replaces, so that it ends in `expires_in_s`. `advisory` lists the resources that are not serial: the
 claim informs and stops nobody there. When refused: `{granted: false, denied: [{resource,
 held_by, claim, mode, reason, expires_in_min, renewed_while_active}], next: string}`.
-Reads: claims, agents (families). Appends: `claim_released` (`renewed`) and `claim_acquired` per
+`renewed_while_active`: the claim may last longer than `expires_in_min`, as nobody waits for it, not
+even the caller now ([LOCK-8]). Reads: claims, agents (families). Appends: `claim_released` (`renewed`) and `claim_acquired` per
 resource when granted; `claim_blocked` per blocking claim when refused. Errors: `resources`
 missing or empty, or a pattern with a `*` before its end ([RES-6]); `mode` not `exclusive`/`shared`.
 
@@ -85,7 +87,8 @@ missing or empty, or a pattern with a `*` before its end ([RES-6]); `mode` not `
   or nothing ([LOCK-2]).
 - **[M-CLAIM-2]** A granted call returns one claim id per resource, each `c<base36 seq>` of its
   `claim_acquired` event ([ID-1]); afterwards each claim is in the table with the caller's session (ID-4) as agent,
-  the given mode and reason, and `expires = created + ttl`.
+  the given mode and reason, and `expires = created + ttl`, or
+  earlier when it replaces one that somebody waits for ([LOCK-4]).
 - **[M-CLAIM-3]** A refused call names every blocking claim in `denied`, and changes no claim.
 
 ### `claim.release` — caller. Durable.

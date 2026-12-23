@@ -194,6 +194,23 @@ def a_refusal_tells_the_holder(srv):
     expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "claim_blocked"], "a retry appended claim_blocked")
 
 
+@check("LOCK-4", "LOCK-5", "LOCK-10")
+def a_claim_made_again_keeps_who_waits(srv):
+    a, b = srv.agent(), srv.agent()
+    res = srv.uniq("db:again")
+    expect(a.claim(res, ttl_s=60)["granted"], "claim")
+    until = claims_on(srv, [res])[0]["expires"]
+    expect(b.claim(res)["granted"] is False, "b waits")
+    r = a.claim(res, ttl_s=600)
+    expect(r["granted"] and r["expires_in_s"] <= 60, f"claimed again while somebody waits: {r}")
+    held = claims_on(srv, [res])
+    expect([(list(c["waiters"]), c["expires"]) for c in held] == [([b.id], until)], f"who waits, and until when it is held: {held}")
+    before = srv.version()
+    srv.ok("claim.release", {"resources": [res]}, a)
+    told = [e["body"]["n"] for e in srv.events_since(before) if e["body"]["type"] == "notified"]
+    expect([n for n in told if n["agent"] == b.id and n["kind"] == "lock_free"], f"who waited was not told that it is free: {told}")
+
+
 @check("LOCK-7", "M-CLAIM-2", "ID-1")
 def a_claim_is_a_lease(srv):
     a = srv.agent()
@@ -337,8 +354,10 @@ def random_concurrent_operations_keep_the_table(srv):
 
 @check("LOCK-8", "G-TABLE-2")
 def renewals_only_while_the_lease_lives(srv):
-    """Over the whole log: every claim_renewed is for a claim that was still live when it was appended."""
-    claims = {}
+    """Over the whole log: every claim_renewed is for a claim that was still live when it was appended,
+    and that no live agent of another family waited for."""
+    agents = srv.snapshot()["state"]["agents"]
+    claims, over = {}, set()
     bad = []
     for e in srv.events_since(0):
         b = e["body"]
@@ -346,13 +365,31 @@ def renewals_only_while_the_lease_lives(srv):
             claims[b["claim"]["id"]] = dict(b["claim"])
         elif b["type"] == "claim_released":
             claims.pop(b["id"], None)
+        elif b["type"] == "claim_blocked" and b["claim"] in claims:
+            claims[b["claim"]]["waiters"] = {**claims[b["claim"]].get("waiters", {}), b["agent"]: e["ts"]}
+        elif b["type"] == "agent_state":
+            (over.add if b["status"] == "ended" else over.discard)(b["agent"])
         elif b["type"] == "claim_renewed":
             c = claims.get(b["id"])
-            if c is None or c["expires"] <= e["ts"]:
+            if c is None or c["expires"] <= e["ts"] or any(w not in over and w in agents and not same_family(agents, w, c["agent"]) for w in c["waiters"]):
                 bad.append(e["seq"])
             elif c:
                 c["expires"] = b["expires"]
-    expect(not bad, f"claim_renewed for a claim that was not live, at seq {bad[:10]}")
+    expect(not bad, f"claim_renewed for a claim that was not live or that somebody waited for, at seq {bad[:10]}")
+
+
+@check("LOCK-8", slow=True)
+def a_lease_somebody_waits_for_is_not_renewed(srv):
+    a, b = srv.agent(), srv.agent()
+    mine, wanted = srv.uniq("db:mine"), srv.uniq("db:wanted")
+    expect(a.claim([mine, wanted], ttl_s=30)["granted"], "claim")
+    expect(b.claim(wanted)["granted"] is False, "b waits")
+    before = srv.version()
+    time.sleep(17)
+    a.hook("UserPromptSubmit", prompt="at work")
+    ids = {c["id"]: c["resource"] for c in claims_on(srv, [mine, wanted])}
+    renewed = [ids.get(e["body"]["id"]) for e in srv.events_since(before) if e["body"]["type"] == "claim_renewed"]
+    expect(wanted not in renewed, f"renewed though somebody waits: {renewed}")
 
 
 @check("LOCK-9", "G-TABLE-2", "HOOK-5", slow=True)
