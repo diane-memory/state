@@ -195,7 +195,7 @@ pub fn get(engine: &Engine, p: &Value) -> R {
 }
 
 /// What earlier holders did for the task and nobody else has (`stranded`).
-fn not_arrived(engine: &Engine, me: &str, id: &str, last: Option<&str>, out: &mut Value) {
+pub(crate) fn not_arrived(engine: &Engine, me: &str, id: &str, last: Option<&str>, out: &mut Value) {
     let work = crate::stranded::for_task(engine, me, id, last);
     if !work.is_empty() {
         out["work"] = json!(work);

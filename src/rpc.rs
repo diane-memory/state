@@ -71,7 +71,13 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         let f = engine.follower.lock().unwrap().clone();
         if let Some(f) = f {
             // the cloud decides
-            return forward(engine, &f, method, p);
+            let held = engine.read(|s| s.tasks.get(ps(p, "id")?)?.left_by.clone());
+            let mut out = forward(engine, &f, method, p)?;
+            // and has no copy to look into for what an earlier holder left
+            if method == "task.claim" && out["claimed"] == true {
+                backlog::not_arrived(engine, &caller(engine, p).unwrap_or_default(), ps(p, "id").unwrap_or_default(), held.as_deref(), &mut out);
+            }
+            return Ok(out);
         }
     }
     // the same call again (its first answer never arrived, or is still being worked on): the first

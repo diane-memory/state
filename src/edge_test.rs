@@ -744,3 +744,48 @@ fn an_edit_on_a_connected_machine_brings_who_else_changes_the_file() {
     crate::model::TEST_NOW.with(|t| t.set(None));
     assert!(said.contains("also changed price.ts"), "{said} {:?}", a.read(|s| s.pending_for(&me).iter().map(|n| n.text.clone()).collect::<Vec<_>>()));
 }
+
+/// The cloud hands out the tasks and has no copy to look into: what an earlier holder committed in a
+/// copy on this machine is told by the machine.
+#[test]
+fn work_left_on_this_machine_is_told_to_who_takes_the_task() {
+    let (url, c) = cloud("left");
+    let (e, _) = edge(&url, &c, "laptop");
+    let (ana, ben) = (repo(tmp("left-a")), std::fs::canonicalize(tmp("left-b")).unwrap().join("copy").to_string_lossy().to_string());
+    let git = |at: &str, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(at).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&ana, &["clone", "-q", &ana, &ben]);
+    let mut scan = crate::scan::TestScanner::new();
+    for (sid, at) in [("ana", &ana), ("ben", &ben)] {
+        hook_of(&e, sid, at, "SessionStart", json!({}));
+        scan.scan(&e, at);
+    }
+    let agent = |sid: &str| crate::sessions::agent_id("claude", sid);
+    until("both at the cloud", || c.engine("team").unwrap().read(|s| ["ana", "ben"].iter().all(|a| s.agents.contains_key(&agent(a)))));
+    let call = |sid: &str, method: &str, mut p: Value| {
+        p["agent"] = json!(agent(sid));
+        crate::rpc::call(&e, method, &p).unwrap()
+    };
+    let id = call("ben", "task.create", json!({"title": "Raise the price"}))["id"].as_str().unwrap().to_string();
+    call("ana", "task.claim", json!({"id": id}));
+    git(&ana, &["checkout", "-q", "-b", "price"]);
+    std::fs::write(format!("{ana}/price.ts"), "export const price = 2;\n").unwrap();
+    git(&ana, &["commit", "-qam", "The price is 2"]);
+    let sha = git(&ana, &["rev-parse", "HEAD"]);
+    scan.scan(&e, &ana);
+    until("the commit in the log", || e.read(|s| s.commits.iter().any(|c| c.sha == sha && c.agent.is_some())));
+    call("ana", "task.update", json!({"id": id, "status": "open", "note": "no time"}));
+    until("the task to be free", || e.read(|s| s.tasks.get(&id).is_some_and(|t| t.status == "open" && !t.notes.is_empty())));
+    // looked at, and taken up
+    for method in ["task.get", "task.claim"] {
+        let got = call("ben", method, json!({"id": id}));
+        let work = got["work"][0].as_str().unwrap_or_default();
+        assert!(work.contains(&sha[..9]) && work.contains("The price is 2") && work.contains(&ana) && !work.contains("laptop:"), "{method}: {got}");
+        if method == "task.claim" {
+            git(&ben, &["fetch", "-q", work.split("git fetch ").nth(1).unwrap().split(' ').next().unwrap(), &sha]);
+        }
+    }
+}
