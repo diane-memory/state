@@ -2277,3 +2277,14 @@ fn a_frozen_file_is_frozen_after_then_env_and_timeout() {
     let through: Vec<&str> = commands.into_iter().filter(|c| !pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen")).collect();
     assert!(through.is_empty(), "{through:#?}");
 }
+
+/// `git checkout server/auth.ts` is what agents type; with `--` it is refused already.
+#[test]
+fn a_frozen_file_is_not_checked_out() {
+    let f = fixture("checkout-path");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let refused = |c: &str| pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen");
+    assert!(refused("git checkout -- server/auth.ts") && refused("git restore server/auth.ts"));
+    let through: Vec<&str> = ["git checkout server/auth.ts", "git checkout HEAD server/auth.ts", "git -C . checkout -- server/auth.ts", "git -C server restore auth.ts"].into_iter().filter(|c| !refused(c)).collect();
+    assert!(through.is_empty(), "{through:#?}");
+}
