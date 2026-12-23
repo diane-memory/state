@@ -134,7 +134,7 @@ fn linked<'a>(s: &State, idx: &Index, now: Ms, resource: &'a str, cc: &ContractC
         // of the files that depend on it, the strongest link that uses what changed, if any (one that
         // uses nothing of it says nothing to whoever works on the changed file too)
         through.sort_by_key(|(d, _, how)| rank(d, how));
-        let uses = |(d, via, _): &&(&str, &str, &str)| !asked_of(s, idx, resource, d, via, &a, asks.clone(), &cc.exports).is_empty();
+        let uses = |(d, via, _): &&(&str, &str, &str)| !asked_of(s, idx, resource, d, via, &a, asks.clone(), cc, &cc.exports).is_empty();
         let dep = through.iter().find(uses).or(through.first().filter(|_| own.is_none() || asks.is_empty())).copied();
         if let Some((dep, via, how)) = dep.into_iter().chain(own).min_by_key(|(d, _, how)| rank(d, how)) {
             out.insert(a, Strongest { dep, how, vias: std::iter::once(via).chain(vias).collect() });
@@ -191,7 +191,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, to: &
     let all = crate::contracts::asks(&removed, &added, &cc.exports);
     let additive = all.is_empty();
     // (whoever edits the file that mounts routers does not call them)
-    let asks = if itself { all.into_iter().filter(|a| a.mounted().is_none()).collect() } else { asked_of(s, idx, res, to.dep, to.vias[0], to.agent, all, &cc.exports) };
+    let asks = if itself { all.into_iter().filter(|a| a.mounted().is_none()).collect() } else { asked_of(s, idx, res, to.dep, to.vias[0], to.agent, all, cc, &cc.exports) };
     let far = [TYPE_BETWEEN, SPEAKS].iter().any(|w| to.vias[0].starts_with(w));
     if far && asks.is_empty() {
         return; // (it does not depend on the file: only what it uses of the type counts)
@@ -301,7 +301,7 @@ fn uses_ahead(s: &State, idx: &Index, res: &str, cc: &ContractChange, to: &Link,
     let known = |a: &String| removed.iter().any(|r| subject(r) == subject(a));
     let brought: Vec<String> = added.iter().filter(|a| !known(a) && crate::analyze::exported_name(a).is_none_or(takes)).cloned().collect();
     // (what taking it away again would ask)
-    !asked_of(s, idx, res, to.dep, to.vias[0], to.agent, crate::contracts::asks(&brought, &[], &[]), &cc.exports).is_empty()
+    !asked_of(s, idx, res, to.dep, to.vias[0], to.agent, crate::contracts::asks(&brought, &[], &[]), cc, &cc.exports).is_empty()
 }
 
 /// What an agent has to do with a change of `res`, as its news says it.
@@ -364,9 +364,9 @@ fn what_to_do(s: &State, res: &str, cc: &ContractChange, to: &Link, answers: boo
 }
 
 /// What of `asks`, by a change of `res`, is asked of the file `dep`, as `recipient` has it. In doubt
-/// (a file this machine does not have the text of) all. `now`: the surface of `res`.
+/// (a file this machine does not have the text of) all. `cc`: that change; `now`: the surface of `res`.
 #[allow(clippy::too_many_arguments)]
-fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: Vec<Ask>, now: &[String]) -> Vec<Ask> {
+fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: Vec<Ask>, cc: &ContractChange, now: &[String]) -> Vec<Ask> {
     let wt = s.agents.get(recipient).and_then(|a| a.worktree.clone()).unwrap_or_default();
     let file = idx.get(dep, &wt);
     if let Some(m) = via.strip_prefix(TYPE_BETWEEN) {
@@ -394,7 +394,7 @@ fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: 
         };
         return asks.into_iter().filter(|a| !given(a)).collect();
     }
-    crate::contracts::concerning(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), takes: &|n| idx.takes(res, f, n), imports })
+    crate::contracts::concerning(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), takes: &|n| if n == crate::contracts::STAR { cc.worktree.as_deref().and_then(|wt| idx.misses(res, f, wt)) } else { idx.takes(res, f, n) }, imports })
 }
 
 /// The exports of `res` in `agent`'s own copy; none if that copy has no such file, None if the
@@ -601,7 +601,7 @@ pub fn moved_here(s: &State, idx: &Index, res: &str, wt: Option<&str>, out: &mut
             let asks = crate::contracts::asks(&removed, &added, &cc.exports);
             let dep = problem.and_then(|c| c.resources.get(1));
             let asks = match dep.filter(|d| *d != r) {
-                Some(dep) => asked_of(s, idx, r, dep, "imports", a, asks, &cc.exports),
+                Some(dep) => asked_of(s, idx, r, dep, "imports", a, asks, cc, &cc.exports),
                 None => asks,
             };
             if asks.is_empty() {
@@ -652,7 +652,7 @@ fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, taken: Vec
         if let Some(c) = s.open_conflict_by_key(&format!("dep:{res}:{a}")).filter(|c| c.agents.first() == cc.agent.as_ref()) {
             let dep = c.resources.get(1).unwrap_or(&c.resources[0]);
             let asks = crate::contracts::asks(&left.0, &left.1, now);
-            let asks = if dep == res { asks } else { asked_of(s, idx, res, dep, "imports", a, asks, now) };
+            let asks = if dep == res { asks } else { asked_of(s, idx, res, dep, "imports", a, asks, cc, now) };
             // a file nobody has edited there since fits what is there again
             let place = s.agents.get(a).and_then(|a| a.worktree.as_ref());
             let adapted = s.touches.get(dep).is_some_and(|t| t.values().any(|t| t.last_write > c.created && t.worktree.as_ref() == place));

@@ -4,7 +4,7 @@
 //! what a dependent file uses is read off the names in its text. Nothing is compiled: a change
 //! that cannot be told apart asks something.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Words before a name that say what kind of thing it is.
 const KINDS: &[&str] = &[
@@ -12,6 +12,8 @@ const KINDS: &[&str] = &[
     "module", "const", "let", "var", "macro",
 ];
 const TYPES: &[&str] = &["class", "struct", "union", "enum", "trait", "type", "interface", "namespace", "module"];
+/// Stands among the users of a change for the names that came through an `export *` that is gone.
+pub const STAR: &str = "*";
 /// Written after a struct that has private fields, and after a trait function that has a body.
 const MORE: &str = " { .. }";
 /// Written after a Python field that has a default.
@@ -27,8 +29,10 @@ struct Line<'a> {
     name: &'a str,
     /// `(url: string): Db`
     rest: &'a str,
-    /// importers give it a name of their own, or the line does not say which names it stands for
-    /// (`export default …`, `export * from …`)
+    /// importers name it `default`: `export default function load()`
+    default: bool,
+    /// the line does not say which names it stands for (`module.exports = …`), or only the file it names
+    /// does (`export * from …`)
     unnamed: bool,
     /// it is in a module inside the file (`inner::pub fn f`), and that module is what others import
     inner: bool,
@@ -84,9 +88,15 @@ fn parse(line: &str) -> Line<'_> {
             break;
         }
     }
+    // `export default.load(id)`: a key of the object that is exported
+    if let Some(key) = l.strip_prefix("default.").filter(|_| kind == ["export"]) {
+        (owner, l) = (Some(("const", "default")), key);
+    }
+    // `export * as ui from ./ui`
+    l = l.strip_prefix("* as ").map_or(l, |ns| named(ns).0);
     let whole = l == "module.exports" || l.starts_with("module.exports =");
     l = l.strip_prefix("module.exports.").or_else(|| l.strip_prefix("exports.")).unwrap_or(l);
-    let (name, mut rest) = named(l);
+    let (mut name, mut rest) = named(l);
     let variable = |k: &str| matches!(k, "const" | "let" | "var");
     if let Some(value) = rest.strip_prefix(" = ").filter(|_| kind.last().is_some_and(|k| variable(k)) || owner.is_some_and(|(k, _)| k == "class" || variable(k))) {
         // `const f = async (a) => …` is `async function f(a)`, and in a class a method
@@ -102,9 +112,14 @@ fn parse(line: &str) -> Line<'_> {
         kind.push("interface");
         rest = &rest[2..];
     }
-    let unnamed = whole || name.is_empty() || name == "default" || kind.contains(&"default") || line.starts_with("api#");
+    let default = owner.is_none() && (name == "default" || kind.contains(&"default"));
+    if default && !kind.iter().any(|k| TYPES.contains(k)) {
+        // (`export default load`, imported here: which one it is)
+        (name, rest) = ("default", if rest.is_empty() && name != "default" { l } else { rest });
+    }
+    let unnamed = whole || name.is_empty() || line.starts_with("api#");
     let record = line.starts_with("class ") && rest.starts_with(':');
-    Line { owner, kind, name, rest, unnamed, inner, record }
+    Line { owner, kind, name, rest, default, unnamed, inner, record }
 }
 
 impl Line<'_> {
@@ -134,9 +149,9 @@ impl Line<'_> {
         self.owner == o.owner && self.name == o.name && self.is_type() == o.is_type()
     }
 
-    /// What shows in a text that it uses this.
+    /// What shows in a text that it uses this, or in its imports.
     fn users(&self) -> Vec<String> {
-        if self.unnamed { vec![] } else { vec![self.name.to_string()] }
+        if self.unnamed { vec![] } else { vec![if self.default { "default" } else { self.name }.to_string()] }
     }
 
     /// Whether the words before the name promise all that those of `old` did: the same words, but
@@ -412,6 +427,9 @@ pub struct Ask {
     pub method: Option<String>,
     /// what else shows in the text of who has something to do
     pub record: Option<Record>,
+    /// for a member of a type: the exports that lead to that type. That a word of a text is the name of
+    /// the member says little where the file imports none of these; `.name` does
+    pub leads: Vec<String>,
 }
 
 /// A field to give to a record, or a variant more of an enum.
@@ -430,7 +448,7 @@ pub struct Record {
 impl Ask {
     /// Something asked of whoever has one of these names, wherever from.
     fn of(users: Vec<String>, what: What) -> Ask {
-        Ask { users, what, exports: false, of: None, method: None, record: None }
+        Ask { users, what, exports: false, of: None, method: None, record: None, leads: vec![] }
     }
 
     /// No longer to use this export.
@@ -462,10 +480,27 @@ pub enum What {
     Fit,
 }
 
-/// The names that lead to a type: its own, and those of what takes or gives it.
-fn leading_to(ty: &str, now: &[Line]) -> Vec<String> {
-    let takes = now.iter().filter(|l| l.name != ty && words(l.rest).any(|w| w == ty));
-    std::iter::once(ty.to_string()).chain(takes.flat_map(|l| l.users())).collect()
+/// The names that lead to a type: its own, and those of what takes or gives it; `far`: also a type
+/// that has it, and what takes or gives that one (`createOrder(o: Order)` to `Order.items: Item[]`).
+fn leading_to(ty: &str, now: &[Line], far: bool) -> Vec<String> {
+    let mut out: Vec<String> = vec![ty.to_string()];
+    let mut met = vec![ty];
+    let mut i = 0;
+    while let Some(t) = met.get(i).copied().filter(|_| i == 0 || far) {
+        for l in now {
+            let itself = l.name == t && l.is_type();
+            if !itself && !words(l.rest).any(|w| w == t) || l.unnamed || itself && !l.default {
+                continue;
+            }
+            let owner = l.owner.map(|(_, o)| o).filter(|_| far);
+            out.extend(l.users().into_iter().chain(owner.map(String::from)));
+            met.extend(owner.or(l.is_type().then_some(l.name)).filter(|t| !met.contains(t)));
+        }
+        i += 1;
+    }
+    let mut seen = BTreeSet::new();
+    out.retain(|n| seen.insert(n.clone()));
+    out
 }
 
 /// What a class asks of whoever builds one, or one of its subclasses here that has no constructor of
@@ -481,17 +516,18 @@ fn to_build(class: &str, now: &[Line], what: What) -> Vec<Ask> {
         all.extend(subs);
         i += 1;
     }
-    if now.iter().any(|l| l.unnamed && all.contains(&l.name)) {
-        return vec![Ask::of(vec![], what)];
-    }
+    let default = now.iter().any(|l| l.default && all.contains(&l.name));
     let exports = offers(now, class);
     let users = |f: &dyn Fn(&str) -> String| all.iter().map(|t| f(t)).collect();
-    vec![Ask { exports, ..Ask::of(users(&|t| format!("{t}(")), what) }, Ask { exports, ..Ask::of(users(&|t| format!("impl {t}")), What::Fit) }]
+    let mut asks = vec![Ask { exports, ..Ask::of(users(&|t| format!("{t}(")), what.clone()) }, Ask { exports, ..Ask::of(users(&|t| format!("impl {t}")), What::Fit) }];
+    // (an importer gives it a name of its own, which does not show where it is built)
+    asks.extend(default.then(|| Ask { exports: true, ..Ask::of(vec!["default".to_string()], what) }));
+    asks
 }
 
 /// What a line that changed in place asks.
 fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
-    let ask = |users: Vec<String>, what: What| vec![Ask::of(if old.unnamed { vec![] } else { users }, what)];
+    let ask = |users: Vec<String>, what: What| vec![Ask::of(users, what)];
     // (whoever names an export has imported it; a member may be another type's)
     let itself = |what: What| vec![Ask { exports: old.exported(), ..Ask::of(old.users(), what) }];
     let (t, fits) = (old.name, new.as_open_as(old));
@@ -507,9 +543,10 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
                 let field = |(f, what): (String, What)| match what {
                     What::Drop(_) => ask(vec![f], what),
                     What::Give(_) if !has("enum") => {
-                        let others = split(n, &[';', ',']).into_iter().map(part).filter(|p| !p.optional && p.name != f).map(|p| p.name.to_string()).collect();
-                        let exports = now.iter().filter(|l| l.exported()).map(|l| l.name.to_string()).collect();
-                        let users = if old.unnamed { vec![] } else { leading_to(t, now) };
+                        let others: Vec<String> = split(n, &[';', ',']).into_iter().map(part).filter(|p| !p.optional && p.name != f).map(|p| p.name.to_string()).collect();
+                        let exports = now.iter().filter(|l| l.exported()).flat_map(|l| l.users()).chain([t.to_string()]).collect();
+                        // (without another field nothing shows that a file writes the record)
+                        let users = leading_to(t, now, !others.is_empty());
                         vec![Ask { record: Some(Record { exports, others, all: false }), ..Ask::of(users, what) }]
                     }
                     _ if has("enum") => {
@@ -527,7 +564,7 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
                 };
                 fields(o, n).into_iter().flat_map(field).collect()
             }
-            _ => ask(leading_to(t, now), What::Fit),
+            _ => vec![Ask { exports: old.default, ..Ask::of(if old.default { old.users() } else { leading_to(t, now, false) }, What::Fit) }],
         };
     }
     if fits && (same_type(old.rest, new.rest) || new.rest.strip_suffix(MORE) == Some(old.rest) || new.rest.strip_suffix(DEFAULT) == Some(old.rest)) {
@@ -607,7 +644,9 @@ impl Change<'_> {
             // `impl Drop for Engine`
             _ if old.name == "impl" => vec![Ask::of(old.rest.rsplit(' ').take(1).map(|t| base(t).to_string()).collect(), What::Fit)],
             _ if old.constructor() => to_build(old.owner.unwrap_or_default().1, &self.all, What::Fit),
-            _ if old.unnamed => vec![Ask::of(vec![], What::Fit)],
+            // `export * from './b'`: who took one of its names
+            _ if old.unnamed && old.rest.starts_with("* from ") => vec![Ask { exports: true, ..Ask::of(vec![STAR.to_string()], What::Fit) }],
+            _ if old.unnamed || old.default => vec![Ask { exports: old.default, ..Ask::of(old.users(), What::Fit) }],
             _ => vec![Ask { exports: old.exported(), ..Ask::dropped(old.name) }],
         }
     }
@@ -659,7 +698,7 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     };
     // `export { f } from './x'`, `pub use x::f`: it moved, and is here under the same name
     let moved = |n: &str| c.new.iter().any(|a| a.name == n && a.kind == ["export"] && a.rest.is_empty() || a.name == "use" && handed_on(a.rest).contains(&n));
-    for old in c.gone.iter().filter(|o| o.owner.is_some() || o.unnamed || !moved(o.name)) {
+    for old in c.gone.iter().filter(|o| o.owner.is_some() || o.unnamed || !moved(if o.default { "default" } else { o.name })) {
         out.extend(about(old, c.without(old)));
     }
     for a in c.new.iter().filter(|a| !c.gone.iter().any(|g| g.same_thing(a))) {
@@ -668,7 +707,11 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     // an overload, or a member that another type has too: that a text names it says nothing
     let fields = c.all.iter().filter(|l| l.is_type()).filter_map(|l| bracket(l.rest, '{')).flat_map(|(_, f, _)| split(f, &[';', ','])).map(|f| part(f).name);
     let offered: BTreeSet<&str> = c.all.iter().map(|l| l.name).chain(fields).collect();
+    let mut leads: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for a in &mut out {
+        if let Some(t) = a.of.clone().filter(|t| !a.exports && a.record.is_none() && a.users.len() == 1 && a.users[0] != *t && a.users[0].chars().all(word) && (offers(&c.all, t) || offers(&c.gone, t))) {
+            a.leads = leads.entry(t).or_insert_with_key(|t| leading_to(t, &c.all, true)).clone();
+        }
         if matches!(&a.what, What::Drop(n) if offered.contains(n.as_str())) {
             a.what = What::Fit;
         }
@@ -784,11 +827,12 @@ impl Uses<'_> {
         if n.starts_with('/') {
             return self.uses(&a.route());
         }
-        let name = n.trim_start_matches("impl ").trim_end_matches(|c| !word(c));
+        let name = if n == STAR { n } else { n.trim_start_matches("impl ").trim_end_matches(|c| !word(c)) };
         let export = a.exports || a.record.as_ref().is_some_and(|r| r.exports.iter().any(|e| e == name));
         match export.then(|| (self.takes)(name)).flatten() {
             Some(takes) if !takes || n == name => takes,
-            _ => self.uses(n),
+            // (no words of an importer's text)
+            _ => matches!(n, "default" | STAR) || self.uses(n),
         }
     }
 
@@ -796,7 +840,8 @@ impl Uses<'_> {
         let [first, rest @ ..] = &a.users[..] else { return true };
         let writes = || a.record.as_ref().is_none_or(|r| r.others.iter().all(|f| (self.has)(f)));
         let by_name = a.record.as_ref().is_none_or(|r| !r.all);
-        !self.imports && !first.starts_with('/') || self.uses_of(a, first) && (by_name || writes()) || rest.iter().any(|u| self.uses_of(a, u)) && writes()
+        let has_it = || a.leads.is_empty() || (self.has)(&format!(".{first}")) || a.leads.iter().any(|e| (self.takes)(e) != Some(false));
+        !self.imports && !first.starts_with('/') || has_it() && self.uses_of(a, first) && (by_name || writes()) || rest.iter().any(|u| self.uses_of(a, u)) && writes()
     }
 }
 
@@ -858,7 +903,8 @@ pub fn of_route(a: &Ask, takes: &BTreeSet<String>, gives: &BTreeSet<String>, now
 
 /// Whether a file's text can show that it was adapted.
 pub fn can_check(asks: &[Ask]) -> bool {
-    asks.iter().any(|a| a.what != What::Fit && !(a.users.is_empty() && matches!(a.what, What::Call(..))))
+    let nameless = |a: &Ask| a.users.iter().all(|u| u == "default");
+    asks.iter().any(|a| a.what != What::Fit && !(nameless(a) && matches!(a.what, What::Call(..))))
 }
 
 /// The numbers of arguments `f` is called with in a text; None when that does not show.
@@ -894,6 +940,7 @@ pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
     let brief = |n: &str| n.split(" = ").next().unwrap_or(n).to_string();
     for a in asks {
         let (verb, user) = match a.users.first().map(|u| u.as_str()).unwrap_or("") {
+            "default" | STAR => ("use", ""),
             u if u.starts_with("impl ") => ("implement", &u[5..]),
             u if u.ends_with(['(', '{']) => ("build", &u[..u.len() - 1]),
             u if u.ends_with("{..") => ("build", &u[..u.len() - 3]),
@@ -902,7 +949,7 @@ pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
         match &a.what {
             What::Drop(n) if uses.uses_of(a, n) => wrong.insert(format!("still uses `{}`", brief(n))),
             What::Drop(n) => right.insert(format!("no longer uses `{}`", brief(n))),
-            _ if !uses.concerned(a) => apart.insert(format!("does not {verb} `{user}`")),
+            _ if !uses.concerned(a) => apart.insert(if user.is_empty() { "does not use what changed".to_string() } else { format!("does not {verb} `{user}`") }),
             What::Give(n) if has(n) => right.insert(format!("now uses `{n}`")),
             What::Give(n) => wrong.insert(format!("does not use `{n}` yet")),
             What::Call(min, max) if !user.is_empty() => match calls(text, user) {

@@ -651,7 +651,7 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
         let reached = |n: &str| if source.ends_with(".rs") { text.contains(&format!("{module}::{n}")) } else { has.contains(&format!(".{n}")) };
         asks.retain(|a| !matches!(&a.what, What::Drop(n) if !n.starts_with('/') && !(a.exports && idx.takes(changed, f, n) == Some(true)) && !reached(n) && !(!a.exports && has.contains(&format!(".{n}")))));
     }
-    let uses = Uses { has: &|n| if let Some(path) = n.find('/').filter(|_| file.is_none()) { text.contains(&n[path..]) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, takes: &|n| idx.takes(changed, file.as_ref()?, n), imports };
+    let uses = Uses { has: &|n| if let Some(path) = n.find('/').filter(|_| file.is_none()) { text.contains(&n[path..]) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, takes: &|n| if n == crate::contracts::STAR { idx.misses(changed, file.as_ref()?, cc.worktree.as_deref()?) } else { idx.takes(changed, file.as_ref()?, n) }, imports };
     Some(match check(&asks, &text, &uses) {
         (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
         (v, _) if v != "ok" && !linked && mine.is_some() => ("ok".into(), "it no longer uses that file".into()),

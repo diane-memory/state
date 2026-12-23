@@ -483,7 +483,7 @@ impl Index {
     /// imports name no exports).
     pub fn takes(&self, res: &str, file: &FileInfo, name: &str) -> Option<bool> {
         let rust = res.ends_with(".rs");
-        if !rust && !JS_EXT.iter().any(|e| res.rsplit('.').next() == Some(e)) {
+        if !rust && !res.ends_with(".py") && !JS_EXT.iter().any(|e| res.rsplit('.').next() == Some(e)) {
             return None;
         }
         let offered = self.offered(res, [name.to_string()].into());
@@ -503,6 +503,21 @@ impl Index {
             said |= there.is_some();
         }
         said.then_some(false)
+    }
+
+    /// Whether `file` takes a name from `res`, or from a file that hands it on, that nobody offers there any
+    /// more in the worktree `wt`: it came through an `export * from` that is gone. None: it takes any name.
+    pub fn misses(&self, res: &str, file: &FileInfo, wt: &str) -> Option<bool> {
+        let repo = repo_of(res);
+        let gone = |p: &String, n: &String| {
+            let from = self.sources(repo, p, [n.clone()].into(), Some(wt));
+            from.contains_key(path_of(res)) && !from.iter().any(|(p, names)| self.get(&file_res(repo, p), wt).is_some_and(|f| f.exports.iter().filter_map(|l| exported_name(l)).any(|n| names.contains(n))))
+        };
+        let mut taken = file.uses.iter().flat_map(|(p, names)| names.iter().map(move |n| (p, n)));
+        if taken.clone().any(|(p, n)| n == "*" && p == path_of(res)) {
+            return None;
+        }
+        Some(taken.any(|(p, n)| n != "*" && gone(p, n)))
     }
 
     /// What `res` depends on (union over worktrees).
