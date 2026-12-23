@@ -2329,3 +2329,12 @@ fn a_new_folder_is_the_folder_it_will_be() {
     let from_below = refused(&web, "Bash", json!({"command": format!("mkdir -p ../db/migrations && echo x > ../{new}")}));
     assert_eq!((by_link, from_below), (true, true), "(through a link, from a folder below)");
 }
+
+/// Codex, Antigravity and Grok Build show State every tool, also `write_file` of the filesystem MCP server.
+#[test]
+fn a_file_tool_of_an_mcp_server_writes_like_any_other() {
+    let f = fixture("mcp-files");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let through: Vec<&str> = ["write_file", "mcp__filesystem__write_file", "mcp__filesystem__edit_file"].into_iter().filter(|t| !pre(&f, "codex", "s-codex", &f.u, t, json!({"path": format!("{}/server/auth.ts", f.u), "content": "x"})).contains("is frozen")).collect();
+    assert!(through.is_empty(), "{through:?}");
+}
