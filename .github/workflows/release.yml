@@ -62,30 +62,37 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: macos-15, target: aarch64-apple-darwin, plat: darwin-arm64 }
-          - { os: macos-15, target: x86_64-apple-darwin, plat: darwin-x86_64 }
+          # both on one machine: GitHub has few Macs, and one job may find none
+          - { os: macos-15, builds: "aarch64-apple-darwin=darwin-arm64 x86_64-apple-darwin=darwin-x86_64" }
           # musl: static Linux builds that run whatever the machine's glibc (Ubuntu 20.04,
           # Amazon Linux 2, CentOS 7 and old CI images included)
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-musl, plat: linux-x86_64 }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, plat: linux-arm64 }
+          - { os: ubuntu-22.04, builds: "x86_64-unknown-linux-musl=linux-x86_64" }
+          - { os: ubuntu-22.04-arm, builds: "aarch64-unknown-linux-musl=linux-arm64" }
     runs-on: ${{ matrix.os }}
+    env:
+      BUILDS: ${{ matrix.builds }} # target=name of the archive
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add ${{ matrix.target }}
+      - run: for b in $BUILDS; do rustup target add "${b%=*}"; done
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
-      - run: cargo build --release --locked --target ${{ matrix.target }} --bin state --bin state-hook
+      - run: for b in $BUILDS; do cargo build --release --locked --target "${b%=*}" --bin state --bin state-hook; done
         env:
           # the C parts (tree-sitter grammars, ring, mimalloc) against musl on either CPU
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
       - if: runner.os == 'Linux'
-        run: file target/${{ matrix.target }}/release/state | grep -q static && target/${{ matrix.target }}/release/state version
-      - run: tar -czf state-${{ matrix.plat }}.tar.gz -C target/${{ matrix.target }}/release state state-hook
+        run: |
+          for b in $BUILDS; do
+            file "target/${b%=*}/release/state" | grep -q static
+            "target/${b%=*}/release/state" version
+          done
+      - run: for b in $BUILDS; do tar -czf "state-${b#*=}.tar.gz" -C "target/${b%=*}/release" state state-hook; done
       - uses: actions/upload-artifact@v4
         with:
-          name: state-${{ matrix.plat }}
-          path: state-${{ matrix.plat }}.tar.gz
+          name: state-${{ matrix.os }}
+          path: state-*.tar.gz
+          if-no-files-found: error
   release:
     needs: [version, build]
     runs-on: ubuntu-latest
