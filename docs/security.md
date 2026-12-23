@@ -239,7 +239,8 @@ index in memory only.
 
 ## Tokens
 
-- Tokens are stored as SHA-256 hashes. `state cloud tokens WS` lists them (id, name, role,
+- Tokens are stored as SHA-256 hashes; the one `state login` waits for is made when the machine
+  fetches it. `state cloud tokens WS` lists them (id, name, role,
   created, last used, expiry); `state cloud revoke WS ID|NAME` revokes one, which a
   running server heeds within a minute; an admin's `token.revoke` counts at once.
 - A token can expire (`token.create` with `ttl_days`), and one unused for

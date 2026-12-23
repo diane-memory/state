@@ -2,7 +2,7 @@
 //! who may do what), sign-in and joining a machine, the pages and downloads.
 
 use crate::access;
-use crate::accounts::{hash, hex, Accounts, TokenInfo};
+use crate::accounts::{hash, hex, TokenInfo, CODE_GONE};
 use crate::api::{header_text, ok, panicked};
 use crate::cloud::{refusal_text, Cloud};
 use crate::engine::Engine;
@@ -398,26 +398,16 @@ async fn my_workspace(AxState(c): AxState<St>, headers: HeaderMap, Json(body): J
     Ok(Json(json!({"ok": true, "id": id})).into_response())
 }
 
-/// A token for a person's machine, in a workspace the person runs.
-fn machine_token(acc: &mut Accounts, ws: &str, machine: &str, uid: &str) -> Result<String, String> {
-    match acc.role_of(ws, uid).as_deref() {
-        Some("admin" | "operator") => acc.create_token_for(ws, machine, "operator", uid),
-        _ => Err("you are not an operator of this workspace".into()),
-    }
-}
-
 /// A one-line command that connects a machine to a workspace the person runs.
 async fn connect_machine(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Answer {
     let p = person(&c, &headers)?;
     let ws = body["ws"].as_str().unwrap_or("");
     let machine = slug_kind(body["name"].as_str().unwrap_or("machine"));
-    let token = c.with_accounts(|acc| machine_token(acc, ws, &machine, &p.uid)).map_err(refuse(StatusCode::FORBIDDEN))?;
+    let token = c.with_accounts(|acc| acc.machine_token(ws, &machine, &p.uid)).map_err(refuse(StatusCode::FORBIDDEN))?;
     Ok(Json(json!({"ok": true, "command": format!("state join {}/w/{ws}#token={token}", base_url(&headers))})).into_response())
 }
 
 // ---------------------------------------------------------------- device login (`state login`)
-
-const CODE_GONE: &str = "this code is unknown or expired";
 
 async fn device_start(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Answer {
     if c.firebase.is_none() {
@@ -447,8 +437,7 @@ async fn device_approve(AxState(c): AxState<St>, headers: HeaderMap, Json(body):
     let (code, ws) = (body["user_code"].as_str().unwrap_or(""), body["ws"].as_str().unwrap_or(""));
     let approved = c.with_accounts(|acc| {
         let name = acc.device_name(code).ok_or(CODE_GONE)?;
-        let token = machine_token(acc, ws, &name, &p.uid)?;
-        if acc.device_approve(code, ws, &token) { Ok(name) } else { Err(CODE_GONE.to_string()) }
+        acc.device_approve(code, ws, &p.uid).map(|()| name)
     });
     let name = approved.map_err(refuse(StatusCode::BAD_REQUEST))?;
     Ok(Json(json!({"ok": true, "name": name})).into_response())
