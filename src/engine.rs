@@ -905,7 +905,6 @@ impl Engine {
     pub fn tick(&self) {
         crate::callers::bury(self);
         let now = now_ms();
-        self.tick_at(now);
         if now - self.looked.load(Relaxed) > LOOK_AGAIN {
             self.looked.store(now, Relaxed);
             crate::observe::look_again(self);
@@ -929,6 +928,13 @@ impl Engine {
         });
         if !bodies.is_empty() {
             let _ = self.commit("system", None, bodies);
+        self.look_here();
+        self.tick_at(now_ms());
+    }
+
+    /// The part of it that needs this machine's processes and files: a cloud keeps the time of its
+    /// edges, and leaves this to each of them.
+    pub fn look_here(&self) {
         }
     }
 

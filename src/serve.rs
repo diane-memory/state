@@ -4,7 +4,7 @@
 use std::future::IntoFuture;
 use crate::engine::Engine;
 use crate::usage::fail;
-use crate::{address, api, callers, cloud, cloud_api, connect, daemon, data_dir, edge, git, hub, localauth, premerge, semantic, watch};
+use crate::{address, api, cloud, cloud_api, connect, daemon, data_dir, edge, git, hub, localauth, premerge, semantic, watch};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -63,8 +63,7 @@ pub(crate) fn start_background(hub: &hub::Hub) {
             let (e, edges) = (engine.clone(), edges.clone());
             let _ = tokio::task::spawn_blocking(move || {
                 e.tick();
-                // a cloud workspace keeps its own time; only this machine can see that a process here is gone
-                edges.iter().for_each(|e| callers::bury(e));
+                edges.iter().for_each(|e| e.look_here());
             })
             .await;
         }
