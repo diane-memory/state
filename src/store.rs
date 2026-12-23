@@ -237,10 +237,18 @@ pub fn damaged(err: &str) -> bool {
     err.contains("malformed") || err.contains("not a database")
 }
 
+/// A damaged `state.db`, to read what can be read. SQLite reads nothing of a file that is shorter than
+/// it should be (a copy that was cut off), unless it may expect anything (`writable_schema`).
+fn damaged_file(dir: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(dir.join("state.db"))?;
+    conn.execute_batch("PRAGMA writable_schema=ON; PRAGMA busy_timeout=2000;")?;
+    Ok(conn)
+}
+
 /// Whether no other process has `state.db` open: one that has would go on writing into the file that is
 /// set aside. SQLite leaves its write-ahead log only when nobody else uses the file.
 fn nobody_else(dir: &Path) -> Res<()> {
-    let Ok(conn) = Connection::open(dir.join("state.db")) else { return Ok(()) };
+    let Ok(conn) = damaged_file(dir) else { return Ok(()) };
     match conn.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get::<_, String>(0)) {
         Err(err) if damaged(&err.to_string()) => Ok(()),
         Ok(mode) if mode == "delete" => Ok(()),
@@ -301,7 +309,7 @@ fn salvage(dir: &Path) -> Res<String> {
 
 fn copy_whole(dir: &Path) -> Res<()> {
     let new = beside(dir, "state.db");
-    let old = SqliteLog::open(dir).map_err(e)?;
+    let old = damaged_file(dir).and_then(SqliteLog::on).map_err(e)?;
     let to = SqliteLog::open_file(&new).map_err(e)?;
     old.conn.execute("ATTACH ?1 AS new", [new.to_string_lossy()]).map_err(e)?;
     let number = |sql: &str| old.conn.query_row(sql, [], |r| r.get::<_, Option<i64>>(0)).ok().flatten();
@@ -397,7 +405,10 @@ impl SqliteLog {
     }
 
     fn open_file(file: &Path) -> rusqlite::Result<SqliteLog> {
-        let mut conn = Connection::open(file)?;
+        Self::on(Connection::open(file)?)
+    }
+
+    fn on(mut conn: Connection) -> rusqlite::Result<SqliteLog> {
         tune(&conn)?;
         // (the last thing made below)
         let whole = |c: &Connection| c.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name='cause'")?.exists([]);

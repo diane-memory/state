@@ -601,6 +601,29 @@ fn a_log_that_is_none_is_said_and_left_alone() {
     assert_eq!(std::fs::read_to_string(d.0.join("state.db")).unwrap(), none);
 }
 
+/// A file that ends too early (a copy that was cut off) costs its end.
+#[test]
+fn a_log_cut_off_keeps_what_is_there() {
+    let d = Dir::new("cut");
+    let e = d.engine();
+    (0..300).for_each(|n| drop(crate::rpc::call(&e, "task.create", &serde_json::json!({"title": format!("task {n}."), "detail": "x".repeat(150), "by": "human"})).unwrap()));
+    let last = e.version();
+    drop(e);
+    let file = d.0.join("state.db");
+    rusqlite::Connection::open(&file).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    let all = std::fs::read(&file).unwrap();
+    for f in ["state.db-wal", "state.db-shm", "state.db"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
+    std::fs::write(&file, &all[..all.len() - 3 * 4096]).unwrap();
+    let e = Engine::open(&d.0).map_err(|e| e.to_string());
+    assert_eq!(e.as_ref().err(), None, "State does not start");
+    let e = e.unwrap();
+    let left = e.read(|s| s.tasks.len());
+    assert!(left > 250 && e.version() <= last, "{left} of 300 tasks are left");
+    assert!(left == 300 || !e.problems().is_empty());
+}
+
 /// A copy of what is whole that was cut short (State was killed over it) is not taken for the log when
 /// the damaged file is moved away, as State itself advises.
 #[test]
