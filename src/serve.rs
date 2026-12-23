@@ -39,8 +39,17 @@ pub fn local(cfg: hub::Config) {
     let addr = address::listen();
     daemon::identity();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
-    let spaces: Vec<hub::Space> = cfg.workspaces.iter().filter_map(|(u, c)| open_space(u, c, rt.handle())).collect();
-    let hub = Arc::new(hub::Hub { local: engine, spaces, cfg, saved: hub::Config::load_checked().unwrap_or_default().mark(), sessions: Default::default(), operator_key: localauth::load_or_create(&dir) });
+    let (mut spaces, mut closed) = (vec![], vec![]);
+    for (url, conn) in &cfg.workspaces {
+        match open_space(url, conn, rt.handle()) {
+            Ok(space) => spaces.push(space),
+            Err(why) => {
+                eprintln!("state: {url} is not open here: {why}; its repositories stay on this machine until State is started again");
+                closed.push((url.clone(), why));
+            }
+        }
+    }
+    let hub = Arc::new(hub::Hub { local: engine, spaces, closed, cfg, saved: hub::Config::load_checked().unwrap_or_default().mark(), sessions: Default::default(), operator_key: localauth::load_or_create(&dir) });
     hub.introduce();
     rt.block_on(async move {
         start_background(&hub);
@@ -136,31 +145,31 @@ async fn stopped(hub: Arc<hub::Hub>) {
 
 /// One edge per connected workspace: hooks are answered locally from a replica; facts go up
 /// through an outbox; decisions come from the cloud.
-fn open_space(url: &str, conn: &hub::Conn, handle: &tokio::runtime::Handle) -> Option<hub::Space> {
+fn open_space(url: &str, conn: &hub::Conn, handle: &tokio::runtime::Handle) -> Result<hub::Space, String> {
     // the cloud knows this machine by its token's name: worktree ids are "<name>:<path>"
     let who = connect::session(url, &conn.token, Duration::from_secs(5)).ok();
     let name = who.as_ref().and_then(|w| w["name"].as_str()).unwrap_or(&conn.name).to_string();
     if name.is_empty() {
-        eprintln!("state: cannot reach {url} and do not know this machine's name there yet; its repositories stay on this machine until State is started again");
-        return None;
+        return Err("its server cannot be reached, and this machine's name there is not known yet".into());
     }
     if who.is_none() {
         eprintln!("state: {url} does not answer; working from the local copy, changes wait in the outbox");
     }
     let dir = data_dir().join("edge").join(hub::key(url));
-    let engine = Engine::open_edge(&dir, &name).inspect_err(|e| eprintln!("state: cannot open {}: {e}", dir.display())).ok()?;
+    let engine = Engine::open_edge(&dir, &name).map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
     let f = edge::Follower::new(url, &conn.token, &name);
     match f.attach_store(&dir) {
         Ok(0) => {}
         Ok(n) => eprintln!("state edge: {n} batch(es) from the last run were not sent yet; sending them first"),
         Err(e) => eprintln!("state edge: outbox stays in memory only ({e})"),
     }
+    f.follows(&engine);
     *engine.follower.lock().unwrap() = Some(f.clone());
     let (f1, e1) = (f.clone(), engine.clone());
     std::thread::Builder::new().name("edge-uplink".into()).spawn(move || f1.uplink(e1)).expect("thread");
     let (f2, e2, h) = (f.clone(), engine.clone(), handle.clone());
     std::thread::Builder::new().name("edge-downlink".into()).spawn(move || f2.downlink(e2, h)).expect("thread");
-    Some(hub::Space { key: hub::key(url), url: url.to_string(), machine: name, engine, follower: f })
+    Ok(hub::Space { key: hub::key(url), url: url.to_string(), machine: name, engine, follower: f })
 }
 
 /// `state serve --cloud`

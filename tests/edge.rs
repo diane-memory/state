@@ -185,3 +185,224 @@ fn without_the_key_a_machine_gives_back_its_own_agents_locks_only() {
         assert!(said.contains("\"released\":1"), "{r}: {said}");
     }
 }
+
+/// A cloud with the workspace "team", and one machine of it with a session at work.
+struct Team {
+    cloud: PathBuf,
+    cport: u16,
+    admin: String,
+    home: PathBuf,
+    port: u16,
+    shop: PathBuf,
+    server: Option<Run>,
+    daemon: Option<Run>,
+}
+
+impl Team {
+    fn new(name: &str) -> Team {
+        let ((cloud, cport), (home, port)) = (folder(&format!("{name}-cloud")), folder(&format!("{name}-laptop")));
+        let said = |args: &[&str]| String::from_utf8(state(&cloud, cport, args).output().unwrap().stdout).unwrap();
+        let admin = said(&["cloud", "init", "team"]).lines().find_map(|l| l.strip_prefix("admin")).unwrap().trim().to_string();
+        let token = said(&["cloud", "token", "team", "laptop", "operator"]).trim().to_string();
+        let server = serve(&cloud, cport, &["serve", "--cloud"]);
+        let shop = home.join("shop");
+        std::fs::create_dir_all(&shop).unwrap();
+        std::fs::write(shop.join("price.ts"), "export const price = 1;\n").unwrap();
+        for a in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]] {
+            assert!(Command::new("git").arg("-C").arg(&shop).args(a).status().unwrap().success());
+        }
+        assert!(state(&shop, port, &["join", &format!("http://127.0.0.1:{cport}/w/team#token={token}")]).env("STATE_DIR", home.join(".state")).output().unwrap().status.success());
+        let daemon = serve(&home, port, &["serve"]);
+        let t = Team { cloud, cport, admin, home, port, shop, server: Some(server), daemon: Some(daemon) };
+        t.hook("s1", "UserPromptSubmit");
+        until("the team to know the session", || t.log().contains("\"intention\""));
+        t
+    }
+
+    fn hook(&self, session: &str, event: &str) -> String {
+        post(&format!("http://127.0.0.1:{}/v1/hook/claude", self.port), "", json!({"hook_event_name": event, "session_id": session, "cwd": self.shop, "prompt": "raise the price", "tool_name": "Write", "tool_input": {"file_path": self.shop.join("price.ts")}, "tool_response": {"success": true}}))
+    }
+
+    fn ask(&self, method: &str, params: Value) -> Value {
+        serde_json::from_str(&post(&format!("http://127.0.0.1:{}/w/team/v1/rpc", self.cport), &self.admin, json!({"method": method, "params": params}))).unwrap()
+    }
+
+    fn log(&self) -> String {
+        self.ask("log.after", json!({"since": 0, "limit": 9999}))["result"]["events"].to_string()
+    }
+
+    fn agent(&self) -> String {
+        self.ask("agents.list", json!({}))["result"][0]["id"].as_str().unwrap().to_string()
+    }
+
+    /// The human writes to an agent.
+    fn say(&self, agent: &str, text: &str) {
+        assert_eq!(self.ask("note.send", json!({"to": agent, "text": text, "kind": "human"}))["ok"], true);
+    }
+
+    /// How far the machine's copy of the log is.
+    fn copy_version(&self) -> u64 {
+        let v: Value = serde_json::from_str(&post(&format!("http://127.0.0.1:{}/v1/rpc", self.port), "", json!({"method": "log.after", "params": {"since": 0, "cwd": self.shop}}))).unwrap();
+        v["result"]["version"].as_u64().unwrap()
+    }
+
+    fn stop_server(&mut self) {
+        self.server.take().unwrap().stop();
+    }
+
+    fn start_server(&mut self) {
+        self.server = Some(serve(&self.cloud, self.cport, &["serve", "--cloud"]));
+    }
+
+    /// `docs/self-host.md`, Backups: "Copy the directory with the server stopped".
+    fn copy(&self, from: &str, to: &str) {
+        let _ = std::fs::remove_dir_all(self.cloud.join(to));
+        assert!(Command::new("cp").arg("-a").arg(self.cloud.join(from)).arg(self.cloud.join(to)).status().unwrap().success());
+    }
+}
+
+/// The copy of the team's state on a machine can be made again from the server: a damaged one does not
+/// take the machine out of the team.
+#[test]
+fn a_damaged_copy_does_not_take_the_machine_out_of_the_team() {
+    let mut t = Team::new("copy");
+    t.daemon.take().unwrap().stop();
+    let edge = std::fs::read_dir(t.home.join(".state/edge")).unwrap().next().unwrap().unwrap().path();
+    for f in ["state.db-wal", "state.db-shm"] {
+        let _ = std::fs::remove_file(edge.join(f));
+    }
+    std::fs::write(edge.join("state.db"), "not a database ".repeat(400)).unwrap();
+    t.daemon = Some(serve(&t.home, t.port, &["serve"]));
+    t.hook("s2", "UserPromptSubmit");
+    let told = Instant::now();
+    while !t.log().contains("\"s2\"") {
+        let status = String::from_utf8(state(&t.shop, t.port, &["status"]).env("STATE_DIR", t.home.join(".state")).output().unwrap().stdout).unwrap();
+        assert!(told.elapsed() < Duration::from_secs(10), "the team does not see the session, and `state status` says:\n{status}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let status = String::from_utf8(state(&t.shop, t.port, &["status"]).env("STATE_DIR", t.home.join(".state")).output().unwrap().stdout).unwrap();
+    assert!(status.contains("PROBLEM") && status.contains("made again from the server"), "{status}");
+    assert!(std::fs::read_dir(&edge).unwrap().flatten().any(|f| f.file_name().to_string_lossy().starts_with("state.db.damaged-")), "the damaged file is not kept");
+}
+
+/// What people tell a session after such a return reaches it. Ids are made of places in the log, so the
+/// messages the machine heard before have the ids of new ones now.
+#[test]
+fn a_message_from_a_server_with_an_older_log_is_heard() {
+    let mut t = Team::new("ids");
+    let agent = t.agent();
+    let say = |t: &Team, what: &str| (0..10).for_each(|i| {
+        t.say(&agent, &format!("{what} {i}."));
+        if i == 4 {
+            t.ask("attention.snooze", json!({"id": "x", "minutes": 1})); // (one event more: the ids meet at any start)
+        }
+    });
+    t.stop_server();
+    t.copy(".state", "backup");
+    t.start_server();
+    say(&t, "before");
+    let knew = t.log().matches("\"notified\"").count();
+    assert_eq!(knew, 10);
+    until("the machine to have them", || t.copy_version() >= 20);
+    t.stop_server();
+    t.copy("backup", ".state");
+    t.start_server();
+    say(&t, "after");
+    let (mut heard, since) = (String::new(), Instant::now());
+    let missed = |heard: &str| (0..10).filter(|i| !heard.contains(&format!("after {i}."))).collect::<Vec<_>>();
+    while !missed(&heard).is_empty() && since.elapsed() < Duration::from_secs(40) {
+        heard += &t.hook("s1", "UserPromptSubmit");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let unread = t.ask("notify.list", json!({"agent": agent}))["result"].as_array().unwrap().len();
+    assert_eq!(missed(&heard), Vec::<i32>::new(), "messages of the human that the session never got ({unread} count as unread)");
+}
+
+/// A server that comes back from its backup (or after a power cut) has an older log than its machines
+/// knew: a wake-up asked then is seen to like any other.
+#[test]
+fn a_machine_answers_a_wake_up_from_a_server_with_an_older_log() {
+    let mut t = Team::new("wake");
+    let agent = t.agent();
+    let answered = |t: &Team| t.log().contains("\"phase\":\"failed\"");
+    let wake = |t: &Team| assert_eq!(t.ask("agent.wake", json!({"id": agent, "text": "go on", "by": "human"}))["ok"], true);
+    t.stop_server();
+    t.copy(".state", "backup");
+    t.start_server();
+    (0..20).for_each(|i| t.say(&agent, &format!("note {i}")));
+    wake(&t);
+    until("the machine to answer (the session is at work)", || answered(&t));
+    let knew = t.copy_version();
+    t.stop_server();
+    t.copy("backup", ".state");
+    t.start_server();
+    assert!(!answered(&t));
+    until("the machine to follow the server again", || t.copy_version() < knew);
+    wake(&t);
+    let asked = Instant::now();
+    while !answered(&t) {
+        assert!(asked.elapsed() < Duration::from_secs(15), "nobody answers the wake-up");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// What a session did while the server was away reaches the team also when the server that comes back
+/// has never heard of the session.
+#[test]
+fn work_of_an_outage_reaches_a_server_with_an_older_log() {
+    let mut t = Team::new("younger");
+    t.stop_server();
+    t.copy(".state", "backup");
+    t.start_server();
+    until("the machine to be back", || {
+        t.hook("s2", "UserPromptSubmit");
+        t.log().contains("\"s2\"")
+    });
+    let known = Instant::now();
+    while known.elapsed() < Duration::from_secs(3) {
+        t.hook("s2", "UserPromptSubmit"); // (until the machine's copy has the session too)
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    t.stop_server();
+    std::fs::write(t.shop.join("price.ts"), "export const price = 2;\n").unwrap();
+    t.hook("s2", "PostToolUse");
+    t.copy("backup", ".state");
+    t.start_server();
+    until("the session to be back", || {
+        t.hook("s2", "UserPromptSubmit");
+        t.log().contains("\"s2\"")
+    });
+    let back = Instant::now();
+    while !t.log().contains("\"touched\"") {
+        assert!(back.elapsed() < Duration::from_secs(15), "the edit made while the server was away is lost");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The server's log is longer again than what a machine knew before the machine asks: the numbers go
+/// on without a gap, but they are other events.
+#[test]
+fn a_server_whose_new_log_is_longer_is_told_apart_too() {
+    let mut t = Team::new("longer");
+    let agent = t.agent();
+    t.stop_server();
+    t.copy(".state", "backup");
+    t.start_server();
+    (0..5).for_each(|i| t.say(&agent, &format!("before {i}.")));
+    until("the machine to have them", || t.copy_version() >= 10);
+    // (its daemon is away meanwhile, with steps that name them in its outbox)
+    t.stop_server();
+    assert!(t.hook("s1", "UserPromptSubmit").contains("before 0."));
+    t.daemon.take().unwrap().stop();
+    t.copy("backup", ".state");
+    t.start_server();
+    (0..40).for_each(|i| t.say(&agent, &format!("after {i}.")));
+    t.daemon = Some(serve(&t.home, t.port, &["serve"]));
+    let (mut heard, since) = (String::new(), Instant::now());
+    let missed = |heard: &str| (0..40).filter(|i| !heard.contains(&format!("after {i}."))).collect::<Vec<_>>();
+    while !missed(&heard).is_empty() && since.elapsed() < Duration::from_secs(20) {
+        heard += &t.hook("s1", "UserPromptSubmit");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(missed(&heard), Vec::<i32>::new(), "messages of the human that the session never got");
+}

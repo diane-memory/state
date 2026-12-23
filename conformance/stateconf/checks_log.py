@@ -111,6 +111,21 @@ def waiting_for_the_next_step(srv):
     expect(0.8 < time.time() - t < 5, f"a 1 s wait took {time.time() - t:.1f}s")
 
 
+@check("M-WAIT-2")
+def waiting_on_another_log(srv):
+    a = srv.agent()
+    a.claim(srv.uniq("db:other"))
+    snap = srv.snapshot()
+    v, at = snap["version"], snap["state"]["at"]
+    expect(srv.log_after(v - 1, 1)["events"][0]["ts"] == at, f"`at` of a snapshot is not the ts of event {v}: {at}")
+    for since, ts in [(v, at - 1), (10**12, at)]:
+        t = time.time()
+        r = srv.ok("state.wait", {"since": since, "ts": ts, "timeout_s": 20, "events": True}, a)
+        expect(time.time() - t < 5 and r.get("other_log") is True and not r["events"], f"a wait after ({since}, {ts}), where the log has ({v}, {at}): {r}")
+    r = srv.ok("state.wait", {"since": v, "ts": at, "timeout_s": 1, "events": True}, a)
+    expect("other_log" not in r, f"a wait after the event it has: {r}")
+
+
 @check("LOG-6")
 def idempotent_steps(srv):
     a = srv.agent()

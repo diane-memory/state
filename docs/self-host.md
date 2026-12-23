@@ -144,6 +144,27 @@ left behind leaves the working state (the log keeps it); `STATE_KEEP_DAYS` chang
 - **Postgres:** back up the database with `pg_dump` or your provider's snapshots. The logs of
   all workspaces and the accounts live there, in tables prefixed `state_`.
 
+After a restore the workspace is as it was at the backup: what the team recorded later is gone from
+the server. The machines notice by themselves, whether they were running or not: they take the
+server's state, introduce their sessions again and send what still waits in their outboxes. Locks
+and tasks taken after the backup have to be taken again.
+
+### Damaged files
+
+State starts with what it can read and says what is missing: in its log, in the health answer
+(`problems`), on the dashboard and, on a machine, in `state status`. It never deletes or overwrites a
+damaged file.
+
+- **`state.db`:** what is whole goes into a new file, and the damaged one stays beside it as
+  `state.db.damaged-<time>`. What the lost events recorded (a lock, a task, a decision) may be
+  missing. A backup from before the damage has them, but not what came after it: compare before you
+  restore. When nothing in the file can be read, or the disk has no room for the new one, State does
+  not start (a server: does not open that workspace), says which it is and leaves the file as it is.
+
+- **A machine's copy** of a workspace (`~/.state/edge/`) is made again from the server.
+- **`outbox.db`**, the steps that wait for the server: those that can be read are sent.
+- **`traces.db`**, the history of tool calls, begins anew. Nothing else needs it.
+
 Machines keep their own state: an edge has its own copy under `~/.state/edge/`, and the code
 itself lives in git.
 

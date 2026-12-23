@@ -292,6 +292,19 @@ def a_project_with_a_new_id_is_the_same_project(srv):
     expect(not srv.ok("claim.acquire", {"resources": [new]}, other)["granted"], "a lock taken before does not bind after")
 
 
+@check("EDGE-10", profiles=("cloud",))
+def a_push_made_under_another_log_is_not_taken(srv):
+    t, edge = srv.token("laptop", "agent")
+    me, last = srv.uniq("codex-edge"), srv.events_since(max(0, srv.version() - 1))[-1]
+    batch = {"seq": 1, "actor": me, "bodies": [seen(edge, me, srv.uniq("s"))]}
+    for knows in [{"seq": last["seq"] + 10**6, "ts": last["ts"]}, {"seq": last["seq"], "ts": last["ts"] - 1}]:
+        r = push(srv, t, [dict(batch, knows=knows)])
+        expect(r.status == 409 and r.json.get("code") == "conflict", f"a push that knows {knows}, where the log has {last['seq']} at {last['ts']}: {r!r}")
+        expect(me not in srv.snapshot()["state"]["agents"], "something of it was taken")
+    r = push(srv, t, [dict(batch, knows={"seq": last["seq"], "ts": last["ts"]})])
+    expect(r.ok and me in srv.snapshot()["state"]["agents"], f"a push that knows this log: {r!r}")
+
+
 @check("EDGE-7", profiles=("cloud",))
 def a_late_step_keeps_its_time(srv):
     t, edge = srv.token("laptop", "agent")

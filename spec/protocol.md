@@ -358,7 +358,8 @@ starting with `-`.
 - **[HTTP-6]** `GET <base>/v1/health` answers 200 with `{"ok": true, "protocol": "0.1",
   "version": <seq>, "skipped_events": <n>}` in both profiles, where `version` is the workspace's
   durable version (LOG-10) and `skipped_events` counts events the server could not decode at
-  start (LOG-3). It MAY add `failed_steps`: steps it could not record since it started (LOG-4).
+  start (LOG-3). It MAY add `failed_steps`: steps it could not record since it started (LOG-4), and
+  `problems`: what is lost or damaged and what to do about it, as sentences for a person.
   *(local)* It needs no credential and adds `workspaces` (how many it serves).
   *(local)* It MAY also say which daemon this is, for tools on the same machine: `build` (a string
   that differs between builds), `pid`, `data` (an opaque name of its data folder), `started_by`, `connections` (an opaque name of
@@ -752,7 +753,7 @@ An edge connects to a cloud workspace with a token whose name is the edge's name
 what happens on its machine.
 
 - `POST /w/<ws>/v1/edge/push` with `{"batches": [{"seq", "actor", "idem"?, "late_ms"?, "bodies": [<body>…],
-  "index": […], "git": […]}]}` appends each batch as one step with the idempotency key
+  "knows"?, "index": […], "git": […]}]}` appends each batch as one step with the idempotency key
   `edge:<edge>:<seq>` and answers `{"need_index": [<worktree>…], "refused": <n>, "seen": [<agent>…]}`.
 - `manifest` and `files` keep the cloud's index of the edge's worktrees in step (content hashes,
   then the analysis of missing files).
@@ -782,6 +783,13 @@ what happens on its machine.
   bodies count in `refused`.
 - **[EDGE-7]** A batch may carry `late_ms`, how long it waited at the edge. If that is more than 5
   seconds, the step's `ts` is that much before the server's time, but not before the last event's.
+- **[EDGE-10]** A server restored from a backup goes on with a shorter log and gives the same `seq`, and
+  the ids made of them, to other events. A batch may carry `knows: {"seq", "ts"}`, the last event of the
+  server's log the edge had when it made the batch. If the log ends before that `seq`, or has an event
+  of another `ts` there, the server MUST answer 409 (`conflict`) and append nothing of the push. The
+  edge then takes a snapshot, introduces those of its sessions that are not in it, and sends the
+  batches again without the bodies that name an id (`acked`, `claim_renewed`, `claim_blocked`,
+  `conflict_checked`).
 - **[EDGE-5]** `POST /w/<ws>/v1/edge/continue` with `{"token": <the machine's token before>}`, sent
   with its new token, gives a machine that joined again its name back and answers `{"name"}`: the
   new token takes the old one's name, and the old one stops working. The server MUST refuse it (400)
@@ -987,7 +995,8 @@ copy or in one without that export: its code may use it. A change that was stash
   (Tested in `src/replay_test.rs`: five ways of rebuilding, a log recorded by an earlier build,
   and a check of `apply`'s source; not proved.)
 - **[G-REPLAY-2]** An event the server cannot decode on start MUST be counted and reported
-  (`skipped_events` in the health check), never silently dropped.
+  (`skipped_events` in the health check), never silently dropped, and at every later start too, for
+  as long as the state lacks it.
 
 ## 12. Security considerations
 

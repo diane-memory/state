@@ -93,6 +93,7 @@ On a machine (local daemon or edge):
   processes.json  which process each session runs in
   wake/           what woken agents printed
   wakes.json      which of them are at work
+  *.damaged-<ms>  a file State found damaged and set aside: see Self-hosting, Damaged files
   daemon.log      what the daemon logs (with systemd: `journalctl --user -u state`)
   edge/<hash>/    one folder per connected workspace (hash of its URL)
                   holds the edge's replica data and outbox.db, the unsent-batches queue

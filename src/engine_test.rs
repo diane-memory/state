@@ -512,3 +512,277 @@ fn what_was_told_is_not_counted_as_cut() {
     assert_eq!(e.read(|s| s.notifications.values().filter(|n| n.kind == "contract_changed").count()), 600);
     assert_eq!(e.metrics.reactions_cut.load(Relaxed), 0);
 }
+
+/// Overwrite the page of a stopped State's log that `is_it` finds (a bad block, a copy
+/// that went wrong).
+fn damage(d: &Dir, is_it: impl Fn(&[u8]) -> bool) {
+    let file = d.0.join("state.db");
+    rusqlite::Connection::open(&file).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    let mut all = std::fs::read(&file).unwrap();
+    let page = all.chunks(4096).skip(1).position(|p| is_it(p)).unwrap() + 1;
+    all[page * 4096..(page + 1) * 4096].fill(0xff);
+    // (a file of its own: the threads of the State before still have the old one open)
+    for f in ["state.db-wal", "state.db-shm", "state.db"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
+    std::fs::write(&file, all).unwrap();
+}
+
+fn holds(page: &[u8], text: &str) -> bool {
+    page.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+/// One bad page costs the events on it, not all that came after, and State says that they are missing.
+#[test]
+fn a_damaged_page_costs_what_was_on_it() {
+    let d = Dir::new("page");
+    let e = d.engine();
+    let task = |n: usize| crate::rpc::call(&e, "task.create", &serde_json::json!({"title": format!("task {n}."), "detail": "x".repeat(150), "by": "human"})).unwrap();
+    (0..300).for_each(|n| drop(task(n)));
+    drop(e);
+    damage(&d, |p| p[0] == 13 && holds(p, "task_created") && holds(p, "task 100."));
+    let e = d.engine();
+    let left = e.read(|s| s.tasks.values().map(|t| t.title.clone()).collect::<Vec<_>>());
+    assert!(e.skipped > 0, "{} of 300 tasks are gone and State counts {} events it could not read", 300 - left.len(), e.skipped);
+    assert!(left.contains(&"task 299.".into()), "every task after the bad page is gone: {} are left", left.len());
+    // the damaged file is kept, a person is told, and each later start still knows what is missing
+    let lost = e.skipped;
+    let names = |d: &Dir| std::fs::read_dir(&d.0).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).filter(|n| n.starts_with("state.db.") && !n.ends_with("-wal") && !n.ends_with("-shm")).collect::<Vec<_>>();
+    let kept = names(&d);
+    assert!(kept.len() == 1 && kept[0].starts_with("state.db.damaged-"), "{kept:?}");
+    let said = e.problems().join("\n");
+    assert!(said.contains(&kept[0]) && said.contains(&format!("{lost} events")), "{said}");
+    let state = json(&e);
+    drop(e);
+    let e = d.engine();
+    assert_eq!((e.skipped, names(&d)), (lost, kept));
+    assert!(json(&e) == state);
+}
+
+/// The last page is the one State writes to: with it gone, State still goes on, and gives no number
+/// out twice.
+#[test]
+fn a_damaged_end_of_the_log_is_not_the_end_of_state() {
+    let d = Dir::new("end");
+    let e = d.engine();
+    let task = |e: &Arc<Engine>, n: usize| crate::rpc::call(e, "task.create", &serde_json::json!({"title": format!("task {n}."), "detail": "x".repeat(150), "by": "human"})).unwrap()["id"].as_str().unwrap().to_string();
+    let ids: Vec<String> = (0..300).map(|n| task(&e, n)).collect();
+    let last = e.version();
+    drop(e);
+    damage(&d, |p| p[0] == 13 && holds(p, "task_created") && holds(p, "task 299."));
+    // while another State has the file open, it stays where it is
+    let other = rusqlite::Connection::open(d.0.join("state.db")).unwrap();
+    other.query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get::<_, i64>(0)).unwrap();
+    let err = Engine::open(&d.0).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("another State is using it"), "{err}");
+    assert!(!std::fs::read_dir(&d.0).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("damaged")));
+    drop(other);
+    let e = d.engine();
+    let left = e.read(|s| s.tasks.len());
+    assert!(e.skipped > 0 && left > 250 && left + e.skipped >= 300, "{left} are left, {} skipped", e.skipped);
+    assert_eq!(e.version(), last);
+    let new = task(&e, 300);
+    assert!(!ids.contains(&new) && e.version() > last);
+    let lost = e.skipped;
+    drop(e);
+    let e = d.engine();
+    assert!(e.skipped == lost && e.read(|s| s.tasks.contains_key(&new)));
+}
+
+/// Nothing of the log can be read: State does not start with an empty one as if nothing were there. It
+/// says which file it is and what to do, and leaves it alone.
+#[test]
+fn a_log_that_is_none_is_said_and_left_alone() {
+    let d = Dir::new("none");
+    let none = "not a database ".repeat(400);
+    std::fs::write(d.0.join("state.db"), &none).unwrap();
+    let err = Engine::open(&d.0).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("state.db is damaged") && err.contains("backup"), "{err}");
+    assert_eq!(std::fs::read_to_string(d.0.join("state.db")).unwrap(), none);
+}
+
+/// A file that ends too early (a copy that was cut off) costs its end.
+#[test]
+fn a_log_cut_off_keeps_what_is_there() {
+    let d = Dir::new("cut");
+    let e = d.engine();
+    (0..300).for_each(|n| drop(crate::rpc::call(&e, "task.create", &serde_json::json!({"title": format!("task {n}."), "detail": "x".repeat(150), "by": "human"})).unwrap()));
+    let last = e.version();
+    drop(e);
+    let file = d.0.join("state.db");
+    rusqlite::Connection::open(&file).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    let all = std::fs::read(&file).unwrap();
+    for f in ["state.db-wal", "state.db-shm", "state.db"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
+    for pages in [1, 3, 6] {
+        let d = Dir::new(&format!("cut-{pages}"));
+        std::fs::write(d.0.join("state.db"), &all[..all.len() - pages * 4096]).unwrap();
+        let e = Engine::open(&d.0).map_err(|e| e.to_string());
+        assert_eq!(e.as_ref().err(), None, "State does not start without the last {pages} pages");
+        let e = e.unwrap();
+        let left = e.read(|s| s.tasks.len());
+        assert!(left > 200 && e.version() <= last, "{left} of 300 tasks are left without the last {pages} pages");
+        assert!(e.problems().iter().any(|p| p.contains("state.db was damaged")), "{:?}", e.problems());
+    }
+}
+
+/// Nothing in the file says any more how many events there were (the last page of them is gone, and what
+/// else lists them): what can be read is kept all the same.
+#[test]
+fn a_damaged_log_that_does_not_say_its_end_is_read_as_far_as_it_goes() {
+    let d = Dir::new("no-end");
+    let e = d.engine();
+    (0..300).for_each(|n| drop(crate::rpc::call(&e, "task.create", &serde_json::json!({"title": format!("task {n}."), "detail": "x".repeat(150), "by": "human"})).unwrap()));
+    drop(e);
+    let file = d.0.join("state.db");
+    rusqlite::Connection::open(&file).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    let mut all = std::fs::read(&file).unwrap();
+    for p in all.chunks_mut(4096).skip(1).filter(|p| p[0] == 13 && holds(p, "task 299.") || p[0] == 10 && holds(p, "task_created")) {
+        p.fill(0xff);
+    }
+    for f in ["state.db-wal", "state.db-shm", "state.db"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
+    std::fs::write(&file, all).unwrap();
+    let e = Engine::open(&d.0).map_err(|e| e.to_string());
+    assert_eq!(e.as_ref().err(), None, "State does not start");
+    let left = e.unwrap().read(|s| s.tasks.len());
+    assert!(left > 250, "{left} of 300 tasks are left");
+}
+
+/// A copy of what is whole that was cut short (State was killed over it) is not taken for the log when
+/// the damaged file is moved away, as State itself advises.
+#[test]
+fn half_a_copy_of_a_damaged_log_is_not_the_log() {
+    let d = Dir::new("half");
+    let e = d.engine();
+    (1..=20).for_each(|n| drop(e.commit("claude-1", None, vec![seen(n)]).unwrap()));
+    drop(e);
+    std::fs::rename(d.0.join("state.db"), d.0.join("state.db.new")).unwrap();
+    assert_eq!(d.engine().version(), 0, "a half-written copy was taken for the log");
+}
+
+/// The copy of what is whole takes the damaged file's place only once all of it is in that one file.
+/// (Here somebody reads it meanwhile, so SQLite leaves part of it in its write-ahead log; a full disk
+/// does the same.)
+#[test]
+fn a_damaged_log_stays_until_its_copy_is_whole() {
+    let d = Dir::new("unfinished");
+    let e = d.engine();
+    let task = |n: usize| crate::rpc::call(&e, "task.create", &serde_json::json!({"title": format!("task {n}."), "detail": "x".repeat(150), "by": "human"})).unwrap();
+    (0..300).for_each(|n| drop(task(n)));
+    let last = e.version();
+    drop(e);
+    damage(&d, |p| p[0] == 13 && holds(p, "task_created") && holds(p, "task 100."));
+    let new = d.0.join("state.db.new");
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let reader = std::thread::spawn(move || {
+        let mut held = None;
+        while stopped.try_recv().is_err() {
+            if held.is_none() && new.exists() {
+                let read = rusqlite::Connection::open(&new).and_then(|c| c.execute_batch("BEGIN; SELECT COUNT(*) FROM events;").map(|_| c));
+                held = read.ok();
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    });
+    let e = Engine::open(&d.0).map(|e| (e.version(), e.skipped)).map_err(|e| e.to_string());
+    stop.send(()).unwrap();
+    reader.join().unwrap();
+    // (it may be done before the reader comes; what is not whole must not be used)
+    match e {
+        Ok((version, skipped)) => assert!(version == last && skipped < 40, "event {version} of {last}, {skipped} skipped"),
+        Err(e) => assert!(e.contains("could not be written") && !e.contains("nothing in it can be read"), "{e}"),
+    }
+    let e = d.engine();
+    assert!(e.version() == last && e.skipped < 40, "event {} of {last}, {} skipped", e.version(), e.skipped);
+}
+
+/// A snapshot only saves time: with a damaged one, State starts from an older one or from the log.
+#[test]
+fn a_damaged_snapshot_does_not_keep_state_from_starting() {
+    let d = Dir::new("snapshot");
+    let e = d.engine();
+    e.commit("claude-1", None, (0..300).map(seen).collect()).unwrap();
+    e.snapshot_now();
+    let whole = json(&e);
+    drop(e);
+    // (a page in the middle of its text)
+    damage(&d, |p| holds(p, "\"last_seen\"") && holds(p, "\"first_seen\"") && !holds(p, "\"version\""));
+    let e = Engine::open(&d.0).map_err(|e| e.to_string());
+    assert_eq!(e.as_ref().err(), None, "State does not start");
+    assert!(json(&e.unwrap()) == whole);
+}
+
+/// Raw tool calls are only telemetry: a damaged `traces.db` costs itself, not the daemon.
+#[test]
+fn a_damaged_trace_file_does_not_keep_state_from_starting() {
+    let d = Dir::new("traces");
+    d.engine().commit("claude-1", None, vec![seen(1)]).unwrap();
+    for f in ["traces.db-wal", "traces.db-shm"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
+    std::fs::write(d.0.join("traces.db"), "not a database ".repeat(400)).unwrap();
+    let e = Engine::open(&d.0).map_err(|e| e.to_string());
+    assert_eq!(e.as_ref().err(), None, "State does not start");
+    let e = e.unwrap();
+    assert!(e.read(|s| s.agents.contains_key("claude-1")));
+    assert!(e.problems().iter().any(|p| p.contains("traces.db.damaged-")), "{:?}", e.problems());
+}
+
+/// A machine's copy of a workspace whose server came back with an older log: started again without the
+/// server, the machine goes on from what it knew last, not from what was before.
+#[test]
+fn a_copy_that_went_back_is_the_one_a_restart_finds() {
+    let d = Dir::new("copy-back");
+    let e = Engine::open_edge(&d.0, "laptop").unwrap();
+    let at = |version: Seq, id: &str| {
+        let mut s = State::default();
+        s.apply(&Event { seq: version, ts: 1, v: 1, actor: "human".into(), idem: None, cause: None, body: Body::Snoozed { id: id.into(), until: 9, by: "human".into() } });
+        s
+    };
+    e.replace_state(at(100, "before"));
+    e.snapshot_now();
+    e.replace_state(at(10, "restored"));
+    e.snapshot_now();
+    drop(e);
+    let e = Engine::open_edge(&d.0, "laptop").unwrap();
+    assert_eq!(e.read(|s| (s.version, s.snoozed.keys().cloned().collect::<Vec<_>>())), (10, vec!["restored".to_string()]));
+}
+
+/// An event is known by its number and its time: after a restore the numbers are given out again.
+#[test]
+fn a_place_is_of_one_log() {
+    let d = Dir::new("places");
+    let e = d.engine();
+    e.commit("claude-1", None, vec![seen(1), seen(2)]).unwrap();
+    let p = e.read(State::place).unwrap();
+    let first = Place { seq: 1, ts: e.history_after(0, 1)[0].ts };
+    let said = |e: &Engine| [p, first, Place { ts: p.ts - 1, ..p }, Place { seq: p.seq + 1, ..p }].map(|p| e.holds(p));
+    assert_eq!(said(&e), [true, true, false, false]);
+    e.snapshot_now();
+    drop(e);
+    let e = d.engine();
+    assert_eq!((e.read(State::place), said(&e)), (Some(p), [true, true, false, false]));
+}
+
+/// Two servers on one database for a moment (a new one takes over): the older one has not read the
+/// newer events, but they are in its log, and an edge that knows them is not told of another log.
+/// When STATE_TEST_PG points at a database.
+#[test]
+fn a_postgres_server_that_is_behind_has_the_same_log() {
+    let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
+    let cfg = StoreCfg::Postgres { url, workspace: format!("behind-{}", now_ms()) };
+    let (a, b) = (Dir::new("behind-a"), Dir::new("behind-b"));
+    let old = Engine::open_cfg(&a.0, &cfg, true).unwrap();
+    old.commit("claude-1", None, vec![seen(1)]).unwrap();
+    assert!(old.wait_durable(old.version(), 5_000));
+    let new = Engine::open_cfg(&b.0, &cfg, true).unwrap();
+    new.commit("claude-1", None, vec![seen(2)]).unwrap();
+    assert!(new.wait_durable(new.version(), 5_000));
+    let p = new.read(State::place).unwrap();
+    assert!(p.seq > old.version());
+    let other = [Place { ts: p.ts - 1, ..p }, Place { seq: p.seq + 1, ..p }].map(|p| old.holds(p));
+    assert_eq!((old.holds(p), other), (true, [false, false]));
+}

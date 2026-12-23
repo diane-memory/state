@@ -1306,6 +1306,7 @@ fn a_connected_machine_looks_at_open_problems_again() {
     let hub = crate::hub::Hub {
         local: Engine::open(&tmp("look-again-local")).unwrap(),
         spaces: vec![crate::hub::Space { key: crate::hub::key(&url), url: url.clone(), machine: "desk".into(), engine: e.clone(), follower: f }],
+        closed: vec![],
         cfg: Default::default(),
         saved: Default::default(),
         sessions: Default::default(),
@@ -1840,4 +1841,141 @@ fn a_path_that_may_be_of_several_projects_goes_to_the_server_as_typed() {
             assert_eq!((m.as_str(), &got[k]), (method, &json!([want])), "{path} from {cwd}");
         }
     }
+}
+
+/// A full disk for a moment, on a machine without the server: what was done then is on disk once there
+/// is room again, so a restart does not lose it.
+#[test]
+fn a_step_the_disk_had_no_room_for_is_written_when_it_has() {
+    let d = tmp("full");
+    let f = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    f.attach_store(&d).unwrap();
+    let db = rusqlite::Connection::open(d.join("outbox.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let on_disk = || db.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap();
+    f.enqueue("a", None, step(1));
+    until("the first step to be on disk", || on_disk() == 1);
+    // (as SQLite answers when the disk is full)
+    db.execute_batch("CREATE TRIGGER full BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END").unwrap();
+    f.enqueue("a", None, step(2));
+    until("it to be said", || f.problems().iter().any(|p| p.contains("disk is full")));
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    f.enqueue("a", None, step(3));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!((f.queued(), f.problems()), (3, vec![]));
+    let again = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    assert_eq!(again.attach_store(&d), Ok(3), "steps that a restart still has");
+}
+
+/// A damaged outbox costs what cannot be read of it: the rest is sent, and it is on disk again.
+#[test]
+fn a_damaged_outbox_keeps_what_can_be_read() {
+    let d = tmp("outbox");
+    let file = d.join("outbox.db");
+    let f = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    f.attach_store(&d).unwrap();
+    (0..400).for_each(|n| f.enqueue("a", None, step(n)));
+    let count = || rusqlite::Connection::open(&file).unwrap().query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap();
+    until("the steps to be on disk", || count() == 400);
+    drop(f);
+    rusqlite::Connection::open(&file).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    let mut all = std::fs::read(&file).unwrap();
+    let page = all.chunks(4096).position(|p| p[0] == 13 && String::from_utf8_lossy(p).contains("\"a200\"")).unwrap();
+    all[page * 4096..(page + 1) * 4096].fill(0xff);
+    std::fs::write(&file, all).unwrap();
+    let f = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    let left = f.attach_store(&d).unwrap();
+    assert!((300..400).contains(&left), "{left} of 400");
+    let said = f.problems().join("\n");
+    assert!(said.contains(&format!("{left} steps could be read")) && said.contains("outbox.db.damaged-"), "{said}");
+    f.enqueue("a", None, step(400));
+    until("the new step to be on disk", || count() == left as i64 + 1);
+}
+
+/// A damaged outbox for which no new file can be written (the disk is full): the steps in it are sent
+/// all the same, and are on disk again once that works.
+#[test]
+fn a_damaged_outbox_without_room_for_a_new_one_loses_nothing() {
+    let d = tmp("outbox-full");
+    let file = d.join("outbox.db");
+    let follower = || Follower::new("http://127.0.0.1:9", "t", "laptop");
+    let count = || rusqlite::Connection::open(&file).unwrap().query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap_or(-1);
+    let f = follower();
+    f.attach_store(&d).unwrap();
+    (0..400).for_each(|n| f.enqueue("a", None, step(n)));
+    until("the steps to be on disk", || count() == 400);
+    drop(f);
+    rusqlite::Connection::open(&file).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    let mut all = std::fs::read(&file).unwrap();
+    let page = all.chunks(4096).position(|p| p[0] == 13 && String::from_utf8_lossy(p).contains("\"a200\"")).unwrap();
+    all[page * 4096..(page + 1) * 4096].fill(0xff);
+    std::fs::write(&file, all).unwrap();
+    // (a folder where the new file would be)
+    std::fs::create_dir(d.join("outbox.db.new")).unwrap();
+    let f = follower();
+    assert!(f.attach_store(&d).is_err());
+    let left = f.queued();
+    assert!((300..400).contains(&left), "{left} of 400 wait to be sent");
+    assert!(f.problems().iter().any(|p| p.contains("cannot be written to disk")), "{:?}", f.problems());
+    f.enqueue("a", None, step(400));
+    std::fs::remove_dir(d.join("outbox.db.new")).unwrap();
+    until("the steps to be on disk again", || count() == left as i64 + 1);
+    let said = f.problems().join("\n");
+    assert!(said.contains("outbox.db.damaged-") && !said.contains("cannot be written"), "{said}");
+    assert_eq!(follower().attach_store(&d), Ok(left + 1));
+}
+
+/// A step this State cannot read (a newer one queued it) is not left behind without a word.
+#[test]
+fn a_step_that_waits_and_cannot_be_read_is_said() {
+    let d = tmp("outbox-newer");
+    let f = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    f.attach_store(&d).unwrap();
+    f.enqueue("a", None, step(1));
+    let db = rusqlite::Connection::open(d.join("outbox.db")).unwrap();
+    until("the step to be on disk", || db.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap() == 1);
+    db.execute("INSERT INTO outbox(seq, batch) VALUES(5, '{\"of\": \"another State\"}')", []).unwrap();
+    let f = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    assert_eq!(f.attach_store(&d), Ok(1));
+    assert!(f.problems().iter().any(|p| p.starts_with("1 step ") && p.contains("cannot be read")), "{:?}", f.problems());
+}
+
+/// The sessions a restored server lacks are introduced before their work, after a restart of this
+/// machine too: the server takes no work of a session it does not know.
+#[test]
+fn an_introduction_goes_first_after_a_restart_too() {
+    let d = tmp("introduced");
+    let pushed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (p2, taking) = (pushed.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let t2 = taking.clone();
+    let url = stub(move |path, body| match (path, body["method"].as_str()) {
+        ("/v1/rpc", Some("log.snapshot")) => (200, json!({"ok": true, "result": {"state": crate::model::State::default(), "version": 0, "boot": 1, "now": 1}}).to_string()),
+        ("/v1/edge/push", _) if t2.load(std::sync::atomic::Ordering::Relaxed) => {
+            let kinds = body["batches"].as_array().unwrap().iter().map(|b| b["bodies"][0]["type"].as_str().unwrap().to_string());
+            p2.lock().unwrap().extend(kinds);
+            (200, json!({"ok": true, "result": {}}).to_string())
+        }
+        _ => (503, "{}".into()),
+    });
+    let e = Engine::open_edge(&d, "laptop").unwrap();
+    let mut known = crate::model::State::default();
+    let seen = Body::AgentSeen { agent: "claude-1".into(), kind: "claude".into(), name: "c".into(), session: "s".into(), cwd: "laptop:/x".into(), repo: None, worktree: None, branch: None };
+    known.apply(&crate::model::Event { seq: 1, ts: 1, v: 1, actor: "claude-1".into(), idem: None, cause: None, body: seen });
+    e.replace_state(known);
+    let f = Follower::new(&url, "t", "laptop");
+    f.attach_store(&d).unwrap();
+    f.enqueue("claude-1", None, vec![Body::AgentState { agent: "claude-1".into(), status: "idle".into() }]);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (f2, e2, h) = (f.clone(), e.clone(), rt.handle().clone());
+    std::thread::spawn(move || f2.downlink(e2, h));
+    let on_disk = || rusqlite::Connection::open(d.join("outbox.db")).unwrap().query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap();
+    until("the session to be introduced", || on_disk() == 2);
+    // (this machine is started again before the server took anything)
+    let again = Follower::new(&url, "t", "laptop");
+    again.attach_store(&d).unwrap();
+    taking.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (f3, e3) = (again.clone(), e.clone());
+    std::thread::spawn(move || f3.uplink(e3));
+    until("both to be sent", || pushed.lock().unwrap().len() >= 2);
+    assert_eq!(pushed.lock().unwrap()[..2], ["agent_seen", "agent_state"]);
 }

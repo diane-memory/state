@@ -223,5 +223,6 @@ from it only after the cloud confirms. The cloud confirms only what it has alrea
 its log. After a crash or restart the edge first resends the remainder, and batch numbers are not
 reused (they are idempotency keys in the cloud). This is checked by `demo/outbox_kill_test.sh`:
 the cloud is down, the edge accepts hooks, the edge is killed with SIGKILL, and after it comes
-back every step arrived exactly once. When the cloud cannot store a step or another server is taking over,
+back every step arrived exactly once. With a full disk the steps wait in memory and are written once there
+is room; `state status` says so meanwhile. When the cloud cannot store a step or another server is taking over,
 it says so (503) and the edge keeps the step and sends it again.

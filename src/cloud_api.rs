@@ -227,7 +227,7 @@ async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, Stri
         "files" => crate::intake::files(&e, &info.name, &body),
         _ => Err("unknown edge call".to_string()),
     });
-    done.await.map_err(|_| panicked())?.map(ok).map_err(refuse(failed))
+    done.await.map_err(|_| panicked())?.map(ok).map_err(|e| deny(if e == crate::intake::ANOTHER_LOG { StatusCode::CONFLICT } else { failed }, &e))
 }
 
 fn push(c: &Cloud, e: &Engine, ws: &str, info: &TokenInfo, mut body: Value) -> Result<Value, String> {
@@ -488,7 +488,7 @@ async fn download(Path(file): Path<String>) -> Answer {
 /// One workspace's health, in the shape of the local `/v1/health` (spec HTTP-6), for a token of it.
 async fn ws_health(AxState(c): AxState<St>, Path(ws): Path<String>, headers: HeaderMap) -> Answer {
     let (e, _) = gate_to_read(&c, &ws, &headers)?;
-    Ok(Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "version": e.durable_seq(), "skipped_events": e.skipped, "failed_steps": e.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed)})).into_response())
+    Ok(Json(json!({"ok": true, "protocol": crate::api::PROTOCOL, "version": e.durable_seq(), "skipped_events": e.skipped, "failed_steps": e.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed), "problems": e.problems()})).into_response())
 }
 
 /// The server's health, across workspaces (for its operators; spec HTTP-6 deprecates it as the

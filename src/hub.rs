@@ -162,6 +162,8 @@ pub struct Space {
 pub struct Hub {
     pub local: Arc<Engine>,
     pub spaces: Vec<Space>,
+    /// the workspaces this daemon could not open, and why: their repositories stay on this machine
+    pub closed: Vec<(String, String)>,
     pub cfg: Config,
     /// config.json when this daemon started (`Config::mark`): `cfg` may come from its environment instead
     pub saved: String,
@@ -187,6 +189,13 @@ impl Hub {
     fn for_repository(&self, i: Option<&crate::git::GitInfo>) -> Arc<Engine> {
         let project = i.map(|i| self.cfg.project(i));
         self.cfg.workspace_for(project.as_deref()).and_then(|u| self.space(u)).map(|s| s.engine.clone()).unwrap_or_else(|| self.local.clone())
+    }
+
+    /// What is lost or damaged on this machine, here and in its copies of workspaces.
+    pub fn problems(&self) -> Vec<String> {
+        let teams = self.spaces.iter().flat_map(|s| s.engine.problems().into_iter().map(|p| format!("workspace {}: {p}", team(&s.url))));
+        let closed = self.closed.iter().map(|(url, why)| format!("workspace {} is not open here, so its repositories stay on this machine and the team does not see the work in them: {why}. When that is put right, start State again: state up", team(url)));
+        self.local.problems().into_iter().chain(teams).chain(closed).collect()
     }
 
     fn engines(&self) -> impl Iterator<Item = &Arc<Engine>> {
@@ -273,11 +282,15 @@ impl Hub {
         let mut out = vec![json!({"key": "local", "name": "This machine", "url": null, "version": self.local.version(), "default": default.is_none() || self.space(default.as_deref().unwrap_or("")).is_none()})];
         for s in &self.spaces {
             let projects: Vec<&String> = self.cfg.projects.iter().filter(|(_, u)| **u == s.url).map(|(p, _)| p).collect();
-            let name = s.url.rsplit("/w/").next().unwrap_or(&s.url).to_string();
-            out.push(json!({"key": s.key, "name": name, "url": s.url, "machine": s.machine, "version": s.engine.version(), "projects": projects, "default": default.as_deref() == Some(s.url.as_str()), "queued": s.follower.queued(), "cut_off": s.follower.cut_off()}));
+            out.push(json!({"key": s.key, "name": team(&s.url), "url": s.url, "machine": s.machine, "version": s.engine.version(), "projects": projects, "default": default.as_deref() == Some(s.url.as_str()), "queued": s.follower.queued(), "cut_off": s.follower.cut_off()}));
         }
         Value::Array(out)
     }
+}
+
+/// A workspace's name, the end of its URL.
+fn team(url: &str) -> &str {
+    url.rsplit("/w/").next().unwrap_or(url)
 }
 
 /// The working folders a hook payload names, whatever the agent's format; the first is the one it
@@ -385,7 +398,7 @@ mod tests {
         cfg.share(Some("https://s/w/team"), &at("team"), false).unwrap();
         let (local, engine) = (Engine::open(&d.join("local")).unwrap(), Engine::open(&d.join("edge")).unwrap());
         let space = Space { key: "k".into(), url: "https://s/w/team".into(), machine: "mbp".into(), engine: engine.clone(), follower: crate::edge::Follower::new("https://s/w/team", "t", "mbp") };
-        let hub = Arc::new(Hub { local: local.clone(), spaces: vec![space], cfg, saved: Default::default(), sessions: Default::default(), operator_key: String::new() });
+        let hub = Arc::new(Hub { local: local.clone(), spaces: vec![space], closed: vec![], cfg, saved: Default::default(), sessions: Default::default(), operator_key: String::new() });
         hub.introduce();
         let hook = |session: &str, cwd: &str, event: &str, tool: &str, input: Value| {
             let raw = json!({"session_id": session, "cwd": cwd, "hook_event_name": event, "tool_name": tool, "tool_input": input}).to_string();

@@ -189,6 +189,62 @@ fn a_skipped_event_is_counted_and_shown() {
     assert_eq!(crate::view::metrics(&engine)["skipped_on_start"], 1);
 }
 
+/// What an update could not read, the next one may: the state has it then, and until then every start
+/// says that something is missing, not only the first.
+#[test]
+fn an_event_skipped_once_is_missed_until_it_can_be_read() {
+    let d = crate::scratch::dir("skipped-again");
+    let e = crate::engine::Engine::open(&d).unwrap();
+    e.commit("human", None, vec![Body::Snoozed { id: "x".into(), until: 0, by: "human".into() }]).unwrap();
+    let task = crate::rpc::call(&e, "task.create", &json!({"title": "keep me", "by": "human"})).unwrap()["id"].as_str().unwrap().to_string();
+    drop(e);
+    let db = rusqlite::Connection::open(d.join("state.db")).unwrap();
+    let kind = |from: &str, to: &str| assert_eq!(db.execute("UPDATE events SET body=replace(body, ?1, ?2) WHERE kind='task_created'", [from, to]).unwrap(), 1);
+    // a State that does not know this shape of it starts, and stops as every daemon does
+    kind("\"task_created\"", "\"task_made\"");
+    let e = crate::engine::Engine::open(&d).unwrap();
+    assert_eq!(e.skipped, 1);
+    e.snapshot_now();
+    drop(e);
+    let e = crate::engine::Engine::open(&d).unwrap();
+    let still = e.skipped;
+    e.snapshot_now();
+    drop(e);
+    // and then one that does
+    kind("\"task_made\"", "\"task_created\"");
+    let e = crate::engine::Engine::open(&d).unwrap();
+    assert_eq!((still, e.read(|s| s.tasks.contains_key(&task))), (1, true), "(events it says it lacks at the second start, the task is back once it can be read)");
+}
+
+/// The same with the log in Postgres, when STATE_TEST_PG points at one.
+#[test]
+fn postgres_remembers_what_it_could_not_read() {
+    let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
+    let ws = format!("missed-{}", now_ms());
+    let cfg = StoreCfg::Postgres { url: url.clone(), workspace: ws.clone() };
+    let (d, mut db) = (crate::scratch::dir("missed-pg"), crate::store::pg_connect(&url).unwrap());
+    let open = || crate::engine::Engine::open_cfg(&d, &cfg, true).unwrap();
+    let e = open();
+    let task = crate::rpc::call(&e, "task.create", &json!({"title": "keep me", "by": "human"})).unwrap()["id"].as_str().unwrap().to_string();
+    e.snapshot_now();
+    let mut kind = |from: &str, to: &str| assert_eq!(db.execute("UPDATE state_events SET body=replace(body, $2, $3) WHERE ws=$1 AND kind='task_created'", &[&ws, &from, &to]).unwrap(), 1);
+    let wait = || std::thread::sleep(std::time::Duration::from_secs(1)); // (a snapshot follows the events)
+    wait();
+    kind("\"task_created\"", "\"task_made\"");
+    let mut other = crate::store::pg_connect(&url).unwrap();
+    other.execute("DELETE FROM state_snapshots WHERE ws=$1", &[&ws]).unwrap();
+    let e = open();
+    assert_eq!(e.skipped, 1);
+    e.commit("human", None, vec![Body::Snoozed { id: "x".into(), until: 0, by: "human".into() }]).unwrap();
+    e.snapshot_now();
+    wait();
+    let e = open();
+    assert_eq!((e.skipped, e.replayed), (1, 0));
+    kind("\"task_made\"", "\"task_created\"");
+    let e = open();
+    assert!(e.skipped == 0 && e.read(|s| s.tasks.contains_key(&task)));
+}
+
 /// The recorded logs in `testdata/replay`, one folder per vintage, named by the version of the
 /// build that wrote it: a few hundred events of every kind that build had, and the state it folded
 /// them to. See `testdata/replay/README.md` for when to record one.

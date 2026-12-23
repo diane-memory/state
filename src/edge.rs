@@ -18,8 +18,9 @@ use crate::analyze::FileInfo;
 use crate::model::*;
 use crate::sync::Mutex;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar};
 use std::time::Duration;
 
@@ -48,6 +49,14 @@ pub struct Batch {
     /// how long it waited, told to the cloud when it is sent: clocks differ, an age does not
     #[serde(default)]
     pub late_ms: Ms,
+    /// how far this machine's copy of the cloud's log was: the ids in `bodies` are of that log
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knows: Option<Place>,
+}
+
+/// Whether an event names a thing by an id, which is made of its place in the log.
+fn names_an_id(b: &Body) -> bool {
+    matches!(b, Body::Acked { .. } | Body::ClaimRenewed { .. } | Body::ClaimBlocked { .. } | Body::ConflictChecked { .. })
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -107,33 +116,103 @@ enum StoreOp {
 }
 
 /// Group commit for the on-disk outbox: everything queued since the last write goes in one
-/// transaction (a burst of hooks costs one write).
-fn outbox_writer(mut db: rusqlite::Connection, rx: std::sync::mpsc::Receiver<StoreOp>) {
-    while let Ok(first) = rx.recv() {
-        let mut ops = vec![first];
-        while let Ok(op) = rx.try_recv() {
-            ops.push(op);
-            if ops.len() >= 5_000 {
-                break;
-            }
+/// transaction (a burst of hooks costs one write). What the disk does not take (it is full) stays
+/// and is tried again; `unsaved` says why while it lasts.
+/// Without `db` (it could not be opened) it is opened when that works.
+fn outbox_writer(dir: std::path::PathBuf, mut db: Option<rusqlite::Connection>, rx: std::sync::mpsc::Receiver<StoreOp>, unsaved: Arc<Mutex<Option<String>>>, problems: Arc<Mutex<Vec<String>>>) {
+    // batch -> what is on disk of it once this is written (None: nothing)
+    let mut due: BTreeMap<u64, Option<String>> = BTreeMap::new();
+    loop {
+        let op = if due.is_empty() && db.is_some() { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { rx.recv_timeout(Duration::from_secs(1)) };
+        if matches!(op, Err(RecvTimeoutError::Disconnected)) {
+            return;
         }
-        let Ok(tx) = db.transaction() else { continue };
-        for op in ops {
+        for op in op.into_iter().chain(rx.try_iter().take(5_000)) {
             match op {
-                StoreOp::Put(b) => {
-                    if let Ok(j) = serde_json::to_string(&b) {
-                        let _ = tx.execute("INSERT OR REPLACE INTO outbox(seq, batch) VALUES(?1, ?2)", rusqlite::params![b.seq as i64, j]);
-                    }
-                }
-                StoreOp::Del(seqs) => {
-                    for s in seqs {
-                        let _ = tx.execute("DELETE FROM outbox WHERE seq=?1", [s as i64]);
-                    }
-                }
+                StoreOp::Put(b) => drop(serde_json::to_string(&b).map(|j| due.insert(b.seq, Some(j)))),
+                StoreOp::Del(seqs) => due.extend(seqs.into_iter().map(|s| (s, None))),
             }
         }
-        let _ = tx.commit();
+        if db.is_none() {
+            // (what is in it is in `due` too)
+            db = open_outbox(&dir, &mut problems.lock().unwrap()).0.ok();
+        }
+        // (why it cannot be opened was said)
+        let Some(db) = db.as_mut() else { continue };
+        let said = write_outbox(db, &due).err().map(|e| e.to_string());
+        if said.is_none() {
+            due.clear();
+        }
+        let mut unsaved = unsaved.lock().unwrap();
+        match (&said, unsaved.is_some()) {
+            (Some(e), false) => eprintln!("state edge: the outbox cannot be written to disk ({e}); its steps are kept in memory, and written once it can"),
+            (None, true) => eprintln!("state edge: the outbox is on disk again"),
+            _ => {}
+        }
+        *unsaved = said;
     }
+}
+
+fn write_outbox(db: &mut rusqlite::Connection, due: &BTreeMap<u64, Option<String>>) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    for (seq, batch) in due {
+        match batch {
+            Some(j) => tx.execute("INSERT OR REPLACE INTO outbox(seq, batch) VALUES(?1, ?2)", rusqlite::params![*seq as i64, j])?,
+            None => tx.execute("DELETE FROM outbox WHERE seq=?1", [*seq as i64])?,
+        };
+    }
+    tx.commit()
+}
+
+/// The outbox in `dir` and the batches in it, oldest first; those also when it cannot be written to.
+/// From a damaged one the batches that can be read go into a new one, and `problems` says so.
+fn open_outbox(dir: &std::path::Path, problems: &mut Vec<String>) -> (Result<rusqlite::Connection, String>, Vec<String>) {
+    const TABLE: &str = "CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY, batch TEXT NOT NULL);";
+    let open = || -> rusqlite::Result<rusqlite::Connection> {
+        let db = rusqlite::Connection::open(dir.join("outbox.db"))?;
+        db.execute_batch(&format!("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; {TABLE}"))?;
+        Ok(db)
+    };
+    if let Err(e) = crate::store::finish_replace(dir, "outbox.db") {
+        return (Err(e), vec![]);
+    }
+    // (until something in it is damaged)
+    let read = |db: &rusqlite::Connection, order: &str, left: &mut BTreeMap<i64, String>| -> rusqlite::Result<()> {
+        let mut st = db.prepare(&format!("SELECT seq, batch FROM outbox ORDER BY seq {order}"))?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            // (text that is none any more: one batch, not the file; whoever reads it says so)
+            if let Ok(seq) = r.get(0) {
+                left.insert(seq, r.get(1).unwrap_or_default());
+            }
+        }
+        Ok(())
+    };
+    let mut left = BTreeMap::new();
+    let why = match open().and_then(|db| read(&db, "ASC", &mut left).inspect_err(|_| drop(read(&db, "DESC", &mut left))).map(|_| db)) {
+        Ok(db) => return (Ok(db), left.into_values().collect()),
+        Err(e) => e.to_string(),
+    };
+    if !crate::store::damaged(&why) {
+        return (Err(why), left.into_values().collect());
+    }
+    left.retain(|_, j| !j.is_empty());
+    // (the damaged one goes only when what was read is on disk again)
+    let copy = || -> rusqlite::Result<()> {
+        let mut db = rusqlite::Connection::open(crate::store::beside(dir, "outbox.db"))?;
+        db.execute_batch(TABLE)?;
+        write_outbox(&mut db, &left.iter().map(|(seq, j)| (*seq as u64, Some(j.clone()))).collect())
+    };
+    let replaced = copy().map_err(|e| e.to_string()).and_then(|_| crate::store::replace(dir, "outbox.db"));
+    let aside = match replaced {
+        Ok(aside) => aside,
+        Err(e) => {
+            crate::store::beside(dir, "outbox.db");
+            return (Err(format!("outbox.db is damaged, and a new one cannot be written: {e}")), left.into_values().collect());
+        }
+    };
+    problems.push(format!("outbox.db, the steps that wait for the team's server, was damaged ({why}): {} could be read and will be sent, others may be missing in the team's log. The damaged file is kept as {aside} in {}", crate::replies::plural(left.len(), "step"), dir.display()));
+    (open().map_err(|e| e.to_string()), left.into_values().collect())
 }
 
 /// The wait between two tries, longer each time.
@@ -161,6 +240,10 @@ pub struct Follower {
     /// the outbox on disk (SQLite in the edge's data dir): written by its own thread, so hooks
     /// never wait on disk; a batch leaves it only once the cloud has acknowledged it
     store: Mutex<Option<std::sync::mpsc::Sender<StoreOp>>>,
+    /// why the outbox is not on disk now, if it isn't
+    unsaved: Arc<Mutex<Option<String>>>,
+    /// what was wrong with the outbox when this daemon opened it
+    problems: Arc<Mutex<Vec<String>>>,
     cv: Condvar,
     next_seq: AtomicU64,
     pending_index: Mutex<Vec<IndexDelta>>,
@@ -184,8 +267,10 @@ pub struct Follower {
     started: Ms,
     /// which start of the cloud answered last (0: none yet)
     boot: AtomicI64,
-    /// wake-ups up to this event have been seen to
-    woke: AtomicU64,
+    /// wake-ups up to this event have been seen to; one is new when its number or its time is
+    woke: Mutex<Place>,
+    /// how far the replica is, for the steps queued now
+    place: Mutex<Option<Place>>,
     /// the cloud's last answer was that this machine's token doesn't work
     token_refused: AtomicBool,
 }
@@ -202,6 +287,8 @@ impl Follower {
             cv: Condvar::new(),
             next_seq: AtomicU64::new(now_ms() as u64 * 1000),
             store: Mutex::new(None),
+            unsaved: Default::default(),
+            problems: Default::default(),
             pending_index: Mutex::new(Vec::new()),
             pending_git: Mutex::new(HashMap::new()),
             announce: Mutex::new(VecDeque::new()),
@@ -217,7 +304,8 @@ impl Follower {
             heard: AtomicI64::new(0),
             started: now_ms(),
             boot: AtomicI64::new(0),
-            woke: AtomicU64::new(0),
+            woke: Default::default(),
+            place: Default::default(),
             token_refused: AtomicBool::new(false),
         })
     }
@@ -379,7 +467,7 @@ impl Follower {
                 }
             }
         }
-        let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: actor.to_string(), idem, bodies, index, git, at: now, late_ms: 0 };
+        let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: actor.to_string(), idem, bodies, index, git, at: now, late_ms: 0, knows: *self.place.lock().unwrap() };
         let store = self.store.lock().unwrap().clone();
         if let Some(tx) = &store {
             let _ = tx.send(StoreOp::Put(batch.clone()));
@@ -404,18 +492,25 @@ impl Follower {
     /// Keep the outbox on disk under `dir`: load what an earlier run left unsent (it goes first),
     /// and from now on write every batch there until the cloud acknowledges it.
     pub fn attach_store(&self, dir: &std::path::Path) -> Result<usize, String> {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let db = rusqlite::Connection::open(dir.join("outbox.db")).map_err(|e| e.to_string())?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY, batch TEXT NOT NULL);").map_err(|e| e.to_string())?;
-        let left: Vec<Batch> = {
-            let mut st = db.prepare("SELECT batch FROM outbox ORDER BY seq").map_err(|e| e.to_string())?;
-            let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
-            rows.filter_map(|r| r.ok()).filter_map(|j| serde_json::from_str(&j).ok()).collect()
-        };
+        // (opening it says when there is no such folder)
+        let _ = std::fs::create_dir_all(dir);
+        let (db, found) = open_outbox(dir, &mut self.problems.lock().unwrap());
+        *self.unsaved.lock().unwrap() = db.as_ref().err().cloned();
+        let mut left: Vec<Batch> = found.iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
         let n = left.len();
+        if n < found.len() {
+            self.problems.lock().unwrap().push(format!("{} that waited for the team's server cannot be read by this State, so the team does not get them. They stay in outbox.db in {}: a State that can read them (a newer one, after a downgrade) sends them", crate::replies::plural(found.len() - n, "step"), dir.display()));
+        }
+        // sessions are introduced (`introduce`) before their work, whenever that was queued
+        left.sort_by_key(|b| !(b.knows.is_none() && !b.bodies.is_empty() && b.bodies.iter().all(|x| matches!(x, Body::AgentSeen { .. }))));
         if let Some(top) = left.iter().map(|b| b.seq).max() {
             // batch numbers are idempotency keys on the cloud: never reuse one
             self.next_seq.fetch_max(top + 1, Relaxed);
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<StoreOp>();
+        if db.is_err() {
+            // (there is no telling what of it is on disk)
+            left.iter().for_each(|b| drop(tx.send(StoreOp::Put(b.clone()))));
         }
         {
             let mut q = self.out.lock().unwrap();
@@ -423,11 +518,15 @@ impl Follower {
                 q.push_front(b);
             }
         }
-        let (tx, rx) = std::sync::mpsc::channel::<StoreOp>();
-        std::thread::Builder::new().name("edge-outbox".into()).spawn(move || outbox_writer(db, rx)).map_err(|e| e.to_string())?;
+        let (db, failed) = match db {
+            Ok(db) => (Some(db), None),
+            Err(e) => (None, Some(e)),
+        };
+        let (dir, unsaved, problems) = (dir.to_path_buf(), self.unsaved.clone(), self.problems.clone());
+        std::thread::Builder::new().name("edge-outbox".into()).spawn(move || outbox_writer(dir, db, rx, unsaved, problems)).map_err(|e| e.to_string())?;
         *self.store.lock().unwrap() = Some(tx);
         self.cv.notify_one();
-        Ok(n)
+        failed.map_or(Ok(n), Err)
     }
 
     /// Wait until the cloud has everything queued so far, `wait` at most: a call that follows on what
@@ -437,6 +536,19 @@ impl Follower {
         while self.out.lock().unwrap().front().map(|b| b.seq < top).unwrap_or(false) && std::time::Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// What is lost or in danger of the steps that wait (`Engine::problems`).
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = self.problems.lock().unwrap().clone();
+        if let Some(why) = self.unsaved.lock().unwrap().as_ref() {
+            out.push(format!("the steps that wait for the team's server ({} now) cannot be written to disk ({why}): they are kept in memory, and a restart of State before they are sent loses them. If the disk is full, make room; State goes on by itself", self.queued()));
+        }
+        let dropped = self.dropped.load(Relaxed);
+        if dropped > 0 {
+            out.push(format!("{} for the team's server had to be dropped since State started: more waited than fit, or the server could not take them", crate::replies::plural(dropped as usize, "step")));
+        }
+        out
     }
 
     pub fn queued(&self) -> usize {
@@ -539,6 +651,11 @@ impl Follower {
                     self.dropped.fetch_add(1, Relaxed);
                     self.leave_outbox(&batches);
                 }
+                // it came back from its backup: the downlink takes its snapshot meanwhile
+                Err(e) if e.starts_with("409: ") => {
+                    self.drop_old_ids();
+                    pause.sleep();
+                }
                 Err(e) => {
                     if self.connected.swap(false, Relaxed) {
                         eprintln!("state edge: cloud unreachable ({e}); queueing locally");
@@ -573,6 +690,38 @@ impl Follower {
         }
     }
 
+    /// The steps that wait were made under another log than the cloud has now. The events about an
+    /// id of that log go: a message is told again, a lock renewed again. The work itself stays.
+    fn drop_old_ids(&self) {
+        let now = *self.place.lock().unwrap();
+        let store = self.store.lock().unwrap().clone();
+        for b in self.out.lock().unwrap().iter_mut().filter(|b| b.knows != now) {
+            b.bodies.retain(|x| !names_an_id(x));
+            b.knows = now;
+            if let Some(tx) = &store {
+                let _ = tx.send(StoreOp::Put(b.clone()));
+            }
+        }
+    }
+
+    /// The sessions of this machine that the replica knows and the cloud, which came back from its
+    /// backup, does not: they are introduced before what waits, or it would not take their work.
+    fn introduce(&self, engine: &Engine, theirs: &State) {
+        let bodies: Vec<Body> = engine.read(|s| {
+            let unknown = s.agents.values().filter(|a| a.status != "ended" && engine.here(&a.cwd) && !theirs.agents.contains_key(&a.id)).cloned();
+            unknown.map(|a| Body::AgentSeen { agent: a.id, kind: a.kind, name: a.name, session: a.session, cwd: a.cwd, repo: a.repo, worktree: a.worktree, branch: a.branch }).collect()
+        });
+        if bodies.is_empty() {
+            return;
+        }
+        let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: "git".into(), idem: None, bodies, index: vec![], git: vec![], at: now_ms(), late_ms: 0, knows: None };
+        if let Some(tx) = self.store.lock().unwrap().as_ref() {
+            let _ = tx.send(StoreOp::Put(batch.clone()));
+        }
+        self.out.lock().unwrap().push_front(batch);
+        self.cv.notify_one();
+    }
+
     /// What the cloud said to a push it took.
     fn pushed(&self, engine: &Engine, said: &Value) {
         if let Some(k) = said["refused"].as_u64().filter(|k| *k > 0) {
@@ -593,34 +742,52 @@ impl Follower {
 
     /// Downlink: keep the replica current (snapshot once, then every event after it).
     pub fn downlink(self: Arc<Self>, engine: Arc<Engine>, rt: tokio::runtime::Handle) {
+        let mut another = false;
         loop {
             let mut said = false;
-            while let Err(e) = self.start_over(&engine) {
-                // once, not every 2 s for a night without the server
-                if !said {
-                    eprintln!("state edge: waiting for the cloud ({e})");
-                    said = true;
+            let boot = loop {
+                match self.start_over(&engine, another) {
+                    Ok(boot) => break boot,
+                    // once, not every 2 s for a night without the server
+                    Err(e) if !said => {
+                        eprintln!("state edge: waiting for the cloud ({e})");
+                        said = true;
+                    }
+                    Err(_) => {}
                 }
                 std::thread::sleep(Duration::from_secs(2));
-            }
+            };
             self.missed_wakes(&engine, &rt);
-            self.follow(&engine, &rt);
+            another = self.follow(&engine, &rt, boot);
         }
     }
 
-    /// Take the cloud's snapshot for the replica.
-    fn start_over(&self, engine: &Engine) -> Result<(), String> {
+    /// Take the cloud's snapshot for the replica; `another`: of another log than it had. Returns
+    /// which start of the cloud it is from.
+    fn start_over(&self, engine: &Engine, another: bool) -> Result<Option<i64>, String> {
         let v = self.rpc("log.snapshot", json!({}), Duration::from_secs(60))?;
         let state: State = serde_json::from_value(v["state"].clone()).map_err(|e| format!("this State cannot read its snapshot: {e}"))?;
+        self.introduce(engine, &state);
         // a lock table State's proved steps could not have built is not taken: the replica then
         // folds the cloud's log from its start
         engine.replace_state(state.loaded(now_ms()).unwrap_or_else(|| {
             eprintln!("state edge: the cloud's snapshot holds a lock table State's steps could not have built; following its log from the start");
             State::default()
         }));
+        self.follows(engine);
+        if another {
+            self.drop_old_ids();
+            self.delivered.lock().unwrap().clear();
+            engine.forget_places();
+        }
         self.answered(engine, &v);
         engine.snapshot_now();
-        Ok(())
+        Ok(v["boot"].as_i64())
+    }
+
+    /// Steps queued from now on are made under the replica as it is.
+    pub fn follows(&self, engine: &Engine) {
+        *self.place.lock().unwrap() = engine.read(State::place);
     }
 
     /// The link is up; leases run by the server's clock, whatever this machine's says. One that was
@@ -665,8 +832,12 @@ impl Follower {
     fn run_wakes(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, events: &[Event]) {
         let prefix = crate::identities::machine(&self.name);
         for (i, ev) in events.iter().enumerate() {
-            if self.woke.fetch_max(ev.seq, Relaxed) >= ev.seq {
-                continue;
+            {
+                let mut woke = self.woke.lock().unwrap();
+                if ev.seq <= woke.seq && ev.ts <= woke.ts {
+                    continue;
+                }
+                *woke = Place { seq: ev.seq.max(woke.seq), ts: ev.ts.max(woke.ts) };
             }
             for (agent, text, by) in wakes_to_start(engine, &prefix, std::slice::from_ref(ev)) {
                 // this machine answered it before it restarted
@@ -690,9 +861,9 @@ impl Follower {
     }
 
     /// Fold the cloud's events into the replica until something does not line up (a gap, a
-    /// cloud restart, an event this version cannot read); then the caller starts over.
-    fn follow(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
-        let mut boot: Option<i64> = None;
+    /// cloud restart, an event this version cannot read); then the caller starts over. Returns
+    /// whether the cloud has another log now.
+    fn follow(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, mut boot: Option<i64>) -> bool {
         let (mut saved, mut saved_at) = (engine.version(), now_ms());
         loop {
             // the copy a restart without the cloud works from: pauses, freezes and locks still hold
@@ -700,25 +871,32 @@ impl Follower {
                 engine.snapshot_now();
                 (saved, saved_at) = (engine.version(), now_ms());
             }
-            let since = engine.version();
-            let Ok(v) = self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000}), Duration::from_secs(35)) else {
+            let (since, ts) = engine.read(|s| (s.version, s.place().map(|p| p.ts)));
+            let Ok(v) = self.rpc("state.wait", json!({"since": since, "ts": ts, "timeout_s": 25, "events": true, "limit": 5000}), Duration::from_secs(35)) else {
                 std::thread::sleep(Duration::from_secs(2));
                 self.greet(engine);
                 continue;
             };
             self.answered(engine, &v);
-            let raw = v["events"].as_array().cloned().unwrap_or_default();
-            let events: Vec<Event> = raw.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
             let cloud_boot = v["boot"].as_i64();
             let restarted = boot.is_some() && cloud_boot.is_some() && boot != cloud_boot;
             boot = cloud_boot.or(boot);
+            // (a server from before it could say so: a log that ends before what this machine has
+            // is another)
+            if v["other_log"] == json!(true) || restarted && v["version"].as_u64().is_some_and(|n| n < since) {
+                eprintln!("state edge: {} came back with an older log (restored from a backup?): what the team did after that is gone there; following it from a fresh snapshot, and sending what waits here", self.upstream);
+                return true;
+            }
+            let raw = v["events"].as_array().cloned().unwrap_or_default();
+            let events: Vec<Event> = raw.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
             let gap = events.len() != raw.len() || events.windows(2).any(|w| w[1].seq != w[0].seq + 1) || events.first().map(|e| e.seq != since + 1).unwrap_or(false);
             if restarted || gap {
                 eprintln!("state edge: replica out of line with the cloud ({}); taking a fresh snapshot", if gap { "gap" } else { "cloud restarted" });
-                return;
+                return false;
             }
             self.run_wakes(engine, rt, &events);
             engine.apply_remote(events);
+            self.follows(engine);
             self.retire_overlays(engine);
             if engine.version() == since {
                 self.greet(engine);

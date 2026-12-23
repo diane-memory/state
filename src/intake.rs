@@ -11,6 +11,9 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 
+/// The refusal of a push from an edge that followed another log than this one (spec EDGE-10).
+pub const ANOTHER_LOG: &str = "this server's log is not the one these steps were made under (it was restored from a backup): take a snapshot, then send them again without the ids of the other log";
+
 /// An edge speaks only for its machine: agents whose working directory is on it, worktrees
 /// under its prefix. `fresh` holds agents this push itself introduces.
 fn speaks_for(engine: &Engine, prefix: &str, fresh: &HashSet<String>, agent: &str) -> bool {
@@ -103,6 +106,13 @@ fn read_batch(v: &Value, refused: &mut usize) -> Option<Batch> {
 /// sees new dependencies), then their events. Each batch is idempotent by (edge, batch seq).
 pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
     let batches = body["batches"].as_array().ok_or(format!("{UNREADABLE}: a list is needed"))?;
+    // what it knew was of another log: the ids it names are other things here, and this log may lack
+    // the very sessions that did the work
+    let mut knew: Vec<Place> = batches.iter().filter_map(|b| serde::Deserialize::deserialize(&b["knows"]).ok()).collect();
+    knew.dedup();
+    if !knew.into_iter().all(|p| engine.holds(p)) {
+        return Err(ANOTHER_LOG.into());
+    }
     let prefix = crate::identities::machine(edge);
     // worktrees whose index this server lacks: the edge sends it again
     let mut need_index: HashSet<String> = HashSet::new();
