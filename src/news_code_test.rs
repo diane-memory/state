@@ -297,8 +297,14 @@ fn a_go_route_is_served_below_its_group() {
 #[test]
 fn another_method_of_a_path_is_another_route() {
     let api = |more: &str| format!("app.get('/api/users', (req, res) => res.json([]));\n{more}");
-    let told = news("method", &[("src/api.ts", &api("app.delete('/api/users', (req, res) => res.json(1));\n")), ("web/page.ts", "axios.get('/api/users');\n")], "web/page.ts", &[("src/api.ts", &api(""))]);
-    assert!(told.is_empty(), "{told:?}");
+    let told = |name: &str, call: &str| news(name, &[("src/api.ts", &api("app.delete('/api/users', (req, res) => res.json(1));\n")), ("web/page.ts", &format!("{call};\n"))], "web/page.ts", &[("src/api.ts", &api(""))]).len();
+    for (i, call) in ["axios.get('/api/users')", "fetch('/api/users')", "fetch('/api/users', { method: 'GET', signal })", "axios.get('/api/users'); axios.delete('/api/orders')"].iter().enumerate() {
+        assert_eq!(told(&format!("method-{i}"), call), 0, "{call}");
+    }
+    // the last two: State cannot tell
+    for (i, call) in ["axios.delete('/api/users')", "fetch('/api/users', { method: 'DELETE' })", "fetch('/api/users'); fetch('/api/users', { method })", "fetch('/api/users', options)"].iter().enumerate() {
+        assert_eq!(told(&format!("method-of-{i}"), call), 1, "{call}");
+    }
 }
 
 /// `z.infer<typeof UserSchema>` is how the type is written there.

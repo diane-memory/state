@@ -365,7 +365,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
         let changed = contract_changed(engine, info, &res, &before, new.as_deref());
         if let Some(agent) = agent {
             // (an edit that brings no new word begins to use nothing)
-            let same_words = indexed.as_ref().zip(new.as_ref()).is_some_and(|(o, n)| o.hash != n.hash && (&o.names, &o.uses, &o.api_used) == (&n.names, &n.uses, &n.api_used));
+            let same_words = indexed.as_ref().zip(new.as_ref()).is_some_and(|(o, n)| o.hash != n.hash && (&o.names, &o.uses, &o.api_used, &o.api_methods) == (&n.names, &n.uses, &n.api_used, &n.api_methods));
             if new.is_some() && logged.is_some() && !changed && said_already(engine, agent, &res, same_words) {
                 engine.metrics.coalesced.fetch_add(1, Relaxed);
             } else {
@@ -629,7 +629,7 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
         let reached = |n: &str| if source.ends_with(".rs") { text.contains(&format!("{module}::{n}")) } else { has.contains(&format!(".{n}")) };
         asks.retain(|a| !matches!(&a.what, What::Drop(n) if !n.starts_with('/') && !(a.exports && idx.takes(changed, f, n) == Some(true)) && !reached(n) && !(!a.exports && has.contains(&format!(".{n}")))));
     }
-    let uses = Uses { has: &|n| if file.is_none() && n.starts_with('/') { text.contains(n) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, takes: &|n| idx.takes(changed, file.as_ref()?, n), imports };
+    let uses = Uses { has: &|n| if let Some(path) = n.find('/').filter(|_| file.is_none()) { text.contains(&n[path..]) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, takes: &|n| idx.takes(changed, file.as_ref()?, n), imports };
     Some(match check(&asks, &text, &uses) {
         (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
         (v, _) if v != "ok" && !linked && mine.is_some() => ("ok".into(), "it no longer uses that file".into()),

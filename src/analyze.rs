@@ -58,6 +58,9 @@ pub struct FileInfo {
     /// repo-relative paths this file imports
     pub imports: BTreeSet<String>,
     pub api_used: BTreeSet<String>,
+    /// of a path among them, the methods it is called with; none where the code does not say of each call
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub api_methods: BTreeMap<String, BTreeSet<String>>,
     pub api_provided: BTreeSet<String>,
     /// the text did not parse as a whole, so exports may be missing here
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -242,15 +245,15 @@ fn from_syntax(at: Importer, content: &str, fx: Facts) -> FileInfo {
     let mut contract = fx.exports;
     // (a router of this file at no other path is as good as its routes)
     contract.extend(fx.mounts.iter().filter(|m| m.import.is_none() && norm_api(&m.prefix).is_some()).map(|m| mounted(m, &m.name, at.rel)));
-    let mut calls = fx.api_used;
+    let mut calls: Vec<(String, String)> = fx.api_method.into_iter().zip(fx.api_used).collect();
     for (n, i) in fx.imports.into_iter().enumerate() {
         let mounts: Vec<&Mount> = fx.mounts.iter().filter(|m| m.import == Some(n)).collect();
         match &i.from {
             Module::Js(spec) => {
                 let found = at.js(spec);
-                for (_, client, path) in fx.api_through.iter().filter(|(of, ..)| *of == n) {
+                for (_, client, method, path) in fx.api_through.iter().filter(|(of, ..)| *of == n) {
                     let base = found.as_ref().and_then(|p| at.cfg?.base_url(p, client)).unwrap_or_default();
-                    calls.push(join_route(&base, path));
+                    calls.push((method.clone(), join_route(&base, path)));
                 }
                 let Some(p) = found else {
                     info.missing.extend(spec.contains('/').then(|| module_name(spec).to_string()));
@@ -288,7 +291,11 @@ fn from_syntax(at: Importer, content: &str, fx: Facts) -> FileInfo {
         contract.extend(methods.iter().map(|m| format!("route {m} {p}")));
         info.api_provided.insert(p);
     }
-    info.api_used.extend(calls.iter().filter_map(|u| norm_api(u)).filter(|p| !info.api_provided.contains(p)));
+    for (method, path) in calls.iter().filter_map(|(m, u)| Some((m, norm_api(u)?))).filter(|(_, p)| !info.api_provided.contains(p)) {
+        info.api_methods.entry(path.clone()).or_default().insert(method.clone());
+        info.api_used.insert(path);
+    }
+    info.api_methods.retain(|_, m| !m.contains(""));
     info.surface(at.rel, contract, &format!("{CONTRACT_SCHEME}:"))
 }
 

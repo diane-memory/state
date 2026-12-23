@@ -64,15 +64,21 @@ fn go_values(declaration: Node, kw: &str, b: &[u8], f: &mut Facts) {
     });
 }
 
+/// The method that argument `idx` of a call names: `"PUT"`, `http.MethodPut`; empty when it cannot be told.
+fn go_method(call: Node, b: &[u8], idx: usize) -> String {
+    let named = || text(named(field(call, "arguments")?).into_iter().nth(idx)?, b).strip_prefix("http.Method").map(String::from);
+    arg_string(call, b, idx).or_else(named).unwrap_or_default()
+}
+
 /// A request (`http.Get`), or a route (`r.GET("/x", h)`, `mux.HandleFunc("POST /x", h)`).
 fn go_call(n: Node, b: &[u8], f: &mut Facts) {
     let Some(func) = field(n, "function").filter(|x| x.kind() == "selector_expression") else { return };
     let (obj, name) = (field(func, "operand").map(|x| text(x, b)).unwrap_or(""), field(func, "field").map(|x| text(x, b)).unwrap_or(""));
     let client = obj == "http" || obj.to_ascii_lowercase().ends_with("client");
     match name {
-        "Get" | "Post" | "Head" | "PostForm" if client => f.api_used.extend(arg_string(n, b, 0)),
-        "NewRequest" if obj == "http" => f.api_used.extend(arg_string(n, b, 1)),
-        "NewRequestWithContext" if obj == "http" => f.api_used.extend(arg_string(n, b, 2)),
+        "Get" | "Post" | "Head" | "PostForm" if client => f.called(name.trim_end_matches("Form"), arg_string(n, b, 0)),
+        "NewRequest" if obj == "http" => f.called(&go_method(n, b, 0), arg_string(n, b, 1)),
+        "NewRequestWithContext" if obj == "http" => f.called(&go_method(n, b, 1), arg_string(n, b, 2)),
         "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "Get" | "Post" | "Put" | "Patch" | "Delete" | "HandleFunc" | "Handle" | "Any" => {
             let Some(p) = arg_string(n, b, 0) else { return };
             // Go 1.22 patterns: "POST /users/{id}"

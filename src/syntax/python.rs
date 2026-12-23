@@ -118,8 +118,8 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
         let (Some(object), Some(method)) = (field(func, "object"), field(func, "attribute")) else { continue };
         match text(method, b) {
             "include_router" | "register_blueprint" => py_mount(n, b, &module, f),
-            "get" | "post" | "put" | "patch" | "delete" | "head" if is_client(text(object, b)) => f.api_used.extend(arg_string(n, b, 0)),
-            "request" if is_client(text(object, b)) => f.api_used.extend(arg_string(n, b, 1)),
+            m @ ("get" | "post" | "put" | "patch" | "delete" | "head") if is_client(text(object, b)) => f.called(m, arg_string(n, b, 0)),
+            "request" if is_client(text(object, b)) => f.called(&arg_string(n, b, 0).unwrap_or_default(), arg_string(n, b, 1)),
             _ => {}
         }
     }

@@ -483,6 +483,17 @@ fn js_mount(n: Node, at: &Scope, f: &mut Facts) {
     }
 }
 
+/// The method of `fetch('/x', { method: 'POST' })`: GET without a second argument or without that key,
+/// empty when it cannot be told.
+fn js_method(call: Node, b: &[u8]) -> String {
+    let Some(options) = field(call, "arguments").and_then(|a| named(a).into_iter().filter(|x| !is_comment(x.kind())).nth(1)) else { return "GET".into() };
+    if options.kind() != "object" || named(options).iter().any(|p| p.kind() == "spread_element" || text(*p, b) == "method") {
+        return String::new();
+    }
+    let method = named(options).into_iter().find(|p| field(*p, "key").is_some_and(|k| text(k, b).trim_matches(['"', '\'']) == "method"));
+    method.map_or(Some("GET".into()), |p| string_value(field(p, "value")?, b)).unwrap_or_default()
+}
+
 fn js_call(n: Node, at: &Scope, f: &mut Facts) {
     let b = at.b;
     let Some(func) = field(n, "function") else { return };
@@ -490,9 +501,7 @@ fn js_call(n: Node, at: &Scope, f: &mut Facts) {
         "identifier" | "import" => {
             let name = text(func, b);
             if name == "fetch" || name == "$fetch" || name == "ofetch" || name == "useFetch" {
-                if let Some(s) = arg_string(n, b, 0) {
-                    f.api_used.push(s);
-                }
+                f.called(&js_method(n, b), arg_string(n, b, 0));
             }
         }
         "member_expression" => {
@@ -513,9 +522,9 @@ fn js_call(n: Node, at: &Scope, f: &mut Facts) {
             let router = makes_router(&obj_name, at);
             if !router && (CLIENTS.contains(&last) || last.ends_with("Client") || last.ends_with("client") || path.contains("://")) {
                 match (at.locals.get(&obj_name), at.decls.get(&obj_name).and_then(|d| client_base(text(*d, b)))) {
-                    _ if path.contains("://") => f.api_used.push(path),
-                    (Some((i, there)), _) => f.api_through.push((*i, there.clone(), path)),
-                    (_, base) => f.api_used.push(join_route(&base.unwrap_or_default(), &path)),
+                    _ if path.contains("://") => f.called(&method, Some(path)),
+                    (Some((i, there)), _) => f.api_through.push((*i, there.clone(), method.to_uppercase(), path)),
+                    (_, base) => f.called(&method, Some(join_route(&base.unwrap_or_default(), &path))),
                 }
             } else if path.starts_with('/') && (router || is_router(last)) {
                 let method = if method == "all" { "ANY".into() } else { method.to_uppercase() };

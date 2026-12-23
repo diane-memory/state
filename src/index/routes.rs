@@ -137,15 +137,18 @@ impl Index {
         let types = self.spoken(res, calls);
         let hidden = now.iter().any(|l| withheld(l));
         asks.into_iter().filter(|a| match a.users.first() {
-            Some(p) if p.starts_with('/') => calls(p),
+            Some(p) if p.starts_with('/') => self.calls(file, res, &a.route()),
             Some(u) if !withheld(u) => crate::contracts::of_route(a, &types.takes, &types.gives, now, has),
             _ => hidden,
         }).collect()
     }
 
-    /// Whether `file` calls the route `p` of `res`.
+    /// Whether `file` calls the route `p` of `res`, as far as its code says with that method: `/api/users`,
+    /// `DELETE /api/users`.
     pub fn calls(&self, file: &FileInfo, res: &str, p: &str) -> bool {
         let at = self.mounted_at(res);
-        file.api_used.iter().any(|api| self.serves(res, &at, p, api))
+        let (method, p) = p.split_once(' ').filter(|_| !p.starts_with('/')).unwrap_or(("", p));
+        let so = |api: &&String| method.is_empty() || file.api_methods.get(*api).is_none_or(|m| m.contains(method));
+        file.api_used.iter().filter(so).any(|api| self.serves(res, &at, p, api))
     }
 }

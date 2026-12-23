@@ -408,6 +408,8 @@ pub struct Ask {
     pub exports: bool,
     /// the type it is about: the changed one, or whose member changed
     pub of: Option<String>,
+    /// of a route whose path is still served: the method it is about, if there is one
+    pub method: Option<String>,
     /// what else shows in the text of who has something to do
     pub record: Option<Record>,
 }
@@ -428,12 +430,18 @@ pub struct Record {
 impl Ask {
     /// Something asked of whoever has one of these names, wherever from.
     fn of(users: Vec<String>, what: What) -> Ask {
-        Ask { users, what, exports: false, of: None, record: None }
+        Ask { users, what, exports: false, of: None, method: None, record: None }
     }
 
     /// No longer to use this export.
     fn dropped(export: &str) -> Ask {
-        Ask { users: vec![export.to_string()], what: What::Drop(export.to_string()), exports: true, of: None, record: None }
+        Ask { exports: true, ..Ask::of(vec![export.to_string()], What::Drop(export.to_string())) }
+    }
+
+    /// The route it is about, for `Uses::has`: `/api/users`, or `DELETE /api/users`.
+    pub fn route(&self) -> String {
+        let path = self.users.first().map(String::as_str).unwrap_or("");
+        self.method.as_ref().map(|m| format!("{m} {path}")).unwrap_or(path.to_string())
     }
 
     /// The path (`mount`) of a router that is not mounted there any more.
@@ -537,6 +545,12 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
     }
 }
 
+/// The method of the route a surface line is about, unless it serves every one of them.
+fn route_method(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("route ").or_else(|| line.strip_prefix("answer "))?;
+    rest.split(' ').next().filter(|m| !matches!(*m, "ANY" | "*" | "MOUNT"))
+}
+
 /// The path of a route a surface line is about: `route GET /api/users/*`, `answer GET /x: …`.
 pub fn route_path(line: &str) -> Option<&str> {
     let rest = line.strip_prefix("route ").map(|l| l.split_once(' ')).or_else(|| line.strip_prefix("answer ").map(|l| l.split_once(' ')))??.1;
@@ -625,9 +639,17 @@ impl Change<'_> {
 /// took.
 pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     let mut out: Vec<Ask> = Vec::new();
-    for p in removed.iter().filter_map(|l| route_path(l)) {
-        let there = now.iter().chain(added).any(|a| route_path(a) == Some(p));
-        out.push(Ask::of(vec![p.to_string()], if there { What::Fit } else { What::Drop(p.to_string()) }));
+    for (l, p) in removed.iter().filter_map(|l| Some((l, route_path(l)?))) {
+        // (who calls the path with another method is not concerned, and who calls it with this one
+        // neither when every method is served now)
+        let there = || now.iter().chain(added).filter(|a| route_path(a) == Some(p));
+        let method = route_method(l).map(String::from);
+        let any = || there().any(|a| a.starts_with("route ANY "));
+        out.extend(match there().next() {
+            None => Some(Ask::of(vec![p.to_string()], What::Drop(p.to_string()))),
+            Some(_) if method.is_some() && l.starts_with("route ") && any() => None,
+            Some(_) => Some(Ask { method, ..Ask::of(vec![p.to_string()], What::Fit) }),
+        });
     }
     let c = Change { gone: lines(removed), new: lines(added), all: lines(now) };
     // each says which type it is about, the one declared in the line or whose member that is
@@ -720,7 +742,7 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
 
 /// How a file that depends on the changed one uses it.
 pub struct Uses<'a> {
-    /// whether it has a name (see `names`), or calls a path (`/api/users`)
+    /// whether it has a name (see `names`), or calls a path (`/api/users`, `DELETE /api/users`)
     pub has: &'a dyn Fn(&str) -> bool,
     /// whether it imports this export of the changed file; None when its imports do not say
     pub takes: &'a dyn Fn(&str) -> Option<bool>,
@@ -737,6 +759,9 @@ impl Uses<'_> {
     /// Whether it uses the name `n` of what `a` is about, maybe in the way `n` says (`User{`): a word
     /// of its text that it imports from another file, or never imported, is no export of the changed one.
     fn uses_of(&self, a: &Ask, n: &str) -> bool {
+        if n.starts_with('/') {
+            return self.uses(&a.route());
+        }
         let name = n.trim_start_matches("impl ").trim_end_matches(|c| !word(c));
         let export = a.exports || a.record.as_ref().is_some_and(|r| r.exports.iter().any(|e| e == name));
         match export.then(|| (self.takes)(name)).flatten() {

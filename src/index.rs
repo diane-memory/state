@@ -424,12 +424,12 @@ impl Index {
     }
 
     /// Whether a text that `has` names uses the name `n` of `res`, maybe under the one a file that
-    /// hands it on gives it (`export { load as get } from './user'`), or calls the route `n`. `n` as
+    /// hands it on gives it (`export { load as get } from './user'`), or calls the route `n` (`calls`). `n` as
     /// `contracts::names` writes it: `load`, `load(`, `User{`, `impl User`. A name that `file`, the
     /// text's own, imports from elsewhere is not that of `res`, unless the text reaches into something
     /// for it.
     pub fn uses_name(&self, res: &str, file: Option<&FileInfo>, n: &str, has: &dyn Fn(&str) -> bool) -> bool {
-        if n.starts_with('/') {
+        if n.starts_with('/') || n.contains(" /") {
             return file.is_some_and(|f| self.calls(f, res, n));
         }
         let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';

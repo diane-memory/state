@@ -33,8 +33,10 @@ pub struct Facts {
     pub speaks: Vec<(String, Speaks)>,
     /// raw URLs or paths this file calls
     pub api_used: Vec<String>,
-    /// the same through a client made in another file: (index in `imports`, its name there, path)
-    pub api_through: Vec<(usize, String, String)>,
+    /// the method of each of them, empty where the code does not say
+    pub api_method: Vec<String>,
+    /// the same through a client made in another file: (index in `imports`, its name there, method, path)
+    pub api_through: Vec<(usize, String, String, String)>,
     pub mounts: Vec<Mount>,
     /// Rust: the source with comments, strings and `use` lines blanked (same byte offsets), for
     /// the paths written out in the code, which macros hide from the syntax tree
@@ -90,6 +92,14 @@ pub struct Mount {
     /// its name there, and the member of that which is the router (empty: itself)
     pub name: String,
     pub member: String,
+}
+
+impl Facts {
+    /// The code calls `url`, if that can be told, with this method.
+    fn called(&mut self, method: &str, url: Option<String>) {
+        self.api_method.extend(url.iter().map(|_| method.to_uppercase()));
+        self.api_used.extend(url);
+    }
 }
 
 impl Import {
