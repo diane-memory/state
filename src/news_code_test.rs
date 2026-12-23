@@ -251,3 +251,16 @@ fn a_method_written_as_an_arrow_has_its_parameters() {
     let told = |name: &str, method: &str| news(name, &[("src/auth.ts", &auth(method, "email: string")), ("src/use.ts", "import { auth } from './auth';\nauth.login('a');\n")], "src/use.ts", &[("src/auth.ts", &auth(method, "email: string, org: string"))]).len();
     assert_eq!((told("arrow-1", "async login(ARGS) { return 1 }"), told("arrow-2", "login = async (ARGS) => { return 1 };")), (1, 1), "a method, an arrow");
 }
+
+#[test]
+fn an_import_finds_every_kind_of_script() {
+    let cases = [("src/ui/Card/index.jsx", "../ui/Card"), ("src/app/types.d.ts", "./types"), ("src/app/x.mts", "./x.mjs"), ("src/app/x.tsx", "./x.jsx"), ("src/app/x.cjs", "./x.cjs"), ("src/app/x.jsx", "./x")];
+    let mut lost = vec![];
+    for (i, (file, spec)) in cases.iter().enumerate() {
+        let page = format!("import {{ load }} from '{spec}';\nload('a');\n");
+        if news(&format!("kinds-{i}"), &[(file, "export function load(a: string): void;\n"), ("src/app/use.ts", &page)], "src/app/use.ts", &[(file, "export function load(a: string, b: string): void;\n")]).is_empty() {
+            lost.push(format!("{spec} -> {file}"));
+        }
+    }
+    assert!(lost.is_empty(), "{lost:?}");
+}
