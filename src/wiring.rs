@@ -310,6 +310,10 @@ impl Wired {
             self.part(plan, what, Err(format!("{cli} mcp: the server {server} still runs {}. It has settings of yours: put {e} in its place yourself", s.command)));
             return;
         }
+        if there.as_ref().is_some_and(|s| !plan.add && !s.ours) {
+            self.notes.push(format!("{cli} mcp: the server {server} runs something else than State, left it alone"));
+            return;
+        }
         let scope: &[&str] = if cli == "claude" { &["--scope", "user"] } else { &[] };
         let (add, remove) = ([&["mcp", "add"], scope, &[server, "--", &e, "mcp", mode]].concat(), [&["mcp", "remove"], scope, &[server]].concat());
         let steps = match (plan.add, moved) {
@@ -317,9 +321,13 @@ impl Wired {
             (true, Some(_)) => vec![remove, add],
             (false, _) => vec![remove],
         };
-        let done = on_path(cli) && (plan.dry || steps.iter().all(|args| run(at.for_cli(Command::new(cli).args(args)))));
-        let by_hand = || steps.iter().map(|args| format!("{cli} {}", args.join(" "))).collect::<Vec<_>>().join(" && ");
-        let r = if done { Ok(true) } else { Err(format!("{} the MCP server with: {}", if plan.add { "add" } else { "remove" }, by_hand())) };
+        let done = match on_path(cli) {
+            false => 0,
+            true if plan.dry => steps.len(),
+            true => steps.iter().take_while(|args| run(at.for_cli(Command::new(cli).args(*args)))).count(),
+        };
+        let by_hand = || steps[done..].iter().map(|args| format!("{cli} {}", args.join(" "))).collect::<Vec<_>>().join(" && ");
+        let r = if done == steps.len() { Ok(true) } else { Err(format!("{} the MCP server with: {}", if plan.add { "add" } else { "remove" }, by_hand())) };
         self.part(plan, what, r);
     }
 }
@@ -329,6 +337,12 @@ struct Server {
     command: String,
     /// a person set more in it than State does
     more: bool,
+    /// it runs State, maybe behind a launcher; else it only has the same name
+    ours: bool,
+}
+
+fn runs_state(args: &Value, mode: &str) -> bool {
+    args.as_array().is_some_and(|a| a.ends_with(&[json!("mcp"), json!(mode)]))
 }
 
 impl Server {
@@ -339,14 +353,15 @@ impl Server {
         it.is_absolute() && it != me && std::fs::canonicalize(it).ok() != std::fs::canonicalize(&me).ok() && (it.file_name() == me.file_name() || it.ends_with("state"))
     }
 
-    fn in_claude(config: &Value, server: &str) -> Option<Server> {
+    fn in_claude(config: &Value, server: &str, mode: &str) -> Option<Server> {
         let s = config["mcpServers"][server].as_object()?;
-        let more = s.iter().any(|(k, v)| !["type", "command", "args"].contains(&k.as_str()) && *v != json!({}));
-        Some(Server { command: s.get("command").and_then(|c| c.as_str()).unwrap_or("").to_string(), more })
+        let args = s.get("args").unwrap_or(&Value::Null);
+        let more = s.iter().any(|(k, v)| !["type", "command", "args"].contains(&k.as_str()) && *v != json!({})) || *args != json!(["mcp", mode]);
+        Some(Server { command: s.get("command").and_then(|c| c.as_str()).unwrap_or("").to_string(), more, ours: runs_state(args, mode) })
     }
 
     /// (Codex writes a table of its own for each server.)
-    fn in_codex(toml: &str, server: &str) -> Option<Server> {
+    fn in_codex(toml: &str, server: &str, mode: &str) -> Option<Server> {
         let heads = [format!("[mcp_servers.{server}]"), format!("[mcp_servers.\"{server}\"]")];
         let mut lines = toml.lines().map(str::trim);
         lines.find(|l| heads.iter().any(|h| l.starts_with(h.as_str())))?;
@@ -354,8 +369,11 @@ impl Server {
         let set: Vec<(&str, &str)> = lines.clone().take_while(own).filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
         let command = set.iter().find(|(k, _)| *k == "command").map(|(_, v)| serde_json::from_str(v).unwrap_or(v.trim_matches('\'').to_string())).unwrap_or_default();
         let below = heads.map(|h| h.replace(']', "."));
-        let more = set.iter().any(|(k, _)| !["command", "args"].contains(k)) || lines.any(|l| below.iter().any(|b| l.starts_with(b.as_str())));
-        Some(Server { command, more })
+        let args = set.iter().find(|(k, _)| *k == "args").and_then(|(_, v)| serde_json::from_str::<Value>(&v.replace('\'', "\"")).ok());
+        // (a list over several lines is not read)
+        let ours = args.as_ref().is_none_or(|a| runs_state(a, mode));
+        let more = set.iter().any(|(k, _)| !["command", "args"].contains(k)) || args != Some(json!(["mcp", mode])) || lines.any(|l| below.iter().any(|b| l.starts_with(b.as_str())));
+        Some(Server { command, more, ours })
     }
 }
 
@@ -401,7 +419,7 @@ pub fn agents(plan: &Plan) -> Vec<Wired> {
         let user = read_json(&if f.named { f.at.join(".claude.json") } else { h.join(".claude.json") }).unwrap_or(json!({}));
         for (server, mode, wanted) in [("state", "claude", true), ("state-operator", "operator", plan.operator)] {
             if wanted || !plan.add {
-                w.cli_mcp(plan, &f, "claude", server, mode, Server::in_claude(&user, server));
+                w.cli_mcp(plan, &f, "claude", server, mode, Server::in_claude(&user, server, mode));
             }
         }
         out.push(w);
@@ -419,7 +437,7 @@ pub fn agents(plan: &Plan) -> Vec<Wired> {
         let toml = std::fs::read_to_string(f.at.join("config.toml")).unwrap_or_default();
         for (server, mode, wanted) in [("state", "codex", true), ("state-operator", "operator", plan.operator)] {
             if wanted || !plan.add {
-                w.cli_mcp(plan, &f, "codex", server, mode, Server::in_codex(&toml, server));
+                w.cli_mcp(plan, &f, "codex", server, mode, Server::in_codex(&toml, server, mode));
             }
         }
         out.push(w);

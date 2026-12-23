@@ -987,3 +987,54 @@ fn a_daemon_started_by_hand_beside_a_stopped_service_is_named() {
     let _ = own.wait();
     assert!(rc == 1 && runs && err.contains(&format!("pid {}", own.id())), "{out}{err}");
 }
+
+/// What `state up` says to do by hand is what is left to do.
+#[test]
+fn a_server_taken_out_and_not_put_back_is_told_as_it_is() {
+    let h = Home::new("half-moved");
+    h.write(".claude.json", r#"{"mcpServers": {"state": {"command": "/gone/state", "args": ["mcp", "claude"]}}}"#);
+    h.write("bin/claude", "#!/bin/sh\n[ \"$2\" = remove ] && echo '{}' > \"$HOME/.claude.json\"\n[ \"$2\" = remove ]\n");
+    let (_, out, _) = h.run(&["up", "--no-service"]);
+    let line = out.lines().find(|l| l.contains("add --scope user state ")).unwrap_or_default();
+    assert!(line.contains("add the MCP server with: claude mcp add") && !line.contains("remove"), "a second remove fails, and nothing after it runs:\n{out}");
+}
+
+/// A server that a person named `state` and gave arguments of their own is not State's to replace.
+#[test]
+fn a_server_with_arguments_of_its_own_is_left() {
+    let h = Home::new("own-args");
+    h.write(".claude.json", r#"{"mcpServers": {"state": {"command": "/opt/fsm/state", "args": ["--diagram", "x.yml"]}}}"#);
+    h.write(".codex/config.toml", "[mcp_servers.state]\ncommand = \"/opt/fsm/state\"\nargs = [\"--diagram\", \"x.yml\"]\n");
+    let (_, out, _) = h.run(&["up", "--no-service"]);
+    let asked = h.read("asked");
+    assert!(!asked.contains("mcp remove") && out.matches("still runs /opt/fsm/state").count() == 2, "{asked}\n{out}");
+    let (_, out, _) = h.run(&["down", "--unwire"]);
+    let asked = h.read("asked");
+    assert!(!asked.contains("mcp remove") && out.matches("runs something else than State").count() == 2, "{asked}\n{out}");
+}
+
+/// After an upgrade, a move and `state down --unwire` every config is as it was before State.
+#[test]
+fn unwire_leaves_every_config_as_it_was() {
+    let h = Home::new("round-trip");
+    let theirs = [
+        (".claude/settings.json", "{\n\t\"model\": \"opus\",\n\t\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"./done.sh\"}]}]}\n}\n"),
+        (".codex/hooks.json", "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"echo done\"}]}]}}"),
+        (".codex/config.toml", "model = \"x\"\n"),
+        (".cursor/mcp.json", "{\"mcpServers\": {\"db\": {\"command\": \"db\"}}}\n"),
+        (".cursor/hooks.json", "{\"version\": 1, \"hooks\": {\"stop\": [{\"command\": \"./x\"}]}}\n"),
+        (".gemini/config/hooks.json", "{\"mine\": {\"Stop\": []}}\n"),
+        (".gemini/config/mcp_config.json", "{\"mcpServers\": {\"db\": {\"command\": \"db\"}}}\n"),
+    ];
+    theirs.iter().for_each(|(f, t)| h.write(f, t));
+    let old = h.dir.join("old/state");
+    std::fs::create_dir_all(h.dir.join("old")).unwrap();
+    copy_of_state(&old);
+    let (rc, out, _) = said(Command::new(&old).args(["up", "--no-service"]).env_clear().env("HOME", &h.dir).env("PATH", format!("{}:/usr/bin:/bin", h.dir.join("bin").display())).env("STATE_ADDR", format!("127.0.0.1:{}", h.port)).current_dir(&h.dir).output().unwrap());
+    assert_eq!(rc, 0, "{out}");
+    assert_eq!(h.run(&["up", "--no-service"]).0, 0);
+    assert_eq!(h.run(&["down", "--unwire"]).0, 0);
+    for (f, t) in theirs {
+        assert_eq!(h.read(f), t, "{f}");
+    }
+}
