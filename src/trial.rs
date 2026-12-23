@@ -144,13 +144,21 @@ impl Git {
         let index = self.tmp.join(format!("index-{n}"));
         let own = self.run(wt, &["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
         std::fs::copy(&own, &index).map_err(|e| format!("cannot read its index: {e}"))?;
-        let mut child = self.cmd(wt, &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"]).env("GIT_INDEX_FILE", &index).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-        if let Some(mut i) = child.stdin.take() {
-            let _ = i.write_all(paths.join("\0").as_bytes());
-        }
-        let o = child.wait_with_output().map_err(|e| e.to_string())?;
-        if !o.status.success() {
-            return Err(said(&o, "git add failed"));
+        // what `git mv` or `git rm` took away is out of the index already, and `git add` stops at a path
+        // that is neither there nor in the folder
+        let gone = self.run(wt, &["diff", "--cached", "--name-only", "--diff-filter=D", "--no-renames", "-z"])?;
+        let gone: BTreeSet<&str> = gone.split('\0').filter(|p| wt.join(p).symlink_metadata().is_err()).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).filter(|p| !gone.contains(p)).collect();
+        // (without a path, `git add -A` would take everything)
+        if !paths.is_empty() {
+            let mut child = self.cmd(wt, &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"]).env("GIT_INDEX_FILE", &index).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+            if let Some(mut i) = child.stdin.take() {
+                let _ = i.write_all(paths.join("\0").as_bytes());
+            }
+            let o = child.wait_with_output().map_err(|e| e.to_string())?;
+            if !o.status.success() {
+                return Err(said(&o, "git add failed"));
+            }
         }
         let o = self.cmd(wt, &["write-tree"]).env("GIT_INDEX_FILE", &index).output().map_err(|e| e.to_string())?;
         if !o.status.success() {
