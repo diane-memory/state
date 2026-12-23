@@ -234,4 +234,14 @@ mod tests {
         assert!(looks_like_uuid("0199a1f0-1c2d-7e3f-8a9b-0123456789ab"));
         assert!(!looks_like_uuid("0199a1f0-codex-session-1"));
     }
+
+    /// "Wake … to fix it" is offered for a subagent that ended. Its conversation is its session's; `--continue`
+    /// takes whichever was last in the folder, another agent's or the lead's own while it works.
+    #[test]
+    fn a_subagent_is_not_woken_as_whoever_was_last_in_the_folder() {
+        let lead = "0199a1f0-1c2d-7e3f-8a9b-0123456789ab";
+        let (cmd, how) = command("claude", &format!("{lead}/ab12"), "/tmp", None, "fix it".into(), false).unwrap();
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        assert!(!args.contains(&"--continue".to_string()), "{how}: {args:?}");
+    }
 }
