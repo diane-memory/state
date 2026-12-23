@@ -506,3 +506,17 @@ fn an_empty_agent_is_nobody_else() {
     }
     assert!(!spoke.iter().any(|a| a == "human" || a == "claude-1"), "an agent token speaks as {spoke:?}");
 }
+
+/// A hook that comes to the cloud names a folder on the machine it came from: the server does not
+/// look for it on its own disk.
+#[test]
+fn a_cloud_server_reads_none_of_its_own_files_for_a_hook() {
+    let c = crate::cloud::Cloud::open(crate::scratch::dir("access-disk")).unwrap();
+    let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+    let e = c.engine(&ws).unwrap();
+    let on_the_server = crate::scratch::dir("access-disk-files");
+    std::fs::write(on_the_server.join("NOTES.md"), "# only for the server's owner\n").unwrap();
+    crate::hooks::handle(&e, "claude", json!({"hook_event_name": "UserPromptSubmit", "session_id": "s", "cwd": on_the_server, "prompt": "do NOTES.md"}).to_string().as_bytes());
+    let goal = e.read(|s| s.agents.values().find_map(|a| a.intention.as_ref().map(|i| i.text.clone()))).unwrap();
+    assert!(!goal.contains("only for the server"), "{goal}");
+}
