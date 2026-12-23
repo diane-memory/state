@@ -105,7 +105,7 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
     let mut seen: Vec<String> = Vec::new();
     for b in batches {
         let Some(Batch { seq, actor, bodies, index, git, late_ms, .. }) = read_batch(b, &mut refused) else { continue };
-        for g in git.into_iter().filter(|g| crate::push::on(&prefix, &g.info.toplevel)) {
+        for g in git.into_iter().filter(|g| crate::push::on(&prefix, &g.cwd) && crate::push::on(&prefix, &g.info.toplevel)) {
             engine.remote_git.lock().unwrap().insert(g.cwd, GitInfo { root: String::new(), ..g.info });
         }
         take_index(engine, index.into_iter().filter(|d| crate::push::on(&prefix, &d.wt)).collect(), &mut need_index);

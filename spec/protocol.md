@@ -732,7 +732,7 @@ what happens on its machine.
   about worktrees under `<edge>:/`; git facts, index entries, `manifest` and `files` MUST be about
   worktrees under `<edge>:/`. A path under `<edge>:/` is on the edge's machine (ID-7), and one
   under `<edge>:` but not `<edge>:/` is not. A `claim_renewed` MUST be for a claim of the agent's
-  own family.
+  own family. A git fact's `cwd` MUST be under `<edge>:/` like the worktree it gives.
 - **[EDGE-8]** An `agent_seen` MUST have an `agent` of 1 to 64 ASCII letters, digits, `-` and `_` and a
   `kind` as in AUTH-C9, and an `agent_state` a status of section 3.5; else it is refused. A `name`
   that is reserved (ID-6), or is not made of parts joined by ` · ` that are each one word or stand in
