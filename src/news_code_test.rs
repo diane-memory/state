@@ -506,3 +506,13 @@ fn a_python_test_that_patches_a_name_depends_on_it() {
     let not = told("patch-5", "from unittest.mock import patch\nfrom shop.mail import other\n\n@patch(\"shop.post.send\")\ndef test_other(send):\n    assert other() == 1\n");
     assert_eq!((by_path, alone, object, monkey, not), (1, 1, 1, 1, 0));
 }
+
+/// What a schema checks after its fields, and a comment between them, is no part of what others use.
+#[test]
+fn a_schema_with_a_check_is_its_fields() {
+    let form = |more: &str, check: &str| format!("import {{ z }} from 'zod';\nexport const form = z\n  .object({{\n    // {check}\n    name: z.string(),{more}\n  }})\n  .superRefine(({check}, ctx) => {{ ctx.ok({check}); }});\n");
+    let page = "import { form } from './form';\nform.parse({ name: 'a' });\n";
+    let told = |name: &str, new: &str| news(name, &[("src/form.ts", &form("", "v")), ("src/page.ts", page)], "src/page.ts", &[("src/form.ts", new)]).len();
+    assert_eq!((told("check-1", &form("", "value")), told("check-2", &form("\n    age: z.number().optional(),", "v"))), (0, 0), "another comment and check, an optional field");
+    assert_eq!(told("check-3", &form("", "v").replace("name:", "title:")), 1, "a field that went");
+}

@@ -719,7 +719,7 @@ fn js_wrapped(call: Node, at: &Scope, deep: u8) -> Option<String> {
         }
     };
     let types = field(call, "type_arguments").map(|t| whole(t, b)).unwrap_or_default();
-    Some(format!("{}{types}({})", text(field(call, "function")?, b), args.into_iter().find_map(inner)?))
+    Some(format!("{}{types}({})", whole(field(call, "function")?, b), args.into_iter().find_map(inner)?))
 }
 
 /// A namespace as others see it: without the bodies of its functions.
@@ -779,22 +779,20 @@ fn js_declaration(d: Node, at: &Scope, prefix: &str, f: &mut Facts) {
             let name = field(d, "name").map(|x| text(x, b)).unwrap_or("");
             let ty = field(d, "type").map(|t| whole(t, b)).unwrap_or_default();
             let value = field(d, "value");
+            // a typed constant says its shape in its type
+            let shape = value.filter(|_| ty.is_empty()).map(|v| js_shape(v, b)).unwrap_or_default();
             let line = match value.map(|x| (x.kind(), x)) {
                 Some(("arrow_function" | "function_expression" | "function", fv)) => format!("{prefix}{kw} {name}{ty} = {}", arrow_head(fv, b)),
                 // a wrapped component or handler: memo(…), forwardRef(…), withAuth(async (req) => …)
-                Some(("call_expression", c)) => match js_wrapped(c, at, 0) {
+                // (not the check of a schema: z.object({…}).refine((v) => …) is its fields)
+                Some(("call_expression", c)) if shape.is_empty() => match js_wrapped(c, at, 0) {
                     Some(inner) => format!("{prefix}{kw} {name}{ty} = {inner}"),
                     None => format!("{prefix}{kw} {name}{ty}"),
                 },
                 _ => format!("{prefix}{kw} {name}{ty}"),
             };
             f.exports.insert(line);
-            // a typed constant says its shape in its type
-            if ty.is_empty() {
-                for m in value.map(|v| js_shape(v, b)).unwrap_or_default() {
-                    f.exports.insert(format!("{prefix}{kw} {name}.{m}"));
-                }
-            }
+            f.exports.extend(shape.iter().map(|m| format!("{prefix}{kw} {name}.{m}")));
         }
         "identifier" => {
             f.exports.insert(format!("{prefix}{}", text(d, b)));
