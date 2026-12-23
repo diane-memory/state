@@ -208,3 +208,13 @@ fn a_route_that_another_file_serves_now_is_no_break() {
     let open = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency").count());
     assert!(told.is_empty() && open == 0, "{open} open: {told:?}");
 }
+
+/// `import { sizes } from './Button'` says that the component is not used there.
+#[test]
+fn a_default_export_is_the_business_of_who_imports_it() {
+    let button = |props: &str| format!("export const sizes = ['s', 'm'];\nexport default function Button({props}) {{ return null }}\n");
+    let told = |name: &str, page: &str| news(name, &[("src/Button.tsx", &button("label: string")), ("src/page.ts", page)], "src/page.ts", &[("src/Button.tsx", &button("label: string, size: string"))]);
+    assert_eq!(told("named-1", "import Button from './Button';\nButton('x');\n").len(), 1);
+    let named = told("named-2", "import { sizes } from './Button';\nconsole.log(sizes);\n");
+    assert!(named.is_empty(), "{named:?}");
+}
