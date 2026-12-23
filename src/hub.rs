@@ -54,7 +54,8 @@ impl Config {
     /// in it are never written over by an empty config.
     pub fn load_checked() -> Result<Config, String> {
         match std::fs::read_to_string(config_path()) {
-            Err(_) => Ok(Config::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(format!("{} cannot be read ({e})", config_path().display())),
             Ok(s) if s.trim().is_empty() => Ok(Config::default()),
             Ok(s) => {
                 let v: Value = serde_json::from_str(&s).map_err(|e| format!("{} is not valid JSON ({e}); fix or remove it", config_path().display()))?;
