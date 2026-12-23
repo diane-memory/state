@@ -107,6 +107,17 @@ fn pair(a: &str, b: &str) -> (String, String) {
 /// yet), or they plan to change it: they said so and it still stands (not replaced), or hold a task
 /// that names it, and their session hasn't gone quiet (idle, with no subagent at work, or ended).
 pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &'static str> {
+    linked(s, res, since, now, true)
+}
+
+/// Those of them who change it or are about to. An agent reads a file before it plans to change it,
+/// and `link` names one link, of these two the read: whoever asks about changes would take it for a
+/// reader and keep silent.
+fn changers_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &'static str> {
+    linked(s, res, since, now, false)
+}
+
+fn linked(s: &State, res: &str, since: Ms, now: Ms, readers: bool) -> BTreeMap<String, &'static str> {
     use crate::routing::{holds, link, plans, Claimed};
     // who may be on it: who touched it, who holds a claim, a session with a stated plan
     let touches = s.touches.get(res);
@@ -128,7 +139,7 @@ pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &
         let how = link(
             holds(&claims, a, res, now),
             t.map(|t| t.last_write).unwrap_or(Ms::MIN),
-            t.map(|t| t.last_read).unwrap_or(Ms::MIN),
+            t.map(|t| t.last_read).filter(|_| readers).unwrap_or(Ms::MIN),
             since,
             agent.map(|g| g.status == "active" || planned && waits(g)).unwrap_or(false),
             planned,
@@ -518,9 +529,9 @@ fn planned(s: &State, idx: &Index, now: Ms, agent: &str, text: &str, resources: 
         let claimed = if crate::model::serial(r) { "locked" } else { "claimed" };
         let claimed_it = format!("{claimed} it");
         let mut on: [(&str, Vec<String>); 3] = [("editing it", vec![]), (&claimed_it, vec![]), ("plan to change it", vec![])];
-        for (other, how) in agents_on(s, r, now - OVERLAP_WINDOW, now) {
-            // (who only read it is no reason to hold back, and has none)
-            if how == "read" || other == *agent || same_family(s, agent, &other) || private_file(s, r) {
+        // (who only read it is no reason to hold back, and has none)
+        for (other, how) in changers_on(s, r, now - OVERLAP_WINDOW, now) {
+            if other == *agent || same_family(s, agent, &other) || private_file(s, r) {
                 continue;
             }
             let you = match how {
