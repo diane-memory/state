@@ -749,9 +749,21 @@ pub struct Touch {
     pub worktree: Option<String>,
 }
 
+/// An event's place in one log. A server restored from its backup goes on with a shorter log, and
+/// gives the same numbers, and the ids made of them, to other events. Those come later, so the time
+/// tells the two apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub seq: Seq,
+    pub ts: Ms,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
     pub version: Seq,
+    /// when the event `version` was recorded (0: not known)
+    #[serde(default)]
+    pub at: Ms,
     /// the people agents belong to (AgentOwner), kept so labels need not scan every agent
     #[serde(default)]
     pub owners: BTreeSet<String>,
@@ -986,6 +998,7 @@ pub fn family_key(agents: &BTreeMap<String, Agent>, agent: &str) -> String {
 impl State {
     pub fn apply(&mut self, ev: &Event) {
         self.version = ev.seq;
+        self.at = ev.ts;
         let ts = ev.ts;
         if !self.indexed {
             self.unacked = unacked_by_key(&self.notifications);
@@ -1364,6 +1377,11 @@ impl State {
 
     pub fn active_agents(&self) -> impl Iterator<Item = &Agent> {
         self.agents.values().filter(|a| a.status != "ended")
+    }
+
+    /// The last event in it, as a place in the log it was folded from.
+    pub fn place(&self) -> Option<Place> {
+        (self.at > 0).then_some(Place { seq: self.version, ts: self.at })
     }
 
     /// A state read from a snapshot, ready to use: its lock table taken only if the proved steps

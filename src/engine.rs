@@ -771,12 +771,32 @@ impl Engine {
 
     /// Edge: start the replica from the cloud's current state.
     pub fn replace_state(&self, state: State) {
-        let mut copy = self.copy.lock().unwrap();
-        let mut g = self.inner.lock().unwrap();
-        copy.0 = None;
-        g.recent.clear();
-        g.state = state;
-        g.state.reindex();
+        {
+            let mut copy = self.copy.lock().unwrap();
+            let mut g = self.inner.lock().unwrap();
+            copy.0 = None;
+            g.recent.clear();
+            g.state = state;
+            g.state.reindex();
+        }
+        // (kept by version, which may now be another state's)
+        *self.snap_cache.lock().unwrap() = None;
+        *self.impact_cache.lock().unwrap() = None;
+    }
+
+    /// Edge: the cloud goes on with another log than the one this machine followed. What is
+    /// remembered here by a place in it, or by an id made of one, is of things that are no more.
+    pub fn forget_places(&self) {
+        let version = self.version();
+        let mut live = self.live.lock().unwrap();
+        live.knows.clear();
+        live.renewed.clear();
+        live.seats.values_mut().for_each(|s| s.seq = s.seq.min(version));
+    }
+
+    /// Whether the log has this event. (One it has and cannot read is taken for it.)
+    pub fn holds(&self, p: Place) -> bool {
+        p.seq <= self.version() && self.history_before(p.seq + 1, 1).first().is_none_or(|e| e.seq != p.seq || e.ts == p.ts)
     }
 
     /// A path as the shared state names it: on an edge, prefixed with the machine's name.

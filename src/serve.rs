@@ -145,6 +145,7 @@ fn open_space(url: &str, conn: &hub::Conn, handle: &tokio::runtime::Handle) -> O
         Ok(n) => eprintln!("state edge: {n} batch(es) from the last run were not sent yet; sending them first"),
         Err(e) => eprintln!("state edge: outbox stays in memory only ({e})"),
     }
+    f.follows(&engine);
     *engine.follower.lock().unwrap() = Some(f.clone());
     let (f1, e1) = (f.clone(), engine.clone());
     std::thread::Builder::new().name("edge-uplink".into()).spawn(move || f1.uplink(e1)).expect("thread");

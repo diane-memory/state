@@ -144,6 +144,11 @@ left behind leaves the working state (the log keeps it); `STATE_KEEP_DAYS` chang
 - **Postgres:** back up the database with `pg_dump` or your provider's snapshots. The logs of
   all workspaces and the accounts live there, in tables prefixed `state_`.
 
+After a restore the workspace is as it was at the backup: what the team recorded later is gone from
+the server. The machines notice by themselves, whether they were running or not: they take the
+server's state, introduce their sessions again and send what still waits in their outboxes. Locks
+and tasks taken after the backup have to be taken again.
+
 Machines keep their own state: an edge has its own copy under `~/.state/edge/`, and the code
 itself lives in git.
 

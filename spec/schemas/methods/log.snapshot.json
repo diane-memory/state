@@ -17,6 +17,9 @@
       "version": {
        "type": "integer"
       },
+      "at": {
+       "type": "integer"
+      },
       "agents": {
        "type": "object"
       },
@@ -47,6 +50,7 @@
      },
      "required": [
       "version",
+      "at",
       "agents",
       "claims",
       "tasks",

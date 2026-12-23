@@ -709,7 +709,7 @@ An edge connects to a cloud workspace with a token whose name is the edge's name
 what happens on its machine.
 
 - `POST /w/<ws>/v1/edge/push` with `{"batches": [{"seq", "actor", "idem"?, "late_ms"?, "bodies": [<body>…],
-  "index": […], "git": […]}]}` appends each batch as one step with the idempotency key
+  "knows"?, "index": […], "git": […]}]}` appends each batch as one step with the idempotency key
   `edge:<edge>:<seq>` and answers `{"need_index": [<worktree>…], "refused": <n>, "seen": [<agent>…]}`.
 - `manifest` and `files` keep the cloud's index of the edge's worktrees in step (content hashes,
   then the analysis of missing files).
@@ -734,6 +734,13 @@ what happens on its machine.
   bodies count in `refused`.
 - **[EDGE-7]** A batch may carry `late_ms`, how long it waited at the edge. If that is more than 5
   seconds, the step's `ts` is that much before the server's time, but not before the last event's.
+- **[EDGE-8]** A server restored from a backup goes on with a shorter log and gives the same `seq`, and
+  the ids made of them, to other events. A batch may carry `knows: {"seq", "ts"}`, the last event of the
+  server's log the edge had when it made the batch. If the log ends before that `seq`, or has an event
+  of another `ts` there, the server MUST answer 409 (`conflict`) and append nothing of the push. The
+  edge then takes a snapshot, introduces those of its sessions that are not in it, and sends the
+  batches again without the bodies that name an id (`acked`, `claim_renewed`, `claim_blocked`,
+  `conflict_checked`).
 - **[EDGE-5]** `POST /w/<ws>/v1/edge/continue` with `{"token": <the machine's token before>}`, sent
   with its new token, gives a machine that joined again its name back and answers `{"name"}`: the
   new token takes the old one's name, and the old one stops working. The server MUST refuse it (400)

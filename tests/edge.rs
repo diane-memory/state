@@ -276,3 +276,31 @@ fn work_of_an_outage_reaches_a_server_with_an_older_log() {
         std::thread::sleep(Duration::from_millis(200));
     }
 }
+
+/// The server's log is longer again than what a machine knew before the machine asks: the numbers go
+/// on without a gap, but they are other events.
+#[test]
+fn a_server_whose_new_log_is_longer_is_told_apart_too() {
+    let mut t = Team::new("longer");
+    let agent = t.agent();
+    t.stop_server();
+    t.copy(".state", "backup");
+    t.start_server();
+    (0..5).for_each(|i| t.say(&agent, &format!("before {i}.")));
+    until("the machine to have them", || t.copy_version() >= 10);
+    // (its daemon is away meanwhile, with steps that name them in its outbox)
+    t.stop_server();
+    assert!(t.hook("s1", "UserPromptSubmit").contains("before 0."));
+    t.daemon.take().unwrap().stop();
+    t.copy("backup", ".state");
+    t.start_server();
+    (0..40).for_each(|i| t.say(&agent, &format!("after {i}.")));
+    t.daemon = Some(serve(&t.home, t.port, &["serve"]));
+    let (mut heard, since) = (String::new(), Instant::now());
+    let missed = |heard: &str| (0..40).filter(|i| !heard.contains(&format!("after {i}."))).collect::<Vec<_>>();
+    while !missed(&heard).is_empty() && since.elapsed() < Duration::from_secs(20) {
+        heard += &t.hook("s1", "UserPromptSubmit");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(missed(&heard), Vec::<i32>::new(), "messages of the human that the session never got");
+}

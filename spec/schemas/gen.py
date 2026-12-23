@@ -253,13 +253,13 @@ METHODS = {
     "token.revoke": m(None, {"id": S, "name": S}, obj({"revoked": I})),
     # the log and waiting
     "log.after": m(None, {"since": I, "limit": I}, obj({"events": arr(EV), "version": I, "boot": I, "now": I})),
-    "log.snapshot": m(result=obj({"state": obj({"version": I, "agents": {"type": "object"}, "claims": {"type": "object"}, "tasks": {"type": "object"},
+    "log.snapshot": m(result=obj({"state": obj({"version": I, "at": I, "agents": {"type": "object"}, "claims": {"type": "object"}, "tasks": {"type": "object"},
                                                  "decisions": {"type": "object"}, "memories": {"type": "object"}, "edges": arr(ref("Edge")),
                                                  "conflicts": {"type": "object"}, "notifications": {"type": "object"}}),
                                   "version": I, "boot": I, "now": I})),
-    "state.wait": m(None, {"since": I, "timeout_s": I, "events": B}, {"anyOf": [
+    "state.wait": m(None, {"since": I, "timeout_s": I, "events": B, "ts": opt(I)}, {"anyOf": [
         obj({"version": I, "changes": arr(), "total": I, "attention": I}),
-        obj({"events": arr(EV), "version": I, "boot": I, "now": I}),
+        obj({"events": arr(EV), "version": I, "boot": I, "now": I}, {"other_log": {"const": True}}),
     ]}, caller=True),
     "state.changes": m(None, {"since": I}, obj({"version": I, "since": I, "changes": arr(), "total": I}), caller=True),
     "state.sync": m(None, {"since": I, "resources": arr()}, obj({"version": I, "agent": S, "text": S}), caller=True),

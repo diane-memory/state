@@ -247,6 +247,13 @@ async fn wait(e: St, mut params: Value) -> Response {
     let timeout = std::time::Duration::from_secs(params["timeout_s"].as_u64().unwrap_or(25).min(55));
     // an edge wants the events themselves, in the same answer (one round trip per step)
     let events = params["events"] == json!(true);
+    // what it followed so far is another log: nothing to wait for (spec M-WAIT-2)
+    if let Some(ts) = params["ts"].as_i64().filter(|_| events) {
+        let e2 = e.clone();
+        if !tokio::task::spawn_blocking(move || e2.holds(crate::model::Place { seq: since, ts })).await.unwrap_or(true) {
+            return answer(move || Ok(json!({"events": [], "version": e.durable_seq(), "boot": e.started, "now": crate::model::now_ms(), "other_log": true}))).await;
+        }
+    }
     let mut rx = e.bus.subscribe();
     if e.version() <= since {
         let moved = async {

@@ -592,3 +592,19 @@ fn a_copy_that_went_back_is_the_one_a_restart_finds() {
     let e = Engine::open_edge(&d.0, "laptop").unwrap();
     assert_eq!(e.read(|s| (s.version, s.snoozed.keys().cloned().collect::<Vec<_>>())), (10, vec!["restored".to_string()]));
 }
+
+/// An event is known by its number and its time: after a restore the numbers are given out again.
+#[test]
+fn a_place_is_of_one_log() {
+    let d = Dir::new("places");
+    let e = d.engine();
+    e.commit("claude-1", None, vec![seen(1), seen(2)]).unwrap();
+    let p = e.read(State::place).unwrap();
+    let first = Place { seq: 1, ts: e.history_after(0, 1)[0].ts };
+    let said = |e: &Engine| [p, first, Place { ts: p.ts - 1, ..p }, Place { seq: p.seq + 1, ..p }].map(|p| e.holds(p));
+    assert_eq!(said(&e), [true, true, false, false]);
+    e.snapshot_now();
+    drop(e);
+    let e = d.engine();
+    assert_eq!((e.read(State::place), said(&e)), (Some(p), [true, true, false, false]));
+}

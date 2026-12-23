@@ -14,6 +14,7 @@ pub fn code(status: StatusCode, msg: &str) -> &'static str {
         StatusCode::FORBIDDEN => return "forbidden",
         StatusCode::INTERNAL_SERVER_ERROR => return "internal",
         StatusCode::SERVICE_UNAVAILABLE => return "unavailable",
+        StatusCode::CONFLICT => return "conflict",
         _ => {}
     }
     let m = msg.to_ascii_lowercase();

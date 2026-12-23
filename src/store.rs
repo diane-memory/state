@@ -125,7 +125,8 @@ impl Log {
         }
         if state.version < last {
             eprintln!("state: {} trailing event(s) could not be replayed; continuing after seq {last}", last - state.version);
-            state.version = last;
+            // (when that was is in an event it could not read)
+            (state.version, state.at) = (last, 0);
         }
         let skipped = (self.count_after(from) as usize).saturating_sub(replayed);
         Ok((state, replayed, skipped))
@@ -258,8 +259,9 @@ impl SqliteLog {
     /// Keep `data`, the state at `version` as JSON, for the next start.
     pub fn put_snapshot(&self, version: Seq, data: &[u8]) -> rusqlite::Result<()> {
         self.conn.execute("INSERT OR REPLACE INTO snapshots(seq,ts,data) VALUES(?1,?2,?3)", params![version as i64, crate::model::now_ms(), data])?;
-        // keep the last three
-        self.conn.execute("DELETE FROM snapshots WHERE seq NOT IN (SELECT seq FROM snapshots ORDER BY seq DESC LIMIT 3)", [])?;
+        // keep the last three; one from further on is of another log (an edge's copy, whose server
+        // was restored from a backup)
+        self.conn.execute("DELETE FROM snapshots WHERE seq > ?1 OR seq NOT IN (SELECT seq FROM snapshots WHERE seq <= ?1 ORDER BY seq DESC LIMIT 3)", [version as i64])?;
         Ok(())
     }
 

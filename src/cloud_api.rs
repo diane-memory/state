@@ -216,7 +216,7 @@ async fn edge_call(AxState(c): AxState<St>, Path((ws, what)): Path<(String, Stri
         "files" => crate::intake::files(&e, &info.name, &body),
         _ => Err("unknown edge call".to_string()),
     });
-    done.await.map_err(|_| panicked())?.map(ok).map_err(refuse(failed))
+    done.await.map_err(|_| panicked())?.map(ok).map_err(|e| deny(if e == crate::intake::ANOTHER_LOG { StatusCode::CONFLICT } else { failed }, &e))
 }
 
 fn push(c: &Cloud, e: &Engine, ws: &str, info: &TokenInfo, mut body: Value) -> Result<Value, String> {

@@ -48,6 +48,14 @@ pub struct Batch {
     /// how long it waited, told to the cloud when it is sent: clocks differ, an age does not
     #[serde(default)]
     pub late_ms: Ms,
+    /// how far this machine's copy of the cloud's log was: the ids in `bodies` are of that log
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knows: Option<Place>,
+}
+
+/// Whether an event names a thing by an id, which is made of its place in the log.
+fn names_an_id(b: &Body) -> bool {
+    matches!(b, Body::Acked { .. } | Body::ClaimRenewed { .. } | Body::ClaimBlocked { .. } | Body::ConflictChecked { .. })
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -175,8 +183,10 @@ pub struct Follower {
     /// when the cloud last answered the downlink (0: not since this daemon started)
     heard: AtomicI64,
     started: Ms,
-    /// wake-ups up to this event have been seen to
-    woke: AtomicU64,
+    /// wake-ups up to this event have been seen to; one is new when its number or its time is
+    woke: Mutex<Place>,
+    /// how far the replica is, for the steps queued now
+    place: Mutex<Option<Place>>,
     /// the cloud's last answer was that this machine's token doesn't work
     token_refused: AtomicBool,
 }
@@ -206,7 +216,8 @@ impl Follower {
             dropped: AtomicU64::new(0),
             heard: AtomicI64::new(0),
             started: now_ms(),
-            woke: AtomicU64::new(0),
+            woke: Default::default(),
+            place: Default::default(),
             token_refused: AtomicBool::new(false),
         })
     }
@@ -345,7 +356,7 @@ impl Follower {
                 }
             }
         }
-        let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: actor.to_string(), idem, bodies, index, git, at: now, late_ms: 0 };
+        let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: actor.to_string(), idem, bodies, index, git, at: now, late_ms: 0, knows: *self.place.lock().unwrap() };
         let store = self.store.lock().unwrap().clone();
         if let Some(tx) = &store {
             let _ = tx.send(StoreOp::Put(batch.clone()));
@@ -502,6 +513,11 @@ impl Follower {
                     self.dropped.fetch_add(1, Relaxed);
                     self.leave_outbox(&batches);
                 }
+                // it came back from its backup: the downlink takes its snapshot meanwhile
+                Err(e) if e.starts_with("409: ") => {
+                    self.drop_old_ids();
+                    pause.sleep();
+                }
                 Err(e) => {
                     if self.connected.swap(false, Relaxed) {
                         eprintln!("state edge: cloud unreachable ({e}); queueing locally");
@@ -536,6 +552,38 @@ impl Follower {
         }
     }
 
+    /// The steps that wait were made under another log than the cloud has now. The events about an
+    /// id of that log go: a message is told again, a lock renewed again. The work itself stays.
+    fn drop_old_ids(&self) {
+        let now = *self.place.lock().unwrap();
+        let store = self.store.lock().unwrap().clone();
+        for b in self.out.lock().unwrap().iter_mut().filter(|b| b.knows != now) {
+            b.bodies.retain(|x| !names_an_id(x));
+            b.knows = now;
+            if let Some(tx) = &store {
+                let _ = tx.send(StoreOp::Put(b.clone()));
+            }
+        }
+    }
+
+    /// The sessions of this machine that the replica knows and the cloud, which came back from its
+    /// backup, does not: they are introduced before what waits, or it would not take their work.
+    fn introduce(&self, engine: &Engine, theirs: &State) {
+        let bodies: Vec<Body> = engine.read(|s| {
+            let unknown = s.agents.values().filter(|a| a.status != "ended" && engine.here(&a.cwd) && !theirs.agents.contains_key(&a.id)).cloned();
+            unknown.map(|a| Body::AgentSeen { agent: a.id, kind: a.kind, name: a.name, session: a.session, cwd: a.cwd, repo: a.repo, worktree: a.worktree, branch: a.branch }).collect()
+        });
+        if bodies.is_empty() {
+            return;
+        }
+        let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: "git".into(), idem: None, bodies, index: vec![], git: vec![], at: now_ms(), late_ms: 0, knows: None };
+        if let Some(tx) = self.store.lock().unwrap().as_ref() {
+            let _ = tx.send(StoreOp::Put(batch.clone()));
+        }
+        self.out.lock().unwrap().push_front(batch);
+        self.cv.notify_one();
+    }
+
     /// What the cloud said to a push it took.
     fn pushed(&self, engine: &Engine, said: &Value) {
         if let Some(k) = said["refused"].as_u64().filter(|k| *k > 0) {
@@ -552,34 +600,52 @@ impl Follower {
 
     /// Downlink: keep the replica current (snapshot once, then every event after it).
     pub fn downlink(self: Arc<Self>, engine: Arc<Engine>, rt: tokio::runtime::Handle) {
+        let mut another = false;
         loop {
             let mut said = false;
-            while let Err(e) = self.start_over(&engine) {
-                // once, not every 2 s for a night without the server
-                if !said {
-                    eprintln!("state edge: waiting for the cloud ({e})");
-                    said = true;
+            let boot = loop {
+                match self.start_over(&engine, another) {
+                    Ok(boot) => break boot,
+                    // once, not every 2 s for a night without the server
+                    Err(e) if !said => {
+                        eprintln!("state edge: waiting for the cloud ({e})");
+                        said = true;
+                    }
+                    Err(_) => {}
                 }
                 std::thread::sleep(Duration::from_secs(2));
-            }
+            };
             self.missed_wakes(&engine, &rt);
-            self.follow(&engine, &rt);
+            another = self.follow(&engine, &rt, boot);
         }
     }
 
-    /// Take the cloud's snapshot for the replica.
-    fn start_over(&self, engine: &Engine) -> Result<(), String> {
+    /// Take the cloud's snapshot for the replica; `another`: of another log than it had. Returns
+    /// which start of the cloud it is from.
+    fn start_over(&self, engine: &Engine, another: bool) -> Result<Option<i64>, String> {
         let v = self.rpc("log.snapshot", json!({}), Duration::from_secs(60))?;
         let state: State = serde_json::from_value(v["state"].clone()).map_err(|e| format!("this State cannot read its snapshot: {e}"))?;
+        self.introduce(engine, &state);
         // a lock table State's proved steps could not have built is not taken: the replica then
         // folds the cloud's log from its start
         engine.replace_state(state.loaded(now_ms()).unwrap_or_else(|| {
             eprintln!("state edge: the cloud's snapshot holds a lock table State's steps could not have built; following its log from the start");
             State::default()
         }));
+        self.follows(engine);
+        if another {
+            self.drop_old_ids();
+            self.delivered.lock().unwrap().clear();
+            engine.forget_places();
+        }
         self.answered(engine, &v);
         engine.snapshot_now();
-        Ok(())
+        Ok(v["boot"].as_i64())
+    }
+
+    /// Steps queued from now on are made under the replica as it is.
+    pub fn follows(&self, engine: &Engine) {
+        *self.place.lock().unwrap() = engine.read(State::place);
     }
 
     /// The link is up; leases run by the server's clock, whatever this machine's says.
@@ -606,8 +672,12 @@ impl Follower {
     fn run_wakes(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, events: &[Event]) {
         let prefix = crate::identities::machine(&self.name);
         for (i, ev) in events.iter().enumerate() {
-            if self.woke.fetch_max(ev.seq, Relaxed) >= ev.seq {
-                continue;
+            {
+                let mut woke = self.woke.lock().unwrap();
+                if ev.seq <= woke.seq && ev.ts <= woke.ts {
+                    continue;
+                }
+                *woke = Place { seq: ev.seq.max(woke.seq), ts: ev.ts.max(woke.ts) };
             }
             for (agent, text, by) in wakes_to_start(engine, &prefix, std::slice::from_ref(ev)) {
                 // this machine answered it before it restarted
@@ -631,9 +701,9 @@ impl Follower {
     }
 
     /// Fold the cloud's events into the replica until something does not line up (a gap, a
-    /// cloud restart, an event this version cannot read); then the caller starts over.
-    fn follow(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
-        let mut boot: Option<i64> = None;
+    /// cloud restart, an event this version cannot read); then the caller starts over. Returns
+    /// whether the cloud has another log now.
+    fn follow(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle, mut boot: Option<i64>) -> bool {
         let (mut saved, mut saved_at) = (engine.version(), now_ms());
         loop {
             // the copy a restart without the cloud works from: pauses, freezes and locks still hold
@@ -641,24 +711,31 @@ impl Follower {
                 engine.snapshot_now();
                 (saved, saved_at) = (engine.version(), now_ms());
             }
-            let since = engine.version();
-            let Ok(v) = self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000}), Duration::from_secs(35)) else {
+            let (since, ts) = engine.read(|s| (s.version, s.place().map(|p| p.ts)));
+            let Ok(v) = self.rpc("state.wait", json!({"since": since, "ts": ts, "timeout_s": 25, "events": true, "limit": 5000}), Duration::from_secs(35)) else {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
             self.answered(engine, &v);
-            let raw = v["events"].as_array().cloned().unwrap_or_default();
-            let events: Vec<Event> = raw.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
             let cloud_boot = v["boot"].as_i64();
             let restarted = boot.is_some() && cloud_boot.is_some() && boot != cloud_boot;
             boot = cloud_boot.or(boot);
+            // (a server from before it could say so: a log that ends before what this machine has
+            // is another)
+            if v["other_log"] == json!(true) || restarted && v["version"].as_u64().is_some_and(|n| n < since) {
+                eprintln!("state edge: {} came back with an older log (restored from a backup?): what the team did after that is gone there; following it from a fresh snapshot, and sending what waits here", self.upstream);
+                return true;
+            }
+            let raw = v["events"].as_array().cloned().unwrap_or_default();
+            let events: Vec<Event> = raw.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
             let gap = events.len() != raw.len() || events.windows(2).any(|w| w[1].seq != w[0].seq + 1) || events.first().map(|e| e.seq != since + 1).unwrap_or(false);
             if restarted || gap {
                 eprintln!("state edge: replica out of line with the cloud ({}); taking a fresh snapshot", if gap { "gap" } else { "cloud restarted" });
-                return;
+                return false;
             }
             self.run_wakes(engine, rt, &events);
             engine.apply_remote(events);
+            self.follows(engine);
             self.retire_overlays(engine);
         }
     }

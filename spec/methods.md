@@ -416,17 +416,21 @@ Leases run by that clock: an edge checks and renews claims by it, not by its mac
 
 ### `log.snapshot`
 Result `{state, version, boot, now}`: the whole folded state (the `State` structure: `version,
-owners, agents, claims, tasks, decisions, memories, edges, worktrees, commits, conflicts,
-notifications, touches, files, notes, contract_changes, other_changes, snoozed`), after waiting for durability.
+at, owners, agents, claims, tasks, decisions, memories, edges, worktrees, commits, conflicts,
+notifications, touches, files, notes, contract_changes, other_changes, snoozed`), after waiting for
+durability. `at` is the `ts` of the event `version` (0: not known).
 - **[M-LOG-2]** `state.version` equals `version` and the `seq` of the last event in the log.
 
 ### `state.wait` — caller
 Params: `since` (default 0), `timeout_s` (default 25, max 55; remote MCP: max 10), `events`
-(bool). Holds the request until the version passes `since` or the timeout. Result with
+(bool), `ts` (with `events`: the `ts` of the event `since`, as the caller has it). Holds the request until the version passes `since` or the timeout. Result with
 `events`: as `log.after`; else `{version, changes: [string], total, attention: n}`.
 The `version` it reports is durable ([LOG-10]): `log.after` holds every event up to it.
 - **[M-WAIT-1]** If the version is already past `since`, it answers at once; otherwise it answers
   within a bounded time after the next step, or at the timeout.
+- **[M-WAIT-2]** With `events` and `ts`: if the log ends before `since`, or its event there has another
+  `ts` (the server was restored from a backup), it answers at once, with no events and
+  `other_log: true`. The caller then starts from a snapshot.
 
 ### `state.changes` — caller
 Params: `since`. Result `{version, since, changes: [string], total}`: one line per event after
