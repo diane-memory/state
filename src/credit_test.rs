@@ -462,3 +462,17 @@ fn a_change_made_from_another_folder_is_not_of_who_sits_there() {
     assert!(!l.writers("api.js").contains(&id("ben")) && !l.api("api.js").contains(&Some(id("ben"))), "ben did nothing: {:?} {:?}", l.writers("api.js"), l.api("api.js"));
     assert_eq!(l.api("api.js"), vec![Some(id("ana"))]);
 }
+
+/// `sed -Ei` is `sed -E -i`: it writes. The change is of who ran it, not of who edited the file before, and she does not
+/// hear of it as somebody else's.
+#[test]
+fn an_in_place_edit_with_joined_options_is_an_edit() {
+    let mut l = lab("joined", &["w"]);
+    l.start("ana", "w");
+    l.start("ben", "w");
+    l.read("ana", "w", "src/api.js");
+    l.sh("ben", "w", "echo '// ben' >> src/api.js");
+    l.sh("ana", "w", "sed -Ei 's/price\\(cents\\)/price(amount)/' src/api.js");
+    let edits: Vec<String> = ["-Ei", "-ri", "-n -i", "-ni", "-i -E"].iter().filter(|o| crate::shell::writes(&format!("sed {o} 's/a/b/' a.ts")) != ["a.ts"]).map(|o| o.to_string()).collect();
+    assert_eq!((l.api("api.js"), l.told("ana"), edits), (vec![Some(id("ana"))], vec![], vec![]));
+}
