@@ -86,3 +86,30 @@ fn a_machine_that_starts_without_the_server_keeps_the_teams_freezes() {
     let _daemon = serve(&home, port, &["serve"]);
     assert!(hook("PreToolUse").contains("release day"), "the freeze is gone after a restart without the server");
 }
+
+/// `STATE_WITHHOLD=api`: the signatures stay on the machine from the first moment, when the index of
+/// a worktree goes to the cloud as a whole.
+#[test]
+fn a_withheld_api_stays_on_its_machine() {
+    let ((cloud, cport), (home, port)) = (folder("withhold-cloud"), folder("withhold"));
+    let out = String::from_utf8(state(&cloud, cport, &["cloud", "init", "team"]).output().unwrap().stdout).unwrap();
+    let admin = out.lines().find_map(|l| l.strip_prefix("admin")).unwrap().trim().to_string();
+    let token = String::from_utf8(state(&cloud, cport, &["cloud", "token", "team", "laptop", "operator"]).output().unwrap().stdout).unwrap().trim().to_string();
+    let _server = serve(&cloud, cport, &["serve", "--cloud"]);
+    let ws = format!("http://127.0.0.1:{cport}/w/team");
+    let shop = home.join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    std::fs::write(shop.join("price.ts"), "export function margin(ofAcme: number): number { return ofAcme }\n").unwrap();
+    for a in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]] {
+        assert!(Command::new("git").arg("-C").arg(&shop).args(a).status().unwrap().success());
+    }
+    let _daemon = Run(state(&home, port, &["serve", "--upstream", &ws, "--token", &token]).env("STATE_WITHHOLD", "api").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    until("the port to answer", || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    post(&format!("http://127.0.0.1:{port}/v1/hook/claude"), "", json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": shop}));
+    let ask = |method: &str, params: Value| serde_json::from_str::<Value>(&post(&format!("{ws}/v1/rpc"), &admin, json!({"method": method, "params": params}))).unwrap()["result"].take();
+    until("the team to know the session", || ask("agents.list", json!({}))[0]["repo"].is_string());
+    let file = format!("file:{}/price.ts", ask("agents.list", json!({}))[0]["repo"].as_str().unwrap());
+    let api = || ask("view.file", json!({"resource": file}))["api"].to_string();
+    until("the index to arrive", || api().len() > 4);
+    assert!(!api().contains("ofAcme"), "the cloud has the signature: {}", api());
+}
