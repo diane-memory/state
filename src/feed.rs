@@ -390,6 +390,8 @@ pub fn take(engine: &Engine, key: &str, mode: Mode, me: Option<&str>, open: bool
     // worth reading the events for at each step
     let wrote = |e: &Arc<Event>| matches!(&e.body, Body::Note { to: Some(to), .. } if is_operator(to));
     let lines = if due || events.iter().any(wrote) { engine.read(|s| summarize(s, &events, me)) } else { vec![] };
+    // (an edge whose copy of the state was taken anew, after a long absence)
+    let missed = engine.forgotten() > seat.seq;
     let messages: Vec<String> = lines.iter().filter(|(l, _)| *l == Level::Message).map(|(_, t)| t.clone()).collect();
     let notable = lines.iter().any(|(l, _)| *l == Level::Fyi);
     // an agent writing to the person goes out now, and takes the rest with it
@@ -425,6 +427,9 @@ pub fn take(engine: &Engine, key: &str, mode: Mode, me: Option<&str>, open: bool
         if fyi.len() > 8 {
             text.push("- … more: state_digest with period hour".into());
         }
+    }
+    if missed {
+        text.push("This machine was away from the team's State server for a while, and what happened first is not in this list: state_digest has it.".into());
     }
     Some(json!({"text": text.join("\n"), "messages": messages.len(), "fyi": fyi.len(), "version": last}))
 }

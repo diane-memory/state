@@ -687,15 +687,23 @@ impl Engine {
         }
     }
 
-    /// Newest-first events with seq < `before`, from memory when it covers them.
+    /// Newest-first events with seq < `before`, from memory when it covers them. (An edge has no log
+    /// of its own: what its memory lacks it asks of the cloud and keeps. Never in a hook.)
     pub fn history_before(&self, before: Seq, limit: usize) -> Vec<Arc<Event>> {
         let (mut got, first): (Vec<Arc<Event>>, Seq) = {
             let g = self.inner.lock().unwrap();
-            (g.recent.iter().rev().filter(|e| e.seq < before).take(limit).cloned().collect(), g.recent.front().map(|e| e.seq).unwrap_or(0))
+            (g.recent.iter().rev().filter(|e| e.seq < before).take(limit).cloned().collect(), g.recent.front().map(|e| e.seq).unwrap_or(if self.edge.is_some() { g.state.version + 1 } else { 0 }))
         };
         // enough, or memory reaches back to the first event: no need for the database
         if got.len() < limit && first > 1 {
             let left = limit - got.len();
+            let follower = self.follower.lock().unwrap().clone();
+            if let Some(f) = follower {
+                let older = f.before(before.min(first), left);
+                self.remember_older(&older);
+                got.extend(older.into_iter().rev().map(Arc::new));
+                return got;
+            }
             got.extend(self.past(|log| log.events_before(before.min(first), left)).into_iter().map(Arc::new));
         }
         got
@@ -716,11 +724,29 @@ impl Engine {
         got.and_then(|r| r.ok()).unwrap_or_default()
     }
 
-    /// Oldest-first events with seq > `since`, from memory when it covers them.
+    /// Edge: events from before those in memory, the oldest first. A copy of the state comes without.
+    pub fn remember_older(&self, events: &[Event]) {
+        let mut g = self.inner.lock().unwrap();
+        for ev in events.iter().rev() {
+            let first = g.recent.front().map_or(g.state.version + 1, |e| e.seq);
+            if ev.seq < first && g.recent.len() < RECENT_MAX {
+                g.recent.push_front(Arc::new(ev.clone()));
+            }
+        }
+    }
+
+    /// Up to where the past is not at hand: an edge knows what came with its copy of the state and
+    /// since. 0 where State has its log.
+    pub fn forgotten(&self) -> Seq {
+        let g = self.inner.lock().unwrap();
+        if self.edge.is_none() { 0 } else { g.recent.front().map_or(g.state.version, |e| e.seq - 1) }
+    }
+
+    /// Oldest-first events with seq > `since`, from memory when it covers them (an edge has no more).
     pub fn history_after(&self, since: Seq, limit: usize) -> Vec<Arc<Event>> {
         let recent = |since: Seq, limit: usize| -> Option<Vec<Arc<Event>>> {
             let g = self.inner.lock().unwrap();
-            let covered = g.recent.front().map(|e| e.seq <= since + 1).unwrap_or(true);
+            let covered = self.edge.is_some() || g.recent.front().map(|e| e.seq <= since + 1).unwrap_or(true);
             covered.then(|| g.recent.iter().filter(|e| e.seq > since).take(limit).cloned().collect())
         };
         if let Some(got) = recent(since, limit) {
@@ -903,6 +929,13 @@ impl Engine {
 
     /// What time alone brings about (`housekeeping`), every few seconds.
     pub fn tick(&self) {
+        self.look_here();
+        self.tick_at(now_ms());
+    }
+
+    /// The part of it that needs this machine's processes and files: a cloud keeps the time of its
+    /// edges, and leaves this to each of them.
+    pub fn look_here(&self) {
         crate::callers::bury(self);
         let now = now_ms();
         if now - self.looked.load(Relaxed) > LOOK_AGAIN {
@@ -928,13 +961,6 @@ impl Engine {
         });
         if !bodies.is_empty() {
             let _ = self.commit("system", None, bodies);
-        self.look_here();
-        self.tick_at(now_ms());
-    }
-
-    /// The part of it that needs this machine's processes and files: a cloud keeps the time of its
-    /// edges, and leaves this to each of them.
-    pub fn look_here(&self) {
         }
     }
 

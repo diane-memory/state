@@ -428,6 +428,9 @@ fn call_tool(name: &str, args: &Value, daemon: &Daemon) -> Result<String, String
         return Ok(answer.to_string());
     }
     let mut text = crate::replies::text(&tool, &args, &answer)?;
+    if let Some(less) = answer["only_here"].as_str() {
+        text.push_str(&format!("\n({less})"));
+    }
     if !unused.is_empty() {
         text.push_str(&format!("\n(Not used, because {tool} does not take it: {}.)", crate::words::line(&unused.join(", "), 200)));
     }

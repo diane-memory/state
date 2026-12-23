@@ -1031,7 +1031,7 @@ fn a_connected_machine_knows_what_happened_before_its_copy_was_taken() {
     crate::rpc::call(&a, "decision.record", &json!({"agent": ana, "title": "Prices are in cents", "rationale": "rounding"})).unwrap();
     until("the decision", || a.read(|s| !s.decisions.is_empty()));
     // the same machine after its daemon was started again
-    let (b, _) = edge(&url, &c, "desk");
+    let (b, _, line) = edge_on_a_line(&url, &c, "desk");
     until("the copy", || b.version() >= a.version());
     std::thread::sleep(Duration::from_millis(500));
     let ask = |e: &Arc<Engine>, method: &str, p: Value| crate::rpc::call(e, method, &p).unwrap()["text"].as_str().unwrap().to_string();
@@ -1041,6 +1041,12 @@ fn a_connected_machine_knows_what_happened_before_its_copy_was_taken() {
     }
     let wrong: Vec<String> = all.iter().map(|(m, p)| (m, ask(&b, m, p.clone()))).filter(|(_, t)| !t.contains("Prices are in cents")).map(|(m, t)| format!("{m}: {t}")).collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
+    // and when nobody answers it, it says that it does not know rather than that nothing happened
+    *line.lock().unwrap() = "http://127.0.0.1:9".into();
+    for (method, p) in &all {
+        let said = ask(&b, method, p.clone());
+        assert!(said.contains("State server does not answer now"), "{method}: {said}");
+    }
 }
 
 /// What an earlier holder of a task committed and never pushed lies on another machine: whoever claims the

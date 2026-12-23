@@ -28,6 +28,10 @@ One `state` binary works in three roles:
   workspace.
 - **The edge answers hooks locally.** Pause, freeze, briefing and notifications come from the
   replica, so the network is not in the path of a tool call: a hook on the edge takes 0.13 ms.
+- **What only the cloud knows is asked there:** what happened before this machine took its copy
+  (`state_sync since=…`, `state_digest`, `state_search`, the timelines of the dashboard) and what the
+  code on other machines builds on (`state_deps`, `state_file`, `state_overview about=…`). Without the
+  server the answer is what this machine has, and says so.
 - **The edge reports what only its machine knows:** git status, commits, contract changes and the
   code index. The index is sent once as a manifest of content hashes, then only changes. Paths in
   the shared state get the machine as a prefix: `laptop:/Users/me/shop-auth`. The full list of

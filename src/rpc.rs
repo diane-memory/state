@@ -36,6 +36,51 @@ const FORWARD: &[&str] = &[
     "edge.add", "edge.remove", "conflict.resolve", "conflict.open", "note.send", "state.report", "agent.control", "agent.wake", "attention.snooze", "lock.freeze",
 ];
 
+/// On an edge the cloud is asked these: its log goes back to the start, and it has the code of every
+/// machine. An edge has what came since it took its copy of the state, and the files on its own disk.
+const ASK: &[&str] = &["state.changes", "events", "events.search", "digest", "state.value", "deps.of", "view.file"];
+
+/// The answer of the cloud or, when that is silent, what is known here, which then says so.
+fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value) -> R {
+    let mut q = if p.is_object() { p.clone() } else { json!({}) };
+    // (a call that goes on names its caller as `agent`, where these two may have whom it is about)
+    if matches!(method, "digest" | "events.search") && p.get("about").is_none() {
+        q["about"] = p["agent"].clone();
+    }
+    for k in ["resource", "about"] {
+        if let Some(r) = ps(p, k) {
+            q[k] = json!(in_full(engine, r));
+        }
+    }
+    let of_a_caller = matches!(method, "state.changes" | "deps.of" | "view.file" | "state.overview") || q["about"] == "";
+    let said = if of_a_caller {
+        addressed(engine, f, method, &q).and_then(|q| f.ask(method, q))
+    } else {
+        ["cwd", "process", "ancestors", "tool_use"].iter().for_each(|k| drop(q.as_object_mut().and_then(|o| o.remove(*k))));
+        f.ask(method, q)
+    };
+    let why = match said {
+        Ok(mut out) => {
+            // (what State itself says to the agents, it says to those here)
+            if method == "state.value" {
+                out["cost"]["context_share_pct"] = json!(crate::digest::context_share(engine));
+            }
+            return Ok(out);
+        }
+        Err(e) => e,
+    };
+    let mut out = engine.with_staged_callers(|| call_inner(engine, method, p))?;
+    if crate::edge::silent(&why) {
+        let less = "The team's State server does not answer now, so this is only what this machine knows: its own files, and what happened since it last took a copy of the team's state.";
+        match out["text"].as_str() {
+            Some(t) => out["text"] = json!(format!("{t}\n({less})")),
+            None if out.is_object() => out["only_here"] = json!(less),
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
 /// A file named by its path in full, as a resource id; any other name as it is.
 fn in_full(engine: &Engine, r: &str) -> String {
     if !r.starts_with('/') {
@@ -46,6 +91,11 @@ fn in_full(engine: &Engine, r: &str) -> String {
 }
 
 fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) -> R {
+    f.decide(method, addressed(engine, f, method, p)?)
+}
+
+/// A call of an agent here as the cloud can read it.
+fn addressed(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) -> R {
     let mut q = if p.is_object() { p.clone() } else { json!({}) };
     if let Some(cwd) = ps(p, "cwd") {
         q["cwd"] = json!(engine.ns(cwd));
@@ -81,7 +131,7 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
             f.settle(Duration::from_secs(2));
         }
     }
-    f.decide(method, q)
+    Ok(q)
 }
 
 pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
@@ -102,6 +152,12 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
                 backlog::not_arrived(engine, &caller(engine, p).unwrap_or_default(), ps(p, "id").unwrap_or_default(), held.as_deref(), &mut out);
             }
             return Ok(out);
+        }
+    }
+    if ASK.contains(&method) || method == "state.overview" && ps(p, "about").is_some_and(|a| !a.trim().is_empty()) {
+        let f = engine.follower.lock().unwrap().clone();
+        if let Some(f) = f {
+            return ask(engine, &f, method, p);
         }
     }
     // the same call again (its first answer never arrived, or is still being worked on): the first
@@ -677,11 +733,12 @@ fn sync(engine: &Arc<Engine>, p: &Value) -> R {
         text.push(new);
     }
     if let Some(since) = since {
-        let c = history::changes(engine, &json!({"agent": agent, "since": since}))?;
+        let c = call(engine, "state.changes", &json!({"agent": agent, "since": since}))?;
         let lines: Vec<&str> = arr(&c, "changes").iter().filter_map(|l| l.as_str()).collect();
         if !lines.is_empty() {
             text.push(format!("Since v{since}:\n{}", lines.join("\n")));
         }
+        text.extend(ps(&c, "only_here").map(str::to_string));
     }
     if text.is_empty() {
         let alone = crate::company::says_alone(engine, &agent);

@@ -77,6 +77,11 @@ const NO_ANSWER: &str = "No answer from the team's State server";
 /// the server itself failed on.
 const UNREACHABLE: &str = "The team's State server cannot be reached right now";
 
+/// Whether a call failed because the cloud did not answer it, and not because it refused.
+pub fn silent(e: &str) -> bool {
+    e.starts_with(NO_ANSWER) || e.starts_with(UNREACHABLE)
+}
+
 const OUTBOX_MAX: usize = 20_000;
 
 /// Most batches in one push.
@@ -175,13 +180,13 @@ pub struct Follower {
     /// when the cloud last answered the downlink (0: not since this daemon started)
     heard: AtomicI64,
     started: Ms,
+    /// which start of the cloud answered last (0: none yet)
+    boot: AtomicI64,
     /// wake-ups up to this event have been seen to
     woke: AtomicU64,
     /// the cloud's last answer was that this machine's token doesn't work
     token_refused: AtomicBool,
 }
-    /// which start of the cloud answered last (0: none yet)
-    boot: AtomicI64,
 
 impl Follower {
     pub fn new(upstream: &str, token: &str, name: &str) -> Arc<Follower> {
@@ -208,12 +213,12 @@ impl Follower {
             dropped: AtomicU64::new(0),
             heard: AtomicI64::new(0),
             started: now_ms(),
+            boot: AtomicI64::new(0),
             woke: AtomicU64::new(0),
             token_refused: AtomicBool::new(false),
         })
     }
 
-            boot: AtomicI64::new(0),
     /// One request with this machine's token. A refused token may have been replaced meanwhile
     /// (`state join` again): then once more with the new one.
     fn send(&self, path: &str, body: &Value, wait: Duration) -> Result<ureq::Response, Box<ureq::Error>> {
@@ -282,7 +287,7 @@ impl Follower {
         };
         params["call_id"] = json!(id);
         let r = self.rpc(method, params, CALL_WAIT);
-        let open = matches!(&r, Err(e) if e.starts_with(NO_ANSWER) || e.starts_with(UNREACHABLE) || crate::errors::code(axum::http::StatusCode::BAD_REQUEST, e) == "unavailable");
+        let open = matches!(&r, Err(e) if silent(e) || crate::errors::code(axum::http::StatusCode::BAD_REQUEST, e) == "unavailable");
         if !open {
             self.unanswered.lock().unwrap().remove(&what);
         }
@@ -315,6 +320,24 @@ impl Follower {
         } else {
             Err(v["error"].as_str().unwrap_or("error").to_string())
         }
+    }
+
+    /// A question about what the cloud knows and this machine does not. Not asked while the link is
+    /// down: the answer from here is then all there is, and waiting for it helps nobody.
+    pub fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
+        match self.cut_off() {
+            Some(_) => Err(unreachable_text("no contact")),
+            None => self.rpc(method, params, CALL_WAIT),
+        }
+    }
+
+    /// Up to `limit` events before `before` from the cloud's log, the oldest first; none when it
+    /// does not answer.
+    pub fn before(&self, before: Seq, limit: usize) -> Vec<Event> {
+        let limit = limit.min(5_000) as u64;
+        let since = before.saturating_sub(limit + 1);
+        let v = self.ask("log.after", json!({"since": since, "limit": limit.min(before.saturating_sub(1))})).unwrap_or_default();
+        v["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).filter(|e: &Event| e.seq < before).collect()
     }
 
     /// Queue a step for the cloud. Called instead of committing locally.
@@ -592,18 +615,35 @@ impl Follower {
     /// The link is up; leases run by the server's clock, whatever this machine's says. One that was
     /// started again knows no file: it gets the index of every copy here, also where nobody edits now.
     fn answered(&self, engine: &Engine, v: &Value) {
+        if let Some(boot) = v["boot"].as_i64() {
+            let had = self.boot.swap(boot, Relaxed);
+            if had != 0 && had != boot {
+                let here: Vec<String> = engine.index.read().unwrap().scanned.iter().cloned().collect();
+                self.index_again(engine, here.iter().map(String::as_str));
+            }
+        }
         self.heard.store(now_ms(), Relaxed);
         if let Some(theirs) = v["now"].as_i64() {
             engine.clock.store(theirs - now_ms(), Relaxed);
         }
     }
 
+    /// Asked without waiting for news: whether the cloud is there, and still the same one. In a quiet
+    /// night a new one would show with the first event otherwise, which it could not react to as it should.
+    fn greet(&self, engine: &Engine) {
+        if let Ok(v) = self.rpc("log.after", json!({"since": engine.version(), "limit": 0}), CALL_WAIT) {
+            self.answered(engine, &v);
+        }
+    }
+
     /// The wake-ups asked while this machine did not listen: a snapshot holds no requests, so the
-    /// last events are read once after it.
+    /// last events are read once after it. They stay in memory: the human's assistant goes on from
+    /// where it was in the log.
     fn missed_wakes(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
         let since = engine.version().saturating_sub(2_000);
         if let Ok(v) = self.rpc("log.after", json!({"since": since, "limit": 2_000}), Duration::from_secs(60)) {
             let events: Vec<Event> = v["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+            engine.remember_older(&events);
             self.run_wakes(engine, rt, &events);
         }
     }
@@ -616,27 +656,12 @@ impl Follower {
         for (i, ev) in events.iter().enumerate() {
             if self.woke.fetch_max(ev.seq, Relaxed) >= ev.seq {
                 continue;
-        if let Some(boot) = v["boot"].as_i64() {
-            let had = self.boot.swap(boot, Relaxed);
-            if had != 0 && had != boot {
-                let here: Vec<String> = engine.index.read().unwrap().scanned.iter().cloned().collect();
-                self.index_again(engine, here.iter().map(String::as_str));
-            }
-        }
             }
             for (agent, text, by) in wakes_to_start(engine, &prefix, std::slice::from_ref(ev)) {
                 // this machine answered it before it restarted
                 if events[i..].iter().any(|e| matches!(&e.body, Body::Wake { agent: a, .. } if *a == agent)) {
                     continue;
                 }
-    /// Asked without waiting for news: whether the cloud is there, and still the same one. In a quiet
-    /// night a new one would show with the first event otherwise, which it could not react to as it should.
-    fn greet(&self, engine: &Engine) {
-        if let Ok(v) = self.rpc("log.after", json!({"since": engine.version(), "limit": 0}), CALL_WAIT) {
-            self.answered(engine, &v);
-        }
-    }
-
                 let late = engine.now() - ev.ts;
                 let eng = engine.clone();
                 rt.spawn_blocking(move || {
@@ -667,6 +692,7 @@ impl Follower {
             let since = engine.version();
             let Ok(v) = self.rpc("state.wait", json!({"since": since, "timeout_s": 25, "events": true, "limit": 5000}), Duration::from_secs(35)) else {
                 std::thread::sleep(Duration::from_secs(2));
+                self.greet(engine);
                 continue;
             };
             self.answered(engine, &v);
@@ -683,6 +709,9 @@ impl Follower {
             self.run_wakes(engine, rt, &events);
             engine.apply_remote(events);
             self.retire_overlays(engine);
+            if engine.version() == since {
+                self.greet(engine);
+            }
         }
     }
 
@@ -693,7 +722,6 @@ impl Follower {
         let mut acked = self.delivered.lock().unwrap().clone();
         engine.read(|s| acked.retain(|id| s.notifications.get(id).is_some_and(|n| n.acked)));
         self.delivered.lock().unwrap().retain(|id| !acked.contains(id));
-                self.greet(engine);
     }
 }
 
@@ -710,9 +738,6 @@ pub(crate) fn wakes_to_start(engine: &Engine, prefix: &str, events: &[Event]) ->
                 crate::wakes::starts(&asked, prefix).then(|| (r.agent.clone(), r.text.clone(), r.by.clone()))
             }
             _ => None,
-            if engine.version() == since {
-                self.greet(engine);
-            }
         })
         .collect()
 }
