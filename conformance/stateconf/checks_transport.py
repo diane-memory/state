@@ -302,6 +302,10 @@ def agent_tokens_cannot_speak_as_the_human(srv):
         r = srv.rpc("claim.acquire", p, Agent_no_id(a), validate=False)
         expect(r.status == 403, f"agent token with {p}: {r!r}")
     no_new_events(srv, before, "refused impersonations")
+    # an empty name is no name: the token speaks as itself, not as whoever works in that folder
+    for p in [{"agent": ""}, {"agent": "", "kind": a.kind, "cwd": a.cwd}]:
+        got = srv.ok("agent.whoami", p, Raw(srv.token("ci", "agent")[0]))["agent"]
+        expect(got.split("-")[1] == "ci", f"an agent token with {p} speaks as {got}")
 
 
 class Agent_no_id:

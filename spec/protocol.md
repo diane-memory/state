@@ -422,7 +422,7 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   `token.list`, `token.revoke`, `hook` and `mcp.closed`.
 - **[AUTH-C3]** An agent token MUST be refused (403) when the call's `kind` or the agent it speaks
   as is reserved (ID-6).
-- **[AUTH-C4]** An agent token speaks as `params.agent` if given, else as
+- **[AUTH-C4]** An agent token speaks as `params.agent` if given (an empty one is not), else as
   `<slug(kind)>-<slug(token name)>` (slug: lowercase, ASCII letters and digits kept, anything
   else `-`, at most 32 characters). It may speak for an agent that lives on an edge only if the
   edge is this token (by name); for any other agent, only if no token spoke for it before or this

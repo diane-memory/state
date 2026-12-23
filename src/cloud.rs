@@ -11,6 +11,7 @@ use crate::accounts::{hash, valid_ws, Accounts, TokenInfo};
 use crate::engine::Engine;
 use crate::identities::{edge_of, reserved};
 use crate::model::{now_ms, slug_kind, Body, Ms, State};
+use crate::params::ps;
 use crate::store::StoreCfg;
 use crate::sync::Mutex;
 use serde_json::{json, Value};
@@ -272,20 +273,20 @@ impl Cloud {
         if !params.is_object() {
             *params = json!({});
         }
-        let p = params.as_object_mut().unwrap();
-        // the facts `access::decide` needs. An agent token speaks as the agent the call names, or
-        // else as the token itself, never as what the request claims otherwise
+        // the facts `access::decide` needs, read as the call itself will read them (`ps`: an empty
+        // name is none). An agent token speaks as the agent the call names, or else as the token
+        // itself, never as what the request claims otherwise
         let agent_token = info.role == "agent";
-        let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("agent").to_string();
-        let agent = match p.get("agent").and_then(|v| v.as_str()) {
+        let kind = ps(params, "kind").unwrap_or("agent").to_string();
+        let agent = match ps(params, "agent") {
             Some(a) => a.to_string(),
             None => format!("{}-{}", slug_kind(&kind), slug_kind(&info.name)),
         };
         let edge = if agent_token { machine_of(e, &agent) } else { None };
         let pause = !agent_token && (method == "agent.control" || method == "agent.wake");
-        let targets = if pause { reached(e, p.get("id").and_then(|v| v.as_str()).unwrap_or("")) } else { vec![] };
+        let targets = if pause { reached(e, ps(params, "id").unwrap_or("")) } else { vec![] };
         let owners: Vec<Option<&str>> = targets.iter().map(|(_, owner)| owner.as_deref()).collect();
-        let admin_token = p.get("role").and_then(|v| v.as_str()) == Some("admin");
+        let admin_token = ps(params, "role") == Some("admin");
         // checked and bound under one lock, so that two tokens can't both take a new agent
         let mut bindings = agent_token.then(|| self.owners.lock().unwrap());
         let key = (ws.to_string(), agent.clone());
@@ -306,6 +307,7 @@ impl Cloud {
                     b.insert(key, info.name.clone());
                 }
                 drop(bindings);
+                let p = params.as_object_mut().unwrap();
                 p.remove("by");
                 p.remove("force");
                 p.remove("others");
@@ -319,13 +321,11 @@ impl Cloud {
             }
             Access::Operator => {
                 if pause {
-                    p.insert("targets".into(), targets.into_iter().map(|(agent, _)| json!(agent)).collect());
+                    params["targets"] = targets.into_iter().map(|(agent, _)| json!(agent)).collect();
                 }
                 // operators act as "the human (via <token name>)" unless they speak as an agent or the supervisor
-                let by = p.get("by").and_then(|v| v.as_str()).unwrap_or("");
-                let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("human");
-                if p.get("agent").is_none() && (by.is_empty() || by == "human") && kind == "human" {
-                    p.insert("by".into(), json!(format!("human via {}", info.name)));
+                if ps(params, "agent").is_none() && ps(params, "by").is_none_or(|by| by == "human") && ps(params, "kind").is_none_or(|kind| kind == "human") {
+                    params["by"] = json!(format!("human via {}", info.name));
                 }
                 crate::callers::by_the_human(method, params);
                 Ok(())
