@@ -568,3 +568,28 @@ fn a_big_file_is_frozen_like_a_small_one() {
     assert!(small.contains("is frozen"), "{small}");
     assert!(big.contains("is frozen"), "2.1 MB: {big:?}");
 }
+
+/// A server that refuses the hook itself (a revoked token, a payload it will not take) says nothing about the agent's step:
+/// `state hook`, which also speaks for `state-hook` over https, lets it go on (HOOK-2).
+#[test]
+fn a_refused_hook_lets_the_agent_go_on() {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/w/team", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let _ = s.read(&mut [0; 8192]);
+            let body = r#"{"ok":false,"error":"this token was revoked","code":"unauthenticated"}"#;
+            let _ = write!(s, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let h = Home::new("refused");
+    let ask = |bin: &str, args: &[&str]| {
+        let mut c = Command::new(bin).args(args).env_clear().env("HOME", &h.dir).env("STATE_URL", &url).env("STATE_TOKEN", "st_x").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(br#"{"hook_event_name": "preToolUse", "conversation_id": "g", "cwd": "/", "tool_name": "Shell", "tool_input": {"command": "ls"}}"#).unwrap();
+        said(c.wait_with_output().unwrap()).1
+    };
+    let allow = r#"{"permission":"allow"}"#;
+    assert_eq!(ask(env!("CARGO_BIN_EXE_state-hook"), &["grok"]), allow);
+    assert_eq!(ask(env!("CARGO_BIN_EXE_state"), &["hook", "grok"]), allow);
+}
