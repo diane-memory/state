@@ -5,7 +5,7 @@ use crate::callers::caller;
 use crate::engine::Engine;
 use crate::model::*;
 use crate::params::{list, ps, req, res_list, R};
-use crate::reactor::is_operator;
+use crate::reactor::{is_operator, live, notify, said};
 use crate::tasks::{allows, Asked};
 use crate::words::{line, quote, quote_to};
 use serde_json::{json, Value};
@@ -371,9 +371,9 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
     // decided and recorded in one step, so two agents can't both finish or take the task
     let (mut why, mut freed) = (String::new(), 0);
     let ev = engine.commit_if(&change.agent, |s| match changed(engine, s, &change) {
-        Ok((task, released)) => {
+        Ok((task, released, lost)) => {
             freed = released.len();
-            std::iter::once(task).chain(released).collect()
+            std::iter::once(task).chain(released).chain(lost).collect()
         }
         Err(e) => {
             why = e;
@@ -397,8 +397,9 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
     Ok(out)
 }
 
-/// The change as an event, and the locks that go with it; or why it may not be (`tasks::allows`).
-fn changed(engine: &Engine, s: &State, c: &Change) -> Result<(Body, Vec<Body>), String> {
+/// The change as an event, the locks that go with it, and the word to who loses the task by it; or
+/// why it may not be (`tasks::allows`).
+fn changed(engine: &Engine, s: &State, c: &Change) -> Result<(Body, Vec<Body>, Option<Body>), String> {
     let t = s.tasks.get(&c.id).ok_or_else(|| format!("no task {}", c.id))?;
     let holder = t.holder();
     // claiming without naming anyone claims for the caller, unless someone holds it (an open task is
@@ -432,6 +433,7 @@ fn changed(engine: &Engine, s: &State, c: &Change) -> Result<(Body, Vec<Body>), 
         Some(h) if matches!(c.to(), Some("done" | "open" | "cancelled")) => locks_of(s, h, &c.id, c.to().unwrap_or_default()),
         _ => vec![],
     };
+    let lost = holder.filter(|h| asked.held && assignee.as_deref().is_some_and(|a| a != *h)).and_then(|h| lost(s, t, h, assignee.as_deref().unwrap_or_default(), c));
     // new dependencies decide whether a task nobody works on can start
     let status = c.status.clone().or_else(|| match t.status.as_str() {
         "open" if c.edit.deps.is_some() && !waits.is_empty() => Some("blocked".to_string()),
@@ -439,7 +441,21 @@ fn changed(engine: &Engine, s: &State, c: &Change) -> Result<(Body, Vec<Body>), 
         _ => None,
     });
     let task = Body::TaskChanged { id: c.id.clone(), status, assignee, note: c.note.clone(), edit: c.edits().then(|| c.edit.clone()), by: c.agent.clone() };
-    Ok((task, released))
+    Ok((task, released, lost))
+}
+
+/// To the holder whose task another agent or the human gives to somebody else or puts back: once
+/// that is done, the task no longer says who had it.
+fn lost(s: &State, t: &Task, holder: &str, to: &str, c: &Change) -> Option<Body> {
+    if s.same_family(holder, &c.agent) || !live(s, holder) {
+        return None;
+    }
+    let what = if to.is_empty() { "put it back on the list, for anyone to take".to_string() } else if s.same_family(to, &c.agent) { "took it over".into() } else { format!("gave it to {}", s.agent_label(to)) };
+    // (what is shown as the human's holds nobody else's words)
+    let title = if is_operator(&c.agent) { String::new() } else { format!(" {}", quote(&t.title)) };
+    let note = c.note.as_ref().map(|n| format!(": {}", quote(n))).unwrap_or_default();
+    let text = format!("Task {}{title} is not yours any more: {} {what}{note}. What you did on it so far is worth a note there (state_task action=update).", t.id, s.agent_label(&c.agent));
+    Some(said(&c.agent, notify(holder, "task_lost", "high", text, vec![t.id.clone()], format!("task-lost:{}", t.id))))
 }
 
 /// Why `tasks::allows` said no, and what the caller can do.

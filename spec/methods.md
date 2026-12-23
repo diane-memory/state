@@ -172,7 +172,7 @@ other claimed task. Anyone may add a note. The status, the holder and the text o
 holds are changed only by that agent's family, the task's creator or an operator, and those of a
 `done` task by nobody (`tasks::allows`, proved in Rattle). Without `status`, new `deps` that are
 not all `done` make an `open` task `blocked`, and a task that waited only for its old ones `open`.
-A live holder is notified of what another agent did to its task. Errors: bad status; unknown task;
+A live holder is notified of what another agent did to its task ([M-TASK-8]). Errors: bad status; unknown task;
 unknown assignee; a change the rule refuses, `done` on a `done` task among them; [M-TASK-6].
 - **[M-TASK-4]** Marking a task `done` twice is refused the second time.
 
@@ -185,6 +185,10 @@ unknown assignee; a change the rule refuses, `done` on a `done` task among them;
   call with a field they do not take, a text field that is not text, or `deps` that name an unknown
   or a `cancelled` task or lead back to the task itself is refused with the field or task named, and
   appends nothing. An empty string counts as a field that is not given.
+
+- **[M-TASK-8]** A live holder that is no operator MUST be notified when an agent of another family
+  or an operator ends its task, changes it, or takes it away: gives it to another agent or puts it
+  back (kind `task_lost`), though it is not the task's holder any more by then.
 
 ### `task.get` — caller
 Params: `id` (required). Result: as a granted `task.claim`, with `status`, `holder` (label or null)

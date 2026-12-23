@@ -126,6 +126,20 @@ def an_update_keeps_what_it_accepts(srv):
     expect(srv.snapshot()["state"]["tasks"][mine]["assignee"] == b.id, "a task for \"me\" is not the caller's")
 
 
+@check("M-TASK-8")
+def who_loses_a_task_hears_so(srv):
+    op = Operator(srv)
+    a, b, c = srv.agent(), srv.agent(), srv.agent()
+    for who, change in [(a, {"assignee": c.id}), (a, {"status": "open"}), (op, {"status": "open"}), (a, {"status": "cancelled"})]:
+        t = srv.ok("task.create", {"title": srv.uniq("taken")}, a)["id"]
+        srv.ok("task.claim", {"id": t}, b)
+        before = srv.version()
+        srv.ok("task.update", {"id": t, **change}, who)
+        told = [e["body"]["n"] for e in appended(srv, before, "notified") if e["body"]["n"]["agent"] == b.id]
+        expect(any(t in n["text"] for n in told), f"after {change} its holder heard: {told}")
+        expect("cancelled" in change.values() or [n["kind"] for n in told] == ["task_lost"], f"{told}")
+
+
 @check("M-TASK-3", "M-TASK-7")
 def a_blocked_task_outlives_its_holder(srv):
     a, b, c = srv.agent(), srv.agent(), srv.agent()

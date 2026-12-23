@@ -18,7 +18,7 @@ pub(crate) fn notify(agent: &str, kind: &str, severity: &str, text: String, refs
 
 /// The same news, `by` whom: the human's (or the supervisor's they run) is shown first, as theirs.
 /// So the only words in it are theirs, not the title some agent gave to what it is about.
-fn said(by: &str, b: Body) -> Body {
+pub(crate) fn said(by: &str, b: Body) -> Body {
     match b {
         Body::Notified { n } if is_operator(by) => Body::Notified { n: Notification { from: Some("human".into()), ..n } },
         other => other,
