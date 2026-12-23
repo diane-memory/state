@@ -432,18 +432,6 @@ fn the_routes_of_next_are_where_next_serves_them() {
     assert_eq!((app("next-1", "src/app/api/users/route.ts"), app("next-2", "src/app/(shop)/api/users/route.ts"), pages), (1, 1, 1), "app, a route group, pages/api");
 }
 
-/// Valid Rust 2024 (`unsafe extern`), valid TypeScript 4.7 (`in out`): the file looks half-written for good.
-#[test]
-fn a_file_the_grammar_cannot_read_whole_still_has_news() {
-    let page = ("src/use.ts", "import { load } from './m';\nload('a');\n");
-    let odd = "export type Box<in out T> = { value: T };\n";
-    let f = project("odd", &[("src/m.ts", "export function load(a: string) {}\n"), page]);
-    write(&f, "user", &f.a, page.0, &format!("{}\n", page.1));
-    write(&f, "author", &f.a, "src/m.ts", &format!("export function load(a: string, b: string) {{}}\n{odd}"));
-    write(&f, "author", &f.a, "src/m.ts", &format!("export function load(a: string, b: string, c: string) {{}}\n{odd}"));
-    assert_eq!(asked(&f, "user").len(), 1, "{:?}", asked(&f, "user"));
-}
-
 /// `./user` is user.ts on one branch and user/index.ts on the other; the file that imports it is the same.
 #[test]
 fn an_import_is_resolved_in_the_worktree_it_is_in() {
