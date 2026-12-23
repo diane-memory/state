@@ -415,7 +415,7 @@ mod tests {
         use axum::{extract::State, Json};
         let dir = crate::scratch::dir("signin");
         let key = format!("op_{}", "k".repeat(40));
-        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&dir).unwrap(), spaces: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: key.clone() });
+        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&dir).unwrap(), spaces: vec![], closed: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: key.clone() });
         let call = |browser: bool, cookie: Option<String>, method: &str| {
             let mut h = HeaderMap::new();
             h.insert("x-state", "1".parse().unwrap());

@@ -181,6 +181,9 @@ fn a_damaged_copy_does_not_take_the_machine_out_of_the_team() {
         assert!(told.elapsed() < Duration::from_secs(10), "the team does not see the session, and `state status` says:\n{status}");
         std::thread::sleep(Duration::from_millis(200));
     }
+    let status = String::from_utf8(state(&t.shop, t.port, &["status"]).env("STATE_DIR", t.home.join(".state")).output().unwrap().stdout).unwrap();
+    assert!(status.contains("PROBLEM") && status.contains("made again from the server"), "{status}");
+    assert!(std::fs::read_dir(&edge).unwrap().flatten().any(|f| f.file_name().to_string_lossy().starts_with("state.db.damaged-")), "the damaged file is not kept");
 }
 
 /// What people tell a session after such a return reaches it. Ids are made of places in the log, so the

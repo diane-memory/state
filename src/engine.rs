@@ -365,12 +365,13 @@ impl Engine {
             StoreCfg::Sqlite => None,
         };
         let mut problems = vec![];
-        let mut start = store::start(dir, cfg, RECENT_MAX, &mut problems)?;
+        let mut start = store::start(dir, cfg, edge.is_some(), RECENT_MAX, &mut problems)?;
         let (replayed, skipped) = (start.replayed, start.skipped);
         if skipped > 0 {
             eprintln!("state: WARNING: {}: {}", dir.display(), skipped_text(skipped));
         }
         start.state.reindex();
+        let traces = TraceDb::open(dir, &mut problems)?;
         let persister = match (cfg, epoch) {
             (StoreCfg::Postgres { url, workspace }, Some(epoch)) => Some(persist::Persister::start(url, workspace, epoch, start.state.version)?),
             _ => None,
@@ -413,7 +414,6 @@ impl Engine {
             follower: Mutex::new(None),
             clock: Default::default(),
         });
-        let traces = TraceDb::open(dir)?;
         let e2 = engine.clone();
         std::thread::Builder::new().name("trace-writer".into()).spawn(move || traces.write(&e2.metrics, traces_rx))?;
         let e2 = engine.clone();

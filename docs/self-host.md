@@ -161,6 +161,9 @@ damaged file.
   restore. When nothing in the file can be read, State does not start (a server: does not open that
   workspace) and leaves the file as it is.
 
+- **A machine's copy** of a workspace (`~/.state/edge/`) is made again from the server.
+- **`traces.db`**, the history of tool calls, begins anew. Nothing else needs it.
+
 Machines keep their own state: an edge has its own copy under `~/.state/edge/`, and the code
 itself lives in git.
 

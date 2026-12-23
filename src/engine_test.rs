@@ -617,7 +617,9 @@ fn a_damaged_trace_file_does_not_keep_state_from_starting() {
     std::fs::write(d.0.join("traces.db"), "not a database ".repeat(400)).unwrap();
     let e = Engine::open(&d.0).map_err(|e| e.to_string());
     assert_eq!(e.as_ref().err(), None, "State does not start");
-    assert!(e.unwrap().read(|s| s.agents.contains_key("claude-1")));
+    let e = e.unwrap();
+    assert!(e.read(|s| s.agents.contains_key("claude-1")));
+    assert!(e.problems().iter().any(|p| p.contains("traces.db.damaged-")), "{:?}", e.problems());
 }
 
 /// A machine's copy of a workspace whose server came back with an older log: started again without the

@@ -157,6 +157,8 @@ pub struct Space {
 pub struct Hub {
     pub local: Arc<Engine>,
     pub spaces: Vec<Space>,
+    /// the workspaces this daemon could not open, and why: their repositories stay on this machine
+    pub closed: Vec<(String, String)>,
     pub cfg: Config,
     /// session → the engine its first hook went to: a session never changes workspace midway
     pub sessions: Mutex<HashMap<String, Arc<Engine>>>,
@@ -181,7 +183,8 @@ impl Hub {
     /// What is lost or damaged on this machine, here and in its copies of workspaces.
     pub fn problems(&self) -> Vec<String> {
         let teams = self.spaces.iter().flat_map(|s| s.engine.problems().into_iter().map(|p| format!("workspace {}: {p}", team(&s.url))));
-        self.local.problems().into_iter().chain(teams).collect()
+        let closed = self.closed.iter().map(|(url, why)| format!("workspace {} is not open here, so its repositories stay on this machine and the team does not see the work in them: {why}. When that is put right, start State again: state up", team(url)));
+        self.local.problems().into_iter().chain(teams).chain(closed).collect()
     }
 
     fn engines(&self) -> impl Iterator<Item = &Arc<Engine>> {

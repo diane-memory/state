@@ -196,8 +196,9 @@ pub struct Start {
 }
 
 /// Open the log in `dir` and fold it. What a person should know of it is added to `problems`: a
-/// damaged file is set aside, and State goes on with what can be read of it.
-pub fn start(dir: &Path, cfg: &StoreCfg, recent: usize, problems: &mut Vec<String>) -> Res<Start> {
+/// damaged file is set aside, and State goes on with what can be read of it. `copy`: it is a machine's
+/// copy of a workspace, which its server has whole.
+pub fn start(dir: &Path, cfg: &StoreCfg, copy: bool, recent: usize, problems: &mut Vec<String>) -> Res<Start> {
     let go = || -> Res<Start> {
         let mut log = Log::open_cfg(dir, cfg)?;
         let (state, replayed, skipped) = log.recover_counted()?;
@@ -212,6 +213,11 @@ pub fn start(dir: &Path, cfg: &StoreCfg, recent: usize, problems: &mut Vec<Strin
     match go() {
         Err(why) if damaged(&why) && matches!(cfg, StoreCfg::Sqlite) => {
             eprintln!("state: {} is damaged ({why}); reading what is whole into a new file", file.display());
+            if copy {
+                let aside = salvage(dir).or_else(|_| set_aside(dir, "state.db"))?;
+                problems.push(format!("this machine's copy of the team's state was damaged ({why}) and is made again from the server; nothing of the team's is lost, and the damaged file is kept as {aside} in {}", dir.display()));
+                return go();
+            }
             let aside = salvage(dir).map_err(|err| format!("state.db is damaged and nothing in it can be read ({err}). Put a backup of it in its place, or move it out of the folder to start with an empty log"))?;
             problems.push(format!("state.db was damaged ({why}). State goes on with what could be read of it; the damaged file is kept beside it as {aside}. If something is missing, a backup may still have it"));
             go()
