@@ -115,3 +115,30 @@ fn value_counts_what_was_told_and_once() {
     let seen = (before, caught("api_changes_delivered"), caught("api_changes_acted_on"), caught("decisions_delivered"));
     assert!(seen.0 == 0 && seen.1 <= 1 && seen.2 <= 1 && seen.3 == 0, "told before codex took a step, told, acted on, decisions of the human: {seen:?}");
 }
+
+/// A repository whose main branch has a name State does not know, and no remote that says which it is:
+/// nothing was compared, so nothing can be called safe.
+#[test]
+fn a_branch_without_a_known_base_is_not_called_safe() {
+    let f = fixture("no-base");
+    let dir = f._tmp.join("till");
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| sh(&dir, &[&["-c", "user.email=t@t", "-c", "user.name=t"], args].concat());
+    let price = |n: u8| std::fs::write(dir.join("price.ts"), format!("export const price = {n};\n")).unwrap();
+    price(1);
+    git(&["init", "-q", "-b", "production"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "init"]);
+    git(&["checkout", "-qb", "feature"]);
+    price(2);
+    git(&["commit", "-qam", "two"]);
+    git(&["checkout", "-q", "production"]);
+    price(3);
+    git(&["commit", "-qam", "three"]);
+    git(&["checkout", "-q", "feature"]);
+    let dir = std::fs::canonicalize(&dir).unwrap().to_string_lossy().to_string();
+    hook(&f.engine, "claude", "s-till", &dir, json!({"hook_event_name": "SessionStart"}));
+    crate::scan::TestScanner::new().scan(&f.engine, &dir);
+    let said = call(&f, "branch.report", json!({"kind": "human", "branch": "feature"}))["text"].as_str().unwrap().to_string();
+    assert!(!said.contains("looks safe to merge"), "it collides with production on price.ts, yet: {said}");
+}
