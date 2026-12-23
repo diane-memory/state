@@ -518,7 +518,7 @@ pub fn router(c: St) -> Router {
         .route("/w/:ws/", get(|| async { Html(crate::api::INDEX) }))
         .route("/w/:ws", get(|| async { Html(crate::api::INDEX) }))
         .route("/w/:ws/v1/rpc", post(rpc))
-        .route("/w/:ws/v1/hook/:kind", post(hook))
+        .route("/w/:ws/v1/hook/:kind", post(hook).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
         .route("/w/:ws/v1/edge/:what", post(edge_call).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
         .route("/w/:ws/v1/session", post(session).delete(end_session))
         .route("/w/:ws/v1/stream", get(stream))

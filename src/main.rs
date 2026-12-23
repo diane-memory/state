@@ -432,7 +432,7 @@ fn hook(kind: &str) {
     let mut payload = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut payload);
     let ask = !payload.is_empty() && !std::env::var("STATE_DISABLE").is_ok_and(|v| v == "1");
-    let answer = ask.then(|| client::post(&format!("/v1/hook/{kind}"), &payload, 1500)).flatten();
+    let answer = ask.then(|| client::hook(kind, &payload)).flatten();
     match answer {
         Some(answer) if !answer.trim().is_empty() => print!("{answer}"),
         _ => print!("{}", fallback::answer_to(kind, &payload)),

@@ -24,6 +24,16 @@ pub fn act_as_human(key: String) {
 
 /// The body of the answer, a refusal's too. None: no answer.
 pub fn post(path: &str, body: &[u8], timeout_ms: u64) -> Option<String> {
+    send(path, body, timeout_ms).filter(|a| matches!(a.status, 200..=299 | 400..=499)).map(|a| a.body)
+}
+
+/// What State answers a hook with. That a server refused the hook itself (a token that was revoked)
+/// says nothing of the agent's step: some agents take an answer they do not know for a no.
+pub fn hook(kind: &str, payload: &[u8]) -> Option<String> {
+    send(&format!("/v1/hook/{kind}"), payload, 1500).filter(|a| a.status / 100 == 2).map(|a| a.body)
+}
+
+fn send(path: &str, body: &[u8], timeout_ms: u64) -> Option<loopback::Answer> {
     let url = base();
     // the key never leaves this machine
     let here = ["http://127.0.0.1", "http://localhost", "http://[::1]"].iter().any(|h| url.starts_with(h));
@@ -38,16 +48,16 @@ pub fn post(path: &str, body: &[u8], timeout_ms: u64) -> Option<String> {
     if url.starts_with("https://") {
         let agent = ureq::AgentBuilder::new().timeout(Duration::from_millis(timeout_ms.max(1500))).build();
         let request = agent.post(&format!("{}{path}", url.trim_end_matches('/'))).set("Content-Type", "application/json");
-        return match headers.iter().fold(request, |r, (k, v)| r.set(k, v)).send_bytes(body) {
-            Ok(answer) => answer.into_string().ok(),
-            Err(ureq::Error::Status(status, answer)) if status < 500 => answer.into_string().ok(),
-            Err(_) => None,
+        let answer = match headers.iter().fold(request, |r, (k, v)| r.set(k, v)).send_bytes(body) {
+            Ok(answer) | Err(ureq::Error::Status(_, answer)) => answer,
+            Err(_) => return None,
         };
+        return Some(loopback::Answer { status: answer.status(), body: answer.into_string().ok()? });
     }
     // the agent's process, on this machine's daemon (`callers.rs`)
     headers.extend(path.strip_prefix("/v1/hook/").and_then(crate::process::agent_process).map(|p| ("X-State-Process", p)));
     let headers: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
-    loopback::post(&url, path, &headers, body, timeout_ms).filter(|a| matches!(a.status, 200..=299 | 400..=499)).map(|a| a.body)
+    loopback::post(&url, path, &headers, body, timeout_ms)
 }
 
 pub fn rpc(method: &str, params: Value) -> Result<Value, String> {

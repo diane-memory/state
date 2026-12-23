@@ -578,7 +578,8 @@ process in the header `X-State-Process` (RPC-6).
   empty or starts with `/`, speaks for no agent: it binds no agent to the token (AUTH-C4) and gets
   the default answer whatever token sends it.
 - **[HOOK-2]** The hook command MUST never block or fail the agent: if the server cannot be
-  reached, it prints the default answer.
+  reached, or refuses the hook itself (an answer that is not 2xx), it prints the default answer. A server
+  SHOULD take payloads of 16 MB: they hold a file's old text and its new one.
 
 ### 9.2 Native payload
 

@@ -342,13 +342,17 @@ async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
     Json(json!({"build": me["build"], "pid": me["pid"], "data": me["data"], "started_by": me["started_by"], "ok": true, "protocol": PROTOCOL, "version": hub.local.durable_seq(), "workspaces": hub.spaces.len(), "skipped_events": hub.local.skipped, "failed_steps": hub.local.metrics.failed_steps.load(std::sync::atomic::Ordering::Relaxed)}))
 }
 
+/// A hook tells of a file with its old text and its new one, and of an image that was read with the
+/// image: a payload that is refused is a lock that is not looked at.
+pub const PAYLOAD_MAX: usize = 64 << 20;
+
 pub fn router(hub: Hb) -> Router {
     let ours: Vec<String> = ["STATE_ADDR", "STATE_PUBLIC_URL"].iter().filter_map(|k| std::env::var(k).ok()).map(|a| authority(&a).to_ascii_lowercase()).filter(|a| !a.is_empty()).collect();
     crate::brand::routes(Router::new())
         .route("/", get(|| async { Html(INDEX) }))
         .route("/v1/rpc", post(rpc))
         .route("/v1/session", post(session).delete(end_session))
-        .route("/v1/hook/:kind", post(hook))
+        .route("/v1/hook/:kind", post(hook).layer(axum::extract::DefaultBodyLimit::max(PAYLOAD_MAX)))
         .route("/v1/stream", get(stream))
         .route("/v1/health", get(health))
         .with_state(hub)
