@@ -29,6 +29,9 @@ def an_intention(srv):
     expect(r["ok"] is True and isinstance(r["notes"], list), f"{r}")
     i = srv.snapshot()["state"]["agents"][a.id]["intention"]
     expect(i and i["text"] == "migrate the users table" and i["resources"] == [res], f"{i}")
+    a.hook("UserPromptSubmit", prompt="yes, go on")
+    i = srv.snapshot()["state"]["agents"][a.id]["intention"]
+    expect((i["source"], i["text"], i["resources"]) == ("declared", "migrate the users table", [res]), f"a stated plan after a short prompt: {i}")
     r = srv.rpc("intent.set", {}, a, validate=False)
     expect(r.status == 400, f"intent.set without text: {r!r}")
 

@@ -1040,7 +1040,12 @@ impl State {
                         if plan.is_empty() {
                             i.plan = p.plan;
                         }
-                        if text.is_empty() || (source == "prompt" && text.chars().count() < 30 && !p.text.is_empty()) {
+                        let same_goal = text.is_empty() || (source == "prompt" && text.chars().count() < 30 && !p.text.is_empty());
+                        // what was declared stays so while it is kept: a to-do step or a "go on" takes nothing back
+                        if p.source == "declared" && resources.is_empty() && (same_goal || !p.resources.is_empty()) {
+                            i.source = p.source;
+                        }
+                        if same_goal {
                             i.text = p.text;
                         }
                         if resources.is_empty() {
