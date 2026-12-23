@@ -528,7 +528,8 @@ fn a_schema_with_a_check_is_its_fields() {
 fn after_an_upgrade_a_change_is_measured_by_what_was_there() {
     let user = |arg: &str| format!("import {{ make }} from './make';\nexport const {{ load }} = make({arg});\nexport function save({arg}: string) {{}}\n");
     let page = "import { save, load } from './user';\nsave('a');\nload();\n";
-    let told = |name: &str, edits: &[&str], at: &str| {
+    // (`logged`: the text that the older State saw last)
+    let told_of = |name: &str, logged: &str, edits: &[&str], at: &str| {
         let f = project(name, &[("src/make.ts", "export const make = (a: string) => ({ load() {} });\n"), ("src/user.ts", &user("id")), ("src/page.ts", page)]);
         let wt = if at == "user" { f.a.clone() } else { f.u.clone() };
         if at == "far" {
@@ -541,16 +542,20 @@ fn after_an_upgrade_a_change_is_measured_by_what_was_there() {
         for (sid, wt) in [("author", &f.a), (at, &wt)] {
             let agent = crate::sessions::agent_id("claude", sid);
             let resource = f.engine.read(|s| s.touches.keys().find(|r| r.ends_with("/src/page.ts")).unwrap().replace("page.ts", "user.ts"));
-            let file = crate::model::FileVer { hash: crate::index::hash_hex(user("id").as_bytes()), contract: Some("t2:0123456789ab".into()), exports: vec!["export const { load } = make(id)".into(), "export function save(id: string)".into()] };
+            let file = crate::model::FileVer { hash: crate::index::hash_hex(logged.as_bytes()), contract: Some("t2:0123456789ab".into()), exports: vec!["export const { load } = make(id)".into(), "export function save(id: string)".into()] };
             let top = f.engine.read(|s| s.agents[&agent].worktree.clone());
             f.engine.commit(&agent, None, vec![crate::model::Body::Touched { agent: agent.clone(), resource, action: "write".into(), worktree: top.or(Some(wt.clone())), file: Some(file), via: "hook".into() }]).unwrap();
         }
         edits.iter().for_each(|text| write(&f, "author", &f.a, "src/user.ts", text));
         asked(&f, at)
     };
+    let told = |name: &str, edits: &[&str], at: &str| told_of(name, &user("id"), edits, at);
     let (same, broken) = (format!("{}// a word more\n", user("id")), user("id").replace("{ load }", "{ get }").replace("save(id: string)", "save(id: string, org: string)"));
     for at in ["user", "far"] {
         assert_eq!(told(&format!("upgrade-1-{at}"), &[&same], at), Vec::<String>::new());
+        // what was not committed was told before the upgrade: the index begins with what is
+        let standing = user("id").replace("save(id: string)", "save(id: string, org: string)");
+        assert_eq!(told_of(&format!("upgrade-3-{at}"), &standing, &[&format!("{standing}\n")], at), Vec::<String>::new());
         for (n, edits) in [vec![broken.as_str()], vec![&same, &broken]].iter().enumerate() {
             let news = told(&format!("upgrade-2-{n}-{at}"), edits, at);
             assert!(matches!(&news[..], [one] if one.contains("save") && one.contains("load")), "{at}, edit {n}: {news:?}");

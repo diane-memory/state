@@ -320,7 +320,8 @@ fn link_again(engine: &Engine, info: &GitInfo, res: &str, came: bool) {
 }
 
 /// What a file was before: as the log last recorded it for this worktree, else as the index had it. Also
-/// where an older State recorded it, in a form that today's cannot be held against.
+/// where an older State recorded it, in a form that today's cannot be held against, if the index has read the
+/// very text that this was.
 struct Before {
     hash: Option<String>,
     contract: Option<String>,
@@ -330,7 +331,7 @@ struct Before {
 impl Before {
     fn of(logged: Option<&FileVer>, indexed: Option<&FileInfo>) -> Before {
         let hash = logged.map(|b| &b.hash).or(indexed.map(|o| &o.hash)).cloned();
-        let older = |b: &FileVer| indexed.is_some_and(|o| !comparable(&b.contract, &o.contract));
+        let older = |b: &FileVer| indexed.is_some_and(|o| o.hash == b.hash && !comparable(&b.contract, &o.contract));
         let (contract, exports) = match (logged.filter(|b| (b.contract.is_some() || !b.exports.is_empty()) && !older(b)), indexed) {
             (Some(b), _) => (b.contract.clone(), b.exports.iter().cloned().collect()),
             (None, Some(o)) => (o.contract.clone(), o.exports.clone()),
@@ -386,7 +387,9 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
         if let Some(agent) = agent {
             // (an edit that brings no new word begins to use nothing)
             let same_words = indexed.as_ref().zip(new.as_ref()).is_some_and(|(o, n)| o.hash != n.hash && (&o.names, &o.uses, &o.api_used, &o.api_methods) == (&n.names, &n.uses, &n.api_used, &n.api_methods));
-            if new.is_some() && logged.is_some() && !changed && said_already(engine, agent, &res, same_words) {
+            // (nor what an older State recorded: from this edit on the log has it in today's form)
+            let as_now = logged.as_ref().zip(new.as_ref()).is_some_and(|(l, n)| comparable(&l.contract, &n.contract));
+            if as_now && !changed && said_already(engine, agent, &res, same_words) {
                 engine.metrics.coalesced.fetch_add(1, Relaxed);
             } else {
                 out.push(touched(agent, &res, info, wrote(), new.as_deref(), via));
