@@ -610,7 +610,9 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
                 let field = |(f, what): (String, What)| match what {
                     What::Drop(_) => ask(vec![f], what),
                     What::Give(_) if !has("enum") => {
-                        let others: Vec<String> = split(n, &[';', ',']).into_iter().map(part).filter(|p| !p.optional && p.name != f).map(|p| p.name.to_string()).collect();
+                        // (of two that are new, who wrote the record so far names neither)
+                        let before: Vec<&str> = split(o, &[';', ',']).into_iter().map(|p| part(p).name).collect();
+                        let others: Vec<String> = split(n, &[';', ',']).into_iter().map(part).filter(|p| !p.optional && p.name != f && before.contains(&p.name)).map(|p| p.name.to_string()).collect();
                         let exports = now.iter().filter(|l| l.exported()).flat_map(|l| l.users()).chain([t.to_string()]).collect();
                         // (without another field nothing shows that a file writes the record)
                         let users = leading_to(t, now, !others.is_empty());
@@ -748,7 +750,8 @@ impl Change<'_> {
             },
             // `export const UserSchema = z.object({ org: z.string() })`: who writes a `User`, the type of it
             "const" if required(a.rest) => {
-                let others: Vec<String> = self.all.iter().filter(|l| l.owner == a.owner && l.name != a.name && required(l.rest)).map(|l| l.name.to_string()).collect();
+                let come = |l: &Line| self.new.iter().any(|n| n.same_thing(l)) && !self.gone.iter().any(|g| g.same_thing(l));
+                let others: Vec<String> = self.all.iter().filter(|l| l.owner == a.owner && !come(l) && required(l.rest)).map(|l| l.name.to_string()).collect();
                 let exports = self.all.iter().filter(|l| l.exported()).flat_map(|l| l.users()).collect();
                 let written = !others.is_empty();
                 // (who has only the schema reads with it)

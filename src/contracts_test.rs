@@ -464,4 +464,8 @@ fn a_new_field_is_nothing_to_who_only_reads_the_record() {
     assert!(!concerned("export function show(s: Settings) { draw(s.size); }"));
     assert!(concerned("const s: Settings = { size: 1, dark: true, name };"));
     assert!(concerned("const s: Settings = load();"));
+    // two fields at once: the record names neither yet
+    let two = asked("ts", old, &old.replace("}", "; snap: number; grid: number }"));
+    assert!(verdict(&two, "import type { Settings } from './types';\nconst s: Settings = { size: 1, dark: true, name };", true).2);
+    assert!(!verdict(&two, "import type { Settings } from './types';\nexport function show(s: Settings) { draw(s.size); }", true).2);
 }
