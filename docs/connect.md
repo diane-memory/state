@@ -38,7 +38,10 @@ One `state` binary works in three roles:
   what leaves a machine is in [Security and data](security.md).
 - **An agent without its own machine** does not need an edge. It connects to the remote MCP
   endpoint `https://…/w/<ws>/mcp` with its own token (see below). Hooks can also be sent straight
-  to the cloud: `STATE_URL=https://…/w/<ws>` and `STATE_TOKEN=…`.
+  to the cloud: `STATE_URL=https://…/w/<ws>` and `STATE_TOKEN=…`. The server then sees neither the
+  folder nor its git. Pauses and messages arrive as usual. Freezes and locks bind when the clone's
+  folder is called like its repository, and only one repository of the workspace has that name. What
+  the agent edits is not recorded: it says so itself with `state_intend`. For all the rest, run an edge.
 
 ### Speed
 

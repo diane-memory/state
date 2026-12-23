@@ -114,6 +114,45 @@ def seen(edge, agent, session, cwd=None):
     return {"type": "agent_seen", "agent": agent, "kind": "codex", "name": f"codex · {edge}", "session": session, "cwd": cwd or f"{edge}:/home/dev/app"}
 
 
+def an_edge_with_a_repository(srv):
+    """An agent on an edge, in a worktree of a new repository: (the repository, the folder's name)."""
+    t, edge = srv.token("laptop", "agent")
+    me, name = srv.uniq("codex-edge"), srv.uniq("shop")
+    repo, path = f"{name}~1a2b3c", f"{edge}:/home/dev/{name}"
+    tree = {"path": path, "repo": repo, "name": name, "branch": "x", "head": "1" * 40, "subject": "", "dirty": [], "updated": 1, "base": "main", "ahead": 1}
+    r = push(srv, t, [{"seq": 1, "actor": me, "bodies": [{**seen(edge, me, srv.uniq("s"), cwd=path), "repo": repo, "worktree": path, "branch": "x"}, {"type": "worktree_state", "wt": tree}]}])
+    expect(r.ok and r.result["refused"] == 0, f"push: {r!r}")
+    return repo, name
+
+
+@check("MCP-10", profiles=("cloud",))
+def a_remote_agent_works_where_its_files_are(srv):
+    t, name = srv.token("mcp", "agent")
+    for _ in range(2):
+        repo, _folder = an_edge_with_a_repository(srv)
+        r = mcp(srv, t, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "state_intend", "arguments": {"text": "round the prices", "resources": [f"file:{repo}/price.ts"], "format": "json"}}})
+        said = json.loads(r.json["result"]["content"][0]["text"])
+        expect(said.get("alone") is False, f"it is alone beside the edge's agent: {said}")
+        me = [a for a in srv.snapshot()["state"]["agents"].values() if a["session"] == f"remote:{name}"]
+        expect(len(me) == 1 and me[0]["repo"] == repo, f"where it works: {me}")
+
+
+@check("HOOK-20", profiles=("cloud",))
+def hooks_without_an_edge_go_by_the_folders_name(srv):
+    repo, name = an_edge_with_a_repository(srv)
+    t, _ = srv.token("runner", "agent")
+    srv.ok("lock.freeze", {"resources": [f"file:{repo}/src/price.ts"], "reason": "conformance"}, Admin(srv))
+
+    def write(folder, path):
+        r = srv.hook("claude", {"hook_event_name": "PreToolUse", "session_id": srv.uniq("s"), "cwd": folder, "tool_name": "Write", "tool_input": {"file_path": path}}, t)
+        return '"deny"' in str(r.raw)
+
+    for folder, path in [(f"/runner/{name}", f"/runner/{name}/src/price.ts"), (f"/runner/{name}/src", "price.ts")]:
+        expect(write(folder, path), f"a frozen file may be written from {folder}")
+    expect(not write(f"/runner/{name}", f"/runner/{name}/src/other.ts"), "a file that is not frozen was refused")
+    expect(not write("/runner/elsewhere", "/runner/elsewhere/src/price.ts"), "a folder of another name was taken for the repository")
+
+
 @check("EDGE-1", "EDGE-2", "EDGE-3", "ID-7", profiles=("cloud",))
 def an_edge_speaks_only_for_its_machine(srv):
     t, edge = srv.token("laptop", "agent")

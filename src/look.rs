@@ -30,8 +30,14 @@ pub fn look(engine: &Engine, me: &str, about: &str) -> String {
     found.or_else(|| agents(engine, me, about)).unwrap_or_else(|| words(engine, me, about))
 }
 
+/// Who asks, if what it may see is one project: the human sees all of them, and so does an agent on no
+/// machine that has not named a file yet.
+fn asker<'a>(s: &'a State, me: &str) -> Option<&'a Agent> {
+    s.agents.get(me).filter(|a| a.repo.is_some() || !a.cwd.is_empty())
+}
+
 fn here(s: &State, me: &str, res: &str) -> bool {
-    s.agents.get(me).is_none_or(|a| a.repo.as_deref().is_some_and(|r| same_repo(res, &format!("file:{r}/"))))
+    asker(s, me).is_none_or(|a| a.repo.as_deref().is_some_and(|r| same_repo(res, &format!("file:{r}/"))))
 }
 
 /// The files of the agent's project that go by this name: a path, its last part, or that without the ending.
@@ -124,7 +130,7 @@ fn agents(engine: &Engine, me: &str, about: &str) -> Option<String> {
     engine.read(|s| {
         let now = now_ms();
         let branch = |a: &Agent| agent_branch(s, &a.id).unwrap_or_default();
-        let near = |a: &&Agent| s.agents.get(me).is_none_or(|m| crate::company::beside(m, a));
+        let near = |a: &&Agent| asker(s, me).is_none_or(|m| crate::company::beside(m, a));
         let fits = |a: &&Agent| a.id == q || branch(a).to_lowercase() == q || spoken(&s.agent_label(&a.id)) == q;
         let part = |a: &&Agent| q.len() > 2 && (branch(a).to_lowercase().contains(&q) || s.agent_label(&a.id).to_lowercase().contains(&q));
         let all = || s.agents.values().filter(near);
@@ -166,7 +172,7 @@ fn words(engine: &Engine, me: &str, about: &str) -> String {
     let words: Vec<String> = about.to_lowercase().split_whitespace().map(str::to_string).collect();
     engine.read(|s| {
         let now = now_ms();
-        let repo = s.agents.get(me).map(|a| a.repo.clone().unwrap_or_default());
+        let repo = asker(s, me).map(|a| a.repo.clone().unwrap_or_default());
         let mine = |res: &[String], by: &String| repo.as_ref().is_none_or(|r| s.concerns(r, res, [by]));
         let has = |parts: &[&str]| { let t = parts.join(" ").to_lowercase(); words.iter().all(|w| t.contains(w)) };
         let mut hits: Vec<(Ms, String)> = vec![];

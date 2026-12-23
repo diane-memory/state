@@ -72,11 +72,22 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
         None => (false, String::new(), 0),
     });
     if !known {
-        bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: called, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()), worktree: wt, branch });
+        bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: called, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()).or_else(|| crate::git::repo_by_name(engine, cwd).map(|(repo, _)| repo)), worktree: wt, branch });
     } else {
         bodies.extend(sign_of_life(&id, &status, seen));
     }
     (id, info, bodies)
+}
+
+/// An agent on no machine (remote MCP, or hooks that go straight to a server) says which files it is
+/// on, and nothing else says where it works: in their repository, until it names files of another one.
+/// Else it would be nobody to those who work there, and they to it.
+pub fn works_on(engine: &Engine, agent: &str, resources: &[String]) {
+    let Some(repo) = resources.iter().find_map(|r| r.strip_prefix("file:")?.split_once('/')).map(|(repo, _)| repo.to_string()).filter(|r| engine.remote && !r.is_empty()) else { return };
+    let me = engine.read(|s| s.agents.get(agent).filter(|a| a.worktree.is_none() && crate::identities::edge_of(&a.cwd).is_none() && a.repo.as_ref() != Some(&repo)).filter(|_| s.worktrees.values().any(|w| w.repo == repo) || s.agents.values().any(|a| a.repo.as_ref() == Some(&repo))).cloned());
+    if let Some(a) = me {
+        let _ = engine.commit(agent, None, vec![Body::AgentSeen { agent: a.id, kind: a.kind, name: a.name, session: a.session, cwd: a.cwd, repo: Some(repo), worktree: None, branch: None }]);
+    }
 }
 
 /// A known session takes a step: it is active. One whose steps record nothing (it runs tests, it

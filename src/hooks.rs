@@ -189,7 +189,7 @@ impl Step<'_> {
         crate::knowledge::forget(self.engine, &self.agent);
         let brief = briefing(self.engine, &self.agent, met.as_ref());
         let broken = self.place.as_ref().filter(|_| !self.hold).and_then(|i| crate::broken::news(self.engine, &self.agent, i, None));
-        match broken {
+        match broken.or_else(|| self.unseen()) {
             Some(news) => format!("{brief}\n[state] {news}"),
             None => brief,
         }
@@ -218,6 +218,7 @@ impl Step<'_> {
         if let Some(why) = self.paused() {
             return Err(why);
         }
+        let by_name = if self.place.is_none() { self.locks(&self.by_name())? } else { vec![] };
         let mut warn = Vec::new();
         if let Some(i) = &self.place {
             let writes = self.would_write();
@@ -234,6 +235,7 @@ impl Step<'_> {
                 self.engine.live.lock().unwrap().ran.begin(&self.agent, self.call_id(), places, self.command.clone(), writes, now_ms());
             }
         }
+        warn.extend(by_name);
         if !warn.is_empty() {
             return Ok(format!("[state] {}", warn.join(" ")));
         }
@@ -376,6 +378,25 @@ impl Step<'_> {
     fn resource(&self, path: &str) -> Option<String> {
         let i = self.place.as_ref()?;
         Some(crate::index::file_res(&i.repo, &git::rel_path(i, path, self.cwd)?))
+    }
+
+    /// The files this call would change, where a server has only the name of their folder to go by.
+    fn by_name(&self) -> Vec<String> {
+        let named = self.paths.iter().filter(|(_, write)| *write).map(|(p, _)| p.clone());
+        let by_shell = self.command.as_deref().map(shell::writes).unwrap_or_default();
+        named.chain(by_shell).filter_map(|p| git::file_by_name(self.engine, self.cwd, &p)).collect()
+    }
+
+    /// What a session has to know whose hooks go straight to a server, with no State beside it.
+    fn unseen(&self) -> Option<String> {
+        if !self.engine.remote || self.place.is_some() || self.hold || crate::identities::edge_of(self.cwd).is_some() {
+            return None;
+        }
+        let held = match git::repo_by_name(self.engine, self.cwd) {
+            Some((repo, _)) => format!("By its name it is taken for a clone of {}: what is frozen or locked there is kept from you.", name(&repo, 100)),
+            None => "It cannot tell which repository of the workspace this is, so nothing keeps you from a file that is frozen or locked: look at state_overview before you change one.".into(),
+        };
+        Some(format!("Your hooks go straight to the team's server, which sees neither this folder nor its git. What you change is not recorded: say it with state_intend. {held}"))
     }
 
     /// The files this call would change: those the edit tools name, and what a shell command visibly

@@ -38,6 +38,16 @@ pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
         return r.to_string();
     }
     let (repo, wt) = engine.read(|s| s.agents.get(agent).map(|a| (a.repo.clone(), a.worktree.clone()))).or_else(|| engine.staged_place(agent)).unwrap_or((None, None));
+    if let (Some(repo), None) = (&repo, &wt) {
+        // an agent on no machine works where it last named files, and may go on to another project's
+        let cwd = engine.read(|s| s.agents.get(agent).map(|a| a.cwd.clone())).unwrap_or_default();
+        if let Some(res) = Some(r).filter(|r| r.starts_with('/')).and_then(|r| crate::git::file_by_name(engine, &cwd, r)) {
+            return res;
+        }
+        let (own, other) = (file_res(repo, r.trim_start_matches("./")), resolve_res(engine, "", r));
+        let known = |res: &String| engine.index.read().unwrap().files.contains_key(res) || engine.read(|s| s.touches.contains_key(res));
+        return if known(&other) && !known(&own) { other } else { own };
+    }
     let Some(repo) = repo else {
         // a human or supervisor has no worktree: find the file among the known repositories
         let rel = r.trim_start_matches("./").trim_end_matches('*');

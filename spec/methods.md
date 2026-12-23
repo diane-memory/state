@@ -46,7 +46,8 @@ last_seen, intention, writes, paused, owner, owner_name}`. Reads: agents.
 
 Result `{ok: true, notes: [string], about?: [string], alone: bool}` (up to 5 pending notifications, rendered;
 `alone`: no other agent works where the caller does).
-Appends `intention` (source `declared`). Errors: `text` missing.
+Appends `intention` (source `declared`), before it `agent_seen` for an agent on no machine whose
+repository this tells ([MCP-10]). Errors: `text` missing.
 - **[M-INTENT-2]** `about`, here and in the granted answers of `claim.acquire` and `task.claim`,
   names the active decisions whose scope overlaps the resources and the live notes anchored to
   them, that others made. A server MAY leave out what it showed the caller lately, and MAY cut a

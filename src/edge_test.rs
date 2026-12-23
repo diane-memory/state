@@ -1289,9 +1289,23 @@ fn a_freeze_binds_an_agent_whose_hooks_go_straight_to_the_server() {
         let r = ureq::post(&format!("{url}/v1/hook/claude")).set("Authorization", &format!("Bearer {bot}")).set("X-State", "1").send_string(&v.to_string());
         r.unwrap().into_string().unwrap()
     };
+    assert!(hook("SessionStart", json!({})).contains("frozen or locked there is kept from you"));
     hook("UserPromptSubmit", json!({}));
-    let out = hook("PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("/runner/{place}/price.ts")}}));
-    assert!(out.contains("release day"), "it may write the frozen file: {out:?}");
+    let write = |path: String| hook("PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": path}}));
+    for path in [format!("/runner/{place}/price.ts"), "price.ts".into()] {
+        let out = write(path.clone());
+        assert!(out.contains("release day"), "it may write the frozen file: {out:?}");
+    }
+    assert!(!write(format!("/runner/{place}/other.ts")).contains("release day"));
+    // its folder says where it works, to the others too
+    let ana = crate::sessions::agent_id("claude", "ana");
+    until("ana's machine to know of it", || e.read(|s| s.agents.len() == 2));
+    let said = crate::rpc::call(&e, "state.sync", &json!({"agent": ana})).unwrap()["text"].to_string();
+    assert!(!said.contains("no other agent works here"), "{said}");
+    // where a name says nothing, State says that it does not know
+    let v = json!({"session_id": "r2", "cwd": "/runner/work", "hook_event_name": "SessionStart"});
+    let r = ureq::post(&format!("{url}/v1/hook/claude")).set("Authorization", &format!("Bearer {bot}")).set("X-State", "1").send_string(&v.to_string());
+    assert!(r.unwrap().into_string().unwrap().contains("cannot tell which repository"));
 }
 
 /// What an agent was shown before its context was summarized is gone from it. When it says again where it
@@ -1312,6 +1326,7 @@ fn a_new_context_on_a_connected_machine_hears_the_decisions_again() {
         let about = || crate::rpc::call(e, "intent.set", &json!({"agent": ana, "text": "raise it", "resources": ["price.ts"]})).unwrap()["about"].to_string();
         assert!(about().contains("in cents"));
         assert!(!about().contains("in cents"), "she has just read it");
+        until("the decision to be in the copy", || e.read(|s| !s.decisions.is_empty()));
         hook_of(e, "ana", &shop, "SessionStart", json!({"source": "compact"}));
         assert!(about().contains("in cents"), "{where_} the decision that governs price.ts is kept from her");
     }
@@ -1326,7 +1341,6 @@ fn who_was_told_by_the_server_that_it_is_alone_hears_when_others_come() {
     let local = Engine::open(&tmp("alone-again-local")).unwrap();
     let shop = repo(tmp("alone-again-shop"));
     let ana = crate::sessions::agent_id("claude", "ana");
-        until("the decision to be in the copy", || e.read(|s| !s.decisions.is_empty()));
     for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
         let on_edge = where_.contains("connected");
         let team = if on_edge { c.engine("team").unwrap() } else { e.clone() };

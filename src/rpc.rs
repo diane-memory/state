@@ -370,6 +370,7 @@ fn intend(engine: &Engine, p: &Value) -> R {
     let agent = caller(engine, p)?;
     let text = req(p, "text")?.to_string();
     let resources = res_list(engine, &agent, p, "resources");
+    crate::sessions::works_on(engine, &agent, &resources);
     let about = about_it(engine, &agent, &resources, &text);
     engine.commit(&agent, None, vec![Body::Intention { agent: agent.clone(), text, resources: resources.clone(), source: "declared".into(), plan: vec![] }])?;
     let alone = crate::company::says_alone(engine, &agent);
