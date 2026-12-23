@@ -15,7 +15,7 @@ name = "state-hook"
 path = "src/bin/state-hook.rs"
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "net", "signal", "io-util", "io-std"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "net", "signal"] }
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "query", "tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
@@ -23,7 +23,7 @@ serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
-postgres = { version = "0.19", features = ["with-serde_json-1"] }
+postgres = "0.19"
 tokio-postgres-rustls = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"
