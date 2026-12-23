@@ -23,6 +23,12 @@ fn constant(name: &str) -> bool {
     name.chars().any(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// Whether a value is one of a class: `Settings()`, `celery.Celery("shop")`.
+fn made(value: Option<Node>, b: &[u8]) -> bool {
+    let called = value.filter(|v| v.kind() == "call").and_then(|v| field(v, "function")).map(|f| text(f, b)).unwrap_or("");
+    called.rsplit('.').next().is_some_and(|c| c.starts_with(char::is_uppercase))
+}
+
 /// What the assignments at the top of a module say of the rest.
 #[derive(Default)]
 struct Top<'t> {
@@ -84,13 +90,14 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
             "type_alias_statement" => {
                 f.exports.insert(whole(n, b));
             }
-            // module constants: X: int = 1 with its type, LIMIT = 10 by name
+            // module constants: X: int = 1 with its type, LIMIT = 10 by name, and what else others
+            // import: settings = Settings(), UserId = NewType(…); not every variable of a script
             "expression_statement" => {
                 for a in assignments(n) {
                     let Some(name) = field(a, "left").filter(|l| l.kind() == "identifier").map(|l| text(l, b)).filter(|n| module.public(n) && *n != "__all__") else { continue };
                     match field(a, "type") {
                         Some(t) => f.exports.insert(format!("{name}: {}", whole(t, b))),
-                        None if constant(name) || module.all.is_some() => f.exports.insert(name.to_string()),
+                        None if constant(name) || module.all.is_some() || name.starts_with(char::is_uppercase) || made(field(a, "right"), b) => f.exports.insert(name.to_string()),
                         None => continue,
                     };
                 }
@@ -168,10 +175,12 @@ fn py_members(m: Node, b: &[u8]) -> Vec<String> {
             let public = !name.starts_with('_') || matches!(name, "__init__" | "__call__");
             public.then(|| format!("{mark}{}", head(m, b))).into_iter().collect()
         }
-        // dataclass / pydantic / TypedDict fields: the shape of a request or record
+        // dataclass / pydantic / TypedDict fields: the shape of a request or record. Without a type, by
+        // name: the fields of Django and SQLAlchemy, the members of an enum
         "expression_statement" => {
             let line = |a: Node| {
-                let (name, ty) = (text(field(a, "left")?, b), field(a, "type")?);
+                let name = text(field(a, "left").filter(|l| l.kind() == "identifier")?, b);
+                let Some(ty) = field(a, "type") else { return (!name.starts_with('_')).then(|| name.to_string()) };
                 let default = if field(a, "right").is_some_and(|v| py_default(v, b)) { " = ..." } else { "" };
                 (!name.starts_with('_')).then(|| format!("{name}: {}{default}", whole(ty, b)))
             };
