@@ -1310,3 +1310,20 @@ fn a_call_after_a_session_ended_is_not_that_sessions() {
         assert!(r.as_ref().is_ok_and(|r| r["granted"] == json!(true)), "{where_}: {r:?}");
     }
 }
+
+/// "Open in the dashboard": a link in an answer of the server leads to the workspace, whose dashboard is
+/// at /w/<workspace>/, not to the server's front page.
+#[test]
+fn a_link_in_an_answer_of_the_server_leads_to_the_workspace() {
+    let (url, c) = cloud("links");
+    let boss = c.accounts.lock().unwrap().create_token("team", "phone", "operator").unwrap();
+    let (e, _) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("links-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    until("the session", || e.read(|s| !s.agents.is_empty()));
+    let link = |text: String| text.split_whitespace().find(|w| w.starts_with("http")).unwrap_or("none").to_string();
+    let agent = link(remote_tool(&url, &boss, "state_agent", json!({"id": "claude"})));
+    // (asked on a connected machine, the report is the server's)
+    let report = link(crate::rpc::call(&e, "state.report", &json!({"kind": "human", "cwd": shop})).unwrap()["text"].as_str().unwrap().to_string());
+    assert!(agent.contains("/w/team/") && report.contains("/w/team/"), "state_agent: {agent}, state_report: {report}");
+}
