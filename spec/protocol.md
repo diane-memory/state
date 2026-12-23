@@ -133,7 +133,9 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   workspace knows it on another machine (resumed there, or the machine has a new name) is there
   the session `<session>@<edge>`, an agent of its own. A remote MCP agent's
   session is `remote:<token name>`. A call with a kind but neither an agent nor a working
-  directory acts as `<kind>-anon` (or `human` when it gives no kind either).
+  directory acts as `<kind>-anon`, and as `agent-anon` when it gives no kind either (an empty name
+  or kind is none). Only with the operator key or an operator token is a call that names nobody the
+  human's own.
 
 ### 3.2 Session families
 
@@ -381,7 +383,8 @@ the dashboard and an operator's MCP server present it; agents do not have it.
   `agent.control`, `agent.wake`, `lock.freeze`, `attention.snooze`, `decision.status`,
   `token.create`, `token.list` and `token.revoke`.
 - **[AUTH-L3]** Without the key, the server MUST refuse with 403 a call whose `params.kind`,
-  `params.agent`, `params.by` or `params.from` is a reserved or operator identity (ID-5, ID-6).
+  `params.agent`, `params.by` or `params.from` is a reserved or operator identity (ID-5, ID-6), and
+  MUST NOT take a call that names nobody for an operator's (section 3.1).
 - **[AUTH-L4]** Without the key, the server MUST remove `force` and `by` from `params`, and `from`
   from a `note.send`, before the method sees them.
 - **[AUTH-L5]** A request from a browser (it carries `Sec-Fetch-Site` or `Origin`) without the key MUST get

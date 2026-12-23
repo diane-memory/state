@@ -178,6 +178,12 @@ def agents_cannot_speak_as_the_human(srv):
                 r = srv.rpc(m, p, validate=False)
                 expect(r.status == 403, f"{m} with {field}={who!r} without the key: {r!r}")
     no_new_events(srv, before, "refused impersonations")
+    # a call that names nobody is not the human's either
+    for p in [{}, {"agent": ""}, {"kind": ""}, {"agent": "", "kind": ""}]:
+        srv.ok("note.send", {"text": "x", **p})
+        srv.rpc("claim.acquire", {"resources": [srv.uniq("db:x")], **p}, validate=False)
+    spoke = [e for e in srv.events_since(before) if e["actor"].startswith(("human", "the human", "supervisor"))]
+    expect(not spoke, f"a call without the key that names nobody spoke as the human: {spoke}")
 
 
 @check("AUTH-L4", "LOCK-3", "G-TABLE-3", profiles=("local",))

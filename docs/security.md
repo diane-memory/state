@@ -21,7 +21,9 @@ attention list, changing a decision's status or replacing a human's decision, is
   key; the key itself stays the same. Programs on this machine, agents included, still read the
   state through the API: that is how they coordinate.
 - **Who does not.** A call without the key is an agent's: the human's methods are refused, and
-  so is any `kind`, `agent`, `by` or `from` that names the human or the supervisor. `state rpc`
+  so is any `kind`, `agent`, `by` or `from` that names the human or the supervisor. A script that
+  calls the daemon without the key and does not say who it is (`kind`, or `kind` and `cwd`) is
+  shown as `agent-anon`. `state rpc`
   and `state open` refuse to use the key inside an agent's shell (Claude Code, Codex, Gemini
   CLI, Cursor, or an agent State woke), and State's own `PreToolUse` hook denies a shell command
   that reaches for the key, or that hides from the CLI that it runs in an agent's

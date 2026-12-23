@@ -154,6 +154,18 @@ pub fn session_agent(engine: &Engine, id: &str) -> String {
     })
 }
 
+/// A call that came with the operator's key or token and names no agent, no kind and no folder is
+/// the human's own. Only who has seen the key says so (`api::rpc`, `Cloud::authorize`), and it then
+/// stands in the call: `caller` never takes a call that says nothing for the human's.
+pub fn by_the_human(method: &str, p: &mut Value) {
+    if p.is_object() && ["agent", "kind", "cwd"].iter().all(|k| ps(p, k).is_none()) {
+        p[if KIND_IS_ITS_OWN.contains(&method) { "agent" } else { "kind" }] = "human".into();
+    }
+}
+
+/// Methods whose `kind` may be the note's or the problem's (spec M-MEM-2 and M-CONF-1).
+pub const KIND_IS_ITS_OWN: &[&str] = &["memory.remember", "conflict.open"];
+
 /// Resolve who is calling: explicit `agent`, or `{kind, cwd, process, ancestors, tool_use}` (all an
 /// MCP server knows).
 pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
@@ -185,7 +197,7 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
         return Ok(id);
     }
     if call.cwd.is_empty() {
-        return Ok(ps(p, "kind").map(|k| format!("{k}-anon")).unwrap_or_else(|| "human".into()));
+        return Ok(format!("{kind}-anon"));
     }
     call.first_contact()
 }

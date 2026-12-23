@@ -327,6 +327,7 @@ impl Cloud {
                 if p.get("agent").is_none() && (by.is_empty() || by == "human") && kind == "human" {
                     p.insert("by".into(), json!(format!("human via {}", info.name)));
                 }
+                crate::callers::by_the_human(method, params);
                 Ok(())
             }
         }

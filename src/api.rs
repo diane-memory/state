@@ -63,6 +63,9 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: HeaderMap, Json(mut body): Json
         if let Err(e) = agent_only(&mut body) {
             return crate::errors::answer(StatusCode::FORBIDDEN, e);
         }
+    } else if shape(&mut body).is_ok() {
+        let method = body["method"].as_str().unwrap_or("").to_string();
+        crate::callers::by_the_human(&method, &mut body["params"]);
     }
     if body["method"] == "workspaces" {
         return ok(hub.list());
@@ -170,8 +173,7 @@ fn agent_only(body: &mut Value) -> Result<(), String> {
             }
         }
     }
-    // (for these two `kind` may be the note's or the problem's, spec M-MEM-2 and M-CONF-1)
-    if !matches!(method.as_str(), "memory.remember" | "conflict.open") {
+    if !crate::callers::KIND_IS_ITS_OWN.contains(&method.as_str()) {
         if let Some(k) = p.get("kind").and_then(|k| k.as_str()).filter(|k| !crate::callers::is_kind(k)) {
             return Err(format!("{} is no kind of agent: letters, digits, - and _, at most 32", crate::words::quote_to(k, 60)));
         }
@@ -446,6 +448,28 @@ mod tests {
         }
         let told: Vec<String> = e.read(|s| s.pending_for(&crate::sessions::agent_id("claude", "s-a")).iter().map(|n| n.text.clone()).collect());
         assert!(!told.iter().any(|t| t.contains("Your human writes")), "{told:?}");
+    }
+
+    /// With the key such a call is the human's, as it always was: also where `kind` says what a
+    /// problem or a note is, which stays as it was given.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn with_the_key_a_call_that_names_nobody_is_the_humans() {
+        use axum::{extract::State, Json};
+        let key = format!("op_{}", "k".repeat(40));
+        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&crate::scratch::dir("nameless-key")).unwrap(), spaces: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: key.clone() });
+        let mut h = HeaderMap::new();
+        h.insert("x-state", "1".parse().unwrap());
+        h.insert("x-state-operator", key.parse().unwrap());
+        for (method, p) in [("claim.acquire", json!({"resources": ["db:orders"]})), ("conflict.open", json!({"title": "two schemas"})), ("memory.remember", json!({"title": "orders are kept for a year"}))] {
+            assert_eq!(super::rpc(State(hub.clone()), h.clone(), Json(json!({"method": method, "params": p}))).await.status(), 200, "{method}");
+        }
+        hub.local.read(|s| {
+            assert!(s.claims.values().all(|c| c.agent == "human") && s.claims.len() == 1);
+            let problem = s.conflicts.values().next().unwrap();
+            assert_eq!((problem.kind.as_str(), problem.agents[0].as_str()), ("issue", "human"));
+            let note = s.memories.values().next().unwrap();
+            assert_eq!((note.kind.as_str(), note.provenance[0].as_str()), ("fact", "human"));
+        });
     }
 
     #[tokio::test]

@@ -343,6 +343,11 @@ fn authorize_decides_as_before() {
         let (mut a, mut b) = (params.clone(), params.clone());
         let old = old_authorize(&old_owners, &e, &ws, &info, method, &mut a);
         let new = c.authorize(&e, &ws, &info, method, &mut b);
+        // on purpose: that a call which names nobody is the human's stands in it now, where the
+        // operator's token was seen
+        if info.role != "agent" {
+            crate::callers::by_the_human(method, &mut a);
+        }
         assert_eq!(old, new, "step {step}: {} ({}) {method} {params}", info.name, info.role);
         if new.is_ok() {
             // a pause or wake carries the agents that were checked
