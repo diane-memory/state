@@ -324,9 +324,21 @@ impl Cloud {
                 if pause {
                     params["targets"] = targets.into_iter().map(|(agent, _)| json!(agent)).collect();
                 }
-                // operators act as "the human (via <token name>)" unless they speak as an agent or the supervisor
-                if ps(params, "agent").is_none() && ps(params, "by").is_none_or(|by| by == "human") && ps(params, "kind").is_none_or(|kind| kind == "human") {
-                    params["by"] = json!(format!("human via {}", info.name));
+                // operators act as "the human (via <token name>)" unless they speak as an agent or the
+                // supervisor; and whatever person a call names, it is the one behind this token
+                let me = format!("human via {}", info.name);
+                let person = |v: &str| v == "human" || v.starts_with("human ") || v.starts_with("the human");
+                let named = |k: &str| ps(params, k).map(person);
+                let (agent, by, from) = (named("agent"), named("by"), method == "note.send" && named("from") == Some(true));
+                let own = agent != Some(false) && by.is_none() && ps(params, "kind").is_none_or(|kind| kind == "human");
+                if from {
+                    params.as_object_mut().map(|p| p.remove("from"));
+                }
+                if own || by == Some(true) || from {
+                    params["by"] = json!(me);
+                }
+                if agent == Some(true) && params["agent"] != "human" {
+                    params["agent"] = json!(me);
                 }
                 crate::callers::by_the_human(method, params);
                 Ok(())

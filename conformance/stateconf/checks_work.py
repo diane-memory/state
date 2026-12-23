@@ -468,7 +468,8 @@ def a_wake_up_in_the_cloud_is_a_request(srv):
     before = srv.version()
     srv.ok("agent.wake", {"id": a.id, "text": "go on", "by": "human conformance"}, op)
     reqs = [e for e in srv.events_since(before) if e["body"]["type"] == "wake_requested"]
-    expect(len(reqs) == 1 and reqs[0]["body"]["agent"] == a.id and reqs[0]["body"]["by"] == "human conformance" and reqs[0]["actor"] == "human conformance", f"{reqs}")
+    # (whoever the call names, it is the person behind the token)
+    expect(len(reqs) == 1 and reqs[0]["body"]["agent"] == a.id and reqs[0]["body"]["by"].startswith("human via ") and reqs[0]["actor"] == reqs[0]["body"]["by"], f"{reqs}")
 
 
 @check("M-CTL-1", "HTTP-4")

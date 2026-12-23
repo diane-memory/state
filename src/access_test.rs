@@ -344,8 +344,16 @@ fn authorize_decides_as_before() {
         let old = old_authorize(&old_owners, &e, &ws, &info, method, &mut a);
         let new = c.authorize(&e, &ws, &info, method, &mut b);
         // on purpose: that a call which names nobody is the human's stands in it now, where the
-        // operator's token was seen
+        // operator's token was seen; and the person a call names is the one behind the token (AUTH-C6)
         if info.role != "agent" {
+            let me = json!(format!("human via {}", info.name));
+            let person = ["human", "the human"].iter().any(|n| a["agent"] == *n);
+            if a["by"] == "human" || person && a["by"].as_str().unwrap_or("").is_empty() && a["kind"].as_str().is_none_or(|k| k == "human") {
+                a["by"] = me.clone();
+            }
+            if person && a["agent"] != "human" {
+                a["agent"] = me;
+            }
             crate::callers::by_the_human(method, &mut a);
         }
         assert_eq!(old, new, "step {step}: {} ({}) {method} {params}", info.name, info.role);
@@ -536,4 +544,16 @@ fn an_operator_signs_with_their_own_token() {
     let mut p = json!({"by": "human via alice", "id": "d1", "status": "revoked"});
     let r = c.authorize(&e, &ws, &bob, "decision.status", &mut p);
     assert!(r.is_err() || p["by"] == "human via bob", "bob's token signs as {}", p["by"]);
+    for mut p in [json!({"text": "x", "from": "human via alice"}), json!({"text": "x", "agent": "the human (alice)"}), json!({"text": "x", "from": "human"}), json!({"text": "x"})] {
+        c.authorize(&e, &ws, &bob, "note.send", &mut p).unwrap();
+        crate::rpc::call(&e, "note.send", &p).unwrap();
+        let sent = e.history_after(0, 1_000).into_iter().filter_map(|ev| if let Body::Note { from, .. } = &ev.body { Some((ev.actor.clone(), from.clone())) } else { None }).next_back();
+        assert_eq!(sent, Some(("human via bob".into(), "the human (via bob)".into())), "{p}");
+    }
+    // the supervisor an operator runs keeps its name, and so does an agent they speak as
+    for (given, by) in [(json!({"by": "supervisor"}), json!("supervisor")), (json!({"agent": "claude-1"}), Value::Null)] {
+        let mut p = given;
+        c.authorize(&e, &ws, &bob, "task.create", &mut p).unwrap();
+        assert_eq!(p["by"], by);
+    }
 }

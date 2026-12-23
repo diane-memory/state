@@ -82,7 +82,7 @@ Access is by bearer token. A token belongs to one workspace and has a role:
 
 Operator-only RPC methods are `agent.control`, `agent.wake`, `lock.freeze`, `attention.snooze`,
 `decision.status`, `token.create` and `hook` (as the human). An operator's own actions are
-recorded as "human via <token name>". People who sign in with Google get a role per workspace
+recorded as "human via <token name>", also when the call names another person. People who sign in with Google get a role per workspace
 (`admin` or `operator`) from the dashboard; a signed-in `operator` or `admin` can connect
 machines, which receive `operator` tokens that belong to that person.
 

@@ -386,6 +386,12 @@ def an_operator_token_acts_as_the_human(srv):
     srv.ok("lock.freeze", {"resources": [res], "reason": "conformance"}, op)
     acq = [e for e in srv.events_since(before) if e["body"]["type"] == "claim_acquired"]
     expect(acq and acq[0]["body"]["claim"]["agent"].startswith("human via "), f"{acq}")
+    # another person's name is not theirs to sign with
+    a, before = srv.agent(), srv.version()
+    for p in [{"from": "human via alice"}, {"by": "human via alice"}, {"agent": "human via alice"}]:
+        srv.ok("note.send", {"to": a.id, "text": "x", **p}, op)
+    actors = {e["actor"] for e in srv.events_since(before) if e["body"]["type"] == "note"}
+    expect(len(actors) == 1 and "alice" not in str(actors) and actors.pop().startswith("human via "), f"an operator signed as another person: {actors}")
 
 
 @check("AUTH-C7", "G-ACCESS-7", "M-TOKEN-1", profiles=("cloud",))
