@@ -218,3 +218,18 @@ fn a_default_export_is_the_business_of_who_imports_it() {
     let named = told("named-2", "import { sizes } from './Button';\nconsole.log(sizes);\n");
     assert!(named.is_empty(), "{named:?}");
 }
+
+/// RTK Query, `slice.actions`, NextAuth: each name is an export of its own.
+#[test]
+fn an_export_taken_out_of_an_object_has_its_name() {
+    let api = |names: &str| format!("import {{ api }} from './base';\nexport const {{ {names} }} = api;\n");
+    let page = |from: &str, name: &str| format!("import {{ {name} }} from './{from}';\n{name}();\n");
+    let told = |name: &str, page: &str, old: &str, new: &str| news(name, &[("src/base.ts", "export const api = 1;\n"), ("src/index.ts", "export * from './users';\n"), ("src/users.ts", &api(old)), ("src/page.ts", page)], "src/page.ts", &[("src/users.ts", &api(new))]).len();
+    let got = [
+        ("one more", told("taken-1", &page("users", "useGet"), "useGet", "useGet, useAdd")),
+        ("another one gone", told("taken-2", &page("users", "useGet"), "useGet, useAdd", "useGet")),
+        ("its own gone", told("taken-3", &page("users", "useAdd"), "useGet, useAdd", "useGet")),
+        ("its own gone, behind a barrel", told("taken-4", &page("index", "useAdd"), "useGet, useAdd", "useGet")),
+    ];
+    assert_eq!(got.map(|(_, n)| n), [0, 0, 1, 1], "{got:?}");
+}
