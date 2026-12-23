@@ -325,3 +325,32 @@ fn a_barrel_that_drops_a_file_is_the_business_of_who_took_from_it() {
     let told = |name: &str, page: &'static str| news(name, &files(page), "src/page.ts", &[("src/index.ts", "export * from './a';\n")]).len();
     assert_eq!((told("drop-1", "import { two } from './index';\ntwo();\n"), told("drop-2", "import { one } from './index';\none();\n")), (1, 0), "who took from it, who did not");
 }
+
+/// What pyupgrade, gofmt -s, a lint rule or a tidy-up rewrite; the callers need no edit.
+#[test]
+fn the_same_api_written_another_way_is_no_break() {
+    let cases = [
+        ("shop/m.py", "def f(a: Optional[str] = None) -> Optional[int]: pass\n", "def f(a: str | None = None) -> int | None: pass\n"),
+        ("shop/m.py", "def f(a: List[str]) -> Dict[str, int]: pass\n", "def f(a: list[str]) -> dict[str, int]: pass\n"),
+        ("shop/m.py", "def f(a, *, b=1): pass\n", "def f(a, *, c=2, b=1): pass\n"),
+        ("src/m.ts", "export function f(a: string) {}\n", "export const f = (a: string) => {};\n"),
+        ("src/m.ts", "export interface f { a: string }\n", "export type f = { a: string };\n"),
+        ("store/m.go", "package store\n\nfunc F(a string, b string) {}\n", "package store\n\nfunc F(a, b string) {}\n"),
+        ("src/m.rs", "pub fn f(a: u8) -> u8 { a }\n", "pub const fn f(a: u8) -> u8 { a }\n"),
+        ("src/m.rs", "pub fn f<T: Clone>(a: T) {}\n", "pub fn f<T>(a: T) where T: Clone {}\n"),
+    ];
+    let mut wrong = vec![];
+    for (i, (file, old, new)) in cases.iter().enumerate() {
+        let (at, page) = match file.rsplit('.').next().unwrap() {
+            "py" => ("shop/u.py", "from shop.m import f\nf('a')\n"),
+            "ts" => ("src/u.ts", "import { f } from './m';\nf('a');\n"),
+            "go" => ("main.go", "package main\n\nimport \"example.com/shop/store\"\n\nfunc main() { store.F(\"a\", \"b\") }\n"),
+            _ => ("src/u.rs", "use crate::m::f;\nfn g() { f(1); }\n"),
+        };
+        let files = [("go.mod", "module example.com/shop\n"), ("Cargo.toml", "[package]\nname = \"shop\"\n"), ("src/main.rs", "mod m;\nmod u;\nfn main() {}\n"), ("shop/__init__.py", ""), (file, old), (at, page)];
+        if !news(&format!("same-{i}"), &files, at, &[(file, new)]).is_empty() {
+            wrong.push(format!("{} -> {}", old.trim(), new.trim()));
+        }
+    }
+    assert!(wrong.is_empty(), "called a break:\n{}", wrong.join("\n"));
+}
