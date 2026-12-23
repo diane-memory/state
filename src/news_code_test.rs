@@ -300,3 +300,11 @@ fn another_method_of_a_path_is_another_route() {
     let told = news("method", &[("src/api.ts", &api("app.delete('/api/users', (req, res) => res.json(1));\n")), ("web/page.ts", "axios.get('/api/users');\n")], "web/page.ts", &[("src/api.ts", &api(""))]);
     assert!(told.is_empty(), "{told:?}");
 }
+
+/// `z.infer<typeof UserSchema>` is how the type is written there.
+#[test]
+fn a_required_field_of_a_schema_is_asked_of_who_writes_the_record() {
+    let zod = |more: &str| format!("import {{ z }} from 'zod';\nexport const UserSchema = z.object({{ name: z.string(){more} }});\nexport type User = z.infer<typeof UserSchema>;\nexport function save(u: User) {{}}\n");
+    let told = |name: &str, new: String| news(name, &[("src/user.ts", &zod("")), ("src/use.ts", "import { save, type User } from './user';\nconst u: User = { name: 'a' };\nsave(u);\n")], "src/use.ts", &[("src/user.ts", &new)]).len();
+    assert_eq!((told("zod-1", zod(", org: z.string()")), told("zod-2", zod(", org: z.string().optional()"))), (1, 0), "required, optional");
+}
