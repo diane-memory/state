@@ -2269,3 +2269,19 @@ fn a_waited_for_lock_frees_itself_when_it_was_said_to() {
     let left = e.read(|s| s.claims.values().next().unwrap().expires) - now_ms();
     assert!(left <= 3 * 60_000, "it had 3 minutes left and somebody waits for it: now it has {}", left / 60_000);
 }
+
+/// "Two locks on one file" is over when neither is held any more: a freeze set over an agent's lock,
+/// and both given back.
+#[test]
+fn two_locks_on_one_thing_are_no_problem_once_both_are_gone() {
+    let f = fixture("two-locks");
+    let e = &f.engine;
+    crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["db:test"]})).unwrap();
+    let frozen = crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "resources": ["db:test"], "reason": "maintenance"})).unwrap();
+    crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    crate::rpc::call(e, "claim.release", &json!({"kind": "human", "ids": frozen["claims"], "others": true, "reason": "over"})).unwrap();
+    e.tick_at(crate::model::now_ms() + 60_000);
+    assert!(e.read(|s| s.claims.is_empty()));
+    let left: Vec<String> = crate::attention::queue(e).iter().map(|x| x["title"].to_string()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
