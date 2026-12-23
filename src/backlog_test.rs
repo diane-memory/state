@@ -245,3 +245,20 @@ fn who_loses_a_task_to_another_hears_so() {
     }
     assert!(silent.is_empty(), "claude still works on a task it no longer has: {silent:?}");
 }
+
+/// A lock belongs to the whole session. When a subagent finishes a small task, what its lead holds for
+/// its own work is not taken away, or at least not without a word ([LOCK-10]).
+#[test]
+fn a_subagents_finished_task_does_not_silently_take_its_leads_lock() {
+    let f = fixture("leads-lock");
+    let (claude, codex) = ids();
+    rpc(&f, "claim.acquire", json!({"agent": claude, "resources": ["db:test"], "reason": "a long migration run"}));
+    crate::e2e_test::hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "SubagentStart", "agent_id": "s1", "agent_type": "Explore"}));
+    let sub = crate::sessions::agent_id("claude", "s-claude/s1");
+    let t = new(&f, "write the docs", &[]);
+    rpc(&f, "task.claim", json!({"agent": sub, "id": t}));
+    rpc(&f, "task.update", json!({"agent": sub, "id": t, "status": "done"}));
+    let told = f.engine.read(|s| s.pending_for(&claude).iter().any(|n| n.kind == "lock_lost"));
+    let taken = rpc(&f, "claim.acquire", json!({"agent": codex, "resources": ["db:test"]}))["granted"] == json!(true);
+    assert!(!taken || told, "codex has the database the lead still works on, and the lead was not told");
+}
