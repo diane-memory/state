@@ -794,3 +794,14 @@ fn a_short_token_name_is_a_name() {
     let (rc, out, err) = h.run(&["cloud", "revoke", "team", "ci"]);
     assert!(rc == 0 && out.contains("revoked 1 token"), "{out}{err}");
 }
+
+/// The `.before-state` copies are "from before State first changed" a file (docs/install.md): who
+/// puts one back after an uninstall gets no hooks of State.
+#[test]
+fn the_copy_from_before_state_has_nothing_of_state() {
+    let h = Home::new("before");
+    assert_eq!(h.run(&["up", "--no-service"]).0, 0);
+    assert_eq!(h.run(&["down", "--unwire"]).0, 0);
+    let copy = h.read(".claude/settings.json.before-state");
+    assert!(!copy.contains("state-hook"), "{copy}");
+}
