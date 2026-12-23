@@ -110,22 +110,22 @@ impl Steps {
 }
 
 /// Commands that read, wait or test: agents run them all the time beside each other's work, and a
-/// file that changes meanwhile is not their doing.
+/// file that changes meanwhile is not their doing. (The files a command names, `npm test > log`, are
+/// asked for by name.)
 fn only_looks(command: &str) -> bool {
-    const LOOK: &[&str] = &["cat", "head", "tail", "less", "ls", "tree", "grep", "rg", "wc", "sort", "uniq", "cut", "diff", "cmp", "stat", "file", "jq", "echo", "printf", "pwd", "cd", "sleep", "true", "test", "[", "date", "which", "ps", "pytest", "vitest", "jest"];
+    const LOOK: &[&str] = &["cat", "head", "tail", "less", "ls", "tree", "grep", "rg", "wc", "sort", "uniq", "cut", "diff", "cmp", "stat", "file", "jq", "echo", "printf", "pwd", "cd", "sleep", "true", "test", "[", "date", "which", "ps", "pytest", "vitest", "jest", "for", "done", "fi", "}"];
     let segments = crate::shell::commands(command);
     !segments.is_empty()
-        && crate::shell::writes(command).is_empty()
         && segments.iter().map(|c| &c.words).all(|s| {
             // what is run, without the words before it: `env CI=1 timeout 60 npx vitest`, `npm run test`
             let before = |w: &&str| matches!(*w, "env" | "time" | "timeout" | "npx" | "uv" | "poetry" | "run") || w.starts_with(|c: char| c.is_ascii_digit());
-            let words: Vec<&str> = s.iter().map(|w| w.as_str()).filter(|w| !w.contains('=')).skip_while(before).filter(|w| *w != "run").collect();
+            let words: Vec<&str> = crate::shell::run(s).iter().map(|w| w.as_str()).filter(|w| !w.contains('=')).skip_while(before).filter(|w| *w != "run").collect();
             let arg = words.get(1).copied().unwrap_or("");
             match words.first().map(|w| crate::shell::base(w)) {
                 None => true,
                 Some("git") => matches!(arg, "status" | "log" | "diff" | "show" | "fetch" | "push" | "rev-parse" | "ls-files" | "blame" | "add"),
                 Some("find") => !s.iter().any(|w| w == "-delete" || w.starts_with("-exec")),
-                Some("sed") => !s.iter().any(|w| w.starts_with("-i") || w.starts_with("--in-place")),
+                Some("sed") => crate::shell::sed_in_place(&words[1..]).is_none(),
                 Some("node") => arg == "--test",
                 Some("tsc") => words.contains(&"--noEmit"),
                 Some("python" | "python3") => arg == "-m" && matches!(words.get(2), Some(&"pytest" | &"unittest")),
@@ -176,10 +176,10 @@ mod tests {
 
     #[test]
     fn reading_and_testing_is_no_suspect() {
-        for c in ["env CI=1 npm test", "npm run test:unit | tail", "timeout 60 npx vitest run", "python3 -m pytest -q", "npx tsc --noEmit", "git add -A && git status", "uv run pytest", "echo a; ls"] {
+        for c in ["env CI=1 npm test", "npm run test:unit | tail", "timeout 60 npx vitest run", "python3 -m pytest -q", "npx tsc --noEmit", "git add -A && git status", "uv run pytest", "echo a; ls", "npm test > test.log 2>&1", "cat a > b", "if grep -q x a; then echo yes; fi"] {
             assert!(only_looks(c), "{c}");
         }
-        for c in ["env X=1 python3 fix.py", "npm run build", "npx tsc", "npx prettier --write .", "python3 -m black .", "git stash", "cat a > b", "timeout 5 sh gen.sh"] {
+        for c in ["env X=1 python3 fix.py", "npm run build", "npx tsc", "npx prettier --write .", "python3 -m black .", "git stash", "sed -Ei s/a/b/ f", "for f in a b; do sh gen.sh $f; done", "timeout 5 sh gen.sh"] {
             assert!(!only_looks(c), "{c}");
         }
     }

@@ -2375,3 +2375,22 @@ fn a_repository_that_is_not_shared_is_none_of_the_workspaces() {
     let _ = e.shares.set(Box::new(move |i| i.repo == shared));
     assert_eq!((there(diary), there(format!("{}/web/new/a.ts", f.u))), (None, Some((f.u.clone(), "web/new/a.ts".into()))));
 }
+
+/// What agents run all day beside a frozen file is not refused for it.
+#[test]
+fn a_command_that_leaves_a_frozen_file_alone_runs() {
+    let f = fixture("harmless");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.u);
+    let refused = |c: &str| pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen");
+    let commit = "git commit -m \"$(cat <<'EOF'\nDon't rm server/auth.ts; see > server/auth.ts\n\n- \"rm server/auth.ts\" is gone\nEOF\n)\"";
+    let harmless = ["rm -rf node_modules web/dist", "rm -rf ../a", "git checkout .", "git restore server", "git checkout main", "git checkout -b fix/server", "git restore --staged server/auth.ts", "cp server/auth.ts /tmp/x.ts", "cp -r server /tmp/y", "rm web/*.ts", "mv web/a.ts web/b.ts", "sed -n 1,5p server/auth.ts", "diff <(cat server/auth.ts) web/a.ts", "for f in server/*.ts; do wc -l $f; done", "cat server/auth.ts | tee /tmp/z > /dev/null", "npm test > /tmp/log 2>&1 # rm server/auth.ts", commit];
+    let stopped: Vec<&str> = harmless.into_iter().filter(|c| refused(c)).collect();
+    assert!(stopped.is_empty(), "{stopped:#?}");
+    // with changes in it that nobody has committed, git would throw them away
+    std::fs::write(Path::new(&f.u).join("server/auth.ts"), "export const changed = 1;\n").unwrap();
+    scan.scan(&f.engine, &f.u);
+    let through: Vec<&str> = ["git checkout .", "git restore server", "cd web && git checkout -- ..", "git checkout HEAD -- server/"].into_iter().filter(|c| !refused(c)).collect();
+    assert!(through.is_empty(), "{through:#?}");
+}

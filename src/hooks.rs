@@ -13,7 +13,7 @@ use crate::model::*;
 use crate::observe::{held, observe, unsee, Held};
 use crate::params::ps;
 use crate::reactor::{because, clip};
-use crate::shell::{self, commands_in, runs_code};
+use crate::shell::{self, commands_in, runs_code, Reach};
 use crate::sessions::{agent_id, ensure_agent_as, first_met, renewals, session_here};
 use crate::words::name;
 use serde_json::{json, Value};
@@ -403,9 +403,35 @@ impl Step<'_> {
     /// The files this call would change: those the edit tools name, and what a shell command visibly
     /// writes (redirections, sed -i, mv, rm, tee…).
     fn would_write(&self) -> Vec<(GitInfo, String)> {
-        let named = self.paths.iter().filter(|(_, write)| *write).map(|(p, _)| p.clone());
-        let by_shell = self.command.as_deref().map(shell::writes).unwrap_or_default();
-        named.chain(by_shell).filter_map(|p| self.file(&p)).collect()
+        let named = self.paths.iter().filter(|(_, write)| *write).map(|(p, _)| (p.clone(), Reach::File));
+        let here = if self.engine.remote { "" } else { self.cwd };
+        let by_shell = self.command.as_deref().map(|c| shell::changes(c, here)).unwrap_or_default();
+        let mut out = vec![];
+        for (path, reach) in named.chain(by_shell) {
+            let Some((i, rel)) = self.engine.locate(self.place.as_ref(), &path, self.cwd) else { continue };
+            if reach != Reach::File || rel.contains(['*', '?']) {
+                out.extend(self.held_in(&i, &rel, reach).into_iter().map(|rel| (i.clone(), rel)));
+            }
+            if !rel.is_empty() {
+                out.push((i, rel));
+            }
+        }
+        out
+    }
+
+    /// The files somebody holds that a command changes without naming them: `rm -r server`,
+    /// `rm server/*.ts`.
+    fn held_in(&self, i: &GitInfo, rel: &str, reach: Reach) -> Vec<String> {
+        // (a whole checkout that is removed takes nothing of the project with it)
+        if rel.is_empty() && reach != Reach::Edits {
+            return vec![];
+        }
+        let files = crate::index::file_res(&i.repo, "");
+        self.engine.read(|s| {
+            let edited = |r: &str| s.worktrees.get(&i.toplevel).is_some_and(|w| w.dirty.iter().any(|f| f.path.starts_with(r)));
+            let held = s.claims.values().filter_map(|c| c.resource.strip_prefix(&files)).map(|r| r.trim_end_matches('*'));
+            held.filter(|r| shell::covers(rel, r, reach != Reach::File) && (reach != Reach::Edits || edited(r))).map(String::from).collect()
+        })
     }
 
     /// The files this agent changed within the time two changes count as one work.
@@ -622,20 +648,22 @@ fn tool_failed(resp: &Value) -> Option<String> {
 
 /// The worktrees a command goes to by itself: `cd ../shop && git merge x`, `git -C ../shop merge x`.
 fn worktrees_entered(engine: &Engine, cmd: &str, cwd: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for c in shell::commands(cmd) {
-        let to = if c.program() == "cd" { c.words.get(1) } else { c.words.iter().position(|w| w == "-C").and_then(|i| c.words.get(i + 1)) };
-        let Some(dir) = to.map(|d| std::path::Path::new(cwd).join(d)).filter(|d| d.is_dir()) else { continue };
-        out.extend(engine.git_info(&dir.to_string_lossy()).map(|i| i.toplevel));
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for (dir, c) in commands_in(cmd, cwd) {
+        dirs.extend(c.words.iter().position(|w| w == "-C").and_then(|i| c.words.get(i + 1)).map(|to| dir.join(to)));
+        dirs.push(dir);
     }
-    out
+    dirs.sort();
+    dirs.dedup();
+    let elsewhere = dirs.iter().filter(|d| d.as_path() != std::path::Path::new(cwd) && d.is_dir());
+    elsewhere.filter_map(|d| engine.git_info(&d.to_string_lossy())).map(|i| i.toplevel).collect()
 }
 
 /// The git command in a shell line that shows, takes or throws away what is changed in a folder:
 /// its verb and that folder (`cd ../shop && git commit`, `git -C ../shop commit`).
 fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
     for (dir, c) in commands_in(cmd, cwd) {
-        let mut words = c.words.iter().skip_while(|w| w.contains('=')).map(|w| w.as_str());
+        let mut words = shell::run(&c.words).iter().map(|w| w.as_str());
         if words.next() != Some("git") {
             continue;
         }

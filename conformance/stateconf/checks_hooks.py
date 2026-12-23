@@ -752,7 +752,12 @@ def a_binding_claim_refuses_edits(srv):
         for cmd in [f"echo '-- x' > {mig}", "cd db/migrations && rm 0002_tenant.sql", f"(cd web && ls); rm {mig}", f"sed -i 's/<a>/<b>/' {mig}"]:
             r = B.hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd})
             expect(denied(r), f"a shell command wrote to a claimed migration: {cmd}: {r!r}")
-        for cmd in [f"grep '>' {mig}", f"cd web && touch {mig}"]:
+        for cmd in ["rm -rf db", "mv db data", f"if true; then rm {mig}; fi", f"timeout 5 bash -c 'rm {mig}'", f"# it's old\nrm {mig}", f"cat > web/a.md <<'E-O-F'\nit's text\nE-O-F\nrm {mig}", f"cd ../a && rm {mig}"]:
+            r = B.hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd})
+            expect(denied(r), f"a shell command took a claimed migration away: {cmd}: {r!r}")
+        r = B.hook("PreToolUse", tool_name="Write", tool_input={"file_path": repo.path("a", mig), "content": "x"})
+        expect(denied(r), f"a write to it in another worktree was allowed: {r!r}")
+        for cmd in [f"grep '>' {mig}", f"cd web && touch {mig}", f"ls # rm {mig}", f"cat > web/a.md <<'EOF'\nrm {mig}\nEOF", "rm -rf web", "rm -rf ../a"]:
             r = B.hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd})
             expect(not denied(r), f"a shell command that writes elsewhere was refused: {cmd}: {r!r}")
         sub = repo.agent("claude", "a", parent=A, sub=srv.uniq("s"))
