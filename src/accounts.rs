@@ -480,6 +480,20 @@ mod tests {
         }
     }
 
+    /// The database holds no token that works, only hashes; also between the moment a person lets a
+    /// machine in and the moment that machine asks for its token, which may never come.
+    #[test]
+    fn the_database_holds_no_token_as_it_is() {
+        let dir = crate::scratch::dir("accounts-plain");
+        let mut acc = Accounts::open(&dir, None).unwrap();
+        let (ws, _) = acc.create_workspace("team").unwrap();
+        let (_device, code) = acc.device_start("laptop").unwrap();
+        let token = acc.create_token_for(&ws, "laptop", "operator", "u-1").unwrap();
+        assert!(acc.device_approve(&code, &ws, &token));
+        let kept = acc.rows("SELECT token FROM state_devices", &[]).unwrap();
+        assert!(!kept.iter().flatten().any(|t| *t == token), "an operator's token lies in state_devices");
+    }
+
     fn a_day(mut acc: Accounts) {
         let name = format!("Team {}", now_ms());
         let (ws, admin) = acc.create_workspace(&name).unwrap();
