@@ -494,9 +494,19 @@ pub struct Ask {
     /// for a member of a type: the exports that lead to that type. That a word of a text is the name of
     /// the member says little where the file imports none of these; `.name` does
     pub leads: Vec<String>,
-    /// a field or a method of a Rust type: used as `.f`, `T::f` or `T { f }`, and never by the word
-    /// alone, which stands in a comment
-    pub member: bool,
+    /// a field or a method of a type, which is not used by the word alone: that stands in a comment, a
+    /// text or a name of the file's own
+    pub member: Member,
+}
+
+/// How a file uses a member of a type, if this is about one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Member {
+    No,
+    /// `.f`, `T::f` or `T { f }`
+    Rust,
+    /// these, and where a class has one of its own: `f(`
+    Other,
 }
 
 /// A field to give to a record, or a variant more of an enum.
@@ -515,7 +525,7 @@ pub struct Record {
 impl Ask {
     /// Something asked of whoever has one of these names, wherever from.
     fn of(users: Vec<String>, what: What) -> Ask {
-        Ask { users, what, exports: false, of: None, method: None, record: None, leads: vec![], member: false }
+        Ask { users, what, exports: false, of: None, method: None, record: None, leads: vec![], member: Member::No }
     }
 
     /// No longer to use this export.
@@ -786,7 +796,7 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     let about = |line: &Line, asks: Vec<Ask>| {
         let of = line.owner.map(|(_, t)| t).or(line.is_type().then_some(line.name)).map(String::from);
         let (member, name) = (line.owner.is_some_and(|(k, _)| matches!(k, "impl" | "struct")), line.name.to_string());
-        asks.into_iter().map(move |a| Ask { of: of.clone(), member: member && a.users.iter().eq([&name]), ..a })
+        asks.into_iter().map(move |a| Ask { of: of.clone(), member: if member && a.users.iter().eq([&name]) { Member::Rust } else { a.member }, ..a })
     };
     // `export { f } from './x'`, `pub use x::f`: it moved, and is here under the same name
     let moved = |n: &str| c.new.iter().any(|a| a.name == n && a.kind == ["export"] && a.rest.is_empty() || a.name == "use" && handed_on(a.rest).contains(&n));
@@ -803,6 +813,7 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     for a in &mut out {
         if let Some(t) = a.of.clone().filter(|t| !a.exports && a.record.is_none() && a.users.len() == 1 && a.users[0] != *t && a.users[0].chars().all(word) && (offers(&c.all, t) || offers(&c.gone, t))) {
             a.leads = leads.entry(t).or_insert_with_key(|t| leading_to(t, &c.all, true)).clone();
+            a.member = if a.member == Member::No { Member::Other } else { a.member };
         }
         if matches!(&a.what, What::Drop(n) if offered.contains(n.as_str())) {
             a.what = What::Fit;
@@ -827,7 +838,9 @@ fn takes_the_rest(t: &str, text: &str) -> bool {
 /// is written out (`T{..` where only in part), `impl T` where a type names it as what it implements
 /// or extends, and, to tell its own things from others' of the same name, `own f` where it declares
 /// one, `.f` where it reaches into something for one, and `{f` where it gives or takes the field of a
-/// record, also by a name of its own: `login({ email, password })`, `Login { email, org: 1 }`.
+/// record, also by a name of its own: `login({ email, password })`, `Login { email, org: 1 }`,
+/// `<Card title="a">`, `Card(title="a")`, `card["title"]`, and
+/// where a Python class has a method of the name.
 pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
     // the words since `impl` or `class`, and the last word
     let (mut heads, mut last): (Vec<&str>, &str) = (Vec::new(), "");
@@ -836,6 +849,8 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
     let (mut open, mut before, mut quoted): (Vec<bool>, char, bool) = (Vec::new(), ' ', false);
     // whether the last word is the name of a type that is declared there
     let mut declared = false;
+    // whether nothing but space stands before it on its line (`a: 1, // a comment`, then `f: 2`)
+    let mut fresh = true;
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
         let (w, _) = named(&text[at..]);
@@ -859,15 +874,19 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
                 _ => {}
             }
             before = if c.is_whitespace() { before } else { c };
+            fresh = c == '\n' || fresh && c.is_whitespace();
             continue;
         }
         at += w.len();
         found(w);
         // (`Login { org: 1 }` gives it as much)
-        if matches!(before, '{' | ',') && open.last() == Some(&true) && text[at..].trim_start().starts_with([',', '}', ':']) {
+        let (left, right) = (text[..at - w.len()].chars().next_back().unwrap_or(' '), text[at..].chars().next().unwrap_or(' '));
+        let named_in_text = matches!(left, '"' | '\'') && left == right;
+        let set = right == '=' && matches!(left, ' ' | '\n' | '\t' | '(') && !text[at..].starts_with("==") && !text[at..].starts_with("=>");
+        if (matches!(before, '{' | ',') || fresh) && open.last() == Some(&true) && text[at..].trim_start().starts_with([',', '}', ':']) || named_in_text || set || ["(self", "(cls"].iter().any(|m| text[at..].starts_with(m)) {
             found(&format!("{{{w}"));
         }
-        before = 'a';
+        (before, fresh) = ('a', false);
         if matches!(w, "impl" | "class" | "interface") && heads.is_empty() {
             heads.push(if w == "impl" { w } else { "class" });
         } else if w == "for" && heads.first() == Some(&"impl") {
@@ -923,8 +942,8 @@ impl Uses<'_> {
         if n.starts_with('/') {
             return self.uses(&a.route());
         }
-        if a.member {
-            return [".", "{"].iter().any(|how| (self.has)(&format!("{how}{n}")));
+        if a.member != Member::No {
+            return [".", "{"].iter().any(|how| (self.has)(&format!("{how}{n}"))) || a.member == Member::Other && (self.has)(&format!("{n}(")) && !(self.has)(&format!("own {n}"));
         }
         let name = if n == STAR { n } else { n.trim_start_matches("impl ").trim_end_matches(|c| !word(c)) };
         if matches!(a.what, What::Drop(_)) && a.exports && (self.takes)(&format!("{}{n}", PATCHED)) == Some(true) {

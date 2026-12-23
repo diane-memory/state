@@ -469,3 +469,21 @@ fn a_new_field_is_nothing_to_who_only_reads_the_record() {
     assert!(verdict(&two, "import type { Settings } from './types';\nconst s: Settings = { size: 1, dark: true, name };", true).2);
     assert!(!verdict(&two, "import type { Settings } from './types';\nexport function show(s: Settings) { draw(s.size); }", true).2);
 }
+
+/// The word of a member in a comment, in a sentence or as a name of the file's own is no use of it.
+#[test]
+fn a_member_is_used_where_something_has_it() {
+    let shape = "export interface Board { plan(id: string): string; width: number; id: string }";
+    let gone = asked("ts", shape, "export interface Board { id: string }");
+    let uses = |text: &str| verdict(&gone, &format!("import type {{ Board }} from './board';\n{text}"), true).2;
+    for text in ["show(b.width);", "show(b?.width);", "const { width } = b;", "const b = {\n  id, // as it is\n  width: 1,\n};", "<Panel width={1} />", "b['width']", "type W = Pick<Board, 'width'>;", "class Own implements Board {\n  plan(id: string) { return id; }\n}"] {
+        assert!(uses(text), "{text}");
+    }
+    for text in ["// the width of it, by plan", "edge('survey-plan');", "say('no plan yet');", "const width = 1;\nshow(width);"] {
+        assert!(!uses(text), "{text}");
+    }
+    let py = asked("py", "class Job:\n    def run(self, a): pass\n", "class Job:\n    def run(self, a, b): pass\n");
+    let uses = |text: &str| verdict(&py, &format!("from job import Job\n{text}"), true).2;
+    assert!(uses("class Own(Job):\n    def run(self, a): pass\n") && uses("job.run(1)\n"));
+    assert!(!uses("# a run of it\nrun = 1\nprint(run)\n"));
+}
