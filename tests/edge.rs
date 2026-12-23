@@ -132,6 +132,21 @@ impl Team {
         self.ask("log.after", json!({"since": 0, "limit": 9999}))["result"]["events"].to_string()
     }
 
+    fn agent(&self) -> String {
+        self.ask("agents.list", json!({}))["result"][0]["id"].as_str().unwrap().to_string()
+    }
+
+    /// The human writes to an agent.
+    fn say(&self, agent: &str, text: &str) {
+        assert_eq!(self.ask("note.send", json!({"to": agent, "text": text, "kind": "human"}))["ok"], true);
+    }
+
+    /// How far the machine's copy of the log is.
+    fn copy_version(&self) -> u64 {
+        let v: Value = serde_json::from_str(&post(&format!("http://127.0.0.1:{}/v1/rpc", self.port), "", json!({"method": "log.after", "params": {"since": 0, "cwd": self.shop}}))).unwrap();
+        v["result"]["version"].as_u64().unwrap()
+    }
+
     fn stop_server(&mut self) {
         self.server.take().unwrap().stop();
     }
@@ -166,4 +181,37 @@ fn a_damaged_copy_does_not_take_the_machine_out_of_the_team() {
         assert!(told.elapsed() < Duration::from_secs(10), "the team does not see the session, and `state status` says:\n{status}");
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// What people tell a session after such a return reaches it. Ids are made of places in the log, so the
+/// messages the machine heard before have the ids of new ones now.
+#[test]
+fn a_message_from_a_server_with_an_older_log_is_heard() {
+    let mut t = Team::new("ids");
+    let agent = t.agent();
+    let say = |t: &Team, what: &str| (0..10).for_each(|i| {
+        t.say(&agent, &format!("{what} {i}."));
+        if i == 4 {
+            t.ask("attention.snooze", json!({"id": "x", "minutes": 1})); // (one event more: the ids meet at any start)
+        }
+    });
+    t.stop_server();
+    t.copy(".state", "backup");
+    t.start_server();
+    say(&t, "before");
+    let knew = t.log().matches("\"notified\"").count();
+    assert_eq!(knew, 10);
+    until("the machine to have them", || t.copy_version() >= 20);
+    t.stop_server();
+    t.copy("backup", ".state");
+    t.start_server();
+    say(&t, "after");
+    let (mut heard, since) = (String::new(), Instant::now());
+    let missed = |heard: &str| (0..10).filter(|i| !heard.contains(&format!("after {i}."))).collect::<Vec<_>>();
+    while !missed(&heard).is_empty() && since.elapsed() < Duration::from_secs(40) {
+        heard += &t.hook("s1", "UserPromptSubmit");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let unread = t.ask("notify.list", json!({"agent": agent}))["result"].as_array().unwrap().len();
+    assert_eq!(missed(&heard), Vec::<i32>::new(), "messages of the human that the session never got ({unread} count as unread)");
 }
