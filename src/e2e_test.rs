@@ -2247,3 +2247,12 @@ fn a_freeze_binds_a_session_that_works_outside_the_folder_it_started_in() {
     }
     assert!(through.is_empty(), "{through:#?}");
 }
+
+/// The files in a folder go with it, and a copy into a folder replaces the file of that name there.
+#[test]
+fn a_frozen_file_is_not_removed_with_its_folder() {
+    let f = fixture("with-folder");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let through: Vec<&str> = ["rm -rf server", "rm -rf server/", "mv server api", "git rm -rq server", "rm server/*.ts", "cp /tmp/auth.ts server/", "mv web/auth.ts server"].into_iter().filter(|c| !pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen")).collect();
+    assert!(through.is_empty(), "{through:#?}");
+}
