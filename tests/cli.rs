@@ -805,3 +805,30 @@ fn the_copy_from_before_state_has_nothing_of_state() {
     let copy = h.read(".claude/settings.json.before-state");
     assert!(!copy.contains("state-hook"), "{copy}");
 }
+
+/// `STATE_VERSION=v0.3.0` installs that release or nothing, also from the script a server gives out.
+#[test]
+fn the_installer_installs_the_release_asked_for() {
+    let h = Home::new("installer");
+    // no such release on GitHub; the server's own builds are there
+    h.write("bin/curl", "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=$2; shift;; http*) url=$1;; esac; shift; done\ncase \"$url\" in http://server/dl/*) cp \"$HOME/dl/${url##*/}\" \"$out\";; *) exit 22;; esac\n");
+    h.write("bin/uname", "#!/bin/sh\n[ \"$1\" = -m ] && echo x86_64 || echo Linux\n");
+    for p in ["bin/curl", "bin/uname"] {
+        std::fs::set_permissions(h.dir.join(p), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    for b in ["state-linux-x86_64", "state-hook-linux-x86_64"] {
+        h.write(&format!("dl/{b}"), "#!/bin/sh\necho the build of the server\n");
+    }
+    assert!(Command::new("sh").arg("-c").arg("(sha256sum * 2>/dev/null || shasum -a 256 *) > ../sums; mv ../sums SHA256SUMS").current_dir(h.dir.join("dl")).status().unwrap().success());
+    let script = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/install.sh")).unwrap().replace("__BASE__", "http://server");
+    h.write("install.sh", &script);
+    let install = |version: Option<&str>| {
+        let mut c = Command::new("sh");
+        c.arg(h.dir.join("install.sh")).env_clear().env("HOME", &h.dir).env("PATH", format!("{}:/usr/bin:/bin", h.dir.join("bin").display()));
+        said(c.envs(version.map(|v| ("STATE_VERSION", v))).output().unwrap())
+    };
+    let (rc, out, err) = install(Some("v0.3.0"));
+    assert!(rc != 0 && h.read(".local/bin/state").is_empty(), "asked for v0.3.0:\n{out}{err}");
+    let (rc, out, err) = install(None);
+    assert!(rc == 0 && h.read(".local/bin/state").contains("the build of the server"), "{out}{err}");
+}
