@@ -811,3 +811,28 @@ fn the_humans_assistant_that_names_nothing_releases_only_its_own() {
         assert!(e.read(|s| s.claims.values().any(|c| c.agent == ana)), "{where_}: ana's lock is gone: {said}");
     }
 }
+
+/// The human freezes a file through their assistant, by its path from the folder they are in: "Frozen",
+/// says State, and on a connected machine too nobody may change it then. Tasks name files that way as well.
+#[test]
+fn a_file_the_human_freezes_from_its_folder_is_frozen_on_a_connected_machine() {
+    let (url, c) = cloud("freeze-here");
+    let (e, _) = edge(&url, &c, "laptop");
+    let local = Engine::open(&tmp("freeze-here-local")).unwrap();
+    let shop = repo(tmp("freeze-here-shop"));
+    for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
+        hook_of(e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+        until("the session", || e.read(|s| !s.agents.is_empty()));
+        let as_human = |method: &str, mut p: Value| {
+            (p["kind"], p["cwd"], p["via"]) = (json!("human"), json!(shop), json!("codex in shop"));
+            crate::rpc::call(e, method, &p).unwrap()
+        };
+        assert_eq!(as_human("lock.freeze", json!({"resources": ["price.ts"], "reason": "release day"}))["granted"], json!(true));
+        as_human("task.create", json!({"title": "Prices in cents", "resources": ["price.ts"]}));
+        until("the freeze and the task", || e.read(|s| !s.claims.is_empty() && !s.tasks.is_empty()));
+        let out = hook_of(e, "ana", &shop, "PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{shop}/price.ts")}}));
+        let (frozen, task) = e.read(|s| (s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>(), s.tasks.values().next().unwrap().resources.clone()));
+        assert!(out.contains("release day"), "{where_} ana may edit the frozen file: {out:?}; frozen is {frozen:?}, the task is about {task:?}");
+        assert_eq!(frozen, task);
+    }
+}
