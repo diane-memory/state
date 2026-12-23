@@ -1330,6 +1330,12 @@ fn a_new_context_on_a_connected_machine_hears_the_decisions_again() {
         hook_of(e, "ana", &shop, "SessionStart", json!({"source": "compact"}));
         assert!(about().contains("in cents"), "{where_} the decision that governs price.ts is kept from her");
     }
+        // the same with a task on that file
+        let id = crate::rpc::call(e, "task.create", &json!({"agent": ben, "title": "Round it", "resources": ["price.ts"]})).unwrap()["id"].clone();
+        hook_of(e, "ana", &shop, "SessionStart", json!({"source": "compact"}));
+        until("the task", || e.read(|s| !s.tasks.is_empty()));
+        let got = crate::rpc::call(e, "task.claim", &json!({"agent": ana, "id": id})).unwrap();
+        assert!(got["about"].to_string().contains("in cents"), "{where_}: {got}");
 }
 
 /// An agent that `state_intend` told that nobody else is there hears when that is over, on a connected

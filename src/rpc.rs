@@ -116,7 +116,9 @@ fn said_here(engine: &Engine, p: &Value, out: &mut Value) {
         new
     });
     let mut about: Vec<String> = newer.map(str::to_string).collect();
-    about.extend(about_it(engine, &me, &res_list(engine, &me, p, "resources"), ps(p, "text").unwrap_or("")));
+    // (a task names its files in the answer)
+    let files = if p["resources"].is_null() { list(out, "resources") } else { res_list(engine, &me, p, "resources") };
+    about.extend(about_it(engine, &me, &files, ps(p, "text").unwrap_or("")));
     out["about"] = json!(about);
 }
 
