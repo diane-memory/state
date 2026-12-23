@@ -249,7 +249,10 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         Body::Note { from, to, text } => written(s, ev.seq, from, to.as_ref(), text, &mut out),
         Body::ClaimReleased { id, by, reason, .. } if reason != "renewed" => released(s, now, id, by, reason, &mut out),
         Body::ClaimBlocked { agent, claim, .. } => refused(s, now, agent, claim, &mut out),
-        Body::AgentState { agent, status } if status == "ended" => ended(s, agent, &mut out),
+        Body::AgentState { agent, status } if status == "ended" => {
+            ended(s, agent, &mut out);
+            crate::remains::on_leaving(s, now, agent, &mut out);
+        }
         Body::AgentControl { agent, paused, by, reason } => {
             let from = if is_operator(by) { "your human".to_string() } else { s.agent_label(by) };
             let (kind, text) = if *paused {
@@ -304,6 +307,9 @@ fn touched(s: &State, idx: &Index, now: Ms, agent: &String, resource: &String, a
             same_migration(s, now, agent, resource, out);
         }
         overlapping(s, now, agent, resource, file, out);
+        if !private_file(s, resource) {
+            crate::remains::left_in(s, now, agent, resource, out);
+        }
         locked_by_another(s, agent, resource, out);
         outdated_readers(s, now, agent, resource, out);
         // (a dependency conflict is not closed by an edit alone: the machine that has the file checks
@@ -523,6 +529,9 @@ fn planned(s: &State, idx: &Index, now: Ms, agent: &str, text: &str, resources: 
     let me = s.agent_label(agent);
     let mut told = BTreeSet::new();
     for r in resources {
+        if declared && !private_file(s, r) {
+            crate::remains::left_in(s, now, agent, r, out);
+        }
         // who else is on this file, grouped: one line for the announcer, however many
         let mut elsewhere = false;
         // (a claim on code locks nothing)

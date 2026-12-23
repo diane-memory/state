@@ -113,6 +113,8 @@ State adds news to the agent's context as `additionalContext`. At most 6 items c
 
 A session that starts while no other agent works in its repository hears just that. It is asked to leave decisions and facts for those that come later, and to claim what other repositories use too, but for no plans and no call of `state_sync`. Files that finished sessions changed on several branches are counted for it, not listed; other open problems it is told. Once another session does something there, the next step of the first says who that is and what to do from then on. Its own subagents, sessions in other repositories and sessions that ended are no company; one that waits for its human is.
 
+What a finished session left counts without it. When an agent says that it will change a file (`state_intend`), or changes it, and a session that ended within the last day has a change of the same file in another copy that is not merged, it is told so once, with the command that shows the change. An agent that already plans to change the file hears it when the other session ends.
+
 ### Any MCP reply
 
 An agent without hooks sees news this way, as long as it calls a `state_*` tool: the reply ends with what changed since its last one. An agent with hooks gets there what any other step would bring.

@@ -122,7 +122,7 @@ fn short(sha: &str) -> &str {
 }
 
 /// A path as a shell takes it; None for one that cannot be shown as it is.
-fn shell(path: &str) -> Option<String> {
+pub(crate) fn shell(path: &str) -> Option<String> {
     if path.chars().any(|c| c.is_control() || c == '\'' || c == '`') {
         return None;
     }

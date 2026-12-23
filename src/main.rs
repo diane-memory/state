@@ -106,6 +106,7 @@ mod rpc;
 mod scan;
 mod secrets;
 mod tasks;
+mod remains;
 mod wakes;
 mod semantic;
 mod serve;

@@ -67,6 +67,9 @@ impl Shop {
     fn open(&self) -> usize {
         self.engine.read(|s| s.conflicts.values().filter(|c| c.kind == "overlap" && c.status == "open").count())
     }
+    fn scan(&self, folder: &str) {
+        crate::scan::TestScanner::new().scan(&self.engine, &self.dir(folder));
+    }
     /// Everything not delivered yet.
     fn pending(&self, sid: &str) -> Vec<String> {
         let me = crate::sessions::agent_id("codex", sid);
@@ -506,4 +509,91 @@ fn copies_of_one_branch_are_done_when_both_have_pushed() {
     assert_eq!(open(), 0, "only ben still has a change of his own");
     send("ben");
     assert_eq!(open(), 0);
+}
+
+/// Agents that never meet: the first has finished, and its change is only in its own copy. It is the
+/// change that counts, not whether its author is still there.
+#[test]
+fn a_change_left_by_a_finished_session_is_told_to_the_next() {
+    let s = shop("traces");
+    let id = |sid: &str| crate::sessions::agent_id("codex", sid);
+    let plan = |sid: &str| crate::rpc::call(&s.engine, "intent.set", &json!({"agent": id(sid), "text": "sort the list", "resources": ["src/list.js"]})).unwrap();
+    let news = |sid: &str| crate::rpc::call(&s.engine, "state.sync", &json!({"agent": id(sid)})).unwrap()["text"].as_str().unwrap().to_string();
+    let end = |sid: &str, folder: &str| s.hook(sid, folder, "SessionEnd", json!({}));
+    s.start("ana", "w1");
+    s.edit("ana", "w1", "src/list.js", "// four");
+    s.scan("w1");
+    end("ana", "w1");
+    // the next one hears of it when it says what it will do, with a command that shows it
+    s.start("ben", "w2");
+    plan("ben");
+    let said = news("ben");
+    let show = format!("git -C {} diff HEAD -- src/list.js", s.dir("w1"));
+    assert!(said.contains("codex · w1 changed src/list.js and has finished") && said.contains("not committed") && said.contains(&show), "{said}");
+    let out = std::process::Command::new("sh").args(["-c", &show]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("+// four"));
+    // once
+    assert!(!s.edit("ben", "w2", "src/list.js", "// five").contains("has finished") && !news("ben").contains("has finished"));
+    // committed, it is shown from its branch; to one that only edits, too
+    git(&s.dir("w1"), &["commit", "-qam", "four"]);
+    s.scan("w1");
+    git(&s.dir("shop"), &["worktree", "add", "-q", "../w3", "-b", "w3"]);
+    end("ben", "w2");
+    git(&s.dir("w2"), &["checkout", "-q", "--", "."]);
+    s.scan("w2");
+    s.start("cleo", "w3");
+    s.scan("w3");
+    let said = s.edit("cleo", "w3", "src/list.js", "// six") + &news("cleo");
+    assert!(said.contains("codex · w1 changed src/list.js and has finished") && said.contains("on w1 and not merged") && said.contains("`git show w1:src/list.js`"), "{said}");
+    assert!(!said.contains("codex · w2 changed"), "that one was taken back: {said}");
+    // merged, it is no trace any more
+    end("cleo", "w3");
+    git(&s.dir("w3"), &["checkout", "-q", "--", "."]);
+    git(&s.dir("shop"), &["merge", "-q", "w1"]);
+    for w in ["w1", "w3"] {
+        s.scan(w);
+    }
+    git(&s.dir("w2"), &["merge", "-q", "main"]);
+    s.scan("w2");
+    s.start("dan", "w2");
+    plan("dan");
+    assert!(!news("dan").contains("has finished"), "{}", news("dan"));
+}
+
+/// A branch that is ahead by other commits is no trace in a file whose edit was taken back.
+#[test]
+fn an_edit_taken_back_leaves_no_trace() {
+    let s = shop("taken-back");
+    let mut scan = crate::scan::TestScanner::new();
+    s.start("ana", "w1");
+    scan.scan(&s.engine, &s.dir("w1"));
+    s.edit("ana", "w1", "src/app.js", "// kept");
+    git(&s.dir("w1"), &["commit", "-qam", "app"]);
+    scan.scan(&s.engine, &s.dir("w1"));
+    s.edit("ana", "w1", "src/list.js", "// four");
+    scan.scan(&s.engine, &s.dir("w1"));
+    git(&s.dir("w1"), &["checkout", "-q", "--", "src/list.js"]);
+    scan.scan(&s.engine, &s.dir("w1"));
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    s.start("ben", "w2");
+    let said = s.edit("ben", "w2", "src/list.js", "// five");
+    assert!(!said.contains("has finished"), "{said}");
+    assert!(s.edit("ben", "w2", "src/app.js", "// six").contains("codex · w1 changed src/app.js and has finished"));
+}
+
+/// Whoever plans to change a file and waits hears it when the other leaves with a change to it.
+#[test]
+fn who_plans_a_file_hears_what_the_other_left_in_it() {
+    let s = shop("leaving");
+    let id = |sid: &str| crate::sessions::agent_id("codex", sid);
+    let news = |sid: &str| crate::rpc::call(&s.engine, "state.sync", &json!({"agent": id(sid)})).unwrap()["text"].as_str().unwrap().to_string();
+    s.start("ana", "w1");
+    s.start("ben", "w2");
+    crate::rpc::call(&s.engine, "intent.set", &json!({"agent": id("ben"), "text": "sort the list", "resources": ["src/list.js"]})).unwrap();
+    s.edit("ana", "w1", "src/list.js", "// four");
+    s.scan("w1");
+    news("ben");
+    s.hook("ana", "w1", "SessionEnd", json!({}));
+    let said = news("ben");
+    assert!(said.contains("codex · w1 changed src/list.js and has finished"), "{said}");
 }
