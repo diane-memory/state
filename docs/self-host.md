@@ -158,8 +158,8 @@ damaged file.
 - **`state.db`:** what is whole goes into a new file, and the damaged one stays beside it as
   `state.db.damaged-<time>`. What the lost events recorded (a lock, a task, a decision) may be
   missing. A backup from before the damage has them, but not what came after it: compare before you
-  restore. When nothing in the file can be read, State does not start (a server: does not open that
-  workspace) and leaves the file as it is.
+  restore. When nothing in the file can be read, or the disk has no room for the new one, State does
+  not start (a server: does not open that workspace), says which it is and leaves the file as it is.
 
 - **A machine's copy** of a workspace (`~/.state/edge/`) is made again from the server.
 - **`outbox.db`**, the steps that wait for the server: those that can be read are sent.

@@ -601,6 +601,54 @@ fn a_log_that_is_none_is_said_and_left_alone() {
     assert_eq!(std::fs::read_to_string(d.0.join("state.db")).unwrap(), none);
 }
 
+/// A copy of what is whole that was cut short (State was killed over it) is not taken for the log when
+/// the damaged file is moved away, as State itself advises.
+#[test]
+fn half_a_copy_of_a_damaged_log_is_not_the_log() {
+    let d = Dir::new("half");
+    let e = d.engine();
+    (1..=20).for_each(|n| drop(e.commit("claude-1", None, vec![seen(n)]).unwrap()));
+    drop(e);
+    std::fs::rename(d.0.join("state.db"), d.0.join("state.db.new")).unwrap();
+    assert_eq!(d.engine().version(), 0, "a half-written copy was taken for the log");
+}
+
+/// The copy of what is whole takes the damaged file's place only once all of it is in that one file.
+/// (Here somebody reads it meanwhile, so SQLite leaves part of it in its write-ahead log; a full disk
+/// does the same.)
+#[test]
+fn a_damaged_log_stays_until_its_copy_is_whole() {
+    let d = Dir::new("unfinished");
+    let e = d.engine();
+    let task = |n: usize| crate::rpc::call(&e, "task.create", &serde_json::json!({"title": format!("task {n}."), "detail": "x".repeat(150), "by": "human"})).unwrap();
+    (0..300).for_each(|n| drop(task(n)));
+    let last = e.version();
+    drop(e);
+    damage(&d, |p| p[0] == 13 && holds(p, "task_created") && holds(p, "task 100."));
+    let new = d.0.join("state.db.new");
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let reader = std::thread::spawn(move || {
+        let mut held = None;
+        while stopped.try_recv().is_err() {
+            if held.is_none() && new.exists() {
+                let read = rusqlite::Connection::open(&new).and_then(|c| c.execute_batch("BEGIN; SELECT COUNT(*) FROM events;").map(|_| c));
+                held = read.ok();
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    });
+    let e = Engine::open(&d.0).map(|e| (e.version(), e.skipped)).map_err(|e| e.to_string());
+    stop.send(()).unwrap();
+    reader.join().unwrap();
+    // (it may be done before the reader comes; what is not whole must not be used)
+    match e {
+        Ok((version, skipped)) => assert!(version == last && skipped < 40, "event {version} of {last}, {skipped} skipped"),
+        Err(e) => assert!(e.contains("could not be written") && !e.contains("nothing in it can be read"), "{e}"),
+    }
+    let e = d.engine();
+    assert!(e.version() == last && e.skipped < 40, "event {} of {last}, {} skipped", e.version(), e.skipped);
+}
+
 /// A snapshot only saves time: with a damaged one, State starts from an older one or from the log.
 #[test]
 fn a_damaged_snapshot_does_not_keep_state_from_starting() {

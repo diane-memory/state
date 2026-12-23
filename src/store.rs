@@ -205,10 +205,9 @@ pub fn start(dir: &Path, cfg: &StoreCfg, copy: bool, recent: usize, problems: &m
         let recent = log.events_before(u64::MAX / 2, recent)?;
         Ok(Start { log, state, replayed, skipped, recent })
     };
-    let (file, new) = (dir.join("state.db"), dir.join("state.db.new"));
-    if matches!(cfg, StoreCfg::Sqlite) && !file.exists() && new.exists() {
-        // stopped between the two last steps of `salvage`
-        std::fs::rename(&new, &file).map_err(e)?;
+    let file = dir.join("state.db");
+    if matches!(cfg, StoreCfg::Sqlite) {
+        finish_replace(dir, "state.db")?;
     }
     match go() {
         Err(why) if damaged(&why) && matches!(cfg, StoreCfg::Sqlite) => {
@@ -219,7 +218,13 @@ pub fn start(dir: &Path, cfg: &StoreCfg, copy: bool, recent: usize, problems: &m
                 problems.push(format!("this machine's copy of the team's state was damaged ({why}) and is made again from the server; nothing of the team's is lost, and the damaged file is kept as {aside} in {}", dir.display()));
                 return go();
             }
-            let aside = salvage(dir).map_err(|err| format!("state.db is damaged and nothing in it can be read ({err}). Put a backup of it in its place, or move it out of the folder to start with an empty log"))?;
+            let aside = salvage(dir).map_err(|err| {
+                if damaged(&err) || err == NO_END {
+                    format!("state.db is damaged and nothing in it can be read ({err}). Put a backup of it in its place, or move it out of the folder to start with an empty log")
+                } else {
+                    format!("state.db is damaged, and what can be read of it could not be written into a new file beside it ({err}). Nothing was changed: leave state.db where it is, make room on the disk (as much as it takes twice) if that is full, and start State again")
+                }
+            })?;
             problems.push(format!("state.db was damaged ({why}). State goes on with what could be read of it; the damaged file is kept beside it as {aside}. If something is missing, a backup may still have it"));
             go()
         }
@@ -243,6 +248,36 @@ fn nobody_else(dir: &Path) -> Res<()> {
     }
 }
 
+/// Why `salvage` finds nothing in a file that it can open.
+const NO_END: &str = "it does not say how many events it had";
+
+/// A new file for a database, beside it, to be filled and then given to `replace`: what is left of one
+/// that did not get so far is removed.
+pub fn beside(dir: &Path, name: &str) -> std::path::PathBuf {
+    for part in ["-wal", "-shm", "-journal", ""] {
+        let _ = std::fs::remove_file(dir.join(format!("{name}.new{part}")));
+    }
+    dir.join(format!("{name}.new"))
+}
+
+/// Put the finished file from `beside` in the place of a damaged database, which is set aside under the
+/// name returned. From its first step on the new one is known to be whole (`finish_replace`).
+pub fn replace(dir: &Path, name: &str) -> Res<String> {
+    std::fs::rename(dir.join(format!("{name}.new")), dir.join(format!("{name}.whole"))).map_err(e)?;
+    let aside = set_aside(dir, name)?;
+    finish_replace(dir, name)?;
+    Ok(aside)
+}
+
+/// The last step of `replace`, also for one that was stopped before it.
+pub fn finish_replace(dir: &Path, name: &str) -> Res<()> {
+    let (file, whole) = (dir.join(name), dir.join(format!("{name}.whole")));
+    if !file.exists() && whole.exists() {
+        std::fs::rename(whole, file).map_err(e)?;
+    }
+    Ok(())
+}
+
 /// Move a damaged database out of the way, under a new name beside it, which is returned.
 pub fn set_aside(dir: &Path, name: &str) -> Res<String> {
     let aside = format!("{name}.damaged-{}", crate::model::now_ms());
@@ -259,11 +294,13 @@ pub fn set_aside(dir: &Path, name: &str) -> Res<String> {
 /// Copy what is whole in a damaged `state.db` into a new one that takes its place; the damaged one is
 /// set aside, under the name returned. Events that cannot be read are noted as missed.
 fn salvage(dir: &Path) -> Res<String> {
-    let new = dir.join("state.db.new");
-    for part in ["-wal", "-shm", ""] {
-        // (an earlier try that did not get to its end)
-        let _ = std::fs::remove_file(dir.join(format!("state.db.new{part}")));
-    }
+    // (half a copy only takes room)
+    copy_whole(dir).inspect_err(|_| drop(beside(dir, "state.db")))?;
+    replace(dir, "state.db")
+}
+
+fn copy_whole(dir: &Path) -> Res<()> {
+    let new = beside(dir, "state.db");
     let old = SqliteLog::open(dir).map_err(e)?;
     let to = SqliteLog::open_file(&new).map_err(e)?;
     old.conn.execute("ATTACH ?1 AS new", [new.to_string_lossy()]).map_err(e)?;
@@ -272,7 +309,7 @@ fn salvage(dir: &Path) -> Res<String> {
     // what fits into the file is damage too (an edge's copy has snapshots only)
     let ends = ["SELECT COALESCE(MAX(seq),0) FROM events", "SELECT COALESCE(MAX(seq),0) FROM (SELECT seq FROM events INDEXED BY events_kind)", "SELECT MAX(seq) FROM snapshots"];
     let room: u64 = ["state.db", "state.db-wal"].iter().filter_map(|f| std::fs::metadata(dir.join(f)).ok()).map(|m| m.len() / 20).sum();
-    let last = ends.iter().filter_map(|sql| number(sql)).find(|n| *n as u64 <= room).ok_or("it does not say how many events it had")?;
+    let last = ends.iter().filter_map(|sql| number(sql)).find(|n| *n as u64 <= room).ok_or(NO_END)?;
     let copy = |table: &str, a: i64, b: i64| old.conn.execute(&format!("INSERT OR IGNORE INTO new.{table} SELECT * FROM main.{table} WHERE seq BETWEEN ?1 AND ?2"), [a, b]);
     // a range with something damaged in it is halved until that stands alone
     let mut ranges: Vec<(i64, i64)> = (0..=last / 10_000).map(|n| (n * 10_000 + 1, (n + 1) * 10_000)).collect();
@@ -300,11 +337,10 @@ fn salvage(dir: &Path) -> Res<String> {
     missed.extend((next..=last).map(|s| s as Seq));
     drop(st);
     to.set_missed(&missed).map_err(e)?;
-    // (closed, each is one file again)
-    drop((old, to));
-    let aside = set_aside(dir, "state.db")?;
-    std::fs::rename(&new, dir.join("state.db")).map_err(e)?;
-    Ok(aside)
+    drop(old);
+    // all of it in the one file that will be moved. (Closing it does that too, but does not say when it
+    // could not, on a full disk.)
+    to.conn.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(())).map_err(e)
 }
 
 pub fn body_json(ev: &Event) -> String {
