@@ -177,7 +177,7 @@ pub fn cloud() {
             eprintln!("stopping: saving snapshots");
             let _ = tokio::task::spawn_blocking(move || c2.shutdown()).await;
         };
-        answer_until(shutdown, |stop| axum::serve(listener, cloud_api::router(c)).with_graceful_shutdown(stop).into_future()).await;
+        answer_until(shutdown, |stop| axum::serve(listener, cloud_api::router(c).into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(stop).into_future()).await;
     });
     drop(rt);
     drop(keep);

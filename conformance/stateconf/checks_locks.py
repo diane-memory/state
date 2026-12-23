@@ -215,6 +215,28 @@ def a_freeze_binds_code(srv):
     expect(r["granted"] is False, f"a frozen code file was granted: {r}")
 
 
+@check("LOCK-12")
+def an_agent_lifts_no_lock_of_the_human(srv):
+    op = Operator(srv)
+    a, b = srv.agent(), srv.agent()
+    mine, frozen = srv.uniq("db:mine"), srv.uniq("db:frozen")
+    expect(a.claim(mine)["granted"], "claim")
+    srv.ok("lock.freeze", {"resources": [frozen], "reason": "conformance"}, op)
+    # (an operator's token that speaks as an agent is what a connected machine sends for one)
+    asks = [("agent", b, {})] + ([("machine", op, {"agent": b.id})] if srv.profile == "cloud" else [])
+    for who, asker, p in asks:
+        for res in [frozen] + ([mine] if srv.profile == "cloud" else []):
+            r = srv.rpc("claim.release", {**p, "resources": [res], "others": True, "reason": "conformance"}, asker, validate=False)
+            expect(not r.ok or r.result["released"] == 0, f"{who}: released {res}: {r!r}")
+            expect(who == "machine" or srv.profile == "cloud" or r.status == 400, f"a refusal that says nothing: {r!r}")
+            expect(len(claims_on(srv, [res])) == 1, f"{who}: the lock on {res} is gone")
+    if srv.profile == "local":
+        r = srv.ok("claim.release", {"resources": [mine], "others": True, "reason": "conformance"}, b)
+        expect(r["released"] == 1, f"on one machine an agent gives back another's lock, with a reason: {r}")
+    r = srv.ok("claim.release", {"resources": [frozen], "others": True, "reason": "conformance"}, op)
+    expect(r["released"] == 1, f"the human did not lift the freeze: {r}")
+
+
 @check("LOCK-10")
 def a_lost_lock_and_a_free_one_are_told(srv):
     op = Operator(srv)

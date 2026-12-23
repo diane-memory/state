@@ -244,7 +244,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 _ => {}
             }
         }
-        Body::Note { from, to, text } => written(s, ev.seq, from, to.as_ref(), text, &mut out),
+        Body::Note { from, to, text } => written(s, ev, from, to.as_ref(), text, &mut out),
         Body::ClaimReleased { id, by, reason, .. } if reason != "renewed" => released(s, now, id, by, reason, &mut out),
         Body::ClaimBlocked { agent, claim, .. } => refused(s, now, agent, claim, &mut out),
         Body::AgentState { agent, status } if status == "ended" => {
@@ -710,9 +710,12 @@ fn broken_dependencies(s: &State, id: &String, by: &str, out: &mut Vec<Body>) {
     }
 }
 
-/// A message, to one agent or to all of them.
-fn written(s: &State, seq: Seq, from: &str, to: Option<&String>, text: &str, out: &mut Vec<Body>) {
-    let human = is_operator(from) || from == "human" || from.starts_with("the human") || from == "the supervisor";
+/// A message, to one agent or to all of them. Whose words they are is read off who sent it (the
+/// step's actor), never off `from`: that is how the sender is called, and an agent's name comes from
+/// its machine.
+fn written(s: &State, ev: &Event, from: &str, to: Option<&String>, text: &str, out: &mut Vec<Body>) {
+    let who = ev.actor.trim_start_matches("the ");
+    let human = is_operator(who);
     // a human's word, or a message addressed to you, is urgent; an agent's word to everyone
     // is news (with many agents, broadcasts would otherwise interrupt everyone constantly)
     let severity = if human || to.is_some() { "high" } else { "info" };
@@ -722,9 +725,9 @@ fn written(s: &State, seq: Seq, from: &str, to: Option<&String>, text: &str, out
     };
     let words = quote_to(text, crate::words::MESSAGE);
     for a in targets.into_iter().filter(|a| !is_operator(a)) {
-        let key = format!("note:{}", seq);
+        let key = format!("note:{}", ev.seq);
         out.push(if human {
-            let who = if from.trim_start_matches("the ").starts_with("supervisor") { "The supervisor your human runs" } else { "Your human" };
+            let who = if who.starts_with("supervisor") { "The supervisor your human runs" } else { "Your human" };
             said("human", notify(&a, "directive", severity, format!("{who} writes: {words}"), vec![], key))
         } else {
             notify(&a, "directive", severity, format!("{}, another agent, writes: {words}", line(from, 120)), vec![], key)

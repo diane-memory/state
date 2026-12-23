@@ -202,7 +202,7 @@ METHODS = {
     "mcp.closed": m(result=obj({"ended": B}), caller=True),
     # claims
     "claim.acquire": m({"resources": LIST}, {"mode": {"enum": ["exclusive", "shared"]}, "ttl_s": I, "reason": S, "force": B, "retry": ANY}, CLAIM_RESULT, caller=True),
-    "claim.release": m(None, {"ids": LIST, "resources": LIST, "others": B, "reason": S, "by": S}, obj({"released": I}), caller=True),
+    "claim.release": m(None, {"ids": LIST, "resources": LIST, "others": B, "reason": S, "by": S}, obj({"released": I}, {"held_by": arr()}), caller=True),
     "lock.freeze": m({"resources": LIST}, {"reason": S, "ttl_s": I, "as": S, "by": S}, CLAIM_RESULT, caller=True),
     # tasks
     "task.create": m({"title": S}, {"detail": S, "assignee": S, "deps": LIST, "resources": LIST, "note": S, "idem": S}, obj({"id": opt(S), "duplicate": B}), caller=True),

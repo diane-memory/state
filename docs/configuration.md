@@ -49,7 +49,7 @@ give the daemon one:
 | `STATE_INDEX` | local, edge | tree-sitter | `regex` falls back to the old line-based contract extraction. |
 | `STATE_WITHHOLD` | edge | unset | Keep parts of what a connected machine sends to the cloud: `goals`, `plans`, `commits`, `api`, or `all`. See [Security and data](security.md#keeping-some-of-it-on-the-machine). |
 | `STATE_TOKEN_IDLE_DAYS` | cloud | `90` | A token unused this long stops working. |
-| `STATE_RATE_PER_S` | cloud | `200` | Requests a second per credential (burst ten times that). Unauthenticated requests: 1 a second per address. |
+| `STATE_RATE_PER_S` | cloud | `200` | Requests a second per credential (burst ten times that). Unauthenticated requests, and those with a credential that was never good: 1 a second per address. |
 | `STATE_VERSION` | install script | latest | Release tag for `install.sh` to install, e.g. `v0.2.0`. |
 | `STATE_GIT_FETCH` | local, edge | unset (off) | Seconds between background `git fetch --prune origin`; values below 30 are ignored. |
 | `STATE_LLM` | local | unset | `claude` adds a model call per finished turn to extract decisions and notes. Otherwise only explicit markers ("Decision:", "Learned:") are used. In a repository shared with a team neither is: what an agent says to its human stays on the machine, and it shares with `state_decide` and `state_remember`. |

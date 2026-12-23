@@ -1466,7 +1466,7 @@ impl State {
             return match id {
                 "human" => "the human".into(),
                 "supervisor" => "the supervisor".into(),
-                x if x.starts_with("human via ") => format!("the human ({})", &x[6..]),
+                x if x.starts_with("human via ") => format!("the human ({})", crate::words::line(&x[6..], 120)),
                 x => crate::words::name(x, 120),
             };
         };

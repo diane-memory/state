@@ -67,6 +67,7 @@ const DAY: Ms = 86_400_000;
 
 /// How long a machine that asked to join waits for its person.
 const DEVICE_WAITS: Ms = 10 * MINUTE;
+pub const CODE_GONE: &str = "this code is unknown or expired";
 
 /// A statement for SQLite, from the one for Postgres: other placeholders, and two tables that were
 /// there before they shared a database with anything and have no prefix.
@@ -126,6 +127,10 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS state_workspaces(id TEXT PRIMAR
 /// What tokens gained since the first databases.
 const TOKEN_COLUMNS: &[&str] = &["owner TEXT", "expires BIGINT", "revoked BIGINT", "last_used BIGINT"];
 
+/// Who let a waiting machine in. (`state_devices.token` held the machine's token until it asked for
+/// it, and is not written any more: the token is made when it is handed out.)
+const DEVICE_COLUMNS: &[&str] = &["uid TEXT"];
+
 pub struct Accounts {
     db: Db,
 }
@@ -184,10 +189,12 @@ impl Accounts {
             }
         };
         let mut acc = Accounts { db };
-        for col in TOKEN_COLUMNS {
+        for (table, col) in TOKEN_COLUMNS.iter().map(|c| ("state_tokens", c)).chain(DEVICE_COLUMNS.iter().map(|c| ("state_devices", c))) {
             // (SQLite can only be told again, and refuses)
-            let _ = acc.exec(&format!("ALTER TABLE state_tokens ADD COLUMN {unless} {col}"), &[]);
+            let _ = acc.exec(&format!("ALTER TABLE {table} ADD COLUMN {unless} {col}"), &[]);
         }
+        // what an earlier version left there: that machine asks again
+        let _ = acc.exec("DELETE FROM state_devices WHERE token IS NOT NULL", &[]);
         Ok(acc)
     }
 
@@ -256,23 +263,45 @@ impl Accounts {
 
     /// The machine name waiting under a code people typed (if it has not expired or been used).
     pub fn device_name(&mut self, code: &str) -> Option<String> {
-        Some(self.row("SELECT name FROM state_devices WHERE user_code=$1 AND created > $2 AND token IS NULL", &[typed(code), ago(DEVICE_WAITS)])?.remove(0))
+        Some(self.row("SELECT name FROM state_devices WHERE user_code=$1 AND created > $2 AND uid IS NULL", &[typed(code), ago(DEVICE_WAITS)])?.remove(0))
     }
 
-    pub fn device_approve(&mut self, code: &str, ws: &str, token: &str) -> bool {
-        self.exec("UPDATE state_devices SET ws=$1, token=$2 WHERE user_code=$3 AND created > $4 AND token IS NULL", &[s(ws), s(token), typed(code), ago(DEVICE_WAITS)]) == Ok(1)
+    /// The person `uid` lets the machine in that waits under `code`.
+    pub fn device_approve(&mut self, code: &str, ws: &str, uid: &str) -> Result<(), String> {
+        self.runs(ws, uid)?;
+        match self.exec("UPDATE state_devices SET ws=$1, uid=$2 WHERE user_code=$3 AND created > $4 AND uid IS NULL", &[s(ws), s(uid), typed(code), ago(DEVICE_WAITS)])? {
+            1 => Ok(()),
+            _ => Err(CODE_GONE.into()),
+        }
     }
 
     /// None: unknown or expired; Some(None): still waiting; Some(Some): approved, the workspace and
-    /// the token (handed out once).
+    /// a new token for it (made and handed out once).
     pub fn device_poll(&mut self, device: &str) -> Option<Option<(String, String)>> {
         let h = hash(device);
-        let [ws, token] = self.row("SELECT ws, token FROM state_devices WHERE code=$1 AND created > $2", &[s(&h), ago(DEVICE_WAITS)])?.try_into().ok()?;
-        if token.is_empty() {
+        let [ws, name, uid] = self.row("SELECT ws, name, uid FROM state_devices WHERE code=$1 AND created > $2", &[s(&h), ago(DEVICE_WAITS)])?.try_into().ok()?;
+        if uid.is_empty() {
             return Some(None);
         }
-        let _ = self.exec("DELETE FROM state_devices WHERE code=$1", &[s(&h)]);
+        if self.exec("DELETE FROM state_devices WHERE code=$1", &[s(&h)]) != Ok(1) {
+            return None;
+        }
+        let token = self.machine_token(&ws, &name, &uid).ok()?;
         Some(Some((ws, token)))
+    }
+
+    /// Whether the person runs this workspace: only then their machines work in it.
+    fn runs(&mut self, ws: &str, uid: &str) -> Result<(), String> {
+        match self.role_of(ws, uid).as_deref() {
+            Some("admin" | "operator") => Ok(()),
+            _ => Err("you are not an operator of this workspace".into()),
+        }
+    }
+
+    /// A token for a person's machine, in a workspace the person runs.
+    pub fn machine_token(&mut self, ws: &str, machine: &str, uid: &str) -> Result<String, String> {
+        self.runs(ws, uid)?;
+        self.create_token_for(ws, machine, "operator", uid)
     }
 
     // ------------------------------------------------------------ workspaces
@@ -480,6 +509,34 @@ mod tests {
         }
     }
 
+    /// The database holds no token that works, only hashes; also between the moment a person lets a
+    /// machine in and the moment that machine asks for its token, which may never come.
+    #[test]
+    fn the_database_holds_no_token_as_it_is() {
+        let dir = crate::scratch::dir("accounts-plain");
+        let mut acc = Accounts::open(&dir, None).unwrap();
+        let (ws, _) = acc.create_workspace("team").unwrap();
+        acc.add_member(&ws, "u-1", "operator").unwrap();
+        let (device, code) = acc.device_start("laptop").unwrap();
+        acc.device_approve(&code, &ws, "u-1").unwrap();
+        let kept = acc.rows("SELECT code, user_code, name, ws, uid, token FROM state_devices", &[]).unwrap();
+        assert!(kept.len() == 1 && !kept.iter().flatten().any(|t| t.starts_with("st_")), "{kept:?}");
+        let (_, token) = acc.device_poll(&device).unwrap().unwrap();
+        assert_eq!(acc.check(&token).map(|t| (t.name, t.role, t.owner)), Some(("laptop".into(), "operator".into(), Some("u-1".into()))));
+
+        // one an earlier version left there goes when the server starts
+        acc.device_start("desk").unwrap();
+        acc.exec("UPDATE state_devices SET token='st_old'", &[]).unwrap();
+        let mut acc = Accounts::open(&dir, None).unwrap();
+        assert!(acc.rows("SELECT token FROM state_devices", &[]).unwrap().is_empty());
+
+        // who no longer runs the workspace lets no machine in
+        let (device, code) = acc.device_start("laptop").unwrap();
+        acc.device_approve(&code, &ws, "u-1").unwrap();
+        acc.add_member(&ws, "u-1", "agent").unwrap();
+        assert_eq!(acc.device_poll(&device), None);
+    }
+
     fn a_day(mut acc: Accounts) {
         let name = format!("Team {}", now_ms());
         let (ws, admin) = acc.create_workspace(&name).unwrap();
@@ -500,9 +557,10 @@ mod tests {
         assert_eq!((acc.role_of(&ws, &uid), acc.workspaces_of(&uid)), (Some("admin".into()), vec![(ws.clone(), name, "admin".into())]));
         let (device, code) = acc.device_start("laptop").unwrap();
         assert_eq!((acc.device_name(&code.to_lowercase()), acc.device_poll(&device)), (Some("laptop".into()), Some(None)));
-        let laptop = acc.create_token_for(&ws, "laptop", "operator", &uid).unwrap();
-        assert!(acc.device_approve(&code, &ws, &laptop) && !acc.device_approve(&code, &ws, &laptop));
-        assert_eq!((acc.device_poll(&device), acc.device_poll(&device)), (Some(Some((ws.clone(), laptop.clone()))), None));
+        assert!(acc.device_approve(&code, &ws, "nobody").is_err());
+        assert!(acc.device_approve(&code, &ws, &uid).is_ok() && acc.device_approve(&code, &ws, &uid).is_err());
+        let (of, laptop) = acc.device_poll(&device).unwrap().unwrap();
+        assert_eq!((of, acc.device_poll(&device)), (ws.clone(), None));
         assert_eq!(acc.check(&laptop).map(|t| (t.name, t.owner_name)), Some(("laptop".into(), Some("Ada".into()))));
 
         // the machine joins again and is itself again

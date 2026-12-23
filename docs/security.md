@@ -21,7 +21,11 @@ attention list, changing a decision's status or replacing a human's decision, is
   key; the key itself stays the same. Programs on this machine, agents included, still read the
   state through the API: that is how they coordinate.
 - **Who does not.** A call without the key is an agent's: the human's methods are refused, and
-  so is any `kind`, `agent`, `by` or `from` that names the human or the supervisor. `state rpc`
+  so is any `kind`, `agent`, `by` or `from` that names the human or the supervisor. A script that
+  calls the daemon without the key and does not say who it is (`kind`, or `kind` and `cwd`) is
+  shown as `agent-anon`. On a machine connected to a workspace it can speak for that machine's
+  agents, not for another's, and give back only their locks (`others`). What the human or a
+  supervisor locked or froze, no call that speaks as an agent lifts. `state rpc`
   and `state open` refuse to use the key inside an agent's shell (Claude Code, Codex, Gemini
   CLI, Cursor, or an agent State woke), and State's own `PreToolUse` hook denies a shell command
   that reaches for the key, or that hides from the CLI that it runs in an agent's
@@ -79,7 +83,7 @@ Access is by bearer token. A token belongs to one workspace and has a role:
 
 Operator-only RPC methods are `agent.control`, `agent.wake`, `lock.freeze`, `attention.snooze`,
 `decision.status`, `token.create` and `hook` (as the human). An operator's own actions are
-recorded as "human via <token name>". People who sign in with Google get a role per workspace
+recorded as "human via <token name>", also when the call names another person. People who sign in with Google get a role per workspace
 (`admin` or `operator`) from the dashboard; a signed-in `operator` or `admin` can connect
 machines, which receive `operator` tokens that belong to that person.
 
@@ -114,6 +118,9 @@ answered by the local daemon and never reach the workspace. See
   these kinds of facts: agent seen and state, intentions, touched files, contract changes,
   worktree state, commits, acknowledgements, locks renewed or waited for, conflict checks, and wake
   progress (not wake requests).
+- What an edge calls its agents is checked: an id, a kind and a status have a fixed form, and a name
+  that State would not make is replaced by one made of the agent's kind and folder. Whether a message
+  is the human's is decided by who sent it, never by a name.
 - Tokens are never accepted in a query string, because query strings end up in logs. Use the
   `Authorization: Bearer` header.
 
@@ -143,6 +150,8 @@ powers, never speaks as the human or the supervisor, and speaks only for its own
   `STATE_COOKIE_SECURE` is set.
 - Every request authenticated by a cookie must carry the `X-State` header, which proves it came
   from State's own page. The live event stream, which cannot set headers, only reads.
+- The dashboard escapes every name and text it shows, and its content security policy lets the page
+  run its own script only and talk to its own server only, and no other page show it in a frame.
 - Tokens are stored only as SHA-256 hashes. A workspace link keeps its token in the `#fragment`,
   which the browser does not send.
 - Each edge has its own file-parsing cache on the server (keyed by edge), so one edge cannot plant
@@ -175,7 +184,8 @@ For a connected repository, the edge sends:
   (`cargo test`), the commit, whether it passed, and by whom. Its other arguments and the first
   line of its error go as fingerprints.
 - **Each prompt's goal:** the first non-empty line of the prompt, clipped to 240 characters (or
-  the first line of a task file such as `TASK.md` the prompt points to), as the agent's stated
+  the first line of a task file such as `TASK.md` the prompt points to, which only State on the
+  agent's own machine looks into), as the agent's stated
   intention. The rest of the prompt never goes: State on one machine keeps up to 700 characters of
   it (redacted; the first prompt and the last two of a session) for the briefing of the next
   session in the same folder, and a machine connected to a cloud workspace keeps none.
@@ -204,11 +214,15 @@ where you run `state up` it does not reach the login service
 | `goals` | the line taken from each prompt | that the agent started a task |
 | `plans` | the text of plan items | their number and status |
 | `commits` | commit subjects and authors | sha, branch, files, time |
-| `api` | export signatures: sent as fingerprints (`api#…`) | that an API changed, and who depends on it |
+| `api` | export signatures: sent as fingerprints (`api#…`); what a check of a dependent file found | that an API changed, who depends on it, and whether their file fits it |
 
 Paths, branches and the import graph always go: coordination is about them. With `api`
 withheld, other machines still learn that a contract changed and who it affects, but notices
 say "the API changed" instead of showing the new signature.
+
+Versions up to 0.4.0 did not apply `api` to the first index of a worktree, which went to the server
+with its signatures. If you relied on it, update the machine, then restart the server: it keeps that
+index in memory only.
 
 ## Durability
 
@@ -226,14 +240,16 @@ say "the API changed" instead of showing the new signature.
 
 ## Tokens
 
-- Tokens are stored as SHA-256 hashes. `state cloud tokens WS` lists them (id, name, role,
+- Tokens are stored as SHA-256 hashes; the one `state login` waits for is made when the machine
+  fetches it. `state cloud tokens WS` lists them (id, name, role,
   created, last used, expiry); `state cloud revoke WS ID|NAME` revokes one, which a
   running server heeds within a minute; an admin's `token.revoke` counts at once.
 - A token can expire (`token.create` with `ttl_days`), and one unused for
   `STATE_TOKEN_IDLE_DAYS` (default 90) stops working.
 - Every credential has a rate limit (`STATE_RATE_PER_S`, default 200 requests a second with a
-  burst of ten times that); unauthenticated requests get 1 a second per address. Rejected
-  tokens are remembered for a minute, so guessing costs no database work.
+  burst of ten times that) once it was good; unauthenticated requests, and those with a credential
+  that never was, get 1 a second per address (a burst of 20). Pages have no limit. The address is the last
+  `X-Forwarded-For` hop, so put a proxy that sets it in front of a public server.
 
 ## Not done yet
 

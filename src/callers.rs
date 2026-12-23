@@ -154,6 +154,29 @@ pub fn session_agent(engine: &Engine, id: &str) -> String {
     })
 }
 
+/// A call that came with the operator's key or token and names no agent, no kind and no folder is
+/// the human's own. Only who has seen the key says so (`api::rpc`, `Cloud::authorize`), and it then
+/// stands in the call: `caller` never takes a call that says nothing for the human's.
+pub fn by_the_human(method: &str, p: &mut Value) {
+    if p.is_object() && ["agent", "kind", "cwd"].iter().all(|k| ps(p, k).is_none()) {
+        p[if KIND_IS_ITS_OWN.contains(&method) { "agent" } else { "kind" }] = "human".into();
+    }
+}
+
+/// Methods whose `kind` may be the note's or the problem's (spec M-MEM-2 and M-CONF-1).
+pub const KIND_IS_ITS_OWN: &[&str] = &["memory.remember", "conflict.open"];
+
+/// Whether a call without the operator's key may speak for the agent it names: on a connected machine
+/// for this machine's only. What the cloud decides (`rpc::FORWARD`) goes there with the machine's own
+/// token, which may be an operator's, and that is believed whoever it speaks for.
+pub fn of_this_machine(engine: &Engine, method: &str, p: &Value) -> Result<(), String> {
+    let named = ps(p, "agent").filter(|_| crate::rpc::FORWARD.contains(&method));
+    match named.filter(|a| engine.read(|s| s.agents.get(*a).is_some_and(|a| !engine.here(&a.cwd)))) {
+        Some(a) => Err(format!("{a} works on another machine: without the operator key a call speaks for this machine's agents only")),
+        None => Ok(()),
+    }
+}
+
 /// Resolve who is calling: explicit `agent`, or `{kind, cwd, process, ancestors, tool_use}` (all an
 /// MCP server knows).
 pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
@@ -185,7 +208,7 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
         return Ok(id);
     }
     if call.cwd.is_empty() {
-        return Ok(ps(p, "kind").map(|k| format!("{k}-anon")).unwrap_or_else(|| "human".into()));
+        return Ok(format!("{kind}-anon"));
     }
     call.first_contact()
 }

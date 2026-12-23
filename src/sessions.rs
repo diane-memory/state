@@ -26,6 +26,25 @@ pub fn session_here(engine: &Engine, kind: &str, session: &str) -> String {
     }
 }
 
+/// How an agent is called: its kind, the folder it works in, and a subagent's role. (A folder's name
+/// is someone's words too, and a role's.)
+pub fn called(kind: &str, place: &str, role: Option<&str>) -> String {
+    let place = std::path::Path::new(place).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let mut called = line(kind, 40);
+    for part in [(place.as_str(), 90), (role.unwrap_or(""), 32)].into_iter().filter(|(p, _)| !p.is_empty()) {
+        called = format!("{called} · {}", name(part.0, part.1));
+    }
+    called
+}
+
+/// Whether an agent can be called `name`, which another machine gave it: parts such as `called`
+/// makes, each one word or in quotes, and not the human's or the supervisor's name.
+pub fn is_name(name: &str) -> bool {
+    let outside_quotes = name.split('"').step_by(2).flat_map(|s| s.split(" · "));
+    let quotes_close = name.matches('"').count() % 2 == 0;
+    !crate::identities::reserved(name) && quotes_close && line(name, 200) == name && outside_quotes.into_iter().all(|w| crate::words::one_word(w.as_bytes()))
+}
+
 /// Ensure the agent exists and is current; returns its id and git context.
 pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (String, Option<GitInfo>, Vec<Body>) {
     ensure_agent_as(engine, kind, session, cwd, None, true)
@@ -52,12 +71,7 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
     let cwd = &engine.ns(cwd);
     let wt = info.as_ref().map(|i| i.toplevel.clone());
     let branch = info.as_ref().map(|i| i.branch.clone());
-    let place = wt.as_deref().or(Some(cwd)).and_then(|p| std::path::Path::new(p).file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    // (a folder's name is someone's words too, and a role's)
-    let mut called = line(kind, 40);
-    for part in [(place.as_str(), 90), (role.unwrap_or(""), 32)].into_iter().filter(|(p, _)| !p.is_empty()) {
-        called = format!("{called} · {}", name(part.0, part.1));
-    }
+    let called = called(kind, wt.as_deref().unwrap_or(cwd), role);
     let mut bodies = Vec::new();
     if let Some(f) = engine.follower.lock().unwrap().clone() {
         if let Some(i) = info.as_ref() {

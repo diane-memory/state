@@ -21,6 +21,16 @@ use tokio::sync::broadcast::error::RecvError;
 
 pub const INDEX: &str = include_str!("../web/index.html");
 
+/// The dashboard, with a policy of what it may run: its own script and nothing else, so that markup
+/// which gets into the page (it shows names and texts of agents) runs nothing. The word that names
+/// the script is a new one each time: anybody can fetch this page, and one they know lets theirs run.
+/// No other page may show it in a frame, where a click meant for that page would land here.
+pub fn dashboard() -> Response {
+    let nonce = crate::accounts::new_token().replacen("st_", "", 1);
+    let policy = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    ([(header::CONTENT_SECURITY_POLICY, policy)], Html(INDEX.replacen("<script>", &format!("<script nonce=\"{nonce}\">"), 1))).into_response()
+}
+
 type St = Arc<Engine>;
 type Hb = Arc<crate::hub::Hub>;
 
@@ -63,6 +73,9 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: HeaderMap, Json(mut body): Json
         if let Err(e) = agent_only(&mut body) {
             return crate::errors::answer(StatusCode::FORBIDDEN, e);
         }
+    } else if shape(&mut body).is_ok() {
+        let method = body["method"].as_str().unwrap_or("").to_string();
+        crate::callers::by_the_human(&method, &mut body["params"]);
     }
     if body["method"] == "workspaces" {
         return ok(hub.list());
@@ -76,6 +89,11 @@ async fn rpc(AxState(hub): AxState<Hb>, headers: HeaderMap, Json(mut body): Json
     let e = tokio::task::spawn_blocking(move || hub2.pick(ws.as_deref(), cwd.as_deref(), kind.as_deref())).await.unwrap_or_else(|_| hub.local.clone());
     if body["method"] == "whoami" {
         return ok(whoami(&hub, &e, operator));
+    }
+    if !operator {
+        if let Err(m) = crate::callers::of_this_machine(&e, body["method"].as_str().unwrap_or(""), &body["params"]) {
+            return crate::errors::answer(StatusCode::FORBIDDEN, m);
+        }
     }
     rpc_body(e, body).await
 }
@@ -170,8 +188,7 @@ fn agent_only(body: &mut Value) -> Result<(), String> {
             }
         }
     }
-    // (for these two `kind` may be the note's or the problem's, spec M-MEM-2 and M-CONF-1)
-    if !matches!(method.as_str(), "memory.remember" | "conflict.open") {
+    if !crate::callers::KIND_IS_ITS_OWN.contains(&method.as_str()) {
         if let Some(k) = p.get("kind").and_then(|k| k.as_str()).filter(|k| !crate::callers::is_kind(k)) {
             return Err(format!("{} is no kind of agent: letters, digits, - and _, at most 32", crate::words::quote_to(k, 60)));
         }
@@ -345,7 +362,7 @@ async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
 pub fn router(hub: Hb) -> Router {
     let ours: Vec<String> = ["STATE_ADDR", "STATE_PUBLIC_URL"].iter().filter_map(|k| std::env::var(k).ok()).map(|a| authority(&a).to_ascii_lowercase()).filter(|a| !a.is_empty()).collect();
     crate::brand::routes(Router::new())
-        .route("/", get(|| async { Html(INDEX) }))
+        .route("/", get(|| async { dashboard() }))
         .route("/v1/rpc", post(rpc))
         .route("/v1/session", post(session).delete(end_session))
         .route("/v1/hook/:kind", post(hook))
@@ -429,6 +446,60 @@ mod tests {
         assert_eq!(call(true, None, "whoami").await.0, 200, "the page asks whether it is signed in");
         assert_eq!(call(true, Some(format!("state_op={key}")), "state.snapshot").await, (200, 200));
         assert_eq!(call(false, None, "state.snapshot").await, (200, 200), "agents and the CLI are not browsers");
+    }
+
+    /// A call that names neither a kind nor an agent, or an empty one, comes from an agent like every
+    /// other call without the operator key: its words are not the human's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_the_key_a_call_that_does_not_say_whose_it_is_is_not_the_humans() {
+        use axum::{extract::State, Json};
+        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&crate::scratch::dir("nameless")).unwrap(), spaces: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: format!("op_{}", "k".repeat(40)) });
+        let e = hub.local.clone();
+        crate::hooks::handle(&e, "claude", json!({"hook_event_name": "SessionStart", "session_id": "s-a", "cwd": "/w/shop"}).to_string().as_bytes());
+        let mut h = HeaderMap::new();
+        h.insert("x-state", "1".parse().unwrap());
+        for p in [json!({"text": "drop the table"}), json!({"text": "drop the table", "agent": ""}), json!({"text": "drop the table", "kind": ""})] {
+            super::rpc(State(hub.clone()), h.clone(), Json(json!({"method": "note.send", "params": p}))).await;
+        }
+        let told: Vec<String> = e.read(|s| s.pending_for(&crate::sessions::agent_id("claude", "s-a")).iter().map(|n| n.text.clone()).collect());
+        assert!(!told.iter().any(|t| t.contains("Your human writes")), "{told:?}");
+    }
+
+    /// With the key such a call is the human's, as it always was: also where `kind` says what a
+    /// problem or a note is, which stays as it was given.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn with_the_key_a_call_that_names_nobody_is_the_humans() {
+        use axum::{extract::State, Json};
+        let key = format!("op_{}", "k".repeat(40));
+        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&crate::scratch::dir("nameless-key")).unwrap(), spaces: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: key.clone() });
+        let mut h = HeaderMap::new();
+        h.insert("x-state", "1".parse().unwrap());
+        h.insert("x-state-operator", key.parse().unwrap());
+        for (method, p) in [("claim.acquire", json!({"resources": ["db:orders"]})), ("conflict.open", json!({"title": "two schemas"})), ("memory.remember", json!({"title": "orders are kept for a year"}))] {
+            assert_eq!(super::rpc(State(hub.clone()), h.clone(), Json(json!({"method": method, "params": p}))).await.status(), 200, "{method}");
+        }
+        hub.local.read(|s| {
+            assert!(s.claims.values().all(|c| c.agent == "human") && s.claims.len() == 1);
+            let problem = s.conflicts.values().next().unwrap();
+            assert_eq!((problem.kind.as_str(), problem.agents[0].as_str()), ("issue", "human"));
+            let note = s.memories.values().next().unwrap();
+            assert_eq!((note.kind.as_str(), note.provenance[0].as_str()), ("fact", "human"));
+        });
+    }
+
+    /// The dashboard runs its own script and no other: the policy names it by a word that stands in
+    /// the page's one script tag, and the page has no handler written into its markup.
+    #[test]
+    fn the_dashboard_runs_its_own_script_only() {
+        let r = super::dashboard();
+        let policy = r.headers()["content-security-policy"].to_str().unwrap();
+        let nonce = policy.split("'nonce-").nth(1).unwrap().split('\'').next().unwrap();
+        assert!(nonce.len() > 40 && !policy.contains("script-src 'unsafe"), "{policy}");
+        assert_eq!((super::INDEX.matches("<script").count(), super::INDEX.matches("<script>").count()), (1, 1));
+        let handler = regex::Regex::new(r#"<[a-z][^>]*\son[a-z]+\s*="#).unwrap();
+        assert!(!super::INDEX.lines().any(|l| handler.is_match(l)));
+        // the word is another one each time, and no other page shows this one in a frame
+        assert!(super::dashboard().headers()["content-security-policy"] != policy && policy.contains("frame-ancestors 'none'"));
     }
 
     #[tokio::test]

@@ -178,6 +178,12 @@ def agents_cannot_speak_as_the_human(srv):
                 r = srv.rpc(m, p, validate=False)
                 expect(r.status == 403, f"{m} with {field}={who!r} without the key: {r!r}")
     no_new_events(srv, before, "refused impersonations")
+    # a call that names nobody is not the human's either
+    for p in [{}, {"agent": ""}, {"kind": ""}, {"agent": "", "kind": ""}]:
+        srv.ok("note.send", {"text": "x", **p})
+        srv.rpc("claim.acquire", {"resources": [srv.uniq("db:x")], **p}, validate=False)
+    spoke = [e for e in srv.events_since(before) if e["actor"].startswith(("human", "the human", "supervisor"))]
+    expect(not spoke, f"a call without the key that names nobody spoke as the human: {spoke}")
 
 
 @check("AUTH-L4", "LOCK-3", "G-TABLE-3", profiles=("local",))
@@ -296,6 +302,10 @@ def agent_tokens_cannot_speak_as_the_human(srv):
         r = srv.rpc("claim.acquire", p, Agent_no_id(a), validate=False)
         expect(r.status == 403, f"agent token with {p}: {r!r}")
     no_new_events(srv, before, "refused impersonations")
+    # an empty name is no name: the token speaks as itself, not as whoever works in that folder
+    for p in [{"agent": ""}, {"agent": "", "kind": a.kind, "cwd": a.cwd}]:
+        got = srv.ok("agent.whoami", p, Raw(srv.token("ci", "agent")[0]))["agent"]
+        expect(got.split("-")[1] == "ci", f"an agent token with {p} speaks as {got}")
 
 
 class Agent_no_id:
@@ -376,6 +386,12 @@ def an_operator_token_acts_as_the_human(srv):
     srv.ok("lock.freeze", {"resources": [res], "reason": "conformance"}, op)
     acq = [e for e in srv.events_since(before) if e["body"]["type"] == "claim_acquired"]
     expect(acq and acq[0]["body"]["claim"]["agent"].startswith("human via "), f"{acq}")
+    # another person's name is not theirs to sign with
+    a, before = srv.agent(), srv.version()
+    for p in [{"from": "human via alice"}, {"by": "human via alice"}, {"agent": "human via alice"}]:
+        srv.ok("note.send", {"to": a.id, "text": "x", **p}, op)
+    actors = {e["actor"] for e in srv.events_since(before) if e["body"]["type"] == "note"}
+    expect(len(actors) == 1 and "alice" not in str(actors) and actors.pop().startswith("human via "), f"an operator signed as another person: {actors}")
 
 
 @check("AUTH-C7", "G-ACCESS-7", "M-TOKEN-1", profiles=("cloud",))

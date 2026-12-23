@@ -197,7 +197,7 @@ impl Step<'_> {
 
     fn prompt(&self, mut bodies: Vec<Body>) -> String {
         let prompt = text(self.payload, "prompt");
-        if let Some(goal) = prompt_goal(prompt).map(|g| goal_from_file(&g, &self.engine.real(self.cwd))) {
+        if let Some(goal) = prompt_goal(prompt).map(|g| if self.engine.remote { g } else { goal_from_file(&g, &self.engine.real(self.cwd)) }) {
             let resources = self.place.as_ref().map(|i| mentioned_resources(self.engine, i, prompt)).unwrap_or_default();
             let goal = clip(&crate::secrets::redact(&goal), 240);
             let words = crate::handover::asked(self.engine, &self.agent, &prompt_lines(prompt), &goal);

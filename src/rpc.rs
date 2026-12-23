@@ -31,7 +31,7 @@ const DURABLE: &[&str] = &[
 
 /// On an edge these are decided by the cloud (claims, tasks, interventions, shared knowledge);
 /// everything else is answered from the local replica, and hook facts flow through the outbox.
-const FORWARD: &[&str] = &[
+pub const FORWARD: &[&str] = &[
     "intent.set", "claim.acquire", "claim.release", "task.create", "task.claim", "task.update", "decision.record", "decision.status", "memory.remember", "memory.status",
     "edge.add", "edge.remove", "conflict.resolve", "conflict.open", "note.send", "state.report", "agent.control", "agent.wake", "attention.snooze", "lock.freeze",
 ];
@@ -44,6 +44,10 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     let kind = ps(p, "kind").unwrap_or("agent");
     if kind != "human" && kind != "supervisor" && ps(p, "agent").is_none() && ps(p, "by").is_none() {
         q["agent"] = json!(caller(engine, p)?);
+    }
+    // whose locks an agent may give back depends on the machine it calls from (`claims::release`)
+    if method == "claim.release" && ps(p, "cwd").is_none() {
+        q["cwd"] = json!(engine.ns("/"));
     }
     // process numbers and steps mean something on this machine only
     if let Some(o) = q.as_object_mut() {
@@ -401,7 +405,9 @@ fn speaker(engine: &Engine, p: &Value) -> Result<(String, String), String> {
             return Ok((engine.read(|s| s.agent_label(&me)), me));
         }
     }
-    Ok((format!("the human ({})", who.trim_start_matches("human ")), who))
+    let from = format!("the human ({})", who.trim_start_matches("human "));
+    // (`by` may be a bare name: whose words these are is read off the actor)
+    Ok((from, if is_operator(&who) { who } else { format!("human via {who}") }))
 }
 
 /// Whom a message is for; None: everyone.

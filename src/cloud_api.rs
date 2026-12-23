@@ -2,7 +2,7 @@
 //! who may do what), sign-in and joining a machine, the pages and downloads.
 
 use crate::access;
-use crate::accounts::{hash, hex, Accounts, TokenInfo};
+use crate::accounts::{hash, hex, TokenInfo, CODE_GONE};
 use crate::api::{header_text, ok, panicked};
 use crate::cloud::{refusal_text, Cloud};
 use crate::engine::Engine;
@@ -94,6 +94,14 @@ fn gate_to_read(c: &Cloud, ws: &str, headers: &HeaderMap) -> Result<(Arc<Engine>
 }
 
 fn admit(c: &Cloud, ws: &str, token: &str) -> Result<(Arc<Engine>, TokenInfo), Response> {
+    let admitted = look_up(c, ws, token)?;
+    if !c.knows(token) {
+        c.vouch(token);
+    }
+    Ok(admitted)
+}
+
+fn look_up(c: &Cloud, ws: &str, token: &str) -> Result<(Arc<Engine>, TokenInfo), Response> {
     // the common case (a known token, an open workspace) never leaves the async thread
     if let Some((e, info)) = c.cached(token, ws).filter(|(_, info)| info.workspace == ws) {
         return Ok((e, info));
@@ -339,7 +347,7 @@ fn page(c: &Cloud, headers: &HeaderMap, html: &str) -> Html<String> {
 /// The signed-in person (session cookie + the X-State header that proves it is our page).
 fn person(c: &Cloud, headers: &HeaderMap) -> Result<crate::auth::Person, Response> {
     from_our_page(headers)?;
-    let person = cookie(headers, SESSION).and_then(|sess| c.with_accounts(|acc| acc.session(&sess)));
+    let person = cookie(headers, SESSION).and_then(|sess| c.with_accounts(|acc| acc.session(&sess)).inspect(|_| c.vouch(&format!("sess:{sess}"))));
     person.ok_or_else(|| deny(StatusCode::UNAUTHORIZED, "not signed in"))
 }
 
@@ -357,12 +365,13 @@ async fn sign_in(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<V
     Ok((session_cookie(&headers, Some(&sess)), Json(json!({"ok": true, "user": {"email": p.email, "name": p.name}}))).into_response())
 }
 
-async fn sign_out(AxState(c): AxState<St>, headers: HeaderMap) -> Response {
+async fn sign_out(AxState(c): AxState<St>, headers: HeaderMap) -> Answer {
+    from_our_page(&headers)?;
     if let Some(sess) = cookie(&headers, SESSION) {
         c.with_accounts(|acc| acc.drop_session(&sess));
         c.forget_session(&sess);
     }
-    (session_cookie(&headers, None), Json(json!({"ok": true}))).into_response()
+    Ok((session_cookie(&headers, None), Json(json!({"ok": true}))).into_response())
 }
 
 async fn me(AxState(c): AxState<St>, headers: HeaderMap) -> Answer {
@@ -389,26 +398,16 @@ async fn my_workspace(AxState(c): AxState<St>, headers: HeaderMap, Json(body): J
     Ok(Json(json!({"ok": true, "id": id})).into_response())
 }
 
-/// A token for a person's machine, in a workspace the person runs.
-fn machine_token(acc: &mut Accounts, ws: &str, machine: &str, uid: &str) -> Result<String, String> {
-    match acc.role_of(ws, uid).as_deref() {
-        Some("admin" | "operator") => acc.create_token_for(ws, machine, "operator", uid),
-        _ => Err("you are not an operator of this workspace".into()),
-    }
-}
-
 /// A one-line command that connects a machine to a workspace the person runs.
 async fn connect_machine(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Answer {
     let p = person(&c, &headers)?;
     let ws = body["ws"].as_str().unwrap_or("");
     let machine = slug_kind(body["name"].as_str().unwrap_or("machine"));
-    let token = c.with_accounts(|acc| machine_token(acc, ws, &machine, &p.uid)).map_err(refuse(StatusCode::FORBIDDEN))?;
+    let token = c.with_accounts(|acc| acc.machine_token(ws, &machine, &p.uid)).map_err(refuse(StatusCode::FORBIDDEN))?;
     Ok(Json(json!({"ok": true, "command": format!("state join {}/w/{ws}#token={token}", base_url(&headers))})).into_response())
 }
 
 // ---------------------------------------------------------------- device login (`state login`)
-
-const CODE_GONE: &str = "this code is unknown or expired";
 
 async fn device_start(AxState(c): AxState<St>, headers: HeaderMap, Json(body): Json<Value>) -> Answer {
     if c.firebase.is_none() {
@@ -438,8 +437,7 @@ async fn device_approve(AxState(c): AxState<St>, headers: HeaderMap, Json(body):
     let (code, ws) = (body["user_code"].as_str().unwrap_or(""), body["ws"].as_str().unwrap_or(""));
     let approved = c.with_accounts(|acc| {
         let name = acc.device_name(code).ok_or(CODE_GONE)?;
-        let token = machine_token(acc, ws, &name, &p.uid)?;
-        if acc.device_approve(code, ws, &token) { Ok(name) } else { Err(CODE_GONE.to_string()) }
+        acc.device_approve(code, ws, &p.uid).map(|()| name)
     });
     let name = approved.map_err(refuse(StatusCode::BAD_REQUEST))?;
     Ok(Json(json!({"ok": true, "name": name})).into_response())
@@ -515,8 +513,8 @@ pub fn router(c: St) -> Router {
         .route("/v1/device/info", post(device_info))
         .route("/v1/device/approve", post(device_approve))
         .route("/v1/workspaces", post(create_workspace))
-        .route("/w/:ws/", get(|| async { Html(crate::api::INDEX) }))
-        .route("/w/:ws", get(|| async { Html(crate::api::INDEX) }))
+        .route("/w/:ws/", get(|| async { crate::api::dashboard() }))
+        .route("/w/:ws", get(|| async { crate::api::dashboard() }))
         .route("/w/:ws/v1/rpc", post(rpc))
         .route("/w/:ws/v1/hook/:kind", post(hook))
         .route("/w/:ws/v1/edge/:what", post(edge_call).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
@@ -529,27 +527,38 @@ pub fn router(c: St) -> Router {
 }
 
 /// The client's address as the proxy in front of us saw it (the last X-Forwarded-For hop: one
-/// the client cannot forge), or "direct".
-fn client_addr(headers: &HeaderMap) -> String {
-    header_text(headers, "x-forwarded-for").and_then(|v| v.rsplit(',').next()).unwrap_or("direct").trim().to_string()
+/// the client cannot forge), or the one it connects from.
+fn client_addr(req: &axum::extract::Request) -> String {
+    let direct = || req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map_or("direct".into(), |peer| peer.0.ip().to_string());
+    header_text(req.headers(), "x-forwarded-for").and_then(|v| v.rsplit(',').next()).map_or_else(direct, |hop| hop.trim().to_string())
 }
 
 /// Request budgets. A credential (token, session) gets `STATE_RATE_PER_S` requests a second
-/// (default 200) with bursts of ten seconds' worth; anonymous writes (sign-up, sign-in, device
-/// login) get 1 a second per address with bursts of 20. Pages and docs are not limited.
+/// (default 200) with bursts of ten seconds' worth. Anonymous writes (sign-up, sign-in, device
+/// login) get 1 a second per address with bursts of 20, and so do requests with a credential that
+/// was never good: a made-up one buys nothing. One that is good costs its address nothing. Pages
+/// and docs are not limited.
 async fn limit(AxState(c): AxState<St>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    let h = req.headers();
     let rate = crate::settings::number("STATE_RATE_PER_S", 200.0);
-    let cred = header_text(h, "authorization").map(|v| format!("t:{}", &hash(v)[..16])).or_else(|| cookie(h, SESSION).map(|v| format!("s:{}", &hash(&v)[..16])));
-    let ok = match cred {
-        Some(k) => c.spend(&k, rate, rate * 10.0),
-        None if req.method() == axum::http::Method::POST => c.spend(&format!("ip:{}", client_addr(h)), 1.0, 20.0),
-        None => true,
+    let ws = req.uri().path().strip_prefix("/w/").and_then(|p| p.split('/').next()).unwrap_or("");
+    // (a page looks at no credential: an old sign-in the browser still has says nothing there)
+    let asks = req.method() == axum::http::Method::POST || req.uri().path().contains("/v1/");
+    let cred = credential(req.headers(), ws).filter(|_| asks).map(|(cred, _)| cred);
+    let address = format!("ip:{}", client_addr(&req));
+    let (ok, stranger) = match cred {
+        Some(cred) if c.knows(&cred) => (c.spend(&format!("c:{}", &hash(&cred)[..16]), rate, rate * 10.0), None),
+        Some(cred) => (c.afford(&address, 1.0, 20.0, 0.0), Some(cred)),
+        None if req.method() == axum::http::Method::POST => (c.spend(&address, 1.0, 20.0), None),
+        None => (true, None),
     };
     if !ok {
         let mut r = deny(StatusCode::TOO_MANY_REQUESTS, "too many requests: slow down");
         r.headers_mut().insert(header::RETRY_AFTER, axum::http::HeaderValue::from_static("1"));
         return r;
     }
-    next.run(req).await
+    let answer = next.run(req).await;
+    if stranger.is_some_and(|cred| !c.knows(&cred)) {
+        c.spend(&address, 1.0, 20.0);
+    }
+    answer
 }

@@ -235,6 +235,7 @@ fn release(args: &Value, v: &Value) -> String {
     let named: Vec<String> = strs(args, "ids").into_iter().chain(files(args, "resources")).collect();
     match (n, named.is_empty()) {
         (0, true) => "You hold no claims.".into(),
+        (0, false) if !strs(v, "held_by").is_empty() => format!("Nothing released: {} is held by {}. Ask them with state_tell, or your human, or wait for it: state_claim with wait_s.", named.join(", "), strs(v, "held_by").join(", ")),
         (0, false) => format!("Nothing released: {} {} not claimed{}.", named.join(", "), if named.len() == 1 { "is" } else { "are" }, if args["others"] == true { "" } else { " by you" }),
         _ => format!("Released {}.", plural(n, "claim")),
     }

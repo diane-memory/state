@@ -343,6 +343,23 @@ fn authorize_decides_as_before() {
         let (mut a, mut b) = (params.clone(), params.clone());
         let old = old_authorize(&old_owners, &e, &ws, &info, method, &mut a);
         let new = c.authorize(&e, &ws, &info, method, &mut b);
+        // on purpose: that a call which names nobody is the human's stands in it now, where the
+        // operator's token was seen; and the person a call names is the one behind the token (AUTH-C6)
+        if info.role != "agent" {
+            let me = json!(format!("human via {}", info.name));
+            let person = ["human", "Human via x", "the human"].iter().any(|n| a["agent"] == *n);
+            if a["agent"].is_null() && a["kind"] == "humanoid" && !crate::callers::KIND_IS_ITS_OWN.contains(&method) {
+                a["kind"] = json!("human");
+            }
+            let own = (person || a["agent"].is_null()) && a["kind"].as_str().is_none_or(|k| k == "human");
+            if a["by"] == "human" || a["by"] == "x" && method != "agent.wake" || own && a["by"].as_str().unwrap_or("").is_empty() {
+                a["by"] = me.clone();
+            }
+            if person && a["agent"] != "human" {
+                a["agent"] = me;
+            }
+            crate::callers::by_the_human(method, &mut a);
+        }
         assert_eq!(old, new, "step {step}: {} ({}) {method} {params}", info.name, info.role);
         if new.is_ok() {
             // a pause or wake carries the agents that were checked
@@ -487,4 +504,72 @@ fn a_session_family_belongs_to_one_token() {
     let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
     assert!(c.bind_family(&ws, "bob", "claude", "s-alice/y").is_err(), "after a restart");
     assert!(c.bind_family(&ws, "alice", "claude", "s-alice/sub-2").is_ok());
+}
+
+/// An agent token that names an empty agent still speaks as an agent of its own: not as the human,
+/// and not as whoever works in the folder it names.
+#[test]
+fn an_empty_agent_is_nobody_else() {
+    let c = crate::cloud::Cloud::open(crate::scratch::dir("access-empty")).unwrap();
+    let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+    let e = c.engine(&ws).unwrap();
+    e.commit("claude-1", None, vec![Body::AgentSeen { agent: "claude-1".into(), kind: "claude".into(), name: "claude".into(), session: "s-1".into(), cwd: "laptop:/repo".into(), repo: None, worktree: None, branch: None }]).unwrap();
+    let ci = TokenInfo { workspace: ws.clone(), name: "ci".into(), role: "agent".into(), owner: None, owner_name: None };
+    let mut spoke = vec![];
+    for mut p in [json!({"agent": ""}), json!({"agent": "", "kind": "claude", "cwd": "laptop:/repo"})] {
+        if c.authorize(&e, &ws, &ci, "note.send", &mut p).is_ok() {
+            spoke.push(crate::callers::caller(&e, &p).unwrap());
+        }
+    }
+    assert!(!spoke.iter().any(|a| a == "human" || a == "claude-1"), "an agent token speaks as {spoke:?}");
+}
+
+/// A hook that comes to the cloud names a folder on the machine it came from: the server does not
+/// look for it on its own disk.
+#[test]
+fn a_cloud_server_reads_none_of_its_own_files_for_a_hook() {
+    let c = crate::cloud::Cloud::open(crate::scratch::dir("access-disk")).unwrap();
+    let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+    let e = c.engine(&ws).unwrap();
+    let on_the_server = crate::scratch::dir("access-disk-files");
+    std::fs::write(on_the_server.join("NOTES.md"), "# only for the server's owner\n").unwrap();
+    crate::hooks::handle(&e, "claude", json!({"hook_event_name": "UserPromptSubmit", "session_id": "s", "cwd": on_the_server, "prompt": "do NOTES.md"}).to_string().as_bytes());
+    let goal = e.read(|s| s.agents.values().find_map(|a| a.intention.as_ref().map(|i| i.text.clone()))).unwrap();
+    assert!(!goal.contains("only for the server"), "{goal}");
+}
+
+/// What an operator does is recorded as done through their token, whatever name the call gives.
+#[test]
+fn an_operator_signs_with_their_own_token() {
+    let c = crate::cloud::Cloud::open(crate::scratch::dir("access-sign")).unwrap();
+    let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
+    let e = c.engine(&ws).unwrap();
+    let bob = TokenInfo { workspace: ws.clone(), name: "bob".into(), role: "operator".into(), owner: None, owner_name: None };
+    let mut p = json!({"by": "human via alice", "id": "d1", "status": "revoked"});
+    let r = c.authorize(&e, &ws, &bob, "decision.status", &mut p);
+    assert!(r.is_err() || p["by"] == "human via bob", "bob's token signs as {}", p["by"]);
+    for mut p in [json!({"text": "x", "from": "human via alice"}), json!({"text": "x", "agent": "the human (alice)"}), json!({"text": "x", "from": "human"}), json!({"text": "x"})] {
+        c.authorize(&e, &ws, &bob, "note.send", &mut p).unwrap();
+        crate::rpc::call(&e, "note.send", &p).unwrap();
+        let sent = e.history_after(0, 1_000).into_iter().filter_map(|ev| if let Body::Note { from, .. } = &ev.body { Some((ev.actor.clone(), from.clone())) } else { None }).next_back();
+        assert_eq!(sent, Some(("human via bob".into(), "the human (via bob)".into())), "{p}");
+    }
+    // in any spelling, and by a bare name or a kind too; and what they write is a person's word
+    let reader = "claude-reader".to_string();
+    e.commit(&reader, None, vec![Body::AgentSeen { agent: reader.clone(), kind: "claude".into(), name: "claude".into(), session: "s-r".into(), cwd: "/r".into(), repo: None, worktree: None, branch: None }]).unwrap();
+    for (i, mut p) in [json!({"by": "Human via alice"}), json!({"by": "alice"}), json!({"agent": "HUMAN via alice"}), json!({"from": "The human (via alice)"}), json!({"kind": "the human (via alice)"}), json!({"by": "human\u{a0}via alice"})].into_iter().enumerate() {
+        let (given, text) = (p.to_string(), format!("word {i}"));
+        p["text"] = json!(text);
+        c.authorize(&e, &ws, &bob, "note.send", &mut p).unwrap();
+        crate::rpc::call(&e, "note.send", &p).unwrap();
+        let told = e.read(|s| s.pending_for(&reader).iter().find(|n| n.text.contains(&text)).map(|n| n.text.clone())).unwrap_or_default();
+        let actor = e.history_after(0, 1_000).into_iter().filter(|ev| matches!(ev.body, Body::Note { .. })).next_back().unwrap().actor.clone();
+        assert!(actor == "human via bob" && told.starts_with("Your human writes"), "{given}: {actor}: {told}");
+    }
+    // the supervisor an operator runs keeps its name, and so does an agent they speak as
+    for (given, by) in [(json!({"by": "supervisor"}), json!("supervisor")), (json!({"agent": "claude-1"}), Value::Null)] {
+        let mut p = given;
+        c.authorize(&e, &ws, &bob, "task.create", &mut p).unwrap();
+        assert_eq!(p["by"], by);
+    }
 }

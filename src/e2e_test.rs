@@ -956,6 +956,9 @@ fn a_machine_can_keep_goals_plans_commits_and_api_to_itself() {
     assert!(removed[0].starts_with("api#") && !removed[0].contains("pay") && contract.as_deref() == Some("t1:x"));
     // the same line gives the same fingerprint on every machine
     assert_eq!(crate::analyze::api_line("export function pay(x: Card)"), removed[0]);
+    let mut d = Body::ConflictChecked { id: "x1".into(), agent: "a".into(), verdict: "missing".into(), evidence: "calls `pay` with 1 argument, and it takes 2".into() };
+    w.body(&mut d);
+    assert!(matches!(&d, Body::ConflictChecked { verdict, evidence, .. } if verdict == "missing" && !evidence.contains("pay")), "{d:?}");
     let all = crate::withhold::Withhold::parse("all");
     assert!(all.goals && all.plans && all.commits && all.api);
     assert!(!crate::withhold::Withhold::parse("").any());

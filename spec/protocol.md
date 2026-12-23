@@ -133,7 +133,9 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   workspace knows it on another machine (resumed there, or the machine has a new name) is there
   the session `<session>@<edge>`, an agent of its own. A remote MCP agent's
   session is `remote:<token name>`. A call with a kind but neither an agent nor a working
-  directory acts as `<kind>-anon` (or `human` when it gives no kind either).
+  directory acts as `<kind>-anon`, and as `agent-anon` when it gives no kind either (an empty name
+  or kind is none). Only with the operator key or an operator token is a call that names nobody the
+  human's own.
 
 ### 3.2 Session families
 
@@ -269,6 +271,13 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   step that ends an agent MUST release its claims (`claim_released`, reason `session ended`).
   A server MAY ignore holders that are not live in LOCK-1 as well; State need not, since its
   table holds none.
+- **[LOCK-12]** With `others`, a caller that is not an operator identity and gives no `by` (so it
+  speaks as an agent, whatever key or token the call carries) MUST NOT release a claim that an
+  operator identity holds. On a cloud server it MUST NOT release a claim of an agent that works on
+  another machine than the call comes from either (ID-7: the machine of `cwd`, which an edge gives in
+  every `claim.release` it forwards, else of the caller; a caller on no machine releases only its own
+  family's). If the call names such a claim it is refused and releases nothing, and the refusal says
+  who can lift it.
 
 ### 4.4 Leases and expiry
 
@@ -381,7 +390,8 @@ the dashboard and an operator's MCP server present it; agents do not have it.
   `agent.control`, `agent.wake`, `lock.freeze`, `attention.snooze`, `decision.status`,
   `token.create`, `token.list` and `token.revoke`.
 - **[AUTH-L3]** Without the key, the server MUST refuse with 403 a call whose `params.kind`,
-  `params.agent`, `params.by` or `params.from` is a reserved or operator identity (ID-5, ID-6).
+  `params.agent`, `params.by` or `params.from` is a reserved or operator identity (ID-5, ID-6), and
+  MUST NOT take a call that names nobody for an operator's (section 3.1).
 - **[AUTH-L4]** Without the key, the server MUST remove `force` and `by` from `params`, and `from`
   from a `note.send`, before the method sees them.
 - **[AUTH-L5]** A request from a browser (it carries `Sec-Fetch-Site` or `Origin`) without the key MUST get
@@ -401,8 +411,13 @@ the dashboard and an operator's MCP server present it; agents do not have it.
   (`/v1/hook/<kind>`), 403 for a call's `params.kind` (except where `kind` is the note's or the
   problem's own).
 
+- **[AUTH-L10]** *(edge)* Without the key, a call that the cloud decides (the edge forwards it with
+  the machine's token) MUST be refused with 403 when its `params.agent` lives elsewhere than on
+  this machine (ID-7).
+
 In the local profile an agent names itself (`agent`, or `kind` and `cwd`): every process of the
-machine's user is trusted to say which session it is. Only the operator's powers are guarded.
+machine's user is trusted to say which session of this machine it is. Only the operator's powers are
+guarded.
 
 ### 6.2 Cloud profile: tokens and roles
 
@@ -419,7 +434,7 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   `token.list`, `token.revoke`, `hook` and `mcp.closed`.
 - **[AUTH-C3]** An agent token MUST be refused (403) when the call's `kind` or the agent it speaks
   as is reserved (ID-6).
-- **[AUTH-C4]** An agent token speaks as `params.agent` if given, else as
+- **[AUTH-C4]** An agent token speaks as `params.agent` if given (an empty one is not), else as
   `<slug(kind)>-<slug(token name)>` (slug: lowercase, ASCII letters and digits kept, anything
   else `-`, at most 32 characters). It may speak for an agent that lives on an edge only if the
   edge is this token (by name); for any other agent, only if no token spoke for it before or this
@@ -437,7 +452,10 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   M-NOTE-2), and set `params.agent` to the agent it speaks as. Other methods' `from` (such as
   `edge.add`'s source resource) stays.
 - **[AUTH-C6]** An operator token's call acts as `human via <token name>` unless it names an agent
-  or a non-human kind. An operator (not an admin) MAY pause or wake only agents whose owner is the
+  or a non-human kind. A person that `agent`, `kind` or a note's `from` names (ID-6, but not the
+  supervisor), and any `by` but `supervisor…`, is replaced by it: nobody signs as another token's
+  person. (`agent.wake` refuses a `by` that is no operator id, M-WAKE-1; and a `kind` that is the
+  note's or the problem's own stays.) An operator (not an admin) MAY pause or wake only agents whose owner is the
   token's owner (or agents with no owner when the token has none); the pause then acts on exactly
   the agents that were checked.
 - **[AUTH-C7]** Only an admin token may call `token.list` and `token.revoke`, and only an admin may
@@ -723,7 +741,12 @@ what happens on its machine.
   about worktrees under `<edge>:/`; git facts, index entries, `manifest` and `files` MUST be about
   worktrees under `<edge>:/`. A path under `<edge>:/` is on the edge's machine (ID-7), and one
   under `<edge>:` but not `<edge>:/` is not. A `claim_renewed` MUST be for a claim of the agent's
-  own family.
+  own family. A git fact's `cwd` MUST be under `<edge>:/` like the worktree it gives.
+- **[EDGE-8]** An `agent_seen` MUST have an `agent` of 1 to 64 ASCII letters, digits, `-` and `_` and a
+  `kind` as in AUTH-C9, and an `agent_state` a status of section 3.5; else it is refused. A `name`
+  that is reserved (ID-6), or is not made of parts joined by ` · ` that are each one word or stand in
+  double quotes (HOOK-10), MUST NOT be shown: the server puts one made of the kind and the folder in
+  its place. Whose words a note is follows from the step's actor, not from `from`.
 - **[EDGE-3]** A batch's `actor` is kept only if it is `git` or an agent the edge speaks for; else
   the step's actor is `<edge> (edge)`.
 - **[EDGE-4]** A push whose `batches` is a list MUST NOT be refused as a whole: a body the server

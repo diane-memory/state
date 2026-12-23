@@ -91,7 +91,7 @@ missing or empty; `mode` not `exclusive`/`shared`.
 |---|---|---|
 | `ids` | list of claim ids | |
 | `resources` | list of patterns | Claims whose `resource` equals one of these, a migration by its number ([RES-5]) |
-| `others` | bool | Release another agent's claims (an operator acting through an agent) |
+| `others` | bool | Release another agent's claims, within [LOCK-12]. (When a call releases nothing of what it names, `held_by` in the result has the labels of who holds it) |
 | `reason` | string | Required with `others` (unless `by` is given) |
 | `by` | string | An operator releasing anyone's claims (operators only, [AUTH-L4]) |
 
