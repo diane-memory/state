@@ -24,7 +24,8 @@ Normative rules carry ids `M-<area>-<n>`; the conformance suite reports by them.
 ### `whoami`
 Answered by the transport ([AUTH-W1], [AUTH-L7], [AUTH-C8]). Access: anyone (also a signed-out
 browser). Result in both profiles: `{role: string, operator: bool, owner: string|null}`; local adds
-`{machine: string|null, local: true}` (`local` deprecated), cloud adds `{name: string}`.
+`{machine: string|null, local: true}` (`local` deprecated), cloud adds `{name: string}`
+and MAY add `token`, the name of the caller's token (operators act as `human via <token>`).
 
 ### `workspaces` *(local)*
 Result: array of `{key, name, url, version, default, machine?, projects?, queued?}`: the local

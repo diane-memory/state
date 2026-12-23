@@ -362,7 +362,11 @@ function saveFilters() {
 // ------------------------------------------------------------------ helpers
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const short = r => { r = String(r || ""); if (r.startsWith("file:")) { const i = r.indexOf("/"); return i > 0 ? r.slice(i + 1) : r.slice(5); } return r; };
-const who = id => (S && S.labels && S.labels[id]) || (id === "human" || (id || "").startsWith("human") ? "you" : id) || "";
+// "human", and on a machine of one's own "human via claude · shop" (one's assistant): you. In a team,
+// "human via bo" is whoever has that access
+const person = id => { const name = id.slice(6).replace(/^via /, ""), mine = [ME && ME.name, ME && ME.machine, ME && ME.token].filter(Boolean); return !name || !mine.length || mine.includes(name) ? "you" : name; };
+const who = id => (S && S.labels && S.labels[id]) || (/^human( |$)/.test(id || "") ? person(id) : id === "supervisor" ? "the supervisor" : id) || "";
+const pausedBy = p => `Paused by ${esc(who(p.by))}${p.reason ? ": " + esc(p.reason) : ""}`;
 function ago(ts) {
   if (!ts) return "";
   const d = (Date.now() - ts) / 1000;
@@ -439,20 +443,16 @@ async function load() {
   if (r.page === "diff" && r.arg) jobs.push(rpc("branch.diff", {worktree: r.arg}).catch(e => ({error: String(e.message || e)})));
   if (r.page === "branch" && r.arg) jobs.push(rpc("branch.log", {worktree: r.arg}).catch(e => ({error: String(e.message || e)})));
   if (r.page === "activity") { const span = PERIODS.find(x => x[0] === actPeriod)[2]; jobs.push(Promise.all([rpc("events", {limit: 3000, since_ms: Date.now() - span}), rpc("digest", {period: actPeriod})]).then(([events, digest]) => ({events, digest}))); }
+  if (r.page === "agents") jobs.push(rpc("events", {limit: 3000, since_ms: Date.now() - LANES_MS}));
   const [snap, evs, extra] = await Promise.all(jobs);
   if (signedOut.on) return;
   const before = S ? new Set(S.attention.map(a => a.id)) : null;
   S = snap; EVENTS = evs;
-  if (r.page === "agents") jobs.push(rpc("events", {limit: 3000, since_ms: Date.now() - LANES_MS}));
   if (ME === null) { ME = {}; rpc("whoami").then(m => { ME = m || {}; if (ME.local && ME.operator === false) return signedOut(); render(); }).catch(() => {}); }
   if (r.page === "agent") AGENT = extra; if (r.page === "file") FILE = extra; if (r.page === "diff") DIFF = extra; if (r.page === "branch") BRANCH = extra; if (r.page === "activity") ACT = extra; if (r.page === "agents") LANES = extra;
   if (seen === null) { seen = {v: S.version, t: Date.now()}; store.set("seen", seen); }
   if (before) notifyNew(before);
   render();
-}
-// one load at a time: changes that arrive during it ask for one more after it. (An answer that
-// never comes, as after a night's sleep of the machine, holds the next one up for 30 s, not for good)
-let pending = null, again = false;
   if (SINCE && await countSince(evs).catch(() => false)) render();
 }
 // `evs`: the latest events, the last one first; what is older than those and was not counted is asked for
@@ -470,6 +470,10 @@ async function countSince(evs) {
   for (const e of news) if (e.seq > at.v) at.kinds[e.kind] = (at.kinds[e.kind] || 0) + 1;
   if (evs.length) at.v = Math.max(at.v, evs[0].seq);
   return news.length > 0;
+}
+// one load at a time: changes that arrive during it ask for one more after it. (An answer that
+// never comes, as after a night's sleep of the machine, holds the next one up for 30 s, not for good)
+let pending = null, again = false;
 function schedule() {
   if (pending) { again = true; return; }
   pending = setTimeout(() => { again = false; Promise.race([load(), new Promise(r => setTimeout(r, 30000))]).catch(() => {}).finally(() => { pending = null; if (again) schedule(); }); }, 150);
@@ -620,12 +624,13 @@ const decInProj = d => byProj(d.by, d.scope), memInProj = m => byProj(m.provenan
 // where a branch stands against the remote (GitHub, GitLab…), as far as this machine knows
 function remote(w) {
   if (!w.origin) return `<span class="faint">no remote</span>`;
-  if (w.branch === w.base || ("origin/" + w.branch) === w.base) return w.unpulled ? `<span class="minus" title="new commits on the remote">↓${w.unpulled} to pull</span>` : `<span class="faint">in sync</span>`;
+  const isBase = w.branch === w.base || ("origin/" + w.branch) === w.base;
+  if (isBase && !w.upstream) return `<span class="faint" title="git push -u makes it one that follows the remote's">follows no remote branch</span>`;
   if (!w.upstream) return `<span style="color:var(--orange)" title="this branch exists only on this machine">not pushed</span>`;
   const parts = [];
   if (w.unpushed) parts.push(`<span class="plus" title="commits not pushed yet">↑${w.unpushed} to push</span>`);
   if (w.unpulled) parts.push(`<span class="minus" title="commits on the remote this copy doesn't have">↓${w.unpulled} to pull</span>`);
-  return parts.length ? parts.join(" ") : `<span class="faint" title="${esc(w.upstream)}">pushed</span>`;
+  return parts.length ? parts.join(" ") : `<span class="faint" title="${esc(w.upstream)}">${isBase ? "in sync" : "pushed"}</span>`;
 }
 const app = () => document.getElementById("app");
 function fold(on) { app().classList.toggle("folded", on); store.set("folded", on); }
@@ -718,7 +723,7 @@ function agentCard(a) {
   return `<div class="card" data-agent-link="${a.id}">
     <div class="head"><span class="dot ${agentStatus(a)}"></span><span class="title">${esc(who(a.id))}</span>${{active: tag("working", "green"), idle: tag("quiet", "yellow"), paused: tag("paused", "orange")}[agentStatus(a)] || ""}<span class="faint small" style="margin-left:auto;white-space:nowrap">${agentStatus(a) === "active" ? "now" : "last active " + ago(a.last_seen)}</span></div>
     <div class="faint small mono clip">${esc(a.branch || "")}</div>
-    <div class="what">${a.paused ? `<span style="color:var(--orange)">Paused: ${esc(a.paused.reason || "by you")}</span>` : i.text ? esc(i.text) : `<span class="faint">Hasn't said what it's doing</span>`}</div>
+    <div class="what">${a.paused ? `<span style="color:var(--orange)">${pausedBy(a.paused)}</span>` : i.text ? esc(i.text) : `<span class="faint">Hasn't said what it's doing</span>`}</div>
     ${plan.length ? `<div class="bar"><i style="width:${Math.round(done / plan.length * 100)}%"></i></div><div class="faint small clip">${done}/${plan.length}${now ? " · now: " + esc(now.text) : ""}</div>` : ""}
     <div class="meta">
       ${s.last_tool ? `<span class="clip" style="max-width:260px"><b>Last</b> ${esc(s.last_tool)} ${esc(rel(s.last_target, a.worktree))}</span>` : ""}
@@ -982,6 +987,7 @@ function work() {
 const collides = w => (w.trial && w.trial.files) || [];
 function readiness(w) {
   const reasons = [];
+  if (!w.base) reasons.push("no base branch is known, so nothing was compared");
   if (w.dirty.length) reasons.push(`${plural(w.dirty.length + (w.more || 0), "file")} not committed`);
   const hit = collides(w);
   if (hit.length) reasons.push(`collides with ${w.base} on ${hit.slice(0, 3).join(", ")}${hit.length > 3 ? ` and ${hit.length - 3} more` : ""}`);
@@ -1009,7 +1015,6 @@ function branches() {
       <span class="mono clip">${projects().length > 1 && !PROJ ? `<span class="faint">${esc(pname(w.repo))} / </span>` : ""}${esc(w.branch)}${machine(w.path) ? ` <span class="faint" style="font-family:inherit;font-size:12px">on ${esc(machine(w.path))}</span>` : ""}</span>
       <span class="clip">${w.agent ? esc(who(w.agent)) : `<span class="faint">—</span>`}</span>
       <span class="small">${isBase ? `<span class="faint">base</span>` : `${w.ahead ? `<span class="plus">↑${w.ahead}</span>` : `<span class="faint">↑0</span>`} ${w.behind ? `<span class="minus">↓${w.behind}</span>` : `<span class="faint">↓0</span>`}`}</span>
-  if (!w.base) reasons.push("no base branch is known, so nothing was compared");
       <span class="small">${isBase || !w.trial ? `<span class="faint">—</span>` : collides(w).length ? `<span style="color:var(--orange)" title="${esc(collides(w).join("\n"))}">${plural(collides(w).length, "conflict")}</span>` : `<span class="faint">merges</span>`}</span>
       <span class="small">${w.dirty.length ? `<span style="color:var(--orange)">${plural(w.dirty.length + (w.more || 0), "file")}</span>` : `<span class="faint">clean</span>`}</span>
       <span class="small">${remote(w)}</span>
@@ -1092,7 +1097,7 @@ function agentsPage() {
   const attOf = id => S.attention.filter(x => needs(x) && (x.agents || []).includes(id)).length;
   const row = (a, depth) => {
     const i = a.intention || {}, plan = i.plan || [], now = plan.find(p => p.status === "in_progress");
-    const what = a.paused ? `<span style="color:var(--orange)">Paused: ${esc(a.paused.reason || "by you")}</span>` : now ? esc(now.text) : i.text ? esc(i.text) : `<span class="faint">no stated goal</span>`;
+    const what = a.paused ? `<span style="color:var(--orange)">${pausedBy(a.paused)}</span>` : now ? esc(now.text) : i.text ? esc(i.text) : `<span class="faint">no stated goal</span>`;
     return `<div class="row" style="padding-left:${8 + depth * 22}px" data-agent-link="${a.id}">
       <span class="dot ${agentStatus(a)}"></span>
       <div class="main"><span class="title">${esc(depth ? "↳ " + who(a.id).split(" ↳ ").pop() : who(a.id))}</span> <span class="faint small mono">${esc(a.branch || "")}</span>
@@ -1264,7 +1269,7 @@ function agentPage() {
   ${inline}${wakeLine}${report}
 
   <h2>Now</h2>
-  ${v.paused ? `<div style="color:var(--orange)">Paused by ${esc(who(v.paused.by))}${v.paused.reason ? ": " + esc(v.paused.reason) : ""}</div>` : ""}
+  ${v.paused ? `<div style="color:var(--orange)">${pausedBy(v.paused)}</div>` : ""}
   <div>${i.text ? esc(i.text) : `<span class="faint">Hasn't said what it's doing.</span>`}</div>
   ${plan.length ? `<div style="margin-top:6px">${plan.map(p => `<div class="small ${p.status === "completed" ? "faint" : p.status === "in_progress" ? "" : "muted"}">${p.status === "completed" ? "✓" : p.status === "in_progress" ? "→" : "·"} ${esc(p.text)}</div>`).join("")}</div>` : ""}
   ${v.last_tool ? `<div class="faint small" style="margin-top:6px">Last action: ${esc(v.last_tool)} ${esc(rel(v.last_target, v.worktree))} · ${ago(v.last_ts)}</div>` : ""}

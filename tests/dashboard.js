@@ -69,7 +69,7 @@ const SCENES = {
   // who paused it, and commits on main that nobody pushed
   async words(get) {
     const d = open(get); await until(() => d.run("S"));
-    return {card: text(d.run(`agentCard(S.agents.find(a => a.paused))`)), remote: text(d.run(`remote({origin: "github.com/acme/shop", branch: "main", base: "origin/main", upstream: "origin/main", unpushed: 3, unpulled: 0})`))};
+    return {card: text(d.run(`agentCard(S.agents.find(a => a.paused))`)), people: d.run(`[{local: true, machine: null}, {name: "ada"}].map(me => { ME = me; return ["human", "human via claude · shop", "human via ada", "human via bo"].map(who); })`), remote: text(d.run(`remote({origin: "github.com/acme/shop", branch: "main", base: "origin/main", upstream: "origin/main", unpushed: 3, unpulled: 0})`))};
   },
 };
 const [scene, url, key] = process.argv.slice(2);

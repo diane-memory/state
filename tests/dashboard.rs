@@ -145,5 +145,6 @@ fn the_page_says_who_paused_and_what_is_not_pushed() {
     let agents = d.rpc("agents.list", json!({}));
     d.rpc("agent.control", json!({"by": "supervisor", "id": agents[0]["id"], "paused": true}));
     let Some(page) = d.page("words") else { return };
-    assert!(!page["card"].as_str().unwrap().contains("by you") && page["remote"] != "in sync", "paused by the supervisor; main has 3 commits nobody pushed: {page}");
+    assert!(page["card"].as_str().unwrap().contains("Paused by the supervisor") && page["remote"] == "↑3 to push", "paused by the supervisor; main has 3 commits nobody pushed: {page}");
+    assert_eq!(page["people"], json!([["you", "you", "you", "you"], ["you", "claude · shop", "you", "bo"]]));
 }
