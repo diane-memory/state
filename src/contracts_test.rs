@@ -35,7 +35,7 @@ fn verdict(asks: &[Ask], text: &str, imports: bool) -> (String, String, bool) {
     names(text, &mut |n| {
         has.insert(n.to_string());
     });
-    let uses = Uses { has: &|n| if n.starts_with('/') { text.contains(n) } else { has.contains(n) }, takes: &|_| None, imports };
+    let uses = Uses { has: &|n| if let Some(path) = n.find('/') { text.contains(&n[path..]) } else { has.contains(n) }, takes: &|_| None, imports };
     let (v, why) = check(asks, text, &uses);
     (v, why, !concerning(asks.to_vec(), &uses).is_empty())
 }

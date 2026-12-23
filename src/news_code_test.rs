@@ -243,6 +243,9 @@ fn moved(name: &str, files: Files, user: (&str, &str), from: (&str, &str), to: (
         write(&f, "user", &f.a, user.0, &format!("{}\n", files.iter().find(|x| x.0 == user.0).unwrap().1));
         steps.iter().for_each(|(rel, text)| write(&f, "author", &f.a, rel, text));
         assert_eq!(!asked(&f, "user").is_empty(), *needed, "{name} {i}: {:?}", asked(&f, "user"));
+        // (when it went first, that it is there again is worth a line)
+        let said = f.engine.read(|s| s.notifications.values().filter(|n| n.agent == crate::sessions::agent_id("claude", "user") && n.kind == "contract_changed").count());
+        assert!(i == 1 || (said > 0) == *needed, "{name} {i}, not even as something to know");
         assert_eq!(open(&f) > 0, *needed, "{name} {i}");
         if !needed {
             write(&f, "user", &f.a, user.0, user.1);

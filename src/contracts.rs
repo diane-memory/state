@@ -429,7 +429,7 @@ pub struct Ask {
     pub exports: bool,
     /// the type it is about: the changed one, or whose member changed
     pub of: Option<String>,
-    /// of a route whose path is still served: the method it is about, if there is one
+    /// of a route: the method it is about, unless it is served for all of them
     pub method: Option<String>,
     /// what else shows in the text of who has something to do
     pub record: Option<Record>,
@@ -705,13 +705,12 @@ impl Change<'_> {
 pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     let mut out: Vec<Ask> = Vec::new();
     for (l, p) in removed.iter().filter_map(|l| Some((l, route_path(l)?))) {
-        // (who calls the path with another method is not concerned, and who calls it with this one
-        // neither when every method is served now)
+        // (who calls the path with this method is not concerned either when every method is served now)
         let there = || now.iter().chain(added).filter(|a| route_path(a) == Some(p));
         let method = route_method(l).map(String::from);
         let any = || there().any(|a| a.starts_with("route ANY "));
         out.extend(match there().next() {
-            None => Some(Ask::of(vec![p.to_string()], What::Drop(p.to_string()))),
+            None => Some(Ask { method, ..Ask::of(vec![p.to_string()], What::Drop(p.to_string())) }),
             Some(_) if method.is_some() && l.starts_with("route ") && any() => None,
             Some(_) => Some(Ask { method, ..Ask::of(vec![p.to_string()], What::Fit) }),
         });

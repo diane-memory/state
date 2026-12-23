@@ -299,7 +299,9 @@ fn uses_ahead(s: &State, idx: &Index, res: &str, cc: &ContractChange, to: &Link,
     let Some(f) = s.agents.get(to.agent).and_then(|a| idx.get(to.dep, a.worktree.as_deref()?)) else { return false };
     let takes = |n: &str| f.uses.iter().any(|(p, names)| names.contains(n) || names.contains("*") && res.ends_with(&format!("/{p}")));
     let known = |a: &String| removed.iter().any(|r| subject(r) == subject(a));
-    let brought: Vec<String> = added.iter().filter(|a| !known(a) && crate::analyze::exported_name(a).is_none_or(takes)).cloned().collect();
+    // (what it has from another place already is not what it waited for)
+    let wt = s.agents.get(to.agent).and_then(|a| a.worktree.as_deref()).unwrap_or("");
+    let brought: Vec<String> = added.iter().filter(|a| !known(a) && !idx.still_there(res, wt, a) && crate::analyze::exported_name(a).is_none_or(takes)).cloned().collect();
     // (what taking it away again would ask)
     !asked_of(s, idx, res, to.dep, to.vias[0], to.agent, crate::contracts::asks(&brought, &[], &[]), cc, &cc.exports).is_empty()
 }

@@ -143,7 +143,8 @@ the changed file arrives in that copy. The rules are in `contracts.rs`:
   appear in a file that uses the type (for a struct or a record: that builds one; for a trait or
   an abstract class: that implements it); optional ones (`sso?: string`) are not required;
 - a function with other parameters must be called with as many arguments as it takes;
-- removed fields, removed exports, and vanished routes must no longer appear;
+- removed fields, removed exports, and vanished routes must no longer appear (what another file has in
+  its place, `Index::still_there`, did not vanish);
 - names are compared as whole words; a file that no longer depends on the changed one is fine.
 
 The verdict is written to the log as a `conflict_checked` event (`ok` / `missing` / `unknown` with
