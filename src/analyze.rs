@@ -207,7 +207,18 @@ pub fn next_route(rel: &str) -> Option<String> {
     }
     let folder = format!("/{}", Path::new(rel).parent().and_then(|p| p.to_str()).unwrap_or(""));
     let route = folder.split("/app/").last().map(|s| format!("/{}", s.trim_start_matches('/'))).unwrap_or(folder);
+    // (`(shop)` only groups files, and `@modal` names a slot)
+    let route: String = route.split('/').filter(|p| !p.is_empty() && !p.starts_with(['(', '@'])).map(|p| format!("/{p}")).collect();
     norm_api(&route.trim_start_matches("/app").replace('[', ":").replace(']', ""))
+}
+
+/// Next.js pages router: the path that the default export of `pages/api/users/[id].ts` serves.
+fn next_page(rel: &str) -> Option<String> {
+    let (stem, ext) = rel.rsplit_once('.')?;
+    let at = if stem.starts_with("pages/api/") { 0 } else { stem.find("/pages/api/")? + 1 };
+    let route = stem[at..].strip_prefix("pages")?;
+    let route = route.strip_suffix("/index").unwrap_or(route).replace('[', ":").replace(']', "");
+    matches!(ext, "ts" | "js").then(|| norm_api(&route)).flatten()
 }
 
 /// The methods such a file serves: the functions it exports under their names.
@@ -293,6 +304,10 @@ fn from_syntax(at: Importer, content: &str, fx: Facts) -> FileInfo {
         contract.extend(fx.answers.iter().filter(|(_, p, _)| p.is_empty()).map(|(m, _, sends)| answer(m, &p, sends)));
         let methods: Vec<String> = contract.iter().flat_map(|line| next_methods(line)).collect();
         contract.extend(methods.iter().map(|m| format!("route {m} {p}")));
+        info.api_provided.insert(p);
+    }
+    if let Some(p) = next_page(at.rel).filter(|_| contract.iter().any(|l| l.starts_with("export default"))) {
+        contract.insert(format!("route ANY {p}"));
         info.api_provided.insert(p);
     }
     for (method, path) in calls.iter().filter_map(|(m, u)| Some((m, norm_api(u)?))).filter(|(_, p)| !info.api_provided.contains(p)) {
@@ -386,6 +401,16 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         let h = analyze("server/auth.ts", &src3, &exists, None);
         assert_eq!(f.contract, h.contract, "body edits keep the contract");
         assert_ne!(f.hash, h.hash);
+    }
+
+    #[test]
+    fn next_serves_a_file_at_the_path_of_its_folders() {
+        for (rel, path) in [("src/app/api/users/[id]/route.ts", "/api/users/*"), ("app/(shop)/api/(a)/users/route.ts", "/api/users"), ("web/app/(shop)/api/@x/users/route.ts", "/api/users")] {
+            assert_eq!(next_route(rel).as_deref(), Some(path), "{rel}");
+        }
+        for (rel, path) in [("pages/api/users.ts", Some("/api/users")), ("src/pages/api/users/[id].js", Some("/api/users/*")), ("web/pages/api/index.ts", Some("/api")), ("src/pages/api/Users.tsx", None), ("pages/users.ts", None), ("mypages/api/users.ts", None)] {
+            assert_eq!(next_page(rel).as_deref(), path, "{rel}");
+        }
     }
 
     #[test]
