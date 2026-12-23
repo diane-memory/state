@@ -138,7 +138,13 @@ fn value_counts_what_was_told_and_once() {
     let before = caught("api_changes_delivered");
     form("x");
     let seen = (before, caught("api_changes_delivered"), caught("api_changes_acted_on"), caught("decisions_delivered"));
-    assert!(seen.0 == 0 && seen.1 <= 1 && seen.2 <= 1 && seen.3 == 0, "told before codex took a step, told, acted on, decisions of the human: {seen:?}");
+    assert!(seen == (0, 1, 0, 0), "told before codex took a step, told, acted on, decisions of the human: {seen:?}");
+    // it hears of it, and adapts; and the human decides something
+    form("y");
+    assert_eq!((caught("api_changes_delivered"), caught("api_changes_acted_on")), (1, 1));
+    call(&f, "decision.record", json!({"by": "human", "agent": "human", "title": "Totals are in cents", "scope": ["web/src/LoginForm.tsx"]}));
+    form("z");
+    assert_eq!(caught("decisions_delivered"), 1);
 }
 
 /// A repository whose main branch has a name State does not know, and no remote that says which it is:
