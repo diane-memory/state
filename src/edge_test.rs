@@ -814,6 +814,20 @@ fn a_made_up_token_buys_no_more_calls() {
     assert!((0..60).all(|_| ask(&token) == 200));
 }
 
+/// A page looks at no credential: an old sign-in that a browser still has does not slow it down.
+#[test]
+fn pages_are_not_limited_for_an_old_sign_in() {
+    let (url, _c) = cloud("old-sign-in");
+    let base = url.split("/w/").next().unwrap().to_string();
+    let ask = |path: &str| match ureq::get(&format!("{base}{path}")).set("Cookie", "state_session=old").call() {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r.status(),
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!((0..60).filter(|_| ask("/docs") == 429).count(), 0);
+    // what asks for something is, as before
+    assert!((0..60).filter(|_| ask("/w/team/v1/health") == 429).count() > 0);
+}
+
 /// Another site's page can post a form here, and the answer's cookie counts: it signs nobody out
 /// (as on the local daemon, `api::end_session`).
 #[test]

@@ -541,7 +541,9 @@ fn client_addr(req: &axum::extract::Request) -> String {
 async fn limit(AxState(c): AxState<St>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let rate = crate::settings::number("STATE_RATE_PER_S", 200.0);
     let ws = req.uri().path().strip_prefix("/w/").and_then(|p| p.split('/').next()).unwrap_or("");
-    let cred = credential(req.headers(), ws).map(|(cred, _)| cred);
+    // (a page looks at no credential: an old sign-in the browser still has says nothing there)
+    let asks = req.method() == axum::http::Method::POST || req.uri().path().contains("/v1/");
+    let cred = credential(req.headers(), ws).filter(|_| asks).map(|(cred, _)| cred);
     let address = format!("ip:{}", client_addr(&req));
     let (ok, stranger) = match cred {
         Some(cred) if c.knows(&cred) => (c.spend(&format!("c:{}", &hash(&cred)[..16]), rate, rate * 10.0), None),
