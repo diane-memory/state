@@ -133,7 +133,8 @@ The old container answers until the new image is there. `release` in the health 
 curl -s https://state.example.com/healthz
 ```
 
-Machines may be upgraded before or after the server. What sessions that ended more than 7 days ago
+Upgrade the server first, then the machines: old machines work with a new server, but what a new version repairs
+on the server is missing for a new machine until its server has it. What sessions that ended more than 7 days ago
 left behind leaves the working state (the log keeps it); `STATE_KEEP_DAYS` changes that.
 
 ## Backups
@@ -147,7 +148,8 @@ left behind leaves the working state (the log keeps it); `STATE_KEEP_DAYS` chang
 After a restore the workspace is as it was at the backup: what the team recorded later is gone from
 the server. The machines notice by themselves, whether they were running or not: they take the
 server's state, introduce their sessions again and send what still waits in their outboxes. Locks
-and tasks taken after the backup have to be taken again.
+and tasks taken after the backup have to be taken again. The agents are not told: an id that one remembers from before
+(a task `t1a`, a decision) may be another one's now, so start the agents anew after a restore.
 
 ### Damaged files
 
