@@ -68,3 +68,20 @@ fn a_typed_call_that_is_awaited_is_a_call_of_its_route() {
     }
     assert!(deaf.is_empty(), "calls State does not see: {deaf:?}");
 }
+
+/// `const password = …; login({ email, password })`: the word is the name of something of the file's own,
+/// and the field all the same.
+#[test]
+fn a_field_given_in_shorthand_from_a_local_name_is_used() {
+    let auth = |rest: &str| format!("export interface Login {{ email: string{rest} }}\nexport async function login(l: Login): Promise<void> {{}}\n");
+    let form = "import { login } from './auth';\nexport async function send(form: FormData) {\n  const email = String(form.get('email'));\n  const password = String(form.get('password'));\n  await login({ email, password });\n}\n";
+    let ts = |name: &str, now: &str| news(name, &[("src/auth.ts", &auth("; password: string")), ("src/form.ts", form)], "src/form.ts", &[("src/auth.ts", &auth(now))]).len();
+    let model = |org: &str| format!("pub struct Login {{ pub email: String{org} }}\n");
+    let page = "use crate::model::Login;\npub fn read(form: &Form) -> Login {\n    let email = form.get(\"email\");\n    let org = form.get(\"org\");\n    Login { email, org }\n}\n";
+    let rs = |name: &str, now: &str| {
+        let files = [("Cargo.toml", "[package]\nname = \"shop\"\n"), ("src/main.rs", "mod model;\nmod page;\nfn main() {}\n"), ("src/model.rs", &model(", pub org: String")), ("src/page.rs", page)];
+        news(name, &files, "src/page.rs", &[("src/model.rs", &model(now))]).len()
+    };
+    let told = [("ts, gone", ts("short-1", "")), ("ts, another type", ts("short-2", "; password: Uint8Array")), ("rust, gone", rs("short-3", "")), ("rust, another type", rs("short-4", ", pub org: u64"))];
+    assert_eq!(told.map(|(_, n)| n), [1, 1, 1, 1], "{told:?}");
+}
