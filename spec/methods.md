@@ -354,7 +354,7 @@ several and `all_matching` is not set.
   operator token, [AUTH-C5]). A reserved `from` without the key is refused ([AUTH-L3]); any other
   is dropped.
 - **[M-NOTE-4]** A note of an agent to `human` waits in the state (`questions`) until the human
-  writes to that agent or settles it (`conflict.resolve` with `q<n>`).
+  writes to that agent or settles it (`conflict.resolve` with `q<n>`); of each agent the 20 latest.
 - **[M-NOTE-3]** A `text` of more than 3,000 characters is refused, not cut: the sender hears that
   it was not sent.
 

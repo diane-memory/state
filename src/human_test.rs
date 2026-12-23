@@ -199,6 +199,33 @@ fn active_time_is_all_of_it() {
     assert!((290..=300).contains(&active), "active {active} min of 299");
 }
 
+/// Whoever looks for the first time reads all of what was written to the human: the message may be long,
+/// and the point of it at its end.
+#[test]
+fn a_long_question_is_read_whole() {
+    let f = fixture("ask-long");
+    let codex = session(&f, "s-codex");
+    let read = || (call(&f, "attention", json!({"kind": "human", "format": "text"}))["text"].as_str().unwrap().to_string(), call(&f, "attention", json!({"kind": "human"}))["items"][0]["detail"].as_str().unwrap().to_string());
+    let text = format!("{} So: may I drop the old table?", "The migration copies the orders in batches of a thousand. ".repeat(40));
+    call(&f, "note.send", json!({"agent": codex, "to": "human", "text": text}));
+    let (said, detail) = read();
+    assert!(said.contains("may I drop") && detail.contains("may I drop"), "the assistant reads: {said}\nthe dashboard shows: {detail}");
+}
+
+/// An agent that reports to the human all day does not fill the state, which every edge holds and every
+/// snapshot writes.
+#[test]
+fn what_waits_for_the_human_has_an_end() {
+    let f = fixture("ask-much");
+    let codex = session(&f, "s-codex");
+    for i in 0..300 {
+        call(&f, "note.send", json!({"agent": codex, "to": "human", "text": format!("Step {i} is done")}));
+    }
+    assert!(f.engine.read(|s| s.questions.len()) <= 100, "{} messages kept", f.engine.read(|s| s.questions.len()));
+    let item = call(&f, "attention", json!({"kind": "human"}))["items"][0].clone();
+    assert!(item["title"].as_str().unwrap().contains("Step 299"), "{item:#}");
+}
+
 /// From outside every project: a folder may be typed with its slash, and a path may go through the
 /// folder that a project lies in.
 #[test]

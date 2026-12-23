@@ -487,7 +487,7 @@ pub fn attention(items: &[Value], all: bool, url: &str) -> String {
             let ps: Vec<(&str, &str, &str)> = list.iter().zip(&ids).map(|(i, id)| (id.as_str(), str(i, "title"), str(i, "detail"))).collect();
             problems(&ps, &mut said)
         } else {
-            let detail = |i: &Value| given(str(i, "detail"), |d| format!(" — {}", crate::reactor::clip(d, 300)));
+            let detail = |i: &Value| given(str(i, "detail"), |d| format!(" — {}", if kind == crate::attention::TO_YOU { d.to_string() } else { crate::reactor::clip(d, 300) }));
             list.iter().zip(&ids).map(|(i, id)| format!("{}{}{}", str(i, "title"), detail(i), given(id, |id| format!(" ({id})")))).collect()
         };
         let max = if all { usize::MAX - 1 } else if list[0]["severity"] == "info" { 5 } else { 8 };
@@ -526,7 +526,7 @@ fn that_settle(list: &[&Value]) -> Vec<&'static str> {
     let any = |what: &str| list.iter().any(|i| str(i, "id").split(':').next() == Some(what));
     let quiet = list.iter().any(|i| arr(i, "actions").iter().any(|a| a["method"] == "agent.wake"));
     [
-        (any("asks"), "a message to them (q…): state_tell the agent their answer, or state_resolve id=q1 if it needs none"),
+        (any("asks"), "a message to them (q…): state_tell the agent their answer (one that has ended: state_wake with it, then state_resolve), or state_resolve id=q1 if it needs none"),
         (any("problem"), "a problem (x…): state_tell one of its agents, or state_resolve id=x1,x2 note=… once it is handled"),
         (any("note"), "a note (m…): state_resolve id=m1 status=active if it is still true, status=invalid if not"),
         (any("blocked") || any("task"), "a task (t…): state_task action=update id=t1 status=open or cancelled"),

@@ -878,6 +878,8 @@ fn still_open(conflicts: &BTreeMap<String, Conflict>, over: &BTreeSet<String>, b
 
 const MAX_COMMITS: usize = 300;
 const MAX_NOTES: usize = 100;
+/// How many of one agent's messages wait for the human: the latest (the log has all).
+pub const MAX_QUESTIONS: usize = 20;
 const MAX_ACKED_NOTIFICATIONS: usize = 400;
 
 /// Whether a claim keeps others out: one on what git cannot merge, or an operator's.
@@ -1359,6 +1361,10 @@ impl State {
                 match to {
                     Some(to) if to == "human" && by_agent => {
                         self.questions.insert(ev.seq, Question { agent: ev.actor.clone(), text: text.clone(), ts });
+                        let of: Vec<Seq> = self.questions.iter().filter(|(_, q)| q.agent == ev.actor).map(|(seq, _)| *seq).collect();
+                        if of.len() > MAX_QUESTIONS {
+                            self.questions.remove(&of[0]);
+                        }
                     }
                     // the human wrote back
                     Some(to) if !by_agent && ev.actor.starts_with("human") => self.questions.retain(|_, q| q.agent != *to),

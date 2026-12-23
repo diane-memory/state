@@ -4,7 +4,7 @@ use crate::engine::{bare, short, Engine};
 use crate::model::*;
 use crate::replies::plural;
 use crate::view::display_labels;
-use crate::words::{name, quote, quote_to};
+use crate::words::{name, quote, quote_to, MESSAGE};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -248,11 +248,13 @@ impl<'a> Desk<'a> {
         let who = self.label(&a.id);
         let title = match texts.len() {
             1 => format!("{who} writes to you: {}", quote_to(&q.text, 160)),
-            n => format!("{who} wrote to you {n} times, last: {}", quote_to(&q.text, 160)),
+            n => format!("{who} wrote to you {}{n} times, last: {}", if n < MAX_QUESTIONS { "" } else { "at least " }, quote_to(&q.text, 160)),
         };
-        // (the title has the last one, if it is short)
-        let shown = texts.len() == 1 && q.text.chars().count() <= 160;
-        let detail = if shown { String::new() } else { texts.iter().rev().take(5).map(|(_, q)| quote_to(&q.text, 600)).collect::<Vec<_>>().join(" · ") };
+        // the last one is there whole, here or in the title: nobody can answer half a question
+        let last_whole = Some(quote_to(&q.text, MESSAGE)).filter(|_| q.text.chars().count() > 160);
+        let earlier = texts.iter().rev().skip(1).take(4).map(|(_, q)| quote_to(&q.text, 300));
+        let more = Some(texts.len()).filter(|n| *n > 5).map(|n| format!("and {} before that, under Activity", n - 5));
+        let detail = last_whole.into_iter().chain(earlier).chain(more).collect::<Vec<_>>().join(" · ");
         let mut actions = Vec::new();
         if a.status != "ended" {
             actions.push(act("Answer", "note.send", json!({"to": a.id, "text": ""})));
@@ -371,7 +373,7 @@ impl<'a> Desk<'a> {
 
 /// Kinds that stay urgent however long their agent has been silent.
 const PAUSED: &str = "Paused";
-const TO_YOU: &str = "Message to you";
+pub const TO_YOU: &str = "Message to you";
 const LOCK_LEFT: &str = "Lock held by a quiet agent";
 
 fn stopped(a: &Agent) -> &'static str {
