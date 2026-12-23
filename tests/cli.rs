@@ -538,3 +538,87 @@ fn a_woken_agent_gets_no_operator_server() {
     }
     assert!(!h.dir.join(".state/operator.token").exists());
 }
+
+/// A workspace server with a workspace "team", and what a machine needs to join it.
+struct Team {
+    home: Home,
+    server: std::process::Child,
+}
+
+impl Team {
+    fn new(name: &str) -> Team {
+        let home = Home::new(name);
+        assert_eq!(home.run(&["cloud", "init", "team"]).0, 0);
+        let server = home.cmd(&["serve", "--cloud"]).stderr(std::process::Stdio::null()).spawn().unwrap();
+        wait_for(|| std::net::TcpStream::connect(("127.0.0.1", home.port)).is_ok());
+        Team { home, server }
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/w/team", self.home.port)
+    }
+
+    fn token(&self, machine: &str) -> String {
+        self.home.run(&["cloud", "token", "team", machine, "operator"]).1.trim().to_string()
+    }
+
+    fn link(&self, machine: &str) -> String {
+        format!("{}#token={}", self.url(), self.token(machine))
+    }
+}
+
+impl Drop for Team {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+fn repository(h: &Home, name: &str) -> PathBuf {
+    h.write(&format!("{name}/a.ts"), "export const a = 1;\n");
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", name]] {
+        assert!(Command::new("git").args(args).current_dir(h.dir.join(name)).status().unwrap().success());
+    }
+    h.dir.join(name)
+}
+
+/// `state join` ends with "Next: state up": a daemon that runs already has to take the workspace up.
+#[test]
+fn up_after_a_join_connects_the_daemon_that_runs() {
+    let (h, team) = (Home::new("join-up"), Team::new("join-up-cloud"));
+    let shop = repository(&h, "shop");
+    let run = |args: &[&str]| said(h.cmd(args).current_dir(&shop).output().unwrap());
+    assert_eq!(run(&["up", "--no-service"]).0, 0);
+    let (rc, out, err) = run(&["join", &team.link("laptop")]);
+    assert!(rc == 0 && out.contains("Next: state up"), "{out}{err}");
+    let (rc, out, err) = run(&["up", "--no-service"]);
+    assert!(rc == 0 && out.contains(&format!("shared with {}", team.url())), "{out}{err}");
+    let (_, out, _) = run(&["status"]);
+    assert!(out.contains(&format!("{} as \"laptop\"", team.url())), "up said it is shared, the daemon knows no team:\n{out}");
+}
+
+/// `state logout` says "Restart State to apply: state up": after it nothing goes to the team.
+#[test]
+fn up_after_a_logout_stops_sharing() {
+    let (h, team) = (Home::new("logout-up"), Team::new("logout-up-cloud"));
+    let shop = repository(&h, "shop");
+    let run = |args: &[&str]| said(h.cmd(args).current_dir(&shop).output().unwrap());
+    assert_eq!(run(&["join", &team.link("laptop")]).0, 0);
+    assert_eq!(run(&["up", "--no-service"]).0, 0);
+    let (rc, out, _) = run(&["logout"]);
+    assert!(rc == 0 && out.contains("Restart State to apply: state up"), "{out}");
+    let (rc, out, err) = run(&["up", "--no-service"]);
+    assert!(rc == 0 && out.contains("stays on this machine"), "{out}{err}");
+    use std::io::Write;
+    let mut hook = Command::new(env!("CARGO_BIN_EXE_state-hook"));
+    hook.arg("claude").env_clear().env("HOME", &h.dir).env("STATE_ADDR", format!("127.0.0.1:{}", h.port));
+    let mut hook = hook.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+    write!(hook.stdin.take().unwrap(), "{}", json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": shop})).unwrap();
+    hook.wait().unwrap();
+    let token = team.token("reader");
+    for _ in 0..40 {
+        let seen = said(h.cmd(&["rpc", "agents.list"]).env("STATE_URL", team.url()).env("STATE_TOKEN", &token).output().unwrap()).1;
+        assert_eq!(seen.trim(), "[]", "the team still sees who works here after the logout");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
