@@ -430,7 +430,7 @@ fn changed(engine: &Engine, s: &State, c: &Change) -> Result<(Body, Vec<Body>, O
         return Err(refusal(s, t, &asked, &waits));
     }
     let released = match holder {
-        Some(h) if matches!(c.to(), Some("done" | "open" | "cancelled")) => locks_of(s, h, &c.id, c.to().unwrap_or_default()),
+        Some(h) if matches!(c.to(), Some("done" | "open" | "cancelled")) => locks_of(s, t, h, c),
         _ => vec![],
     };
     let lost = holder.filter(|h| asked.held && assignee.as_deref().is_some_and(|a| a != *h)).and_then(|h| lost(s, t, h, assignee.as_deref().unwrap_or_default(), c));
@@ -478,13 +478,16 @@ fn refusal(s: &State, t: &Task, asked: &Asked, waits: &[&str]) -> String {
 
 /// A task that ends takes its holder's locks with it, unless the holder has another one: they were
 /// for this work, and carried into the agent's next task they keep others out of files it no longer
-/// needs.
-fn locks_of(s: &State, holder: &str, id: &str, ends: &str) -> Vec<Body> {
-    let works_on = |t: &Task| t.id != id && t.status == "claimed" && t.assignee.as_ref().is_some_and(|a| s.same_family(a, holder));
+/// needs. A subagent holds its locks in its session's name: with its task go those taken since it has
+/// the task, not what its lead held before.
+fn locks_of(s: &State, task: &Task, holder: &str, c: &Change) -> Vec<Body> {
+    let works_on = |t: &Task| t.id != task.id && t.status == "claimed" && t.assignee.as_ref().is_some_and(|a| s.same_family(a, holder));
     if is_operator(holder) || s.tasks.values().any(works_on) {
         return vec![];
     }
-    s.claims.values().filter(|c| c.lease_ms > 0 && s.same_family(&c.agent, holder)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: c.agent.clone(), reason: format!("task {id} {ends}"), resource: c.resource.clone() }).collect()
+    let since = task.taken.filter(|_| s.agents.get(holder).is_some_and(|a| a.is_subagent())).unwrap_or(Ms::MIN);
+    let its = |l: &&Claim| l.lease_ms > 0 && l.created >= since && s.same_family(&l.agent, holder);
+    s.claims.values().filter(its).map(|l| Body::ClaimReleased { id: l.id.clone(), by: c.agent.clone(), reason: format!("task {} {}", task.id, c.to().unwrap_or_default()), resource: l.resource.clone() }).collect()
 }
 
 /// The task list as an agent needs it: what it can take now, what waits on what, who has what;

@@ -168,7 +168,8 @@ Result `{ok: true, locks_released?: n, can_start?: [{id, title}]}`: `can_start` 
 waited for one now `done` and can be claimed, named as in `task.claim`. `claimed` without
 `assignee` claims for the caller, also an `open` task meant for another agent. Appends `task_changed`, and `claim_released` for the
 holder family's leases when the task ends (`done`, `open`, `cancelled`) and the family holds no
-other claimed task. Anyone may add a note. The status, the holder and the text of a task an agent
+other claimed task; when a subagent held it, only for those claimed since it took the task. `by` is
+the caller, so a holder whose task another agent ended is told of its locks ([LOCK-10]). Anyone may add a note. The status, the holder and the text of a task an agent
 holds are changed only by that agent's family, the task's creator or an operator, and those of a
 `done` task by nobody (`tasks::allows`, proved in Rattle). Without `status`, new `deps` that are
 not all `done` make an `open` task `blocked`, and a task that waited only for its old ones `open`.

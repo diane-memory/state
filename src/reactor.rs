@@ -739,7 +739,9 @@ fn released(s: &State, now: Ms, id: &str, by: &str, reason: &str, out: &mut Vec<
     // a lock taken away (expired, or released by someone else) must not go unnoticed
     if by != c.agent && !is_operator(&c.agent) && live(s, &c.agent) {
         let who = if by == "system" { String::new() } else { format!(" by {}", s.agent_label(by)) };
-        out.push(said(by, notify(&c.agent, "lock_lost", "high", format!("Your lock on {what} was released{who}: {}. If you still need it, claim it again (state_claim) before editing; someone else may have taken it.", if by == "system" { line(reason, 200) } else { quote(reason) }), vec![c.resource.clone()], format!("lost:{id}"))));
+        // (its own subagent let it go, with a task that is finished: likely that one's own)
+        let severity = if s.same_family(by, &c.agent) { "info" } else { "high" };
+        out.push(said(by, notify(&c.agent, "lock_lost", severity, format!("Your lock on {what} was released{who}: {}. If you still need it, claim it again (state_claim) before editing; someone else may have taken it.", if by == "system" { line(reason, 200) } else { quote(reason) }), vec![c.resource.clone()], format!("lost:{id}"))));
     }
     let owner = s.agent_label(&c.agent);
     for w in c.waiters.keys() {

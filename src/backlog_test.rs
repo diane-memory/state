@@ -253,6 +253,8 @@ fn a_subagents_finished_task_does_not_silently_take_its_leads_lock() {
     let f = fixture("leads-lock");
     let (claude, codex) = ids();
     rpc(&f, "claim.acquire", json!({"agent": claude, "resources": ["db:test"], "reason": "a long migration run"}));
+    // (which was first is told by the clock)
+    std::thread::sleep(std::time::Duration::from_millis(5));
     crate::e2e_test::hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "SubagentStart", "agent_id": "s1", "agent_type": "Explore"}));
     let sub = crate::sessions::agent_id("claude", "s-claude/s1");
     let t = new(&f, "write the docs", &[]);
@@ -260,7 +262,21 @@ fn a_subagents_finished_task_does_not_silently_take_its_leads_lock() {
     rpc(&f, "task.update", json!({"agent": sub, "id": t, "status": "done"}));
     let told = f.engine.read(|s| s.pending_for(&claude).iter().any(|n| n.kind == "lock_lost"));
     let taken = rpc(&f, "claim.acquire", json!({"agent": codex, "resources": ["db:test"]}))["granted"] == json!(true);
-    assert!(!taken || told, "codex has the database the lead still works on, and the lead was not told");
+    assert!(!taken && !told, "a lock from before the task went with it: taken {taken}, told {told}");
+    // what was locked for the task goes with it, and the session in whose name it is held hears so
+    let t = new(&f, "move the prices", &[]);
+    rpc(&f, "task.claim", json!({"agent": sub, "id": t}));
+    rpc(&f, "claim.acquire", json!({"agent": sub, "resources": ["db:prices"]}));
+    rpc(&f, "task.update", json!({"agent": sub, "id": t, "status": "done"}));
+    let held = || f.engine.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>());
+    assert_eq!(held(), ["db:test"]);
+    assert!(f.engine.read(|s| s.pending_for(&claude).iter().any(|n| n.kind == "lock_lost" && n.severity == "info" && n.text.contains("db:prices"))));
+    // the human ends the lead's own task: its locks go, and it hears of both
+    let t = new(&f, "migrate", &[]);
+    rpc(&f, "task.claim", json!({"agent": claude, "id": t}));
+    rpc(&f, "task.update", json!({"agent": "human", "id": t, "status": "cancelled"}));
+    assert!(held().is_empty());
+    assert!(f.engine.read(|s| s.pending_for(&claude).iter().any(|n| n.kind == "lock_lost" && n.severity == "high" && n.text.contains("db:test"))));
 }
 
 /// "Waits for a cancelled task" is over when the task no longer waits for it, or is itself done or
