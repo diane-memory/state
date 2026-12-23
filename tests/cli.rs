@@ -691,3 +691,16 @@ fn a_config_that_cannot_be_read_is_not_taken_for_an_empty_one() {
     assert!(rc == 1 && err.contains("config.json"), "{out}{err}");
     assert_eq!((all.0, h.read(".state/config.json").as_str()), (1, config), "{all:?}");
 }
+
+/// Claude Code reads `$CLAUDE_CONFIG_DIR` and Codex `$CODEX_HOME` where they are set, and not the
+/// folder in the home: hooks written there are heard by nobody.
+#[test]
+fn agents_with_a_config_folder_of_their_own_are_wired_there() {
+    let h = Home::new("config-dirs");
+    let run = |args: &[&str]| said(h.cmd(args).env("CLAUDE_CONFIG_DIR", h.dir.join("cc")).env("CODEX_HOME", h.dir.join("cx")).output().unwrap());
+    let (rc, out, _) = run(&["up", "--no-service"]);
+    assert_eq!(rc, 0, "{out}");
+    for (file, var) in [("cc/settings.json", "CLAUDE_CONFIG_DIR"), ("cx/hooks.json", "CODEX_HOME")] {
+        assert!(h.read(file).contains("state-hook") || out.contains(var), "{file} has no hooks, and up says:\n{out}");
+    }
+}
