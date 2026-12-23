@@ -12,7 +12,7 @@ use crate::hooks;
 use crate::index::Dependent;
 use crate::knowledge;
 use crate::model::*;
-use crate::params::{a_word, about, list, names_only, one_of, ps, req, res_list, resolve_res, R};
+use crate::params::{a_word, about, list, names_only, one_of, ps, req, res_known, res_list, resolve_res, R};
 use crate::reactor::is_operator;
 use crate::replies::{arr, str};
 use crate::view;
@@ -165,9 +165,8 @@ fn addressed(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value
     }
     // so do its folders: what a path names is found out here, and the cloud gets its id
     let me = ps(p, "as").and_then(|a| resolve_agents(engine, a).into_iter().next()).or_else(|| caller(engine, p).ok()).unwrap_or_default();
-    let known = is_operator(&me) || engine.read(|s| s.agents.contains_key(&me));
-    for k in ["resources", "anchors", "scope"].into_iter().filter(|k| known && !p[*k].is_null()) {
-        q[k] = json!(res_list(engine, &me, p, k));
+    for k in ["resources", "anchors", "scope"].into_iter().filter(|k| !p[*k].is_null()) {
+        q[k] = json!(res_known(engine, &me, p, k));
     }
     // process numbers and steps mean something on this machine only
     if let Some(o) = q.as_object_mut() {

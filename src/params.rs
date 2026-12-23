@@ -64,6 +64,22 @@ pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
     };
     let rel = wt.as_ref().and_then(|wt| r.strip_prefix(&format!("{wt}/"))).unwrap_or(r);
     file_res(&repo, rel.trim_start_matches("./"))
+/// The same as far as this machine knows for sure: which project a path is in that is given in full or
+/// from a folder in it, or by an agent that works in one. Another stays as it was typed: the cloud, which
+/// knows every machine's files, decides what it means, or that it could mean several.
+pub fn res_known(engine: &Engine, agent: &str, p: &Value, k: &str) -> Vec<String> {
+    let at_home = engine.read(|s| s.agents.get(agent).map(|a| a.repo.is_some())).or_else(|| engine.staged_place(agent).map(|(repo, _)| repo.is_some())).unwrap_or(false);
+    // (one the cloud knows and this machine does not yet names files from the top of its project, not
+    // from its folder as a human does)
+    let known = is_operator(agent) || engine.read(|s| s.agents.contains_key(agent));
+    let cwd = ps(p, "cwd").unwrap_or("");
+    let here = Some(cwd).filter(|c| !c.is_empty() && !at_home && known).and_then(|c| engine.git_info(c));
+    let stands = |r: &str| here.is_some() && !r.contains(':') || r.starts_with('/') && std::path::Path::new(r).ancestors().skip(1).find(|d| d.is_dir()).is_some_and(|d| engine.git_info(&d.to_string_lossy()).is_some());
+    let by = if at_home { agent } else { "human" };
+    let id = |r: &String| res_list(engine, by, &serde_json::json!({"cwd": cwd, "r": [r]}), "r").pop();
+    list(p, k).into_iter().map(|r| Some(&r).filter(|r| at_home || stands(r)).and_then(id).unwrap_or(r)).collect()
+}
+
 }
 
 /// The files and ids a call names under `k`, as resource ids.

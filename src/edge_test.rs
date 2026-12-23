@@ -1481,3 +1481,36 @@ fn the_humans_assistant_on_a_machine_with_an_agents_token_knows_what_happened() 
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A human who stands in no project freezes a path. Which project is meant this machine can only guess,
+/// and it sees its own files only: the server gets the path as it was typed, and says whose file it is, or
+/// refuses one that several projects have (M-FREEZE-2). So with a task, and with a lock given back.
+#[test]
+fn a_path_that_may_be_of_several_projects_goes_to_the_server_as_typed() {
+    let asked = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let a2 = asked.clone();
+    let line = stub(move |_, body| {
+        a2.lock().unwrap().push((body["method"].as_str().unwrap_or("").into(), body["params"].clone()));
+        (200, json!({"ok": true, "result": {}}).to_string())
+    });
+    let e = Engine::open_edge(&tmp("typed-laptop"), "laptop").unwrap();
+    let mut dirs = vec![];
+    for name in ["shop", "blog"] {
+        let at = tmp("typed-repos").join(name);
+        std::fs::create_dir_all(at.join("lib")).unwrap();
+        dirs.push(repo(at));
+        hook_of(&e, name, dirs.last().unwrap(), "UserPromptSubmit", json!({"prompt": "go"}));
+    }
+    *e.follower.lock().unwrap() = Some(Follower::new(&line, "t", "laptop"));
+    let blog = e.git_info(&dirs[1]).unwrap().repo;
+    let nowhere = tmp("typed-nowhere").to_string_lossy().to_string();
+    for (cwd, path, want) in [(&nowhere, "price.ts".to_string(), "price.ts".to_string()), (&nowhere, "lib/*".into(), "lib/*".into()), (&dirs[1], "price.ts".into(), format!("file:{blog}/price.ts")), (&nowhere, format!("{}/price.ts", dirs[1]), format!("file:{blog}/price.ts"))] {
+        for (method, k, more) in [("lock.freeze", "resources", json!({"reason": "audit"})), ("claim.release", "resources", json!({})), ("task.create", "resources", json!({"title": "Look at it"})), ("decision.record", "scope", json!({"title": "Prices are in cents"}))] {
+            let mut p = more;
+            (p["kind"], p["cwd"], p[k]) = (json!("human"), json!(cwd), json!([path]));
+            crate::rpc::call(&e, method, &p).unwrap();
+            let (m, got) = asked.lock().unwrap().pop().unwrap();
+            assert_eq!((m.as_str(), &got[k]), (method, &json!([want])), "{path} from {cwd}");
+        }
+    }
+}
