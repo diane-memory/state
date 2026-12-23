@@ -2202,3 +2202,20 @@ fn a_lock_claimed_again_keeps_who_waits_for_it() {
     crate::rpc::call(&f.engine, "claim.release", &json!({"agent": id("claude")})).unwrap();
     assert!(f.engine.read(|s| s.pending_for(&id("codex")).iter().any(|n| n.kind == "lock_free")), "codex was promised to hear that it is free");
 }
+
+/// `state_claim` says "a migration number (migrations/)", and a folder is written with a slash: who is
+/// told that the folder is theirs, or that it is frozen, has all that is in it.
+#[test]
+fn a_claimed_or_frozen_folder_is_what_is_in_it() {
+    let f = fixture("folder");
+    let e = &f.engine;
+    let ask = |p: serde_json::Value| crate::rpc::call(e, "claim.acquire", &p).unwrap()["granted"].clone();
+    let edit = |rel: &str| pre(&f, "codex", "s-codex", &f.u, "Write", json!({"file_path": format!("{}/{rel}", f.u)}));
+    assert_eq!(ask(json!({"kind": "claude", "cwd": f.a, "resources": ["server/migrations/"]})), json!(true));
+    let one = "server/migrations/0002_tenant.sql";
+    let edited = edit(one);
+    let both = ask(json!({"kind": "codex", "cwd": f.u, "resources": [one]}));
+    crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "as": "claude", "resources": ["web/src/"], "reason": "release"})).unwrap();
+    let frozen = edit("web/src/main.tsx");
+    assert!(edited.contains("\"deny\"") && both == json!(false) && frozen.contains("frozen"), "edit in the claimed folder: {edited:?}; the other's claim there: {both}; edit in the frozen folder: {frozen:?}");
+}
