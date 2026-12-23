@@ -2288,3 +2288,27 @@ fn a_frozen_file_is_not_checked_out() {
     let through: Vec<&str> = ["git checkout server/auth.ts", "git checkout HEAD server/auth.ts", "git -C . checkout -- server/auth.ts", "git -C server restore auth.ts"].into_iter().filter(|c| !refused(c)).collect();
     assert!(through.is_empty(), "{through:#?}");
 }
+
+/// What agents write above and around their commands: comments with an apostrophe, here-documents under any name.
+#[test]
+fn comments_and_heredocs_neither_hide_a_write_nor_make_one() {
+    let f = fixture("around");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let refused = |c: serde_json::Value| pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen");
+    let write = "rm server/auth.ts";
+    let writes = [
+        json!(format!("# it doesn't work yet\n{write}")),
+        json!(format!("cat > a.md <<'END-OF-FILE'\ntext\nEND-OF-FILE\n{write}")),
+        json!(format!("python3 -c 'print(1 << 3)'\n{write}")),
+        json!(["bash", "-lc", format!("cat > a.md <<'EOF'\nIt's text\nEOF\n{write}")]),
+    ];
+    let texts = [
+        json!(format!("ls # {write}")),
+        json!("rm web/old.ts # and not server/auth.ts"),
+        json!(format!("cat > a.md <<\\EOF\n{write}\nEOF")),
+        json!(["bash", "-lc", format!("cat > a.md <<'EOF'\n{write}\nEOF")]),
+    ];
+    let through: Vec<_> = writes.into_iter().filter(|c| !refused(c.clone())).collect();
+    let stopped: Vec<_> = texts.into_iter().filter(|c| refused(c.clone())).collect();
+    assert!(through.is_empty() && stopped.is_empty(), "through: {through:#?}\nstopped for nothing: {stopped:#?}");
+}
