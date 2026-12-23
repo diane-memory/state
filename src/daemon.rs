@@ -332,9 +332,14 @@ fn wait(mut child: Option<Child>, log: &Path, said: &str, was: Option<String>) -
         if let Found::State(h) = look() {
             // (an older one that a person started may hold the port)
             if h.mine() && h.this_build() {
-                // of two `state up` at once one daemon got the port: that is the one to stop later
-                if child.is_some() {
+                // of two `state up` at once one daemon got the port: that is the one to stop later.
+                // (The other, still on its way to it, would take it when that one is stopped)
+                if let Some(c) = child.as_mut() {
                     let _ = std::fs::write(pid_file(), h.pid());
+                    if h.pid() != c.id().to_string() {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
                 }
                 return Ok(said.to_string());
             }
