@@ -318,3 +318,10 @@ fn a_vue_component_offers_its_props() {
     let got = [told("vue-1", setup("title: string"), setup("title: string; user: string")), told("vue-2", setup("title: string"), setup("heading: string")), told("vue-3", options("title"), options("heading"))];
     assert_eq!(got, [1, 1, 1], "a required prop, a renamed one, a renamed one in the options");
 }
+
+#[test]
+fn a_barrel_that_drops_a_file_is_the_business_of_who_took_from_it() {
+    let files = |page: &'static str| [("src/index.ts", "export * from './a';\nexport * from './b';\n"), ("src/a.ts", "export function one() {}\n"), ("src/b.ts", "export function two() {}\n"), ("src/page.ts", page)];
+    let told = |name: &str, page: &'static str| news(name, &files(page), "src/page.ts", &[("src/index.ts", "export * from './a';\n")]).len();
+    assert_eq!((told("drop-1", "import { two } from './index';\ntwo();\n"), told("drop-2", "import { one } from './index';\none();\n")), (1, 0), "who took from it, who did not");
+}
