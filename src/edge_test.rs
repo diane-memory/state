@@ -789,3 +789,17 @@ fn work_left_on_this_machine_is_told_to_who_takes_the_task() {
         }
     }
 }
+
+/// Calls whose token is made up are unauthenticated: one a second per address, with a burst of 20,
+/// not a budget of its own for each made-up token.
+#[test]
+fn a_made_up_token_buys_no_more_calls() {
+    let (url, _c) = cloud("budget");
+    let base = url.split("/w/").next().unwrap().to_string();
+    let ask = |i: usize| match ureq::post(&format!("{base}/v1/workspaces")).set("Authorization", &format!("Bearer x{i}")).send_json(json!({"name": "x"})) {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r.status(),
+        Err(e) => panic!("{e}"),
+    };
+    let slowed = (0..60).filter(|i| ask(*i) == 429).count();
+    assert!(slowed > 0, "60 calls at once with 60 made-up tokens, and none was slowed down");
+}
