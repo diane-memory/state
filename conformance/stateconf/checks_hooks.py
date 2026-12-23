@@ -471,7 +471,9 @@ def work_belongs_to_who_did_it(srv):
         before = srv.version()
         other = srv.uniq("Form")
         sh(U, "u", f"{me} merge -q a && echo 'export const extra = 1;' >> web/src/LoginForm.tsx && {me} commit -qam '{other}'")
-        evs = seen(before, lambda b: b["type"] == "commit" and b["commit"]["subject"] == other)
+        seen(before, lambda b: b["type"] == "commit" and b["commit"]["subject"] == other)
+        # (who wrote the files may follow the commit in an append of its own)
+        evs = seen(before, lambda b: b["type"] == "touched" and b["action"] != "read" and b["resource"].endswith("LoginForm.tsx"))
         by = {b["commit"]["subject"]: b["commit"].get("agent") for b in evs if b["type"] == "commit"}
         expect(by == {other: U.id}, f"{U.id} merged one commit and made another: {by}")
         wrote = {b["resource"].rsplit("/", 1)[-1]: b["agent"] for b in evs if b["type"] == "touched" and b["action"] != "read" and b.get("via") != "sync"}
