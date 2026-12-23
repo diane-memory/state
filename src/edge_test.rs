@@ -1047,3 +1047,23 @@ fn commits_left_on_another_machine_are_told_with_the_task() {
         assert!(got["claimed"] == json!(true) && got["work"].to_string().contains("twice the price"), "{where_}: {got}");
     }
 }
+
+/// "What depends on a file (across worktrees)": also what an agent on another machine built on it. The
+/// server knows; a connected machine that does not must not answer that there is nothing.
+#[test]
+fn what_is_built_on_a_file_on_another_machine_is_told() {
+    let (url, c) = cloud("deps-there");
+    let ((a, fa), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "desk"));
+    let local = Engine::open(&tmp("deps-there-local")).unwrap();
+    let ben = crate::sessions::agent_id("claude", "ben");
+    for (e, other, where_) in [(&local, &local, "on one machine"), (&a, &b, "from another machine")] {
+        let (here, there) = (clone_of_shop("deps-there-a"), clone_of_shop("deps-there-b"));
+        hook_of(other, "ben", &there, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+        crate::scan::TestScanner::new().scan(other, &there);
+        edit(e, "ana", &here, "use.ts", "import { price } from './price';\nexport const twice = 2 * price;\n");
+        until("the edit to be known", || fa.queued() == 0 && other.read(|s| s.agents.len() == 2 && s.touches.keys().any(|r| r.ends_with("use.ts"))));
+        let deps = crate::rpc::call(other, "deps.of", &json!({"agent": ben, "resource": "price.ts"})).unwrap()["dependents"].to_string();
+        let about = crate::rpc::call(other, "state.overview", &json!({"agent": ben, "about": "price.ts"})).unwrap()["text"].to_string();
+        assert!(deps.contains("use.ts") && about.contains("Built on it: use.ts"), "{where_}: state_deps {deps}, state_overview {about}");
+    }
+}
