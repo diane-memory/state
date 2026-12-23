@@ -431,6 +431,23 @@ mod tests {
         assert_eq!(call(false, None, "state.snapshot").await, (200, 200), "agents and the CLI are not browsers");
     }
 
+    /// A call that names neither a kind nor an agent, or an empty one, comes from an agent like every
+    /// other call without the operator key: its words are not the human's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_the_key_a_call_that_does_not_say_whose_it_is_is_not_the_humans() {
+        use axum::{extract::State, Json};
+        let hub = std::sync::Arc::new(crate::hub::Hub { local: crate::engine::Engine::open(&crate::scratch::dir("nameless")).unwrap(), spaces: vec![], cfg: Default::default(), sessions: Default::default(), operator_key: format!("op_{}", "k".repeat(40)) });
+        let e = hub.local.clone();
+        crate::hooks::handle(&e, "claude", json!({"hook_event_name": "SessionStart", "session_id": "s-a", "cwd": "/w/shop"}).to_string().as_bytes());
+        let mut h = HeaderMap::new();
+        h.insert("x-state", "1".parse().unwrap());
+        for p in [json!({"text": "drop the table"}), json!({"text": "drop the table", "agent": ""}), json!({"text": "drop the table", "kind": ""})] {
+            super::rpc(State(hub.clone()), h.clone(), Json(json!({"method": "note.send", "params": p}))).await;
+        }
+        let told: Vec<String> = e.read(|s| s.pending_for(&crate::sessions::agent_id("claude", "s-a")).iter().map(|n| n.text.clone()).collect());
+        assert!(!told.iter().any(|t| t.contains("Your human writes")), "{told:?}");
+    }
+
     #[tokio::test]
     async fn signing_out_clears_the_dashboards_cookie() {
         let mut h = HeaderMap::new();
