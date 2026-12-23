@@ -83,6 +83,14 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             if out["granted"] == true {
                 claims::no_such(engine, &me(), p, &mut out);
             }
+            // the cloud does not hear that a session was summarized and has forgotten what it was
+            // shown: this machine does (`knowledge::forget`)
+            if out["about"].is_array() {
+                let files = if method == "task.claim" { list(&out, "resources") } else { res_list(engine, &me(), p, "resources") };
+                let mut about = list(&out, "about");
+                about.extend(knowledge::about(engine, &me(), &files).into_iter().filter(|l| !about.contains(l)).collect::<Vec<_>>());
+                out["about"] = json!(about);
+            }
             // and has no copy to look into for what an earlier holder left
             if method == "task.claim" && out["claimed"] == true {
                 backlog::not_arrived(engine, &me(), ps(p, "id").unwrap_or_default(), held.as_deref(), &mut out);
