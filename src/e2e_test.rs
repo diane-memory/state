@@ -2189,3 +2189,34 @@ fn the_marks_are_explained_with_the_first_news() {
     let news = read("r2");
     assert!(news.contains("ping") && news.contains("not your human's"), "{news}");
 }
+
+/// `git remote add origin …` (or the first commit) is an ordinary step of a young project, not the start of another one:
+/// what is frozen stays frozen, and who works in the folder is still there.
+#[test]
+fn a_project_stays_itself_when_it_gets_a_remote_or_its_first_commit() {
+    let f = fixture("identity");
+    let e = &f.engine;
+    let young = f._tmp.join("young");
+    std::fs::create_dir_all(young.join("server")).unwrap();
+    std::fs::write(young.join("server/auth.ts"), "export const a = 1;\n").unwrap();
+    sh(&young, &["init", "-q", "-b", "main"]);
+    let young = std::fs::canonicalize(&young).unwrap().to_string_lossy().to_string();
+    hook(e, "claude", "s-young", &young, json!({"hook_event_name": "SessionStart"}));
+    let edit = |cwd: &str| hook(e, "claude", &format!("s-late {cwd}"), cwd, json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{cwd}/server/auth.ts")}}));
+    let frozen = |cwd: &str| edit(cwd).contains("is frozen");
+    let mut wrong = vec![];
+    for (cwd, steps) in [(&f.a, &[&["remote", "add", "origin", "git@github.com:acme/shop.git"][..]][..]), (&young, &[&["add", "."][..], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "first"]])] {
+        crate::rpc::call(e, "lock.freeze", &json!({"by": "human", "cwd": cwd, "resources": [format!("{cwd}/server/auth.ts")], "reason": "release"})).unwrap();
+        assert!(frozen(cwd));
+        steps.iter().for_each(|s| sh(Path::new(cwd), s));
+        e.git_cache.lock().unwrap().clear(); // (15 s later)
+        let said = hook(e, "claude", &format!("s-new {cwd}"), cwd, json!({"hook_event_name": "SessionStart"}));
+        if said.contains("No other agent works in this repository") {
+            wrong.push(format!("{}: the neighbour is not seen", steps[0][0]));
+        }
+        if !frozen(cwd) {
+            wrong.push(format!("{}: the freeze is gone", steps[0][0]));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
