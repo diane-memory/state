@@ -173,12 +173,26 @@ impl Hub {
         if self.spaces.is_empty() {
             return self.local.clone();
         }
-        let project = if cwd.is_empty() { None } else { self.local.git_info(cwd).map(|i| self.cfg.project(&i)) };
+        self.for_repository(if cwd.is_empty() { None } else { self.local.git_info(cwd) }.as_ref())
+    }
+
+    fn for_repository(&self, i: Option<&crate::git::GitInfo>) -> Arc<Engine> {
+        let project = i.map(|i| self.cfg.project(i));
         self.cfg.workspace_for(project.as_deref()).and_then(|u| self.space(u)).map(|s| s.engine.clone()).unwrap_or_else(|| self.local.clone())
     }
 
     fn engines(&self) -> impl Iterator<Item = &Arc<Engine>> {
         std::iter::once(&self.local).chain(self.spaces.iter().map(|s| &s.engine))
+    }
+
+    /// Tell each engine which repositories the others keep: it shows none of them to its workspace, and
+    /// asks the other for the locks on them.
+    pub fn introduce(self: &Arc<Self>) {
+        for e in self.engines().filter(|_| !self.spaces.is_empty()) {
+            let (hub, me) = (Arc::downgrade(self), Arc::downgrade(e));
+            let keeper = move |i: &crate::git::GitInfo| hub.upgrade().map(|h| h.for_repository(Some(i))).filter(|k| !std::ptr::eq(Arc::as_ptr(k), me.as_ptr()));
+            let _ = e.keeper.set(Box::new(keeper));
+        }
     }
 
     /// The engine for a hook: where its session started, so an agent whose folder moves to
@@ -344,5 +358,47 @@ mod tests {
             assert!(!c.projects.contains_key(&i.repo));
             assert_eq!(c.workspace_for(Some(&c.project(&i))), Some("https://s/w/team"), "{step:?}");
         }
+    }
+
+    /// "A frozen file cannot be edited by any agent" (docs/agents.md), also by one whose session belongs to another
+    /// workspace of this machine, or to none: it started above the repositories, or in a private one.
+    #[test]
+    fn a_freeze_binds_the_sessions_of_the_other_workspaces_here() {
+        let d = std::fs::canonicalize(crate::scratch::dir("hub-freeze")).unwrap();
+        let git = |at: &std::path::Path, args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(at).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).status().unwrap().success());
+        for name in ["team", "own"] {
+            std::fs::create_dir_all(d.join(name).join("src")).unwrap();
+            std::fs::write(d.join(name).join("src/a.ts"), "export const a = 1;\n").unwrap();
+            [&["init", "-q", "-b", "main"][..], &["add", "."], &["commit", "-qm", "first"]].iter().for_each(|a| git(&d.join(name), a));
+        }
+        let at = |name: &str| d.join(name).to_str().unwrap().to_string();
+        let mut cfg = Config::default();
+        cfg.workspaces.insert("https://s/w/team".into(), Conn { token: "t".into(), name: "mbp".into() });
+        cfg.share(Some("https://s/w/team"), &at("team"), false).unwrap();
+        let (local, engine) = (Engine::open(&d.join("local")).unwrap(), Engine::open(&d.join("edge")).unwrap());
+        let space = Space { key: "k".into(), url: "https://s/w/team".into(), machine: "mbp".into(), engine: engine.clone(), follower: crate::edge::Follower::new("https://s/w/team", "t", "mbp") };
+        let hub = Arc::new(Hub { local: local.clone(), spaces: vec![space], cfg, sessions: Default::default(), operator_key: String::new() });
+        hub.introduce();
+        let hook = |session: &str, cwd: &str, event: &str, tool: &str, input: Value| {
+            let raw = json!({"session_id": session, "cwd": cwd, "hook_event_name": event, "tool_name": tool, "tool_input": input}).to_string();
+            crate::hooks::handle(&hub.for_hook(raw.as_bytes()), "claude", raw.as_bytes())
+        };
+        for (e, name) in [(&engine, "team"), (&local, "own")] {
+            crate::rpc::call(e, "lock.freeze", &json!({"by": "human", "cwd": at(name), "resources": ["src/a.ts"], "reason": "release"})).unwrap();
+        }
+        for (session, home) in [("above", d.to_str().unwrap().to_string()), ("team", at("team")), ("own", at("own"))] {
+            hook(session, &home, "SessionStart", "", Value::Null);
+            for name in ["team", "own"] {
+                let there = format!("{}/src", at(name));
+                for (tool, input) in [("Edit", json!({"file_path": format!("{there}/a.ts")})), ("Bash", json!({"command": format!("rm -r {there}")})), ("Bash", json!({"command": format!("cd {there} && echo x > a.ts")}))] {
+                    assert!(hook(session, &home, "PreToolUse", tool, input.clone()).contains("is frozen"), "{session} in {name}: {input}");
+                }
+                let free = json!({"command": format!("cat {there}/a.ts > {there}/b.ts")});
+                assert_eq!(hook(session, &home, "PreToolUse", "Bash", free.clone()), "", "{session} in {name}");
+                hook(session, &home, "PostToolUse", "Bash", free);
+            }
+        }
+        let knows = |e: &Engine, name: &str| e.read(|s| s.worktrees.values().any(|w| w.path == at(name)) || s.agents.values().any(|a| a.worktree == Some(at(name))) || s.touches.keys().any(|r| r.contains(&format!("{name}~"))));
+        assert!(knows(&engine, "team") && knows(&local, "own") && !knows(&engine, "own") && !knows(&local, "team"));
     }
 }

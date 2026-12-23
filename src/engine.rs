@@ -235,6 +235,9 @@ fn idems(recent: &VecDeque<Arc<Event>>) -> HashSet<String> {
     recent.iter().filter_map(|e| e.idem.clone()).collect()
 }
 
+/// The engine that keeps a repository, or None when it is the one asked.
+pub type Keeper = Box<dyn Fn(&crate::git::GitInfo) -> Option<Arc<Engine>> + Send + Sync>;
+
 pub struct Engine {
     pub inner: Mutex<Inner>,
     /// the state as `survey` reads it, and when it last did
@@ -279,8 +282,8 @@ pub struct Engine {
     /// edge mode: this machine's name (prefixes its worktree ids) and the link to the cloud
     pub edge: Option<String>,
     pub follower: Mutex<Option<Arc<crate::edge::Follower>>>,
-    /// on an edge: whether a repository of this machine is shared with its workspace (not set: all are)
-    pub shares: std::sync::OnceLock<Box<dyn Fn(&crate::git::GitInfo) -> bool + Send + Sync>>,
+    /// on a machine in several workspaces: who keeps a repository, when it is not this engine (`hub.rs`)
+    pub keeper: std::sync::OnceLock<Keeper>,
     /// what to add to this machine's clock to get the cloud's (0 where State is not shared)
     pub clock: AtomicI64,
 }
@@ -404,7 +407,7 @@ impl Engine {
             persister,
             edge,
             follower: Mutex::new(None),
-            shares: Default::default(),
+            keeper: Default::default(),
             clock: Default::default(),
         });
         let traces = TraceDb::open(dir)?;

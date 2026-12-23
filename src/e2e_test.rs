@@ -2368,11 +2368,12 @@ fn a_repository_that_is_not_shared_is_none_of_the_workspaces() {
     std::fs::create_dir_all(&other).unwrap();
     sh(&other, &["init", "-q"]);
     let (e, home) = (&f.engine, f.engine.git_info(&f.a).unwrap());
-    let there = |at: String| e.locate(Some(&home), &at, &f.a).map(|(i, rel)| (i.root, rel));
+    let there = |at: String| e.locate(Some(&home), &at, &f.a).filter(|(keeper, ..)| Arc::ptr_eq(keeper, e)).map(|(_, i, rel)| (i.root, rel));
     let diary = format!("{}/diary.md", other.display());
     assert!(there(diary.clone()).is_some());
     let shared = home.repo.clone();
-    let _ = e.shares.set(Box::new(move |i| i.repo == shared));
+    let other = Engine::open(&f._tmp.join("other")).unwrap();
+    let _ = e.keeper.set(Box::new(move |i| (i.repo != shared).then(|| other.clone())));
     assert_eq!((there(diary), there(format!("{}/web/new/a.ts", f.u))), (None, Some((f.u.clone(), "web/new/a.ts".into()))));
 }
 

@@ -86,22 +86,31 @@ impl Engine {
 
     /// A file by the repository it lies in and its path there ("": the worktree itself). That need not
     /// be where its session began (`home`): an agent makes a worktree and works there, or it was
-    /// started above its repositories. None: in no repository, or in one that is not shared with the
-    /// workspace this engine is an edge of.
-    pub fn locate(&self, home: Option<&GitInfo>, path: &str, cwd: &str) -> Option<(GitInfo, String)> {
+    /// started above its repositories. With the engine that keeps the repository. None: in no repository.
+    pub fn locate(self: &Arc<Self>, home: Option<&GitInfo>, path: &str, cwd: &str) -> Option<(Arc<Engine>, GitInfo, String)> {
         // (a cloud server has no such disk)
         if self.remote {
-            return Some((home?.clone(), rel_path(home?, path, cwd)?));
+            return Some((self.clone(), home?.clone(), rel_path(home?, path, cwd)?));
         }
         let at = on_disk(path, cwd);
         let root = at.ancestors().find(|d| d.join(".git").exists());
-        let info = match (root, home) {
-            (Some(root), Some(home)) if root == Path::new(&home.root) => home.clone(),
-            (Some(root), _) => self.place(&root.to_string_lossy()).filter(|i| self.shares.get().is_none_or(|shares| shares(i)))?,
-            (None, home) => home?.clone(),
+        let (keeper, info) = match (root, home) {
+            (Some(root), Some(home)) if root == Path::new(&home.root) => (self.clone(), home.clone()),
+            (Some(root), _) => {
+                let root = root.to_string_lossy();
+                let keeper = self.kept_elsewhere(&self.git_info(&root)?).unwrap_or_else(|| self.clone());
+                let info = keeper.place(&root)?;
+                (keeper, info)
+            }
+            (None, home) => (self.clone(), home?.clone()),
         };
         let rel = at.strip_prefix(&info.root).ok()?.to_string_lossy().to_string();
-        (!rel.starts_with(".git/")).then_some((info, rel))
+        (!rel.starts_with(".git/")).then_some((keeper, info, rel))
+    }
+
+    /// The other engine of this machine that keeps a repository, if one does.
+    pub fn kept_elsewhere(&self, i: &GitInfo) -> Option<Arc<Engine>> {
+        self.keeper.get().and_then(|keeper| keeper(i))
     }
 }
 

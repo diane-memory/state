@@ -31,8 +31,9 @@ pub fn local(cfg: hub::Config) {
     let addr = address::listen();
     daemon::identity();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
-    let spaces: Vec<hub::Space> = cfg.workspaces.iter().filter_map(|(u, c)| open_space(u, c, &cfg, rt.handle())).collect();
+    let spaces: Vec<hub::Space> = cfg.workspaces.iter().filter_map(|(u, c)| open_space(u, c, rt.handle())).collect();
     let hub = Arc::new(hub::Hub { local: engine, spaces, cfg, sessions: Default::default(), operator_key: localauth::load_or_create(&dir) });
+    hub.introduce();
     rt.block_on(async move {
         start_background(&hub);
         let listener = listen(&addr).await;
@@ -126,7 +127,7 @@ async fn stopped(hub: Arc<hub::Hub>) {
 
 /// One edge per connected workspace: hooks are answered locally from a replica; facts go up
 /// through an outbox; decisions come from the cloud.
-fn open_space(url: &str, conn: &hub::Conn, cfg: &hub::Config, handle: &tokio::runtime::Handle) -> Option<hub::Space> {
+fn open_space(url: &str, conn: &hub::Conn, handle: &tokio::runtime::Handle) -> Option<hub::Space> {
     // the cloud knows this machine by its token's name: worktree ids are "<name>:<path>"
     let who = connect::session(url, &conn.token, Duration::from_secs(5)).ok();
     let name = who.as_ref().and_then(|w| w["name"].as_str()).unwrap_or(&conn.name).to_string();
@@ -139,8 +140,6 @@ fn open_space(url: &str, conn: &hub::Conn, cfg: &hub::Config, handle: &tokio::ru
     }
     let dir = data_dir().join("edge").join(hub::key(url));
     let engine = Engine::open_edge(&dir, &name).inspect_err(|e| eprintln!("state: cannot open {}: {e}", dir.display())).ok()?;
-    let (shared, here) = (cfg.clone(), url.to_string());
-    let _ = engine.shares.set(Box::new(move |i| shared.workspace_for(Some(&shared.project(i))) == Some(&here)));
     let f = edge::Follower::new(url, &conn.token, &name);
     match f.attach_store(&dir) {
         Ok(0) => {}

@@ -305,7 +305,7 @@ impl Scanner {
         if self.known.contains_key(id) || !there(root) {
             return false;
         }
-        let info = self.engine.git_info(root).filter(|i| !self.known.contains_key(&i.toplevel));
+        let info = self.engine.place(root).filter(|i| !self.known.contains_key(&i.toplevel));
         info.map(|i| self.add(i)).is_some()
     }
 

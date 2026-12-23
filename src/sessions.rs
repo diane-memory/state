@@ -39,7 +39,9 @@ pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (S
 pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, role: Option<&str>, may_move: bool) -> (String, Option<GitInfo>, Vec<Body>) {
     let id = agent_id(kind, session);
     let info = if cwd.is_empty() { None } else { engine.place(cwd) };
-    if !may_move {
+    // (a session stays in its workspace: what it visits elsewhere is not told there)
+    let elsewhere = || !cwd.is_empty() && engine.git_info(cwd).is_some_and(|i| engine.kept_elsewhere(&i).is_some());
+    if !may_move || info.is_none() && elsewhere() {
         let home = engine.read(|st| st.agents.get(&id).and_then(|a| a.worktree.clone().map(|w| (w, a.cwd.clone(), a.status.clone(), a.last_seen))));
         // a home on another machine says nothing about the file here: the call's own folder counts
         if let Some((w, home_cwd, status, seen)) = home.filter(|(w, ..)| engine.here(w)) {

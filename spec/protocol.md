@@ -625,7 +625,8 @@ agent news, or, for `PreToolUse`,
   `cp`, `rm`…), named from the folder it has gone to (`cd db && rm x`; a `cd` in brackets ends with them),
   and the claimed files in a folder it removes or moves (`rm -r db`); what stands in quotes, in a comment
   or in a here-document is text, also a `>`. A file is named by the repository it lies in, also when the
-  session began in another worktree of it, or in no repository. A server MUST NOT refuse the removal of a whole
+  session began in another worktree of it, or in no repository. A server that keeps several
+  workspaces on one machine MUST ask the one that keeps the repository, and MUST NOT tell the session's workspace of it. A server MUST NOT refuse the removal of a whole
   worktree for what is claimed in the project.
 - **[HOOK-8]** `PreToolUse` MUST be refused for a shell command or a file path that reaches for
   the operator key (the key file, the cookie, `state open`, starting an operator MCP server, or

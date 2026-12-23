@@ -812,3 +812,36 @@ fn a_project_with_a_new_remote_is_the_same_on_every_machine() {
     let now = a.git_info(&here).unwrap().repo;
     assert!(now != was && now.starts_with("shop~") && write(&a, &here) && write(&b, &there), "{was} {now}");
 }
+
+/// "A work workspace never sees a side project by accident" (docs/connect.md): a session of the team's repository looks
+/// something up in a private one, tests there, and gets its next prompt there.
+#[test]
+fn a_private_repository_a_session_visits_stays_private() {
+    let (url, c) = cloud("private");
+    let (e, f) = edge(&url, &c, "laptop");
+    let (team, private) = (repo(tmp("private-team")), repo(tmp("private-own")));
+    let (own, local) = (private.clone(), Engine::open(&tmp("private-local")).unwrap());
+    let _ = e.keeper.set(Box::new(move |i| (i.root == own).then(|| local.clone())));
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(256);
+    *e.scan_tx.lock().unwrap() = Some(tx);
+    rt.spawn(crate::watch::run(e.clone(), rx));
+    hook(&e, &team, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    until("the team's repository", || e.read(|s| s.worktrees.len() == 1));
+    let bash = |cwd: &str, command: String| {
+        for event in ["PreToolUse", "PostToolUse"] {
+            hook(&e, cwd, event, json!({"tool_name": "Bash", "tool_use_id": command, "tool_input": {"command": command}, "tool_response": {"stdout": "ok"}}));
+        }
+    };
+    bash(&team, format!("cd {private} && ls"));
+    bash(&team, format!("git -C {private} log -1"));
+    bash(&team, format!("cd {private} && npm test"));
+    hook(&e, &private, "UserPromptSubmit", json!({"prompt": "and here?"}));
+    bash(&private, "ls".into());
+    std::thread::sleep(Duration::from_secs(4));
+    f.settle(Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(500));
+    let known = e.read(|s| serde_json::to_string(s).unwrap());
+    rt.shutdown_background();
+    assert!(known.contains(&team) && !known.contains(&private), "the team knows of {private}: {known}");
+}

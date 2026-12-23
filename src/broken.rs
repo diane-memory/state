@@ -135,7 +135,7 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
     if ran[i + 1..].iter().any(|(_, c)| moves_on(c, ok)) {
         return None;
     }
-    let at = engine.git_info(&dir.to_string_lossy()).filter(|i| !i.root.is_empty())?;
+    let at = engine.place(&dir.to_string_lossy()).filter(|i| !i.root.is_empty())?;
     let below = std::fs::canonicalize(dir).ok()?.strip_prefix(&at.root).ok()?.to_string_lossy().to_string();
     if elsewhere(&ran[i].1, dir, &at.root) {
         return None;

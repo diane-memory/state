@@ -219,8 +219,14 @@ impl Step<'_> {
             return Err(why);
         }
         let writes = self.would_write();
-        let resources: Vec<String> = writes.iter().map(|(i, rel)| crate::index::file_res(&i.repo, rel)).collect();
-        let mut warn = self.locks(&resources)?;
+        // (what another workspace of this machine keeps is asked for there, and not recorded here)
+        let (writes, elsewhere): (Vec<_>, Vec<_>) = writes.into_iter().partition(|(keeper, ..)| Arc::ptr_eq(keeper, self.engine));
+        let resource = |i: &GitInfo, rel: &str| crate::index::file_res(&i.repo, rel);
+        let resources: Vec<String> = writes.iter().map(|(_, i, rel)| resource(i, rel)).collect();
+        let mut warn = self.locks(self.engine, &resources)?;
+        for (keeper, i, rel) in &elsewhere {
+            warn.extend(self.locks(keeper, &[resource(i, rel)])?);
+        }
         // (an answer the agent never shows its model marks nothing: Antigravity and Grok Build
         // would lose the warning)
         if !self.hold {
@@ -379,9 +385,10 @@ impl Step<'_> {
             && self.engine.live.lock().unwrap().warned.insert(format!("{}\u{1}first", self.agent), now_ms()).is_none()
     }
 
-    /// A file the call names, by the repository it lies in.
+    /// A file the call names, by the repository it lies in; None when another workspace keeps that one.
     fn file(&self, path: &str) -> Option<(GitInfo, String)> {
-        self.engine.locate(self.place.as_ref(), path, self.cwd).filter(|(_, rel)| !rel.is_empty())
+        let (keeper, i, rel) = self.engine.locate(self.place.as_ref(), path, self.cwd)?;
+        (Arc::ptr_eq(&keeper, self.engine) && !rel.is_empty()).then_some((i, rel))
     }
 
     /// Whether what the session reads there is worth a record: its own project, or one State knows. (To
@@ -392,9 +399,9 @@ impl Step<'_> {
 
     /// The worktrees this call works in: the session's own, those its command goes to, and those of
     /// the files it writes.
-    fn places(&self, writes: &[(GitInfo, String)]) -> Vec<String> {
+    fn places(&self, writes: &[(Arc<Engine>, GitInfo, String)]) -> Vec<String> {
         let mut places = self.command.as_deref().map(|c| worktrees_entered(self.engine, c, self.cwd)).unwrap_or_default();
-        places.extend(self.place.iter().chain(writes.iter().map(|(i, _)| i)).map(|i| i.toplevel.clone()));
+        places.extend(self.place.iter().chain(writes.iter().filter(|(keeper, ..)| Arc::ptr_eq(keeper, self.engine)).map(|(_, i, _)| i)).map(|i| i.toplevel.clone()));
         places.sort();
         places.dedup();
         places
@@ -402,36 +409,21 @@ impl Step<'_> {
 
     /// The files this call would change: those the edit tools name, and what a shell command visibly
     /// writes (redirections, sed -i, mv, rm, tee…).
-    fn would_write(&self) -> Vec<(GitInfo, String)> {
+    fn would_write(&self) -> Vec<(Arc<Engine>, GitInfo, String)> {
         let named = self.paths.iter().filter(|(_, write)| *write).map(|(p, _)| (p.clone(), Reach::File));
         let here = if self.engine.remote { "" } else { self.cwd };
         let by_shell = self.command.as_deref().map(|c| shell::changes(c, here)).unwrap_or_default();
         let mut out = vec![];
         for (path, reach) in named.chain(by_shell) {
-            let Some((i, rel)) = self.engine.locate(self.place.as_ref(), &path, self.cwd) else { continue };
+            let Some((keeper, i, rel)) = self.engine.locate(self.place.as_ref(), &path, self.cwd) else { continue };
             if reach != Reach::File || rel.contains(['*', '?']) {
-                out.extend(self.held_in(&i, &rel, reach).into_iter().map(|rel| (i.clone(), rel)));
+                out.extend(held_in(&keeper, &i, &rel, reach).into_iter().map(|rel| (keeper.clone(), i.clone(), rel)));
             }
             if !rel.is_empty() {
-                out.push((i, rel));
+                out.push((keeper, i, rel));
             }
         }
         out
-    }
-
-    /// The files somebody holds that a command changes without naming them: `rm -r server`,
-    /// `rm server/*.ts`.
-    fn held_in(&self, i: &GitInfo, rel: &str, reach: Reach) -> Vec<String> {
-        // (a whole checkout that is removed takes nothing of the project with it)
-        if rel.is_empty() && reach != Reach::Edits {
-            return vec![];
-        }
-        let files = crate::index::file_res(&i.repo, "");
-        self.engine.read(|s| {
-            let edited = |r: &str| s.worktrees.get(&i.toplevel).is_some_and(|w| w.dirty.iter().any(|f| f.path.starts_with(r)));
-            let held = s.claims.values().filter_map(|c| c.resource.strip_prefix(&files)).map(|r| r.trim_end_matches('*'));
-            held.filter(|r| shell::covers(rel, r, reach != Reach::File) && (reach != Reach::Edits || edited(r))).map(String::from).collect()
-        })
     }
 
     /// The files this agent changed within the time two changes count as one work.
@@ -477,9 +469,9 @@ impl Step<'_> {
     }
 
     /// The locks of others on the files this call would change: Err refuses it. With
-    /// `STATE_LOCKS=warn` a lock (but never a freeze) is only a warning.
-    fn locks(&self, writes: &[String]) -> Result<Vec<String>, String> {
-        let engine = self.engine;
+    /// `STATE_LOCKS=warn` a lock (but never a freeze) is only a warning. `engine`: who keeps the files.
+    fn locks(&self, engine: &Arc<Engine>, writes: &[String]) -> Result<Vec<String>, String> {
+        let here = Arc::ptr_eq(engine, self.engine);
         let now = engine.now();
         let block = engine.locks_block.load(Relaxed);
         let mut warn = Vec::new();
@@ -491,11 +483,14 @@ impl Step<'_> {
                 let frozen = crate::reactor::is_operator(&c.agent);
                 let text = if frozen {
                     format!("[state] {file} is frozen by {holder}{why}. Do not change it; work around it or ask.")
+                } else if block && !here {
+                    format!("[state] {file} is locked by {holder}{why}, in another workspace of this machine. Do not change it now: work on something else, and try again later.")
                 } else if block {
                     let until = if c.lease_ms > 0 { format!("held while it keeps working, and freed {} min after it stops", c.lease_ms / 60_000) } else { format!("for about {} more min", ((c.expires - now) / 60_000).max(1)) };
                     format!("[state] {file} is locked by {holder}{why}, {until}. Do not change it now: work on something else (you will be told when it frees); if there is nothing else, wait for it with state_claim and wait_s; or ask {holder} with state_tell.")
                 } else {
-                    format!("{file} is locked by {holder}{why}. Editing it will open a problem for both of you.")
+                    let then = if here { " Editing it will open a problem for both of you." } else { "" };
+                    format!("{file} is locked by {holder}{why}.{then}")
                 };
                 Some((c.id.clone(), frozen, text))
             });
@@ -504,7 +499,7 @@ impl Step<'_> {
                 warn.push(text);
                 continue;
             }
-            if !frozen {
+            if !frozen && here {
                 self.record(vec![Body::ClaimBlocked { agent: self.agent.clone(), claim, resource: res.clone() }]);
             }
             engine.metrics.refused.fetch_add(1, Relaxed);
@@ -646,6 +641,21 @@ fn tool_failed(resp: &Value) -> Option<String> {
 
 // ---------------------------------------------------------------- where a command works
 
+/// The files somebody holds that a command changes without naming them: `rm -r server`,
+/// `rm server/*.ts`.
+fn held_in(engine: &Engine, i: &GitInfo, rel: &str, reach: Reach) -> Vec<String> {
+    // (a whole checkout that is removed takes nothing of the project with it)
+    if rel.is_empty() && reach != Reach::Edits {
+        return vec![];
+    }
+    let files = crate::index::file_res(&i.repo, "");
+    engine.read(|s| {
+        let edited = |r: &str| s.worktrees.get(&i.toplevel).is_some_and(|w| w.dirty.iter().any(|f| f.path.starts_with(r)));
+        let held = s.claims.values().filter_map(|c| c.resource.strip_prefix(&files)).map(|r| r.trim_end_matches('*'));
+        held.filter(|r| shell::covers(rel, r, reach != Reach::File) && (reach != Reach::Edits || edited(r))).map(String::from).collect()
+    })
+}
+
 /// The worktrees a command goes to by itself: `cd ../shop && git merge x`, `git -C ../shop merge x`.
 fn worktrees_entered(engine: &Engine, cmd: &str, cwd: &str) -> Vec<String> {
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
@@ -656,7 +666,7 @@ fn worktrees_entered(engine: &Engine, cmd: &str, cwd: &str) -> Vec<String> {
     dirs.sort();
     dirs.dedup();
     let elsewhere = dirs.iter().filter(|d| d.as_path() != std::path::Path::new(cwd) && d.is_dir());
-    elsewhere.filter_map(|d| engine.git_info(&d.to_string_lossy())).map(|i| i.toplevel).collect()
+    elsewhere.filter_map(|d| engine.place(&d.to_string_lossy())).map(|i| i.toplevel).collect()
 }
 
 /// The git command in a shell line that shows, takes or throws away what is changed in a folder:

@@ -189,11 +189,12 @@ pub fn store(i: &GitInfo) -> String {
 }
 
 impl Engine {
-    /// The repository of a folder where somebody works or State looks. A project that got a remote or
+    /// The repository of a folder where somebody works or State looks; None for one that another engine
+    /// of this machine keeps. A project that got a remote or
     /// its first commit has another id from then on: the log learns that they are one
     /// (`renamed.rs`), so that its locks, its tasks and who works there stay.
     pub fn place(&self, cwd: &str) -> Option<GitInfo> {
-        let mut i = self.git_info(cwd)?;
+        let mut i = self.git_info(cwd).filter(|i| self.kept_elsewhere(i).is_none())?;
         // (nothing comes before the id by place)
         if self.remote || is_by_place(&i) {
             return Some(i);
