@@ -341,6 +341,18 @@ pub struct Intention {
     pub ts: Ms,
     #[serde(default)]
     pub plan: Vec<PlanItem>,
+    /// What the agent declared, and when, if a prompt or a step in its to-do list came after it and
+    /// its files (or its text) still stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stated: Option<(String, Ms)>,
+}
+
+impl Intention {
+    /// What the agent itself said that it does, and when; not what its human asked.
+    pub fn said(&self) -> Option<(&str, Ms)> {
+        let first = (self.source == "declared").then_some((self.text.as_str(), self.ts));
+        self.stated.as_ref().map(|(t, ts)| (t.as_str(), *ts)).or(first).filter(|(t, _)| !t.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1039,14 +1051,16 @@ impl State {
                 if let Some(a) = self.agents.get_mut(agent) {
                     // a plan update keeps the stated goal; a new goal keeps the plan only if none is given
                     let prev = a.intention.take();
-                    let mut i = Intention { text: text.clone(), resources: resources.clone(), source: source.clone(), ts, plan: plan.clone() };
+                    let mut i = Intention { text: text.clone(), resources: resources.clone(), source: source.clone(), ts, plan: plan.clone(), stated: None };
                     if let Some(p) = prev {
+                        let said = p.said().map(|(t, at)| (t.into(), at));
                         if plan.is_empty() {
                             i.plan = p.plan;
                         }
                         let same_goal = text.is_empty() || (source == "prompt" && text.chars().count() < 30 && !p.text.is_empty());
                         // what was declared stays so while it is kept: a to-do step or a "go on" takes nothing back
                         if p.source == "declared" && resources.is_empty() && (same_goal || !p.resources.is_empty()) {
+                            i.stated = said;
                             i.source = p.source;
                         }
                         if same_goal {

@@ -360,8 +360,8 @@ fn short(commit: &str) -> &str {
 fn on_it(s: &State, agent: &str, commit: &str) -> Option<String> {
     let names = |t: &str| t.contains(short(commit));
     let said = s.agents.values().filter(|a| a.status != "ended" && !s.same_family(&a.id, agent)).find_map(|a| {
-        let plan = a.intention.as_ref().filter(|i| i.source == "declared" && names(&i.text)).map(|i| (i.ts, &i.text));
-        let task = || s.tasks.values().find(|t| t.status == "claimed" && t.holder() == Some(&a.id) && (names(&t.title) || names(&t.detail))).map(|t| (t.taken.unwrap_or(t.updated), &t.title));
+        let plan = a.intention.as_ref().and_then(|i| i.said()).filter(|(t, _)| names(t)).map(|(t, ts)| (ts, t));
+        let task = || s.tasks.values().find(|t| t.status == "claimed" && t.holder() == Some(&a.id) && (names(&t.title) || names(&t.detail))).map(|t| (t.taken.unwrap_or(t.updated), t.title.as_str()));
         plan.or_else(task).map(|(ts, text)| (a, ts, text))
     })?;
     let (a, ts, text) = said;

@@ -498,3 +498,23 @@ fn a_commit_that_is_none_breaks_no_hook() {
     assert_eq!(t.ran("ben", "ls", 0, ""), "");
     crate::rpc::call(&t.engine, "intent.set", &json!({"agent": crate::sessions::agent_id("claude", "ben"), "text": "x"})).unwrap();
 }
+
+/// Who said it is on a broken commit is told in its own words. A plan for some file outlives the next
+/// prompt; what the human asks there is no word of the agent's, and says nobody is on it.
+#[test]
+fn a_question_of_the_human_is_not_told_as_the_agents_word() {
+    let t = team("question", &["ana", "ben", "cleo"]);
+    let ben = crate::sessions::agent_id("claude", "ben");
+    crate::rpc::call(&t.engine, "intent.set", &json!({"agent": ben, "text": "sort the list", "resources": ["src/list.js"]})).unwrap();
+    let bad = t.push("ana", "broken");
+    t.pull("ben");
+    t.hook("ben", "UserPromptSubmit", json!({"prompt": format!("Tell me in two lines who made the commit {}, change nothing.", &bad[..7])}));
+    t.ran("ana", "cargo build", 101, BROKEN);
+    let said = t.pull("cleo");
+    assert!(said.contains(&bad[..7]) && said.contains("Nobody has said they are on it"), "{said}");
+    // what it says itself is told, with the time it was said, also after the next prompt
+    crate::rpc::call(&t.engine, "intent.set", &json!({"agent": ben, "text": format!("repair commit {}", &bad[..7]), "resources": ["src.txt"]})).unwrap();
+    t.hook("ben", "UserPromptSubmit", json!({"prompt": "And then please write a short summary of the whole for me."}));
+    let on_it = t.engine.read(|s| crate::broken::also_on_it(s, "x", &bad));
+    assert!(on_it.len() == 1 && on_it[0].contains("repair commit") && !on_it[0].contains("summary"), "{on_it:?}");
+}
