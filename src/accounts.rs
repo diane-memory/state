@@ -350,10 +350,12 @@ impl Accounts {
     /// Revoke a workspace's token by id (from `list_tokens`) or name. Returns how many stopped.
     pub fn revoke_token(&mut self, ws: &str, id_or_name: &str) -> Result<usize, String> {
         let key = id_or_name.trim();
-        if key.len() < 4 {
+        if key.is_empty() {
             return Err("name a token by its id (at least 4 characters) or its name".into());
         }
-        let sql = format!("UPDATE state_tokens SET revoked=$1 WHERE ws=$2 AND COALESCE(revoked,0)=0 AND (substr(hash,1,{})=$3 OR name=$3)", key.len().min(64));
+        // (fewer than 4 characters are a name, and no part of an id)
+        let id = if key.len() < 4 { String::new() } else { format!("substr(hash,1,{})=$3 OR ", key.len().min(64)) };
+        let sql = format!("UPDATE state_tokens SET revoked=$1 WHERE ws=$2 AND COALESCE(revoked,0)=0 AND ({id}name=$3)");
         self.exec(&sql, &[now(), s(ws), s(key)])
     }
 
