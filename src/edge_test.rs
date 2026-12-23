@@ -838,3 +838,51 @@ fn a_damaged_outbox_keeps_what_can_be_read() {
     f.enqueue("a", None, step(400));
     until("the new step to be on disk", || count() == left as i64 + 1);
 }
+
+/// A damaged outbox for which no new file can be written (the disk is full): the steps in it are sent
+/// all the same, and are on disk again once that works.
+#[test]
+fn a_damaged_outbox_without_room_for_a_new_one_loses_nothing() {
+    let d = tmp("outbox-full");
+    let file = d.join("outbox.db");
+    let follower = || Follower::new("http://127.0.0.1:9", "t", "laptop");
+    let count = || rusqlite::Connection::open(&file).unwrap().query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap_or(-1);
+    let f = follower();
+    f.attach_store(&d).unwrap();
+    (0..400).for_each(|n| f.enqueue("a", None, step(n)));
+    until("the steps to be on disk", || count() == 400);
+    drop(f);
+    rusqlite::Connection::open(&file).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    let mut all = std::fs::read(&file).unwrap();
+    let page = all.chunks(4096).position(|p| p[0] == 13 && String::from_utf8_lossy(p).contains("\"a200\"")).unwrap();
+    all[page * 4096..(page + 1) * 4096].fill(0xff);
+    std::fs::write(&file, all).unwrap();
+    // (a folder where the new file would be)
+    std::fs::create_dir(d.join("outbox.db.new")).unwrap();
+    let f = follower();
+    assert!(f.attach_store(&d).is_err());
+    let left = f.queued();
+    assert!((300..400).contains(&left), "{left} of 400 wait to be sent");
+    assert!(f.problems().iter().any(|p| p.contains("cannot be written to disk")), "{:?}", f.problems());
+    f.enqueue("a", None, step(400));
+    std::fs::remove_dir(d.join("outbox.db.new")).unwrap();
+    until("the steps to be on disk again", || count() == left as i64 + 1);
+    let said = f.problems().join("\n");
+    assert!(said.contains("outbox.db.damaged-") && !said.contains("cannot be written"), "{said}");
+    assert_eq!(follower().attach_store(&d), Ok(left + 1));
+}
+
+/// A step this State cannot read (a newer one queued it) is not left behind without a word.
+#[test]
+fn a_step_that_waits_and_cannot_be_read_is_said() {
+    let d = tmp("outbox-newer");
+    let f = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    f.attach_store(&d).unwrap();
+    f.enqueue("a", None, step(1));
+    let db = rusqlite::Connection::open(d.join("outbox.db")).unwrap();
+    until("the step to be on disk", || db.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap() == 1);
+    db.execute("INSERT INTO outbox(seq, batch) VALUES(5, '{\"of\": \"another State\"}')", []).unwrap();
+    let f = Follower::new("http://127.0.0.1:9", "t", "laptop");
+    assert_eq!(f.attach_store(&d), Ok(1));
+    assert!(f.problems().iter().any(|p| p.starts_with("1 step ") && p.contains("cannot be read")), "{:?}", f.problems());
+}

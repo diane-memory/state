@@ -113,11 +113,12 @@ enum StoreOp {
 /// Group commit for the on-disk outbox: everything queued since the last write goes in one
 /// transaction (a burst of hooks costs one write). What the disk does not take (it is full) stays
 /// and is tried again; `unsaved` says why while it lasts.
-fn outbox_writer(mut db: rusqlite::Connection, rx: std::sync::mpsc::Receiver<StoreOp>, unsaved: Arc<Mutex<Option<String>>>) {
+/// Without `db` (it could not be opened) it is opened when that works.
+fn outbox_writer(dir: std::path::PathBuf, mut db: Option<rusqlite::Connection>, rx: std::sync::mpsc::Receiver<StoreOp>, unsaved: Arc<Mutex<Option<String>>>, problems: Arc<Mutex<Vec<String>>>) {
     // batch -> what is on disk of it once this is written (None: nothing)
     let mut due: BTreeMap<u64, Option<String>> = BTreeMap::new();
     loop {
-        let op = if due.is_empty() { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { rx.recv_timeout(Duration::from_secs(1)) };
+        let op = if due.is_empty() && db.is_some() { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { rx.recv_timeout(Duration::from_secs(1)) };
         if matches!(op, Err(RecvTimeoutError::Disconnected)) {
             return;
         }
@@ -127,7 +128,13 @@ fn outbox_writer(mut db: rusqlite::Connection, rx: std::sync::mpsc::Receiver<Sto
                 StoreOp::Del(seqs) => due.extend(seqs.into_iter().map(|s| (s, None))),
             }
         }
-        let said = write_outbox(&mut db, &due).err().map(|e| e.to_string());
+        if db.is_none() {
+            // (what is in it is in `due` too)
+            db = open_outbox(&dir, &mut problems.lock().unwrap()).0.ok();
+        }
+        // (why it cannot be opened was said)
+        let Some(db) = db.as_mut() else { continue };
+        let said = write_outbox(db, &due).err().map(|e| e.to_string());
         if said.is_none() {
             due.clear();
         }
@@ -152,39 +159,55 @@ fn write_outbox(db: &mut rusqlite::Connection, due: &BTreeMap<u64, Option<String
     tx.commit()
 }
 
-/// The outbox in `dir` and the batches in it, oldest first. From a damaged one the batches that can be
-/// read go into a new one, and `problems` says so.
-fn open_outbox(dir: &std::path::Path, problems: &mut Vec<String>) -> Result<(rusqlite::Connection, Vec<String>), String> {
+/// The outbox in `dir` and the batches in it, oldest first; those also when it cannot be written to.
+/// From a damaged one the batches that can be read go into a new one, and `problems` says so.
+fn open_outbox(dir: &std::path::Path, problems: &mut Vec<String>) -> (Result<rusqlite::Connection, String>, Vec<String>) {
+    const TABLE: &str = "CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY, batch TEXT NOT NULL);";
     let open = || -> rusqlite::Result<rusqlite::Connection> {
         let db = rusqlite::Connection::open(dir.join("outbox.db"))?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY, batch TEXT NOT NULL);")?;
+        db.execute_batch(&format!("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; {TABLE}"))?;
         Ok(db)
     };
+    if let Err(e) = crate::store::finish_replace(dir, "outbox.db") {
+        return (Err(e), vec![]);
+    }
     // (until something in it is damaged)
     let read = |db: &rusqlite::Connection, order: &str, left: &mut BTreeMap<i64, String>| -> rusqlite::Result<()> {
         let mut st = db.prepare(&format!("SELECT seq, batch FROM outbox ORDER BY seq {order}"))?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
-            // (text that is none any more: one batch, not the file)
-            if let (Ok(seq), Ok(batch)) = (r.get(0), r.get(1)) {
-                left.insert(seq, batch);
+            // (text that is none any more: one batch, not the file; whoever reads it says so)
+            if let Ok(seq) = r.get(0) {
+                left.insert(seq, r.get(1).unwrap_or_default());
             }
         }
         Ok(())
     };
     let mut left = BTreeMap::new();
     let why = match open().and_then(|db| read(&db, "ASC", &mut left).inspect_err(|_| drop(read(&db, "DESC", &mut left))).map(|_| db)) {
-        Ok(db) => return Ok((db, left.into_values().collect())),
+        Ok(db) => return (Ok(db), left.into_values().collect()),
         Err(e) => e.to_string(),
     };
     if !crate::store::damaged(&why) {
-        return Err(why);
+        return (Err(why), left.into_values().collect());
     }
-    let aside = crate::store::set_aside(dir, "outbox.db")?;
-    let mut db = open().map_err(|e| e.to_string())?;
-    write_outbox(&mut db, &left.iter().map(|(seq, j)| (*seq as u64, Some(j.clone()))).collect()).map_err(|e| e.to_string())?;
+    left.retain(|_, j| !j.is_empty());
+    // (the damaged one goes only when what was read is on disk again)
+    let copy = || -> rusqlite::Result<()> {
+        let mut db = rusqlite::Connection::open(crate::store::beside(dir, "outbox.db"))?;
+        db.execute_batch(TABLE)?;
+        write_outbox(&mut db, &left.iter().map(|(seq, j)| (*seq as u64, Some(j.clone()))).collect())
+    };
+    let replaced = copy().map_err(|e| e.to_string()).and_then(|_| crate::store::replace(dir, "outbox.db"));
+    let aside = match replaced {
+        Ok(aside) => aside,
+        Err(e) => {
+            crate::store::beside(dir, "outbox.db");
+            return (Err(format!("outbox.db is damaged, and a new one cannot be written: {e}")), left.into_values().collect());
+        }
+    };
     problems.push(format!("outbox.db, the steps that wait for the team's server, was damaged ({why}): {} could be read and will be sent, others may be missing in the team's log. The damaged file is kept as {aside} in {}", crate::replies::plural(left.len(), "step"), dir.display()));
-    Ok((db, left.into_values().collect()))
+    (open().map_err(|e| e.to_string()), left.into_values().collect())
 }
 
 /// The wait between two tries, longer each time.
@@ -215,7 +238,7 @@ pub struct Follower {
     /// why the outbox is not on disk now, if it isn't
     unsaved: Arc<Mutex<Option<String>>>,
     /// what was wrong with the outbox when this daemon opened it
-    problems: Mutex<Vec<String>>,
+    problems: Arc<Mutex<Vec<String>>>,
     cv: Condvar,
     next_seq: AtomicU64,
     pending_index: Mutex<Vec<IndexDelta>>,
@@ -435,13 +458,23 @@ impl Follower {
     /// Keep the outbox on disk under `dir`: load what an earlier run left unsent (it goes first),
     /// and from now on write every batch there until the cloud acknowledges it.
     pub fn attach_store(&self, dir: &std::path::Path) -> Result<usize, String> {
-        let opened = std::fs::create_dir_all(dir).map_err(|e| e.to_string()).and_then(|_| open_outbox(dir, &mut self.problems.lock().unwrap()));
-        let (db, left) = opened.inspect_err(|e| *self.unsaved.lock().unwrap() = Some(e.clone()))?;
-        let left: Vec<Batch> = left.iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
+        // (opening it says when there is no such folder)
+        let _ = std::fs::create_dir_all(dir);
+        let (db, found) = open_outbox(dir, &mut self.problems.lock().unwrap());
+        *self.unsaved.lock().unwrap() = db.as_ref().err().cloned();
+        let mut left: Vec<Batch> = found.iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
         let n = left.len();
+        if n < found.len() {
+            self.problems.lock().unwrap().push(format!("{} that waited for the team's server cannot be read by this State, so the team does not get them. They stay in outbox.db in {}: a State that can read them (a newer one, after a downgrade) sends them", crate::replies::plural(found.len() - n, "step"), dir.display()));
+        }
         if let Some(top) = left.iter().map(|b| b.seq).max() {
             // batch numbers are idempotency keys on the cloud: never reuse one
             self.next_seq.fetch_max(top + 1, Relaxed);
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<StoreOp>();
+        if db.is_err() {
+            // (there is no telling what of it is on disk)
+            left.iter().for_each(|b| drop(tx.send(StoreOp::Put(b.clone()))));
         }
         {
             let mut q = self.out.lock().unwrap();
@@ -449,12 +482,15 @@ impl Follower {
                 q.push_front(b);
             }
         }
-        let (tx, rx) = std::sync::mpsc::channel::<StoreOp>();
-        let unsaved = self.unsaved.clone();
-        std::thread::Builder::new().name("edge-outbox".into()).spawn(move || outbox_writer(db, rx, unsaved)).map_err(|e| e.to_string())?;
+        let (db, failed) = match db {
+            Ok(db) => (Some(db), None),
+            Err(e) => (None, Some(e)),
+        };
+        let (dir, unsaved, problems) = (dir.to_path_buf(), self.unsaved.clone(), self.problems.clone());
+        std::thread::Builder::new().name("edge-outbox".into()).spawn(move || outbox_writer(dir, db, rx, unsaved, problems)).map_err(|e| e.to_string())?;
         *self.store.lock().unwrap() = Some(tx);
         self.cv.notify_one();
-        Ok(n)
+        failed.map_or(Ok(n), Err)
     }
 
     /// Wait until the cloud has everything queued so far, `wait` at most: a call that follows on what
