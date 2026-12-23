@@ -1441,6 +1441,92 @@ fn the_humans_assistant_on_a_machine_with_an_agents_token_knows_what_happened() 
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Events fetched from before a copy of the state, that arrive when a newer copy is there already, do not
+/// lead up to it: whoever goes on in the log from there would miss what is in between, and not be told.
+#[test]
+fn a_hole_in_the_log_is_not_taken_for_the_whole() {
+    use crate::model::Event;
+    let e = Engine::open_edge(&tmp("hole"), "laptop").unwrap();
+    let event = |seq| Event { seq, ts: 1, v: 1, actor: "a".into(), idem: None, cause: None, body: step(1).remove(0) };
+    e.replace_state(crate::model::State { version: 100, ..Default::default() });
+    e.remember_older(&(50..=60).map(event).collect::<Vec<_>>());
+    assert_eq!(e.forgotten(), 100, "it has {:?}", e.history_after(40, 100).iter().map(|e| e.seq).collect::<Vec<_>>());
+    e.remember_older(&(90..=100).map(event).collect::<Vec<_>>());
+    assert_eq!(e.forgotten(), 89);
+}
+
+/// Profile: a server is started again, and ten machines with 20,000 files each come back at once.
+#[test]
+#[ignore]
+fn profile_ten_machines_come_back() {
+    use crate::analyze::FileInfo;
+    let c = cloud_in(&tmp("herd"));
+    let team = c.engine("team").unwrap();
+    const FILES: usize = 20_000;
+    let rel = |i: usize| format!("src/m{}/f{i}.ts", i % 200);
+    let file = |i: usize| FileInfo { hash: format!("h{i}"), contract: Some(format!("t2:{i}")), exports: [format!("const f{i}: number"), format!("function g{i}(a: string)")].into(), imports: [rel(i / 2), rel(i / 3), rel(i % 50)].into(), uses: [(rel(i / 2), [format!("f{}", i / 2)].into()), (rel(i % 50), [format!("f{}", i % 50)].into())].into(), ..Default::default() };
+    for m in 0..10 {
+        let (me, wt) = (format!("claude-{m}"), format!("m{m}:/shop"));
+        let mut bodies = vec![Body::AgentSeen { agent: me.clone(), kind: "claude".into(), name: me.clone(), session: format!("s{m}"), cwd: wt.clone(), repo: Some("shop~1".into()), worktree: Some(wt.clone()), branch: Some("main".into()) }];
+        for i in 0..400 {
+            let n = (i * 37 + m * 1000) % FILES;
+            bodies.push(Body::Touched { agent: me.clone(), resource: format!("file:shop~1/{}", rel(n)), action: if i % 4 == 0 { "write" } else { "read" }.into(), file: None, worktree: Some(wt.clone()), via: String::new() });
+        }
+        for i in 0..30 {
+            let n = i + m * 5;
+            bodies.push(Body::ContractChanged { agent: Some(me.clone()), resource: format!("file:shop~1/{}", rel(n)), contract: Some(format!("t2:new{n}")), worktree: Some(wt.clone()), removed: vec![format!("const f{n}: number")], added: vec![], exports: vec![format!("function g{n}(a: string)")] });
+        }
+        team.commit(&me, None, bodies).unwrap();
+    }
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worst = Arc::new(Mutex::new(Duration::ZERO));
+    let (t2, s2, w2) = (team.clone(), stop.clone(), worst.clone());
+    let probe = std::thread::spawn(move || {
+        while !s2.load(std::sync::atomic::Ordering::Relaxed) {
+            let t = Instant::now();
+            t2.commit("claude-0", None, vec![Body::AgentState { agent: "claude-0".into(), status: "idle".into() }]).unwrap();
+            let mut w = w2.lock().unwrap();
+            *w = t.elapsed().max(*w);
+            drop(w);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let t = Instant::now();
+    let sent: usize = std::thread::scope(|s| {
+        (0..10).map(|m| {
+            let (team, rel, file) = (&team, &rel, &file);
+            s.spawn(move || {
+                let (edge, wt) = (format!("m{m}"), format!("m{m}:/shop"));
+                let entries: Vec<Value> = (0..FILES).map(|i| json!([rel(i), format!("h{i}")])).collect();
+                let q = json!({"wt": wt, "repo": "shop~1", "branch": "main", "entries": entries});
+                let mut sent = q.to_string().len();
+                crate::intake::manifest(team, &edge, &q).unwrap();
+                for from in (0..FILES).step_by(500) {
+                    let files: Vec<Value> = (from..from + 500).map(|i| json!({"rel": rel(i), "info": file(i)})).collect();
+                    let q = json!({"wt": wt, "repo": "shop~1", "files": files});
+                    sent += q.to_string().len();
+                    crate::intake::files(team, &edge, &q).unwrap();
+                }
+                sent
+            })
+        }).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).sum()
+    });
+    let (took, slowest) = (t.elapsed(), std::mem::take(&mut *worst.lock().unwrap()));
+    let t = Instant::now();
+    let done = |m: usize| crate::intake::files(&team, &format!("m{m}"), &json!({"wt": format!("m{m}:/shop"), "repo": "shop~1", "files": [], "done": true})).unwrap();
+    std::thread::scope(|s| (0..10).for_each(|m| drop(s.spawn({ let done = &done; move || done(m) }))));
+    let told = t.elapsed();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let news = |t: &Engine| t.read(|s| s.notifications.values().filter(|n| n.kind == "contract_changed").count());
+    probe.join().unwrap();
+    eprintln!("index: {took:?} for {} MB, slowest step of others meanwhile {slowest:?}; what was missed: {told:?}, {:?}; {} news", sent / 1_000_000, worst.lock().unwrap(), news(&team));
+    // and the next start tells nobody the same again
+    let v = team.version();
+    team.index.write().unwrap().scanned.clear();
+    (0..10).for_each(|m| drop(done(m)));
+    assert_eq!(team.version(), v);
+}
+
 /// Hooks that go straight to a server name a folder it cannot see. Its name says nothing for sure: `app`
 /// is a folder of the shop here, and a project of its own there.
 #[test]

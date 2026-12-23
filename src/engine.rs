@@ -725,11 +725,13 @@ impl Engine {
     }
 
     /// Edge: events from before those in memory, the oldest first. A copy of the state comes without.
+    /// Only those that lead up to it: a new copy may have been taken since they were asked for, and what
+    /// is missing in between would be missed by nobody.
     pub fn remember_older(&self, events: &[Event]) {
         let mut g = self.inner.lock().unwrap();
         for ev in events.iter().rev() {
             let first = g.recent.front().map_or(g.state.version + 1, |e| e.seq);
-            if ev.seq < first && g.recent.len() < RECENT_MAX {
+            if ev.seq + 1 == first && g.recent.len() < RECENT_MAX {
                 g.recent.push_front(Arc::new(ev.clone()));
             }
         }
