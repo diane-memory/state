@@ -969,3 +969,25 @@ fn the_humans_assistant_still_hears_after_the_server_was_started_again() {
     let missed: Vec<&str> = ["which rate?", "which bank?", "which day?"].into_iter().filter(|t| !heard.contains(t)).collect();
     assert!(missed.is_empty(), "ana asked the human, and the assistant never heard: {missed:?}");
 }
+
+/// Agents name files by their full path as often as from the repository. On a connected machine that is
+/// the same file, too: the lock keeps others out, and what the agent plans is known.
+#[test]
+fn a_path_in_full_is_the_same_file_on_a_connected_machine() {
+    let (url, c) = cloud("in-full");
+    let (e, _) = edge(&url, &c, "laptop");
+    let local = Engine::open(&tmp("in-full-local")).unwrap();
+    let shop = repo(tmp("in-full-shop"));
+    for (e, where_) in [(&local, "on one machine"), (&e, "on a connected machine")] {
+        for who in ["ana", "ben"] {
+            hook_of(e, who, &shop, "UserPromptSubmit", json!({"prompt": "add a column"}));
+        }
+        until("both sessions", || e.read(|s| s.agents.len() == 2));
+        let ana = crate::sessions::agent_id("claude", "ana");
+        let said = crate::rpc::call(e, "claim.acquire", &json!({"agent": ana, "resources": [format!("{shop}/migrations/1.sql")]})).unwrap();
+        assert_eq!(said["granted"], json!(true));
+        until("the lock", || e.read(|s| !s.claims.is_empty()));
+        let out = hook_of(e, "ben", &shop, "PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{shop}/migrations/1.sql")}}));
+        assert!(out.contains("is locked by"), "{where_} ben may write what ana holds: {out:?}; she holds {:?}", e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>()));
+    }
+}
