@@ -313,11 +313,27 @@ fn copy_whole(dir: &Path) -> Res<()> {
     let to = SqliteLog::open_file(&new).map_err(e)?;
     old.conn.execute("ATTACH ?1 AS new", [new.to_string_lossy()]).map_err(e)?;
     let number = |sql: &str| old.conn.query_row(sql, [], |r| r.get::<_, Option<i64>>(0)).ok().flatten();
-    // where the log ended, from whatever still knows it; an event takes some room, so a number beyond
-    // what fits into the file is damage too (an edge's copy has snapshots only)
-    let ends = ["SELECT COALESCE(MAX(seq),0) FROM events", "SELECT COALESCE(MAX(seq),0) FROM (SELECT seq FROM events INDEXED BY events_kind)", "SELECT MAX(seq) FROM snapshots"];
+    // where the log ended, from whatever still knows it, or how far it can be read; an event takes some
+    // room, so a number beyond what fits into the file is damage too (an edge's copy has snapshots only)
+    let ends = ["SELECT COALESCE(MAX(seq),0) FROM events", "SELECT COALESCE(MAX(seq),0) FROM (SELECT seq FROM events INDEXED BY events_kind)"];
     let room: u64 = ["state.db", "state.db-wal"].iter().filter_map(|f| std::fs::metadata(dir.join(f)).ok()).map(|m| m.len() / 20).sum();
-    let last = ends.iter().filter_map(|sql| number(sql)).find(|n| *n as u64 <= room).ok_or(NO_END)?;
+    let room = room as i64;
+    let from = |a: i64| number(&format!("SELECT seq FROM events WHERE seq>={a} ORDER BY seq LIMIT 1")).filter(|n| *n <= room);
+    let readable = || {
+        // (looked for from many places: there may be more than one hole)
+        let step = room / 4096 + 1;
+        let (mut end, mut beyond) = ((0..4096).filter_map(|n| from(n * step + 1)).max()?, room + 1);
+        while beyond - end > 1 {
+            let middle = end + (beyond - end) / 2;
+            match from(middle) {
+                Some(n) => end = n,
+                None => beyond = middle,
+            }
+        }
+        Some(end)
+    };
+    let known = || readable().max(number("SELECT MAX(seq) FROM snapshots").filter(|n| *n <= room));
+    let last = ends.iter().filter_map(|sql| number(sql)).find(|n| *n <= room).or_else(known).ok_or(NO_END)?;
     let copy = |table: &str, a: i64, b: i64| old.conn.execute(&format!("INSERT OR IGNORE INTO new.{table} SELECT * FROM main.{table} WHERE seq BETWEEN ?1 AND ?2"), [a, b]);
     // a range with something damaged in it is halved until that stands alone
     let mut ranges: Vec<(i64, i64)> = (0..=last / 10_000).map(|n| (n * 10_000 + 1, (n + 1) * 10_000)).collect();

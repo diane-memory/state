@@ -615,13 +615,40 @@ fn a_log_cut_off_keeps_what_is_there() {
     for f in ["state.db-wal", "state.db-shm", "state.db"] {
         let _ = std::fs::remove_file(d.0.join(f));
     }
-    std::fs::write(&file, &all[..all.len() - 3 * 4096]).unwrap();
+    for pages in [1, 3, 6] {
+        let d = Dir::new(&format!("cut-{pages}"));
+        std::fs::write(d.0.join("state.db"), &all[..all.len() - pages * 4096]).unwrap();
+        let e = Engine::open(&d.0).map_err(|e| e.to_string());
+        assert_eq!(e.as_ref().err(), None, "State does not start without the last {pages} pages");
+        let e = e.unwrap();
+        let left = e.read(|s| s.tasks.len());
+        assert!(left > 200 && e.version() <= last, "{left} of 300 tasks are left without the last {pages} pages");
+        assert!(e.problems().iter().any(|p| p.contains("state.db was damaged")), "{:?}", e.problems());
+    }
+}
+
+/// Nothing in the file says any more how many events there were (the last page of them is gone, and what
+/// else lists them): what can be read is kept all the same.
+#[test]
+fn a_damaged_log_that_does_not_say_its_end_is_read_as_far_as_it_goes() {
+    let d = Dir::new("no-end");
+    let e = d.engine();
+    (0..300).for_each(|n| drop(crate::rpc::call(&e, "task.create", &serde_json::json!({"title": format!("task {n}."), "detail": "x".repeat(150), "by": "human"})).unwrap()));
+    drop(e);
+    let file = d.0.join("state.db");
+    rusqlite::Connection::open(&file).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    let mut all = std::fs::read(&file).unwrap();
+    for p in all.chunks_mut(4096).skip(1).filter(|p| p[0] == 13 && holds(p, "task 299.") || p[0] == 10 && holds(p, "task_created")) {
+        p.fill(0xff);
+    }
+    for f in ["state.db-wal", "state.db-shm", "state.db"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
+    std::fs::write(&file, all).unwrap();
     let e = Engine::open(&d.0).map_err(|e| e.to_string());
     assert_eq!(e.as_ref().err(), None, "State does not start");
-    let e = e.unwrap();
-    let left = e.read(|s| s.tasks.len());
-    assert!(left > 250 && e.version() <= last, "{left} of 300 tasks are left");
-    assert!(left == 300 || !e.problems().is_empty());
+    let left = e.unwrap().read(|s| s.tasks.len());
+    assert!(left > 250, "{left} of 300 tasks are left");
 }
 
 /// A copy of what is whole that was cut short (State was killed over it) is not taken for the log when
