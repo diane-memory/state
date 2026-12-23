@@ -681,8 +681,11 @@ function inlineBox() {
   return `<div class="inline-input"><input id="inline-input" placeholder="${esc(openInput.placeholder)}" value="${esc(openInput.value || "")}" autocomplete="off"><button class="btn primary" data-inline-go>${esc(openInput.label)}</button><button class="btn" data-inline-cancel>Cancel</button></div>${openInput.hint ? `<div class="faint small" style="margin-top:4px">${esc(openInput.hint)}</div>` : ""}`;
 }
 const WAKE_HINT = "This starts the agent again with your message: it resumes its own session if it can, otherwise a new session takes over in its worktree. It spends tokens.";
+// an agent that is woken with the human's answer has it: what it asked needs them no longer
+const answered = item => { const a = ((item || {}).actions || []).find(x => x.method === "conflict.resolve" && /^q\d+$/.test(x.params.id)); return a ? rpc(a.method, Object.assign({by: "human", agent: "human"}, a.params)) : null; };
 function wakeAsk(item, agent, text) {
-  ask(item, "What should it do?", "Wake it", t => doAct("agent.wake", {id: agent, text: t}, "Waking it up…"), false, text || "Continue where you left off.", WAKE_HINT);
+  const asked = queueItem(item);
+  ask(item, "What should it do?", "Wake it", async t => { if (await doAct("agent.wake", {id: agent, text: t}, "Waking it up…")) await answered(asked); }, false, text || "Continue where you left off.", WAKE_HINT);
 }
 
 // a thread = an event and everything that followed from it
@@ -1377,7 +1380,7 @@ function bindLinks(root) {
   root.querySelectorAll("[data-agent-name]").forEach(el => el.onclick = () => { const a = S.agents.find(x => who(x.id) === el.dataset.agentName); if (a) go("agent", a.id); });
 }
 async function doAct(method, params, done) {
-  try { await rpc(method, Object.assign({by: "human"}, params)); toast(done || "Done"); openInput = null; schedule(); } catch {}
+  try { await rpc(method, Object.assign({by: "human"}, params)); toast(done || "Done"); openInput = null; schedule(); return true; } catch { return false; }
 }
 function ask(item, placeholder, label, run, allowEmpty, value, hint) { openInput = {item, placeholder, label, run, allowEmpty, value, hint}; render(); }
 function bind(root) {
@@ -1623,7 +1626,7 @@ function webmcpTools() {
        if (a.method === "ui.open") { await navigate("#" + a.params.page + (a.params.arg ? "/" + encodeURIComponent(a.params.arg) : "")); said(a.label); return textOut("Opened."); }
        const params = Object.assign({by: "human", agent: "human"}, a.params);
        if (a.method === "note.send") params.text = text || params.text; if (a.method === "conflict.resolve") params.note = text || "handled via the human's assistant"; if (a.method === "agent.wake" && text) params.text = text;
-       const r = await rpc(a.method, params); said(`${a.label} — ${it.title}`); schedule(); return textOut(`Done: ${a.label} on "${it.title}". ${r && r.text ? r.text : ""}`); }},
+       const r = await rpc(a.method, params); if (a.method === "agent.wake") await answered(it); said(`${a.label} — ${it.title}`); schedule(); return textOut(`Done: ${a.label} on "${it.title}". ${r && r.text ? r.text : ""}`); }},
     {name: "message_agent", title: "Message agents", annotations: ACTS,
      description: "Send the human's message to one agent or to everyone; it sees it on its next step (or immediately if it runs with channels). Only when the human asked.",
      inputSchema: {type: "object", properties: {agent: {type: "string", description: "agent, or omit for everyone"}, text: {type: "string"}}, required: ["text"]},

@@ -66,6 +66,14 @@ const SCENES = {
     await call(get, "decision.record", {agent: "human", title: "Another"}); d.sources[0].onmessage(); await until(() => banner() !== at);
     return {banner: at, then: banner()};
   },
+  // an agent asked something and ended: the human wakes it with the answer, from the item
+  async answer(get) {
+    const d = open(get); await until(() => d.run("S"));
+    const item = () => d.run(`(S.attention.find(a => a.kind === "Message to you") || {}).id`), before = item();
+    d.run(`wakeAsk(${JSON.stringify(before)}, S.attention.find(a => a.id === ${JSON.stringify(before)}).agents[0], "In cents")`);
+    await d.run(`openInput.run("In cents")`); await d.run("load()");
+    return {before, after: item() || null, toast: d.el("toast").textContent};
+  },
   // who paused it, and commits on main that nobody pushed
   async words(get) {
     const d = open(get); await until(() => d.run("S"));

@@ -148,3 +148,14 @@ fn the_page_says_who_paused_and_what_is_not_pushed() {
     assert!(page["card"].as_str().unwrap().contains("Paused by the supervisor") && page["remote"] == "↑3 to push", "paused by the supervisor; main has 3 commits nobody pushed: {page}");
     assert_eq!(page["people"], json!([["you", "you", "you", "you"], ["you", "claude · shop", "you", "bo"]]));
 }
+
+/// "Wake it with your answer" is an answer: the question does not go on waiting for one.
+#[test]
+fn a_question_answered_by_waking_the_agent_is_answered() {
+    let d = Daemon::new("answer");
+    let blog = d.rpc("agents.list", json!({})).as_array().unwrap().iter().find(|a| a["kind"] == "claude").unwrap()["id"].clone();
+    d.rpc("note.send", json!({"agent": blog, "to": "human", "text": "cents or decimals?"}));
+    d.hook("claude", "s-blog", "blog", json!({"hook_event_name": "SessionEnd"}));
+    let Some(page) = d.page("answer") else { return };
+    assert!(page["before"].as_str().is_some_and(|id| id.starts_with("asks:q")) && page["after"].is_null(), "{page}");
+}
