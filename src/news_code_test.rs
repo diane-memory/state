@@ -178,3 +178,18 @@ fn an_import_that_leads_to_another_file_now_is_followed() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// To whoever imports the package it is where it was.
+#[test]
+fn a_function_that_moved_inside_its_go_package_is_no_break() {
+    let (load, other, rest) = ("func Load(id string) string { return id }\n", "package store\n\nfunc Other() {}\n", "package store\n\nfunc Rest() {}\n");
+    let main = "package main\n\nimport \"example.com/shop/store\"\n\nfunc main() { println(store.Load(\"1\")) }\n";
+    let f = project("go-moved", &[("go.mod", "module example.com/shop\n"), ("store/a.go", &format!("{rest}\n{load}")), ("store/b.go", other), ("main.go", main)]);
+    write(&f, "user", &f.a, "main.go", &format!("{main}\n"));
+    write(&f, "author", &f.a, "store/b.go", &format!("{other}\n{load}"));
+    write(&f, "author", &f.a, "store/a.go", rest);
+    let told = asked(&f, "user");
+    write(&f, "user", &f.a, "main.go", &format!("{main}\n// on\n"));
+    let open = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency").count());
+    assert!(told.is_empty() && open == 0, "{open} open: {told:?}");
+}
