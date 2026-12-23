@@ -86,3 +86,84 @@ fn a_machine_that_starts_without_the_server_keeps_the_teams_freezes() {
     let _daemon = serve(&home, port, &["serve"]);
     assert!(hook("PreToolUse").contains("release day"), "the freeze is gone after a restart without the server");
 }
+
+/// A cloud with the workspace "team", and one machine of it with a session at work.
+struct Team {
+    cloud: PathBuf,
+    cport: u16,
+    admin: String,
+    home: PathBuf,
+    port: u16,
+    shop: PathBuf,
+    server: Option<Run>,
+    daemon: Option<Run>,
+}
+
+impl Team {
+    fn new(name: &str) -> Team {
+        let ((cloud, cport), (home, port)) = (folder(&format!("{name}-cloud")), folder(&format!("{name}-laptop")));
+        let said = |args: &[&str]| String::from_utf8(state(&cloud, cport, args).output().unwrap().stdout).unwrap();
+        let admin = said(&["cloud", "init", "team"]).lines().find_map(|l| l.strip_prefix("admin")).unwrap().trim().to_string();
+        let token = said(&["cloud", "token", "team", "laptop", "operator"]).trim().to_string();
+        let server = serve(&cloud, cport, &["serve", "--cloud"]);
+        let shop = home.join("shop");
+        std::fs::create_dir_all(&shop).unwrap();
+        std::fs::write(shop.join("price.ts"), "export const price = 1;\n").unwrap();
+        for a in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]] {
+            assert!(Command::new("git").arg("-C").arg(&shop).args(a).status().unwrap().success());
+        }
+        assert!(state(&shop, port, &["join", &format!("http://127.0.0.1:{cport}/w/team#token={token}")]).env("STATE_DIR", home.join(".state")).output().unwrap().status.success());
+        let daemon = serve(&home, port, &["serve"]);
+        let t = Team { cloud, cport, admin, home, port, shop, server: Some(server), daemon: Some(daemon) };
+        t.hook("s1", "UserPromptSubmit");
+        until("the team to know the session", || t.log().contains("\"intention\""));
+        t
+    }
+
+    fn hook(&self, session: &str, event: &str) -> String {
+        post(&format!("http://127.0.0.1:{}/v1/hook/claude", self.port), "", json!({"hook_event_name": event, "session_id": session, "cwd": self.shop, "prompt": "raise the price", "tool_name": "Write", "tool_input": {"file_path": self.shop.join("price.ts")}, "tool_response": {"success": true}}))
+    }
+
+    fn ask(&self, method: &str, params: Value) -> Value {
+        serde_json::from_str(&post(&format!("http://127.0.0.1:{}/w/team/v1/rpc", self.cport), &self.admin, json!({"method": method, "params": params}))).unwrap()
+    }
+
+    fn log(&self) -> String {
+        self.ask("log.after", json!({"since": 0, "limit": 9999}))["result"]["events"].to_string()
+    }
+
+    fn stop_server(&mut self) {
+        self.server.take().unwrap().stop();
+    }
+
+    fn start_server(&mut self) {
+        self.server = Some(serve(&self.cloud, self.cport, &["serve", "--cloud"]));
+    }
+
+    /// `docs/self-host.md`, Backups: "Copy the directory with the server stopped".
+    fn copy(&self, from: &str, to: &str) {
+        let _ = std::fs::remove_dir_all(self.cloud.join(to));
+        assert!(Command::new("cp").arg("-a").arg(self.cloud.join(from)).arg(self.cloud.join(to)).status().unwrap().success());
+    }
+}
+
+/// The copy of the team's state on a machine can be made again from the server: a damaged one does not
+/// take the machine out of the team.
+#[test]
+fn a_damaged_copy_does_not_take_the_machine_out_of_the_team() {
+    let mut t = Team::new("copy");
+    t.daemon.take().unwrap().stop();
+    let edge = std::fs::read_dir(t.home.join(".state/edge")).unwrap().next().unwrap().unwrap().path();
+    for f in ["state.db-wal", "state.db-shm"] {
+        let _ = std::fs::remove_file(edge.join(f));
+    }
+    std::fs::write(edge.join("state.db"), "not a database ".repeat(400)).unwrap();
+    t.daemon = Some(serve(&t.home, t.port, &["serve"]));
+    t.hook("s2", "UserPromptSubmit");
+    let told = Instant::now();
+    while !t.log().contains("\"s2\"") {
+        let status = String::from_utf8(state(&t.shop, t.port, &["status"]).env("STATE_DIR", t.home.join(".state")).output().unwrap().stdout).unwrap();
+        assert!(told.elapsed() < Duration::from_secs(10), "the team does not see the session, and `state status` says:\n{status}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
