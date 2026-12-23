@@ -41,6 +41,7 @@ pub fn local(cfg: hub::Config) {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
     let spaces: Vec<hub::Space> = cfg.workspaces.iter().filter_map(|(u, c)| open_space(u, c, rt.handle())).collect();
     let hub = Arc::new(hub::Hub { local: engine, spaces, cfg, saved: hub::Config::load_checked().unwrap_or_default().mark(), sessions: Default::default(), operator_key: localauth::load_or_create(&dir) });
+    hub.introduce();
     rt.block_on(async move {
         start_background(&hub);
         let listener = listen(&addr).await;

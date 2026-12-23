@@ -17,6 +17,12 @@ fn speaks_for(engine: &Engine, prefix: &str, fresh: &HashSet<String>, agent: &st
     fresh.contains(agent) || engine.read(|s| s.agents.get(agent).map(|a| crate::push::on(prefix, &a.cwd)).unwrap_or(false))
 }
 
+/// Whether somebody of this machine works in a project, or a worktree of its is there: only then may
+/// the machine say that the project has another id now.
+fn works_in(engine: &Engine, prefix: &str, repo: &str) -> bool {
+    engine.read(|s| s.worktrees.values().any(|w| w.repo == repo && crate::push::on(prefix, &w.path)) || s.agents.values().any(|a| a.repo.as_deref() == Some(repo) && crate::push::on(prefix, &a.cwd)))
+}
+
 /// May the edge push `b`? This gathers what State knows about the event (where its agent works,
 /// whose claim it renews, whose conflict it checks) and asks `push::admits`, the proved rule. An
 /// agent an admitted `agent_seen` introduces counts as this machine's for the rest of the push.
@@ -110,8 +116,15 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
         }
         take_index(engine, index.into_iter().filter(|d| crate::push::on(&prefix, &d.wt)).collect(), &mut need_index);
         let sent = bodies.len();
-        let bodies: Vec<Body> = bodies.into_iter().filter_map(|mut x| (proper(&mut x) && admitted(engine, &prefix, &mut fresh, &x)).then_some(x)).collect();
+        let mut bodies: Vec<Body> = bodies.into_iter().filter_map(|mut x| (proper(&mut x) && admitted(engine, &prefix, &mut fresh, &x)).then_some(x)).collect();
         refused += sent - bodies.len();
+        for body in &mut bodies {
+            if let Body::WorktreeState { wt } = body {
+                if !wt.was.is_empty() && !works_in(engine, &prefix, &wt.was) {
+                    wt.was.clear();
+                }
+            }
+        }
         let mut gone: Vec<String> = Vec::new();
         for body in &bodies {
             match body {

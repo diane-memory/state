@@ -144,6 +144,9 @@ pub struct Live {
     pub warned: HashMap<String, Ms>,
     /// claim id -> when this machine last asked to renew it (an edge's replica lags its own asks)
     pub renewed: HashMap<String, Ms>,
+    /// worktree -> the id its project had, the one it has now, and when this machine last said so to a
+    /// cloud that has not answered yet (`Engine::place`)
+    pub moving: HashMap<String, (String, String, Ms)>,
     /// agent -> (hash of the task list it was last shown, when)
     pub listed: HashMap<String, (u64, Ms)>,
     /// agent -> what it was shown of the notes and decisions (knowledge.rs)
@@ -240,6 +243,9 @@ fn idems(recent: &VecDeque<Arc<Event>>) -> HashSet<String> {
     recent.iter().filter_map(|e| e.idem.clone()).collect()
 }
 
+/// The engine that keeps a repository, or None when it is the one asked.
+pub type Keeper = Box<dyn Fn(&crate::git::GitInfo) -> Option<Arc<Engine>> + Send + Sync>;
+
 pub struct Engine {
     pub inner: Mutex<Inner>,
     /// the state as `survey` reads it, and when it last did
@@ -284,6 +290,8 @@ pub struct Engine {
     /// edge mode: this machine's name (prefixes its worktree ids) and the link to the cloud
     pub edge: Option<String>,
     pub follower: Mutex<Option<Arc<crate::edge::Follower>>>,
+    /// on a machine in several workspaces: who keeps a repository, when it is not this engine (`hub.rs`)
+    pub keeper: std::sync::OnceLock<Keeper>,
     /// what to add to this machine's clock to get the cloud's (0 where State is not shared)
     pub clock: AtomicI64,
 }
@@ -407,6 +415,7 @@ impl Engine {
             persister,
             edge,
             follower: Mutex::new(None),
+            keeper: Default::default(),
             clock: Default::default(),
         });
         let traces = TraceDb::open(dir)?;
@@ -559,7 +568,21 @@ impl Engine {
                 Self::undo(&mut g);
             }
         }
+        drop((g, idx));
+        self.follow_names(done.iter().flatten().map(|e| &e.body));
         done.map(|events| Committed { events, duplicate: false })
+    }
+
+    /// Projects that got another id (`Worktree::was`): what is kept beside the state goes by it, too.
+    fn follow_names<'a>(&self, bodies: impl Iterator<Item = &'a Body>) {
+        for body in bodies {
+            let Body::WorktreeState { wt: Worktree { was, repo, .. } } = body else { continue };
+            if !was.is_empty() {
+                self.index.write().unwrap().rename(was, repo);
+                self.git_cache.lock().unwrap().retain(|_, (_, i)| i.as_ref().is_none_or(|i| i.repo != *was));
+                self.remote_git.lock().unwrap().values_mut().filter(|i| i.repo == *was).for_each(|i| i.repo = repo.clone());
+            }
+        }
     }
 
     /// Take back a step that memory holds and the log does not: the state is rebuilt from the
@@ -757,6 +780,7 @@ impl Engine {
         if events.is_empty() {
             return;
         }
+        let renamed: Vec<Body> = events.iter().map(|e| &e.body).filter(|b| matches!(b, Body::WorktreeState { wt } if !wt.was.is_empty())).cloned().collect();
         let version = {
             let mut g = self.inner.lock().unwrap();
             for ev in events {
@@ -771,6 +795,7 @@ impl Engine {
             }
             g.state.version
         };
+        self.follow_names(renamed.iter());
         let _ = self.bus.send(json!({"v": version, "kinds": ["remote"]}).to_string());
     }
 

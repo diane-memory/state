@@ -942,3 +942,90 @@ fn a_freeze_on_a_connected_machine_is_of_the_folder_the_human_stands_in() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A project gets its remote on one machine: the freeze set before holds there at every moment, and on the machine where
+/// it is cloned from that remote.
+#[test]
+fn a_project_with_a_new_remote_is_the_same_on_every_machine() {
+    let (url, c) = cloud("remote");
+    let ((a, fa), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "devbox"));
+    let (here, there) = (repo(tmp("remote-a")), repo(tmp("remote-b")));
+    let remote = |at: &str| assert!(std::process::Command::new("git").arg("-C").arg(at).args(["remote", "add", "origin", "git@github.com:acme/shop.git"]).status().unwrap().success());
+    hook(&a, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    let was = a.git_info(&here).unwrap().repo;
+    until("the session to be known", || a.read(|s| !s.agents.is_empty()));
+    fa.decide("lock.freeze", json!({"resources": [format!("file:{was}/price.ts")], "reason": "release day", "kind": "human"})).unwrap();
+    until("the freeze to arrive", || a.read(|s| !s.claims.is_empty()));
+    let write = |e: &Arc<Engine>, at: &str| hook_of(e, "s2", at, "PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{at}/price.ts")}})).contains("is frozen");
+    assert!(write(&a, &here));
+    [&here, &there].into_iter().for_each(|at| remote(at));
+    a.git_cache.lock().unwrap().clear();
+    assert!(write(&a, &here), "before the team knows");
+    until("the team to know", || !a.read(|s| s.renamed.is_empty()) && !b.read(|s| s.renamed.is_empty()));
+    let now = a.git_info(&here).unwrap().repo;
+    assert!(now != was && now.starts_with("shop~") && write(&a, &here) && write(&b, &there), "{was} {now}");
+}
+
+/// The same with a scan at work, which reports the folder while the server has not answered yet: its row does not go back
+/// to the old name, and there is no step at which the freeze does not hold.
+#[test]
+fn a_scan_does_not_take_the_new_name_back() {
+    let (url, c) = cloud("remote-scan");
+    let (a, fa) = edge(&url, &c, "laptop");
+    let here = repo(tmp("remote-scan-a"));
+    let mut scan = crate::scan::TestScanner::new();
+    hook(&a, &here, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    scan.scan(&a, &here);
+    let was = a.git_info(&here).unwrap().repo;
+    until("the folder to be known", || a.read(|s| !s.worktrees.is_empty()));
+    fa.decide("lock.freeze", json!({"resources": [format!("file:{was}/price.ts")], "reason": "release day", "kind": "human"})).unwrap();
+    until("the freeze to arrive", || a.read(|s| !s.claims.is_empty()));
+    assert!(std::process::Command::new("git").arg("-C").arg(&here).args(["remote", "add", "origin", "git@github.com:acme/shop.git"]).status().unwrap().success());
+    a.git_cache.lock().unwrap().clear();
+    let write = || hook_of(&a, "s2", &here, "PreToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": format!("{here}/price.ts")}})).contains("is frozen");
+    let mut free = 0;
+    for _ in 0..40 {
+        scan.scan(&a, &here);
+        free += !write() as usize;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fa.settle(Duration::from_secs(5));
+    let now = a.git_info(&here).unwrap().repo;
+    until("the server to know", || a.read(|s| s.renamed.get(&was) == Some(&now)));
+    let events = a.read(|s| s.version);
+    assert_eq!((free, a.read(|s| s.worktrees.values().map(|w| w.repo.clone()).collect::<Vec<_>>())), (0, vec![now]));
+    assert!(events < 60, "{events} events");
+}
+
+/// "A work workspace never sees a side project by accident" (docs/connect.md): a session of the team's repository looks
+/// something up in a private one, tests there, and gets its next prompt there.
+#[test]
+fn a_private_repository_a_session_visits_stays_private() {
+    let (url, c) = cloud("private");
+    let (e, f) = edge(&url, &c, "laptop");
+    let (team, private) = (repo(tmp("private-team")), repo(tmp("private-own")));
+    let (own, local) = (private.clone(), Engine::open(&tmp("private-local")).unwrap());
+    let _ = e.keeper.set(Box::new(move |i| (i.root == own).then(|| local.clone())));
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(256);
+    *e.scan_tx.lock().unwrap() = Some(tx);
+    rt.spawn(crate::watch::run(e.clone(), rx));
+    hook(&e, &team, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    until("the team's repository", || e.read(|s| s.worktrees.len() == 1));
+    let bash = |cwd: &str, command: String| {
+        for event in ["PreToolUse", "PostToolUse"] {
+            hook(&e, cwd, event, json!({"tool_name": "Bash", "tool_use_id": command, "tool_input": {"command": command}, "tool_response": {"stdout": "ok"}}));
+        }
+    };
+    bash(&team, format!("cd {private} && ls"));
+    bash(&team, format!("git -C {private} log -1"));
+    bash(&team, format!("cd {private} && npm test"));
+    hook(&e, &private, "UserPromptSubmit", json!({"prompt": "and here?"}));
+    bash(&private, "ls".into());
+    std::thread::sleep(Duration::from_secs(4));
+    f.settle(Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(500));
+    let known = e.read(|s| serde_json::to_string(s).unwrap());
+    rt.shutdown_background();
+    assert!(known.contains(&team) && !known.contains(&private), "the team knows of {private}: {known}");
+}

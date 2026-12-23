@@ -61,11 +61,16 @@ fn an_edit_in_another_worktree_is_its_authors() {
 }
 
 /// docs/architecture.md: refused are the shell commands whose writes are visible in the command: `mv`,
-/// `cp`, `rm` … and git commands that rewrite files. A command on the folder is one on what is in it.
+/// `cp`, `rm` … and git commands that rewrite files. A command on the folder is one on what is in it. (Git
+/// puts back what is not committed; of a folder without such changes it changes nothing.)
 #[test]
 fn a_command_on_a_folder_is_one_on_the_frozen_file_in_it() {
     let f = fixture("freeze-folder");
     call(&f, "lock.freeze", json!({"by": "human", "resources": ["server/auth.ts", "web/*"], "reason": "audit"}));
+    for file in ["server/auth.ts", "web/src/main.tsx"] {
+        std::fs::write(Path::new(&f.u).join(file), "export const changed = 1;\n").unwrap();
+    }
+    crate::scan::TestScanner::new().scan(&f.engine, &f.u);
     let sh = |command: &str| refused(&f, "s-codex", &f.u, "Bash", json!({"command": command}));
     assert!(sh("rm server/auth.ts") && sh("git checkout a -- server/auth.ts") && sh("rm -rf web/src"));
     let through: Vec<&str> = [

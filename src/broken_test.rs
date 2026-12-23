@@ -518,3 +518,23 @@ fn a_question_of_the_human_is_not_told_as_the_agents_word() {
     let on_it = t.engine.read(|s| crate::broken::also_on_it(s, "x", &bad));
     assert!(on_it.len() == 1 && on_it[0].contains("repair commit") && !on_it[0].contains("summary"), "{on_it:?}");
 }
+
+/// A new worktree or clone has no `node_modules` and no virtual environment: what fails for that is the machine's own trouble.
+#[test]
+fn a_copy_without_its_packages_breaks_no_commit() {
+    let t = team("packages", &["ana", "ben"]);
+    std::fs::write(t.tmp.join("ana/.gitignore"), "node_modules\n.venv\n").unwrap();
+    std::fs::write(t.tmp.join("ana/package.json"), r#"{"dependencies": {"express": "4"}}"#).unwrap();
+    t.push("ana", "one");
+    t.git("ben", &["pull", "-q"]);
+    let told: Vec<String> = [("npm test", "Error: Cannot find module 'express'\nRequire stack:\n- src/app.js"), ("pytest", "E   ModuleNotFoundError: No module named 'fastapi'")].into_iter().map(|(cmd, out)| {
+        t.ran("ana", cmd, 1, out);
+        t.ran("ben", "ls", 0, "")
+    }).filter(|s| !s.is_empty()).collect();
+    assert!(told.is_empty(), "{told:#?}");
+    // the packages are there, and the commit takes one that the project does not ask for
+    std::fs::create_dir_all(t.tmp.join("ana/node_modules/express")).unwrap();
+    t.ran("ana", "npm test", 1, "Error: Cannot find module 'zod'\nRequire stack:\n- src/app.js");
+    let said = t.ran("ben", "ls", 0, "");
+    assert!(said.contains("Cannot find module 'zod'"), "{said}");
+}

@@ -576,6 +576,9 @@
     },
     "gone": {
      "type": "boolean"
+    },
+    "was": {
+     "type": "string"
     }
    },
    "required": [

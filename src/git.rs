@@ -5,7 +5,7 @@
 use crate::engine::Engine;
 use crate::model::*;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
@@ -55,14 +55,7 @@ pub fn resolve(cwd: &str) -> Option<GitInfo> {
     let branch = lines.next().unwrap_or("HEAD").trim().to_string();
     let common_abs = if Path::new(&common).is_absolute() { common.clone() } else { Path::new(cwd).join(&common).to_string_lossy().to_string() };
     let common_abs = std::fs::canonicalize(&common_abs).map(|p| p.to_string_lossy().to_string()).unwrap_or(common_abs);
-    let repo_dir = Path::new(&common_abs);
-    let repo = if repo_dir.file_name().map(|n| n == ".git").unwrap_or(false) {
-        repo_dir.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().to_string())
-    } else {
-        repo_dir.file_name().map(|s| s.to_string_lossy().trim_end_matches(".git").to_string())
-    }
-    .unwrap_or_else(|| "repo".into());
-    let (repo, origin) = crate::project::project_id(&common_abs, &repo, cwd);
+    let (repo, origin) = crate::project::project_id(&common_abs, &crate::project::folder_name(&common_abs), cwd);
     let toplevel = std::fs::canonicalize(&toplevel).map(|p| p.to_string_lossy().to_string()).unwrap_or(toplevel);
     Some(GitInfo { root: toplevel.clone(), toplevel, repo, branch, common: common_abs, origin })
 }
@@ -75,34 +68,78 @@ impl Engine {
         }
         let cwd = &self.real(cwd);
         let now = now_ms();
-        if let Some((ts, info)) = self.git_cache.lock().unwrap().get(cwd) {
-            if now - ts < 15_000 {
-                return info.clone();
-            }
+        let cached = self.git_cache.lock().unwrap().get(cwd).filter(|(ts, _)| now - ts < 15_000).map(|(_, info)| info.clone());
+        let mut info = cached.unwrap_or_else(|| {
+            let info = resolve(cwd).map(|mut i| {
+                i.toplevel = self.ns(&i.root);
+                i
+            });
+            self.git_cache.lock().unwrap().insert(cwd.to_string(), (now, info.clone()));
+            info
+        })?;
+        // a copy without the remote that gave the project its id: the same project
+        if let Some(repo) = self.read(|s| s.renamed.get(&info.repo).cloned()).filter(|_| !crate::project::is_by_place(&info)) {
+            info.repo = repo;
         }
-        let info = resolve(cwd).map(|mut i| {
-            i.toplevel = self.ns(&i.root);
-            i
-        });
-        self.git_cache.lock().unwrap().insert(cwd.to_string(), (now, info.clone()));
-        info
+        Some(info)
+    }
+
+    /// A file by the repository it lies in and its path there ("": the worktree itself). That need not
+    /// be where its session began (`home`): an agent makes a worktree and works there, or it was
+    /// started above its repositories. With the engine that keeps the repository. None: in no repository.
+    pub fn locate(self: &Arc<Self>, home: Option<&GitInfo>, path: &str, cwd: &str) -> Option<(Arc<Engine>, GitInfo, String)> {
+        // (a cloud server has no such disk)
+        if self.remote {
+            return Some((self.clone(), home?.clone(), rel_path(home?, path, cwd)?));
+        }
+        let at = on_disk(path, cwd);
+        let root = at.ancestors().find(|d| d.join(".git").exists());
+        let (keeper, info) = match (root, home) {
+            (Some(root), Some(home)) if root == Path::new(&home.root) => (self.clone(), home.clone()),
+            (Some(root), _) => {
+                let root = root.to_string_lossy();
+                let keeper = self.kept_elsewhere(&self.git_info(&root)?).unwrap_or_else(|| self.clone());
+                let info = keeper.place(&root)?;
+                (keeper, info)
+            }
+            (None, home) => (self.clone(), home?.clone()),
+        };
+        let rel = at.strip_prefix(&info.root).ok()?.to_string_lossy().to_string();
+        (!rel.starts_with(".git/")).then_some((keeper, info, rel))
+    }
+
+    /// The other engine of this machine that keeps a repository, if one does.
+    pub fn kept_elsewhere(&self, i: &GitInfo) -> Option<Arc<Engine>> {
+        self.keeper.get().and_then(|keeper| keeper(i))
     }
 }
 
-pub fn rel_path(info: &GitInfo, path: &str, cwd: &str) -> Option<String> {
-    let p = Path::new(path);
-    let abs = if p.is_absolute() { p.to_path_buf() } else { Path::new(cwd).join(p) };
-    let abs = std::fs::canonicalize(&abs).unwrap_or_else(|_| {
-        // a deleted file: canonicalize its parent
-        abs.parent().and_then(|d| std::fs::canonicalize(d).ok()).map(|d| d.join(abs.file_name().unwrap_or_default())).unwrap_or(abs.clone())
-    });
-    abs.strip_prefix(&info.root).ok().map(|r| r.to_string_lossy().to_string()).filter(|r| !r.is_empty() && !r.starts_with(".git/"))
+/// Where a path is on this disk, its links followed. Of a file or a folder that is not there (yet)
+/// as far as it is: `~/shop/db/new.sql` is where `~/shop` leads.
+pub fn on_disk(path: &str, cwd: &str) -> PathBuf {
+    let abs = Path::new(cwd).join(path);
+    let there = abs.ancestors().find_map(|a| Some((a, std::fs::canonicalize(a).ok()?)));
+    let Some((known, mut out)) = there else { return abs };
+    for part in abs.strip_prefix(known).unwrap_or(Path::new("")).components() {
+        match part {
+            Component::ParentDir => drop(out.pop()),
+            Component::Normal(name) => out.push(name),
+            _ => {}
+        }
+    }
+    out
 }
 
+pub fn rel_path(info: &GitInfo, path: &str, cwd: &str) -> Option<String> {
+    on_disk(path, cwd).strip_prefix(&info.root).ok().map(|r| r.to_string_lossy().to_string()).filter(|r| !r.is_empty() && !r.starts_with(".git/"))
+}
+
+/// `git status --porcelain=v1 -b -z`. (Without `-z` git escapes a quote, a backslash or a line break in
+/// a name, and that is no file on disk.)
 pub fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
     let mut branch = String::new();
     let mut files = Vec::new();
-    for line in out.lines() {
+    for line in out.split('\0') {
         if let Some(b) = line.strip_prefix("## ") {
             branch = b.split("...").next().unwrap_or(b).trim_start_matches("No commits yet on ").to_string();
             continue;
@@ -111,18 +148,22 @@ pub fn parse_status(out: &str) -> (String, Vec<(String, String)>) {
             continue;
         }
         let code = line[..2].trim().to_string();
-        let path = line[3..].trim_matches('"').to_string();
+        let path = line[3..].to_string();
         files.push((path, if code.is_empty() { "M".into() } else { code }));
     }
     (branch, files)
 }
 
-/// The branch work is merged into: origin's default if known, else main, else master.
+/// The branch work is merged into: origin's default if known and there, else main, else master.
 pub fn base_branch(dir: &str) -> String {
     if let Some(r) = git(dir, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]) {
         let r = r.trim();
         if !r.is_empty() {
-            return r.to_string();
+            let there = |b: &str| git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{b}")]).is_some();
+            // (it was renamed on the server, and a fetch with `--prune` took the old name away)
+            if let Some(b) = [r, "origin/main", "origin/master"].into_iter().find(|b| there(b)) {
+                return b.to_string();
+            }
         }
     }
     for b in ["main", "master", "trunk", "develop"] {
@@ -181,7 +222,7 @@ pub fn rebased_branch(root: &str) -> Option<String> {
 
 pub fn numstat(dir: &str) -> HashMap<String, (i64, i64)> {
     let mut m = HashMap::new();
-    for line in git(dir, &["diff", "--no-renames", "--numstat", "HEAD"]).unwrap_or_default().lines() {
+    for line in git(dir, &["diff", "--no-renames", "--numstat", "-z", "HEAD"]).unwrap_or_default().split('\0') {
         let p: Vec<&str> = line.splitn(3, '\t').collect();
         if p.len() == 3 {
             m.insert(p[2].to_string(), (p[0].parse().unwrap_or(0), p[1].parse().unwrap_or(0)));

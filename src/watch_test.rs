@@ -388,3 +388,14 @@ fn a_bug_does_not_stop_the_scan_of_a_worktree() {
     assert_eq!(engine.metrics.failed_steps.load(Relaxed), 1);
     assert_eq!(dirty(&engine, &dir), ["src/a.ts"]);
 }
+
+/// `origin/HEAD` still names `origin/master` in a clone made before the server renamed it, and a fetch with `--prune` took
+/// that away: the branch work goes into is the one that is there.
+#[test]
+fn the_base_is_a_branch_that_exists() {
+    let (dir, _engine) = repo("renamed-base");
+    git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&dir, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master"]);
+    let base = crate::git::base_branch(&dir.to_string_lossy());
+    assert!(crate::git::git(&dir.to_string_lossy(), &["rev-parse", "--verify", "--quiet", &base]).is_some(), "there is no {base:?} here");
+}

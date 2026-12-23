@@ -178,7 +178,7 @@ pub fn events(engine: &Arc<Engine>, p: &Value) -> R {
             .take(limit)
             .map(|e| {
                 let agent = event_agent(e);
-                let repo = agent.as_ref().and_then(|a| s.agents.get(a)).and_then(|a| a.repo.clone()).or_else(|| event_repo(e));
+                let repo = agent.as_ref().and_then(|a| s.agents.get(a)).and_then(|a| a.repo.clone()).or_else(|| event_repo(e).map(|r| s.renamed.get(&r).cloned().unwrap_or(r)));
                 json!({"seq": e.seq, "ts": e.ts, "actor": e.actor, "kind": e.body.kind(), "text": describe(s, e), "agent": agent, "repo": repo, "cause": e.cause})
             })
             .collect::<Vec<_>>())

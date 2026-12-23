@@ -80,7 +80,7 @@ Run the install script again (or build again), then `state up` once: it replaces
 version and wherever that was installed, and goes on with its tasks, decisions and notes. Only a daemon that you started
 yourself with `state serve` is yours to stop first: `state up` says so, with its pid. Agents that were open keep the old
 version's MCP server: restart them too. Where machines share a workspace, its server and the machines can be upgraded
-one by one, in any order.
+one by one, the server first.
 
 From 0.3.0 two things change that you may notice:
 

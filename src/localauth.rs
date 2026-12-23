@@ -57,25 +57,11 @@ pub fn inside_agent() -> Option<&'static str> {
     ENV.iter().find(|(k, _)| std::env::var_os(k).is_some_and(|v| !v.is_empty())).map(|(_, n)| *n)
 }
 
-/// The arguments of `state`, when that is the program this piece of a command runs: after
-/// assignments, options, the shell's own words and the programs that run another (`env -u X state
-/// open`, `then state open`).
-fn state_args(segment: &[String]) -> Option<&[String]> {
-    const RUNNERS: &[&str] = &["env", "sudo", "command", "exec", "nohup", "time", "timeout", "xargs", "setsid", "nice", "eval", "if", "elif", "then", "else", "while", "until", "do", "!", "{"];
-    let mut i = 0;
-    while let Some(w) = segment.get(i) {
-        let name = w.rsplit('/').next().unwrap_or(w);
-        if name == "state" {
-            return Some(&segment[i + 1..]);
-        }
-        let option = w.starts_with('-');
-        if !(option || w.contains('=') || RUNNERS.contains(&name) || w.starts_with(|c: char| c.is_ascii_digit())) {
-            return None;
-        }
-        // `-u NAME`: the option's own word
-        i += if option && ["-u", "--unset"].contains(&w.as_str()) { 2 } else { 1 };
-    }
-    None
+/// The arguments of `state`, when that is the program this command runs (`env -u X state open`,
+/// `then state open`).
+fn state_args(words: &[String]) -> Option<&[String]> {
+    let (program, args) = crate::shell::run(words).split_first()?;
+    (crate::shell::base(program) == "state").then_some(args)
 }
 
 /// Why an agent's shell command may not run: it reaches for the human's key.
@@ -83,7 +69,7 @@ pub fn reaches_for_key(cmd: &str) -> Option<String> {
     let c = cmd.to_ascii_lowercase();
     // what the command runs, not what it mentions: "open state" in a commit message or a search
     // is ordinary text
-    let segments = crate::shell::commands(&crate::shell::without_heredocs(&c));
+    let segments = crate::shell::commands(&c);
     let state_calls: Vec<&[String]> = segments.iter().filter_map(|c| state_args(&c.words)).collect();
     let as_human = state_calls.iter().any(|a| match a {
         [open, ..] if open == "open" => true,

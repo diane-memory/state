@@ -5,7 +5,7 @@
 use crate::credit::{committer, session, worktree_agent, working_in, writer};
 use crate::engine::Engine;
 use crate::git::*;
-use crate::index::{self, file_res};
+use crate::index::file_res;
 use crate::model::*;
 use crate::observe::{analyze_text, held, index_worktree, observe_write, touched, unsee, Held};
 use crate::under::Replaced;
@@ -50,13 +50,17 @@ struct Look {
 fn look(engine: &Engine, w: &mut WtScan) -> Option<Look> {
     // what this scan finds is true of this moment: an edit made while it runs is for the next one
     let at = now_ms();
+    // (it may have got its remote or its first commit, and with it the project's id)
+    if let Some(i) = engine.place(&w.info.root).filter(|i| i.toplevel == w.info.toplevel) {
+        (w.info.repo, w.info.origin) = (i.repo, i.origin);
+    }
     let (dir, root) = (&w.info.toplevel, &w.info.root);
     let line = |args: &[&str]| git(root, args).map(|s| s.trim().to_string()).unwrap_or_default();
     if git_writes(root) {
         engine.request_scan(dir);
         return None;
     }
-    let (mut branch, files) = parse_status(&git(root, &["status", "--porcelain=v1", "-b", "--no-renames", "--untracked-files=all"])?);
+    let (mut branch, files) = parse_status(&git(root, &["status", "--porcelain=v1", "-b", "-z", "--no-renames", "--untracked-files=all"])?);
     if branch.starts_with("HEAD (") {
         branch = rebased_branch(root).unwrap_or(branch);
     }
@@ -101,8 +105,8 @@ pub fn scan_one(engine: &Engine, w: &mut WtScan) {
     if moved {
         let since = engine.read(|s| s.worktrees.get(&w.info.toplevel).map(|o| o.updated)).unwrap_or(Ms::MAX);
         moves = head_moves(&w.info.root, &w.head, &look.head, since);
-        let between = git(&w.info.root, &["diff", "--no-renames", "--name-only", &w.head, &look.head]).unwrap_or_default();
-        let between: Vec<String> = between.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let between = git(&w.info.root, &["diff", "--no-renames", "--name-only", "-z", &w.head, &look.head]).unwrap_or_default();
+        let between: Vec<String> = between.split('\0').filter(|l| !l.is_empty()).map(str::to_string).collect();
         let bodies;
         (bodies, own) = commits(engine, w, &look, moves.as_deref(), &between);
         if !record(engine, &w.info, bodies, vec![]) {
@@ -116,8 +120,13 @@ pub fn scan_one(engine: &Engine, w: &mut WtScan) {
     if let Some(wt) = worktree_state(engine, &w.info, &look, &runs) {
         bodies.insert(0, Body::WorktreeState { wt });
     }
+    let changed = bodies.iter().any(|b| matches!(b, Body::ContractChanged { .. }));
     if !record(engine, &w.info, bodies, seen) {
         return;
+    }
+    // the row was read before what this scan found was logged: once more, or it seems to lag behind it
+    if changed {
+        engine.request_scan(&w.info.toplevel);
     }
     if !look.busy {
         w.head = look.head;
@@ -154,14 +163,15 @@ fn same_work(a: &CommitRec, b: &CommitRec) -> bool {
 /// A commit that came from elsewhere has no agent here: the folder it was made in says whose it is.
 fn new_commits(engine: &Engine, w: &WtScan, look: &Look, moves: Option<&[Move]>) -> New {
     let (root, dir) = (&w.info.root, &w.info.toplevel);
-    let log = git(root, &["log", &format!("{}..{}", w.head, look.head), "--no-renames", "--format=%x1e%H%x1f%an%x1f%at%x1f%s%x1f%P", "--name-only", "-n", "50"]).unwrap_or_default();
+    let log = git(root, &["log", &format!("{}..{}", w.head, look.head), "--no-renames", "--format=%x1e%H%x1f%an%x1f%at%x1f%s%x1f%P", "--name-only", "-z", "-n", "50"]).unwrap_or_default();
     let mut new = New { commits: Vec::new(), brought: HashSet::new(), under: None };
     let mut on_top = true;
     for rec in log.split('\u{1e}').filter(|r| !r.trim().is_empty()) {
-        let mut lines = rec.lines();
-        let fields: Vec<&str> = lines.next().unwrap_or("").split('\u{1f}').collect();
+        // (a line break stands between it and its files)
+        let (said, files) = rec.split_once('\0').unwrap_or((rec, ""));
+        let fields: Vec<&str> = said.split('\u{1f}').collect();
         let [sha, author, ts, subject, parents, ..] = fields[..] else { continue };
-        let files: Vec<String> = lines.map(|l| l.trim()).filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
+        let files: Vec<String> = files.strip_prefix('\n').unwrap_or(files).split('\0').filter(|l| !l.is_empty()).map(str::to_string).collect();
         let made = moves.and_then(|m| m.iter().find(|m| m.made && m.to == sha));
         let mut c = CommitRec {
             sha: sha.to_string(),
@@ -322,7 +332,7 @@ fn tell_replaced(engine: &Engine, dir: &str, m: &Move, replaced: &[Replaced]) ->
 fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run]) -> Option<Worktree> {
     let (dirty, more) = listed(engine, info, look);
     let now = now_ms();
-    let wt = Worktree {
+    let mut wt = Worktree {
         path: info.toplevel.clone(),
         repo: info.repo.clone(),
         name: Path::new(&info.toplevel).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
@@ -340,26 +350,36 @@ fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run]) ->
         unpushed: look.unpushed,
         unpulled: look.unpulled,
         trial: trial(engine, info, look, now),
-        // (with the machine's name, which stands before the path on an edge)
-        store: index::hash_hex(format!("{}{}", info.toplevel.strip_suffix(info.root.as_str()).unwrap_or(""), info.common).as_bytes()),
+        store: crate::project::store(info),
         more,
         runs: runs.to_vec(),
         gone: false,
+        was: String::new(),
     };
+    // (on an edge the cloud's clock dates the changes)
+    let ahead = engine.clock.load(Relaxed);
     let news = engine.read(|s| match s.worktrees.get(&wt.path) {
         None => true,
         Some(was) => {
             // while someone types, the line counts of the same files are news once in a while
             let typing = now - was.updated < LINES_EVERY && was.dirty.iter().map(|f| (&f.path, &f.status)).eq(wt.dirty.iter().map(|f| (&f.path, &f.status)));
-            was.dirty != wt.dirty && !typing || differs(was, &wt)
+            // what is said of a change goes by whether the row is younger than it
+            let since = |c: &ContractChange| c.ts > was.updated + ahead && c.worktree.as_deref() == Some(wt.path.as_str());
+            let found = s.contract_changes.values().chain(s.other_changes.values().flatten()).any(since);
+            was.dirty != wt.dirty && !typing || found || differs(was, &wt)
         }
     });
+    // (while the cloud has not answered that the project has another id, the row says it again: it must
+    // not take the new id back)
+    if let Some((was, now, _)) = engine.live.lock().unwrap().moving.get(&wt.path).filter(|(was, ..)| *was == wt.repo) {
+        (wt.repo, wt.was) = (now.clone(), was.clone());
+    }
     news.then_some(wt)
 }
 
 /// Whether two rows of a worktree say different things, apart from the files in them.
 fn differs(was: &Worktree, now: &Worktree) -> bool {
-    let place = was.head != now.head || was.branch != now.branch || was.base != now.base || was.upstream != now.upstream;
+    let place = was.head != now.head || was.branch != now.branch || was.base != now.base || was.upstream != now.upstream || was.repo != now.repo || was.origin != now.origin;
     let counts = was.ahead != now.ahead || was.behind != now.behind || was.unpushed != now.unpushed || was.unpulled != now.unpulled || was.more != now.more;
     place || counts || was.trial != now.trial || was.runs != now.runs || now.agent.is_some() && was.agent != now.agent
 }

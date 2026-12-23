@@ -170,7 +170,8 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   agent whose `cwd` has the form `<edge>:/…` lives on that machine.
 - A resource is about a repository, not a worktree: `file:<repo>/<path>` names the same file in
   every worktree of `<repo>` (section 4.1). `<repo>` is the project's identifier: the name of the
-  repository's common git directory, or an id derived from its remote.
+  repository's common git directory, or an id derived from its remote. It may get another one once
+  (EDGE-9).
 
 ### 3.5 Agent status
 
@@ -604,7 +605,8 @@ process in the header `X-State-Process` (RPC-6).
   empty or starts with `/`, speaks for no agent: it binds no agent to the token (AUTH-C4) and gets
   the default answer whatever token sends it.
 - **[HOOK-2]** The hook command MUST never block or fail the agent: if the server cannot be
-  reached, it prints the default answer.
+  reached, or refuses the hook itself (an answer that is not 2xx), it prints the default answer. A server
+  SHOULD take payloads of 16 MB: they hold a file's old text and its new one.
 
 ### 9.2 Native payload
 
@@ -647,8 +649,12 @@ agent news, or, for `PreToolUse`,
 - **[HOOK-7]** `PreToolUse` MUST be refused for a write to a resource that a claim of another
   family binds (LOCK-6), and the server appends `claim_blocked` for the claim it waits for. The
   writes of a shell command are the files it visibly writes (a redirection, `tee`, `sed -i`, `mv`,
-  `cp`, `rm`…), named from the folder it has gone to (`cd db && rm x`; a `cd` in brackets ends with them);
-  what stands in quotes is text, also a `>`.
+  `cp`, `rm`…), named from the folder it has gone to (`cd db && rm x`; a `cd` in brackets ends with them),
+  and the claimed files in a folder it removes or moves (`rm -r db`); what stands in quotes, in a comment
+  or in a here-document is text, also a `>`. A file is named by the repository it lies in, also when the
+  session began in another worktree of it, or in no repository. A server that keeps several
+  workspaces on one machine MUST ask the one that keeps the repository, and MUST NOT tell the session's workspace of it. A server MUST NOT refuse the removal of a whole
+  worktree for what is claimed in the project.
 - **[HOOK-8]** `PreToolUse` MUST be refused for a shell command or a file path that reaches for
   the operator key (the key file, the cookie, `state open`, starting an operator MCP server, or
   unmasking the variables that mark an agent's shell). What counts is the program a command runs:
@@ -774,6 +780,13 @@ what happens on its machine.
 - **[EDGE-6]** A `worktree_state` with `wt.gone` says that a worktree was removed: the server MUST
   drop its row and its entries of the index, and MUST NOT ask for its index in `need_index`. A worktree
   reported later under the same path is a new one.
+- **[EDGE-9]** A project's identifier changes when its repository gets its first commit or a remote. A
+  `worktree_state` with `wt.was` says so: the project known as `wt.was` is `wt.repo` from then on. The
+  server MUST carry over what it holds under the old identifier (agents' and worktrees' `repo`, and every
+  resource `file:<was>/…`: claims, tasks, decisions, memories, touches), so that a lock taken before binds
+  after, and it keeps what it already had under the new one: of two claims that exclude each other the older
+  one there stays. `was` naming a project nobody works in changes nothing, and the server MUST pass over one in which
+  nobody of that machine works. The row in the state has no `was`.
 
 ## 11. Guarantees
 

@@ -2337,6 +2337,37 @@ fn a_file_is_no_folder_for_a_slash_or_for_another_branch() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// `git remote add origin …` (or the first commit) is an ordinary step of a young project, not the start of another one:
+/// what is frozen stays frozen, and who works in the folder is still there.
+#[test]
+fn a_project_stays_itself_when_it_gets_a_remote_or_its_first_commit() {
+    let f = fixture("identity");
+    let e = &f.engine;
+    let young = f._tmp.join("young");
+    std::fs::create_dir_all(young.join("server")).unwrap();
+    std::fs::write(young.join("server/auth.ts"), "export const a = 1;\n").unwrap();
+    sh(&young, &["init", "-q", "-b", "main"]);
+    let young = std::fs::canonicalize(&young).unwrap().to_string_lossy().to_string();
+    hook(e, "claude", "s-young", &young, json!({"hook_event_name": "SessionStart"}));
+    let edit = |cwd: &str| hook(e, "claude", &format!("s-late {cwd}"), cwd, json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{cwd}/server/auth.ts")}}));
+    let frozen = |cwd: &str| edit(cwd).contains("is frozen");
+    let mut wrong = vec![];
+    for (cwd, steps) in [(&f.a, &[&["remote", "add", "origin", "git@github.com:acme/shop.git"][..]][..]), (&young, &[&["add", "."][..], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "first"]])] {
+        crate::rpc::call(e, "lock.freeze", &json!({"by": "human", "cwd": cwd, "resources": [format!("{cwd}/server/auth.ts")], "reason": "release"})).unwrap();
+        assert!(frozen(cwd));
+        steps.iter().for_each(|s| sh(Path::new(cwd), s));
+        e.git_cache.lock().unwrap().clear(); // (15 s later)
+        let said = hook(e, "claude", &format!("s-new {cwd}"), cwd, json!({"hook_event_name": "SessionStart"}));
+        if said.contains("No other agent works in this repository") {
+            wrong.push(format!("{}: the neighbour is not seen", steps[0][0]));
+        }
+        if !frozen(cwd) {
+            wrong.push(format!("{}: the freeze is gone", steps[0][0]));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// What the lead locks for itself while a subagent is on a task is the lead's: the subagent's finish
 /// leaves it, also when the subagent had asked for the same lock.
 #[test]
@@ -2388,4 +2419,179 @@ fn who_waits_for_a_lock_that_is_frozen_meanwhile_hears_when_it_is_free() {
     assert_eq!(free(), 0, "it is frozen still");
     crate::rpc::call(e, "claim.release", &json!({"kind": "human", "ids": frozen["claims"], "others": true, "reason": "over"})).unwrap();
     assert_eq!(free(), 1);
+}
+
+/// A session starts in the main checkout and works in another worktree, by full path or after a `cd` (the shell stays there):
+/// the freeze is on the file, wherever the session began.
+#[test]
+fn a_freeze_binds_a_session_that_works_outside_the_folder_it_started_in() {
+    let f = fixture("outside");
+    let above = f._tmp.to_string_lossy().to_string();
+    hook(&f.engine, "claude", "s-above", &above, json!({"hook_event_name": "SessionStart"}));
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let file = json!({"file_path": format!("{}/server/auth.ts", f.u)});
+    let rm = |c: &str| json!({"command": c});
+    let mut through = vec![];
+    for (sid, cwd, tool, input) in [
+        ("s-claude", &f.a, "Edit", file.clone()),
+        ("s-claude", &f.a, "Bash", rm("cd ../u && rm server/auth.ts")),
+        ("s-claude", &f.u, "Edit", file.clone()),
+        ("s-claude", &f.u, "Bash", rm("rm server/auth.ts")),
+        ("s-above", &above, "Edit", file.clone()),
+        ("s-above", &above, "Bash", rm("rm u/server/auth.ts")),
+    ] {
+        let said = pre(&f, "claude", sid, cwd, tool, input.clone());
+        if !said.contains("is frozen") {
+            through.push(format!("{sid} in {} {tool} {input}", cwd.rsplit('/').next().unwrap()));
+        }
+    }
+    assert!(through.is_empty(), "{through:#?}");
+}
+
+/// The files in a folder go with it, and a copy into a folder replaces the file of that name there.
+#[test]
+fn a_frozen_file_is_not_removed_with_its_folder() {
+    let f = fixture("with-folder");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let through: Vec<&str> = ["rm -rf server", "rm -rf server/", "mv server api", "git rm -rq server", "rm server/*.ts", "cp /tmp/auth.ts server/", "mv web/auth.ts server"].into_iter().filter(|c| !pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen")).collect();
+    assert!(through.is_empty(), "{through:#?}");
+}
+
+/// The guard of the human's key reads `then state open` and `env -u X state open`; the one of the locks reads less.
+#[test]
+fn a_frozen_file_is_frozen_after_then_env_and_timeout() {
+    let f = fixture("before-words");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let commands = [
+        "if grep -q x server/auth.ts; then sed -i 's/a/b/' server/auth.ts; fi",
+        "for i in 1 2; do rm server/auth.ts; done",
+        "{ rm server/auth.ts; }",
+        "! rm server/auth.ts",
+        "env LC_ALL=C sed -i 's/a/b/' server/auth.ts",
+        "timeout 5 rm server/auth.ts",
+        "sudo -u me rm server/auth.ts",
+        "bash -l -c 'rm server/auth.ts'",
+        "bash -euo pipefail -c 'rm server/auth.ts'",
+        "timeout 5 bash -c 'rm server/auth.ts'",
+    ];
+    let through: Vec<&str> = commands.into_iter().filter(|c| !pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen")).collect();
+    assert!(through.is_empty(), "{through:#?}");
+}
+
+/// `git checkout server/auth.ts` is what agents type; with `--` it is refused already.
+#[test]
+fn a_frozen_file_is_not_checked_out() {
+    let f = fixture("checkout-path");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let refused = |c: &str| pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen");
+    assert!(refused("git checkout -- server/auth.ts") && refused("git restore server/auth.ts"));
+    let through: Vec<&str> = ["git checkout server/auth.ts", "git checkout HEAD server/auth.ts", "git -C . checkout -- server/auth.ts", "git -C server restore auth.ts"].into_iter().filter(|c| !refused(c)).collect();
+    assert!(through.is_empty(), "{through:#?}");
+}
+
+/// What agents write above and around their commands: comments with an apostrophe, here-documents under any name.
+#[test]
+fn comments_and_heredocs_neither_hide_a_write_nor_make_one() {
+    let f = fixture("around");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let refused = |c: serde_json::Value| pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen");
+    let write = "rm server/auth.ts";
+    let writes = [
+        json!(format!("# it doesn't work yet\n{write}")),
+        json!(format!("cat > a.md <<'END-OF-FILE'\ntext\nEND-OF-FILE\n{write}")),
+        json!(format!("python3 -c 'print(1 << 3)'\n{write}")),
+        json!(["bash", "-lc", format!("cat > a.md <<'EOF'\nIt's text\nEOF\n{write}")]),
+    ];
+    let texts = [
+        json!(format!("ls # {write}")),
+        json!("rm web/old.ts # and not server/auth.ts"),
+        json!(format!("cat > a.md <<\\EOF\n{write}\nEOF")),
+        json!(["bash", "-lc", format!("cat > a.md <<'EOF'\n{write}\nEOF")]),
+    ];
+    let through: Vec<_> = writes.into_iter().filter(|c| !refused(c.clone())).collect();
+    let stopped: Vec<_> = texts.into_iter().filter(|c| refused(c.clone())).collect();
+    assert!(through.is_empty() && stopped.is_empty(), "through: {through:#?}\nstopped for nothing: {stopped:#?}");
+}
+
+/// `~/shop` is often a link to where the disk is, and a new file's folder is made with it.
+#[cfg(unix)]
+#[test]
+fn a_new_folder_is_the_folder_it_will_be() {
+    let f = fixture("link");
+    let link = f._tmp.join("link");
+    std::os::unix::fs::symlink(&f.u, &link).unwrap();
+    let link = link.to_string_lossy().to_string();
+    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["db/migrations/0002_tenant.sql"], "reason": "mine"})).unwrap();
+    let (new, web) = ("db/migrations/0002_other.sql", format!("{}/web", f.u));
+    let refused = |cwd: &str, tool: &str, input| pre(&f, "codex", "s-codex", cwd, tool, input).contains("is locked");
+    assert!(refused(&f.u, "Write", json!({"file_path": format!("{}/{new}", f.u)})));
+    let by_link = refused(&link, "Write", json!({"file_path": format!("{link}/{new}")}));
+    let from_below = refused(&web, "Bash", json!({"command": format!("mkdir -p ../db/migrations && echo x > ../{new}")}));
+    assert_eq!((by_link, from_below), (true, true), "(through a link, from a folder below)");
+}
+
+/// Codex, Antigravity and Grok Build show State every tool, also `write_file` of the filesystem MCP server.
+#[test]
+fn a_file_tool_of_an_mcp_server_writes_like_any_other() {
+    let f = fixture("mcp-files");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let through: Vec<&str> = ["write_file", "mcp__filesystem__write_file", "mcp__filesystem__edit_file"].into_iter().filter(|t| !pre(&f, "codex", "s-codex", &f.u, t, json!({"path": format!("{}/server/auth.ts", f.u), "content": "x"})).contains("is frozen")).collect();
+    assert!(through.is_empty(), "{through:?}");
+}
+
+/// One session finds the project's first commit while State still remembers, for the folder of another, that there is none.
+#[test]
+fn a_project_does_not_go_back_to_the_id_it_had() {
+    let f = fixture("stays");
+    let young = f._tmp.join("young");
+    std::fs::create_dir_all(young.join("web")).unwrap();
+    std::fs::write(young.join("a.ts"), "export const a = 1;\n").unwrap();
+    sh(&young, &["init", "-q"]);
+    let young = std::fs::canonicalize(&young).unwrap().to_string_lossy().to_string();
+    hook(&f.engine, "claude", "s1", &young, json!({"hook_event_name": "SessionStart"}));
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": young, "resources": [format!("{young}/a.ts")]})).unwrap();
+    let was = f.engine.git_info(&young).unwrap().repo;
+    ["add .", "-c user.email=t@t -c user.name=t commit -qm first"].iter().for_each(|c| sh(Path::new(&young), &c.split(' ').collect::<Vec<_>>()));
+    for (sid, cwd) in [("s2", format!("{young}/web")), ("s1", young.clone()), ("s2", format!("{young}/web"))] {
+        let said = hook(&f.engine, "claude", sid, &cwd, json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{young}/a.ts")}}));
+        assert!(said.contains("is frozen"), "{cwd}: {said}");
+    }
+    let now = f.engine.git_info(&young).unwrap().repo;
+    assert_eq!(f.engine.read(|s| s.renamed.clone().into_iter().collect::<Vec<_>>()), [(was, now)]);
+}
+
+/// What a session writes in a repository that its workspace does not share stays out of it; another worktree of its own is in.
+#[test]
+fn a_repository_that_is_not_shared_is_none_of_the_workspaces() {
+    let f = fixture("not-shared");
+    let other = f._tmp.join("notes");
+    std::fs::create_dir_all(&other).unwrap();
+    sh(&other, &["init", "-q"]);
+    let (e, home) = (&f.engine, f.engine.git_info(&f.a).unwrap());
+    let there = |at: String| e.locate(Some(&home), &at, &f.a).filter(|(keeper, ..)| Arc::ptr_eq(keeper, e)).map(|(_, i, rel)| (i.root, rel));
+    let diary = format!("{}/diary.md", other.display());
+    assert!(there(diary.clone()).is_some());
+    let shared = home.repo.clone();
+    let other = Engine::open(&f._tmp.join("other")).unwrap();
+    let _ = e.keeper.set(Box::new(move |i| (i.repo != shared).then(|| other.clone())));
+    assert_eq!((there(diary), there(format!("{}/web/new/a.ts", f.u))), (None, Some((f.u.clone(), "web/new/a.ts".into()))));
+}
+
+/// What agents run all day beside a frozen file is not refused for it.
+#[test]
+fn a_command_that_leaves_a_frozen_file_alone_runs() {
+    let f = fixture("harmless");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.u);
+    let refused = |c: &str| pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen");
+    let commit = "git commit -m \"$(cat <<'EOF'\nDon't rm server/auth.ts; see > server/auth.ts\n\n- \"rm server/auth.ts\" is gone\nEOF\n)\"";
+    let harmless = ["rm -rf node_modules web/dist", "rm -rf ../a", "git checkout .", "git restore server", "git reset --hard", "git checkout main", "git checkout -b fix/server", "git restore --staged server/auth.ts", "cp server/auth.ts /tmp/x.ts", "cp -r server /tmp/y", "rm web/*.ts", "mv web/a.ts web/b.ts", "sed -n 1,5p server/auth.ts", "diff <(cat server/auth.ts) web/a.ts", "for f in server/*.ts; do wc -l $f; done", "cat server/auth.ts | tee /tmp/z > /dev/null", "npm test > /tmp/log 2>&1 # rm server/auth.ts", commit];
+    let stopped: Vec<&str> = harmless.into_iter().filter(|c| refused(c)).collect();
+    assert!(stopped.is_empty(), "{stopped:#?}");
+    // with changes in it that nobody has committed, git would throw them away
+    std::fs::write(Path::new(&f.u).join("server/auth.ts"), "export const changed = 1;\n").unwrap();
+    scan.scan(&f.engine, &f.u);
+    let through: Vec<&str> = ["git checkout .", "git restore server", "cd web && git checkout -- ..", "git checkout HEAD -- server/", "cd web && git reset --hard HEAD"].into_iter().filter(|c| !refused(c)).collect();
+    assert!(through.is_empty(), "{through:#?}");
 }

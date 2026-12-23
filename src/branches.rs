@@ -131,7 +131,7 @@ pub fn diff(engine: &Engine, p: &Value) -> R {
         let cut = (0..=PATCH_MAX).rev().find(|i| patch.is_char_boundary(*i)).unwrap_or(0);
         patch.truncate(cut);
     }
-    let untracked: Vec<String> = git(engine, &wt, &["ls-files", "--others", "--exclude-standard"])?.lines().map(str::to_string).collect();
+    let untracked: Vec<String> = git(engine, &wt, &["ls-files", "--others", "--exclude-standard", "-z"])?.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect();
     let stat = git(engine, &wt, &["diff", "HEAD", "--stat", "--no-color"])?;
     Ok(json!({"worktree": wt, "branch": w.branch, "name": w.name, "agent": w.agent, "stat": stat, "patch": patch, "truncated": truncated, "untracked": untracked}))
 }

@@ -230,6 +230,29 @@ def a_removed_worktree_leaves_the_state(srv):
     expect(r.ok and "gone" not in srv.snapshot()["state"]["worktrees"][path], f"a worktree in the same place: {r!r}")
 
 
+@check("EDGE-9", profiles=("cloud",))
+def a_project_with_a_new_id_is_the_same_project(srv):
+    t, edge = srv.token("laptop", "agent")
+    me, path, was, now = srv.uniq("codex-edge"), f"{edge}:/home/dev/young", srv.uniq("young"), srv.uniq("remote")
+    old, new = f"file:{was}/db/migrations/0002_a.sql", f"file:{now}/db/migrations/0002_a.sql"
+    tree = {"path": path, "repo": was, "name": "young", "branch": "x", "head": "", "subject": "", "dirty": [], "updated": 1}
+    r = push(srv, t, [{"seq": 1, "actor": me, "bodies": [
+        {**seen(edge, me, srv.uniq("s")), "repo": was, "worktree": path},
+        {"type": "worktree_state", "wt": tree},
+        {"type": "touched", "agent": me, "resource": old, "action": "write", "worktree": path, "file": {"hash": "h1"}, "via": "hook"},
+    ]}])
+    expect(r.ok and r.result["refused"] == 0, f"push: {r!r}")
+    held, other = srv.agent(), srv.agent()
+    expect(srv.ok("claim.acquire", {"resources": [old]}, held)["granted"], "the claim before")
+    task = srv.ok("task.create", {"title": srv.uniq("the form"), "resources": [old]}, held)["id"]
+    r = push(srv, t, [{"seq": 2, "actor": "git", "bodies": [{"type": "worktree_state", "wt": {**tree, "repo": now, "was": was}}]}])
+    expect(r.ok and r.result["refused"] == 0, f"push of the new id: {r!r}")
+    state = srv.snapshot()["state"]
+    expect(state["agents"][me]["repo"] == now and state["worktrees"][path]["repo"] == now and not state["worktrees"][path].get("was"), "the agent and the worktree have the old id")
+    expect(new in state["touches"] and old not in state["touches"] and state["tasks"][task]["resources"] == [new], "a touch or a task has the old id")
+    expect(not srv.ok("claim.acquire", {"resources": [new]}, other)["granted"], "a lock taken before does not bind after")
+
+
 @check("EDGE-7", profiles=("cloud",))
 def a_late_step_keeps_its_time(srv):
     t, edge = srv.token("laptop", "agent")
