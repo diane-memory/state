@@ -802,6 +802,16 @@ fn a_made_up_token_buys_no_more_calls() {
     };
     let slowed = (0..60).filter(|i| ask(*i) == 429).count();
     assert!(slowed > 0, "60 calls at once with 60 made-up tokens, and none was slowed down");
+    // a token that was good before goes on from the same address
+    let (url, c) = cloud("budget-good");
+    let token = c.accounts.lock().unwrap().create_token("team", "ci", "agent").unwrap();
+    let ask = |token: &str| match ureq::post(&format!("{url}/v1/rpc")).set("Authorization", &format!("Bearer {token}")).send_json(json!({"method": "agents.list"})) {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r.status(),
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(ask(&token), 200);
+    assert!((0..60).filter(|i| ask(&format!("x{i}")) == 429).count() > 0);
+    assert!((0..60).all(|_| ask(&token) == 200));
 }
 
 /// Another site's page can post a form here, and the answer's cookie counts: it signs nobody out

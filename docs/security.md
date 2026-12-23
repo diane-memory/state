@@ -245,8 +245,9 @@ index in memory only.
 - A token can expire (`token.create` with `ttl_days`), and one unused for
   `STATE_TOKEN_IDLE_DAYS` (default 90) stops working.
 - Every credential has a rate limit (`STATE_RATE_PER_S`, default 200 requests a second with a
-  burst of ten times that); unauthenticated requests get 1 a second per address. Rejected
-  tokens are remembered for a minute, so guessing costs no database work.
+  burst of ten times that) once it was good; unauthenticated requests, and those with a credential
+  that never was, get 1 a second per address (a burst of 20). The address is the last
+  `X-Forwarded-For` hop, so put a proxy that sets it in front of a public server.
 
 ## Not done yet
 

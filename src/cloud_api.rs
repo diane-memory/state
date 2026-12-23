@@ -94,6 +94,14 @@ fn gate_to_read(c: &Cloud, ws: &str, headers: &HeaderMap) -> Result<(Arc<Engine>
 }
 
 fn admit(c: &Cloud, ws: &str, token: &str) -> Result<(Arc<Engine>, TokenInfo), Response> {
+    let admitted = look_up(c, ws, token)?;
+    if !c.knows(token) {
+        c.vouch(token);
+    }
+    Ok(admitted)
+}
+
+fn look_up(c: &Cloud, ws: &str, token: &str) -> Result<(Arc<Engine>, TokenInfo), Response> {
     // the common case (a known token, an open workspace) never leaves the async thread
     if let Some((e, info)) = c.cached(token, ws).filter(|(_, info)| info.workspace == ws) {
         return Ok((e, info));
@@ -339,7 +347,7 @@ fn page(c: &Cloud, headers: &HeaderMap, html: &str) -> Html<String> {
 /// The signed-in person (session cookie + the X-State header that proves it is our page).
 fn person(c: &Cloud, headers: &HeaderMap) -> Result<crate::auth::Person, Response> {
     from_our_page(headers)?;
-    let person = cookie(headers, SESSION).and_then(|sess| c.with_accounts(|acc| acc.session(&sess)));
+    let person = cookie(headers, SESSION).and_then(|sess| c.with_accounts(|acc| acc.session(&sess)).inspect(|_| c.vouch(&format!("sess:{sess}"))));
     person.ok_or_else(|| deny(StatusCode::UNAUTHORIZED, "not signed in"))
 }
 
@@ -529,27 +537,36 @@ pub fn router(c: St) -> Router {
 }
 
 /// The client's address as the proxy in front of us saw it (the last X-Forwarded-For hop: one
-/// the client cannot forge), or "direct".
-fn client_addr(headers: &HeaderMap) -> String {
-    header_text(headers, "x-forwarded-for").and_then(|v| v.rsplit(',').next()).unwrap_or("direct").trim().to_string()
+/// the client cannot forge), or the one it connects from.
+fn client_addr(req: &axum::extract::Request) -> String {
+    let direct = || req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map_or("direct".into(), |peer| peer.0.ip().to_string());
+    header_text(req.headers(), "x-forwarded-for").and_then(|v| v.rsplit(',').next()).map_or_else(direct, |hop| hop.trim().to_string())
 }
 
 /// Request budgets. A credential (token, session) gets `STATE_RATE_PER_S` requests a second
-/// (default 200) with bursts of ten seconds' worth; anonymous writes (sign-up, sign-in, device
-/// login) get 1 a second per address with bursts of 20. Pages and docs are not limited.
+/// (default 200) with bursts of ten seconds' worth. Anonymous writes (sign-up, sign-in, device
+/// login) get 1 a second per address with bursts of 20, and so do requests with a credential that
+/// was never good: a made-up one buys nothing. One that is good costs its address nothing. Pages
+/// and docs are not limited.
 async fn limit(AxState(c): AxState<St>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    let h = req.headers();
     let rate = crate::settings::number("STATE_RATE_PER_S", 200.0);
-    let cred = header_text(h, "authorization").map(|v| format!("t:{}", &hash(v)[..16])).or_else(|| cookie(h, SESSION).map(|v| format!("s:{}", &hash(&v)[..16])));
-    let ok = match cred {
-        Some(k) => c.spend(&k, rate, rate * 10.0),
-        None if req.method() == axum::http::Method::POST => c.spend(&format!("ip:{}", client_addr(h)), 1.0, 20.0),
-        None => true,
+    let ws = req.uri().path().strip_prefix("/w/").and_then(|p| p.split('/').next()).unwrap_or("");
+    let cred = credential(req.headers(), ws).map(|(cred, _)| cred);
+    let address = format!("ip:{}", client_addr(&req));
+    let (ok, stranger) = match cred {
+        Some(cred) if c.knows(&cred) => (c.spend(&format!("c:{}", &hash(&cred)[..16]), rate, rate * 10.0), None),
+        Some(cred) => (c.afford(&address, 1.0, 20.0, 0.0), Some(cred)),
+        None if req.method() == axum::http::Method::POST => (c.spend(&address, 1.0, 20.0), None),
+        None => (true, None),
     };
     if !ok {
         let mut r = deny(StatusCode::TOO_MANY_REQUESTS, "too many requests: slow down");
         r.headers_mut().insert(header::RETRY_AFTER, axum::http::HeaderValue::from_static("1"));
         return r;
     }
-    next.run(req).await
+    let answer = next.run(req).await;
+    if stranger.is_some_and(|cred| !c.knows(&cred)) {
+        c.spend(&address, 1.0, 20.0);
+    }
+    answer
 }

@@ -15,7 +15,7 @@ use crate::params::ps;
 use crate::store::StoreCfg;
 use crate::sync::Mutex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -35,6 +35,8 @@ pub struct Cloud {
     bad: Mutex<HashMap<String, Ms>>,
     /// request budgets: credential or client address -> (tokens left, refilled at)
     budgets: Mutex<HashMap<String, (f64, Ms)>>,
+    /// credentials (their hashes) that were good once: only these have a budget of their own
+    known: Mutex<HashSet<String>>,
     /// Google sign-in (Firebase Auth); None = links and tokens only
     pub firebase: Option<crate::auth::Firebase>,
 }
@@ -64,6 +66,7 @@ impl Cloud {
             tokens: Default::default(),
             bad: Default::default(),
             budgets: Default::default(),
+            known: Default::default(),
             firebase: crate::auth::Firebase::from_env(),
         }))
     }
@@ -181,8 +184,28 @@ impl Cloud {
         self.tokens.lock().unwrap().retain(|k, _| !k.starts_with(&keys));
     }
 
+    /// This credential was good.
+    pub fn vouch(&self, credential: &str) {
+        let h = hash(credential);
+        let mut known = self.known.lock().unwrap();
+        if known.len() > 50_000 {
+            known.clear();
+        }
+        known.insert(h);
+    }
+
+    /// Whether the credential was good once, since this server started.
+    pub fn knows(&self, credential: &str) -> bool {
+        self.known.lock().unwrap().contains(&hash(credential))
+    }
+
     /// Token bucket: `rate` requests a second, bursts up to `burst`. False = over budget.
     pub fn spend(&self, key: &str, rate: f64, burst: f64) -> bool {
+        self.afford(key, rate, burst, 1.0)
+    }
+
+    /// `spend` with a `cost`; 0 only asks whether there is budget left for one request.
+    pub fn afford(&self, key: &str, rate: f64, burst: f64, cost: f64) -> bool {
         let now = now_ms();
         let mut b = self.budgets.lock().unwrap();
         if b.len() > 50_000 {
@@ -192,7 +215,7 @@ impl Cloud {
         *left = (*left + (now - *at) as f64 / 1000.0 * rate).min(burst);
         *at = now;
         if *left >= 1.0 {
-            *left -= 1.0;
+            *left -= cost;
             true
         } else {
             false
