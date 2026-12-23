@@ -858,3 +858,55 @@ fn another_sites_page_signs_nobody_out() {
     };
     assert!(r.status() == 403 && r.header("set-cookie").is_none(), "{}: {:?}", r.status(), r.header("set-cookie"));
 }
+
+/// A session whose context was summarized has forgotten the decisions it was shown: saying where it
+/// works brings them again, on a connected machine as on one alone.
+#[test]
+fn a_summarized_session_on_an_edge_is_shown_the_decisions_again() {
+    let (url, c) = cloud("summarized");
+    let (e, f) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("summarized-shop"));
+    let id = |s: &str| crate::sessions::agent_id("claude", s);
+    for s in ["s1", "s2"] {
+        hook_of(&e, s, &shop, "SessionStart", json!({}));
+    }
+    until("the sessions to be known", || e.read(|s| ["s1", "s2"].iter().all(|x| s.agents.contains_key(&id(x)))));
+    crate::rpc::call(&e, "decision.record", &json!({"agent": id("s2"), "title": "Prices are in cents", "rationale": "no rounding", "scope": ["price.ts"]})).unwrap();
+    // (what the machine adds to the cloud's answer it reads from its own copy)
+    until("the decision to arrive", || e.read(|s| !s.decisions.is_empty()));
+    let plan = || crate::rpc::call(&e, "intent.set", &json!({"agent": id("s1"), "text": "raise the price", "resources": ["price.ts"]})).unwrap()["about"].to_string();
+    assert!(plan().contains("in cents"));
+    assert!(!plan().contains("in cents"), "it has just read it");
+    hook_of(&e, "s1", &shop, "SessionStart", json!({"source": "compact"}));
+    f.settle(Duration::from_secs(10));
+    let after = plan();
+    assert!(after.contains("in cents"), "{after}");
+}
+
+/// Only the machine sees that a name is a folder, or a path in full one of its files; the cloud
+/// decides on the claim.
+#[test]
+fn a_folder_claimed_on_an_edge_is_what_is_in_it() {
+    let (url, c) = cloud("folders");
+    let (e, f) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("folders-shop"));
+    std::fs::create_dir_all(format!("{shop}/assets/icons")).unwrap();
+    let id = crate::sessions::agent_id("claude", "s1");
+    hook_of(&e, "s1", &shop, "SessionStart", json!({}));
+    until("the session to be known", || e.read(|s| s.agents.contains_key(&id)));
+    let repo = e.read(|s| s.agents[&id].repo.clone().unwrap());
+    for (named, held) in [("assets/icons", "assets/icons/*"), (&format!("{shop}/assets/icons/"), "assets/icons/*"), (&format!("{shop}/price.ts"), "price.ts"), ("new/", "new/*"), ("later", "later")] {
+        for who in [json!({"agent": id}), json!({"kind": "human", "cwd": shop})] {
+            let mut p = who.clone();
+            p["resources"] = json!([named]);
+            p["reason"] = json!("release");
+            let r = crate::rpc::call(&e, if who["agent"].is_null() { "lock.freeze" } else { "claim.acquire" }, &p).unwrap();
+            let ids = r["claims"].clone();
+            f.settle(Duration::from_secs(10));
+            until("the claim to arrive", || e.read(|s| s.claims.contains_key(ids[0].as_str().unwrap())));
+            assert_eq!(e.read(|s| s.claims[ids[0].as_str().unwrap()].resource.clone()), format!("file:{repo}/{held}"), "{named} by {who}");
+            assert_eq!(r["no_such"].is_array(), named == "later", "{r}");
+            crate::rpc::call(&e, "claim.release", &json!({"kind": "human", "ids": ids, "others": true, "reason": "over"})).unwrap();
+        }
+    }
+}

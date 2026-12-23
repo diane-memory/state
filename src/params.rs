@@ -5,6 +5,8 @@ use crate::index::file_res;
 use crate::reactor::is_operator;
 use crate::words::quote_to;
 use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 /// What a method answers: its result, or a sentence that says why not.
 pub type R = Result<Value, String>;
@@ -33,13 +35,14 @@ pub fn about(p: &Value) -> Option<&str> {
 
 /// Turn a user-facing resource reference into a resource id. Paths are resolved against the
 /// caller's worktree; ids (`file:`, `api:`, `doc:` …) pass through; `*` suffix keeps globs.
+/// (What is compared with the names of files, as a claim is, comes through `res_list`.)
 pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
     if r.contains(':') && !r.starts_with('/') && !r.contains(":\\") {
         return r.to_string();
     }
     let (repo, wt) = engine.read(|s| s.agents.get(agent).map(|a| (a.repo.clone(), a.worktree.clone()))).or_else(|| engine.staged_place(agent)).unwrap_or((None, None));
     let Some(repo) = repo else {
-        // a human or supervisor has no worktree: find the file among the known repositories
+        // a human or supervisor has no worktree: find the file or folder among the known repositories
         let rel = r.trim_start_matches("./").trim_end_matches('*');
         let suffix = format!("/{rel}");
         let idx = engine.index.read().unwrap();
@@ -49,11 +52,110 @@ pub fn resolve_res(engine: &Engine, agent: &str, r: &str) -> String {
         return match hit {
             Some(h) if r.ends_with('*') => format!("{h}*"),
             Some(h) => h,
-            None => engine.read(|s| s.agents.values().find_map(|a| a.repo.clone())).map(|repo| file_res(&repo, r.trim_start_matches("./"))).unwrap_or_else(|| format!("file:{r}")),
+            None => {
+                let first = engine.read(|s| s.agents.values().find_map(|a| a.repo.clone()));
+                let having = having(engine, rel.trim_end_matches('/'));
+                let repo = first.filter(|f| having.is_empty() || having.contains(f)).or_else(|| having.first().cloned());
+                repo.map(|repo| file_res(&repo, r.trim_start_matches("./"))).unwrap_or_else(|| format!("file:{r}"))
+            }
         };
     };
-    let rel = wt.as_ref().and_then(|wt| r.strip_prefix(&format!("{wt}/"))).unwrap_or(r);
+    let rel = wt.as_ref().and_then(|wt| r.strip_prefix(&engine.real(wt))).filter(|r| r.is_empty() || r.starts_with('/')).map(|r| r.trim_start_matches('/')).unwrap_or(r);
     file_res(&repo, rel.trim_start_matches("./"))
+}
+
+/// The files State knows of, in any repository.
+fn known_files<T>(engine: &Engine, look: impl FnOnce(&mut dyn Iterator<Item = &String>) -> T) -> T {
+    let idx = engine.index.read().unwrap();
+    engine.read(|s| look(&mut idx.files.keys().chain(s.touches.keys()).chain(s.files.keys())))
+}
+
+/// The repositories with files in a folder of this name.
+fn having(engine: &Engine, folder: &str) -> BTreeSet<String> {
+    let inside = |k: &String| k.strip_prefix("file:")?.split_once('/').filter(|(_, path)| path.strip_prefix(folder).is_some_and(|p| p.starts_with('/'))).map(|(repo, _)| repo.to_string());
+    known_files(engine, |all| all.filter_map(inside).collect())
+}
+
+/// The folders on this machine's disk where the files of `repo` lie: the caller's own, if it stands
+/// in one, and all of them.
+fn copies(engine: &Engine, agent: &str, cwd: &str, repo: &str) -> (Option<PathBuf>, BTreeSet<PathBuf>) {
+    if engine.remote {
+        return Default::default();
+    }
+    // (a caller met in this call is not in the state yet, nor is a folder nobody has scanned)
+    let staged = engine.staged_place(agent).filter(|(r, _)| r.as_deref() == Some(repo)).and_then(|(_, wt)| wt);
+    let stands = Some(cwd).filter(|c| !c.is_empty()).and_then(|c| engine.git_info(c)).filter(|i| i.repo == repo).map(|i| PathBuf::from(i.root));
+    engine.read(|s| {
+        let of = |a: &&crate::model::Agent| a.repo.as_deref() == Some(repo);
+        let here = |w: &String| engine.here(w).then(|| PathBuf::from(engine.real(w)));
+        let own = stands.or_else(|| s.agents.get(agent).filter(of).and_then(|a| a.worktree.as_ref()).or(staged.as_ref()).and_then(here));
+        let theirs = s.agents.values().filter(of).filter_map(|a| a.worktree.as_ref());
+        let known = theirs.chain(s.worktrees.values().filter(|w| w.repo == repo).map(|w| &w.path));
+        let all = known.filter_map(here).chain(own.clone()).collect();
+        (own, all)
+    })
+}
+
+/// Whether `name` is a folder; None: nothing goes by it that this machine knows. What it is in the
+/// caller's own copy counts first: another branch may have a folder where this one has a file.
+fn is_folder(engine: &Engine, agent: &str, cwd: &str, name: &str) -> Option<bool> {
+    let (repo, rel) = in_repo(name)?;
+    let (own, all) = copies(engine, agent, cwd, repo);
+    if let Some(mine) = own.map(|c| c.join(rel)).filter(|p| p.exists()) {
+        return Some(mine.is_dir());
+    }
+    let there: Vec<PathBuf> = all.iter().map(|c| c.join(rel)).filter(|p| p.exists()).collect();
+    if !there.is_empty() {
+        return Some(there.iter().any(|p| p.is_dir()));
+    }
+    let within = format!("{name}/");
+    // (git keeps no empty folder, and a server sees no disk: what is always one goes by its name)
+    if name.ends_with("/migrations") || known_files(engine, |all| all.filter(|k| k.starts_with(&within)).next().is_some()) {
+        return Some(true);
+    }
+    known_files(engine, |all| all.filter(|k| *k == name).next().is_some()).then_some(false)
+}
+
+/// `file:shop/src`: the repository and the path in it.
+fn in_repo(res: &str) -> Option<(&str, &str)> {
+    res.strip_prefix("file:")?.split_once('/')
+}
+
+/// Only a name that ends in `*` covers more than itself, and nobody claims, freezes or plans to
+/// change a folder's bare name: a folder, however it is written (`x/`, `./x`, `x/**`, or `x` where
+/// that is one), is all that is in it (`x/*`). A file with a slash behind it is that file.
+fn whole(engine: &Engine, agent: &str, cwd: &str, res: String) -> String {
+    let Some(path) = res.strip_prefix("file:").filter(|p| !p.is_empty()) else { return res };
+    let name = path.trim_end_matches(['*', '/']);
+    let end = &path[name.len()..];
+    let mut parts: Vec<&str> = Vec::new();
+    for p in name.split('/') {
+        match p {
+            "." => {}
+            "" if !parts.is_empty() => {}
+            // (not out of the repository, which is the first part)
+            ".." if parts.len() > 1 => drop(parts.pop()),
+            _ => parts.push(p),
+        }
+    }
+    let name = format!("file:{}", parts.join("/"));
+    if end.starts_with('*') {
+        return name + "*";
+    }
+    let dot = path == "." || path.ends_with("/.");
+    let folder = is_folder(engine, agent, cwd, &name).unwrap_or(end.starts_with('/') || dot);
+    if folder { name + "/*" } else { name }
+}
+
+/// Of the names a claim was made on, those nothing goes by yet and that do not look like a file's:
+/// who meant a folder that is still to be made has claimed one name and nothing in it.
+pub fn no_such(engine: &Engine, agent: &str, cwd: &str, resources: &[String]) -> Vec<String> {
+    let bare = |r: &&String| !r.ends_with('*') && crate::model::migration(r).is_none() && in_repo(r).is_some_and(|(_, p)| !p.rsplit('/').next().unwrap_or(p).contains('.'));
+    let missing = |r: &&String| in_repo(r).is_some_and(|(repo, p)| {
+        let (_, copies) = copies(engine, agent, cwd, repo);
+        !copies.is_empty() && !copies.iter().any(|c| c.join(p).exists())
+    });
+    resources.iter().filter(bare).filter(missing).map(|r| crate::engine::bare(r).to_string()).collect()
 }
 
 /// The files and ids a call names under `k`, as resource ids.
@@ -68,12 +170,13 @@ pub fn res_list(engine: &Engine, agent: &str, p: &Value, k: &str) -> Vec<String>
         let there = || std::path::Path::new(r).ancestors().skip(1).find(|d| d.is_dir()).and_then(|d| engine.git_info(&d.to_string_lossy()));
         let info = if r.starts_with('/') { there() } else { here.clone().filter(|_| !r.contains(':')) }?;
         let path = r.trim_end_matches('*');
-        let rel = crate::git::rel_path(&info, path, cwd)?;
+        let root = || std::fs::canonicalize(std::path::Path::new(cwd).join(path)).is_ok_and(|p| p == std::path::Path::new(&info.root)).then(String::new);
+        let rel = crate::git::rel_path(&info, path, cwd).or_else(root)?;
         // (`billing/*` is that folder, not all that starts with its name)
-        let end = if r.ends_with("/*") { "/*" } else if r.ends_with('*') { "*" } else { "" };
+        let end = if path.is_empty() || path.ends_with('/') { "/*" } else if r.ends_with('*') { "*" } else { "" };
         Some(file_res(&info.repo, &rel) + end)
     };
-    list.iter().map(|r| named(r).unwrap_or_else(|| resolve_res(engine, agent, r))).collect()
+    list.iter().map(|r| whole(engine, agent, cwd, named(r).unwrap_or_else(|| resolve_res(engine, agent, r)))).collect()
 }
 
 /// The paths and ids a call names are shown to everyone they concern, as names and not as

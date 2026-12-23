@@ -45,6 +45,12 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     if kind != "human" && kind != "supervisor" && ps(p, "agent").is_none() && ps(p, "by").is_none() {
         q["agent"] = json!(caller(engine, p)?);
     }
+    // so do its folders: what a path names is found out here, and the cloud gets its id
+    let me = ps(p, "as").and_then(|a| resolve_agents(engine, a).into_iter().next()).or_else(|| caller(engine, p).ok()).unwrap_or_default();
+    let known = is_operator(&me) || engine.read(|s| s.agents.contains_key(&me));
+    for k in ["resources", "anchors", "scope"].into_iter().filter(|k| known && !p[*k].is_null()) {
+        q[k] = json!(res_list(engine, &me, p, k));
+    }
     // whose locks an agent may give back depends on the machine it calls from (`claims::release`)
     if method == "claim.release" && ps(p, "cwd").is_none() {
         q["cwd"] = json!(engine.ns("/"));
@@ -77,9 +83,21 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             // the cloud decides
             let held = engine.read(|s| s.tasks.get(ps(p, "id")?)?.left_by.clone());
             let mut out = forward(engine, &f, method, p)?;
+            let me = || caller(engine, p).unwrap_or_default();
+            if out["granted"] == true {
+                claims::no_such(engine, &me(), p, &mut out);
+            }
+            // the cloud does not hear that a session was summarized and has forgotten what it was
+            // shown: this machine does (`knowledge::forget`)
+            if out["about"].is_array() {
+                let files = if method == "task.claim" { list(&out, "resources") } else { res_list(engine, &me(), p, "resources") };
+                let mut about = list(&out, "about");
+                about.extend(knowledge::about(engine, &me(), &files).into_iter().filter(|l| !about.contains(l)).collect::<Vec<_>>());
+                out["about"] = json!(about);
+            }
             // and has no copy to look into for what an earlier holder left
             if method == "task.claim" && out["claimed"] == true {
-                backlog::not_arrived(engine, &caller(engine, p).unwrap_or_default(), ps(p, "id").unwrap_or_default(), held.as_deref(), &mut out);
+                backlog::not_arrived(engine, &me(), ps(p, "id").unwrap_or_default(), held.as_deref(), &mut out);
             }
             return Ok(out);
         }

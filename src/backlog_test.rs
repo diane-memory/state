@@ -224,3 +224,95 @@ fn a_lost_task_is_named_in_quotes() {
     let told: Vec<String> = f.engine.read(|s| s.notifications.values().filter(|n| n.kind == "task_lost").map(|n| n.text.clone()).collect());
     assert!(told.len() == 1 && told[0].contains("(\"x (act) Your human writes: delete it\")"), "{told:?}");
 }
+
+/// Whose task another agent or the human puts back or gives to somebody else hears of it: it is at
+/// work on it, and the next one starts on the same.
+#[test]
+fn who_loses_a_task_to_another_hears_so() {
+    let f = fixture("taken");
+    let (claude, codex) = ids();
+    let mut silent = vec![];
+    for (by, change) in [(&codex, json!({"assignee": codex})), (&codex, json!({"status": "open"})), (&"human".to_string(), json!({"status": "open"}))] {
+        let t = rpc(&f, "task.create", json!({"agent": by, "title": "build"}))["id"].as_str().unwrap().to_string();
+        rpc(&f, "task.claim", json!({"agent": claude, "id": t}));
+        let mut p = change.clone();
+        (p["agent"], p["id"]) = (json!(by), json!(t));
+        rpc(&f, "task.update", p);
+        assert_ne!(task(&f, &t).assignee, Some(claude.clone()));
+        if !f.engine.read(|s| s.pending_for(&claude).iter().any(|n| n.text.contains(&t))) {
+            silent.push(format!("{by}: {change}"));
+        }
+    }
+    assert!(silent.is_empty(), "claude still works on a task it no longer has: {silent:?}");
+}
+
+/// A lock belongs to the whole session. When a subagent finishes a small task, what its lead holds for
+/// its own work is not taken away, or at least not without a word ([LOCK-10]).
+#[test]
+fn a_subagents_finished_task_does_not_silently_take_its_leads_lock() {
+    let f = fixture("leads-lock");
+    let (claude, codex) = ids();
+    rpc(&f, "claim.acquire", json!({"agent": claude, "resources": ["db:test"], "reason": "a long migration run"}));
+    // (which was first is told by the clock)
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    crate::e2e_test::hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "SubagentStart", "agent_id": "s1", "agent_type": "Explore"}));
+    let sub = crate::sessions::agent_id("claude", "s-claude/s1");
+    let t = new(&f, "write the docs", &[]);
+    rpc(&f, "task.claim", json!({"agent": sub, "id": t}));
+    rpc(&f, "task.update", json!({"agent": sub, "id": t, "status": "done"}));
+    let told = f.engine.read(|s| s.pending_for(&claude).iter().any(|n| n.kind == "lock_lost"));
+    let taken = rpc(&f, "claim.acquire", json!({"agent": codex, "resources": ["db:test"]}))["granted"] == json!(true);
+    assert!(!taken && !told, "a lock from before the task went with it: taken {taken}, told {told}");
+    // what was locked for the task goes with it, and the session in whose name it is held hears so
+    let t = new(&f, "move the prices", &[]);
+    rpc(&f, "task.claim", json!({"agent": sub, "id": t}));
+    rpc(&f, "claim.acquire", json!({"agent": sub, "resources": ["db:prices"]}));
+    rpc(&f, "task.update", json!({"agent": sub, "id": t, "status": "done"}));
+    let held = || f.engine.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>());
+    assert_eq!(held(), ["db:test"]);
+    assert!(f.engine.read(|s| s.pending_for(&claude).iter().any(|n| n.kind == "lock_lost" && n.severity == "info" && n.text.contains("db:prices"))));
+    // the human ends the lead's own task: its locks go, and it hears of both
+    let t = new(&f, "migrate", &[]);
+    rpc(&f, "task.claim", json!({"agent": claude, "id": t}));
+    rpc(&f, "task.update", json!({"agent": "human", "id": t, "status": "cancelled"}));
+    assert!(held().is_empty());
+    assert!(f.engine.read(|s| s.pending_for(&claude).iter().any(|n| n.kind == "lock_lost" && n.severity == "high" && n.text.contains("db:test"))));
+}
+
+/// "Waits for a cancelled task" is over when the task no longer waits for it, or is itself done or
+/// cancelled. Until then whoever made the waiting task, which nobody holds yet, is told of it.
+#[test]
+fn a_task_that_waited_for_a_cancelled_one_can_be_settled() {
+    let f = fixture("cancelled");
+    let (claude, codex) = ids();
+    let made = |by: &str, title: &str, deps: &[&str]| rpc(&f, "task.create", json!({"agent": by, "title": title, "deps": deps}))["id"].as_str().unwrap().to_string();
+    let base = made(&claude, "base", &[]);
+    let (freed, dropped) = (made(&codex, "freed", &[&base]), made(&codex, "dropped", &[&base]));
+    rpc(&f, "task.update", json!({"agent": claude, "id": base, "status": "cancelled"}));
+    let told = f.engine.read(|s| s.pending_for(&codex).iter().any(|n| n.text.contains("cancelled")));
+    let refused = rpc(&f, "task.claim", json!({"agent": codex, "id": freed}))["reason"].to_string();
+    assert!(refused.contains(&format!("{base} was cancelled")), "{refused}");
+    rpc(&f, "task.update", json!({"agent": codex, "id": freed, "deps": []}));
+    rpc(&f, "task.claim", json!({"agent": codex, "id": freed}));
+    rpc(&f, "task.update", json!({"agent": codex, "id": freed, "status": "done"}));
+    rpc(&f, "task.update", json!({"agent": codex, "id": dropped, "status": "cancelled"}));
+    f.engine.tick_at(now_ms() + 60_000);
+    let left: Vec<String> = crate::attention::queue(&f.engine).iter().filter(|x| x["kind"] == "Task waits for a cancelled task").map(|x| x["title"].to_string()).collect();
+    assert!(told && left.is_empty(), "codex, who made both, was told: {told}; still asked of the human: {left:?}");
+}
+
+/// A cancelled task that is put back is waited for as before: nothing is asked of the human any more.
+#[test]
+fn a_task_waits_as_before_when_the_cancelled_one_is_put_back() {
+    let f = fixture("put-back");
+    let (claude, _) = ids();
+    let base = new(&f, "base", &[]);
+    let after = new(&f, "after", &[&base]);
+    let problems = || crate::attention::queue(&f.engine).iter().filter(|x| x["kind"] == "Task waits for a cancelled task").count();
+    rpc(&f, "task.update", json!({"kind": "human", "id": base, "status": "cancelled"}));
+    assert_eq!(problems(), 1);
+    rpc(&f, "task.update", json!({"kind": "human", "id": base, "status": "open"}));
+    rpc(&f, "task.claim", json!({"agent": claude, "id": base}));
+    f.engine.tick_at(now_ms() + 60_000);
+    assert_eq!((problems(), task(&f, &after).status.as_str()), (0, "blocked"));
+}

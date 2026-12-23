@@ -49,7 +49,7 @@ def ref(name):
 DEFS = {
     "Claim": obj(
         {"id": S, "agent": S, "resource": S, "mode": {"enum": ["exclusive", "shared"]}, "reason": S, "created": I, "expires": I},
-        {"lease_ms": I, "waiters": {"type": "object", "additionalProperties": I}},
+        {"lease_ms": I, "waiters": {"type": "object", "additionalProperties": I}, "asker": S},
     ),
     "Task": obj(
         {"id": S, "title": S, "status": {"enum": ["open", "claimed", "blocked", "done", "cancelled"]}, "created_by": S, "created": I, "updated": I},
@@ -170,7 +170,7 @@ AGENT = obj(
 )
 DENIED = obj({"resource": S, "held_by": S, "claim": S, "mode": S, "reason": S, "expires_in_min": I, "renewed_while_active": B})
 CLAIM_RESULT = {"oneOf": [
-    obj({"granted": {"const": True}, "claims": arr(), "expires_in_s": I, "lease": B, "notes": arr()}, {"advisory": arr(), "note": S, "about": arr()}),
+    obj({"granted": {"const": True}, "claims": arr(), "expires_in_s": I, "lease": B, "resources": arr(), "notes": arr()}, {"no_such": arr(), "waited_for": B, "advisory": arr(), "note": S, "about": arr()}),
     obj({"granted": {"const": False}, "denied": arr(DENIED), "next": S}),
 ]}
 TEXT = obj({"text": S})

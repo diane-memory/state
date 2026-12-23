@@ -29,6 +29,9 @@ def an_intention(srv):
     expect(r["ok"] is True and isinstance(r["notes"], list), f"{r}")
     i = srv.snapshot()["state"]["agents"][a.id]["intention"]
     expect(i and i["text"] == "migrate the users table" and i["resources"] == [res], f"{i}")
+    a.hook("UserPromptSubmit", prompt="yes, go on")
+    i = srv.snapshot()["state"]["agents"][a.id]["intention"]
+    expect((i["source"], i["text"], i["resources"]) == ("declared", "migrate the users table", [res]), f"a stated plan after a short prompt: {i}")
     r = srv.rpc("intent.set", {}, a, validate=False)
     expect(r.status == 400, f"intent.set without text: {r!r}")
 
@@ -126,6 +129,20 @@ def an_update_keeps_what_it_accepts(srv):
     expect(srv.snapshot()["state"]["tasks"][mine]["assignee"] == b.id, "a task for \"me\" is not the caller's")
 
 
+@check("M-TASK-8")
+def who_loses_a_task_hears_so(srv):
+    op = Operator(srv)
+    a, b, c = srv.agent(), srv.agent(), srv.agent()
+    for who, change in [(a, {"assignee": c.id}), (a, {"status": "open"}), (op, {"status": "open"}), (a, {"status": "cancelled"})]:
+        t = srv.ok("task.create", {"title": srv.uniq("taken")}, a)["id"]
+        srv.ok("task.claim", {"id": t}, b)
+        before = srv.version()
+        srv.ok("task.update", {"id": t, **change}, who)
+        told = [e["body"]["n"] for e in appended(srv, before, "notified") if e["body"]["n"]["agent"] == b.id]
+        expect(any(t in n["text"] for n in told), f"after {change} its holder heard: {told}")
+        expect("cancelled" in change.values() or [n["kind"] for n in told] == ["task_lost"], f"{told}")
+
+
 @check("M-TASK-3", "M-TASK-7")
 def a_blocked_task_outlives_its_holder(srv):
     a, b, c = srv.agent(), srv.agent(), srv.agent()
@@ -141,6 +158,17 @@ def a_blocked_task_outlives_its_holder(srv):
     expect((got["status"], got["assignee"]) == ("blocked", None), f"after its holder ended: {got}")
     r = srv.ok("task.claim", {"id": t}, c)
     expect(r["claimed"] and any(n["text"] == "needs a key" for n in r["notes"]), f"{r}")
+
+
+@check("M-DEC-5")
+def a_narrower_decision_ends_the_old_one_for_all(srv):
+    a, b = srv.agent(), srv.agent()
+    old = srv.ok("decision.record", {"title": srv.uniq("Tabs everywhere"), "rationale": "one style"}, a)["id"]
+    srv.ok("notify.ack", {}, b)
+    before = srv.version()
+    new = srv.ok("decision.record", {"title": srv.uniq("Tabs in Go files"), "rationale": "the rest is formatted", "scope": [srv.uniq("file:conf/go")], "supersedes": old}, a)["id"]
+    told = [e["body"]["n"] for e in appended(srv, before, "notified") if e["body"]["n"]["agent"] == b.id]
+    expect(len(told) == 1 and told[0]["kind"] == "decision" and old in told[0]["text"] and new in told[0]["text"], f"who followed {old} heard: {told}")
 
 
 @check("M-DEC-1", "ID-1")

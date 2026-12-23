@@ -90,7 +90,7 @@ your shell does. A wake that failed is told to your assistant and shown on the a
 | `state_file` | One file across agents and branches: who edits it, who depends on it, its API, versions per branch, history. |
 | `state_branch` | One branch: who works on it, whether it looks safe to merge and why not, commits, what it misses from the base, what is not committed. |
 | `state_pause`, `state_resume` | Stop an agent from editing (enforced where it has hooks), or let it continue. |
-| `state_freeze` | Freeze files or folders (a trailing `*`) so no agent edits them, for 4 hours unless told otherwise (`ttl_s`, at most a day). |
+| `state_freeze` | Freeze files or folders (`web/src/` is all that is in it) so no agent edits them, for 4 hours unless told otherwise (`ttl_s`, at most a day). |
 | `state_wake` | Start a quiet agent again with a message. Spends tokens. |
 | `state_watch` | Wait until something changes after a given version, up to 55 seconds, then report. Use it in a loop instead of polling. |
 

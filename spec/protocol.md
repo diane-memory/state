@@ -206,8 +206,13 @@ HTTP route a file serves, and any other scheme for things that are not files (`d
   two prefixes `p*` and `q*` when one of `p`, `q` starts with the other.
 - In RPC parameters a resource MAY be given as a path. The server resolves a path against the
   caller's worktree (a path in full: against the worktree it is in) into `file:<repo>/<path>`; a
-  string that contains `:` and does not start with `/` is taken as a resource id unchanged; a
-  trailing `*` is kept.
+  string that contains `:` and does not start with `/` is taken as a resource id; a trailing `*`
+  is kept. An edge resolves the paths of a call it forwards: a cloud sees no folders.
+- **[RES-6]** A name in a list of resources that stands for a folder is a pattern for all that is
+  in it: `file:<repo>/x/`, `file:<repo>/x/**` and `file:<repo>/x/*` are all `file:<repo>/x/*`, and
+  so is `file:<repo>/x` where the server knows `x` to be a folder. Empty and `.` parts of a path are
+  dropped. A claim or a freeze on a `file:` pattern with a `*` before its end would cover nothing
+  (RES-1): it MUST be refused.
 
 ### 4.2 Serial resources and binding locks
 
@@ -236,7 +241,7 @@ there. What git cannot merge is **serial**.
 
 ### 4.3 Claims
 
-A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lease_ms, waiters}`.
+A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lease_ms, waiters, asker}`.
 `resource` is a pattern; `mode` is `exclusive` or `shared`.
 
 - **[LOCK-1]** A held claim `h` **blocks** a new claim on resource `r` in mode `m` by agent `a`
@@ -253,10 +258,12 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   force, on purpose: the freeze is granted and older claims stay beside it.
 - **[LOCK-4]** A claim on a resource the claimant itself already holds (same agent, same
   pattern) replaces it: the server appends `claim_released` (reason `renewed`) for the old claim,
-  then `claim_acquired`. Claims of other members of its family stay beside it.
+  then `claim_acquired`. While somebody waits for the old claim (LOCK-8) the new one keeps its
+  `waiters` and, if it is a lease that still lives, expires no later. Claims of other members of its family stay beside it.
 - **[LOCK-5]** When a claim is refused, the server appends `claim_blocked {agent, claim, resource}`
   for each blocking claim (unless the call carries `retry`), so the holder is told someone waits
-  and the waiter is told when it frees.
+  and the waiter is told when it frees. If another claim keeps the waiter out by then (a freeze
+  set over it), it waits for that one: `claim_blocked` is appended for it.
 - **[LOCK-6]** An agent's edit of a resource is refused (hook `PreToolUse`, section 9.3) while a
   live exclusive claim of another family binds it, held by an operator identity or by an agent
   that is known and not ended (LOCK-11 makes these every holder in the table). A server
@@ -287,8 +294,9 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   fixed expiry (default 4 h).
 - **[LOCK-8]** A lease MAY be renewed by its family's activity (State renews on hooks and tool calls), by
   appending `claim_renewed {id, agent, expires}`. A renewal MUST only happen while the lease
-  still lives (`expires` after now), past half its time, and while nobody waits for it (a waiter
-  within the last 10 minutes); a lease that ran out MUST NOT be renewed. (`locktable::renews`,
+  still lives (`expires` after now), past half its time, and while nobody waits for it (nobody among
+  its `waiters` of another family is live: a waiter was told that it hears when the lock is free, and
+  need not ask again); a lease that ran out MUST NOT be renewed. (`locktable::renews`,
   proved in Rattle.)
 - **[LOCK-9]** A claim whose `expires` has passed keeps nobody out (LOCK-1). The server MUST
   remove it from the table by appending `claim_released` with `by: "system"` within a bounded

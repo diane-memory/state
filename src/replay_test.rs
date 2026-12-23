@@ -39,7 +39,7 @@ fn apply_reads_nothing_but_the_state_and_the_event() {
     // `unacked_by_key`, are under the checks below), only methods of containers and constructors,
     // and the lock table's rules in `locktable.rs`, which Rattle proves total and pure (the table's
     // own steps, `acquire`, `release`, `renew` and `wait`, are its methods), a task's `add_note` and
-    // `take`, and `contracts.rs` and `changes.rs`, functions of their arguments that call nothing
+    // `take`, a plan's `said`, and `contracts.rs` and `changes.rs`, functions of their arguments that call nothing
     // outside themselves
     assert!(!CONTRACTS.contains("crate::") && !CONTRACTS.replace("use super::", "").contains("super::"), "contracts.rs calls out");
     assert!(!CHANGES.contains("crate::") && !CHANGES.replace("use super::", "").contains("super::"), "changes.rs calls out");
@@ -47,7 +47,7 @@ fn apply_reads_nothing_but_the_state_and_the_event() {
     assert!(calls.is_empty(), "State::apply calls out: {calls:?}");
     // the methods it calls are the standard library's, on containers, strings and options: a new
     // one is reviewed and added here
-    const STD: &[&str] = &["acquire", "release", "renew", "wait", "add_note", "holder", "and_then", "any", "as_deref", "as_ref", "chain", "chars", "clear", "clone", "collect", "contains", "count", "entry", "extend", "filter", "find", "first", "flatten", "get", "get_mut", "insert", "into", "into_iter", "is_empty", "is_none", "is_some", "iter", "iter_mut", "key", "last", "len", "map", "max", "or", "or_default", "or_insert_with", "push", "push_front", "remove", "retain", "sort", "take", "truncate", "unwrap_or_default", "values"];
+    const STD: &[&str] = &["acquire", "release", "renew", "wait", "add_note", "holder", "said", "and_then", "any", "as_deref", "as_ref", "chain", "chars", "clear", "clone", "collect", "contains", "count", "entry", "extend", "filter", "find", "first", "flatten", "get", "get_mut", "insert", "into", "into_iter", "is_empty", "is_none", "is_some", "iter", "iter_mut", "key", "last", "len", "map", "max", "or", "or_default", "or_insert_with", "push", "push_front", "remove", "retain", "sort", "take", "truncate", "unwrap_or_default", "values"];
     for (i, _) in apply.match_indices('.') {
         let name: String = apply[i + 1..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
         if !name.is_empty() && apply[i + 1 + name.len()..].starts_with('(') {
@@ -119,7 +119,7 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
             }
             _ => {
                 // a lease that runs out, then the tick
-                let claim = Claim { id: String::new(), agent: a.clone(), resource: f, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() - 1, lease_ms: 60_000, waiters: Default::default() };
+                let claim = Claim { id: String::new(), agent: a.clone(), resource: f, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() - 1, lease_ms: 60_000, waiters: Default::default(), asker: None };
                 engine.commit(&a, None, vec![Body::ClaimAcquired { claim }]).unwrap();
                 engine.tick_at(now_ms());
                 Ok(())

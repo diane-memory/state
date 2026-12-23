@@ -72,25 +72,30 @@ operator.
 | `retry` | any | Present: a refusal appends no `claim_blocked` |
 
 Result when granted: `{granted: true, claims: [id], expires_in_s, lease: bool, notes: [string],
-advisory?: [string], note?: string, about?: [string]}` ([M-INTENT-2]). `advisory` lists the resources that are not serial: the
+resources: [string], no_such?: [string], waited_for?: bool, advisory?: [string], note?: string, about?: [string]}`
+([M-INTENT-2]). `resources` is what is held, a folder as the pattern it stands for ([RES-6]); `no_such`,
+the names among them that neither a file nor a folder has yet: they were taken for files; `waited_for`, that somebody
+waits for a claim this one replaces, so that it ends in `expires_in_s`. `advisory` lists the resources that are not serial: the
 claim informs and stops nobody there. When refused: `{granted: false, denied: [{resource,
 held_by, claim, mode, reason, expires_in_min, renewed_while_active}], next: string}`.
-Reads: claims, agents (families). Appends: `claim_released` (`renewed`) and `claim_acquired` per
+`renewed_while_active`: the claim may last longer than `expires_in_min`, as nobody waits for it, not
+even the caller now ([LOCK-8]). Reads: claims, agents (families). Appends: `claim_released` (`renewed`) and `claim_acquired` per
 resource when granted; `claim_blocked` per blocking claim when refused. Errors: `resources`
-missing or empty; `mode` not `exclusive`/`shared`.
+missing or empty, or a pattern with a `*` before its end ([RES-6]); `mode` not `exclusive`/`shared`.
 
 - **[M-CLAIM-1]** Granted exactly when no held claim blocks any of the resources ([LOCK-1]); all
   or nothing ([LOCK-2]).
 - **[M-CLAIM-2]** A granted call returns one claim id per resource, each `c<base36 seq>` of its
   `claim_acquired` event ([ID-1]); afterwards each claim is in the table with the caller's session (ID-4) as agent,
-  the given mode and reason, and `expires = created + ttl`.
+  the given mode and reason, and `expires = created + ttl`, or
+  earlier when it replaces one that somebody waits for ([LOCK-4]).
 - **[M-CLAIM-3]** A refused call names every blocking claim in `denied`, and changes no claim.
 
 ### `claim.release` — caller. Durable.
 | Param | | |
 |---|---|---|
 | `ids` | list of claim ids | |
-| `resources` | list of patterns | Claims whose `resource` equals one of these, a migration by its number ([RES-5]) |
+| `resources` | list of patterns | Claims whose `resource` equals one of these, a migration by its number ([RES-5]), a folder with or without its `/*` |
 | `others` | bool | Release another agent's claims, within [LOCK-12]. (When a call releases nothing of what it names, `held_by` in the result has the labels of who holds it) |
 | `reason` | string | Required with `others` (unless `by` is given) |
 | `by` | string | An operator releasing anyone's claims (operators only, [AUTH-L4]) |
@@ -166,11 +171,12 @@ Result `{ok: true, locks_released?: n, can_start?: [{id, title}]}`: `can_start` 
 waited for one now `done` and can be claimed, named as in `task.claim`. `claimed` without
 `assignee` claims for the caller, also an `open` task meant for another agent. Appends `task_changed`, and `claim_released` for the
 holder family's leases when the task ends (`done`, `open`, `cancelled`) and the family holds no
-other claimed task. Anyone may add a note. The status, the holder and the text of a task an agent
+other claimed task; when a subagent held it, only for those it asked for itself (`asker`). `by` is
+the caller, so a holder whose task another agent ended is told of its locks ([LOCK-10]). Anyone may add a note. The status, the holder and the text of a task an agent
 holds are changed only by that agent's family, the task's creator or an operator, and those of a
 `done` task by nobody (`tasks::allows`, proved in Rattle). Without `status`, new `deps` that are
 not all `done` make an `open` task `blocked`, and a task that waited only for its old ones `open`.
-A live holder is notified of what another agent did to its task. Errors: bad status; unknown task;
+A live holder is notified of what another agent did to its task ([M-TASK-8]). Errors: bad status; unknown task;
 unknown assignee; a change the rule refuses, `done` on a `done` task among them; [M-TASK-6].
 - **[M-TASK-4]** Marking a task `done` twice is refused the second time.
 
@@ -183,6 +189,10 @@ unknown assignee; a change the rule refuses, `done` on a `done` task among them;
   call with a field they do not take, a text field that is not text, or `deps` that name an unknown
   or a `cancelled` task or lead back to the task itself is refused with the field or task named, and
   appends nothing. An empty string counts as a field that is not given.
+
+- **[M-TASK-8]** A live holder that is no operator MUST be notified when an agent of another family
+  or an operator ends its task, changes it, or takes it away: gives it to another agent or puts it
+  back (kind `task_lost`), though it is not the task's holder any more by then.
 
 ### `task.get` — caller
 Params: `id` (required). Result: as a granted `task.claim`, with `status`, `holder` (label or null)
@@ -244,6 +254,9 @@ active. Errors: `title` missing;
 - **[M-DEC-4]** Two decisions are duplicates or contradict each other only if they concern the same
   agents: their authors work in one repository or, outside any, in one folder or a folder inside
   it; or an operator made one of them; or their scopes share a resource.
+
+- **[M-DEC-5]** Whom a decision concerned and the one that replaces it does not (its `scope` is
+  narrower) MUST be told that it was replaced, unless the news of it had not reached them yet.
 
 ### `decision.status` — operator. Durable.
 Params: `id`, `status` (required: `active`, `superseded`, `revoked` or `rejected`). Result

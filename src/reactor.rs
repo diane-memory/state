@@ -18,7 +18,7 @@ pub(crate) fn notify(agent: &str, kind: &str, severity: &str, text: String, refs
 
 /// The same news, `by` whom: the human's (or the supervisor's they run) is shown first, as theirs.
 /// So the only words in it are theirs, not the title some agent gave to what it is about.
-fn said(by: &str, b: Body) -> Body {
+pub(crate) fn said(by: &str, b: Body) -> Body {
     match b {
         Body::Notified { n } if is_operator(by) => Body::Notified { n: Notification { from: Some("human".into()), ..n } },
         other => other,
@@ -637,11 +637,11 @@ fn no_longer_holds(s: &State, idx: &Index, now: Ms, actor: &str, id: &String, st
     let unheard: BTreeSet<&String> = s.notifications.values().filter(|n| n.key == key && !n.acked).map(|n| &n.agent).collect();
     out.extend(unheard.iter().map(|a| notify(a, "withdrawn", "info", String::new(), vec![], key.clone())));
     let new = by.and_then(|b| s.decisions.get(b));
-    let mut to = BTreeSet::from([d.by.clone()]);
-    // (a decision made to replace this one says so itself: reactions to it, above)
-    if new.is_none_or(|n| n.supersedes.as_ref() != Some(id)) {
-        to.extend(audience(s, idx, d, now));
-    }
+    // (a decision made to replace this one says so itself to those it concerns: reactions to it, above)
+    let told = new.filter(|n| n.supersedes.as_ref() == Some(id)).map(|n| audience(s, idx, n, now)).unwrap_or_default();
+    let mut to = audience(s, idx, d, now);
+    to.retain(|a| !told.contains(a));
+    to.insert(d.by.clone());
     for a in to.iter().filter(|a| live(s, a) && !is_operator(a) && !unheard.contains(a) && actor != a.as_str() && by != Some(a)) {
         let mine = *a == d.by;
         let title = quote(&d.title);
@@ -701,9 +701,11 @@ fn broken_dependencies(s: &State, id: &String, by: &str, out: &mut Vec<Body>) {
         if t.deps.contains(id) && t.status != "done" && t.status != "cancelled" {
             let key = format!("broken:{}:{}", t.id, id);
             let mut agents = vec![by.to_string()];
-            if let Some(a) = &t.assignee {
-                agents.push(a.clone());
-                out.push(notify(a, "broken_dependency", "high", format!("Task {} ({}) waited for {id}, which was cancelled.", quote(&t.title), t.id), vec![t.id.clone(), id.clone()], format!("c:{key}")));
+            // whoever it is meant for, else who made it, as when it can start (`unblocked`)
+            let who = t.holder().or(Some(t.created_by.as_str())).filter(|a| t.assignee.is_some() || !s.same_family(a, by) && !is_operator(a) && live(s, a));
+            if let Some(a) = who {
+                agents.push(a.to_string());
+                out.push(notify(a, "broken_dependency", "high", format!("Task {} ({}) waits for {id}, which was cancelled: it cannot start until its deps are changed (state_task action=update) or it is cancelled too.", quote(&t.title), t.id), vec![t.id.clone(), id.clone()], format!("c:{key}")));
             }
             out.push(conflict(key, "broken_dependency", "warn", format!("{} waits for a cancelled task", quote(&t.title)), quote(&t.title), agents, t.resources.clone(), vec![t.id.clone(), id.clone()]));
         }
@@ -742,13 +744,65 @@ fn released(s: &State, now: Ms, id: &str, by: &str, reason: &str, out: &mut Vec<
     // a lock taken away (expired, or released by someone else) must not go unnoticed
     if by != c.agent && !is_operator(&c.agent) && live(s, &c.agent) {
         let who = if by == "system" { String::new() } else { format!(" by {}", s.agent_label(by)) };
-        out.push(said(by, notify(&c.agent, "lock_lost", "high", format!("Your lock on {what} was released{who}: {}. If you still need it, claim it again (state_claim) before editing; someone else may have taken it.", if by == "system" { line(reason, 200) } else { quote(reason) }), vec![c.resource.clone()], format!("lost:{id}"))));
+        // (its own subagent let it go, with a task that is finished: likely that one's own)
+        let severity = if s.same_family(by, &c.agent) { "info" } else { "high" };
+        out.push(said(by, notify(&c.agent, "lock_lost", severity, format!("Your lock on {what} was released{who}: {}. If you still need it, claim it again (state_claim) before editing; someone else may have taken it.", if by == "system" { line(reason, 200) } else { quote(reason) }), vec![c.resource.clone()], format!("lost:{id}"))));
+    }
+    // a deadlock is over when none of its sessions waits in a circle any more; the next is a new one
+    for d in s.conflicts.values().filter(|d| d.status == "open" && d.kind == "deadlock") {
+        let waits = Waits::since(s, Ms::MIN);
+        if !d.agents.iter().any(|a| waits.in_a_circle(&family(s, a))) {
+            out.push(Body::ConflictResolved { id: d.id.clone(), by: "system".into(), note: format!("the lock on {what} was released") });
+        }
     }
     let owner = s.agent_label(&c.agent);
-    for w in c.waiters.keys() {
-        if !s.same_family(w, &c.agent) && live(s, w) && s.blocking_claim(w, &c.resource, now).is_none() {
+    for w in c.waiters.keys().filter(|w| !s.same_family(w, &c.agent) && live(s, w)) {
+        if let Some(b) = s.blocking_claim(w, &c.resource, now) {
+            // (it was told that it hears when it can have it: it waits for the lock that is still there)
+            if !b.waiters.contains_key(w) {
+                out.push(Body::ClaimBlocked { agent: w.clone(), claim: b.id.clone(), resource: c.resource.clone() });
+            }
+        } else {
             out.push(notify(w, "lock_free", "info", format!("{what} is free now ({owner} no longer holds it). Claim it before editing."), vec![c.resource.clone()], format!("free:{id}:{w}")));
         }
+    }
+}
+
+fn family(s: &State, a: &str) -> String {
+    s.agents.get(a).map(|x| format!("{}:{}", x.kind, x.family())).unwrap_or_else(|| a.to_string())
+}
+
+/// Which session families wait for each other's locks.
+struct Waits {
+    /// (who waits, for whom)
+    pairs: BTreeSet<(String, String)>,
+    /// a family -> the agent of it that waits or holds
+    who: BTreeMap<String, String>,
+}
+
+impl Waits {
+    /// The waits that began after `since`.
+    fn since(s: &State, since: Ms) -> Waits {
+        let mut all = Waits { pairs: BTreeSet::new(), who: BTreeMap::new() };
+        for cl in s.claims.values() {
+            for (w, _) in cl.waiters.iter().filter(|(w, t)| **t >= since && live(s, w) && !s.same_family(w, &cl.agent)) {
+                let (waiter, holder) = (family(s, w), family(s, &cl.agent));
+                all.who.entry(waiter.clone()).or_insert_with(|| w.clone());
+                all.who.entry(holder.clone()).or_insert_with(|| cl.agent.clone());
+                all.pairs.insert((waiter, holder));
+            }
+        }
+        all
+    }
+
+    fn list(&self) -> Vec<crate::deadlock::Wait<'_>> {
+        self.pairs.iter().map(|(w, h)| crate::deadlock::Wait { waiter: w, holder: h }).collect()
+    }
+
+    /// Whether the family waits, through others, for itself.
+    fn in_a_circle(&self, family: &str) -> bool {
+        let waits = self.list();
+        waits.iter().any(|w| w.waiter == family && crate::deadlock::told(&waits, family, w.holder, family))
     }
 }
 
@@ -764,20 +818,9 @@ fn refused(s: &State, now: Ms, agent: &str, claim: &String, out: &mut Vec<Body>)
     // agents waiting for each other's locks wait forever while both keep working: gather
     // the waits between session families (within the last 30 min) and tell those stuck in
     // a cycle with this one (`deadlock::told`)
-    let fam = |a: &str| s.agents.get(a).map(|x| format!("{}:{}", x.kind, x.family())).unwrap_or_else(|| a.to_string());
-    let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut who: BTreeMap<String, String> = BTreeMap::new();
-    for cl in s.claims.values() {
-        for (w, t) in &cl.waiters {
-            if *t >= now - 30 * 60_000 && live(s, w) && !s.same_family(w, &cl.agent) {
-                pairs.insert((fam(w), fam(&cl.agent)));
-                who.entry(fam(w)).or_insert_with(|| w.clone());
-                who.entry(fam(&cl.agent)).or_insert_with(|| cl.agent.clone());
-            }
-        }
-    }
-    let waits: Vec<crate::deadlock::Wait> = pairs.iter().map(|(w, h)| crate::deadlock::Wait { waiter: w, holder: h }).collect();
-    let (holder, blocked) = (fam(&c.agent), fam(agent));
+    let recent = Waits::since(s, now - 30 * 60_000);
+    let (waits, who) = (recent.list(), &recent.who);
+    let (holder, blocked) = (family(s, &c.agent), family(s, agent));
     let members: Vec<String> = who.keys().filter(|f| crate::deadlock::told(&waits, &blocked, &holder, f)).cloned().collect();
     if !members.is_empty() {
         let ids: Vec<String> = members.iter().filter_map(|f| who.get(f).cloned()).collect();
@@ -843,7 +886,8 @@ fn closed(s: &State, id: &String, by: &str, note: &str, out: &mut Vec<Body>) {
     if let Some(c) = s.conflicts.get(id) {
         let key = format!("c:{}", c.key);
         for a in &c.agents {
-            if a.as_str() != by && live(s, a) {
+            // (what is over by itself asks nothing of the human)
+            if a.as_str() != by && live(s, a) && !(by == "system" && is_operator(a)) {
                 // a problem that went away by itself before the agent heard of it: take the
                 // warning back instead of sending "it is closed" about something never said
                 let unheard = by == "system" && s.notifications.values().any(|n| n.agent == *a && n.key == key && !n.acked);

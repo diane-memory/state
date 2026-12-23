@@ -899,3 +899,28 @@ fn all_free_files_are_counted() {
     let sent = crate::rpc::call(&s.engine, "note.send", &json!({"agent": crate::sessions::agent_id("codex", "ben"), "to": crate::sessions::agent_id("codex", "ana"), "text": "is part3 done?"})).unwrap()["text"].to_string();
     assert!(sent.contains("and 12 more now"), "{sent}");
 }
+
+/// A stated plan stands "until the agent states another or its session goes quiet": a step in its own
+/// to-do list, or a "go on" of its human, does not end it.
+#[test]
+fn a_stated_plan_outlives_a_to_do_list_and_a_go_on() {
+    let steps = [("PostToolUse", json!({"tool_name": "update_plan", "tool_use_id": "p", "tool_input": {"plan": [{"step": "sort", "status": "pending"}]}})), ("UserPromptSubmit", json!({"prompt": "yes, go on"}))];
+    let mut silent = vec![];
+    for (event, step) in steps {
+        let s = shop(&format!("plan-{event}"));
+        let id = |sid: &str| crate::sessions::agent_id("codex", sid);
+        let news = |sid: &str| crate::rpc::call(&s.engine, "state.sync", &json!({"agent": id(sid)})).unwrap()["text"].as_str().unwrap().to_string();
+        s.start("ana", "w1");
+        s.start("ben", "w2");
+        crate::rpc::call(&s.engine, "intent.set", &json!({"agent": id("ben"), "text": "sort the list", "resources": ["src/list.js"]})).unwrap();
+        s.hook("ben", "w2", event, step);
+        s.edit("ana", "w1", "src/list.js", "// four");
+        s.scan("w1");
+        news("ben");
+        s.hook("ana", "w1", "SessionEnd", json!({}));
+        if !news("ben").contains("codex · w1 changed src/list.js and has finished") {
+            silent.push(event);
+        }
+    }
+    assert!(silent.is_empty(), "ben plans to change what ana left, and was not told after: {silent:?}");
+}

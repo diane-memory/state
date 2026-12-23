@@ -850,7 +850,7 @@ fn a_lease_lives_while_its_owner_works_and_dies_when_it_stops() {
     let claude = crate::sessions::agent_id("claude", "s-claude");
     let res = f.engine.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/auth.ts")).unwrap();
     // a one-minute lease with five seconds left
-    let lease = |expires| Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires, lease_ms: 60_000, waiters: Default::default() } };
+    let lease = |expires| Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires, lease_ms: 60_000, waiters: Default::default(), asker: None } };
     f.engine.commit(&claude, None, vec![lease(now_ms() + 5_000)]).unwrap();
     let id = f.engine.read(|s| s.claims.keys().next().cloned()).unwrap();
     // any tool call of the owner renews it to a full minute from now
@@ -881,7 +881,7 @@ fn a_lease_that_ran_out_is_not_revived_over_a_newer_claim() {
     let claude = crate::sessions::agent_id("claude", "s-claude");
     let res = f.engine.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/migrations/0002_tenant.sql")).unwrap();
     // claude's one-minute lease on a migration ran out a second ago; the tick hasn't run yet
-    let lease = Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms() - 61_000, expires: now_ms() - 1_000, lease_ms: 60_000, waiters: Default::default() };
+    let lease = Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms() - 61_000, expires: now_ms() - 1_000, lease_ms: 60_000, waiters: Default::default(), asker: None };
     f.engine.commit(&claude, None, vec![Body::ClaimAcquired { claim: lease }]).unwrap();
     // codex takes the migration: the lease that ran out keeps nobody out
     let got = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
@@ -1323,7 +1323,7 @@ fn locks_end_with_the_task_and_stop_renewing_when_someone_waits() {
     // a one-minute lease with five seconds left: the holder's next step would renew it
     use crate::model::{now_ms, Body, Claim};
     let res = e.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/migrations/0002_tenant.sql")).unwrap();
-    e.commit(&claude, None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() + 5_000, lease_ms: 60_000, waiters: Default::default() } }]).unwrap();
+    e.commit(&claude, None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() + 5_000, lease_ms: 60_000, waiters: Default::default(), asker: None } }]).unwrap();
     // codex waits: the holder is told, and its activity no longer renews the lock
     let b = crate::rpc::call(e, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
     assert_eq!(b["granted"], json!(false));
@@ -2191,4 +2191,201 @@ fn the_marks_are_explained_with_the_first_news() {
     crate::rpc::call(e, "note.send", &json!({"agent": crate::sessions::agent_id("claude", "s-claude"), "to": codex_id(), "text": "ping"})).unwrap();
     let news = read("r2");
     assert!(news.contains("ping") && news.contains("not your human's"), "{news}");
+}
+
+/// "You will be told when it is free" holds also when the holder claims again what it holds (it
+/// changes the reason, or goes on after a compaction), and that is no renewal of a waited-for lock.
+#[test]
+fn a_lock_claimed_again_keeps_who_waits_for_it() {
+    let f = fixture("reclaim");
+    let id = |kind: &str| crate::sessions::agent_id(kind, &format!("s-{kind}"));
+    let claim = |kind: &str| crate::rpc::call(&f.engine, "claim.acquire", &json!({"agent": id(kind), "resources": ["package-lock.json"], "reason": "add zod"})).unwrap()["granted"].clone();
+    assert_eq!((claim("claude"), claim("codex"), claim("claude")), (json!(true), json!(false), json!(true)));
+    assert_eq!(f.engine.read(|s| s.claims.values().map(|c| c.waiters.len()).collect::<Vec<_>>()), [1], "codex still waits: the lock must not be renewed");
+    crate::rpc::call(&f.engine, "claim.release", &json!({"agent": id("claude")})).unwrap();
+    assert!(f.engine.read(|s| s.pending_for(&id("codex")).iter().any(|n| n.kind == "lock_free")), "codex was promised to hear that it is free");
+}
+
+/// `state_claim` says "a migration number (migrations/)", and a folder is written with a slash: who is
+/// told that the folder is theirs, or that it is frozen, has all that is in it.
+#[test]
+fn a_claimed_or_frozen_folder_is_what_is_in_it() {
+    let f = fixture("folder");
+    let e = &f.engine;
+    let ask = |p: serde_json::Value| crate::rpc::call(e, "claim.acquire", &p).unwrap()["granted"].clone();
+    let edit = |rel: &str| pre(&f, "codex", "s-codex", &f.u, "Write", json!({"file_path": format!("{}/{rel}", f.u)}));
+    assert_eq!(ask(json!({"kind": "claude", "cwd": f.a, "resources": ["server/migrations/"]})), json!(true));
+    let one = "server/migrations/0002_tenant.sql";
+    let edited = edit(one);
+    let both = ask(json!({"kind": "codex", "cwd": f.u, "resources": [one]}));
+    crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "as": "claude", "resources": ["web/src/"], "reason": "release"})).unwrap();
+    let frozen = edit("web/src/main.tsx");
+    assert!(edited.contains("\"deny\"") && both == json!(false) && frozen.contains("frozen"), "edit in the claimed folder: {edited:?}; the other's claim there: {both}; edit in the frozen folder: {frozen:?}");
+    crate::rpc::call(e, "claim.release", &json!({"kind": "human", "resources": ["web/src/"], "cwd": f.a, "others": true, "reason": "out"})).unwrap();
+    assert_eq!(edit("web/src/main.tsx"), "", "a freeze is taken back by the name it was made with");
+    assert_eq!(crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap()["released"], 1);
+    // however the folder is written, by an agent and by the human; `lib/new` is not there yet
+    let full = format!("{}/web/src", f.a);
+    for (who, cwd) in [("claude", &f.a), ("human", &f.a), ("human", &String::new())] {
+        for (named, inside) in [("web/src", "web/src/main.tsx"), ("./web/src", "web/src/main.tsx"), ("web/src/**", "web/src/main.tsx"), ("web//./src/", "web/src/main.tsx"), (&full, "web/src/main.tsx"), ("lib/new/", "lib/new/a.ts"), ("server/migrations", "server/migrations/0009_x.sql")] {
+            let mut p = json!({"kind": who, "resources": [named], "reason": "release"});
+            if !cwd.is_empty() {
+                p["cwd"] = json!(cwd);
+            }
+            // (an agent's claim on code tells and does not bind: what it covers is what counts here)
+            let r = crate::rpc::call(e, if who == "human" { "lock.freeze" } else { "claim.acquire" }, &p).unwrap();
+            let held = e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>());
+            let there = crate::params::resolve_res(e, &crate::sessions::agent_id("claude", "s-claude"), inside);
+            assert!(held.len() == 1 && crate::model::claim_covers(&held[0], &there) && !held[0].contains("//"), "{who} in {cwd:?} named {named}: {held:?} does not cover {there}");
+            assert!(r["resources"][0].as_str().unwrap().ends_with("/*") && r.get("no_such").is_none(), "{r}");
+            p["others"] = json!(who == "human");
+            assert_eq!(crate::rpc::call(e, "claim.release", &p).unwrap()["released"], 1, "{who}: {named}");
+        }
+    }
+    // a file is a file, a name that is nothing yet is said to be taken for one, and a pattern that would hold nothing is refused
+    let r = crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["web/src/main.tsx", "web/later", "server/migrations/0010"]})).unwrap();
+    assert_eq!((&r["resources"], &r["no_such"]), (&json!(["web/src/main.tsx", "web/later", "server/migrations/0010"]), &json!(["web/later"])));
+    let refused = crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["web/**/*.tsx"]})).unwrap_err();
+    assert!(refused.contains("only at the end"), "{refused}");
+}
+
+/// Two sessions that wait for each other's locks are told, each time it happens: the first time is
+/// over when one of them let go.
+#[test]
+fn a_second_deadlock_is_told_like_the_first() {
+    let f = fixture("deadlocks");
+    let id = |kind: &str| crate::sessions::agent_id(kind, &format!("s-{kind}"));
+    let ask = |kind: &str, method: &str, p: serde_json::Value| {
+        let mut p = p;
+        p["agent"] = json!(id(kind));
+        crate::rpc::call(&f.engine, method, &p).unwrap()
+    };
+    let mut told = vec![];
+    for _ in 0..2 {
+        for (kind, r) in [("claude", "db:one"), ("codex", "db:two"), ("claude", "db:two"), ("codex", "db:one")] {
+            ask(kind, "claim.acquire", json!({"resources": [r]}));
+        }
+        told.push(["claude", "codex"].map(|k| f.engine.read(|s| s.pending_for(&id(k)).iter().any(|n| n.kind == "deadlock"))));
+        for kind in ["claude", "codex"] {
+            ask(kind, "claim.release", json!({}));
+            ask(kind, "notify.ack", json!({}));
+        }
+        f.engine.tick_at(crate::model::now_ms() + 60_000);
+    }
+    assert_eq!(told, [[true, true], [true, true]]);
+    let open = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open").map(|c| c.title.clone()).collect::<Vec<_>>());
+    assert!(open.is_empty(), "nobody holds a lock any more: {open:?}");
+}
+
+/// The holder of a lock that somebody waits for is told that it "is no longer renewed and frees itself
+/// in about 14 min". So it does, also when the one who waits works on something else meanwhile and
+/// does not ask again.
+#[test]
+fn a_waited_for_lock_frees_itself_when_it_was_said_to() {
+    use crate::model::{now_ms, Body, Claim};
+    let f = fixture("waited");
+    let e = &f.engine;
+    let id = |kind: &str| crate::sessions::agent_id(kind, &format!("s-{kind}"));
+    // claimed twelve minutes ago for the usual fifteen; codex was refused a minute later
+    let min = |n: i64| now_ms() + n * 60_000;
+    e.commit(&id("claude"), None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: id("claude"), resource: "db:test".into(), mode: "exclusive".into(), reason: "x".into(), created: min(-12), expires: min(3), lease_ms: 15 * 60_000, waiters: Default::default(), asker: None } }]).unwrap();
+    {
+        let claims = &mut e.inner.lock().unwrap().state.claims;
+        let c = claims.keys().next().unwrap().clone();
+        claims.wait(&c, &id("codex"), min(-11));
+    }
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r1", "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.a)}}));
+    let left = e.read(|s| s.claims.values().next().unwrap().expires) - now_ms();
+    assert!(left <= 3 * 60_000, "it had 3 minutes left and somebody waits for it: now it has {}", left / 60_000);
+}
+
+/// "Two locks on one file" is over when neither is held any more: a freeze set over an agent's lock,
+/// and both given back.
+#[test]
+fn two_locks_on_one_thing_are_no_problem_once_both_are_gone() {
+    let f = fixture("two-locks");
+    let e = &f.engine;
+    crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["db:test"]})).unwrap();
+    let frozen = crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "resources": ["db:test"], "reason": "maintenance"})).unwrap();
+    crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    crate::rpc::call(e, "claim.release", &json!({"kind": "human", "ids": frozen["claims"], "others": true, "reason": "over"})).unwrap();
+    e.tick_at(crate::model::now_ms() + 60_000);
+    assert!(e.read(|s| s.claims.is_empty()));
+    let left: Vec<String> = crate::attention::queue(e).iter().map(|x| x["title"].to_string()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// A name with a slash behind it, or one that is a folder on another branch, is still the file it is
+/// in the caller's own copy: a claim or a freeze on it holds that file.
+#[test]
+fn a_file_is_no_folder_for_a_slash_or_for_another_branch() {
+    let f = fixture("file-or-folder");
+    let e = &f.engine;
+    std::fs::write(format!("{}/web/package-lock.json", f.a), "{}").unwrap();
+    std::fs::write(format!("{}/deploy", f.a), "#!/bin/sh\n").unwrap();
+    std::fs::create_dir_all(format!("{}/deploy", f.u)).unwrap();
+    let mut wrong = vec![];
+    for (who, named, file) in [("claude", "web/package-lock.json/", "web/package-lock.json"), ("claude", "deploy", "deploy"), ("claude", "deploy/", "deploy"), ("human", "web/package-lock.json/", "web/package-lock.json"), ("human", "deploy", "deploy")] {
+        let p = json!({"kind": who, "cwd": f.a, "resources": [named], "reason": "release", "others": who == "human"});
+        crate::rpc::call(e, if who == "human" { "lock.freeze" } else { "claim.acquire" }, &p).unwrap();
+        let held = e.read(|s| s.claims.values().map(|c| crate::engine::bare(&c.resource).to_string()).collect::<Vec<_>>());
+        if held != [file] {
+            wrong.push(format!("{who} named {named}: {held:?}"));
+        }
+        assert_eq!(crate::rpc::call(e, "claim.release", &p).unwrap()["released"], 1, "{who}: {named}");
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// What the lead locks for itself while a subagent is on a task is the lead's: the subagent's finish
+/// leaves it, also when the subagent had asked for the same lock.
+#[test]
+fn a_lead_keeps_what_it_locked_while_its_subagent_worked() {
+    let f = fixture("lead-later");
+    let e = &f.engine;
+    let ask = |method: &str, p: serde_json::Value| crate::rpc::call(e, method, &p).unwrap();
+    let claude = crate::sessions::agent_id("claude", "s-claude");
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "SubagentStart", "agent_id": "s1", "agent_type": "Explore"}));
+    let sub = crate::sessions::agent_id("claude", "s-claude/s1");
+    ask("claim.acquire", json!({"agent": claude, "resources": ["db:both"]}));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let t = ask("task.create", json!({"kind": "human", "title": "write the docs"}))["id"].clone();
+    ask("task.claim", json!({"agent": sub, "id": t}));
+    ask("claim.acquire", json!({"agent": claude, "resources": ["db:test"], "reason": "a long migration run"}));
+    ask("claim.acquire", json!({"agent": sub, "resources": ["db:prices", "db:both"]}));
+    ask("task.update", json!({"agent": sub, "id": t, "status": "done"}));
+    let mut held = e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>());
+    held.sort();
+    assert_eq!(held, ["db:both", "db:test"]);
+}
+
+/// A problem that ends by itself is no message to the human who froze the file.
+#[test]
+fn a_lock_problem_that_is_over_is_no_news_for_the_human() {
+    let f = fixture("over");
+    let e = &f.engine;
+    crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["db:test"]})).unwrap();
+    crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "resources": ["db:test"], "reason": "maintenance"})).unwrap();
+    crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    e.tick_at(crate::model::now_ms() + 60_000);
+    let to_human = e.read(|s| s.notifications.values().filter(|n| n.agent == "human").map(|n| n.text.clone()).collect::<Vec<_>>());
+    let all = e.read(|s| s.notifications.values().map(|n| format!("{} {} acked={} {}", n.agent, n.kind, n.acked, n.text)).collect::<Vec<_>>());
+    assert!(to_human.is_empty(), "{all:#?}");
+}
+
+/// "You will be told when it frees" holds also when a freeze was set over the lock meanwhile: who
+/// waits hears when the last of them is gone.
+#[test]
+fn who_waits_for_a_lock_that_is_frozen_meanwhile_hears_when_it_is_free() {
+    let f = fixture("frozen-over");
+    let e = &f.engine;
+    let codex = crate::sessions::agent_id("codex", "s-codex");
+    let claim = |kind: &str, cwd: &str| crate::rpc::call(e, "claim.acquire", &json!({"kind": kind, "cwd": cwd, "resources": ["db:test"]})).unwrap()["granted"].clone();
+    assert_eq!((claim("claude", &f.a), claim("codex", &f.u)), (json!(true), json!(false)));
+    let frozen = crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "resources": ["db:test"], "reason": "maintenance"})).unwrap();
+    let free = || e.read(|s| s.pending_for(&codex).iter().filter(|n| n.kind == "lock_free").count());
+    crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    assert_eq!(free(), 0, "it is frozen still");
+    crate::rpc::call(e, "claim.release", &json!({"kind": "human", "ids": frozen["claims"], "others": true, "reason": "over"})).unwrap();
+    assert_eq!(free(), 1);
 }

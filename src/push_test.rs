@@ -73,7 +73,7 @@ fn workspace() -> std::sync::Arc<Engine> {
         engine.commit(id, None, vec![Body::AgentSeen { agent: id.into(), kind: "claude".into(), name: id.into(), session: id.into(), cwd: cwd.into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
     }
     for (id, agent) in [("c1", "claude-a"), ("c2", "claude-c")] {
-        let claim = Claim { id: id.into(), agent: agent.into(), resource: "db:x".into(), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default() };
+        let claim = Claim { id: id.into(), agent: agent.into(), resource: "db:x".into(), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default(), asker: None };
         engine.commit(agent, None, vec![Body::ClaimAcquired { claim }]).unwrap();
     }
     let conflict: Conflict = serde_json::from_value(json!({"id": "k1", "key": "k", "kind": "contract", "severity": "warn", "title": "t", "detail": "d", "agents": ["claude-c", "claude-a"], "resources": [], "status": "open", "created": 0})).unwrap();

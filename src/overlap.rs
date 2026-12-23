@@ -108,8 +108,9 @@ fn purpose(s: &State, agent: &str) -> String {
     if let Some(t) = s.tasks.values().find(|t| t.status == "claimed" && t.assignee.as_deref() == Some(agent)) {
         return format!(" (on {} {})", t.id, quote_to(&t.title, 80));
     }
-    let said = s.agents.get(agent).and_then(|a| a.intention.as_ref()).filter(|i| i.source == "declared" && !i.text.is_empty());
-    said.map(|i| format!(" (doing {})", quote_to(&i.text, 80))).unwrap_or_default()
+    // (not once its human asked for something else)
+    let said = s.agents.get(agent).and_then(|a| a.intention.as_ref()).and_then(|i| i.said().filter(|(t, _)| *t == i.text));
+    said.map(|(t, _)| format!(" (doing {})", quote_to(t, 80))).unwrap_or_default()
 }
 
 /// What to tell `to` about `others` who also changed a file, and how much it matters. In one folder

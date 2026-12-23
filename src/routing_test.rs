@@ -171,7 +171,7 @@ fn state_tells_exactly_whom_the_statement_says() {
                     }
                     2 | 3 => {
                         let r = pool[rand(pool.len() as u64) as usize].clone();
-                        let claim = Claim { id: String::new(), agent: a.clone(), resource: r.clone(), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default() };
+                        let claim = Claim { id: String::new(), agent: a.clone(), resource: r.clone(), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default(), asker: None };
                         // written as is, past `claim.acquire`: the table takes it only if no claim
                         // it holds keeps it out
                         let ev = engine.commit(a, None, vec![Body::ClaimAcquired { claim }]).unwrap();
@@ -282,7 +282,7 @@ fn a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family() {
     touch(&beside, "read");
     touch(&planner, "read");
     engine.commit(&planner, None, vec![Body::Intention { agent: planner.clone(), text: "add a field".into(), resources: vec![res.clone()], source: "declared".into(), plan: vec![] }]).unwrap();
-    let claim = Claim { id: String::new(), agent: claimer.clone(), resource: res.clone(), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default() };
+    let claim = Claim { id: String::new(), agent: claimer.clone(), resource: res.clone(), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default(), asker: None };
     engine.commit(&claimer, None, vec![Body::ClaimAcquired { claim }]).unwrap();
     let new = vec!["export function login(user, otp)".to_string()];
     engine.commit(&author, None, vec![Body::ContractChanged { agent: Some(author.clone()), resource: res.clone(), worktree: Some("/w/a".into()), removed: vec!["export function login(user)".into()], added: new.clone(), contract: Some(new.join(";")), exports: new }]).unwrap();
@@ -391,7 +391,7 @@ fn a_nul_in_a_kind_makes_no_one_family() {
     let mut denied = Vec::new();
     for a in &ids {
         let mut d = Vec::new();
-        let wanted = crate::claims::Wanted { agent: a, resources: std::slice::from_ref(&migration), mode: "exclusive", ttl: 300, force: false, reason: "", now };
+        let wanted = crate::claims::Wanted { agent: a, asker: None, resources: std::slice::from_ref(&migration), mode: "exclusive", ttl: 300, force: false, reason: "", now };
         engine.commit_if(a, |s| crate::claims::claim_bodies(s, &wanted).unwrap_or_else(|by| { d = by; vec![] })).unwrap();
         denied.push(!d.is_empty());
     }
@@ -416,7 +416,7 @@ fn a_claim_that_ran_out_or_a_quiet_plan_links_no_one() {
     let (author, ran_out, holds, quiet, planning) = (id("s1"), id("s2"), id("s3"), id("s4"), id("s5"));
     let now = crate::model::now_ms();
     for (a, r, expires) in [(&ran_out, &res, now - 1_000), (&ran_out, &dep, now - 1_000), (&holds, &dep, now + 600_000)] {
-        let claim = Claim { id: String::new(), agent: a.clone(), resource: r.clone(), mode: "exclusive".into(), reason: String::new(), created: now - 900_000, expires, lease_ms: 900_000, waiters: Default::default() };
+        let claim = Claim { id: String::new(), agent: a.clone(), resource: r.clone(), mode: "exclusive".into(), reason: String::new(), created: now - 900_000, expires, lease_ms: 900_000, waiters: Default::default(), asker: None };
         engine.commit(a, None, vec![Body::ClaimAcquired { claim }]).unwrap();
     }
     for a in [&quiet, &planning] {

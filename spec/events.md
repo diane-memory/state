@@ -15,8 +15,9 @@ in the same step), the timer tick, git scanning, or an edge push.
 
 ## Shared object types
 
-**Claim** `{id, agent, resource, mode, reason, created, expires, lease_ms (opt, 0), waiters (opt, {})}`:
-`mode` is `exclusive` or `shared`; `waiters` maps agent id → ms of its last refusal.
+**Claim** `{id, agent, resource, mode, reason, created, expires, lease_ms (opt, 0), waiters (opt, {}), asker (opt)}`:
+`mode` is `exclusive` or `shared`; `waiters` maps agent id → ms of its last refusal;
+`asker` is the subagent that asked for a claim held in its session's name.
 
 **Task** `{id, title, detail (opt ""), status, assignee (opt null), created_by, deps (opt []), resources (opt []), created, updated, note (opt null), notes (opt []), left_by (opt null), taken (opt)}`:
 `status` is `open`, `claimed`, `blocked`, `done` or `cancelled`; `notes` holds the notes left on it,
@@ -67,7 +68,7 @@ changes its list one step at a time (Claude Code's `TaskCreate` and `TaskUpdate`
 | `agent_state` | `agent, status` | Set the status (`active`, `idle`, `ended`); `last_seen = max(last_seen, ts)` | Hooks (`Stop`, `SessionEnd`), `mcp.closed`, tick, edges |
 | `agent_owner` | `agent, owner, owner_name` | Add `owner` to the workspace's owners; set the agent's owner and owner name | Cloud, from the token an agent came through |
 | `agent_control` | `agent, paused, by, reason` | `paused`: the agent's `paused = {by, reason, ts}`; else clear it | `agent.control` |
-| `intention` | `agent, text, resources (opt []), source, plan (opt [])` | The agent's intention becomes `{text, resources, source, ts, plan}`, keeping from the previous one: the plan if none given; the text if none given, or if `source` is `prompt` and the new text is under 30 characters; the resources if none given. Sign of life | `intent.set` (source `declared`), hooks (`prompt`, `plan`), edges |
+| `intention` | `agent, text, resources (opt []), source, plan (opt [])` | The agent's intention becomes `{text, resources, source, ts, plan}`, keeping from the previous one: the plan if none given; the text if none given, or if `source` is `prompt` and the new text is under 30 characters; the resources if none given; the source `declared` if no resources are given and its resources (not empty) or its text are kept, and then `stated`, the text the agent declared and when. Sign of life | `intent.set` (source `declared`), hooks (`prompt`, `plan`), edges |
 | `asked` | `agent, text` | Unless it is the last one there, append `text` to the agent's `asked`; of more than three keep the first and the last two. Sign of life | Hooks (`UserPromptSubmit`), when a prompt says more than the goal taken from it. A cloud server and an edge MUST NOT append it: the human's words stay on their machine |
 | `wake_requested` | `agent, by, text`; `by` is an operator id (`human`, `human <name>`, or one that begins with `supervisor`), and an event naming anyone else is invalid | Nothing | `agent.wake` in a cloud workspace: the agent's edge starts its tool |
 | `wake` | `agent, by, text, phase, detail (opt "")` | Nothing | `agent.wake` on a local server, and edges (phases `started`, `finished`, `failed`). Logs before State 0.2.0 also have phase `requested`, which asks for nothing now |
@@ -134,9 +135,9 @@ The reactor ([LOG-5]) derives many events; most are informative (section "Scope"
   outside the author's family that works on an anchor of the note: it read or edited it lately,
   holds a claim on it, or declared it in an intention.
 - `decision_status` `superseded` by another agent's decision → `decision` (severity `high`) to the
-  live author of the decision replaced. When that other decision was there before, and so was not
-  announced as its replacement, also `decision` (severity `info`) to the others the replaced one
-  concerns, except those whose news of it was still unacknowledged: that is `withdrawn`.
+  live author of the decision replaced, and `decision` (severity `info`) to the others the replaced
+  one concerns, except those whom the new one concerns when it was made to replace it (its own news
+  says so), and those whose news of the old one was still unacknowledged: that is `withdrawn`.
 - `agent_control` → `paused` or `resumed` (severity `high`) to the agent.
 - `agent_state` `ended` → `claim_released` (reason `session ended`) for each of the agent's claims,
   and `task_changed` for each task it held: back to `open` with no assignee, or, if it was

@@ -64,7 +64,7 @@ fn stress(rounds: usize) -> (Vec<Event>, std::sync::Arc<crate::engine::Engine>) 
                         engine.commit(a, None, vec![Body::Touched { agent: a.clone(), resource: pool[rand(5) as usize].clone(), action: action.into(), worktree: None, file: None, via: String::new() }]).unwrap();
                     }
                     2 | 3 => {
-                        let claim = Claim { id: String::new(), agent: a.clone(), resource: r, mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default() };
+                        let claim = Claim { id: String::new(), agent: a.clone(), resource: r, mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default(), asker: None };
                         engine.commit(a, None, vec![Body::ClaimAcquired { claim }]).unwrap();
                     }
                     4 => {

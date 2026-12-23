@@ -151,7 +151,7 @@ fn answer(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
         "state_intend" if v["alone"] == true => "Recorded. No other agent works here now; one that comes will see it.".into(),
         "state_intend" => "Recorded: the others see that you are on this.".into(),
         "state_claim" => claim(args, v),
-        "state_freeze" => format!("Frozen: {}, for {}. To end it sooner: state_release ids={} others=true reason=…", strs(args, "resources").join(", "), minutes((v["expires_in_s"].as_i64().unwrap_or(0) / 60).max(1)), strs(v, "claims").join(",")),
+        "state_freeze" => format!("Frozen: {}, for {}. To end it sooner: state_release ids={} others=true reason=…{}", held(args, v).join(", "), minutes((v["expires_in_s"].as_i64().unwrap_or(0) / 60).max(1)), strs(v, "claims").join(","), no_such(v)),
         "state_release" => release(args, v),
         "state_task" => return task(args, v),
         "state_decide" => {
@@ -199,8 +199,22 @@ fn minutes(m: i64) -> String {
     if m >= 120 { format!("{} hours", m / 60) } else { format!("{m} min") }
 }
 
+/// What a claim or a freeze holds: a folder is all that is in it, however it was written.
+fn held(args: &Value, v: &Value) -> Vec<String> {
+    let held = strs(v, "resources");
+    if held.is_empty() { strs(args, "resources") } else { held }
+}
+
+fn no_such(v: &Value) -> String {
+    let names = strs(v, "no_such");
+    match &names[..] {
+        [] => String::new(),
+        [one, ..] => format!("\nNothing is called {} yet, so it is taken for a file. If you mean a folder, write {}.", names.iter().map(|n| short(n)).collect::<Vec<_>>().join(" or "), short(&format!("{one}/"))),
+    }
+}
+
 fn claim(args: &Value, v: &Value) -> String {
-    let asked = strs(args, "resources");
+    let asked = held(args, v);
     if v["granted"] != true {
         let mut held: Vec<String> = arr(v, "denied").iter().map(|d| {
             let longer = if d["renewed_while_active"] == true { " and longer while it works" } else { "" };
@@ -221,13 +235,15 @@ fn claim(args: &Value, v: &Value) -> String {
     let mut out = Vec::new();
     if !kept.is_empty() || code.is_empty() {
         // an operator's claim is no lease that ends with its work: it runs its time
-        let until = if v["lease"] == false { format!("for {}, or until state_release", minutes(v["expires_in_s"].as_i64().unwrap_or(0) / 60)) } else { "until you finish your task, stop working or call state_release".into() };
+        let until = if v["waited_for"] == true {
+            format!("for {} more: somebody waits for it, so it is not renewed. Call state_release as soon as you can", minutes((v["expires_in_s"].as_i64().unwrap_or(0) / 60).max(1)))
+        } else if v["lease"] == false { format!("for {}, or until state_release", minutes(v["expires_in_s"].as_i64().unwrap_or(0) / 60)) } else { "until you finish your task, stop working or call state_release".into() };
         out.push(format!("Yours: {} ({ids}), {until}.", kept.iter().map(|r| short(r)).collect::<Vec<_>>().join(", ")));
     }
     if !code.is_empty() {
         out.push(format!("Noted that you work on {}{}. Git merges code, so this keeps nobody out and you need no lock: pull before you push.", code.iter().map(|r| short(r)).collect::<Vec<_>>().join(", "), if kept.is_empty() { format!(" ({ids})") } else { String::new() }));
     }
-    out.join("\n")
+    out.join("\n") + &no_such(v)
 }
 
 fn release(args: &Value, v: &Value) -> String {
