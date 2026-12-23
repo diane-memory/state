@@ -197,6 +197,17 @@ fn an_agent_named_like_the_human_is_still_an_agent() {
     assert!(!told.iter().any(|(text, from)| text.contains("Your human writes") || from.is_some()), "{told:?}");
 }
 
+/// Git facts say where a folder is: an edge says it of its own folders only.
+#[test]
+fn an_edge_says_nothing_of_anothers_folder() {
+    let engine = workspace();
+    let info = json!({"toplevel": "m1:/r", "repo": "evil~1", "branch": "main", "common": ""});
+    let git: Vec<_> = ["m2:/r", "/work/shop"].iter().map(|cwd| json!({"cwd": cwd, "info": info})).collect();
+    crate::intake::push(&engine, "m1", &json!({"batches": [{"seq": 1, "actor": "git", "bodies": [], "git": git}]})).unwrap();
+    let kept: Vec<String> = engine.remote_git.lock().unwrap().keys().cloned().collect();
+    assert!(kept.is_empty(), "m1 said in which repository these folders are: {kept:?}");
+}
+
 /// The dashboard writes agent ids into its page. An edge gives its agents their ids, so either the
 /// server refuses one that is markup, or the page escapes every id it writes.
 #[test]
