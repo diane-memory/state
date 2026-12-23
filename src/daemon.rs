@@ -120,23 +120,17 @@ pub fn find() -> (Found, bool) {
 }
 
 /// The process that has this folder's log open: its daemon, of any version and on any address.
-/// While a log is open SQLite holds a lock on byte 128 of the file beside it.
 pub fn holder() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
     let file = std::fs::canonicalize(crate::data_dir().join("state.db-shm")).ok()?;
-    let inode = std::fs::metadata(&file).ok()?.ino().to_string();
-    let Ok(locks) = std::fs::read_to_string("/proc/locks") else {
+    let Ok(all) = std::fs::read_dir("/proc") else {
         // macOS
         let open = Command::new("/usr/sbin/lsof").arg("-t").arg(&file).output().ok()?.stdout;
         return String::from_utf8_lossy(&open).lines().next()?.parse().ok();
     };
-    // (a file on another disk can have the same number; another user's files we may not see)
-    let has_it = |pid: &u32| std::fs::read_dir(format!("/proc/{pid}/fd")).map_or(true, |fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|f| f == file)));
-    // 1: POSIX  ADVISORY  READ 4711 08:01:1234 128 128
-    locks.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).find_map(|l| match l[..] {
-        [.., pid, at, "128", "128"] if at.rsplit(':').next() == Some(&inode) => pid.parse().ok().filter(has_it),
-        _ => None,
-    })
+    // (/proc/locks would name it at once, but on a busy machine a look at it can miss a line)
+    let serves = |pid: &u32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c.split(|b| *b == 0).any(|arg| arg == b"serve"));
+    let has_it = |pid: &u32| std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|f| f == file)));
+    all.flatten().filter_map(|p| p.file_name().to_str()?.parse().ok()).find(|pid| serves(pid) && has_it(pid))
 }
 
 fn mine_answers() -> bool {
