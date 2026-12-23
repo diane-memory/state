@@ -326,10 +326,21 @@ pub struct Ask {
     pub exports: bool,
     /// the type it is about: the changed one, or whose member changed
     pub of: Option<String>,
-    /// for a field to give: the exports among `users`, which an importer names, and the other fields
-    /// that the record must have. Who only calls something the type leads to has written the record
-    /// if it names these, too; else it has it from elsewhere
-    pub record: Option<(Vec<String>, Vec<String>)>,
+    /// what else shows in the text of who has something to do
+    pub record: Option<Record>,
+}
+
+/// A field to give to a record, or a variant more of an enum.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    /// the exports among `Ask::users`, which an importer names
+    pub exports: Vec<String>,
+    /// the other fields that the record must have: who only calls something the type leads to has
+    /// written the record if it names these, too; else it has it from elsewhere. Of an enum, the
+    /// variants there were: who has a branch for each needs one more
+    pub others: Vec<String>,
+    /// who names the type itself is asked only if it names the others, too
+    pub all: bool,
 }
 
 impl Ask {
@@ -383,8 +394,9 @@ fn to_build(class: &str, now: &[Line], what: What) -> Vec<Ask> {
     if now.iter().any(|l| l.unnamed && all.contains(&l.name)) {
         return vec![Ask::of(vec![], what)];
     }
+    let exports = offers(now, class);
     let users = |f: &dyn Fn(&str) -> String| all.iter().map(|t| f(t)).collect();
-    vec![Ask::of(users(&|t| format!("{t}(")), what), Ask::of(users(&|t| format!("impl {t}")), What::Fit)]
+    vec![Ask { exports, ..Ask::of(users(&|t| format!("{t}(")), what) }, Ask { exports, ..Ask::of(users(&|t| format!("impl {t}")), What::Fit) }]
 }
 
 /// What a line that changed in place asks.
@@ -397,7 +409,7 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
         let has = |k: &str| old.kind.contains(&k);
         if fits && has("struct") && (old.rest.strip_suffix(MORE) == Some(new.rest) || new.rest.strip_suffix(MORE) == Some(old.rest)) {
             // its first private field: nobody else can build one now
-            return if new.rest.ends_with(MORE) { ask(vec![format!("{t}{{"), format!("{t}{{..")], What::Fit) } else { vec![] };
+            return if new.rest.ends_with(MORE) { vec![Ask { exports: old.exported(), ..Ask::of(vec![format!("{t}{{"), format!("{t}{{..")], What::Fit) }] } else { vec![] };
         }
         let shapes = (bracket(old.rest, '{'), bracket(new.rest, '{'));
         return match shapes {
@@ -408,9 +420,20 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
                         let others = split(n, &[';', ',']).into_iter().map(part).filter(|p| !p.optional && p.name != f).map(|p| p.name.to_string()).collect();
                         let exports = now.iter().filter(|l| l.exported()).map(|l| l.name.to_string()).collect();
                         let users = if old.unnamed { vec![] } else { leading_to(t, now) };
-                        vec![Ask { record: Some((exports, others)), ..Ask::of(users, what) }]
+                        vec![Ask { record: Some(Record { exports, others, all: false }), ..Ask::of(users, what) }]
                     }
-                    _ => ask(vec![if has("enum") { t.to_string() } else { f }], What::Fit),
+                    _ if has("enum") => {
+                        let named = |s| split(s, &[';', ',']).into_iter().map(part);
+                        let others = match (named(o).find(|p| p.name == f), named(n).find(|p| p.name == f)) {
+                            // one that gained a field: `A { id, .. }` takes it as it is
+                            (Some(o), Some(n)) if o.ty.starts_with('{') && matches!((bracket(o.ty, '{'), bracket(n.ty, '{')), (Some(o), Some(n)) if fields(o.1, n.1).iter().all(|(_, w)| matches!(w, What::Give(_)))) => vec![format!("{f}{{")],
+                            (Some(_), _) => vec![f],
+                            // another one: Rust wants it in a `match` that names them all
+                            _ => named(o).map(|p| p.name.to_string()).chain(has("pub").then(|| "match".to_string())).collect(),
+                        };
+                        vec![Ask { exports: old.exported(), record: Some(Record { exports: vec![], others, all: true }), ..Ask::of(vec![t.to_string()], What::Fit) }]
+                    }
+                    _ => ask(vec![f], What::Fit),
                 };
                 fields(o, n).into_iter().flat_map(field).collect()
             }
@@ -455,6 +478,11 @@ fn lines(of: &[String]) -> Vec<Line<'_>> {
     of.iter().filter(|l| route_path(l).is_none()).map(|l| parse(l)).collect()
 }
 
+/// Whether importers name the type `t`: one of these lines declares it, and not in a module inside.
+fn offers(of: &[Line], t: &str) -> bool {
+    of.iter().any(|l| l.is_type() && l.exported() && l.name == t)
+}
+
 /// Whether one of these lines declares the type `t`.
 fn declares(of: &[Line], t: &str) -> bool {
     of.iter().any(|l| l.is_type() && l.owner.is_none() && l.name == t)
@@ -494,10 +522,11 @@ impl Change<'_> {
         let Some((of, t)) = a.owner.filter(|(_, t)| !declares(&self.new, t)) else { return vec![] };
         let of_t = |known: &dyn Fn(&Line) -> bool| self.all.iter().any(|l| (l.name == t || l.owner.is_some_and(|(_, o)| o == t)) && known(l));
         let give = What::Give(a.name.to_string());
+        let whoever = |user: String, what| vec![Ask { exports: offers(&self.all, t), ..Ask::of(vec![user], what) }];
         match of {
-            "struct" if !of_t(&|l| l.is_type() && l.rest.ends_with(MORE)) => vec![Ask::of(vec![format!("{t}{{")], give)],
-            "trait" if !a.rest.ends_with(MORE) && (a.callable() || !a.rest.contains(" = ")) => vec![Ask::of(vec![format!("impl {t}")], give)],
-            "class" if a.is_abstract() => vec![Ask::of(vec![format!("impl {t}")], give)],
+            "struct" if !of_t(&|l| l.is_type() && l.rest.ends_with(MORE)) => whoever(format!("{t}{{"), give),
+            "trait" if !a.rest.ends_with(MORE) && (a.callable() || !a.rest.contains(" = ")) => whoever(format!("impl {t}"), give),
+            "class" if a.is_abstract() => whoever(format!("impl {t}"), give),
             "class" if a.constructor() => match arity(&split(bracket(a.rest, '(').map(|b| b.1).unwrap_or(""), &[','])) {
                 What::Call(0, _) => vec![],
                 call => to_build(t, &self.all, call),
@@ -623,17 +652,22 @@ impl Uses<'_> {
         (self.has)(n) && (!(self.has)(&format!("own {n}")) || (self.has)(&format!(".{n}")))
     }
 
-    /// Whether it uses the name `n` of what `a` is about: a word of its text that it imports from
-    /// another file, or never imported, is no export of the changed one.
+    /// Whether it uses the name `n` of what `a` is about, maybe in the way `n` says (`User{`): a word
+    /// of its text that it imports from another file, or never imported, is no export of the changed one.
     fn uses_of(&self, a: &Ask, n: &str) -> bool {
-        let export = |n: &&str| a.exports || a.record.as_ref().is_some_and(|(exports, _)| exports.iter().any(|e| e == n));
-        Some(n).filter(export).and_then(self.takes).unwrap_or_else(|| self.uses(n))
+        let name = n.trim_start_matches("impl ").trim_end_matches(|c| !word(c));
+        let export = a.exports || a.record.as_ref().is_some_and(|r| r.exports.iter().any(|e| e == name));
+        match export.then(|| (self.takes)(name)).flatten() {
+            Some(takes) if !takes || n == name => takes,
+            _ => self.uses(n),
+        }
     }
 
     fn concerned(&self, a: &Ask) -> bool {
         let [first, rest @ ..] = &a.users[..] else { return true };
-        let writes = || a.record.as_ref().is_none_or(|(_, others)| others.iter().all(|f| (self.has)(f)));
-        !self.imports && !first.starts_with('/') || self.uses_of(a, first) || rest.iter().any(|u| self.uses_of(a, u)) && writes()
+        let writes = || a.record.as_ref().is_none_or(|r| r.others.iter().all(|f| (self.has)(f)));
+        let by_name = a.record.as_ref().is_none_or(|r| !r.all);
+        !self.imports && !first.starts_with('/') || self.uses_of(a, first) && (by_name || writes()) || rest.iter().any(|u| self.uses_of(a, u)) && writes()
     }
 }
 
