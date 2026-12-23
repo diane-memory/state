@@ -933,3 +933,39 @@ fn a_server_started_again_still_knows_who_uses_a_file() {
     }
     assert!(told(), "ana, whose use.ts imports the price that ben took away, heard nothing; of 4 files the server knew {known} when he did");
 }
+
+/// The human's assistant is kept posted on a connected machine also after the server was started again:
+/// the copy of the state is taken anew then, and the place the assistant had in the log is before it.
+#[test]
+fn the_humans_assistant_still_hears_after_the_server_was_started_again() {
+    let dir = tmp("posted-data");
+    let c = cloud_in(&dir);
+    let (e, _, line) = edge_on_a_line(&serve(c.clone()), &c, "laptop");
+    let shop = repo(tmp("posted-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    let ana = crate::sessions::agent_id("claude", "ana");
+    until("the session", || e.read(|s| s.agents.contains_key(&ana)));
+    let news = || crate::rpc::call(&e, "feed.take", &json!({"cwd": shop, "mode": "all"})).unwrap()["text"].as_str().unwrap().to_string();
+    let ask = |text: &str| {
+        let seq = e.version();
+        crate::rpc::call(&e, "note.send", &json!({"agent": ana, "to": "human", "text": text})).unwrap();
+        until("the message to arrive", || e.version() > seq);
+    };
+    news(); // (the assistant sits down)
+    ask("which currency?");
+    assert!(news().contains("which currency?"));
+    c.shutdown();
+    let again = cloud_in(&dir);
+    *line.lock().unwrap() = serve(again.clone());
+    until("the machine to follow the new server", || !again.engine("team").unwrap().live.lock().unwrap().edges.is_empty());
+    // (it sees with the first news that this is another server, and takes its copy anew)
+    ask("which rate?");
+    std::thread::sleep(Duration::from_secs(3));
+    let mut heard = news();
+    for text in ["which bank?", "which day?"] {
+        ask(text);
+        heard += &news();
+    }
+    let missed: Vec<&str> = ["which rate?", "which bank?", "which day?"].into_iter().filter(|t| !heard.contains(t)).collect();
+    assert!(missed.is_empty(), "ana asked the human, and the assistant never heard: {missed:?}");
+}
