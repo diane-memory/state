@@ -196,3 +196,16 @@ fn an_agent_named_like_the_human_is_still_an_agent() {
     let told: Vec<(String, Option<String>)> = engine.read(|s| s.pending_for("claude-c").iter().filter(|n| n.kind == "directive").map(|n| (n.text.clone(), n.from.clone())).collect());
     assert!(!told.iter().any(|(text, from)| text.contains("Your human writes") || from.is_some()), "{told:?}");
 }
+
+/// The dashboard writes agent ids into its page. An edge gives its agents their ids, so either the
+/// server refuses one that is markup, or the page escapes every id it writes.
+#[test]
+fn an_agents_id_is_no_markup_in_the_dashboard() {
+    let engine = workspace();
+    let id = "x\"><img src=x onerror=alert(1)>";
+    let seen = json!({"type": "agent_seen", "agent": id, "kind": "claude", "name": "claude", "session": "s-x", "cwd": "m1:/r"});
+    crate::intake::push(&engine, "m1", &json!({"batches": [{"seq": 1, "actor": "git", "bodies": [seen]}]})).unwrap();
+    let taken = engine.read(|s| s.agents.contains_key(id));
+    let raw: Vec<&str> = crate::api::INDEX.lines().filter(|l| ["\"${a.id}\"", "\"${r.agent}\""].iter().any(|x| l.contains(x))).map(str::trim).collect();
+    assert!(!taken || raw.is_empty(), "the server took the id, and the page writes ids unescaped: {raw:#?}");
+}
