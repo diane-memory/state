@@ -161,7 +161,7 @@ fn install_leaves_what_it_cannot_read_and_says_so() {
 fn a_question_or_a_mistake_changes_nothing() {
     let h = Home::new("words");
     let before = files(&h.dir);
-    for (args, rc) in [(&["up", "--help"][..], 0), (&["install", "--help"], 0), (&["help", "serve"], 0), (&["cloud", "--help"], 0), (&[], 0), (&["up", "--bogus"], 2), (&["up", "htp://x"], 2), (&["install", "-x"], 2), (&["open", "foo"], 2), (&["upp"], 2), (&["cloud", "what"], 2)] {
+    for (args, rc) in [(&["up", "--help"][..], 0), (&["install", "--help"], 0), (&["help", "serve"], 0), (&["cloud", "--help"], 0), (&[], 0), (&["up", "--bogus"], 2), (&["up", "htp://x"], 2), (&["up", "--local", "http://127.0.0.1:1/w/x"], 2), (&["install", "-x"], 2), (&["open", "foo"], 2), (&["upp"], 2), (&["cloud", "what"], 2)] {
         let (code, out, err) = h.run(args);
         assert_eq!(code, rc, "{args:?} {out}{err}");
         assert!(if rc == 0 { out.contains("usage: state") && err.is_empty() } else { err.contains("usage: state") && out.is_empty() }, "{args:?} {out}{err}");
@@ -794,6 +794,11 @@ fn up_dry_run_says_where_a_shared_repository_goes() {
     h.write(".state/config.json", r#"{"machine": "laptop", "workspaces": {"http://127.0.0.1:1/w/team": {"token": "st_x", "name": "laptop"}}, "projects": {}, "default": "http://127.0.0.1:1/w/team"}"#);
     let (rc, out, _) = said(h.cmd(&["up", "--dry-run"]).current_dir(&shop).output().unwrap());
     assert!(rc == 0 && out.contains("shared with http://127.0.0.1:1/w/team") && !out.contains("stays on this machine"), "{out}");
+    // the plan follows the command, and shows nobody the token
+    let (_, out, _) = said(h.cmd(&["up", "--dry-run", "http://127.0.0.1:1/w/new#token=st_secret"]).current_dir(&shop).output().unwrap());
+    assert!(out.contains("shared with http://127.0.0.1:1/w/new as") && !out.contains("st_secret"), "{out}");
+    let (_, out, _) = said(h.cmd(&["up", "--dry-run", "--local"]).current_dir(&shop).output().unwrap());
+    assert!(out.contains("stays on this machine") && h.read(".state/config.json").contains("\"projects\": {}"), "{out}");
 }
 
 /// `STATE_DIR=… state up`: Claude Code starts the servers `state up` registered from a desktop or

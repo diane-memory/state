@@ -61,6 +61,9 @@ fn parse(args: &[String]) -> Opts {
     if let Some(u) = url.as_ref().filter(|u| !u.starts_with("http://") && !u.starts_with("https://")) {
         crate::usage::stop("up", &format!("not the address of a workspace server (https://…): {u}. Nothing was done"))
     }
+    if url.is_some() && has("--local") {
+        crate::usage::stop("up", "--local keeps this repository on this machine, and an address shares it: give one of the two. Nothing was done")
+    }
     Opts { url, local: has("--local"), service: !has("--no-service"), dry: has("--dry-run"), operator: !has("--no-operator"), all: has("--all") }
 }
 
@@ -104,14 +107,11 @@ pub fn up(args: &[String]) {
     // 1. where this repository's agents coordinate: a cloud workspace, or here
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     let before = Config::load_checked().unwrap_or_else(|e| fail(e));
-    if !o.dry {
-        share(&o, &before, &cwd);
-    }
-    let after = Config::load();
+    let after = share(&o, before, &cwd);
     // (`state join` and `state logout` may have changed them before this command)
     let restart = moves || now.as_ref().is_some_and(|h| !h.has_connections(&after));
     let repo = crate::git::resolve(&cwd);
-    let cloud = if o.dry { o.url.clone() } else { after.workspace_for(repo.as_ref().map(|i| after.project(i)).as_deref()).map(str::to_string) };
+    let cloud = after.workspace_for(repo.as_ref().map(|i| after.project(i)).as_deref()).map(str::to_string);
 
     // 2. the daemon, on an address its hooks and MCP servers can find
     let daemon = match (&now, o.service) {
@@ -169,26 +169,43 @@ fn daemon_now() -> (Option<Health>, bool) {
     }
 }
 
-/// Connects this repository to the workspace that was named, or keeps it on this machine.
-fn share(o: &Opts, before: &Config, cwd: &str) {
-    let mut cfg = before.clone();
+/// Connects this repository to the workspace that was named, or keeps it on this machine. What is
+/// shared then (in a dry run: would be).
+fn share(o: &Opts, mut cfg: Config, cwd: &str) -> Config {
     if let Some(url) = &o.url {
-        let base = before.find_workspace(url).unwrap_or_else(|| url.split('#').next().unwrap_or(url).trim_end_matches('/').to_string());
-        if !before.workspaces.contains_key(&base) {
-            return if url.contains("#token=") { connect::join(url, o.all) } else { connect::login(&base, o.all) };
+        let base = cfg.find_workspace(url).unwrap_or_else(|| url.split('#').next().unwrap_or(url).trim_end_matches('/').to_string());
+        let token = url.split_once("#token=").map(|(_, t)| t.trim());
+        // (a link with another token than the saved one is how a machine that was cut off comes back)
+        let connected = cfg.workspaces.get(&base).is_some_and(|w| token.is_none_or(|t| t == w.token));
+        if !connected && !o.dry {
+            match token {
+                Some(t) => connect::join(&format!("{base}#token={t}"), o.all),
+                None => connect::login(&base, o.all),
+            }
+            return Config::load();
         }
-        // already connected: only say what is shared
-        match cfg.share(Some(&base), cwd, o.all) {
+        cfg.workspaces.entry(base.clone()).or_default();
+        let shared = cfg.share(Some(&base), cwd, o.all);
+        if o.dry {
+            return cfg;
+        }
+        match shared {
             Some(p) => println!("Shared with {base}: {p}"),
             None => println!("Connected to {base}; this folder is not a git repository, nothing new is shared."),
         }
-        let _ = cfg.save();
     } else if o.local {
-        if let Some(p) = cfg.share(None, cwd, o.all) {
+        let kept = cfg.share(None, cwd, o.all);
+        if o.dry {
+            return cfg;
+        }
+        if let Some(p) = kept {
             println!("Stays on this machine: {}", if o.all { "every repository not shared on its own".to_string() } else { p });
         }
-        let _ = cfg.save();
+    } else {
+        return cfg;
     }
+    cfg.save().unwrap_or_else(|e| fail(format!("cannot save {}: {e}", crate::hub::config_path().display())));
+    cfg
 }
 
 /// How it runs now, in words.

@@ -112,8 +112,8 @@ pub fn logout(url: Option<&str>) {
     };
     for u in &gone {
         cfg.remove(u);
-        println!("Disconnected from {u}");
     }
-    let _ = cfg.save();
+    cfg.save().unwrap_or_else(|e| fail(format!("cannot save {}: {e}", hub::config_path().display())));
+    gone.iter().for_each(|u| println!("Disconnected from {u}"));
     println!("Restart State to apply: state up");
 }
