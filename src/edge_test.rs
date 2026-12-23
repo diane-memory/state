@@ -1199,3 +1199,20 @@ fn an_agent_over_remote_mcp_gets_its_news_with_each_answer() {
         assert!(said.contains("rates.ts"), "{how}: {said}");
     }
 }
+
+/// "Call state_attention once: from then on, news about the others comes to you on your own steps": the
+/// human's assistant is told so over remote MCP, too.
+#[test]
+fn the_humans_assistant_over_remote_mcp_is_kept_posted() {
+    let (url, c) = cloud("remote-posted");
+    let boss = c.accounts.lock().unwrap().create_token("team", "phone", "operator").unwrap();
+    let (e, _) = edge(&url, &c, "laptop");
+    let shop = repo(tmp("remote-posted-shop"));
+    hook_of(&e, "ana", &shop, "UserPromptSubmit", json!({"prompt": "raise the price"}));
+    let ana = crate::sessions::agent_id("claude", "ana");
+    until("the session", || e.read(|s| s.agents.contains_key(&ana)));
+    remote_tool(&url, &boss, "state_attention", json!({}));
+    crate::rpc::call(&e, "note.send", &json!({"agent": ana, "to": "human", "text": "which currency?"})).unwrap();
+    let said = remote_tool(&url, &boss, "state_recall", json!({"query": "price"}));
+    assert!(said.contains("which currency?"), "{said}");
+}
