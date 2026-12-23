@@ -25,6 +25,13 @@ pub fn file() -> PathBuf {
     data_dir().join("addr")
 }
 
+/// The remembered data folder, when it is not there any more and this shell names no other.
+#[allow(dead_code)] // (`state up` asks)
+pub fn gone() -> Option<PathBuf> {
+    let named = std::env::var("STATE_DIR").ok().and_then(set).is_some();
+    Some(data_dir()).filter(|d| !named && *d != usual_dir() && !d.join("state.db").exists())
+}
+
 fn set(s: String) -> Option<String> {
     Some(s.trim().to_string()).filter(|s| !s.is_empty())
 }

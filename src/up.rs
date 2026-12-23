@@ -101,6 +101,9 @@ pub fn up(args: &[String]) {
     if o.dry {
         println!("Dry run: nothing is changed.\n");
     }
+    if let Some(gone) = address::gone() {
+        fail(format!("State's data folder {} is gone: moved, deleted, or on a disk that is not there now. Nothing was changed.\nSay where it is (STATE_DIR=/its/folder state up), or start with the usual one: STATE_DIR=~/.state state up", gone.display()))
+    }
     let (now, moves) = daemon_now();
     let upgraded = now.as_ref().is_some_and(|h| !h.this_build());
 

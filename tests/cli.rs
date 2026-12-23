@@ -1038,3 +1038,19 @@ fn unwire_leaves_every_config_as_it_was() {
         assert_eq!(h.read(f), t, "{f}");
     }
 }
+
+/// The remembered data folder is gone (a disk that is not mounted, a folder that was moved): `state
+/// up` does not begin a new, empty one in its place.
+#[test]
+fn a_remembered_folder_that_is_gone_is_not_made_anew() {
+    let h = Home::new("gone-folder");
+    let data = h.dir.join("disk/state");
+    assert_eq!(said(h.cmd(&["up", "--no-service"]).env("STATE_DIR", &data).output().unwrap()).0, 0);
+    assert_eq!(h.run(&["down"]).0, 0);
+    std::fs::rename(h.dir.join("disk"), h.dir.join("moved")).unwrap();
+    let (rc, out, err) = h.run(&["up", "--no-service"]);
+    assert!(rc == 1 && !data.join("state.db").exists() && err.contains("disk/state"), "{out}{err}");
+    // where it is now is what it wants to hear
+    let (rc, out, err) = said(h.cmd(&["up", "--no-service"]).env("STATE_DIR", h.dir.join("moved/state")).output().unwrap());
+    assert!(rc == 0 && h.run(&["status"]).1.contains("moved/state"), "{out}{err}");
+}
