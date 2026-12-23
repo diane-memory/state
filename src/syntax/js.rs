@@ -109,9 +109,15 @@ fn controller_routes(class: Node, prefix: &str, at: &Scope, f: &mut Facts) {
     }
 }
 
+/// What a call calls. (The grammar takes `await f<T>()` for a call of `await f`.)
+fn js_function<'t>(call: Node<'t>) -> Option<Node<'t>> {
+    let f = field(call, "function")?;
+    if f.kind() == "await_expression" { named(f).first().copied() } else { Some(f) }
+}
+
 /// The module a `require('./x')` or `import('./x')` names.
 fn js_required(call: Node, b: &[u8]) -> Option<String> {
-    let func = field(call, "function")?;
+    let func = js_function(call)?;
     let is = func.kind() == "import" || func.kind() == "identifier" && matches!(text(func, b), "require" | "import");
     is.then(|| arg_string(call, b, 0)).flatten()
 }
@@ -309,7 +315,6 @@ fn js_bare<'t>(mut n: Node<'t>, b: &[u8], types: &mut BTreeSet<String>) -> Node<
 fn js_received(mut n: Node, b: &[u8], params: &BTreeSet<&str>, from: &BTreeSet<&str>) -> bool {
     let mut read = false;
     loop {
-        // (the grammar takes `await f<T>()` for a call of `await f`)
         n = js_bare(n, b, &mut BTreeSet::new());
         n = match n.kind() {
             "identifier" => return from.contains(text(n, b)) || params.contains(text(n, b)) && (read || matches!(text(n, b), "body" | "query")),
@@ -319,7 +324,7 @@ fn js_received(mut n: Node, b: &[u8], params: &BTreeSet<&str>, from: &BTreeSet<&
                 let Some(o) = field(n, "object") else { return false };
                 o
             }
-            "call_expression" => match field(n, "function") {
+            "call_expression" => match js_function(n) {
                 Some(f) => f,
                 None => return false,
             },
@@ -334,7 +339,7 @@ fn js_parameters(f: Node) -> Vec<Node> {
 
 /// The function of this file that a call calls.
 fn js_called<'t>(call: Node<'t>, at: &Scope<'t>) -> Option<Node<'t>> {
-    field(call, "function").filter(|f| f.kind() == "identifier").and_then(|f| js_handler(f, at))
+    js_function(call).filter(|f| f.kind() == "identifier").and_then(|f| js_handler(f, at))
 }
 
 /// The types a handler takes from a request and sends back, as far as its text ties them to either:
@@ -453,7 +458,7 @@ fn makes_router(name: &str, at: &Scope) -> bool {
 /// which shows when its file has no routes.
 fn js_mount(n: Node, at: &Scope, f: &mut Facts) {
     let b = at.b;
-    let Some(func) = field(n, "function").filter(|x| x.kind() == "member_expression") else { return };
+    let Some(func) = js_function(n).filter(|x| x.kind() == "member_expression") else { return };
     let (Some(on), Some(how)) = (field(func, "object"), field(func, "property")) else { return };
     if !matches!(text(how, b), "use" | "route" | "register") || !makes_router(text(on, b), at) && !is_router(text(on, b).rsplit('.').next().unwrap_or("")) {
         return;
@@ -496,7 +501,7 @@ fn js_method(call: Node, b: &[u8]) -> String {
 
 fn js_call(n: Node, at: &Scope, f: &mut Facts) {
     let b = at.b;
-    let Some(func) = field(n, "function") else { return };
+    let Some(func) = js_function(n) else { return };
     match func.kind() {
         "identifier" | "import" => {
             let name = text(func, b);
