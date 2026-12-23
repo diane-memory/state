@@ -208,7 +208,12 @@ impl Engine {
                 store: store(&i),
                 ..Default::default()
             });
-            let _ = self.commit("git", None, vec![Body::WorktreeState { wt: Worktree { repo: i.repo.clone(), origin: i.origin.clone(), was: was.clone(), ..row } }]);
+            // (said once in a while: a cloud that is away has it in the queue)
+            let (key, now) = (format!("{} {}", i.toplevel, i.repo), now_ms());
+            let asked = self.edge.is_some() && self.live.lock().unwrap().renewed.insert(key, now).is_some_and(|t| now - t < 30_000);
+            if !asked {
+                let _ = self.commit("git", None, vec![Body::WorktreeState { wt: Worktree { repo: i.repo.clone(), origin: i.origin.clone(), was: was.clone(), ..row } }]);
+            }
             // (an edge's copy of the state has the old id until the cloud has answered)
             if self.edge.is_some() {
                 i.repo = was;
