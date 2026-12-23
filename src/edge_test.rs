@@ -803,3 +803,16 @@ fn a_made_up_token_buys_no_more_calls() {
     let slowed = (0..60).filter(|i| ask(*i) == 429).count();
     assert!(slowed > 0, "60 calls at once with 60 made-up tokens, and none was slowed down");
 }
+
+/// Another site's page can post a form here, and the answer's cookie counts: it signs nobody out
+/// (as on the local daemon, `api::end_session`).
+#[test]
+fn another_sites_page_signs_nobody_out() {
+    let (url, _c) = cloud("logout");
+    let base = url.split("/w/").next().unwrap().to_string();
+    let r = match ureq::post(&format!("{base}/v1/auth/logout")).set("Origin", "https://evil.example").set("Content-Type", "application/x-www-form-urlencoded").send_string("") {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("{e}"),
+    };
+    assert!(r.status() == 403 && r.header("set-cookie").is_none(), "{}: {:?}", r.status(), r.header("set-cookie"));
+}
