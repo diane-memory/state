@@ -835,7 +835,8 @@ copy or in one without that export: its code may use it. A change that was stash
   that the edited file uses already is told as `info`: its later versions are news then.
 - **[G-ROUTE-4]** A change **asks nothing** when code that worked with the old API works with the
   new one as it is: exports, routes and members were only added, a type gained only optional
-  fields, a function takes all it took (its new parameters are optional or have a default), or, in Rust,
+  fields, a function takes all it took (its new parameters are optional or have a default, one that was
+  there is of a wider type) and gives all it gave, or, in Rust,
   a type is written with or without the path of its module (`serde_json::Value`, `Value`). So does one
   that leaves what it takes away where its users find it: another file of a Go package declares it,
   another file serves the route at the same path, or another file has the place of the old one
