@@ -3,6 +3,7 @@
 //! to know, and State cannot guess. A few lines, never the log, and only of the agent's own project.
 
 use crate::engine::{short, Engine, OVERLAP_WINDOW};
+use crate::git::short_sha;
 use crate::groundwork::taken;
 use crate::handover::ago;
 use crate::index::{path_of, same_repo};
@@ -137,7 +138,7 @@ fn agents(engine: &Engine, me: &str, about: &str) -> Option<String> {
             if !files.is_empty() {
                 out.push(format!("- changed {}", first(&files.into_iter().map(|(_, r)| short(r)).collect::<Vec<_>>(), ROWS, ", ")));
             }
-            out.extend(s.commits.iter().filter(|c| c.agent.as_ref() == Some(&a.id)).take(3).map(|c| format!("- committed {} {}, {}", c.sha.get(..9).unwrap_or(&c.sha), quote_to(&c.subject, WORDS), ago(now - c.ts))));
+            out.extend(s.commits.iter().filter(|c| c.agent.as_ref() == Some(&a.id)).take(3).map(|c| format!("- committed {} {}, {}", short_sha(&c.sha), quote_to(&c.subject, WORDS), ago(now - c.ts))));
             let held: Vec<String> = s.claims.values().filter(|c| c.agent == a.id).map(|c| short(&c.resource).to_string()).collect();
             if !held.is_empty() {
                 out.push(format!("- holds {}", first(&held, ROWS, ", ")));
@@ -176,7 +177,7 @@ fn words(engine: &Engine, me: &str, about: &str) -> String {
         }
         for c in s.commits.iter().filter(|c| has(&[&c.subject, &c.files.join(" ")]) && repo.as_ref().is_none_or(|r| *r == c.repo)) {
             let by = c.agent.as_ref().map(|a| s.agent_label(a)).unwrap_or_else(|| name(&c.author, 60));
-            hits.push((c.ts, format!("commit {} {} by {by} on {}", c.sha.get(..9).unwrap_or(&c.sha), quote_to(&c.subject, WORDS), name(&c.branch, 100))));
+            hits.push((c.ts, format!("commit {} {} by {by} on {}", short_sha(&c.sha), quote_to(&c.subject, WORDS), name(&c.branch, 100))));
         }
         for (r, cc) in s.contract_changes.keys().filter(|r| here(s, me, r)).flat_map(|r| s.changes_of(r).map(move |cc| (r, cc))) {
             for l in cc.added.iter().map(|l| ("offers", l)).chain(cc.removed.iter().map(|l| ("lost", l))).filter(|(_, l)| has(&[l])) {

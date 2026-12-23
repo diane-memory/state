@@ -639,6 +639,13 @@ pub struct Worktree {
     pub gone: bool,
 }
 
+impl Worktree {
+    /// Whether what is committed in one is there in the other, pushed or not.
+    pub fn one_store(&self, other: &Worktree) -> bool {
+        !self.store.is_empty() && self.store == other.store
+    }
+}
+
 fn none(n: &u32) -> bool {
     *n == 0
 }

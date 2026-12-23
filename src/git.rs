@@ -41,6 +41,11 @@ pub fn git(dir: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// A commit as a text names it, short enough to read and long enough to be the only one.
+pub fn short_sha(sha: &str) -> &str {
+    sha.get(..9).unwrap_or(sha)
+}
+
 pub fn resolve(cwd: &str) -> Option<GitInfo> {
     let out = git(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir", "--abbrev-ref", "HEAD"])
         .or_else(|| git(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir"]))?;

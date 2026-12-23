@@ -499,14 +499,11 @@ fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (S
     (meets, shown)
 }
 
-/// The command that shows a file as a branch has it. An agent may run it as it is, so a name that a
-/// shell would read as more than a name is not put into one.
+/// The command that shows a file as a branch has it, or words for it where a name in it is not safe.
 pub(crate) fn git_show(branch: &str, rel: &str) -> String {
-    let what = format!("{branch}:{rel}");
-    match what.contains(|c: char| c == '\'' || c == '`' || c.is_control()) {
-        true => format!("git show of {} on {}", name(rel, 200), name(branch, 100)),
-        false if what.contains(|c: char| !(c.is_alphanumeric() || "/._-@+:".contains(c))) => format!("`git show '{what}'`"),
-        false => format!("`git show {what}`"),
+    match crate::shell::safe(&format!("{branch}:{rel}")) {
+        Some(what) => format!("`git show {what}`"),
+        None => format!("git show of {} on {}", name(rel, 200), name(branch, 100)),
     }
 }
 
