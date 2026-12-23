@@ -85,3 +85,24 @@ fn a_field_given_in_shorthand_from_a_local_name_is_used() {
     let told = [("ts, gone", ts("short-1", "")), ("ts, another type", ts("short-2", "; password: Uint8Array")), ("rust, gone", rs("short-3", "")), ("rust, another type", rs("short-4", ", pub org: u64"))];
     assert_eq!(told.map(|(_, n)| n), [1, 1, 1, 1], "{told:?}");
 }
+
+/// Django and SQLAlchemy models, enums and constants write `name = …`, without a type.
+#[test]
+fn an_attribute_of_a_python_class_needs_no_annotation() {
+    let cases = [
+        ("django field", "class Order(models.Model):\n    code = models.CharField()\n    total = models.DecimalField()\n", "total", "amount", "def show(o: Order):\n    return o.total\n"),
+        ("sqlalchemy column", "class Order(Base):\n    id = Column(Integer)\n    total = Column(Numeric)\n", "total", "amount", "def show(o: Order):\n    return o.total\n"),
+        ("enum member", "class Order(Enum):\n    OPEN = 'open'\n    HELD = 'held'\n", "HELD", "PAUSED", "print(Order.HELD)\n"),
+        ("constant", "class Order:\n    MAX = 10\n    MIN = 1\n", "MIN", "LEAST", "print(Order.MIN)\n"),
+        ("annotated", "class Order:\n    code: str\n    total: int\n", "total", "amount", "def show(o: Order):\n    return o.total\n"),
+    ];
+    let mut deaf = vec![];
+    for (i, (what, model, old, new, page)) in cases.iter().enumerate() {
+        let page = format!("from shop.model import Order\n\n{page}");
+        let files = [("shop/__init__.py", ""), ("shop/model.py", *model), ("shop/page.py", page.as_str())];
+        if news(&format!("attr-{i}"), &files, "shop/page.py", &[("shop/model.py", &model.replace(old, new))]).is_empty() {
+            deaf.push(what);
+        }
+    }
+    assert!(deaf.is_empty(), "a rename nobody heard of: {deaf:?}");
+}
