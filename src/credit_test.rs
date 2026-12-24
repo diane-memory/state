@@ -458,7 +458,7 @@ fn a_change_made_from_another_folder_is_not_of_who_sits_there() {
     let mut l = lab("across", &["w", "v"]);
     l.start("ana", "w");
     l.start("ben", "v");
-    l.sh("ana", "w", "sed -i 's/price(cents)/price(amount)/' ../v/src/api.js");
+    l.sh("ana", "w", "sed -i.bak 's/price(cents)/price(amount)/' ../v/src/api.js && rm ../v/src/api.js.bak");
     assert!(!l.writers("api.js").contains(&id("ben")) && !l.api("api.js").contains(&Some(id("ben"))), "ben did nothing: {:?} {:?}", l.writers("api.js"), l.api("api.js"));
     assert_eq!(l.api("api.js"), vec![Some(id("ana"))]);
 }
@@ -472,7 +472,7 @@ fn an_in_place_edit_with_joined_options_is_an_edit() {
     l.start("ben", "w");
     l.read("ana", "w", "src/api.js");
     l.sh("ben", "w", "echo '// ben' >> src/api.js");
-    l.sh("ana", "w", "sed -Ei 's/price\\(cents\\)/price(amount)/' src/api.js");
+    l.sh("ana", "w", "sed -Ei.bak 's/price\\(cents\\)/price(amount)/' src/api.js && rm src/api.js.bak");
     let edits: Vec<String> = ["-Ei", "-ri", "-n -i", "-ni", "-i -E"].iter().filter(|o| crate::shell::writes(&format!("sed {o} 's/a/b/' a.ts")) != ["a.ts"]).map(|o| o.to_string()).collect();
     assert_eq!((l.api("api.js"), l.told("ana"), edits), (vec![Some(id("ana"))], vec![], vec![]));
 }
