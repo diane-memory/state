@@ -7,6 +7,7 @@ use crate::hooks::text;
 use crate::model::*;
 use crate::reactor::clip;
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// What a prompt asks for, as one line: the first line a person wrote. None when the whole message
 /// is the harness talking, so the agent's goal stays as it was.
@@ -123,24 +124,67 @@ fn without_the_forbidden(text: &str) -> String {
     out
 }
 
+/// Where a path in a prompt leads.
+enum Place {
+    /// to a file of the project, by its path there
+    Here(String),
+    /// out of the project: a brief beside the worktrees, a note in the home folder
+    Elsewhere,
+}
+
+/// Where the word `tok` of a prompt leads, on this machine's disk; None: it does not show.
+fn leads_to(engine: &Engine, info: &GitInfo, tok: &str) -> Option<Place> {
+    let root = Path::new(&info.root);
+    // (`@/home/me/brief.md`, `**../brief.md**`)
+    let path = tok.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '/' | '.' | '~' | '_'));
+    let at = match path.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var("HOME").ok()?).join(rest),
+        None => root.join(path),
+    };
+    if !path.starts_with(['/', '~']) && !path.split('/').any(|p| p == "..") {
+        return root.join(tok).is_file().then(|| Place::Here(tok.to_string()));
+    }
+    // (another worktree of the project holds the same files)
+    let ours = crate::params::around(engine, &at).filter(|i| i.repo == info.repo);
+    if let Some(i) = ours {
+        // (a link in the project that leads out of it goes by its name there)
+        let rel = crate::git::rel_path(&i, &at.to_string_lossy(), "").or_else(|| Some(at.strip_prefix(&i.root).ok()?.to_string_lossy().to_string()));
+        return rel.filter(|_| at.is_file()).map(Place::Here);
+    }
+    // a file that is there, or one to be made in a folder that is, unless the project has one that
+    // could be meant (`/lib/a.ts` for `src/lib/a.ts`)
+    let end = format!("/{}", path.trim_start_matches("../").trim_start_matches('/'));
+    let to_make = || at.parent().is_some_and(|d| d.parent().is_some() && d.is_dir());
+    let meant = || engine.index.read().unwrap().files.keys().any(|r| r.ends_with(&end) && r.starts_with(&format!("file:{}/", info.repo)));
+    (at.is_file() || to_make() && !meant()).then_some(Place::Elsewhere)
+}
+
+/// The files of the project, and the API paths, that a prompt names and does not say to leave alone:
+/// taken for what the agent will change. That it says "read" before one tells nothing ("read a.ts and
+/// fix it"); a file outside the project is none of the project's work.
 pub fn mentioned_resources(engine: &Engine, info: &GitInfo, text: &str) -> Vec<String> {
     let text = &without_the_forbidden(text);
     let mut out = Vec::new();
-    for tok in text.split(|c: char| c.is_whitespace() || c == '`' || c == '"' || c == '\'' || c == ',' || c == '(' || c == ')') {
-        let tok = tok.trim_end_matches(['.', ':', ';']);
-        if tok.len() < 4 || !tok.contains('.') && !tok.contains('/') {
-            continue;
+    // the text without the files that are elsewhere
+    let mut rest = String::new();
+    for word in text.split_inclusive(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ',' | '(' | ')')) {
+        let tok = word.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ',' | '(' | ')')).trim_end_matches(['.', ':', ';']);
+        let named = tok.len() >= 4 && (tok.contains('.') || tok.contains('/'));
+        match Some(tok).filter(|_| named && !engine.remote).and_then(|t| leads_to(engine, info, t)) {
+            Some(Place::Elsewhere) => {
+                rest.push(' ');
+                continue;
+            }
+            Some(Place::Here(rel)) => out.push(crate::index::file_res(&info.repo, &rel)),
+            None if named && tok.starts_with("/api/") => out.push(crate::index::api_res(tok)),
+            None => {}
         }
-        if !engine.remote && std::path::Path::new(&info.root).join(tok).is_file() {
-            out.push(crate::index::file_res(&info.repo, tok));
-        } else if tok.starts_with("/api/") {
-            out.push(crate::index::api_res(tok));
-        }
+        rest.push_str(word);
     }
     // match bare file names against the index (e.g. "update LoginForm.tsx")
     if out.is_empty() {
         let idx = engine.index.read().unwrap();
-        for tok in text.split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '_' || c == '-')) {
+        for tok in rest.split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '_' || c == '-')) {
             if tok.len() < 5 || !tok.contains('.') {
                 continue;
             }
@@ -221,6 +265,42 @@ mod tests {
         for said in ["Update CHANGELOG.md, not the README.", "Do not stop: change src/a.ts and src/b.ts", "Why does it not work in src/a.ts?"] {
             assert_eq!(left(said), said);
         }
+    }
+
+    /// The files a prompt in worktree `a` plans, by their paths there; `{top}`: the folder of the worktrees.
+    fn planned(f: &crate::e2e_test::Fixture, said: &str) -> Vec<String> {
+        let top = std::path::Path::new(&f.a).parent().unwrap().to_string_lossy().to_string();
+        crate::scan::TestScanner::new().scan(&f.engine, &f.a);
+        let info = f.engine.git_info(&f.a).unwrap();
+        let of = format!("file:{}/", info.repo);
+        super::mentioned_resources(&f.engine, &info, &said.replace("{top}", &top)).into_iter().map(|r| r.strip_prefix(&of).map(String::from).unwrap_or(r)).collect()
+    }
+
+    #[test]
+    fn a_file_outside_the_project_is_not_planned() {
+        let f = crate::e2e_test::fixture("goal-outside");
+        let top = std::path::Path::new(&f.a).parent().unwrap();
+        // (one is called like a file of the project)
+        for name in ["BRIEF.md", "main.tsx"] {
+            std::fs::write(top.join(name), "x").unwrap();
+        }
+        for said in ["Read {top}/BRIEF.md. Your part is `safe`.", "Do what `../BRIEF.md` says", "Fix what @{top}/main.tsx shows", "Write the report to {top}/data/auth.md"] {
+            assert_eq!(planned(&f, said), Vec::<String>::new(), "{said}");
+        }
+        assert_eq!(planned(&f, "Read {top}/main.tsx, then fix server/auth.ts"), ["server/auth.ts"]);
+        assert_eq!(planned(&f, "Read {top}/main.tsx, then fix auth.ts"), ["server/auth.ts"]);
+    }
+
+    #[test]
+    fn a_file_of_the_project_is_planned_however_it_is_named() {
+        let f = crate::e2e_test::fixture("goal-inside");
+        for said in ["fix server/auth.ts", "fix {top}/a/server/auth.ts", "fix {top}/u/server/auth.ts", "fix ../a/server/auth.ts", "fix /server/auth.ts", "fix auth.ts", "fix /nowhere/auth.ts"] {
+            assert_eq!(planned(&f, said), ["server/auth.ts"], "{said}");
+        }
+        for said in ["read server/auth.ts and fix it", "see server/auth.ts: the total is wrong", "According to server/auth.ts a password is optional: it is not"] {
+            assert_eq!(planned(&f, said), ["server/auth.ts"], "{said}");
+        }
+        assert_eq!(planned(&f, "change what /api/auth/login answers"), ["api:/api/auth/login"]);
     }
 
     #[test]
