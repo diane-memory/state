@@ -38,6 +38,9 @@ struct Part {
     broken: BTreeSet<String>,
     /// of the broken ones, those that `me` has no more under that name
     gone: BTreeSet<String>,
+    /// it names none of them: its author read the changed file, and it uses the front of the package
+    /// (`import shop`) that imports that
+    front: Option<String>,
     /// somebody else did, in the folder it shares with `me`
     not_mine: bool,
 }
@@ -110,6 +113,18 @@ fn uses<'a>(s: &'a State, idx: &Index, now: Ms, me: &str, res: &str) -> Vec<Use<
             elsewhere.entry(w).or_default().insert(path_of(f));
         }
     }
+    let fronts = idx.fronts(res);
+    let has_read = |a: &str| s.touches.get(res).and_then(|t| t.get(a)).is_some_and(|t| t.last_read > 0);
+    let front_of = |by: &str, f: &FileInfo| fronts.iter().find(|front| idx.takes_front(f, front)).filter(|_| has_read(by)).map(|f| f.to_string());
+    if !fronts.is_empty() {
+        for c in s.commits.iter().filter(|c| c.worktree != mine.path && c.repo == mine.repo && ahead(&c.worktree)) {
+            let Some(by) = c.agent.as_deref().filter(|a| has_read(a)) else { continue };
+            let through = |f: &&String| idx.get(&file_res(&c.repo, f), &c.worktree).is_some_and(|i| front_of(by, i).is_some());
+            for f in c.files.iter().filter(|f| *f != path_of(res)).filter(through) {
+                elsewhere.entry(&c.worktree).or_default().insert(f);
+            }
+        }
+    }
     if elsewhere.is_empty() {
         return out;
     }
@@ -172,14 +187,15 @@ fn uses<'a>(s: &'a State, idx: &Index, now: Ms, me: &str, res: &str) -> Vec<Use<
                 names.retain(|n| !known.contains(n));
             }
             names.extend(broken.iter().cloned());
-            if names.is_empty() || broken.is_empty() && (changed_it.contains(&place.path) || !users.contains(&f)) {
+            let front = if names.is_empty() { front_of(by, theirs) } else { None };
+            if names.is_empty() && front.is_none() || broken.is_empty() && (changed_it.contains(&place.path) || front.is_none() && !users.contains(&f)) {
                 continue;
             }
             // (new there: the copy of `me` has no such file)
             let new = |i: &&String| c.files.contains(i) && idx.get(&file_res(&c.repo, i), &mine.path).is_none();
             let with = theirs.imports.iter().filter(new).map(|i| file_res(&c.repo, i)).collect();
             let gone = broken.iter().filter(|n| lost.contains(n.as_str())).cloned().collect();
-            let part = Part { file: f, with, names, broken, gone, not_mine };
+            let part = Part { file: f, with, names, broken, gone, front, not_mine };
             match out.iter_mut().find(|u| u.place.path == place.path) {
                 Some(u) => u.parts.push(part),
                 None => out.push(Use { by, place, parts: vec![part] }),
@@ -233,14 +249,16 @@ fn say(s: &State, now: Ms, me: &str, res: &str, mut uses: Vec<Use>, out: &mut Ve
     let files = first.files();
     let with: Vec<&String> = first.all(|p| &p.with).into_iter().filter(|w| !files.contains(w)).collect();
     let mut text = format!(
-        "{}, which {}, committed {}{} {}, not merged into your copy. It uses {} of {}",
+        "{}, which {}, committed {}{} {}, not merged into your copy. It uses {}",
         s.agent_label(first.by),
         if !there { "has finished" } else if s.agents.get(first.by).is_some_and(|a| a.status == "active") { "is at work" } else { "has stopped for now" },
         few_files(files.iter().copied()),
         if with.is_empty() { String::new() } else { format!(" (with {}, which {})", few_files(with), if files.len() == 1 { "it imports" } else { "they import" }) },
         on(first.place),
-        few(&names),
-        short(res),
+        match first.parts.iter().find_map(|p| p.front.as_ref()).filter(|_| names.is_empty()) {
+            Some(front) => format!("{}, which builds on {}", short(front), short(res)),
+            None => format!("{} of {}", few(&names), short(res)),
+        },
     );
     let what = if first.place.detached() { "commit" } else { "branch" };
     if breaks {

@@ -610,6 +610,24 @@ impl Index {
         Some(taken.any(|(p, n)| n != "*" && gone(p, n)))
     }
 
+    /// The fronts of packages (`__init__.py`, `index.ts`, `mod.rs`) that import `res`: what they offer
+    /// themselves may rest on it.
+    pub fn fronts(&self, res: &str) -> Vec<&String> {
+        let is_front = |f: &&String| f.rsplit('/').next().and_then(|n| n.split('.').next()).is_some_and(|n| ["__init__", "index", "mod", "lib"].contains(&n));
+        self.importers.of(res).filter(|f| *f != res).filter(is_front).collect()
+    }
+
+    /// Whether this version of a file takes the front itself, or something the front makes, and not only
+    /// a module that is had through it. (No link by itself: a front imports most of its package.)
+    pub fn takes_front(&self, file: &FileInfo, front: &str) -> bool {
+        file.uses.get(path_of(front)).is_some_and(|names| names.contains("*") || self.defines(front).iter().any(|n| names.contains(*n)))
+    }
+
+    /// The files that import it.
+    pub fn importers(&self, res: &str) -> impl Iterator<Item = &String> {
+        self.importers.of(res)
+    }
+
     /// What `taken` has to know of `res`, once for all the files it is asked of.
     pub fn offer(&self, res: &str) -> Offer<'_> {
         let names = self.defines(res);

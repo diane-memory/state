@@ -47,7 +47,7 @@ pub fn arrives(s: &State, idx: &Index, now: Ms, me: &str, out: &mut Vec<Body>) {
 /// The session of `o` is over: those who build on what it committed hear that it is done and that nobody
 /// is there any more to change it. (In the log it stands for all to see, but no agent reads the log.)
 pub fn on_leaving(s: &State, idx: &Index, now: Ms, o: &str, out: &mut Vec<Body>) {
-    let mut left: BTreeMap<String, (Vec<String>, String, String)> = BTreeMap::new();
+    let mut left: BTreeMap<String, (Vec<String>, OnTop, String)> = BTreeMap::new();
     for c in open(s, now).filter(|c| c.agent.as_deref() == Some(o)) {
         for res in c.files.iter().map(|f| file_res(&c.repo, f)) {
             let readers = s.touches.get(&res).into_iter().flatten().filter(|(me, _)| live(s, me) && !s.same_family(me, o) && behind(s, idx, now, me, c, &res));
@@ -68,8 +68,8 @@ pub fn on_leaving(s: &State, idx: &Index, now: Ms, o: &str, out: &mut Vec<Body>)
         }
         let free: Vec<&String> = files.iter().filter(|r| !taken(s, r, now)).collect();
         let free = if free.is_empty() { String::new() } else { format!(" Nobody is on {} now.", few_files(free)) };
-        let text = format!("{} has finished: {} stays as it is on {}, and your {} builds on it.{free}", s.agent_label(o), few_files(&files), name(&branch, 100), short(&mine));
-        out.push(notify(&me, FINISHED, "info", text, files.into_iter().chain([mine]).collect(), format!("{FINISHED}:{me}:{o}")));
+        let text = format!("{} has finished: {} stays as it is on {}, and your {} builds on it{}.{free}", s.agent_label(o), few_files(&files), name(&branch, 100), short(&mine.file), mine.by_way());
+        out.push(notify(&me, FINISHED, "info", text, files.into_iter().chain([mine.file]).collect(), format!("{FINISHED}:{me}:{o}")));
     }
 }
 
@@ -96,7 +96,7 @@ fn tell(s: &State, idx: &Index, now: Ms, me: &str, there: &[&CommitRec], only: O
         return;
     }
     // the neighbour's copy -> its files, and what of mine builds on the first
-    let mut found: BTreeMap<(&str, &str), (Vec<String>, String)> = BTreeMap::new();
+    let mut found: BTreeMap<(&str, &str), (Vec<String>, OnTop)> = BTreeMap::new();
     for c in there {
         let Some(by) = c.agent.as_deref().filter(|by| !s.same_family(me, by)) else { continue };
         for f in c.files.iter().filter(|f| only.is_none_or(|o| o == *f)) {
@@ -116,11 +116,11 @@ fn tell(s: &State, idx: &Index, now: Ms, me: &str, there: &[&CommitRec], only: O
         let my_copy = folder(s, me, &files[0]).and_then(|w| s.worktrees.get(w));
         let (them, it, how) = if files.len() > 1 { ("them", "older versions", "See them this way") } else { ("it", "an older version", "See it") };
         let see = how_to_see(theirs, my_copy, path_of(&files[0]), false).map(|c| format!(" {how}: {c}.")).unwrap_or_default();
-        let text = format!("{} committed {} {}, not merged into your copy, where you read {it}. Your {} builds on {them}.{see}", s.agent_label(by), few_files(&files), on(theirs), short(&mine));
+        let text = format!("{} committed {} {}, not merged into your copy, where you read {it}. Your {} builds on {them}{}.{see}", s.agent_label(by), few_files(&files), on(theirs), short(&mine.file), mine.by_way());
         let key = format!("{KIND}:{me}:{place}:{}", files[0]);
         let text = if live(s, by) { text } else { format!("{text} {OVER}") };
         // (it goes with a step on any of these files, its own too)
-        out.push(notify(me, KIND, "info", text, files.into_iter().chain([mine]).collect(), key));
+        out.push(notify(me, KIND, "info", text, files.into_iter().chain([mine.file]).collect(), key));
     }
 }
 
@@ -134,15 +134,41 @@ fn behind(s: &State, idx: &Index, now: Ms, me: &str, c: &CommitRec, res: &str) -
     t.last_read > 0 && t.last_write < now - OVERLAP_WINDOW && !same && s.worktrees.get(mine).is_some_and(|w| !w.is_on(&c.branch))
 }
 
-/// What `me` changes that builds on the file.
-fn on_top(s: &State, idx: &Index, now: Ms, me: &str, res: &str) -> Option<String> {
-    idx.dependents(res).into_iter().map(|d| d.resource).find(|d| changes(s, now, me, d))
+/// A file that builds on another, and the front of the package it does so through, if it does not name
+/// that other one itself.
+struct OnTop {
+    file: String,
+    front: Option<String>,
+}
+
+impl OnTop {
+    fn by_way(&self) -> String {
+        self.front.as_ref().map(|f| format!(" by way of {}", short(f))).unwrap_or_default()
+    }
+}
+
+/// What `me` changes that builds on the file. By way of a front (`import shop`, and `shop/__init__.py`
+/// imports the file) only what it wrote, and it read the file for that (`behind`): the front leads to
+/// most of the package.
+fn on_top(s: &State, idx: &Index, now: Ms, me: &str, res: &str) -> Option<OnTop> {
+    let direct = idx.dependents(res).into_iter().map(|d| d.resource).find(|d| changes(s, now, me, d));
+    if let Some(file) = direct {
+        return Some(OnTop { file, front: None });
+    }
+    let takes = |f: &str, front: &str| folder(s, me, f).and_then(|w| idx.get(f, w)).is_some_and(|i| idx.takes_front(i, front));
+    idx.fronts(res).into_iter().find_map(|front| {
+        let file = idx.importers(front).find(|f| *f != res && wrote(s, now, me, f) && takes(f, front))?;
+        Some(OnTop { file: file.clone(), front: Some(front.clone()) })
+    })
 }
 
 /// `me` changed the file of late, or said that it will.
 fn changes(s: &State, now: Ms, me: &str, res: &str) -> bool {
-    let wrote = s.touches.get(res).and_then(|t| t.get(me)).is_some_and(|t| t.last_write >= now - OVERLAP_WINDOW);
-    wrote || s.agents.get(me).is_some_and(|a| says_it_changes(a, res))
+    wrote(s, now, me, res) || s.agents.get(me).is_some_and(|a| says_it_changes(a, res))
+}
+
+fn wrote(s: &State, now: Ms, me: &str, res: &str) -> bool {
+    s.touches.get(res).and_then(|t| t.get(me)).is_some_and(|t| t.last_write >= now - OVERLAP_WINDOW)
 }
 
 /// It heard already that the file is newer elsewhere, or what it offers now: one heads-up is enough to

@@ -572,3 +572,63 @@ fn a_search_without_a_match_has_not_read_the_file() {
     let said = write(&s, "ben", "w2", "src/sum.js", SUM);
     assert!(!said.contains("where you read an older version"), "{said}");
 }
+
+const COUNT: &str = "def total(rows):\n    return len(rows)\n";
+const SHOP: &str = "from shop import count\n\n\ndef report(rows):\n    return count.total(rows)\n";
+const SAY: &str = "import shop\n\n\ndef say(rows):\n    return str(shop.report(rows))\n";
+
+/// A Python package on main, whose front uses `shop/count.py`.
+fn package(name: &str) -> Shop {
+    let s = shop(name);
+    std::fs::create_dir(std::path::Path::new(&s.dir("shop")).join("shop")).unwrap();
+    put(&s, "shop", "shop/count.py", COUNT);
+    put(&s, "shop", "shop/__init__.py", SHOP);
+    git(&s.dir("shop"), &["add", "."]);
+    git(&s.dir("shop"), &["commit", "-qm", "package"]);
+    for w in ["w1", "w2"] {
+        git(&s.dir(w), &["merge", "-q", "main"]);
+    }
+    ["shop", "w1", "w2"].iter().for_each(|w| s.scan(w));
+    s
+}
+
+fn reads(s: &Shop, sid: &str, folder: &str, file: &str) -> String {
+    s.hook(sid, folder, "PostToolUse", json!({"tool_name": "Read", "tool_input": {"file_path": format!("{}/{file}", s.dir(folder))}, "tool_response": {}}))
+}
+
+/// The new code says `import shop` and not the file it was written for: who read that file hears that it
+/// is another one next door, and who changes it that this code is there.
+#[test]
+fn code_that_builds_on_a_file_by_way_of_its_package_is_told_of() {
+    let s = package("front-first");
+    leaves(&s, "ana", "w1", "shop/count.py", &COUNT.replace("len(rows)", "len(rows) or None"));
+    s.start("ben", "w2");
+    let said = reads(&s, "ben", "w2", "shop/count.py") + &write(&s, "ben", "w2", "shop/words.py", SAY);
+    assert!(said.contains("codex · w1 committed shop/count.py on w1") && said.contains("Your shop/words.py builds on it by way of shop/__init__.py."), "{said}");
+
+    let s = package("front-after");
+    s.start("ana", "w1");
+    reads(&s, "ana", "w1", "shop/count.py");
+    leaves(&s, "ana", "w1", "shop/words.py", SAY);
+    s.start("ben", "w2");
+    let said = write(&s, "ben", "w2", "shop/count.py", &COUNT.replace("len(rows)", "len(rows) or None"));
+    assert!(said.contains("committed shop/words.py on w1, not merged into your copy. It uses shop/__init__.py, which builds on shop/count.py."), "{said}");
+}
+
+/// The front of a package imports most of it: whoever did not read the file, or takes only a module
+/// that is had there, is not told.
+#[test]
+fn a_package_is_no_link_to_all_that_is_in_it() {
+    let s = package("front-unread");
+    leaves(&s, "ana", "w1", "shop/count.py", &COUNT.replace("len(rows)", "len(rows) or None"));
+    s.start("ben", "w2");
+    let said = write(&s, "ben", "w2", "shop/words.py", SAY);
+    assert!(!said.contains("builds on"), "{said}");
+
+    let s = package("front-module");
+    put(&s, "w2", "shop/tax.py", "RATE = 2\n");
+    leaves(&s, "ana", "w1", "shop/count.py", &COUNT.replace("len(rows)", "len(rows) or None"));
+    s.start("ben", "w2");
+    let said = reads(&s, "ben", "w2", "shop/count.py") + &write(&s, "ben", "w2", "shop/words.py", "from shop import tax\n\nprint(tax.RATE)\n");
+    assert!(!said.contains("builds on"), "{said}");
+}
