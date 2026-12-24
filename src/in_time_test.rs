@@ -1,5 +1,6 @@
 //! News that asks something of an agent reaches it while it can still act on it: that a file is busy
-//! holds back nothing that is wrong with it, and a commit brings what is held about its files.
+//! holds back nothing that is wrong with it, a commit brings what is held about its files, and a
+//! message to everyone waits two minutes at the most.
 
 use crate::model::{now_ms, TEST_NOW};
 use crate::overlap_test::{neighbours, Shop};
@@ -37,6 +38,10 @@ fn note(s: &Shop, sid: &str, text: &str, file: &str) {
     let repo = s.engine.read(|st| st.worktrees.values().next().unwrap().repo.clone());
     let n = crate::reactor::notify(&crate::sessions::agent_id("codex", sid), "test", "info", text.into(), vec![crate::index::file_res(&repo, file)], String::new());
     s.engine.commit("test", None, vec![n]).unwrap();
+}
+
+fn tells_everyone(s: &Shop, sid: &str, text: &str) {
+    crate::rpc::call(&s.engine, "note.send", &json!({"agent": crate::sessions::agent_id("codex", sid), "text": text})).unwrap();
 }
 
 /// `ben` (w2) changes app.js, which uses `list`, and has heard that `cleo` changes app.js too.
@@ -151,4 +156,31 @@ fn a_commit_says_that_others_are_on_its_files_to_who_does_not_know() {
         let said = later(60, || before(&s, "ben", "w2", "git commit -qam both"));
         assert_eq!(said.contains(BUSY), !knows, "{said}");
     }
+}
+
+#[test]
+fn a_message_to_everyone_waits_two_minutes_at_the_most() {
+    let s = neighbours("in-time-everyone");
+    tells_everyone(&s, "ana", "the port is 4000");
+    assert!(!before(&s, "ben", "w2", "ls").contains("4000"), "it does not interrupt");
+    later(90, || tells_everyone(&s, "ana", "and the host is local"));
+    assert!(!later(100, || before(&s, "ben", "w2", "ls")).contains("4000"));
+    // they come together
+    let said = later(125, || before(&s, "ben", "w2", "ls"));
+    assert!(said.contains("4000") && said.contains("the host is local"), "{said}");
+    // more of them than a step brings lines, and all at once
+    for n in 0..7 {
+        later(200, || tells_everyone(&s, "ana", &format!("message <{n}>")));
+    }
+    let said = later(330, || before(&s, "ben", "w2", "ls"));
+    assert!((0..7).all(|n| said.contains(&format!("message <{n}>"))), "{said}");
+}
+
+#[test]
+fn a_message_to_everyone_goes_with_a_commit() {
+    let s = neighbours("in-time-everyone-commit");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    tells_everyone(&s, "ana", "the port is 4000");
+    let said = before(&s, "ben", "w2", "git commit -qam app");
+    assert!(said.contains("4000"), "{said}");
 }

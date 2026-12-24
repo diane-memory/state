@@ -17,6 +17,9 @@ pub fn quiet_ms() -> Ms {
     std::env::var("STATE_QUIET_MIN").ok().and_then(|v| v.parse::<f64>().ok()).map(|m| (m * 60_000.0) as Ms).unwrap_or(10 * 60_000)
 }
 
+/// How long what an agent tells everyone waits at most, so that several such messages come together.
+const FOR_EVERYONE: Ms = 2 * 60_000;
+
 /// How long an agent that heard of a change is left to adapt its file to it.
 const TO_ADAPT: Ms = 2 * 60_000;
 
@@ -40,7 +43,7 @@ pub enum Work<'a> {
     /// hears what is broken in them
     Tries(&'a [String]),
     /// commits, maybe as its last step: what is held about the files of the step and asks something goes
-    /// too
+    /// too, and what was told everyone
     Commits,
 }
 
@@ -103,6 +106,11 @@ pub enum Told {
 
 fn asks(n: &Notification) -> bool {
     n.severity != "info"
+}
+
+/// What an agent tells everyone. (To one agent, or from the human, a message is urgent.)
+fn is_for_everyone(n: &Notification) -> bool {
+    n.kind == "directive" && !asks(n)
 }
 
 /// An agent at a step.
@@ -224,9 +232,12 @@ impl<'a> Listener<'a> {
         // files that others also change in copies of their own are one line, however many: one for
         // the copies of its own branch, which are pulled, and one for other branches, which are merged
         let (mut pulls, mut merges): (Vec<&Notification>, Vec<&Notification>) = Default::default();
+        let pending: Vec<&Notification> = s.pending_for(self.agent).into_iter().filter(|n| !delivered.contains(&n.id)).collect();
+        // one that waited long enough takes the others along
+        let messages = self.commits() || pending.iter().any(|n| is_for_everyone(n) && self.now - n.created >= FOR_EVERYONE);
         let last = self.learns_of_others(s);
-        for n in s.pending_for(self.agent).into_iter().filter(|n| !delivered.contains(&n.id)) {
-            let anyway = self.due || self.is_urgent(n);
+        for n in pending {
+            let anyway = self.due || self.is_urgent(n) || messages && is_for_everyone(n);
             if !anyway && !self.is_about_this_step(s, n, last) {
                 continue;
             }
@@ -242,14 +253,17 @@ impl<'a> Listener<'a> {
             }
             if same_branch(s, self.agent, &others) { pulls.push(n) } else { merges.push(n) }
         }
-        // what needs an answer now is not counted: no message waits behind a list of changes
-        let acts = single.iter().take_while(|n| n.severity == "high" || n.from.is_some()).count();
-        let mut used = 0;
-        let fit = single.iter().take(acts + max).enumerate().take_while(|(i, n)| {
-            used += n.text.chars().count();
-            used <= room || *i == 0
+        // what needs an answer now is not counted: no message waits behind a list of changes. Nor is what
+        // was told everyone: the rest of it would interrupt the next step
+        let (mut used, mut counted) = (0, 0);
+        let (single, rest): (Vec<_>, Vec<_>) = single.into_iter().enumerate().partition(|(i, n)| {
+            let free = n.severity == "high" || n.from.is_some() || is_for_everyone(n);
+            counted += usize::from(!free);
+            let fits = free || counted <= max;
+            used += if fits { n.text.chars().count() } else { 0 };
+            fits && (used <= room || *i == 0)
         });
-        let rest = single.split_off(fit.count());
+        let [single, rest] = [single, rest].map(|all| all.into_iter().map(|(_, n)| n).collect::<Vec<_>>());
 
         let shown: Vec<&Notification> = single.iter().chain(&merges).chain(&pulls).copied().collect();
         let mut told: Vec<Told> = merges.iter().chain(&pulls).filter_map(|n| n.refs.first()).cloned().map(Told::Copies).collect();
