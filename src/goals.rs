@@ -78,23 +78,47 @@ pub fn goal_from_file(goal: &str, cwd: &str) -> String {
 }
 
 /// The text without the files it says to leave alone: "do not edit `CHANGELOG.md`" is no plan for that
-/// file. What a verb was denied for goes on to the end of the sentence, or to the next such verb.
+/// file. Only what the denied verb itself is about: any other word ends that ("do not change the API,
+/// fix src/a.ts", "do not edit anything but src/a.ts"), and what is left in is a plan, as it was.
 fn without_the_forbidden(text: &str) -> String {
     const VERBS: &[&str] = &["edit", "change", "touch", "modify", "update", "write", "editing", "changing", "touching", "modifying", "updating", "writing"];
-    let (mut out, mut denied, mut before) = (String::new(), false, String::new());
+    const NOT: &[&str] = &["not", "don't", "don’t", "never", "cannot", "can't", "mustn't"];
+    // (what may stand between the verb and the files)
+    const LINKS: &[&str] = &["or", "nor", "and", "either", "the", "a", "any", "anything", "all", "existing", "generated", "file", "files", "folder", "code", "test", "tests", "in", "under", "inside", "within", "to"];
+    let (mut out, mut denied, mut named, mut negated) = (String::new(), false, false, false);
+    let (mut earlier, mut before) = (String::new(), String::new());
     for piece in text.split_inclusive(char::is_whitespace) {
         let word = piece.trim();
         let plain = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-        if VERBS.contains(&plain.as_str()) && !(denied && matches!(before.as_str(), "or" | "nor" | "and")) {
-            denied = matches!(before.as_str(), "not" | "don't" | "don’t" | "never" | "without" | "cannot" | "can't" | "mustn't");
-        }
-        if !(denied && word.trim_end_matches(['.', '!', '?', ';', ':']).contains(['.', '/'])) {
-            out.push_str(piece);
-        }
-        if word.ends_with(['.', '!', '?', ';']) || piece.ends_with('\n') {
+        let file = word.trim_end_matches(['.', '!', '?', ';', ':']).contains(['.', '/']);
+        if VERBS.contains(&plain.as_str()) {
+            // ("do not touch a.ts and update b.ts": the second is asked for)
+            let goes_on = denied && (matches!(before.as_str(), "or" | "nor") || before == "and" && !named);
+            if !goes_on {
+                named = false;
+                denied = match before.as_str() {
+                    // ("the script does not update a.ts" is what is wrong with it)
+                    "not" => !matches!(earlier.as_str(), "does" | "did"),
+                    // ("never change it without updating a.md")
+                    "without" => !negated,
+                    w => NOT.contains(&w),
+                };
+            }
+        } else if !file && !plain.is_empty() && !LINKS.contains(&plain.as_str()) {
             denied = false;
         }
-        before = plain;
+        if denied && file {
+            named = true;
+        } else {
+            out.push_str(piece);
+        }
+        negated |= NOT.contains(&plain.as_str());
+        if word.ends_with(['.', '!', '?', ';']) || piece.ends_with('\n') {
+            (denied, negated) = (false, false);
+        }
+        // ("if not, update a.ts")
+        let stops = word.ends_with(['.', '!', '?', ';', ':', ',']);
+        earlier = std::mem::replace(&mut before, if stops { String::new() } else { plain });
     }
     out
 }
@@ -195,6 +219,29 @@ mod tests {
         assert_eq!(left("Don't change or touch a.ts, update b.ts"), "Don't change or touch update b.ts");
         assert_eq!(left("never modify db/0001.sql\nedit db/0002.sql"), "never modify edit db/0002.sql");
         for said in ["Update CHANGELOG.md, not the README.", "Do not stop: change src/a.ts and src/b.ts", "Why does it not work in src/a.ts?"] {
+            assert_eq!(left(said), said);
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_to_be_changed_stays_planned_beside_one_that_is_not() {
+        for (said, want) in [
+            ("Do not edit `CHANGELOG.md`, just add the option to src/args.rs", "Do not edit just add the option to src/args.rs"),
+            ("Don't touch src/a.ts and update src/b.ts", "Don't touch and update src/b.ts"),
+            ("Without touching src/gen.ts, fix src/a.ts", "Without touching fix src/a.ts"),
+            ("Do not edit src/a.ts or change any files in db/, fix src/b.ts", "Do not edit or change any files in fix src/b.ts"),
+        ] {
+            assert_eq!(left(said), want);
+        }
+        for said in [
+            "Without changing the public API, clean up src/store.rs",
+            "Do not change its behaviour but split src/store.rs",
+            "Do not edit anything except src/a.ts",
+            "Do not modify any files outside src/billing/",
+            "Never change the format without updating docs/format.md",
+            "The release script does not update CHANGELOG.md",
+            "See whether it is there. If not, update src/a.ts",
+        ] {
             assert_eq!(left(said), said);
         }
     }
