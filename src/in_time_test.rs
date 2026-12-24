@@ -1,0 +1,154 @@
+//! News that asks something of an agent reaches it while it can still act on it: that a file is busy
+//! holds back nothing that is wrong with it, and a commit brings what is held about its files.
+
+use crate::model::{now_ms, TEST_NOW};
+use crate::overlap_test::{neighbours, Shop};
+use serde_json::json;
+use std::path::Path;
+
+const BUSY: &str = "also changed src/app.js";
+const BROKEN: &str = "changed the public API of src/list.js";
+const UNMATCHED: &str = "src/app.js still does not match the new API of src/list.js";
+
+/// The session writes the whole file with its tool; what State says to that.
+fn write(s: &Shop, sid: &str, folder: &str, file: &str, text: &str) -> String {
+    let path = Path::new(&s.dir(folder)).join(file);
+    let input = json!({"file_path": path.to_string_lossy()});
+    let before = s.hook(sid, folder, "PreToolUse", json!({"tool_name": "Write", "tool_input": input}));
+    std::fs::write(&path, text).unwrap();
+    before + &s.hook(sid, folder, "PostToolUse", json!({"tool_name": "Write", "tool_input": input, "tool_response": {}}))
+}
+
+/// What a session hears before a command runs.
+fn before(s: &Shop, sid: &str, folder: &str, cmd: &str) -> String {
+    s.hook(sid, folder, "PreToolUse", json!({"tool_name": "Bash", "tool_input": {"command": cmd}}))
+}
+
+/// The same `s` seconds from now.
+fn later<T>(s: i64, what: impl FnOnce() -> T) -> T {
+    TEST_NOW.with(|t| t.set(Some(now_ms() + s * 1000)));
+    let out = what();
+    TEST_NOW.with(|t| t.set(None));
+    out
+}
+
+/// An [fyi] for a session about a file.
+fn note(s: &Shop, sid: &str, text: &str, file: &str) {
+    let repo = s.engine.read(|st| st.worktrees.values().next().unwrap().repo.clone());
+    let n = crate::reactor::notify(&crate::sessions::agent_id("codex", sid), "test", "info", text.into(), vec![crate::index::file_res(&repo, file)], String::new());
+    s.engine.commit("test", None, vec![n]).unwrap();
+}
+
+/// `ben` (w2) changes app.js, which uses `list`, and has heard that `cleo` changes app.js too.
+fn busy(name: &str) -> Shop {
+    let s = neighbours(&format!("in-time-{name}"));
+    s.start("cleo", "shop");
+    s.sh("cleo", "shop", "git checkout -q -b w3");
+    s.scan("shop");
+    s.edit("ben", "w2", "src/app.js", "// ben");
+    s.edit("cleo", "shop", "src/app.js", "// cleo");
+    let said = s.edit("ben", "w2", "src/app.js", "// ben again");
+    assert!(said.contains(BUSY), "{said}");
+    s
+}
+
+#[test]
+fn a_busy_file_does_not_hide_that_what_it_uses_has_changed() {
+    let s = busy("gone");
+    write(&s, "ana", "w1", "src/list.js", "export const items = [];\n");
+    let said = s.edit("ben", "w2", "src/app.js", "// next");
+    assert!(said.contains("[check]") && said.contains(BROKEN) && said.contains("removed `export const list`"), "{said}");
+    // that change once
+    let more = s.edit("ben", "w2", "src/app.js", "// and on");
+    assert!(!more.contains(BROKEN), "{more}");
+    // and the next one, though it has the same author and the same file
+    write(&s, "ana", "w1", "src/list.js", "export const list = 1;\nexport const items = [];\n");
+    s.edit("ben", "w2", "src/app.js", "// it is back");
+    write(&s, "ana", "w1", "src/list.js", "export const items = [];\n");
+    let said = s.edit("ben", "w2", "src/app.js", "// and gone");
+    assert!(said.contains(BROKEN), "{said}");
+}
+
+/// An agent that has just heard of a change is at it, and may take the old and the new for a while: it is
+/// told that its file does not match when it had the time, and never once the file does.
+#[test]
+fn a_busy_file_that_still_does_not_match_says_so_in_time() {
+    for adapted in [false, true] {
+        let s = busy(&format!("unmatched-{adapted}"));
+        write(&s, "ana", "w1", "src/list.js", "export const items = [];\n");
+        assert!(s.edit("ben", "w2", "src/app.js", "// heard").contains(BROKEN));
+        s.scan("w2");
+        assert!(s.pending("ben").join(" ").contains(UNMATCHED), "{:?}", s.pending("ben"));
+        let said = s.edit("ben", "w2", "src/app.js", "// at it");
+        assert!(!said.contains(UNMATCHED), "{said}");
+        if adapted {
+            write(&s, "ben", "w2", "src/app.js", "import { items } from './list.js';\nitems.push(1);\n");
+        }
+        let said = later(130, || s.edit("ben", "w2", "src/app.js", "// the next thing"));
+        assert_eq!(said.contains(UNMATCHED), !adapted, "{said}");
+        assert_eq!(s.pending("ben").join(" ").contains(UNMATCHED), false, "{:?}", s.pending("ben"));
+    }
+}
+
+/// The last step before it ends: `ben` has a test of `list`, knows that others are on list.js, and
+/// touches neither file any more.
+#[test]
+fn a_commit_brings_what_is_broken_in_it() {
+    let s = busy("commit");
+    write(&s, "ana", "w1", "src/list.js", "export const items = [];\n");
+    // (and somebody else has something unfinished in the folder, which is said there too)
+    s.start("dan", "w2");
+    write(&s, "dan", "w2", "src/dan.js", "export const dan = 1;\n");
+    note(&s, "ben", "the file is busy", "src/app.js");
+    assert!(!before(&s, "ben", "w2", "ls").contains(BROKEN), "a step on nothing waits");
+    let said = before(&s, "ben", "w2", "git status --short; git add src/app.js && git commit -qm app");
+    assert!(said.contains(BROKEN) && said.contains("Uncommitted in this folder and not yours: src/dan.js"), "{said}");
+    assert!(!said.contains("the file is busy") && s.pending("ben").iter().any(|t| t == "the file is busy"), "an [fyi] stays: {said}");
+}
+
+/// Grok Build shows its model nothing before a command runs: it hears with the answer.
+#[test]
+fn a_commit_that_cannot_say_it_before_says_it_after() {
+    let s = busy("after");
+    let grok = |event: &str, tool: &str, input: serde_json::Value| {
+        let body = json!({"hook_event_name": event, "conversation_id": "gil", "cwd": s.dir("w2"), "tool_name": tool, "tool_input": input});
+        crate::hooks::handle(&s.engine, "grok", body.to_string().as_bytes())
+    };
+    grok("sessionStart", "", json!({}));
+    let file = json!({"file_path": format!("{}/src/app.js", s.dir("w2"))});
+    std::fs::write(Path::new(&s.dir("w2")).join("src/app.js"), "import { list } from './list.js';\nlist.push(3);\n").unwrap();
+    grok("postToolUse", "Edit", file);
+    write(&s, "ana", "w1", "src/list.js", "export const items = [];\n");
+    let commit = json!({"command": "git commit -qam app"});
+    let (first, then) = (grok("preToolUse", "Shell", commit.clone()), grok("postToolUse", "Shell", commit));
+    assert!(!first.contains(BROKEN) && then.contains(BROKEN), "{first} {then}");
+}
+
+/// The tests and the commit are often one command, and what is said with that comes after it: a run of
+/// the project's code before it is a step on all that the agent changed.
+#[test]
+fn whoever_tries_its_work_hears_what_is_broken_in_it() {
+    let s = busy("tries");
+    write(&s, "ana", "w1", "src/list.js", "export const items = [];\n");
+    let said = before(&s, "ben", "w2", "npm test");
+    assert!(said.contains(BROKEN), "{said}");
+    assert!(!before(&s, "ben", "w2", "npm test").contains(BROKEN), "once");
+}
+
+/// That others change a file too is news at the commit for who never heard of any of them.
+#[test]
+fn a_commit_says_that_others_are_on_its_files_to_who_does_not_know() {
+    for knows in [false, true] {
+        let s = neighbours(&format!("in-time-others-{knows}"));
+        s.edit("ben", "w2", "src/app.js", "// ben");
+        s.edit("ben", "w2", "src/list.js", "// ben");
+        if knows {
+            s.edit("ana", "w1", "src/list.js", "// ana");
+            assert!(s.edit("ben", "w2", "src/list.js", "// ben again").contains("also changed src/list.js"));
+        }
+        s.edit("ana", "w1", "src/app.js", "// ana");
+        // (so long after its last edit of the file that no step is on it)
+        let said = later(60, || before(&s, "ben", "w2", "git commit -qam both"));
+        assert_eq!(said.contains(BUSY), !knows, "{said}");
+    }
+}

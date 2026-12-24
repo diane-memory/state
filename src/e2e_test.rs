@@ -986,13 +986,13 @@ fn news_is_urgent_once_and_otherwise_waits_for_the_step_it_concerns() {
     let out = crate::delivery::deliver_for(&f.engine, &a, 4, Some(&["file:r/x.ts".to_string()]));
     assert!(out.contains("overlap about file:r/x.ts") && !out.contains("decision"), "{out}");
     // more news on x.ts within the quiet period waits, even about something else: the agent
-    // knows x.ts is busy
-    f.engine.commit("test", None, vec![n("overlap", "warn", "file:r/x.ts", "c:x"), n("contract_changed", "warn", "file:r/x.ts", "cc:x:2")]).unwrap();
+    // knows x.ts is busy. Not so that what it uses of the file has changed
+    f.engine.commit("test", None, vec![n("overlap", "warn", "file:r/x.ts", "c:x"), n("left", "warn", "file:r/x.ts", "left:x"), n("contract_changed", "warn", "file:r/x.ts", "cc:x:2")]).unwrap();
     let out = crate::delivery::deliver_for(&f.engine, &a, 4, Some(&["file:r/x.ts".to_string()]));
-    assert!(out.is_empty(), "{out}");
+    assert!(out.contains("contract_changed") && out.lines().count() == 2, "{out}");
     // state_sync (or the next prompt) brings the rest
     let out = crate::delivery::deliver(&f.engine, &a, 10);
-    assert!(out.contains("decision") && out.contains("lock_lost") && out.contains("overlap") && out.contains("contract_changed"), "{out}");
+    assert!(out.contains("decision") && out.contains("lock_lost") && out.contains("overlap") && out.contains("left"), "{out}");
     // what asks for something now is not counted against the rest, which says how much of it waits
     let many = |kind: &str, sev: &str| (0..6).map(|i| n(kind, sev, &format!("file:r/{kind}{i}.ts"), &format!("{kind}{i}"))).collect::<Vec<_>>();
     f.engine.commit("test", None, [many("lock_free", "info"), many("check", "warn"), many("deadlock", "high")].concat()).unwrap();
