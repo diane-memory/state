@@ -751,6 +751,23 @@ fn a_copy_that_went_back_is_the_one_a_restart_finds() {
     assert_eq!(e.read(|s| (s.version, s.snoozed.keys().cloned().collect::<Vec<_>>())), (10, vec!["restored".to_string()]));
 }
 
+/// A machine's copy begins with a snapshot: what was before it is no loss, also when the file was
+/// damaged and is made again.
+#[test]
+fn what_a_copy_never_had_is_not_missed() {
+    let d = Dir::new("copy-damaged");
+    let e = Engine::open_edge(&d.0, "laptop").unwrap();
+    let mut s = State::default();
+    s.apply(&Event { seq: 500, ts: 1, v: 1, actor: "human".into(), idem: None, cause: None, body: Body::Snoozed { id: "x".into(), until: 9, by: "human".into() } });
+    e.replace_state(s);
+    e.snapshot_now();
+    drop(e);
+    damage(&d, |p| p[0] == 13 && p[3..5] == [0, 0]);
+    let e = Engine::open_edge(&d.0, "laptop").unwrap();
+    assert!(e.problems().iter().any(|p| p.contains("made again from the server")), "{:?}", e.problems());
+    assert_eq!((e.version(), e.skipped), (500, 0), "{:?}", e.problems());
+}
+
 /// An event is known by its number and its time: after a restore the numbers are given out again.
 #[test]
 fn a_place_is_of_one_log() {
