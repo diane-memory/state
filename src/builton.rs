@@ -85,9 +85,8 @@ pub fn edited(s: &State, idx: &Index, now: Ms, me: &str, res: &str, out: &mut Ve
 
 /// The words of what the agent was asked to do, or its lead was.
 fn asked_for<'a>(s: &'a State, a: &'a Agent) -> BTreeSet<&'a str> {
-    let lead = s.agents.get(&crate::sessions::agent_id(&a.kind, a.family()));
     let texts = |a: &'a Agent| a.intention.iter().map(|i| i.text.as_str()).chain(a.asked.last().map(String::as_str));
-    std::iter::once(a).chain(lead).flat_map(texts).flat_map(words).collect()
+    std::iter::once(a).chain(s.lead_of(a)).flat_map(texts).flat_map(words).collect()
 }
 
 /// What others committed on branches of their own in the last day that uses `res`, and that the copy
@@ -142,8 +141,8 @@ fn uses<'a>(s: &'a State, idx: &Index, now: Ms, me: &str, res: &str) -> Vec<Use<
             continue;
         }
         for f in c.files.iter().filter(|f| elsewhere[place.path.as_str()].contains(f.as_str())).map(|f| file_res(&c.repo, f)) {
-            if !seen.insert((&place.path, f.clone())) || changed_here(s, now, mine, &f) {
-                continue; // (two changes of one file are an overlap, which is told as such)
+            if !seen.insert((&place.path, f.clone())) {
+                continue;
             }
             let Some(theirs) = idx.get(&f, &place.path) else { continue };
             let known = idx.get(&f, &mine.path);
@@ -151,6 +150,9 @@ fn uses<'a>(s: &'a State, idx: &Index, now: Ms, me: &str, res: &str) -> Vec<Use<
             let all = |f: &FileInfo| f.uses.values().any(|n| n.contains("*"));
             if changes.is_empty() && known.is_some_and(|k| k.uses == theirs.uses && !all(theirs)) {
                 continue;
+            }
+            if changed_here(s, now, mine, &f) {
+                continue; // (two changes of one file are an overlap, which is told as such)
             }
             let mut names = idx.taken(res, &offer, theirs);
             let mut broken: BTreeSet<String> = BTreeSet::new();
@@ -170,7 +172,7 @@ fn uses<'a>(s: &'a State, idx: &Index, now: Ms, me: &str, res: &str) -> Vec<Use<
                 names.retain(|n| !known.contains(n));
             }
             names.extend(broken.iter().cloned());
-            if names.is_empty() || changed_it.contains(&place.path) && broken.is_empty() || !users.contains(&f) && broken.is_empty() {
+            if names.is_empty() || broken.is_empty() && (changed_it.contains(&place.path) || !users.contains(&f)) {
                 continue;
             }
             // (new there: the copy of `me` has no such file)
@@ -291,11 +293,14 @@ const LOOK_FILES: usize = 200;
 pub fn waiting(engine: &Engine, agent: &str, met: Option<&Agent>) -> Option<String> {
     let mut found = engine.read(|s| s.agents.get(agent).or(met).map(|me| unmerged(s, now_ms(), me)).unwrap_or_default());
     // (squashed or rebased, a branch counts as ahead for ever)
-    let mut looks = 0;
-    found.retain(|w| {
-        looks += 1;
-        looks > LOOK || !landed(engine, w)
+    // (side by side: the start of a session waits for this)
+    let look = &found[..found.len().min(LOOK)];
+    let gone: Vec<bool> = std::thread::scope(|t| {
+        let asked: Vec<_> = look.iter().map(|w| t.spawn(|| landed(engine, w))).collect();
+        asked.into_iter().map(|a| a.join().unwrap_or(false)).collect()
     });
+    let mut gone = gone.into_iter();
+    found.retain(|_| !gone.next().unwrap_or(false));
     let rows: Vec<String> = found.into_iter().map(|w| w.said).collect();
     (!rows.is_empty()).then(|| format!("Committed in the last day and not merged: {}. You hear of it when it uses what you change.", few(&rows)))
 }

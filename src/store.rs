@@ -138,8 +138,15 @@ impl Log {
         }
         let known = self.missed()?;
         let mut missed: BTreeSet<Seq> = known.range(..=state.version).copied().collect();
+        // (asked once for all that are gone in one place)
+        let mut there = 0;
         for seq in missed.clone() {
-            if self.rows_after(seq - 1, 1)?.first().is_some_and(|(at, ev)| *at == seq && ev.is_some()) {
+            if seq < there {
+                continue;
+            }
+            let (at, read) = self.rows_after(seq - 1, 1)?.first().map_or((Seq::MAX, false), |(at, ev)| (*at, ev.is_some()));
+            there = at;
+            if at == seq && read {
                 eprintln!("state: event {seq}, which an earlier start could not read, can be read now; replaying the log from its start");
                 self.drop_snapshots()?;
                 (state, missed) = (State::default(), BTreeSet::new());
