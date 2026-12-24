@@ -113,6 +113,11 @@ fn is_for_everyone(n: &Notification) -> bool {
     n.kind == "directive" && !asks(n)
 }
 
+/// Whether it says that others are on a file too, and nothing more.
+fn is_company(n: &Notification) -> bool {
+    matches!(n.kind.as_str(), "intention" | "overlap" | "left") || n.kind == "contract_changed" && n.refs.first() == n.refs.get(1)
+}
+
 /// An agent at a step.
 struct Listener<'a> {
     agent: &'a str,
@@ -200,8 +205,7 @@ impl<'a> Listener<'a> {
     /// Whether the step commits and the agent never heard that others are on one of the files: its last
     /// chance to. (Who knows that they are learns nothing from the next such line.)
     fn learns_of_others(&self, s: &State) -> bool {
-        let says_so = |n: &Notification| matches!(n.kind.as_str(), "intention" | "overlap" | "left") || n.kind == "contract_changed" && n.refs.first() == n.refs.get(1);
-        self.commits() && !s.notifications.values().any(|n| n.acked && n.agent == self.agent && says_so(n) && n.refs.first().is_some_and(|r| self.works_on(r)))
+        self.commits() && !s.notifications.values().any(|n| n.acked && n.agent == self.agent && is_company(n) && n.refs.first().is_some_and(|r| self.works_on(r)))
     }
 
     /// `last`: whether it `learns_of_others` now or not at all.
@@ -218,7 +222,7 @@ impl<'a> Listener<'a> {
         // (that it is over is no second heads-up that the file is busy)
         let over = n.kind == crate::groundwork::FINISHED;
         let busy = || n.refs.iter().any(|r| self.was_told(n, |asks| Told::File { resource: r.clone(), asks }));
-        let last = last && asks(n);
+        let last = asks(n) && if is_company(n) { last } else { self.commits() };
         named && (self.commits() && n.severity == "high" || self.is_fresh(n) && (over || last || !busy()))
     }
 

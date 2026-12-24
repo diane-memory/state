@@ -219,3 +219,15 @@ fn what_state_cannot_tell_any_more_is_not_said() {
     let said = later(130, || s.edit("ben", "w2", "src/app.js", "// the next thing"));
     assert!(!said.contains(UNMATCHED), "{said}");
 }
+
+/// Who knows that others are on its files learns at the commit all the same what else asks something:
+/// that its lines were taken out, or that the branch no longer merges.
+#[test]
+fn a_commit_brings_what_is_more_than_that_others_are_there() {
+    let s = busy("more");
+    let repo = s.engine.read(|st| st.worktrees.values().next().unwrap().repo.clone());
+    let n = |kind: &str, text: &str| crate::reactor::notify(&crate::sessions::agent_id("codex", "ben"), kind, "warn", text.into(), vec![crate::index::file_res(&repo, "src/app.js")], format!("{kind}:1"));
+    s.engine.commit("test", None, vec![n("lost_work", "your lines are gone"), n("left", "somebody else was there")]).unwrap();
+    let said = before(&s, "ben", "w2", "git commit -qam app");
+    assert!(said.contains("your lines are gone") && !said.contains("somebody else was there"), "{said}");
+}
