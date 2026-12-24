@@ -77,7 +77,30 @@ pub fn goal_from_file(goal: &str, cwd: &str) -> String {
     }
 }
 
+/// The text without the files it says to leave alone: "do not edit `CHANGELOG.md`" is no plan for that
+/// file. What a verb was denied for goes on to the end of the sentence, or to the next such verb.
+fn without_the_forbidden(text: &str) -> String {
+    const VERBS: &[&str] = &["edit", "change", "touch", "modify", "update", "write", "editing", "changing", "touching", "modifying", "updating", "writing"];
+    let (mut out, mut denied, mut before) = (String::new(), false, String::new());
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let word = piece.trim();
+        let plain = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        if VERBS.contains(&plain.as_str()) && !(denied && matches!(before.as_str(), "or" | "nor" | "and")) {
+            denied = matches!(before.as_str(), "not" | "don't" | "don’t" | "never" | "without" | "cannot" | "can't" | "mustn't");
+        }
+        if !(denied && word.trim_end_matches(['.', '!', '?', ';', ':']).contains(['.', '/'])) {
+            out.push_str(piece);
+        }
+        if word.ends_with(['.', '!', '?', ';']) || piece.ends_with('\n') {
+            denied = false;
+        }
+        before = plain;
+    }
+    out
+}
+
 pub fn mentioned_resources(engine: &Engine, info: &GitInfo, text: &str) -> Vec<String> {
+    let text = &without_the_forbidden(text);
     let mut out = Vec::new();
     for tok in text.split(|c: char| c.is_whitespace() || c == '`' || c == '"' || c == '\'' || c == ',' || c == '(' || c == ')') {
         let tok = tok.trim_end_matches(['.', ':', ';']);
@@ -160,4 +183,19 @@ pub fn plan_step(engine: &Engine, agent: &str, tool: &str, input: &Value, resp: 
         }
     }
     keep(plan);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_the_forbidden as left;
+
+    #[test]
+    fn a_file_a_prompt_says_to_leave_alone_is_not_planned() {
+        assert_eq!(left("Fix src/a.ts. Do not edit `CHANGELOG.md` unless the task asks for it. Then see src/b.ts."), "Fix src/a.ts. Do not edit unless the task asks for it. Then see src/b.ts.");
+        assert_eq!(left("Don't change or touch a.ts, update b.ts"), "Don't change or touch update b.ts");
+        assert_eq!(left("never modify db/0001.sql\nedit db/0002.sql"), "never modify edit db/0002.sql");
+        for said in ["Update CHANGELOG.md, not the README.", "Do not stop: change src/a.ts and src/b.ts", "Why does it not work in src/a.ts?"] {
+            assert_eq!(left(said), said);
+        }
+    }
 }
