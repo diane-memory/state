@@ -66,8 +66,8 @@ const GUESSES: &[(&str, &str, &[&str])] = &[
     ("state_freeze", "resources", FILES),
     ("state_freeze", "reason", &["why", "text", "message", "note"]),
 ];
-const FILES: &[&str] = &["files", "paths", "resource", "file", "path", "file_path"];
-const FILE: &[&str] = &["file", "path", "file_path", "resources", "files", "id"];
+const FILES: &[&str] = &["files", "paths", "resource", "file", "path", "file_path", "target", "targets"];
+const FILE: &[&str] = &["file", "path", "file_path", "resources", "files", "target", "id"];
 
 /// Parameters the server takes without listing them: rarely needed, so not worth every agent's
 /// context.
@@ -332,6 +332,7 @@ mod tests {
         assert_eq!(ok("state_release", json!({"claims": "[\"c1xf\"]"})).1["ids"], json!(["c1xf"]));
         assert_eq!(ok("state_claim", json!({"action": "release", "id": "c1o"})), ("state_release".into(), json!({"ids": ["c1o"]})));
         assert_eq!(ok("state_intend", json!({"what": "rename f10", "file": "src/m10.ts"})).1, json!({"text": "rename f10", "resources": ["src/m10.ts"]}));
+        assert_eq!(ok("state_intend", json!({"target": "src/m10.ts", "note": "rename f10"})).1, json!({"text": "rename f10", "resources": ["src/m10.ts"]}));
         assert_eq!(ok("state_recall", json!({"q": "tokens", "limit": 3})).1, json!({"query": "tokens", "limit": 3}));
         assert_eq!(ok("state_deps", json!({"file": "src/a.ts"})).1, json!({"resource": "src/a.ts"}));
         assert_eq!(ok("state_resolve", json!({"id": "x1", "status": "resolved", "reason": "done"})).1, json!({"id": "x1", "note": "done"}));
