@@ -132,7 +132,7 @@ fn is_folder(engine: &Engine, agent: &str, cwd: &str, name: &str) -> Option<bool
 }
 
 /// The project a path in full lies in: that of the first folder above it that is there.
-pub(crate) fn around(engine: &Engine, path: &Path) -> Option<GitInfo> {
+fn around(engine: &Engine, path: &Path) -> Option<GitInfo> {
     path.ancestors().skip(1).find(|d| d.is_dir()).and_then(|d| engine.git_info(&d.to_string_lossy()))
 }
 

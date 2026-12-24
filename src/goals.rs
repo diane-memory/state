@@ -145,11 +145,14 @@ fn leads_to(engine: &Engine, info: &GitInfo, tok: &str) -> Option<Place> {
         return root.join(tok).is_file().then(|| Place::Here(tok.to_string()));
     }
     // (another worktree of the project holds the same files)
-    let ours = crate::params::around(engine, &at).filter(|i| i.repo == info.repo);
+    // (by the `.git` above it: to ask git about each folder that a long prompt names holds the agent up)
+    let folder = at.ancestors().skip(1).find(|d| d.is_dir()).and_then(|d| std::fs::canonicalize(d).ok());
+    let top = folder.as_ref().and_then(|d| d.ancestors().find(|d| d.join(".git").exists()));
+    let ours = top.and_then(|d| engine.git_info(&d.to_string_lossy())).filter(|i| i.repo == info.repo);
     if let Some(i) = ours {
         // (a link in the project that leads out of it goes by its name there)
         let rel = crate::git::rel_path(&i, &at.to_string_lossy(), "").or_else(|| Some(at.strip_prefix(&i.root).ok()?.to_string_lossy().to_string()));
-        return rel.filter(|_| at.is_file()).map(Place::Here);
+        return rel.filter(|r| at.is_file() && !Path::new(r).starts_with(".git")).map(Place::Here);
     }
     // a file that is there, or one to be made in a folder that is, unless the project has one that
     // could be meant (`/lib/a.ts` for `src/lib/a.ts`)
@@ -301,6 +304,23 @@ mod tests {
             assert_eq!(planned(&f, said), ["server/auth.ts"], "{said}");
         }
         assert_eq!(planned(&f, "change what /api/auth/login answers"), ["api:/api/auth/login"]);
+        assert_eq!(planned(&f, "look into {top}/shop/.git/config and {top}/a/.git"), Vec::<String>::new());
+    }
+
+    /// Git is asked about a project, not about each folder: a prompt may hold a list of a thousand.
+    #[test]
+    fn a_prompt_that_names_many_folders_costs_no_call_of_git_for_each() {
+        let f = crate::e2e_test::fixture("goal-many");
+        let mut said = String::new();
+        for i in 0..20 {
+            for at in ["{top}/a/many", "{top}/beside"] {
+                std::fs::create_dir_all(at.replace("{top}", &f._tmp.to_string_lossy()) + &format!("/{i}")).unwrap();
+                said += &format!("{at}/{i}/x.ts\n");
+            }
+        }
+        planned(&f, &said);
+        let asked = f.engine.git_cache.lock().unwrap().keys().filter(|d| d.contains("many/") || d.contains("beside")).count();
+        assert_eq!(asked, 0);
     }
 
     #[test]
