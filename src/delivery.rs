@@ -122,6 +122,8 @@ fn is_company(n: &Notification) -> bool {
 struct Listener<'a> {
     agent: &'a str,
     now: Ms,
+    /// the same by the clock that dates the news: the cloud's, on a connected machine
+    news_now: Ms,
     quiet: Ms,
     /// the files the step works on; None: everything pending goes
     focus: Option<&'a [String]>,
@@ -157,7 +159,7 @@ impl<'a> Listener<'a> {
         let live = engine.live.lock().unwrap();
         let due = focus.is_none() || live.digest.get(agent).is_none_or(|t| now - t >= quiet);
         let heard = live.heard.get(agent).into_iter().flatten().filter(|(_, t)| now - **t < quiet).map(|(what, _)| what.clone()).collect();
-        Listener { agent, now, quiet, focus, wrote, work: None, due, heard }
+        Listener { agent, now, news_now: engine.now(), quiet, focus, wrote, work: None, due, heard }
     }
 
     fn was_told(&self, n: &Notification, what: impl Fn(bool) -> Told) -> bool {
@@ -196,7 +198,7 @@ impl<'a> Listener<'a> {
             "check" => {
                 let by = n.refs.get(2).and_then(|id| s.conflicts.get(id)).and_then(|c| c.agents.first());
                 let hears = |c: &ContractChange| c.heard_up_to(self.agent).is_some() || s.undelivered(self.agent, &c.key(changed)).is_some();
-                self.now - n.created >= TO_ADAPT || !s.changes_of(changed).any(|c| c.agent.as_ref() == by && hears(c))
+                self.news_now - n.created >= TO_ADAPT || !s.changes_of(changed).any(|c| c.agent.as_ref() == by && hears(c))
             }
             _ => false,
         }
@@ -238,7 +240,7 @@ impl<'a> Listener<'a> {
         let (mut pulls, mut merges): (Vec<&Notification>, Vec<&Notification>) = Default::default();
         let pending: Vec<&Notification> = s.pending_for(self.agent).into_iter().filter(|n| !delivered.contains(&n.id)).collect();
         // one that waited long enough takes the others along
-        let messages = self.commits() || pending.iter().any(|n| is_for_everyone(n) && self.now - n.created >= FOR_EVERYONE);
+        let messages = self.commits() || pending.iter().any(|n| is_for_everyone(n) && self.news_now - n.created >= FOR_EVERYONE);
         let last = self.learns_of_others(s);
         for n in pending {
             let anyway = self.due || self.is_urgent(n) || messages && is_for_everyone(n);

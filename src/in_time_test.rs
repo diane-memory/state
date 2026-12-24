@@ -231,3 +231,12 @@ fn a_commit_brings_what_is_more_than_that_others_are_there() {
     let said = before(&s, "ben", "w2", "git commit -qam app");
     assert!(said.contains("your lines are gone") && !said.contains("somebody else was there"), "{said}");
 }
+
+/// The news is dated by the server's clock, which on a connected machine may be another than its own.
+#[test]
+fn a_wrong_clock_does_not_hold_up_a_message_to_everyone() {
+    let s = neighbours("in-time-clock");
+    tells_everyone(&s, "ana", "the port is 4000");
+    s.engine.clock.store(5 * 60_000, std::sync::atomic::Ordering::Relaxed);
+    assert!(later(-150, || before(&s, "ben", "w2", "ls")).contains("4000"), "it is 150 s old by the clock it was dated with");
+}
