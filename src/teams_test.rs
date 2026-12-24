@@ -321,7 +321,8 @@ fn a_team_is_company() {
     assert!(said.contains("↳ beta on main works here too now, in your team") && said.contains("state_intend") && !said.contains("state_claim"), "{said}");
     assert!(!t.reads(&alpha, "src/app.js").contains("here too now"));
     let lead = t.calls("Agent", json!({}), json!({}));
-    assert!(lead.contains("↳ beta on main and 1 more work here too now, in your team"), "{lead}");
+    // (whom it names is who was seen last, and both may have been in one millisecond)
+    assert!(lead.contains("on main and 1 more work here too now, in your team"), "{lead}");
 }
 
 /// A change that no tool call explains is not the lead's because it has the session: the others would
