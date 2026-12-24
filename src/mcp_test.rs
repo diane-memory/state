@@ -208,9 +208,12 @@ fn a_message_to_an_idle_agent_says_that_it_waits() {
     assert!(!tell().contains("idle"));
     step("Stop");
     let t = tell();
-    assert!(t.starts_with("Sent to codex · u. It is idle now and reads this on its next turn"), "{t}");
+    assert!(t.starts_with("Sent to codex · u. It is idle: its turn is over"), "{t}");
     step("UserPromptSubmit");
     assert!(!tell().contains("idle"));
+    // in a call that takes 20 minutes its turn is not over, and State does not see it either
+    f.engine.commit("system", None, vec![crate::model::Body::AgentState { agent: crate::sessions::agent_id("codex", "s-codex"), status: "idle".into() }]).unwrap();
+    assert!(tell().contains("or State has seen no step of it for 15 min"));
 }
 
 /// A name that fits an agent fits its subagents too: the agent is meant. A subagent is written to by

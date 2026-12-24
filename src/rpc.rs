@@ -539,7 +539,8 @@ fn tell(engine: &Engine, p: &Value) -> R {
     });
     // one agent, asked by another: the sender may have nothing to do until it answers
     let answers = !is_operator(&actor) && matches!(&to[..], [Some(one)] if !is_operator(one) && engine.read(|s| s.session_open(one)));
-    // (a session between two turns hears it when somebody starts the next one: State starts none)
+    // (a session between two turns hears it when somebody starts the next one: State starts none, but for a
+    // channel. And one in a long call, or without hooks, is only not seen for a while)
     let idle = matches!(&to[..], [Some(one)] if engine.read(|s| s.agents.get(one).is_some_and(|a| a.status == "idle")));
     // only the sender knows whether it needs an answer, and what is not said to be a report is a
     // question. (So is what asks something, whatever it is called: a question must not be missed)
@@ -555,7 +556,7 @@ fn tell(engine: &Engine, p: &Value) -> R {
             _ => "Sent to the human: it waits for their answer. (What needs none is sent with report=true.)",
         }}));
     }
-    let turn = if idle { " It is idle now and reads this on its next turn, which the message does not start: if it cannot wait, tell your human, or reach it with a tool that wakes it." } else { "" };
+    let turn = if idle { format!(" It is idle: its turn is over, or State has seen no step of it for {} min. It reads this with its next step, which the message brings about only if it runs with a channel: if this cannot wait, tell your human, or reach it with a tool that wakes it.", crate::housekeeping::IDLE_AFTER / 60_000) } else { String::new() };
     let wait = if answers { " If you can only wait for its answer or its push: state_sync with wait_s=300 returns when it is there (a sleep does not)." } else { "" };
     Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.{turn}{wait}")}))
 }
