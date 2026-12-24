@@ -197,7 +197,9 @@ enters an agent's context, because with many agents most news is about someone e
   refused nor delayed. A model reads what a hook adds together with the tool's result, so what comes
   up only at the commit is read right after it; the run of the tests before is the chance to read it
   in time. Antigravity and Grok Build show nothing at all before a call: there it goes with the
-  answer to the commit, or with the next model call.
+  answer to the commit. An Antigravity that does not send the output of a command (before app 2.38,
+  CLI 1.5.22) shows nothing then either: at its next model call it hears what is `[act]`, and the
+  rest with the digest.
 - **An agent's message to everyone** waits two minutes at the most, or until the receiver commits:
   the first step after that brings all such messages together.
 - **Everything else** waits for a digest: at the next prompt, on `state_sync`, or after
