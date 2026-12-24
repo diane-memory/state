@@ -604,9 +604,10 @@ fn recipients(engine: &Engine, p: &Value, from: &str) -> Result<Vec<Option<Strin
     }
     // a name that fits an agent fits its subagents, and mostly the agent is meant: a subagent gets what
     // is sent to its id, or by a name that fits no session (but the one that writes to its own)
-    let mut found = resolve_among(engine, to, &|a| !a.is_subagent());
-    if found.iter().all(|a| a == from) {
-        found = resolve_agents(engine, to);
+    let mut found = resolve_agents(engine, to);
+    let sessions: Vec<String> = engine.read(|s| found.iter().filter(|a| s.agents.get(*a).is_some_and(|a| !a.is_subagent())).cloned().collect());
+    if sessions.iter().any(|a| a != from) {
+        found = sessions;
     }
     if found.is_empty() {
         // it left: the message waits for it, and the sender hears what that means
@@ -776,22 +777,16 @@ fn branch(s: &State, a: &crate::model::Agent) -> String {
 /// Active agents matching an id or a piece of their name ("codex", "shop-ui"), or the branch they work
 /// on: a team that split its work by branches knows each other by these.
 pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
-    resolve_among(engine, q, &|_| true)
-}
-
-/// The same of the agents that `may` be meant by a name. An id means the agent that has it.
-fn resolve_among(engine: &Engine, q: &str, may: &dyn Fn(&crate::model::Agent) -> bool) -> Vec<String> {
     let q = q.to_lowercase();
     engine.read(|s| {
         if s.agents.contains_key(&q) {
             return vec![q.clone()];
         }
         let q = spoken(&q);
-        let at_work = || s.active_agents().filter(|a| may(a));
-        let exact: Vec<String> = at_work().filter(|a| spoken(&s.agent_label(&a.id)) == q).map(|a| a.id.clone()).collect();
-        let on = |what: &dyn Fn(&str) -> bool| -> Vec<String> { at_work().filter(|a| what(&branch(s, a).to_lowercase())).map(|a| a.id.clone()).collect() };
+        let exact: Vec<String> = s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)) == q).map(|a| a.id.clone()).collect();
+        let on = |what: &dyn Fn(&str) -> bool| -> Vec<String> { s.active_agents().filter(|a| what(&branch(s, a).to_lowercase())).map(|a| a.id.clone()).collect() };
         let some = |found: Vec<String>| (!found.is_empty()).then_some(found);
-        let named = || at_work().filter(|a| spoken(&s.agent_label(&a.id)).contains(&q)).map(|a| a.id.clone()).collect();
+        let named = || s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)).contains(&q)).map(|a| a.id.clone()).collect();
         some(exact).or_else(|| some(on(&|b| b == q))).or_else(|| some(named())).unwrap_or_else(|| on(&|b| b.contains(&q)))
     })
 }

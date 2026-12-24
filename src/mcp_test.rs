@@ -235,6 +235,22 @@ fn a_message_to_an_agent_is_not_for_its_subagents() {
     assert_eq!(got("stop-now").len(), 5);
 }
 
+/// A subagent in a worktree of its own is meant by its branch, though a session's has that name in it.
+#[test]
+fn a_message_to_the_branch_of_a_subagent_goes_to_no_session_with_a_longer_name() {
+    let f = fixture("mcp-sub-branch");
+    let own = std::path::Path::new(&f.a).parent().unwrap().join("own");
+    let own = own.to_string_lossy();
+    crate::e2e_test::sh(std::path::Path::new(&f.a), &["worktree", "add", "-q", &own, "-b", "fix/api"]);
+    crate::e2e_test::sh(std::path::Path::new(&f.u), &["checkout", "-q", "-b", "fix/api-v2"]);
+    crate::e2e_test::hook(&f.engine, "claude", "s-claude/one", &own, json!({"hook_event_name": "SessionStart"}));
+    f.engine.git_cache.lock().unwrap().clear();
+    crate::e2e_test::hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "SessionStart"}));
+    let (t, error) = call(&f, "human", &f.a, "state_tell", json!({"to": "fix/api", "text": "x"}));
+    let to: Vec<String> = f.engine.read(|s| s.notifications.values().filter(|n| n.kind == "directive").map(|n| n.agent.clone()).collect());
+    assert!(!error && to == [crate::sessions::agent_id("claude", "s-claude/one")], "{t}");
+}
+
 /// What is sent to a session that ended waits for that session, not for one of its subagents, which
 /// ended with it.
 #[test]

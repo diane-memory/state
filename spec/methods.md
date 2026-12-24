@@ -369,8 +369,8 @@ Result `{ok: true, text}`. Appends one `note` per recipient (`to: null` for ever
 `"human"` for the human). Errors: `text` missing; `to` matches no agent (one at
 work is looked for first, then one that ended, which the result's `text` says); `to` matches
 several and `all_matching` is not set. A name that fits a session means that session, not its
-subagents, whose names have its name in them: a subagent is meant by its id, or by a name that fits no
-session.
+subagents, whose names have its name in them: a subagent is meant by its id, by a branch that it alone
+works on, or by a name that fits no session.
 - **[M-NOTE-1]** A note to one agent makes a `directive` notification for that agent only,
   severity `high`.
 - **[M-NOTE-2]** An agent's note carries the agent's own label as `from`, and the step's actor is
