@@ -195,7 +195,22 @@ fn a_message_says_who_got_it() {
     assert!(error && t.contains("all_matching=true"), "{t}");
     let t = claude(&f, "state_tell", json!({"to": "codex", "text": "x", "all_matching": true}));
     assert!(t.starts_with("Sent to 3 agents: codex"), "{t}");
-    assert!(claude(&f, "state_tell", json!({"text": "x"})).starts_with("Sent to every active agent."));
+    assert!(claude(&f, "state_tell", json!({"text": "x"})).starts_with("Sent to every session at work."));
+}
+
+/// Between two turns nobody reads: the sender hears that, and does not wait for what will not come.
+#[test]
+fn a_message_to_an_idle_agent_says_that_it_waits() {
+    let f = fixture("mcp-idle");
+    let step = |event: &str| crate::e2e_test::hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": event, "prompt": "go on"}));
+    step("UserPromptSubmit");
+    let tell = || claude(&f, "state_tell", json!({"to": "codex", "text": "x"}));
+    assert!(!tell().contains("idle"));
+    step("Stop");
+    let t = tell();
+    assert!(t.starts_with("Sent to codex · u. It is idle now and reads this on its next turn"), "{t}");
+    step("UserPromptSubmit");
+    assert!(!tell().contains("idle"));
 }
 
 /// A name that fits an agent fits its subagents too: the agent is meant. A subagent is written to by

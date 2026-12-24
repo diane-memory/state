@@ -529,7 +529,7 @@ fn tell(engine: &Engine, p: &Value) -> R {
     }
     let to = recipients(engine, p, &actor)?;
     let sent_to = engine.read(|s| match &to[..] {
-        [None] => "every active agent".to_string(),
+        [None] => "every session at work".to_string(),
         [Some(one)] => match s.agents.get(one).filter(|a| a.status == "ended") {
             // who takes over does not read another's messages
             Some(a) => format!("{}, whose session ended {} min ago: it reads this only if it is resumed.{} What whoever continues must know belongs in a note on the task (state_task action=update) or in state_remember", s.agent_label(one), (now_ms() - a.last_seen).max(0) / 60_000, free_now(s, one)),
@@ -539,6 +539,8 @@ fn tell(engine: &Engine, p: &Value) -> R {
     });
     // one agent, asked by another: the sender may have nothing to do until it answers
     let answers = !is_operator(&actor) && matches!(&to[..], [Some(one)] if !is_operator(one) && engine.read(|s| s.session_open(one)));
+    // (a session between two turns hears it when somebody starts the next one: State starts none)
+    let idle = matches!(&to[..], [Some(one)] if engine.read(|s| s.agents.get(one).is_some_and(|a| a.status == "idle")));
     // only the sender knows whether it needs an answer, and what is not said to be a report is a
     // question. (So is what asks something, whatever it is called: a question must not be missed)
     let to_human = to.first().is_some_and(|t| t.as_deref() == Some("human")) && !is_operator(&actor);
@@ -553,8 +555,9 @@ fn tell(engine: &Engine, p: &Value) -> R {
             _ => "Sent to the human: it waits for their answer. (What needs none is sent with report=true.)",
         }}));
     }
+    let turn = if idle { " It is idle now and reads this on its next turn, which the message does not start: if it cannot wait, tell your human, or reach it with a tool that wakes it." } else { "" };
     let wait = if answers { " If you can only wait for its answer or its push: state_sync with wait_s=300 returns when it is there (a sleep does not)." } else { "" };
-    Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.{wait}")}))
+    Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.{turn}{wait}")}))
 }
 
 /// What an agent that is gone changed last and nobody at work is on: who waits for it to change that
