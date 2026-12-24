@@ -130,7 +130,7 @@ The reactor ([LOG-5]) derives many events; most are informative (section "Scope"
   non-operator holder ([LOCK-10]).
 - `claim_blocked` → `lock_wanted` (severity `high`) to a live non-operator holder of another family.
 - `note` → `notified` of kind `directive` to its recipient (`to`), or to every active agent but the
-  sender when `to` is null (an agent's note to everyone: not to a subagent whose session is known, which
+  sender when `to` is null (an agent's note to everyone: not to a subagent whose session is at work, which
   hears it for both, unless it is a teammate, [ID-9]; an operator's: to subagents too); severity `high` for a note to one agent or from an operator.
 - `memory_stored` → `notified` of kind `memory`, severity `info`, to each live, non-operator agent
   outside the author's family that works on an anchor of the note: it read or edited it lately,

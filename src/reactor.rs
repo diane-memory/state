@@ -765,7 +765,7 @@ fn written(s: &State, ev: &Event, from: &str, to: Option<&String>, text: &str, o
     // (what an agent tells everyone its colleagues pass on to their subagents if it concerns those, but not
     // to a teammate, which goes on by itself; a
     // human's "stop" has to reach whoever is at work, and a session that waits for its subagents reads late)
-    let told = |a: &&Agent| human || a.teammate || s.lead_of(a).is_none();
+    let told = |a: &&Agent| human || a.teammate || s.lead_of(a).is_none_or(|lead| lead.status == "ended");
     let targets: Vec<String> = match to {
         Some(a) => vec![a.clone()],
         None => s.active_agents().filter(told).filter(|a| a.id != from && s.agent_label(&a.id) != from).map(|a| a.id.clone()).collect(),
