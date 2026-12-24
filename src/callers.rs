@@ -37,7 +37,7 @@ pub const ABOUT_THE_CALL: &[&str] = &["agent", "kind", "cwd", "process", "ancest
 
 /// The table a daemon left behind.
 pub fn load(dir: &std::path::Path) -> HashMap<String, Bound> {
-    std::fs::read(dir.join(TABLE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    kept(&dir.join(TABLE))
 }
 
 /// Rarely: when a session starts, moves to another process or ends.
@@ -51,6 +51,11 @@ pub fn keep(path: &std::path::Path, what: &impl serde::Serialize) {
     if serde_json::to_vec(what).ok().and_then(|b| std::fs::write(&tmp, b).ok()).is_some() {
         let _ = std::fs::rename(&tmp, path);
     }
+}
+
+/// What `keep` wrote there; nothing if that cannot be read.
+pub fn kept<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> T {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 /// End the sessions whose process is gone. An agent that was killed, or whose terminal was closed,
@@ -79,7 +84,7 @@ pub fn bury(engine: &Engine) {
         save(engine, &live.processes);
     }
     for (id, _) in gone {
-        if engine.read(|s| s.agents.get(&id).map(|a| a.status != "ended").unwrap_or(false)) {
+        if engine.read(|s| s.session_open(&id)) {
             let _ = engine.commit(&id, None, vec![Body::AgentState { agent: id.clone(), status: "ended".into() }]);
         }
     }
@@ -154,6 +159,29 @@ pub fn session_agent(engine: &Engine, id: &str) -> String {
     })
 }
 
+/// A call that came with the operator's key or token and names no agent, no kind and no folder is
+/// the human's own. Only who has seen the key says so (`api::rpc`, `Cloud::authorize`), and it then
+/// stands in the call: `caller` never takes a call that says nothing for the human's.
+pub fn by_the_human(method: &str, p: &mut Value) {
+    if p.is_object() && ["agent", "kind", "cwd"].iter().all(|k| ps(p, k).is_none()) {
+        p[if KIND_IS_ITS_OWN.contains(&method) { "agent" } else { "kind" }] = "human".into();
+    }
+}
+
+/// Methods whose `kind` may be the note's or the problem's (spec M-MEM-2 and M-CONF-1).
+pub const KIND_IS_ITS_OWN: &[&str] = &["memory.remember", "conflict.open"];
+
+/// Whether a call without the operator's key may speak for the agent it names: on a connected machine
+/// for this machine's only. What the cloud decides (`rpc::FORWARD`) goes there with the machine's own
+/// token, which may be an operator's, and that is believed whoever it speaks for.
+pub fn of_this_machine(engine: &Engine, method: &str, p: &Value) -> Result<(), String> {
+    let named = ps(p, "agent").filter(|_| crate::rpc::FORWARD.contains(&method));
+    match named.filter(|a| engine.read(|s| s.agents.get(*a).is_some_and(|a| !engine.here(&a.cwd)))) {
+        Some(a) => Err(format!("{a} works on another machine: without the operator key a call speaks for this machine's agents only")),
+        None => Ok(()),
+    }
+}
+
 /// Resolve who is calling: explicit `agent`, or `{kind, cwd, process, ancestors, tool_use}` (all an
 /// MCP server knows).
 pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
@@ -185,7 +213,7 @@ pub fn caller(engine: &Engine, p: &Value) -> Result<String, String> {
         return Ok(id);
     }
     if call.cwd.is_empty() {
-        return Ok(ps(p, "kind").map(|k| format!("{k}-anon")).unwrap_or_else(|| "human".into()));
+        return Ok(format!("{kind}-anon"));
     }
     call.first_contact()
 }
@@ -223,7 +251,7 @@ impl Call<'_> {
     }
 
     fn at_work(&self, id: &str) -> bool {
-        self.engine.read(|s| s.agents.get(id).is_some_and(|a| a.status != "ended"))
+        self.engine.read(|s| s.session_open(id))
     }
 
     /// The session whose hooks run in the same process. An app may run many sessions in one
@@ -232,7 +260,7 @@ impl Call<'_> {
         let process = self.process?;
         let same: Vec<(String, Ms)> = self.engine.live.lock().unwrap().processes.iter().filter(|(_, b)| b.kind == self.kind && b.process == process).map(|(id, b)| (id.clone(), b.at)).collect();
         let (id, _) = self.engine.read(|s| {
-            let ended = |id: &str| s.agents.get(id).is_some_and(|a| a.status == "ended");
+            let ended = |id: &str| s.session_over(id);
             same.into_iter().filter(|(id, _)| !ended(id)).max_by_key(|(id, at)| (s.agents.get(id).is_some_and(|a| self.is_here(a)), *at))
         })?;
         self.bind(&id);
@@ -293,11 +321,13 @@ impl Call<'_> {
         })
     }
 
-    /// On an edge: a session that started here and that the cloud has not sent back yet.
+    /// On an edge: a session that started here and that the cloud has not sent back yet. (One that
+    /// ended after its last step here has no more calls.)
     fn not_in_the_replica_yet(&self) -> Option<String> {
         let follower = self.engine.follower.lock().unwrap().clone()?;
         let id = follower.local_agents.lock().unwrap().get(&(self.kind.to_string(), self.cwd.clone())).cloned();
-        id.filter(|a| !self.others.contains(a))
+        let over = |a: &String, at: Ms| self.engine.read(|s| s.agents.get(a).is_some_and(|x| x.status == "ended" && x.last_seen >= at));
+        id.filter(|(a, at)| !self.others.contains(a) && !over(a, *at)).map(|(a, _)| a)
     }
 
     /// First contact over MCP before any hook: register a session keyed by the folder, or by the
@@ -335,7 +365,7 @@ pub fn closed(engine: &Engine, p: &Value) -> Result<bool, String> {
     } else {
         ids.push(plain);
     }
-    let live: Vec<String> = engine.read(|s| ids.into_iter().filter(|id| s.agents.get(id).map(|a| a.status != "ended").unwrap_or(false)).collect());
+    let live: Vec<String> = engine.read(|s| ids.into_iter().filter(|id| s.session_open(id)).collect());
     for id in &live {
         engine.commit(id, None, vec![Body::AgentState { agent: id.clone(), status: "ended".into() }])?;
         let mut l = engine.live.lock().unwrap();

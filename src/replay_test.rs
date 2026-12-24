@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 const MODEL: &str = include_str!("model.rs");
 const CONTRACTS: &str = include_str!("contracts.rs");
 const CHANGES: &str = include_str!("changes.rs");
+const RENAMED: &str = include_str!("renamed.rs");
 /// What a pure function has no use for.
 const IMPURE: &[&str] = &["now_ms(", "SystemTime", "Instant", "env::", "rand::", "thread_rng", "static ", "std::fs", "std::process", "std::net", "HashMap", "HashSet", "Mutex", "RefCell", "Cell<", "unsafe", "as_ptr"];
 
@@ -34,20 +35,22 @@ fn apply_reads_nothing_but_the_state_and_the_event() {
         // (the word itself is one it reads in the lines of an API)
         assert!(!CONTRACTS.replace("\"unsafe\"", "").contains(word), "contracts.rs uses `{word}`");
         assert!(!CHANGES.contains(word), "changes.rs uses `{word}`");
+        assert!(!RENAMED.contains(word), "renamed.rs uses `{word}`");
     }
     // apply calls no free function of another module (its own in model.rs, such as
     // `unacked_by_key`, are under the checks below), only methods of containers and constructors,
     // and the lock table's rules in `locktable.rs`, which Rattle proves total and pure (the table's
     // own steps, `acquire`, `release`, `renew` and `wait`, are its methods), a task's `add_note` and
-    // `take`, and `contracts.rs` and `changes.rs`, functions of their arguments that call nothing
-    // outside themselves
+    // `take`, a plan's `said`, and `contracts.rs` and `changes.rs`, functions of their arguments that call nothing
+    // outside themselves; and `rename_project` in `renamed.rs`, which sends the state through its
+    // own JSON, as a snapshot does
     assert!(!CONTRACTS.contains("crate::") && !CONTRACTS.replace("use super::", "").contains("super::"), "contracts.rs calls out");
     assert!(!CHANGES.contains("crate::") && !CHANGES.replace("use super::", "").contains("super::"), "changes.rs calls out");
     let calls: Vec<&str> = apply.match_indices("crate::").map(|(i, _)| &apply[i..(i + 40).min(apply.len())]).filter(|c| !c.starts_with("crate::locktable::") && !c.starts_with("crate::contracts::") && !c.starts_with("crate::changes::")).collect();
     assert!(calls.is_empty(), "State::apply calls out: {calls:?}");
     // the methods it calls are the standard library's, on containers, strings and options: a new
     // one is reviewed and added here
-    const STD: &[&str] = &["acquire", "release", "renew", "wait", "add_note", "holder", "and_then", "any", "as_deref", "as_ref", "chain", "chars", "clear", "clone", "collect", "contains", "count", "entry", "extend", "filter", "find", "first", "flatten", "get", "get_mut", "insert", "into", "into_iter", "is_empty", "is_none", "is_some", "iter", "iter_mut", "key", "last", "len", "map", "max", "or", "or_default", "or_insert_with", "push", "push_front", "remove", "retain", "sort", "take", "truncate", "unwrap_or_default", "values"];
+    const STD: &[&str] = &["acquire", "release", "renew", "wait", "add_note", "holder", "said", "rename_project", "and_then", "any", "as_deref", "as_ref", "chain", "chars", "clear", "clone", "collect", "contains", "contains_key", "count", "entry", "extend", "filter", "find", "first", "flatten", "follow", "get", "get_mut", "insert", "into", "into_iter", "is_empty", "is_none", "is_some", "iter", "iter_mut", "key", "last", "len", "map", "max", "or", "or_default", "or_insert_with", "push", "push_front", "remove", "retain", "sort", "starts_with", "take", "truncate", "unwrap_or_default", "values"];
     for (i, _) in apply.match_indices('.') {
         let name: String = apply[i + 1..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
         if !name.is_empty() && apply[i + 1 + name.len()..].starts_with('(') {
@@ -119,7 +122,7 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
             }
             _ => {
                 // a lease that runs out, then the tick
-                let claim = Claim { id: String::new(), agent: a.clone(), resource: f, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() - 1, lease_ms: 60_000, waiters: Default::default() };
+                let claim = Claim { id: String::new(), agent: a.clone(), resource: f, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() - 1, lease_ms: 60_000, waiters: Default::default(), asker: None };
                 engine.commit(&a, None, vec![Body::ClaimAcquired { claim }]).unwrap();
                 engine.tick_at(now_ms());
                 Ok(())
@@ -184,6 +187,62 @@ fn a_skipped_event_is_counted_and_shown() {
     assert_eq!(engine.skipped, 1, "the unreadable event is counted");
     assert_eq!(engine.read(|s| s.tasks.len()), 4, "and its effect is missing");
     assert_eq!(crate::view::metrics(&engine)["skipped_on_start"], 1);
+}
+
+/// What an update could not read, the next one may: the state has it then, and until then every start
+/// says that something is missing, not only the first.
+#[test]
+fn an_event_skipped_once_is_missed_until_it_can_be_read() {
+    let d = crate::scratch::dir("skipped-again");
+    let e = crate::engine::Engine::open(&d).unwrap();
+    e.commit("human", None, vec![Body::Snoozed { id: "x".into(), until: 0, by: "human".into() }]).unwrap();
+    let task = crate::rpc::call(&e, "task.create", &json!({"title": "keep me", "by": "human"})).unwrap()["id"].as_str().unwrap().to_string();
+    drop(e);
+    let db = rusqlite::Connection::open(d.join("state.db")).unwrap();
+    let kind = |from: &str, to: &str| assert_eq!(db.execute("UPDATE events SET body=replace(body, ?1, ?2) WHERE kind='task_created'", [from, to]).unwrap(), 1);
+    // a State that does not know this shape of it starts, and stops as every daemon does
+    kind("\"task_created\"", "\"task_made\"");
+    let e = crate::engine::Engine::open(&d).unwrap();
+    assert_eq!(e.skipped, 1);
+    e.snapshot_now();
+    drop(e);
+    let e = crate::engine::Engine::open(&d).unwrap();
+    let still = e.skipped;
+    e.snapshot_now();
+    drop(e);
+    // and then one that does
+    kind("\"task_made\"", "\"task_created\"");
+    let e = crate::engine::Engine::open(&d).unwrap();
+    assert_eq!((still, e.read(|s| s.tasks.contains_key(&task))), (1, true), "(events it says it lacks at the second start, the task is back once it can be read)");
+}
+
+/// The same with the log in Postgres, when STATE_TEST_PG points at one.
+#[test]
+fn postgres_remembers_what_it_could_not_read() {
+    let Ok(url) = std::env::var("STATE_TEST_PG") else { return };
+    let ws = format!("missed-{}", now_ms());
+    let cfg = StoreCfg::Postgres { url: url.clone(), workspace: ws.clone() };
+    let (d, mut db) = (crate::scratch::dir("missed-pg"), crate::store::pg_connect(&url).unwrap());
+    let open = || crate::engine::Engine::open_cfg(&d, &cfg, true).unwrap();
+    let e = open();
+    let task = crate::rpc::call(&e, "task.create", &json!({"title": "keep me", "by": "human"})).unwrap()["id"].as_str().unwrap().to_string();
+    e.snapshot_now();
+    let mut kind = |from: &str, to: &str| assert_eq!(db.execute("UPDATE state_events SET body=replace(body, $2, $3) WHERE ws=$1 AND kind='task_created'", &[&ws, &from, &to]).unwrap(), 1);
+    let wait = || std::thread::sleep(std::time::Duration::from_secs(1)); // (a snapshot follows the events)
+    wait();
+    kind("\"task_created\"", "\"task_made\"");
+    let mut other = crate::store::pg_connect(&url).unwrap();
+    other.execute("DELETE FROM state_snapshots WHERE ws=$1", &[&ws]).unwrap();
+    let e = open();
+    assert_eq!(e.skipped, 1);
+    e.commit("human", None, vec![Body::Snoozed { id: "x".into(), until: 0, by: "human".into() }]).unwrap();
+    e.snapshot_now();
+    wait();
+    let e = open();
+    assert_eq!((e.skipped, e.replayed), (1, 0));
+    kind("\"task_made\"", "\"task_created\"");
+    let e = open();
+    assert!(e.skipped == 0 && e.read(|s| s.tasks.contains_key(&task)));
 }
 
 /// The recorded logs in `testdata/replay`, one folder per vintage, named by the version of the
@@ -362,7 +421,8 @@ fn record_the_replay_log() {
         Body::DecisionStatus { id: decision, status: "superseded".into(), by: Some("human".into()) },
         Body::MemoryConfirmed { id: memory.clone(), agent: a1.clone(), anchors: vec![Anchor { resource: files[0].into(), contract: None, hash: None }] },
         Body::MemoryStatus { id: memory, status: "stale".into(), reason: "the API changed".into(), anchors: None },
-        Body::WorktreeState { wt },
+        Body::WorktreeState { wt: wt.clone() },
+        Body::WorktreeState { wt: Worktree { was: wt.repo.clone(), repo: "/r2".into(), ..wt } },
         Body::WorktreeState { wt: wt1.clone() },
         Body::WorktreeState { wt: Worktree { gone: true, ..wt1 } },
         Body::Commit { commit: CommitRec { sha: "abc123".into(), repo: "/r".into(), worktree: "/w/0".into(), branch: "b0".into(), subject: "fix the login".into(), author: "dev".into(), ts: now, files: vec![files[0].into()], agent: Some(a0.clone()) } },
@@ -375,12 +435,17 @@ fn record_the_replay_log() {
         Body::Wake { agent: a1.clone(), by: "human".into(), text: "go on".into(), phase: "requested".into(), detail: String::new() },
         Body::WakeRequested(crate::wakes::Request { agent: a1.clone(), by: crate::wakes::Operator::check("human").unwrap(), text: "go on".into() }),
         Body::Acked { agent: a0.clone(), ids: notes },
-        Body::Note { from: "human".into(), to: Some(a0.clone()), text: "thanks".into() },
+        Body::Note { from: "human".into(), to: Some(a0.clone()), text: "thanks".into(), report: false },
         Body::Asked { agent: a0.clone(), text: "Add tenants to login.\nThe tenant comes first; keep logout as it is.".into() },
         Body::Forgotten { before: now - 7 * 86_400_000 },
         Body::AgentState { agent: agents[3].clone(), status: "ended".into() },
         Body::ClaimReleased { id: claim.0, by: a0.clone(), reason: "done".into(), resource: claim.1 },
     ];
+    // what an agent writes only now and then: a lock that a subagent asked for, a report to the human
+    let lock = Claim { id: String::new(), agent: a1.clone(), resource: "db:staging".into(), mode: "exclusive".into(), reason: "x".into(), created: now, expires: now + 900_000, lease_ms: 900_000, waiters: Default::default(), asker: Some(format!("{a1}-sub")) };
+    for (i, b) in [Body::ClaimAcquired { claim: lock }, Body::Note { from: a1.clone(), to: Some("human".into()), text: "the login is done".into(), report: true }].into_iter().enumerate() {
+        engine.commit(&a1, Some(format!("own-{i}")), vec![b]).unwrap();
+    }
     for (i, b) in bodies.into_iter().enumerate() {
         engine.commit("human", Some(format!("step-{i}")), vec![b]).unwrap();
     }

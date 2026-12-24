@@ -28,13 +28,20 @@ One `state` binary works in three roles:
   workspace.
 - **The edge answers hooks locally.** Pause, freeze, briefing and notifications come from the
   replica, so the network is not in the path of a tool call: a hook on the edge takes 0.13 ms.
+- **What only the cloud knows is asked there:** what happened before this machine took its copy
+  (`state_sync since=…`, `state_digest`, `state_search`, the timelines of the dashboard) and what the
+  code on other machines builds on (`state_deps`, `state_file`, `state_overview about=…`). Without the
+  server the answer is what this machine has, and says so.
 - **The edge reports what only its machine knows:** git status, commits, contract changes and the
   code index. The index is sent once as a manifest of content hashes, then only changes. Paths in
   the shared state get the machine as a prefix: `laptop:/Users/me/shop-auth`. The full list of
   what leaves a machine is in [Security and data](security.md).
 - **An agent without its own machine** does not need an edge. It connects to the remote MCP
   endpoint `https://…/w/<ws>/mcp` with its own token (see below). Hooks can also be sent straight
-  to the cloud: `STATE_URL=https://…/w/<ws>` and `STATE_TOKEN=…`.
+  to the cloud: `STATE_URL=https://…/w/<ws>` and `STATE_TOKEN=…`. The server then sees neither the
+  folder nor its git. Pauses and messages arrive as usual; freezes and locks do not bind there, since
+  the server cannot tell which repository the folder is, and the agent hears so when its session starts.
+  What it edits is not recorded: it says so itself with `state_intend`. For all the rest, run an edge.
 
 ### Speed
 
@@ -163,7 +170,8 @@ folder name: `<name>~<hash>`, where the hash is taken from the normalized `origi
 aliases, git's `insteadOf`, `www.` and `ssh.github.com:443` are seen through, but a full domain name stays what
 it is, whatever address or mirror one machine reaches it by; a single remote with
 another name counts as `origin`), and without a remote, from the first commit. `state up` prints the id
-and the remote it stands for, to compare two machines. A fork is a project of its own. Two different `app` repositories from different
+and the remote it stands for, to compare two machines. When a repository gets its first commit or its remote while
+agents work in it, it goes on as the same project under its new id: locks, tasks and decisions stay, and so does the workspace it is shared with. A fork is a project of its own. Two different `app` repositories from different
 organizations will not merge, and clones of one repository in different folders will match. The
 same id decides which workspace a repository's agents coordinate in (see
 [One machine, several workspaces](#one-machine-several-workspaces)).
@@ -215,5 +223,6 @@ from it only after the cloud confirms. The cloud confirms only what it has alrea
 its log. After a crash or restart the edge first resends the remainder, and batch numbers are not
 reused (they are idempotency keys in the cloud). This is checked by `demo/outbox_kill_test.sh`:
 the cloud is down, the edge accepts hooks, the edge is killed with SIGKILL, and after it comes
-back every step arrived exactly once. When the cloud cannot store a step or another server is taking over,
+back every step arrived exactly once. With a full disk the steps wait in memory and are written once there
+is room; `state status` says so meanwhile. When the cloud cannot store a step or another server is taking over,
 it says so (503) and the edge keeps the step and sends it again.

@@ -15,6 +15,35 @@
     },
     "cwd": {
      "type": "string"
+    },
+    "landed": {
+     "type": "boolean"
+    },
+    "resources": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "seen": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
     }
    }
   },
@@ -28,6 +57,38 @@
      "type": "boolean"
     },
     "news": {
+     "type": "boolean"
+    },
+    "any_news": {
+     "type": "boolean"
+    },
+    "landed": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "seen": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "alone": {
      "type": "boolean"
     }
    },

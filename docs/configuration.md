@@ -17,7 +17,7 @@ give the daemon one:
 
 | Name | Used by | Default | Meaning |
 |---|---|---|---|
-| `STATE_DIR` | local, cloud, edge | `~/.state` (`/data` in the Docker image) | Data directory. |
+| `STATE_DIR` | local, cloud, edge, hook | `~/.state` (`/data` in the Docker image) | Data directory. `state up` remembers it in `~/.state/dir` for the agents and shells that do not see the variable; after `state down`, `STATE_DIR=~/.state state up` goes back to the usual one. A server (`--cloud`) looks at the variable only. |
 | `STATE_BIN` | install script | `~/.local/bin` | Where `install.sh` puts `state` and `state-hook`. |
 | `HOME` | local, edge | `.` if unset | Used to find `~/.state`. |
 | `STATE_ADDR` | local, cloud, edge, hook | `127.0.0.1:7777`; cloud: `0.0.0.0:$PORT` | Address to listen on, and where hooks, MCP servers and the CLI look for the daemon unless `STATE_URL` is set. `state up` remembers it in `~/.state/addr` for those that do not see the variable. |
@@ -49,7 +49,7 @@ give the daemon one:
 | `STATE_INDEX` | local, edge | tree-sitter | `regex` falls back to the old line-based contract extraction. |
 | `STATE_WITHHOLD` | edge | unset | Keep parts of what a connected machine sends to the cloud: `goals`, `plans`, `commits`, `api`, or `all`. See [Security and data](security.md#keeping-some-of-it-on-the-machine). |
 | `STATE_TOKEN_IDLE_DAYS` | cloud | `90` | A token unused this long stops working. |
-| `STATE_RATE_PER_S` | cloud | `200` | Requests a second per credential (burst ten times that). Unauthenticated requests: 1 a second per address. |
+| `STATE_RATE_PER_S` | cloud | `200` | Requests a second per credential (burst ten times that). Unauthenticated requests, and those with a credential that was never good: 1 a second per address. |
 | `STATE_VERSION` | install script | latest | Release tag for `install.sh` to install, e.g. `v0.2.0`. |
 | `STATE_GIT_FETCH` | local, edge | unset (off) | Seconds between background `git fetch --prune origin`; values below 30 are ignored. |
 | `STATE_LLM` | local | unset | `claude` adds a model call per finished turn to extract decisions and notes. Otherwise only explicit markers ("Decision:", "Learned:") are used. In a repository shared with a team neither is: what an agent says to its human stays on the machine, and it shares with `state_decide` and `state_remember`. |
@@ -87,9 +87,13 @@ On a machine (local daemon or edge):
   traces.db       raw activity telemetry, kept separate from the log
   config.json     saved connections (mode 0600): see below
   addr            the daemon's address, when it is not 127.0.0.1:7777
+  dir             the data directory, when `state up` was given another STATE_DIR (always in ~/.state)
+  agent-folders   settings folders wired because CLAUDE_CONFIG_DIR or CODEX_HOME named them (always in ~/.state)
   operator.token  the human's key to this daemon (mode 0600): see Security
   processes.json  which process each session runs in
   wake/           what woken agents printed
+  wakes.json      which of them are at work
+  *.damaged-<ms>  a file State found damaged and set aside: see Self-hosting, Damaged files
   daemon.log      what the daemon logs (with systemd: `journalctl --user -u state`)
   edge/<hash>/    one folder per connected workspace (hash of its URL)
                   holds the edge's replica data and outbox.db, the unsent-batches queue

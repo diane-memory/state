@@ -8,7 +8,7 @@ use crate::index::Index;
 use crate::model::*;
 use crate::persist;
 use crate::settings::number;
-use crate::store::{Log, StoreCfg};
+use crate::store::{self, Log, Start, StoreCfg};
 use crate::sync::{Mutex, RwLock};
 use crate::traces::TraceDb;
 pub use crate::traces::TraceRow;
@@ -106,6 +106,8 @@ pub struct Metrics {
     /// steps that could not be recorded (the disk is full, the log is locked, a bug): nothing of
     /// them was kept, and whoever sent them was told
     pub failed_steps: AtomicU64,
+    /// why the last of them could not be
+    pub last_failed: Mutex<String>,
     /// events whose reactions were lost to a bug: the event stands, its news went to nobody
     pub failed_reactions: AtomicU64,
     /// events whose own reactions were dropped because the step's event they follow from had set
@@ -121,9 +123,14 @@ pub struct Metrics {
     pub watch_problem: Mutex<String>,
 }
 
+/// A pause between two tool calls that is this long is not work.
+const ACTIVE_GAP: Ms = 5 * 60_000;
+
 #[derive(Default, Clone, serde::Serialize)]
 pub struct AgentStats {
     pub tool_calls: u64,
+    /// the time between its tool calls, where one came within `ACTIVE_GAP` of the last
+    pub active_ms: Ms,
     pub errors: u64,
     pub last_tool: String,
     pub last_target: String,
@@ -139,6 +146,9 @@ pub struct Live {
     pub warned: HashMap<String, Ms>,
     /// claim id -> when this machine last asked to renew it (an edge's replica lags its own asks)
     pub renewed: HashMap<String, Ms>,
+    /// worktree -> the id its project had, the one it has now, and when this machine last said so to a
+    /// cloud that has not answered yet (`Engine::place`)
+    pub moving: HashMap<String, (String, String, Ms)>,
     /// agent -> (hash of the task list it was last shown, when)
     pub listed: HashMap<String, (u64, Ms)>,
     /// agent -> what it was shown of the notes and decisions (knowledge.rs)
@@ -213,11 +223,10 @@ pub struct Inner {
 }
 
 impl Inner {
-    fn new(mut log: Log, state: State, replayed: usize) -> Inner {
-        let mut recent: VecDeque<Arc<Event>> = log.events_before(u64::MAX / 2, RECENT_MAX).unwrap_or_default().into_iter().map(Arc::new).collect();
-        recent.make_contiguous().reverse();
+    fn new(start: Start) -> Inner {
+        let recent: VecDeque<Arc<Event>> = start.recent.into_iter().rev().map(Arc::new).collect();
         let idems = idems(&recent);
-        Inner { state, log, since_snapshot: replayed, snapshot_bytes: 0, recent, idems }
+        Inner { state: start.state, log: start.log, since_snapshot: start.replayed, snapshot_bytes: 0, recent, idems }
     }
 
     fn snapshot_due(&self) -> bool {
@@ -235,6 +244,9 @@ fn idems(recent: &VecDeque<Arc<Event>>) -> HashSet<String> {
     recent.iter().filter_map(|e| e.idem.clone()).collect()
 }
 
+/// The engine that keeps a repository, or None when it is the one asked.
+pub type Keeper = Box<dyn Fn(&crate::git::GitInfo) -> Option<Arc<Engine>> + Send + Sync>;
+
 pub struct Engine {
     pub inner: Mutex<Inner>,
     /// the state as `survey` reads it, and when it last did
@@ -250,14 +262,16 @@ pub struct Engine {
     snapshot_tx: mpsc::SyncSender<()>,
     pub index: RwLock<Index>,
     pub live: Mutex<Live>,
-    pub metrics: Metrics,
+    pub metrics: Arc<Metrics>,
     pub bus: broadcast::Sender<String>,
     traces_tx: mpsc::SyncSender<TraceRow>,
     pub dir: PathBuf,
     pub started: Ms,
     pub replayed: usize,
-    /// events after the snapshot that could not be read on start and were skipped
+    /// events of the log that could not be read, at this start or an earlier one, and were skipped
     pub skipped: usize,
+    /// what a person should know of this State's files since it started, a sentence or two each
+    problems: Mutex<Vec<String>>,
     pub git_cache: Mutex<HashMap<String, (Ms, Option<crate::git::GitInfo>)>>,
     pub scan_tx: Mutex<Option<tokio::sync::mpsc::Sender<String>>>,
     pub semantic_tx: Mutex<Option<tokio::sync::mpsc::Sender<crate::semantic::Job>>>,
@@ -279,6 +293,8 @@ pub struct Engine {
     /// edge mode: this machine's name (prefixes its worktree ids) and the link to the cloud
     pub edge: Option<String>,
     pub follower: Mutex<Option<Arc<crate::edge::Follower>>>,
+    /// on a machine in several workspaces: who keeps a repository, when it is not this engine (`hub.rs`)
+    pub keeper: std::sync::OnceLock<Keeper>,
     /// what to add to this machine's clock to get the cloud's (0 where State is not shared)
     pub clock: AtomicI64,
 }
@@ -333,6 +349,10 @@ pub fn bare(res: &str) -> String {
     crate::words::line(within(res), crate::words::SHORT)
 }
 
+fn skipped_text(n: usize) -> String {
+    format!("{} of the log could not be read, so what {} recorded (a lock, a task, a decision) may be missing. After an upgrade or a downgrade, the State that wrote them reads them again; if state.db was damaged, a backup may still have them", crate::replies::plural(n, "event"), if n == 1 { "it" } else { "they" })
+}
+
 impl Engine {
     pub fn open(dir: &Path) -> anyhow_lite::Result<Arc<Engine>> {
         Self::open_cfg(dir, &StoreCfg::Sqlite, false)
@@ -357,22 +377,24 @@ impl Engine {
             StoreCfg::Postgres { url, workspace } => Some(persist::acquire_epoch(url, workspace)?),
             StoreCfg::Sqlite => None,
         };
-        let mut log = Log::open_cfg(dir, cfg)?;
-        let (mut state, replayed, skipped) = log.recover_counted()?;
+        let mut problems = vec![];
+        let mut start = store::start(dir, cfg, edge.is_some(), RECENT_MAX, &mut problems)?;
+        let (replayed, skipped) = (start.replayed, start.skipped);
         if skipped > 0 {
-            eprintln!("state: WARNING: {skipped} event(s) in {} could not be read and were skipped: the state lacks their effects (a lock, a task or a decision may be missing). This usually follows an upgrade that changed an event's shape; the events stay in the log.", dir.display());
+            eprintln!("state: WARNING: {}: {}", dir.display(), skipped_text(skipped));
         }
-        state.reindex();
+        start.state.reindex();
+        let traces = TraceDb::open(dir, &mut problems)?;
         let persister = match (cfg, epoch) {
-            (StoreCfg::Postgres { url, workspace }, Some(epoch)) => Some(persist::Persister::start(url, workspace, epoch, state.version)?),
+            (StoreCfg::Postgres { url, workspace }, Some(epoch)) => Some(persist::Persister::start(url, workspace, epoch, start.state.version)?),
             _ => None,
         };
         let (bus, _) = broadcast::channel(1024);
         let (traces_tx, traces_rx) = mpsc::sync_channel::<TraceRow>(20_000);
         let (snapshot_tx, snapshot_rx) = mpsc::sync_channel::<()>(1);
         let engine = Arc::new(Engine {
-            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: if remote { HashSet::new() } else { crate::company::load(dir, &state) }, ..Default::default() }),
-            inner: Mutex::new(Inner::new(log, state, replayed)),
+            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: if remote { HashSet::new() } else { crate::company::load(dir, &start.state) }, ..Default::default() }),
+            inner: Mutex::new(Inner::new(start)),
             copy: Mutex::new((None, 0)),
             past: Mutex::new(None),
             cfg: cfg.clone(),
@@ -381,13 +403,14 @@ impl Engine {
             looked: (now_ms() - LOOK_AGAIN + 60_000).into(),
             snapshot_tx,
             index: RwLock::new(Index::default()),
-            metrics: Metrics::default(),
+            metrics: Arc::new(Metrics::default()),
             bus,
             traces_tx,
             dir: dir.to_path_buf(),
             started: now_ms(),
             replayed,
             skipped,
+            problems: Mutex::new(problems),
             git_cache: Mutex::new(HashMap::new()),
             scan_tx: Mutex::new(None),
             trials: Default::default(),
@@ -402,19 +425,37 @@ impl Engine {
             persister,
             edge,
             follower: Mutex::new(None),
+            keeper: Default::default(),
             clock: Default::default(),
         });
-        let traces = TraceDb::open(dir)?;
-        let e2 = engine.clone();
-        std::thread::Builder::new().name("trace-writer".into()).spawn(move || traces.write(&e2.metrics, traces_rx))?;
-        let e2 = engine.clone();
+        // (neither keeps the engine: both end with it)
+        let metrics = engine.metrics.clone();
+        std::thread::Builder::new().name("trace-writer".into()).spawn(move || traces.write(&metrics, traces_rx))?;
+        let weak = Arc::downgrade(&engine);
         std::thread::Builder::new().name("snapshot-writer".into()).spawn(move || while snapshot_rx.recv().is_ok() {
+            let Some(e2) = weak.upgrade() else { break };
             // (asked for again while the last one was being written)
             if e2.inner.lock().unwrap().snapshot_due() {
                 e2.save_snapshot();
             }
         })?;
         Ok(engine)
+    }
+
+    /// What is lost or damaged here, for the health answer and `state status`: what it means, and what
+    /// to do about it.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = self.problems.lock().unwrap().clone();
+        if self.skipped > 0 {
+            out.push(skipped_text(self.skipped));
+        }
+        let failed = self.metrics.failed_steps.load(Relaxed);
+        if failed > 0 {
+            out.push(format!("{} could not be recorded since State started, so what an agent did or asked for then is missing (the last time: {}). If the disk is full, make room; State goes on by itself", crate::replies::plural(failed as usize, "step"), self.metrics.last_failed.lock().unwrap()));
+        }
+        let follower = self.follower.lock().unwrap().clone();
+        out.extend(follower.into_iter().flat_map(|f| f.problems()));
+        out
     }
 
     pub fn version(&self) -> Seq {
@@ -506,10 +547,22 @@ impl Engine {
         // on an edge the cloud decides: queue the step and let the replica catch up
         let follower = self.follower.lock().unwrap().clone();
         if let Some(f) = follower {
-            f.enqueue(actor, idem, with_staged(bodies));
+            let bodies = with_staged(bodies);
+            f.note(self, &bodies);
+            f.enqueue(actor, idem, bodies);
             return Ok(Committed { events: vec![], duplicate: false });
         }
         self.step(actor, idem, 0, |_| bodies)
+    }
+
+    /// The version of a file in a worktree that was last told (on an edge also what the cloud has not
+    /// answered yet: `Follower::version`).
+    pub fn told_version(&self, res: &str, wt: &str) -> Option<FileVer> {
+        let follower = self.follower.lock().unwrap().clone();
+        match follower {
+            Some(f) => f.version(self, res, wt),
+            None => self.read(|s| s.files.get(res)?.get(wt).cloned()),
+        }
     }
 
     /// `commit` for a step that happened `late` ms ago, on a machine that could not send it then.
@@ -549,12 +602,27 @@ impl Engine {
             .unwrap_or_else(|_| Err(BROKEN.into()));
         if let Err(e) = &done {
             self.metrics.failed_steps.fetch_add(1, Relaxed);
+            *self.metrics.last_failed.lock().unwrap() = e.clone();
             eprintln!("state: a step of {actor} was not recorded: {e}");
             if g.state.version != before {
                 Self::undo(&mut g);
             }
         }
+        drop((g, idx));
+        self.follow_names(done.iter().flatten().map(|e| &e.body));
         done.map(|events| Committed { events, duplicate: false })
+    }
+
+    /// Projects that got another id (`Worktree::was`): what is kept beside the state goes by it, too.
+    fn follow_names<'a>(&self, bodies: impl Iterator<Item = &'a Body>) {
+        for body in bodies {
+            let Body::WorktreeState { wt: Worktree { was, repo, .. } } = body else { continue };
+            if !was.is_empty() {
+                self.index.write().unwrap().rename(was, repo);
+                self.git_cache.lock().unwrap().retain(|_, (_, i)| i.as_ref().is_none_or(|i| i.repo != *was));
+                self.remote_git.lock().unwrap().values_mut().filter(|i| i.repo == *was).for_each(|i| i.repo = repo.clone());
+            }
+        }
     }
 
     /// Take back a step that memory holds and the log does not: the state is rebuilt from the
@@ -687,15 +755,23 @@ impl Engine {
         }
     }
 
-    /// Newest-first events with seq < `before`, from memory when it covers them.
+    /// Newest-first events with seq < `before`, from memory when it covers them. (An edge has no log
+    /// of its own: what its memory lacks it asks of the cloud and keeps. Never in a hook.)
     pub fn history_before(&self, before: Seq, limit: usize) -> Vec<Arc<Event>> {
         let (mut got, first): (Vec<Arc<Event>>, Seq) = {
             let g = self.inner.lock().unwrap();
-            (g.recent.iter().rev().filter(|e| e.seq < before).take(limit).cloned().collect(), g.recent.front().map(|e| e.seq).unwrap_or(0))
+            (g.recent.iter().rev().filter(|e| e.seq < before).take(limit).cloned().collect(), g.recent.front().map(|e| e.seq).unwrap_or(if self.edge.is_some() { g.state.version + 1 } else { 0 }))
         };
         // enough, or memory reaches back to the first event: no need for the database
         if got.len() < limit && first > 1 {
             let left = limit - got.len();
+            let follower = self.follower.lock().unwrap().clone();
+            if let Some(f) = follower {
+                let older = f.before(before.min(first), left);
+                self.remember_older(&older);
+                got.extend(older.into_iter().rev().map(Arc::new));
+                return got;
+            }
             got.extend(self.past(|log| log.events_before(before.min(first), left)).into_iter().map(Arc::new));
         }
         got
@@ -716,11 +792,31 @@ impl Engine {
         got.and_then(|r| r.ok()).unwrap_or_default()
     }
 
-    /// Oldest-first events with seq > `since`, from memory when it covers them.
+    /// Edge: events from before those in memory, the oldest first. A copy of the state comes without.
+    /// Only those that lead up to it: a new copy may have been taken since they were asked for, and what
+    /// is missing in between would be missed by nobody.
+    pub fn remember_older(&self, events: &[Event]) {
+        let mut g = self.inner.lock().unwrap();
+        for ev in events.iter().rev() {
+            let first = g.recent.front().map_or(g.state.version + 1, |e| e.seq);
+            if ev.seq + 1 == first && g.recent.len() < RECENT_MAX {
+                g.recent.push_front(Arc::new(ev.clone()));
+            }
+        }
+    }
+
+    /// Up to where the past is not at hand: an edge knows what came with its copy of the state and
+    /// since. 0 where State has its log.
+    pub fn forgotten(&self) -> Seq {
+        let g = self.inner.lock().unwrap();
+        if self.edge.is_none() { 0 } else { g.recent.front().map_or(g.state.version, |e| e.seq - 1) }
+    }
+
+    /// Oldest-first events with seq > `since`, from memory when it covers them (an edge has no more).
     pub fn history_after(&self, since: Seq, limit: usize) -> Vec<Arc<Event>> {
         let recent = |since: Seq, limit: usize| -> Option<Vec<Arc<Event>>> {
             let g = self.inner.lock().unwrap();
-            let covered = g.recent.front().map(|e| e.seq <= since + 1).unwrap_or(true);
+            let covered = self.edge.is_some() || g.recent.front().map(|e| e.seq <= since + 1).unwrap_or(true);
             covered.then(|| g.recent.iter().filter(|e| e.seq > since).take(limit).cloned().collect())
         };
         if let Some(got) = recent(since, limit) {
@@ -752,6 +848,7 @@ impl Engine {
         if events.is_empty() {
             return;
         }
+        let renamed: Vec<Body> = events.iter().map(|e| &e.body).filter(|b| matches!(b, Body::WorktreeState { wt } if !wt.was.is_empty())).cloned().collect();
         let version = {
             let mut g = self.inner.lock().unwrap();
             for ev in events {
@@ -766,17 +863,42 @@ impl Engine {
             }
             g.state.version
         };
+        self.follow_names(renamed.iter());
         let _ = self.bus.send(json!({"v": version, "kinds": ["remote"]}).to_string());
     }
 
     /// Edge: start the replica from the cloud's current state.
     pub fn replace_state(&self, state: State) {
-        let mut copy = self.copy.lock().unwrap();
-        let mut g = self.inner.lock().unwrap();
-        copy.0 = None;
-        g.recent.clear();
-        g.state = state;
-        g.state.reindex();
+        {
+            let mut copy = self.copy.lock().unwrap();
+            let mut g = self.inner.lock().unwrap();
+            copy.0 = None;
+            g.recent.clear();
+            g.state = state;
+            g.state.reindex();
+        }
+        // (kept by version, which may now be another state's)
+        *self.snap_cache.lock().unwrap() = None;
+        *self.impact_cache.lock().unwrap() = None;
+    }
+
+    /// Edge: the cloud goes on with another log than the one this machine followed. What is
+    /// remembered here by a place in it, or by an id made of one, is of things that are no more.
+    pub fn forget_places(&self) {
+        let version = self.version();
+        let mut live = self.live.lock().unwrap();
+        live.knows.clear();
+        live.renewed.clear();
+        live.seats.values_mut().for_each(|s| s.seq = s.seq.min(version));
+    }
+
+    /// Whether the log has this event. (One it has and cannot read is taken for it.)
+    pub fn holds(&self, p: Place) -> bool {
+        // another server that takes over may have written on: this one is behind then, in the same log
+        if p.seq > self.version() && self.persister.is_some() {
+            return self.past(|log| log.events_before(p.seq + 1, 1)).first().is_some_and(|e| (e.seq, e.ts) == (p.seq, p.ts));
+        }
+        p.seq <= self.version() && self.history_before(p.seq + 1, 1).first().is_none_or(|e| e.seq != p.seq || e.ts == p.ts)
     }
 
     /// A path as the shared state names it: on an edge, prefixed with the machine's name.
@@ -863,6 +985,9 @@ impl Engine {
                 st.last_tool = row.tool.clone();
                 st.last_target = row.target.clone();
             }
+            if st.last_ts > 0 && (0..ACTIVE_GAP).contains(&(row.ts - st.last_ts)) {
+                st.active_ms += row.ts - st.last_ts;
+            }
             st.last_ts = row.ts;
             live.traces.push_front(row.clone());
             live.traces.truncate(400);
@@ -903,9 +1028,15 @@ impl Engine {
 
     /// What time alone brings about (`housekeeping`), every few seconds.
     pub fn tick(&self) {
+        self.look_here();
+        self.tick_at(now_ms());
+    }
+
+    /// The part of it that needs this machine's processes and files: a cloud keeps the time of its
+    /// edges, and leaves this to each of them.
+    pub fn look_here(&self) {
         crate::callers::bury(self);
         let now = now_ms();
-        self.tick_at(now);
         if now - self.looked.load(Relaxed) > LOOK_AGAIN {
             self.looked.store(now, Relaxed);
             crate::observe::look_again(self);

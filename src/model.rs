@@ -78,6 +78,15 @@ pub struct FileVer {
     pub exports: Vec<String>,
 }
 
+impl FileVer {
+    /// The file is written: it is `f` now. One that comes without its surface, and with the same
+    /// contract, keeps the surface it had.
+    pub fn follow(&mut self, f: &FileVer) {
+        let keep = if f.exports.is_empty() && f.contract == self.contract { std::mem::take(&mut self.exports) } else { f.exports.clone() };
+        *self = FileVer { hash: f.hash.clone(), contract: f.contract.clone(), exports: keep };
+    }
+}
+
 pub use crate::changes::ContractChange;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -281,6 +290,9 @@ pub enum Body {
         #[serde(default)]
         to: Option<String>,
         text: String,
+        /// to the human: it asks nothing of them
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        report: bool,
     },
 }
 
@@ -341,6 +353,18 @@ pub struct Intention {
     pub ts: Ms,
     #[serde(default)]
     pub plan: Vec<PlanItem>,
+    /// What the agent declared, and when, if a prompt or a step in its to-do list came after it and
+    /// its files (or its text) still stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stated: Option<(String, Ms)>,
+}
+
+impl Intention {
+    /// What the agent itself said that it does, and when; not what its human asked.
+    pub fn said(&self) -> Option<(&str, Ms)> {
+        let first = (self.source == "declared").then_some((self.text.as_str(), self.ts));
+        self.stated.as_ref().map(|(t, ts)| (t.as_str(), *ts)).or(first).filter(|(t, _)| !t.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -371,9 +395,20 @@ pub struct Agent {
 }
 
 impl Agent {
+    /// The event that introduces it as it is.
+    pub fn seen(self) -> Body {
+        Body::AgentSeen { agent: self.id, kind: self.kind, name: self.name, session: self.session, cwd: self.cwd, repo: self.repo, worktree: self.worktree, branch: self.branch }
+    }
+
     /// A subagent's session is "<parent session>/<subagent id>".
     pub fn is_subagent(&self) -> bool {
         self.session.contains('/')
+    }
+
+    /// Whether news comes to it with its steps. One known only by its calls (`mcp…`, over remote MCP
+    /// `remote:<token>`) gets it with their answers.
+    pub fn has_hooks(&self) -> bool {
+        !self.session.starts_with("mcp") && !self.session.starts_with("remote:")
     }
 
     /// A subagent's label: "claude · shop #1 ↳ Explore 2", the second of its session's by that role.
@@ -413,6 +448,17 @@ pub struct Claim {
     /// Agents refused an edit or a claim because of this one (-> when, last): told when it frees.
     #[serde(default)]
     pub waiters: BTreeMap<String, Ms>,
+    /// The subagent that asked for it, if one did: it is held in its session's name, and goes with
+    /// that subagent's task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker: Option<String>,
+}
+
+impl Claim {
+    /// For a text: how long it lasts yet, at least a minute.
+    pub fn minutes_left(&self, now: Ms) -> Ms {
+        ((self.expires - now) / 60_000).max(1)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -637,6 +683,38 @@ pub struct Worktree {
     /// it was removed: the row leaves the state (never set on a row of the state itself)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+    /// the project's id until now, when it got another one: from here on the two are one
+    /// (never set on a row of the state itself)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub was: String,
+}
+
+impl Worktree {
+    /// What git knows its commits by: the branch, or the commit itself where none is checked out
+    /// (git says "HEAD (no branch)" then, which names nothing).
+    pub fn rev(&self) -> &str {
+        if self.detached() { crate::git::short_sha(&self.head) } else { &self.branch }
+    }
+
+    /// Whether what is committed in one is there in the other, pushed or not.
+    pub fn one_store(&self, other: &Worktree) -> bool {
+        !self.store.is_empty() && self.store == other.store
+    }
+
+    /// Whether it is on this branch. (Git calls every worktree on no branch `HEAD (no branch)`: two of
+    /// them have no branch in common.)
+    pub fn is_on(&self, branch: &str) -> bool {
+        self.branch == branch && !self.detached()
+    }
+
+    pub fn detached(&self) -> bool {
+        on_no_branch(&self.branch)
+    }
+}
+
+/// What git says in the place of a branch where a commit is checked out: `HEAD`, or `HEAD (no branch)`.
+pub fn on_no_branch(branch: &str) -> bool {
+    branch == "HEAD" || branch.starts_with("HEAD (")
 }
 
 fn none(n: &u32) -> bool {
@@ -742,9 +820,21 @@ pub struct Touch {
     pub worktree: Option<String>,
 }
 
+/// An event's place in one log. A server restored from its backup goes on with a shorter log, and
+/// gives the same numbers, and the ids made of them, to other events. Those come later, so the time
+/// tells the two apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub seq: Seq,
+    pub ts: Ms,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
     pub version: Seq,
+    /// when the event `version` was recorded (0: not known)
+    #[serde(default)]
+    pub at: Ms,
     /// the people agents belong to (AgentOwner), kept so labels need not scan every agent
     #[serde(default)]
     pub owners: BTreeSet<String>,
@@ -764,6 +854,10 @@ pub struct State {
     /// resource -> worktree -> last known version (from agent touches)
     pub files: BTreeMap<String, BTreeMap<String, FileVer>>,
     pub notes: VecDeque<(Ms, String, Option<String>, String)>,
+    /// what agents wrote to the human, by the event's number, until the human answers that agent or
+    /// settles it ("q<number>" in calls)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub questions: BTreeMap<Seq, Question>,
     /// The latest contract change of a resource, kept so that agents who start depending on it
     /// later (in any order) are still told; and those of other authors, copies and branches that
     /// still stand. Read them all with `changes_of`.
@@ -774,6 +868,9 @@ pub struct State {
     /// attention item id -> hidden until
     #[serde(default)]
     pub snoozed: BTreeMap<String, Ms>,
+    /// the ids projects had, and the one each has now (`renamed.rs`)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub renamed: BTreeMap<String, String>,
     /// Claims released by the step being applied, so the reactor can tell their owner and the
     /// agents waiting for them. Not part of the persisted state.
     #[serde(skip)]
@@ -795,6 +892,17 @@ pub struct State {
     /// line State writes has a label.
     #[serde(skip)]
     pub named: BTreeMap<String, BTreeSet<(Ms, String)>>,
+}
+
+/// A message from an agent that waits for the human.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Question {
+    pub agent: String,
+    pub text: String,
+    pub ts: Ms,
+    /// it only says what was done or found: to read, not to answer
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report: bool,
 }
 
 /// Take an id out of `State::open` or `State::unacked`.
@@ -859,6 +967,8 @@ fn still_open(conflicts: &BTreeMap<String, Conflict>, over: &BTreeSet<String>, b
 
 const MAX_COMMITS: usize = 300;
 const MAX_NOTES: usize = 100;
+/// How many of one agent's messages wait for the human, and how many of its reports: the latest (the log has all).
+pub const MAX_QUESTIONS: usize = 20;
 const MAX_ACKED_NOTIFICATIONS: usize = 400;
 
 /// Whether a claim keeps others out: one on what git cannot merge, or an operator's.
@@ -892,7 +1002,7 @@ pub fn serial(resource: &str) -> bool {
 }
 
 /// `STATE_LOCKS=all`: every lock keeps other writers out, code included.
-pub fn lock_all() -> bool {
+fn lock_all() -> bool {
     std::env::var("STATE_LOCKS").map(|v| v.eq_ignore_ascii_case("all")).unwrap_or(false)
 }
 
@@ -979,6 +1089,7 @@ pub fn family_key(agents: &BTreeMap<String, Agent>, agent: &str) -> String {
 impl State {
     pub fn apply(&mut self, ev: &Event) {
         self.version = ev.seq;
+        self.at = ev.ts;
         let ts = ev.ts;
         if !self.indexed {
             self.unacked = unacked_by_key(&self.notifications);
@@ -1028,12 +1139,19 @@ impl State {
                 if let Some(a) = self.agents.get_mut(agent) {
                     // a plan update keeps the stated goal; a new goal keeps the plan only if none is given
                     let prev = a.intention.take();
-                    let mut i = Intention { text: text.clone(), resources: resources.clone(), source: source.clone(), ts, plan: plan.clone() };
+                    let mut i = Intention { text: text.clone(), resources: resources.clone(), source: source.clone(), ts, plan: plan.clone(), stated: None };
                     if let Some(p) = prev {
+                        let said = p.said().map(|(t, at)| (t.into(), at));
                         if plan.is_empty() {
                             i.plan = p.plan;
                         }
-                        if text.is_empty() || (source == "prompt" && text.chars().count() < 30 && !p.text.is_empty()) {
+                        let same_goal = text.is_empty() || (source == "prompt" && text.chars().count() < 30 && !p.text.is_empty());
+                        // what was declared stays so while it is kept: a to-do step or a "go on" takes nothing back
+                        if p.source == "declared" && resources.is_empty() && (same_goal || !p.resources.is_empty()) {
+                            i.stated = said;
+                            i.source = p.source;
+                        }
+                        if same_goal {
                             i.text = p.text;
                         }
                         if resources.is_empty() {
@@ -1071,9 +1189,7 @@ impl State {
                 }
                 t.worktree = worktree.clone();
                 if let (Some(wt), Some(f)) = (worktree, file) {
-                    let slot = self.files.entry(resource.clone()).or_default().entry(wt.clone()).or_default();
-                    let keep = if f.exports.is_empty() && f.contract == slot.contract { std::mem::take(&mut slot.exports) } else { f.exports.clone() };
-                    *slot = FileVer { hash: f.hash.clone(), contract: f.contract.clone(), exports: keep };
+                    self.files.entry(resource.clone()).or_default().entry(wt.clone()).or_default().follow(f);
                 }
                 // a copy that is gone, or that got another name, is no version of the file
                 if let (true, Some(wt), Some(m)) = (action == "delete", worktree, self.files.get_mut(resource)) {
@@ -1201,7 +1317,10 @@ impl State {
                 });
             }
             Body::WorktreeState { wt } => {
-                let mut w = wt.clone();
+                if !wt.was.is_empty() {
+                    self.rename_project(&wt.was, &wt.repo, ts);
+                }
+                let mut w = Worktree { was: String::new(), ..wt.clone() };
                 if w.agent.is_none() {
                     w.agent = self.worktrees.get(&wt.path).and_then(|o| o.agent.clone());
                 }
@@ -1309,6 +1428,9 @@ impl State {
                         unindex(&mut self.unacked, &(n.agent.clone(), n.key.clone()), id);
                     }
                 }
+                if agent.starts_with("human") {
+                    self.questions.retain(|seq, _| !ids.contains(&format!("q{seq}")));
+                }
                 if self.notifications.values().filter(|n| n.acked).count() > MAX_ACKED_NOTIFICATIONS {
                     let mut acked: Vec<(Ms, String)> = self.notifications.values().filter(|n| n.acked).map(|n| (n.created, n.id.clone())).collect();
                     acked.sort();
@@ -1321,6 +1443,7 @@ impl State {
                 let over = over_since(&self.agents, *before);
                 self.conflicts.retain(|_, c| !conflict_over(c, &over, *before));
                 self.notifications.retain(|_, n| !(n.created < *before && over.contains(&n.agent)));
+                self.questions.retain(|_, q| !(q.ts < *before && over.contains(&q.agent)));
                 let kept = still_open(&self.conflicts, &over, *before);
                 self.touches.retain(|r, by| {
                     by.retain(|a, _| !over.contains(a) || kept.contains(&(a.clone(), r.clone())));
@@ -1329,9 +1452,23 @@ impl State {
                 self.unacked = unacked_by_key(&self.notifications);
                 self.open = open_by_key(&self.conflicts);
             }
-            Body::Note { from, to, text } => {
+            Body::Note { from, to, text, report } => {
                 self.notes.push_front((ts, from.clone(), to.clone(), text.clone()));
                 self.notes.truncate(MAX_NOTES);
+                let by_agent = self.agents.contains_key(&ev.actor);
+                match to {
+                    Some(to) if to == "human" && by_agent => {
+                        self.questions.insert(ev.seq, Question { agent: ev.actor.clone(), text: text.clone(), ts, report: *report });
+                        // (each has room of its own: no report pushes a question out)
+                        let of: Vec<Seq> = self.questions.iter().filter(|(_, q)| q.agent == ev.actor && q.report == *report).map(|(seq, _)| *seq).collect();
+                        if of.len() > MAX_QUESTIONS {
+                            self.questions.remove(&of[0]);
+                        }
+                    }
+                    // the human wrote back
+                    Some(to) if !by_agent && ev.actor.starts_with("human") => self.questions.retain(|_, q| q.agent != *to),
+                    _ => {}
+                }
             }
         }
     }
@@ -1342,11 +1479,27 @@ impl State {
         let kept = still_open(&self.conflicts, &over, before);
         self.conflicts.values().any(|c| conflict_over(c, &over, before))
             || self.notifications.values().any(|n| n.created < before && over.contains(&n.agent))
+            || self.questions.values().any(|q| q.ts < before && over.contains(&q.agent))
             || self.touches.iter().any(|(r, by)| by.keys().any(|a| over.contains(a) && !kept.contains(&(a.clone(), r.clone()))))
+    }
+
+    /// Whether State knows the agent and its session is not over (it may be quiet).
+    pub fn session_open(&self, agent: &str) -> bool {
+        self.agents.get(agent).is_some_and(|a| a.status != "ended")
+    }
+
+    /// Whether State knows the agent and its session is over.
+    pub fn session_over(&self, agent: &str) -> bool {
+        self.agents.get(agent).is_some_and(|a| a.status == "ended")
     }
 
     pub fn active_agents(&self) -> impl Iterator<Item = &Agent> {
         self.agents.values().filter(|a| a.status != "ended")
+    }
+
+    /// The last event in it, as a place in the log it was folded from.
+    pub fn place(&self) -> Option<Place> {
+        (self.at > 0).then_some(Place { seq: self.version, ts: self.at })
     }
 
     /// A state read from a snapshot, ready to use: its lock table taken only if the proved steps
@@ -1425,7 +1578,7 @@ impl State {
         self.claims
             .values()
             .filter(|c| c.expires > now && lock_covers(&c.resource, res) && lock_binds(c, res) && !mine(&c.agent))
-            .filter(|c| crate::reactor::is_operator(&c.agent) || self.agents.get(&c.agent).map(|a| a.status != "ended").unwrap_or(false))
+            .filter(|c| crate::reactor::live(self, &c.agent))
             // a freeze first: it is never negotiable
             .min_by_key(|c| (!crate::reactor::is_operator(&c.agent), c.created))
     }
@@ -1449,7 +1602,7 @@ impl State {
             return match id {
                 "human" => "the human".into(),
                 "supervisor" => "the supervisor".into(),
-                x if x.starts_with("human via ") => format!("the human ({})", &x[6..]),
+                x if x.starts_with("human via ") => format!("the human ({})", crate::words::line(&x[6..], 120)),
                 x => crate::words::name(x, 120),
             };
         };

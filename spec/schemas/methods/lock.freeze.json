@@ -66,11 +66,26 @@
       "lease": {
        "type": "boolean"
       },
+      "resources": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
       "notes": {
        "type": "array",
        "items": {
         "type": "string"
        }
+      },
+      "no_such": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "waited_for": {
+       "type": "boolean"
       },
       "advisory": {
        "type": "array",
@@ -93,6 +108,7 @@
       "claims",
       "expires_in_s",
       "lease",
+      "resources",
       "notes"
      ]
     },

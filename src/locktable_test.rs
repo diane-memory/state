@@ -127,7 +127,7 @@ fn states_table_keeps_the_invariant() {
                 // the human and the supervisor sometimes freeze, with `force`: they get the lock
                 let force = is_operator(&agent) && rand(2) == 0;
                 let mut denied = Vec::new();
-                let wanted = crate::claims::Wanted { agent: &agent, resources: &rs, mode, ttl, force, reason: "", now };
+                let wanted = crate::claims::Wanted { agent: &agent, asker: None, resources: &rs, mode, ttl, force, reason: "", now };
                 engine.commit_if(&agent, |s| crate::claims::claim_bodies(s, &wanted).unwrap_or_else(|by| { denied = by; vec![] })).unwrap();
                 assert_eq!(says || force, denied.is_empty(), "step {step}: {agent} on {rs:?} ({mode})");
                 if force && !says {
@@ -148,7 +148,7 @@ fn states_table_keeps_the_invariant() {
                 let resource = resources[rand(resources.len() as u64) as usize].to_string();
                 let mode = if rand(3) == 0 { "shared" } else { "exclusive" };
                 let says = engine.read(|s| statement_admits(s, &agent, &resource, mode, now)) || is_operator(&agent);
-                let claim = crate::model::Claim { id: String::new(), agent: agent.clone(), resource, mode: mode.into(), reason: String::new(), created: now, expires: now + 60_000, lease_ms: 60_000, waiters: Default::default() };
+                let claim = crate::model::Claim { id: String::new(), agent: agent.clone(), resource, mode: mode.into(), reason: String::new(), created: now, expires: now + 60_000, lease_ms: 60_000, waiters: Default::default(), asker: None };
                 let id = engine.commit(&agent, None, vec![Body::ClaimAcquired { claim }]).unwrap().first_id("claim").unwrap();
                 assert_eq!(engine.read(|s| s.claims.contains_key(&id)), says, "step {step}: a claim written as is");
                 if says { written_in += 1 } else { turned_away += 1 }
@@ -221,7 +221,7 @@ fn a_table_the_steps_could_not_build_is_not_taken() {
         engine.commit(id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
     }
     let migration = "file:/r/server/migrations/0001.sql";
-    let claim = |id: &str, agent: &str| crate::model::Claim { id: id.into(), agent: agent.into(), resource: migration.into(), mode: "exclusive".into(), reason: String::new(), created: now, expires: now + 60_000, lease_ms: 0, waiters: Default::default() };
+    let claim = |id: &str, agent: &str| crate::model::Claim { id: id.into(), agent: agent.into(), resource: migration.into(), mode: "exclusive".into(), reason: String::new(), created: now, expires: now + 60_000, lease_ms: 0, waiters: Default::default(), asker: None };
     let first = engine.commit(&a, None, vec![Body::ClaimAcquired { claim: claim("", &a) }]).unwrap().first_id("claim").unwrap();
     engine.snapshot_now();
     let snap = engine.read(|s| serde_json::to_value(s).unwrap());

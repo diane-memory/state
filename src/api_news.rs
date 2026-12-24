@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// it may be outdated, and what it takes back of a change is taken back for who heard of it.
 pub fn changed(s: &State, idx: &Index, ev: &Event, out: &mut Vec<Body>) {
     let Body::ContractChanged { agent, resource, contract, worktree, removed, added, exports } = &ev.body else { return };
+    moved_here(s, idx, resource, worktree.as_deref(), out);
     let Some(cc) = s.contract_changes.get(resource) else { return };
     if let Some(w) = worktree {
         lost_work(s, ev.ts, agent.as_deref(), resource, w, removed, exports, out);
@@ -133,7 +134,7 @@ fn linked<'a>(s: &State, idx: &Index, now: Ms, resource: &'a str, cc: &ContractC
         // of the files that depend on it, the strongest link that uses what changed, if any (one that
         // uses nothing of it says nothing to whoever works on the changed file too)
         through.sort_by_key(|(d, _, how)| rank(d, how));
-        let uses = |(d, via, _): &&(&str, &str, &str)| !asked_of(s, idx, resource, d, via, &a, asks.clone(), &cc.exports).is_empty();
+        let uses = |(d, via, _): &&(&str, &str, &str)| !asked_of(s, idx, resource, d, via, &a, asks.clone(), cc, &cc.exports).is_empty();
         let dep = through.iter().find(uses).or(through.first().filter(|_| own.is_none() || asks.is_empty())).copied();
         if let Some((dep, via, how)) = dep.into_iter().chain(own).min_by_key(|(d, _, how)| rank(d, how)) {
             out.insert(a, Strongest { dep, how, vias: std::iter::once(via).chain(vias).collect() });
@@ -190,7 +191,7 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, to: &
     let all = crate::contracts::asks(&removed, &added, &cc.exports);
     let additive = all.is_empty();
     // (whoever edits the file that mounts routers does not call them)
-    let asks = if itself { all.into_iter().filter(|a| a.mounted().is_none()).collect() } else { asked_of(s, idx, res, to.dep, to.vias[0], to.agent, all, &cc.exports) };
+    let asks = if itself { all.into_iter().filter(|a| a.mounted().is_none()).collect() } else { asked_of(s, idx, res, to.dep, to.vias[0], to.agent, all, cc, &cc.exports) };
     let far = [TYPE_BETWEEN, SPEAKS].iter().any(|w| to.vias[0].starts_with(w));
     if far && asks.is_empty() {
         return; // (it does not depend on the file: only what it uses of the type counts)
@@ -298,9 +299,11 @@ fn uses_ahead(s: &State, idx: &Index, res: &str, cc: &ContractChange, to: &Link,
     let Some(f) = s.agents.get(to.agent).and_then(|a| idx.get(to.dep, a.worktree.as_deref()?)) else { return false };
     let takes = |n: &str| f.uses.iter().any(|(p, names)| names.contains(n) || names.contains("*") && res.ends_with(&format!("/{p}")));
     let known = |a: &String| removed.iter().any(|r| subject(r) == subject(a));
-    let brought: Vec<String> = added.iter().filter(|a| !known(a) && crate::analyze::exported_name(a).is_none_or(takes)).cloned().collect();
+    // (what it has from another place already is not what it waited for)
+    let wt = s.agents.get(to.agent).and_then(|a| a.worktree.as_deref()).unwrap_or("");
+    let brought: Vec<String> = added.iter().filter(|a| !known(a) && !idx.still_there(res, wt, a) && crate::analyze::exported_name(a).is_none_or(takes)).cloned().collect();
     // (what taking it away again would ask)
-    !asked_of(s, idx, res, to.dep, to.vias[0], to.agent, crate::contracts::asks(&brought, &[], &[]), &cc.exports).is_empty()
+    !asked_of(s, idx, res, to.dep, to.vias[0], to.agent, crate::contracts::asks(&brought, &[], &[]), cc, &cc.exports).is_empty()
 }
 
 /// What an agent has to do with a change of `res`, as its news says it.
@@ -363,21 +366,37 @@ fn what_to_do(s: &State, res: &str, cc: &ContractChange, to: &Link, answers: boo
 }
 
 /// What of `asks`, by a change of `res`, is asked of the file `dep`, as `recipient` has it. In doubt
-/// (a file this machine does not have the text of) all. `now`: the surface of `res`.
+/// (a file this machine does not have the text of) all. `cc`: that change; `now`: the surface of `res`.
 #[allow(clippy::too_many_arguments)]
-fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: Vec<Ask>, now: &[String]) -> Vec<Ask> {
-    let wt = s.agents.get(recipient).and_then(|a| a.worktree.clone()).unwrap_or_default();
-    let file = idx.get(dep, &wt);
+fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: &str, asks: Vec<Ask>, cc: &ContractChange, now: &[String]) -> Vec<Ask> {
+    let wt = s.agents.get(recipient).and_then(|a| a.worktree.as_deref()).unwrap_or_default();
+    asked_in(idx, res, dep, via, wt, asks, cc, now)
+}
+
+/// The same of the file as the copy `wt` has it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn asked_in(idx: &Index, res: &str, dep: &str, via: &str, wt: &str, asks: Vec<Ask>, cc: &ContractChange, now: &[String]) -> Vec<Ask> {
+    let file = idx.get(dep, wt);
     if let Some(m) = via.strip_prefix(TYPE_BETWEEN) {
         // (the text of a file on another machine shows nothing)
         let Some(f) = file.filter(|f| !f.names.is_empty()) else { return vec![] };
-        let between = res.split_once('/').and_then(|(repo, _)| idx.get(&format!("{repo}/{m}"), &wt));
+        let between = res.split_once('/').and_then(|(repo, _)| idx.get(&format!("{repo}/{m}"), wt));
         // (`view::snapshot`: a name it takes from a file is no member of the type)
         let taken = |n: &str| n.strip_prefix('.').is_some_and(|n| f.uses.values().any(|u| u.contains(n)));
         return crate::contracts::of_type_between(asks, now, &between.iter().flat_map(|f| &f.exports).collect::<Vec<_>>(), &|n| f.has(n) && !taken(n));
     }
     let Some(f) = file else { return asks };
-    let asks = idx.without_replaced(res, f, asks, now);
+    let mut asks = idx.without_replaced(res, f, asks, now);
+    // (a barrel has it from another file now: there it asks what differs)
+    let elsewhere = |n: &str| idx.from_elsewhere(res, f, n, cc.worktree.as_deref()?).map(|new| {
+        let old: Vec<String> = cc.removed.iter().filter(|l| crate::analyze::exported_name(l) == Some(n)).cloned().collect();
+        let (gone, come): (Vec<_>, Vec<_>) = (old.iter().filter(|l| !new.contains(l)).cloned().collect(), new.iter().filter(|l| !old.contains(l)).cloned().collect());
+        !gone.is_empty() && !crate::contracts::asks(&gone, &come, &new).is_empty()
+    });
+    asks.retain(|a| match &a.what {
+        crate::contracts::What::Drop(n) if a.exports => elsewhere(n) != Some(false),
+        _ => true,
+    });
     let imports = via.starts_with("imports") || f.imports.iter().any(|i| res.split_once('/').is_some_and(|(_, p)| p == i));
     let by_route = via.strip_prefix(SPEAKS).and_then(|v| v.rsplit_once(" of "));
     if by_route.is_some() || via.starts_with("calls ") && !imports {
@@ -393,19 +412,20 @@ fn asked_of(s: &State, idx: &Index, res: &str, dep: &str, via: &str, recipient: 
         };
         return asks.into_iter().filter(|a| !given(a)).collect();
     }
-    crate::contracts::concerning(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), takes: &|n| idx.takes(res, f, n), imports })
+    crate::contracts::concerning(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), takes: &|n| idx.takes_in(res, f, n, cc.worktree.as_deref()), imports })
 }
 
 /// The exports of `res` in `agent`'s own copy; none if that copy has no such file, None if the
 /// copy is not known.
 fn view_of(s: &State, idx: &Index, res: &str, agent: &str) -> Option<BTreeSet<String>> {
     let wt = s.agents.get(agent)?.worktree.clone()?;
-    if let Some(f) = s.files.get(res).and_then(|m| m.get(&wt)) {
-        if !f.exports.is_empty() {
-            return Some(f.exports.iter().cloned().collect());
-        }
+    let indexed = idx.get(res, &wt);
+    // (not as an older State wrote it down)
+    let as_now = |f: &&crate::model::FileVer| !f.exports.is_empty() && indexed.is_none_or(|i| crate::analyze::comparable(&f.contract, &i.contract));
+    if let Some(f) = s.files.get(res).and_then(|m| m.get(&wt)).filter(as_now) {
+        return Some(f.exports.iter().cloned().collect());
     }
-    idx.get(res, &wt).map(|f| f.exports.clone()).or_else(|| idx.scanned.contains(&wt).then(BTreeSet::new))
+    indexed.map(|f| f.exports.clone()).or_else(|| idx.scanned.contains(&wt).then(BTreeSet::new))
 }
 
 /// What of the change `recipient` does not have (`ContractChange::news`), as (removed, added).
@@ -422,8 +442,8 @@ fn news_to(s: &State, idx: &Index, res: &str, cc: &ContractChange, recipient: &s
     };
     let past = mine.as_ref().map(|m| crate::changes::past(m, s.changes_of(res))).unwrap_or_default();
     let (mut removed, added) = cc.news(mine.as_ref(), &past, now.as_ref(), after);
-    // (what the file still offers through a re-export did not go)
-    removed.retain(|l| !cc.worktree.as_deref().is_some_and(|wt| idx.hands_on(res, wt, l)));
+    // (what is still to be had as before did not go)
+    removed.retain(|l| !cc.worktree.as_deref().is_some_and(|wt| idx.still_there(res, wt, l)));
     (removed, added)
 }
 
@@ -474,15 +494,17 @@ fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (S
     // a clone of its own does not have the other's branches before they are pushed
     let mine = s.agents.get(recipient).and_then(|a| s.worktrees.get(a.worktree.as_ref()?));
     let apart = theirs.zip(mine).is_some_and(|(t, m)| t.store != m.store && !t.store.is_empty() && !m.store.is_empty());
-    let one_branch = !branch.is_empty() && agent_branch(s, recipient).as_ref() == Some(&branch);
+    let named = !branch.is_empty() && !on_no_branch(&branch);
+    let one_branch = named && agent_branch(s, recipient).as_ref() == Some(&branch);
     let meets = if one_branch {
         "you pull it".to_string()
-    } else if branch.is_empty() {
+    } else if !named {
         "the two are merged".to_string()
     } else {
         format!("{} is merged into yours", name(&branch, 100))
     };
     let shown = match theirs {
+        Some(w) if w.branch != branch && !named => "It is on no branch, and no longer checked out there".to_string(),
         Some(w) if w.branch != branch && apart => format!("It is in another clone, on {}", name(&branch, 100)),
         Some(w) if w.branch != branch => format!("See it: {}", git_show(&branch, rel)),
         Some(w) if w.updated >= cc.ts && !w.dirty.iter().any(|d| d.path == rel) => {
@@ -491,7 +513,7 @@ fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (S
             } else if one_branch || apart {
                 "It is committed there and not pushed yet".to_string()
             } else {
-                format!("See it: {}", git_show(&branch, rel))
+                format!("See it: {}", git_show(w.rev(), rel))
             }
         }
         _ => "It is not committed there yet".to_string(),
@@ -499,14 +521,11 @@ fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (S
     (meets, shown)
 }
 
-/// The command that shows a file as a branch has it. An agent may run it as it is, so a name that a
-/// shell would read as more than a name is not put into one.
-fn git_show(branch: &str, rel: &str) -> String {
-    let what = format!("{branch}:{rel}");
-    match what.contains(|c: char| c == '\'' || c == '`' || c.is_control()) {
-        true => format!("git show of {} on {}", name(rel, 200), name(branch, 100)),
-        false if what.contains(|c: char| !(c.is_alphanumeric() || "/._-@+:".contains(c))) => format!("`git show '{what}'`"),
-        false => format!("`git show {what}`"),
+/// The command that shows a file as a branch has it, or words for it where a name in it is not safe.
+pub(crate) fn git_show(branch: &str, rel: &str) -> String {
+    match crate::shell::safe(&format!("{branch}:{rel}")) {
+        Some(what) => format!("`git show {what}`"),
+        None => format!("git show of {} on {}", name(rel, 200), name(branch, 100)),
     }
 }
 
@@ -584,6 +603,38 @@ pub fn caught_up(s: &State, idx: &Index, res: &str, wt: Option<&str>, out: &mut 
     }
 }
 
+/// The copy `wt` of `res` has a new version: what a change took out of another file there may be here
+/// now, and for whoever uses it be where it was (`Index::still_there`). News of that change that still
+/// waits is taken back when it asks nothing more, and the problem it made is closed.
+pub fn moved_here(s: &State, idx: &Index, res: &str, wt: Option<&str>, out: &mut Vec<Body>) {
+    let Some((wt, now)) = wt.and_then(|wt| Some((wt, idx.get(res, wt)?))) else { return };
+    let serves = now.exports.iter().any(|l| l.starts_with("route "));
+    let here = |l: &String| if crate::contracts::route_path(l).is_some() { serves } else { now.exports.contains(l) };
+    let others = s.contract_changes.keys().filter(|r| r.as_str() != res && crate::index::same_repo(r, res));
+    for (r, cc) in others.flat_map(|r| s.changes_of(r).map(move |cc| (r, cc))).filter(|(_, cc)| cc.worktree.as_deref() == Some(wt) && !cc.notified.is_empty()) {
+        if !cc.removed.iter().any(|l| here(l) && idx.still_there(r, wt, l)) {
+            continue;
+        }
+        for a in cc.notified.iter().filter(|a| live(s, a)) {
+            let (waits, problem) = (s.undelivered(a, &cc.key(r)).is_some(), s.open_conflict_by_key(&format!("dep:{r}:{a}")).filter(|c| c.agents.first() == cc.agent.as_ref()));
+            if !waits && problem.is_none() {
+                continue;
+            }
+            let (removed, added) = news_to(s, idx, r, cc, a, None);
+            let asks = crate::contracts::asks(&removed, &added, &cc.exports);
+            let dep = problem.and_then(|c| c.resources.get(1));
+            let asks = match dep.filter(|d| *d != r) {
+                Some(dep) => asked_of(s, idx, r, dep, "imports", a, asks, cc, &cc.exports),
+                None => asks,
+            };
+            if asks.is_empty() {
+                out.extend(waits.then(|| notify(a, "withdrawn", "info", String::new(), vec![], cc.key(r))));
+                out.extend(problem.map(|c| Body::ConflictResolved { id: c.id.clone(), by: "system".into(), note: format!("what went from {} is where its users find it again", short(r)) }));
+            }
+        }
+    }
+}
+
 /// How a dependency problem ends whose change is no longer there.
 pub const TAKEN_BACK: &str = "the change was taken back";
 
@@ -624,7 +675,7 @@ fn taken_back(s: &State, idx: &Index, res: &str, cc: &ContractChange, taken: Vec
         if let Some(c) = s.open_conflict_by_key(&format!("dep:{res}:{a}")).filter(|c| c.agents.first() == cc.agent.as_ref()) {
             let dep = c.resources.get(1).unwrap_or(&c.resources[0]);
             let asks = crate::contracts::asks(&left.0, &left.1, now);
-            let asks = if dep == res { asks } else { asked_of(s, idx, res, dep, "imports", a, asks, now) };
+            let asks = if dep == res { asks } else { asked_of(s, idx, res, dep, "imports", a, asks, cc, now) };
             // a file nobody has edited there since fits what is there again
             let place = s.agents.get(a).and_then(|a| a.worktree.as_ref());
             let adapted = s.touches.get(dep).is_some_and(|t| t.values().any(|t| t.last_write > c.created && t.worktree.as_ref() == place));

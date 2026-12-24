@@ -3,8 +3,8 @@
 //! "who depends on this resource?" in microseconds.
 
 use crate::analyze::{exported_name, withheld, FileInfo};
-use crate::contracts::{mount, route_path, type_of};
-use crate::imports::{module_name, package_of};
+use crate::contracts::{mount, route_path, type_of, PATCHED};
+use crate::imports::{module_name, package_of, same_place};
 use crate::syntax::join_route;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -69,13 +69,18 @@ pub struct Dependent {
     pub via: String,
 }
 
+/// `file:shop/src/a.ts`: the repository and the path in it.
+pub fn parts_of(res: &str) -> Option<(&str, &str)> {
+    res.strip_prefix("file:")?.split_once('/')
+}
+
 fn repo_of(res: &str) -> &str {
-    res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|x| x.0).unwrap_or("")
+    parts_of(res).map_or("", |x| x.0)
 }
 
 /// The path inside the repository of a `file:` resource.
 pub fn path_of(res: &str) -> &str {
-    res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|x| x.1).unwrap_or(res)
+    parts_of(res).map_or(res, |x| x.1)
 }
 
 /// Of `names` in a module, those a re-export offers, by the name it gives them.
@@ -94,6 +99,35 @@ fn taken_from(passes: &BTreeMap<String, String>, names: &BTreeSet<String>) -> BT
     }
     let star = passes.contains_key("*");
     names.iter().filter_map(|n| passes.get(n).cloned().or((star && n != "default").then(|| n.clone()))).collect()
+}
+
+/// `Index::led_to` on what `Index::declared` found.
+fn lead(declared: &[(&str, BTreeSet<String>)], mut names: BTreeSet<String>, back: bool) -> BTreeSet<String> {
+    let mut lines: Vec<&(&str, BTreeSet<String>)> = declared.iter().collect();
+    loop {
+        let before = lines.len();
+        lines.retain(|(name, words)| {
+            let met = if back { !words.is_disjoint(&names) } else { names.contains(*name) };
+            match (met, back) {
+                (true, true) => names.extend([name.to_string()]),
+                (true, false) => names.extend(words.iter().cloned()),
+                _ => {}
+            }
+            !met
+        });
+        if lines.len() == before {
+            return names;
+        }
+    }
+}
+
+/// What a file offers and by which ways a file may take it (`Index::offer`).
+pub struct Offer<'a> {
+    names: BTreeSet<&'a str>,
+    /// the paths it is imported from: its own, and those of the files that hand it on
+    from: HashSet<String>,
+    /// of a Go file: its package, and what is declared there
+    package: Option<(String, Vec<(&'a str, BTreeSet<String>)>)>,
 }
 
 /// Of `names`, those not yet noted for `file`, which are noted now.
@@ -188,6 +222,38 @@ impl Index {
         by.filter(|r| self.get(r, wt).is_some_and(|f| f.missing.contains(name))).map(|r| path_of(r).to_string()).collect()
     }
 
+    /// A project has another id now (`renamed.rs`).
+    pub fn rename(&mut self, was: &str, now: &str) {
+        let old = file_res(was, "");
+        let to = |res: &str| res.strip_prefix(&old).map(|rel| file_res(now, rel));
+        let had: Vec<(String, String)> = self.files.keys().filter_map(|r| Some((r.clone(), to(r)?))).collect();
+        for (res, new) in had {
+            for wt in self.files.get(&res).map(|m| m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+                if let Some(f) = self.remove(&res, &wt) {
+                    self.put(new.clone(), &wt, f);
+                }
+            }
+            self.files.remove(&res);
+        }
+        // (a cloud's keys begin with the machine)
+        let renamed = |k: &str| k.find(&old).map(|at| format!("{}{}", &k[..at], to(&k[at..]).unwrap_or_default()));
+        self.blobs = std::mem::take(&mut self.blobs).into_iter().map(|(k, f)| (renamed(&k).unwrap_or(k), f)).collect();
+    }
+
+    /// The files of a worktree whose imports may lead to another file since `res` came or went there:
+    /// those that import it, or a file it stands beside (`user.ts` and `user/index.ts`).
+    pub fn led_here(&self, res: &str, wt: &str) -> Vec<String> {
+        let path = path_of(res);
+        let beside = same_place(path).into_iter().map(|p| file_res(repo_of(res), &p));
+        let mut out: Vec<String> = std::iter::once(res.to_string()).chain(beside).flat_map(|r| {
+            let of = path_of(&r).to_string();
+            self.importers.of(&r).filter(|by| self.get(by, wt).is_some_and(|f| f.imports.contains(&of))).map(|by| path_of(by).to_string()).collect::<Vec<_>>()
+        }).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// A worktree is gone: what only it held depends on nothing any more.
     pub fn forget(&mut self, wt: &str) {
         let had: Vec<String> = self.files.iter().filter(|(_, m)| m.contains_key(wt)).map(|(r, _)| r.clone()).collect();
@@ -200,10 +266,22 @@ impl Index {
         self.scan_ms.remove(wt);
     }
 
-    /// The versions of a file the worktrees hold (most hold the same one, which counts once in a row).
+    /// The versions of a file the worktrees hold, each once (most hold the same one).
     fn any_version(&self, res: &str) -> impl Iterator<Item = &FileInfo> {
-        let mut last = std::ptr::null();
-        self.files.get(res).into_iter().flat_map(|m| m.values()).filter(move |a| std::mem::replace(&mut last, Arc::as_ptr(a)) != Arc::as_ptr(a)).map(|a| a.as_ref())
+        let mut seen: Vec<*const FileInfo> = Vec::new();
+        let mut new = move |a: &Arc<FileInfo>| !seen.contains(&Arc::as_ptr(a)) && {
+            seen.push(Arc::as_ptr(a));
+            true
+        };
+        self.files.get(res).into_iter().flat_map(|m| m.values()).filter(move |a| new(a)).map(|a| a.as_ref())
+    }
+
+    /// The other worktrees that hold another version of the file than `wt` does, or one while it has none.
+    pub fn other_versions<'a>(&'a self, res: &str, wt: &'a str) -> impl Iterator<Item = &'a str> {
+        let copies = self.files.get(res);
+        let mine = copies.and_then(|m| m.get(wt));
+        let same = move |a: &Arc<FileInfo>| mine.is_some_and(|m| Arc::ptr_eq(a, m) || a.hash == m.hash);
+        copies.into_iter().flatten().filter(move |(w, a)| *w != wt && !same(a)).map(|(w, _)| w.as_str())
     }
 
     /// The names a file offers in any worktree, as far as its surface tells.
@@ -213,29 +291,19 @@ impl Index {
 
     /// The names of a Go package that `names` lead to by the types in their declarations, or, with
     /// `back`, those that lead to them: `New` gives a `Store`, whose `Get` gives a `User`.
-    fn led_to(&self, package: &str, mut names: BTreeSet<String>, back: bool) -> BTreeSet<String> {
+    fn led_to(&self, package: &str, names: BTreeSet<String>, back: bool) -> BTreeSet<String> {
+        lead(&self.declared(package, &names), names, back)
+    }
+
+    /// What each declaration of a Go package is called, and which names of the package it has in it:
+    /// those declared there and `also`.
+    fn declared(&self, package: &str, also: &BTreeSet<String>) -> Vec<(&str, BTreeSet<String>)> {
         let files = self.packages.of(package);
         let lines = files.flat_map(|r| self.any_version(r)).flat_map(|f| &f.exports);
         let lines: Vec<(&str, &String)> = lines.filter_map(|l| Some((exported_name(l)?, l))).collect();
         // (also an unexported type: `func New() *store`)
-        let known: HashSet<&str> = lines.iter().map(|(n, _)| *n).chain(names.iter().map(|n| n.as_str())).collect();
-        let words = |l: &str| crate::contracts::words(l).filter(|w| known.contains(w)).map(String::from).collect::<BTreeSet<String>>();
-        let mut lines: Vec<(&str, BTreeSet<String>)> = lines.iter().map(|(n, l)| (*n, words(l))).collect();
-        loop {
-            let before = lines.len();
-            lines.retain(|(name, words)| {
-                let met = if back { !words.is_disjoint(&names) } else { names.contains(*name) };
-                match (met, back) {
-                    (true, true) => names.extend([name.to_string()]),
-                    (true, false) => names.extend(words.iter().cloned()),
-                    _ => {}
-                }
-                !met
-            });
-            if lines.len() == before {
-                return names;
-            }
-        }
+        let known: HashSet<&str> = lines.iter().map(|(n, _)| *n).chain(also.iter().map(|n| n.as_str())).collect();
+        lines.iter().map(|(n, l)| (*n, crate::contracts::words(l).filter(|w| known.contains(w)).map(String::from).collect())).collect()
     }
 
     /// Resources (in any worktree) that depend on `res`: importers, and users of the HTTP routes it serves.
@@ -354,7 +422,7 @@ impl Index {
         for (file, names) in self.offered(res, names).iter().filter(|(f, _)| *f != res) {
             let path = path_of(file);
             for r in self.importers.of(file).filter(|r| *r != res) {
-                if self.any_version(r).filter_map(|f| f.uses.get(path)).flatten().any(|n| n == "*" || names.contains(n)) {
+                if self.any_version(r).filter_map(|f| f.uses.get(path)).flatten().any(|n| n == "*" || names.contains(n.trim_start_matches(PATCHED))) {
                     out.insert(Dependent { resource: r.clone(), via: format!("imports through {path}") });
                 }
             }
@@ -423,13 +491,34 @@ impl Index {
         f.passes.iter().any(|(p, passes)| taken_from(passes, &[name.to_string()].into()).contains(name) && there(p))
     }
 
+    /// Whether what this line of the surface of `res` said is where it was for whoever uses it, though
+    /// the worktree `wt` has another surface there: `res` hands it on, another file of its Go package has
+    /// it, the method of a Rust type is in another file (nobody imports a method), another file serves the route, or the file that took its place (`user.ts`, now
+    /// `user/index.ts`) has it.
+    pub fn still_there(&self, res: &str, wt: &str, line: &str) -> bool {
+        let has = |r: &str, line: &str| r != res && self.get(r, wt).is_some_and(|f| f.exports.contains(line));
+        if let Some(path) = route_path(line) {
+            return self.served_elsewhere(res, wt, line, path);
+        }
+        let package = package_of(path_of(res)).map(|p| file_res(repo_of(res), &p));
+        // (the other file, as this one, declares the type or imports the file that does)
+        let method = || {
+            let types = self.any_version(res).flat_map(|f| &f.imports).map(|i| file_res(repo_of(res), i)).chain([res.to_string()]).collect::<BTreeSet<String>>();
+            types.iter().any(|t| has(t, line) || self.importers.of(t).any(|r| has(r, line)))
+        };
+        self.hands_on(res, wt, line)
+            || res.ends_with(".rs") && line.starts_with("impl ") && method()
+            || package.is_some_and(|p| self.packages.of(&p).any(|r| has(r, line)))
+            || self.get(res, wt).is_none() && same_place(path_of(res)).iter().any(|p| has(&file_res(repo_of(res), p), line))
+    }
+
     /// Whether a text that `has` names uses the name `n` of `res`, maybe under the one a file that
-    /// hands it on gives it (`export { load as get } from './user'`), or calls the route `n`. `n` as
+    /// hands it on gives it (`export { load as get } from './user'`), or calls the route `n` (`calls`). `n` as
     /// `contracts::names` writes it: `load`, `load(`, `User{`, `impl User`. A name that `file`, the
     /// text's own, imports from elsewhere is not that of `res`, unless the text reaches into something
     /// for it.
     pub fn uses_name(&self, res: &str, file: Option<&FileInfo>, n: &str, has: &dyn Fn(&str) -> bool) -> bool {
-        if n.starts_with('/') {
+        if n.starts_with('/') || n.contains(" /") {
             return file.is_some_and(|f| self.calls(f, res, n));
         }
         let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
@@ -451,13 +540,16 @@ impl Index {
 
     /// Whether `file` imports the export `name` of `res`, from there or from a file that hands it on.
     /// None: its imports do not say (all of a module, one passed around as a whole, a language whose
-    /// imports name no exports).
+    /// imports name no exports). `=load`: whether it only puts something in its place (`PATCHED`).
     pub fn takes(&self, res: &str, file: &FileInfo, name: &str) -> Option<bool> {
         let rust = res.ends_with(".rs");
-        if !rust && !JS_EXT.iter().any(|e| res.rsplit('.').next() == Some(e)) {
+        if !rust && !res.ends_with(".py") && !JS_EXT.iter().any(|e| res.rsplit('.').next() == Some(e)) {
             return None;
         }
-        let offered = self.offered(res, [name.to_string()].into());
+        let mut offered = self.offered(res, [name.trim_start_matches(PATCHED).to_string()].into());
+        if name.starts_with(PATCHED) {
+            offered.values_mut().for_each(|names| *names = names.iter().map(|n| format!("{PATCHED}{n}")).collect());
+        }
         // (`use super::*` also brings what that file imported for itself)
         let has_it = |p: &str| rust && self.any_version(&file_res(repo_of(res), p)).any(|f| f.uses.get(path_of(res)).is_some_and(|u| u.contains(name) || u.contains("*")));
         let mut said = false;
@@ -474,6 +566,96 @@ impl Index {
             said |= there.is_some();
         }
         said.then_some(false)
+    }
+
+    /// The lines that say what the export `name` of `res` is now, in the worktree `wt`, for `file`, which takes it
+    /// from another file that handed it on and has it from elsewhere now. None: it takes it from `res`, or it is
+    /// nowhere.
+    pub fn from_elsewhere(&self, res: &str, file: &FileInfo, name: &str, wt: &str) -> Option<Vec<String>> {
+        let repo = repo_of(res);
+        let offered = self.offered(res, [name.to_string()].into());
+        let mut out = Vec::new();
+        for (p, names) in &file.uses {
+            if !offered.get(&file_res(repo, p)).is_some_and(|there| names.iter().any(|n| there.contains(n))) {
+                continue;
+            }
+            let from = self.sources(repo, p, [name.to_string()].into(), Some(wt));
+            let mut lines = from.iter().filter(|(f, _)| *f != path_of(res)).filter_map(|(f, names)| Some((self.get(&file_res(repo, f), wt)?, names))).flat_map(|(f, names)| f.exports.iter().filter(move |l| exported_name(l) == Some(name) && names.contains(name))).peekable();
+            if p == path_of(res) || lines.peek().is_none() {
+                return None;
+            }
+            out.extend(lines.cloned());
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// `takes` for a change of `res` in the worktree `wt`, of which `STAR` may be a name: what came with an
+    /// `export * from` that is gone.
+    pub fn takes_in(&self, res: &str, file: &FileInfo, name: &str, wt: Option<&str>) -> Option<bool> {
+        if name == crate::contracts::STAR { self.misses(res, file, wt?) } else { self.takes(res, file, name) }
+    }
+
+    /// Whether `file` takes a name from `res`, or from a file that hands it on, that nobody offers there any
+    /// more in the worktree `wt`: it came through an `export * from` that is gone. None: it takes any name.
+    fn misses(&self, res: &str, file: &FileInfo, wt: &str) -> Option<bool> {
+        let repo = repo_of(res);
+        let gone = |p: &String, n: &String| {
+            let from = self.sources(repo, p, [n.clone()].into(), Some(wt));
+            from.contains_key(path_of(res)) && !from.iter().any(|(p, names)| self.get(&file_res(repo, p), wt).is_some_and(|f| f.exports.iter().filter_map(|l| exported_name(l)).any(|n| names.contains(n))))
+        };
+        let mut taken = file.uses.iter().flat_map(|(p, names)| names.iter().filter(|n| !n.starts_with(PATCHED)).map(move |n| (p, n)));
+        if taken.clone().any(|(p, n)| n == "*" && p == path_of(res)) {
+            return None;
+        }
+        Some(taken.any(|(p, n)| n != "*" && gone(p, n)))
+    }
+
+    /// The fronts of packages (`__init__.py`, `index.ts`, `mod.rs`) that import `res`: what they offer
+    /// themselves may rest on it.
+    pub fn fronts(&self, res: &str) -> Vec<&String> {
+        let is_front = |f: &&String| f.rsplit('/').next().and_then(|n| n.split('.').next()).is_some_and(|n| ["__init__", "index", "mod", "lib"].contains(&n));
+        self.importers.of(res).filter(|f| *f != res).filter(is_front).collect()
+    }
+
+    /// Whether this version of a file takes the front itself, or something of its own, and not only what is
+    /// had through it: a module of the package, a name it hands on. (Its surface does not say which are its
+    /// own: `__all__` may leave them out.) No link by itself: a front imports most of its package.
+    pub fn takes_front(&self, file: &FileInfo, front: &str) -> bool {
+        let (folder, name) = front.rsplit_once('/').unwrap_or(("", front));
+        let ext = name.split_once('.').map_or("", |x| x.1);
+        let module = |n: &String| [format!("{folder}/{n}.{ext}"), format!("{folder}/{n}/{name}")].iter().any(|f| self.files.contains_key(f));
+        let handed_on = |n: &String| self.any_version(front).any(|f| f.passes.values().any(|p| p.contains_key(n)));
+        file.uses.get(path_of(front)).is_some_and(|names| names.iter().any(|n| n == "*" || !module(n) && !handed_on(n)))
+    }
+
+    /// The files that import it.
+    pub fn importers(&self, res: &str) -> impl Iterator<Item = &String> {
+        self.importers.of(res)
+    }
+
+    /// What `taken` has to know of `res`, once for all the files it is asked of.
+    pub fn offer(&self, res: &str) -> Offer<'_> {
+        let names = self.defines(res);
+        let from = self.offered(res, names.iter().map(|n| n.to_string()).collect());
+        let package = package_of(path_of(res)).map(|p| (p.clone(), self.declared(&file_res(repo_of(res), &p), &BTreeSet::new())));
+        Offer { names, from: from.into_keys().map(|f| path_of(&f).to_string()).collect(), package }
+    }
+
+    /// The names of `res` that this version of a file takes from it, also through a file that hands them
+    /// on. Of one that takes the whole module, those in its text, if that is known.
+    pub fn taken(&self, res: &str, offer: &Offer, file: &FileInfo) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for (p, names) in file.uses.iter().filter(|(p, _)| offer.from.contains(*p)) {
+            let taken = match &offer.package {
+                Some((package, declared)) if package == p => Some(lead(declared, names.clone(), false)),
+                _ => self.sources(repo_of(res), p, names.clone(), None).remove(path_of(res)),
+            };
+            if let Some(taken) = taken {
+                let all = taken.contains("*") && !file.names.is_empty();
+                out.extend(offer.names.iter().filter(|n| taken.contains(**n) || all && file.has(n)).map(|n| n.to_string()));
+            }
+        }
+        out
     }
 
     /// What `res` depends on (union over worktrees).

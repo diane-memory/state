@@ -9,12 +9,12 @@ use crate::claims;
 use crate::engine::Engine;
 use crate::history;
 use crate::hooks;
-use crate::index::Dependent;
+use crate::index::{file_res, Dependent};
 use crate::knowledge;
 use crate::model::*;
-use crate::params::{a_word, about, list, names_only, one_of, ps, req, res_list, resolve_res, R};
+use crate::params::{a_word, about, from_here, list, names_only, one_of, projects_at_work, projects_with, ps, req, res_known, res_list, res_names, resolve_res, whole, R};
 use crate::reactor::is_operator;
-use crate::replies::{arr, str};
+use crate::replies::{arr, first, str};
 use crate::view;
 use crate::words::{line, quote, quote_to, MESSAGE};
 use serde_json::{json, Value};
@@ -31,19 +31,159 @@ const DURABLE: &[&str] = &[
 
 /// On an edge these are decided by the cloud (claims, tasks, interventions, shared knowledge);
 /// everything else is answered from the local replica, and hook facts flow through the outbox.
-const FORWARD: &[&str] = &[
+pub const FORWARD: &[&str] = &[
     "intent.set", "claim.acquire", "claim.release", "task.create", "task.claim", "task.update", "decision.record", "decision.status", "memory.remember", "memory.status",
     "edge.add", "edge.remove", "conflict.resolve", "conflict.open", "note.send", "state.report", "agent.control", "agent.wake", "attention.snooze", "lock.freeze",
 ];
 
+/// On an edge the cloud is asked these: its log goes back to the start, and it has the code of every
+/// machine. An edge has what came since it took its copy of the state, and the files on its own disk.
+/// (The dashboard's timelines, asked for at every change, are answered here: `Engine::history_before`
+/// fetches what is missing once.)
+const ASK: &[&str] = &["state.changes", "events.search", "digest", "state.value", "deps.of", "view.file"];
+
+/// The answer of the cloud or, when that is silent, what is known here, which then says so.
+fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value) -> R {
+    let mut q = if p.is_object() { p.clone() } else { json!({}) };
+    // (a call that goes on names its caller as `agent`, where these two may have whom it is about)
+    if matches!(method, "digest" | "events.search") && p.get("about").is_none() {
+        q["about"] = p["agent"].clone();
+    }
+    for k in ["resource", "about"] {
+        if let Some(r) = ps(p, k) {
+            q[k] = json!(in_full(engine, r));
+        }
+    }
+    let human = ps(p, "kind").is_some_and(is_operator);
+    if human && method != "state.changes" {
+        // (these say the same to everybody, and a machine that joined with an agent's token may not
+        // speak for its human)
+        if let Some(r) = ps(p, "resource") {
+            q["resource"] = json!(res_known(engine, "human", ps(p, "cwd").unwrap_or(""), vec![r.trim().to_string()])[0]);
+        }
+        ["kind", "by"].iter().for_each(|k| drop(q.as_object_mut().and_then(|o| o.remove(*k))));
+    }
+    let of_a_caller = method == "state.changes" || !human && (matches!(method, "deps.of" | "view.file" | "state.overview") || q["about"] == "");
+    let said = if of_a_caller {
+        addressed(engine, f, method, &q).and_then(|q| f.ask(method, q))
+    } else {
+        ["cwd", "process", "ancestors", "tool_use"].iter().for_each(|k| drop(q.as_object_mut().and_then(|o| o.remove(*k))));
+        f.ask(method, q)
+    };
+    let why = match said {
+        Ok(mut out) => {
+            // (what State itself says to the agents, it says to those here)
+            if method == "state.value" {
+                out["cost"]["context_share_pct"] = json!(crate::digest::context_share(engine));
+            }
+            return Ok(out);
+        }
+        Err(e) => e,
+    };
+    // (nor may it ask what is news to them: that is told from the log, which it may read)
+    if method == "state.changes" && !crate::edge::silent(&why) {
+        engine.history_before(u64::MAX / 2, engine.version().saturating_sub(p["since"].as_u64().unwrap_or(0)) as usize);
+    }
+    let mut out = engine.with_staged_callers(|| call_inner(engine, method, p))?;
+    if crate::edge::silent(&why) {
+        let less = "The team's State server does not answer now, so this is only what this machine knows: its own files, and what happened since it last took a copy of the team's state.";
+        match out["text"].as_str() {
+            Some(t) => out["text"] = json!(format!("{t}\n({less})")),
+            None if out.is_object() => out["only_here"] = json!(less),
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
+/// A file named by its path in full, as a resource id; any other name as it is.
+fn in_full(engine: &Engine, r: &str) -> String {
+    if !r.starts_with('/') {
+        return r.to_string();
+    }
+    // (as every name in a list is: `params::list`)
+    let r = r.trim_end();
+    // (one that is in no repository here comes back with all of it after a name that is a guess)
+    res_names(engine, "", "", &[r.to_string()]).pop().filter(|id| !id.ends_with(r)).unwrap_or_else(|| r.to_string())
+}
+
+/// One file or id a call asks about, as a resource id.
+fn the_one(engine: &Engine, agent: &str, r: &str) -> String {
+    resolve_res(engine, agent, &in_full(engine, r))
+}
+
 fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) -> R {
+    f.decide(method, addressed(engine, f, method, p)?)
+}
+
+/// What an agent was shown, and that it was told it works alone, is remembered where its hooks run:
+/// they know when its context starts anew, and tell it when others come. So the part of the cloud's
+/// answer that rests on it is made here.
+fn said_here(engine: &Engine, p: &Value, out: &mut Value) {
+    if out["about"].is_null() && out["alone"] != true {
+        return;
+    }
+    let Ok(me) = caller(engine, p) else { return };
+    if out["alone"] == true {
+        crate::company::says_alone(engine, &me);
+    }
+    // (what was decided a moment ago is not in the copy here yet)
+    let about = out["about"].take();
+    let newer = about.as_array().into_iter().flatten().filter_map(|l| l.as_str()).filter(|l| {
+        let id = l.split(' ').nth(1).unwrap_or("").trim_end_matches(':');
+        let new = (l.starts_with("decision ") || l.starts_with("note ")) && engine.read(|s| !s.decisions.contains_key(id) && !s.memories.contains_key(id));
+        if new {
+            knowledge::shown(engine, &me, id);
+        }
+        new
+    });
+    let mut about: Vec<String> = newer.map(str::to_string).collect();
+    // (a task names its files in the answer)
+    let files = if p["resources"].is_null() { list(out, "resources") } else { res_list(engine, &me, p, "resources") };
+    about.extend(about_it(engine, &me, &files, ps(p, "text").unwrap_or("")));
+    out["about"] = json!(about);
+}
+
+/// What an agent that says where it works has to know of that.
+fn about_it(engine: &Engine, agent: &str, resources: &[String], text: &str) -> Vec<String> {
+    let mut about = knowledge::about(engine, agent, resources);
+    about.extend(engine.read(|s| crate::broken::also_on_it(s, agent, text)));
+    about
+}
+
+/// A call of an agent here as the cloud can read it.
+fn addressed(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) -> R {
     let mut q = if p.is_object() { p.clone() } else { json!({}) };
     if let Some(cwd) = ps(p, "cwd") {
         q["cwd"] = json!(engine.ns(cwd));
     }
+    // a path in full means something on this machine only
+    for k in ["from", "to"].into_iter().filter(|_| method.starts_with("edge.")) {
+        if let Some(r) = ps(p, k) {
+            q[k] = json!(in_full(engine, r));
+        }
+    }
     let kind = ps(p, "kind").unwrap_or("agent");
     if kind != "human" && kind != "supervisor" && ps(p, "agent").is_none() && ps(p, "by").is_none() {
         q["agent"] = json!(caller(engine, p)?);
+    }
+    // so do its folders: what a path names is found out here, and the cloud gets its id. (Not what it
+    // may name: of a path from outside every project the cloud says whose it is, or refuses to guess)
+    let me = ps(p, "as").and_then(|a| resolve_agents(engine, a).into_iter().next()).or_else(|| caller(engine, p).ok()).unwrap_or_default();
+    // (which project the human stands in, and where a path leads, only this machine can see)
+    let cwd = ps(p, "cwd").unwrap_or("");
+    let the_humans = matches!(method, "lock.freeze" | "claim.release") && ps(&q, "agent").is_none_or(is_operator) && ps(p, "as").is_none();
+    for k in ["resources", "anchors", "scope"].into_iter().filter(|k| !p[*k].is_null()) {
+        let names = list(p, k);
+        q[k] = json!(if the_humans && k == "resources" {
+            names.into_iter().map(|r| whole(engine, "human", cwd, from_here(engine, cwd, &r).unwrap_or(r))).collect()
+        } else {
+            res_known(engine, &me, cwd, names)
+        });
+    }
+    // whose locks an agent may give back depends on the machine it calls from (`claims::release`)
+    if method == "claim.release" && ps(p, "cwd").is_none() {
+        q["cwd"] = json!(engine.ns("/"));
     }
     // process numbers and steps mean something on this machine only
     if let Some(o) = q.as_object_mut() {
@@ -53,11 +193,11 @@ fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) 
     }
     // an agent the cloud has not heard of yet: its registration goes first
     if let Some(a) = ps(&q, "agent") {
-        if !engine.read(|s| s.agents.get(a).is_some_and(|x| x.status != "ended")) {
+        if !engine.read(|s| s.session_open(a)) {
             f.settle(Duration::from_secs(2));
         }
     }
-    f.decide(method, q)
+    Ok(q)
 }
 
 pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
@@ -71,7 +211,25 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         let f = engine.follower.lock().unwrap().clone();
         if let Some(f) = f {
             // the cloud decides
-            return forward(engine, &f, method, p);
+            let held = engine.read(|s| s.tasks.get(ps(p, "id")?)?.left_by.clone());
+            let mut out = forward(engine, &f, method, p)?;
+            let me = || caller(engine, p).unwrap_or_default();
+            if out["granted"] == true {
+                let me = me();
+                claims::no_such(engine, &me, p, &res_list(engine, &me, p, "resources"), &mut out);
+            }
+            // and has no copy to look into for what an earlier holder left
+            if method == "task.claim" && out["claimed"] == true {
+                backlog::not_arrived(engine, &me(), ps(p, "id").unwrap_or_default(), held.as_deref(), &mut out);
+            }
+            said_here(engine, p, &mut out);
+            return Ok(out);
+        }
+    }
+    if ASK.contains(&method) || method == "state.overview" && ps(p, "about").is_some_and(|a| !a.trim().is_empty()) {
+        let f = engine.follower.lock().unwrap().clone();
+        if let Some(f) = f {
+            return ask(engine, &f, method, p);
         }
     }
     // the same call again (its first answer never arrived, or is still being worked on): the first
@@ -114,7 +272,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "digest" => digest(engine, p),
         "feed.take" => feed(engine, p),
         "view.agent" => agent_page(engine, p),
-        "view.file" => Ok(view::file_view(engine, &resolve_res(engine, &caller(engine, p).unwrap_or_default(), req(p, "resource")?))),
+        "view.file" => Ok(view::file_view(engine, &the_one(engine, &caller(engine, p).unwrap_or_default(), req(p, "resource")?))),
         "events" => history::events(engine, p),
         "events.search" => history::search(engine, p),
         "traces" => traces(engine, p),
@@ -175,7 +333,8 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             };
             if engine.remote {
                 // the agent's machine does the waking: its edge picks this up from the log
-                let text = ps(p, "text").unwrap_or("Continue where you left off.").to_string();
+                let (agent, text) = engine.read(|s| crate::wake::aim(s, &target, ps(p, "text").unwrap_or("Continue where you left off.")))?;
+                let target = agent.id;
                 engine.commit(by.as_str(), None, vec![Body::WakeRequested(crate::wakes::Request { agent: target.clone(), by: by.clone(), text })])?;
                 return Ok(json!({"ok": true, "text": asked_to_wake(engine, &target)}));
             }
@@ -250,8 +409,8 @@ fn intend(engine: &Engine, p: &Value) -> R {
     let agent = caller(engine, p)?;
     let text = req(p, "text")?.to_string();
     let resources = res_list(engine, &agent, p, "resources");
-    let mut about = knowledge::about(engine, &agent, &resources);
-    about.extend(engine.read(|s| crate::broken::also_on_it(s, &agent, &text)));
+    crate::sessions::works_on(engine, &agent, &list(p, "resources"), &resources);
+    let about = about_it(engine, &agent, &resources, &text);
     engine.commit(&agent, None, vec![Body::Intention { agent: agent.clone(), text, resources: resources.clone(), source: "declared".into(), plan: vec![] }])?;
     let alone = crate::company::says_alone(engine, &agent);
     Ok(json!({"ok": true, "notes": pending_text(engine, &agent), "about": about, "alone": alone}))
@@ -261,7 +420,7 @@ fn intend(engine: &Engine, p: &Value) -> R {
 /// (state_link).
 fn deps(engine: &Engine, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
-    let res = resolve_res(engine, &agent, req(p, "resource")?);
+    let res = the_one(engine, &agent, req(p, "resource")?);
     let (mut uses, mut used) = (Vec::new(), Vec::new());
     engine.read(|s| {
         for e in &s.edges {
@@ -292,11 +451,31 @@ fn ack(engine: &Engine, p: &Value) -> R {
 fn close_problem(engine: &Engine, p: &Value) -> R {
     let agent = caller(engine, p)?;
     let id = req(p, "id")?.to_string();
+    if let Some(seq) = id.strip_prefix('q').and_then(|n| n.parse::<Seq>().ok()) {
+        return heard(engine, &agent, seq);
+    }
     let open = engine.read(|s| s.conflicts.get(&id).map(|c| c.status == "open")).ok_or(format!("no conflict {id}"))?;
     if !open {
         return Ok(json!({"ok": true, "already": true}));
     }
     engine.commit(&agent, None, vec![Body::ConflictResolved { id, by: agent.clone(), note: ps(p, "note").unwrap_or("").to_string() }])?;
+    Ok(json!({"ok": true}))
+}
+
+/// The human is done with what an agent wrote to them, up to this message. (Who has read a report has
+/// answered no question.)
+fn heard(engine: &Engine, by: &str, message: Seq) -> R {
+    if !by.starts_with("human") {
+        return Err("it was written to the human, and only they say that it is settled".into());
+    }
+    let ids: Vec<String> = engine.read(|s| {
+        let Some(this) = s.questions.get(&message) else { return vec![] };
+        s.questions.range(..=message).filter(|(_, q)| q.agent == this.agent && (q.report || !this.report)).map(|(seq, _)| format!("q{seq}")).collect()
+    });
+    if ids.is_empty() {
+        return Ok(json!({"ok": true, "already": true}));
+    }
+    engine.commit(by, None, vec![Body::Acked { agent: by.to_string(), ids }])?;
     Ok(json!({"ok": true}))
 }
 
@@ -353,14 +532,41 @@ fn tell(engine: &Engine, p: &Value) -> R {
         [None] => "every active agent".to_string(),
         [Some(one)] => match s.agents.get(one).filter(|a| a.status == "ended") {
             // who takes over does not read another's messages
-            Some(a) => format!("{}, whose session ended {} min ago: it reads this only if it is resumed. What whoever continues must know belongs in a note on the task (state_task action=update) or in state_remember", s.agent_label(one), (now_ms() - a.last_seen).max(0) / 60_000),
+            Some(a) => format!("{}, whose session ended {} min ago: it reads this only if it is resumed.{} What whoever continues must know belongs in a note on the task (state_task action=update) or in state_remember", s.agent_label(one), (now_ms() - a.last_seen).max(0) / 60_000, free_now(s, one)),
             None => s.agent_label(one),
         },
         several => format!("{} agents: {}", several.len(), several.iter().flatten().map(|a| s.agent_label(a)).collect::<Vec<_>>().join(", ")),
     });
-    let bodies = to.into_iter().map(|to| Body::Note { from: from.clone(), to, text: text.clone() }).collect();
+    // one agent, asked by another: the sender may have nothing to do until it answers
+    let answers = !is_operator(&actor) && matches!(&to[..], [Some(one)] if !is_operator(one) && engine.read(|s| s.session_open(one)));
+    // only the sender knows whether it needs an answer, and what is not said to be a report is a
+    // question. (So is what asks something, whatever it is called: a question must not be missed)
+    let to_human = to.first().is_some_and(|t| t.as_deref() == Some("human")) && !is_operator(&actor);
+    let asks = text.contains(['?', '？', '؟']);
+    let report = to_human && p["report"] == true && !asks;
+    let bodies = to.into_iter().map(|to| Body::Note { from: from.clone(), to, text: text.clone(), report }).collect();
     engine.commit(&actor, None, bodies)?;
-    Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.")}))
+    if to_human {
+        return Ok(json!({"ok": true, "text": match (report, p["report"] == true) {
+            (true, _) => "Sent to the human, as a report: they read it when they look.",
+            (_, true) => "Sent to the human. It asks them something, so it waits for their answer and not among the reports.",
+            _ => "Sent to the human: it waits for their answer. (What needs none is sent with report=true.)",
+        }}));
+    }
+    let wait = if answers { " If you can only wait for its answer or its push: state_sync with wait_s=300 returns when it is there (a sleep does not)." } else { "" };
+    Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.{wait}")}))
+}
+
+/// What an agent that is gone changed last and nobody at work is on: who waits for it to change that
+/// again would wait in vain.
+fn free_now(s: &State, gone: &str) -> String {
+    let now = now_ms();
+    let mut last: Vec<(&String, Ms)> = crate::overlap::changed_since(s, gone, now - crate::engine::OVERLAP_WINDOW).filter(|(r, _)| !crate::groundwork::taken(s, r, now)).collect();
+    if last.is_empty() {
+        return String::new();
+    }
+    last.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
+    format!(" Nobody is on {} now: if it is yours to change, change it yourself.", crate::reactor::few_files(last.into_iter().map(|(r, _)| r)))
 }
 
 /// Whose words a message is shown as, and who the log says sent it. An agent speaks as itself:
@@ -380,7 +586,9 @@ fn speaker(engine: &Engine, p: &Value) -> Result<(String, String), String> {
             return Ok((engine.read(|s| s.agent_label(&me)), me));
         }
     }
-    Ok((format!("the human ({})", who.trim_start_matches("human ")), who))
+    let from = format!("the human ({})", who.trim_start_matches("human "));
+    // (`by` may be a bare name: whose words these are is read off the actor)
+    Ok((from, if is_operator(&who) { who } else { format!("human via {who}") }))
 }
 
 /// Whom a message is for; None: everyone.
@@ -423,7 +631,7 @@ fn attention(engine: &Engine, p: &Value) -> R {
     let all = p["all"] == true;
     let items = if all { crate::attention::all_items(engine) } else { crate::attention::queue(engine) };
     if ps(p, "format") == Some("text") {
-        return Ok(json!({"text": crate::replies::attention(&items, all, &dashboard_url()), "count": items.len()}));
+        return Ok(json!({"text": crate::replies::attention(&items, all, &dashboard_url(engine, p)), "count": items.len()}));
     }
     Ok(json!({"items": items}))
 }
@@ -431,7 +639,7 @@ fn attention(engine: &Engine, p: &Value) -> R {
 fn agent_page(engine: &Engine, p: &Value) -> R {
     let id = one_agent(engine, req(p, "id")?)?;
     let mut page = view::agent_view(engine, &id);
-    page["url"] = json!(format!("{}/#agent/{id}", dashboard_url()));
+    page["url"] = json!(format!("{}/#agent/{id}", dashboard_url(engine, p)));
     Ok(page)
 }
 
@@ -494,32 +702,73 @@ fn freeze(engine: &Arc<Engine>, p: &Value) -> R {
     q["agent"] = json!(by);
     q["mode"] = json!("exclusive");
     q["force"] = json!(true);
-    if let Some(a) = ps(p, "as") {
+    if let Some(me) = ps(p, "as").and_then(|a| resolve_agents(engine, a).into_iter().next()) {
         // resolve paths against an agent's worktree when given
-        let me = resolve_agents(engine, a).into_iter().next().unwrap_or_default();
         q["resources"] = json!(res_list(engine, &me, p, "resources"));
+    } else {
+        let cwd = ps(p, "cwd").unwrap_or("");
+        q["resources"] = json!(list(p, "resources").iter().map(|r| the_humans(engine, cwd, r)).collect::<Result<Vec<_>, _>>()?);
     }
     claims::acquire(engine, &q)
 }
 
+/// What a path means that the human freezes or lets go, who stands in `cwd`.
+pub(crate) fn the_humans(engine: &Engine, cwd: &str, r: &str) -> Result<String, String> {
+    let res = from_here(engine, cwd, r).map_or_else(|| in_its_project(engine, r), Ok)?;
+    Ok(whole(engine, "human", cwd, res))
+}
+
+/// A path to freeze, from somebody who stands in no project: the project that has it. One that
+/// several could mean is asked about: a freeze in the wrong project leaves the right one open.
+fn in_its_project(engine: &Engine, r: &str) -> Result<String, String> {
+    if r.starts_with('/') {
+        return Err(format!("{} is in no project State can see, so nothing was frozen", crate::words::name(r, 200)));
+    }
+    if r.contains(':') {
+        return Ok(r.to_string());
+    }
+    let rel = r.trim_start_matches("./").trim_end_matches('/');
+    let path = rel.trim_end_matches('*');
+    let is_it = |p: &str| if rel.ends_with('*') { p.starts_with(path) } else { p.strip_prefix(path).is_some_and(|x| x.is_empty() || x.starts_with('/')) };
+    let mut could = projects_with(engine, is_it);
+    if could.is_empty() {
+        could = projects_with(engine, |_| true);
+        could.extend(projects_at_work(engine));
+    }
+    match could.iter().collect::<Vec<_>>()[..] {
+        [] => Ok(r.to_string()),
+        [one] => Ok(file_res(one, rel) + if r.ends_with('/') { "/" } else { "" }),
+        ref several => {
+            let names: Vec<String> = several.iter().map(|repo| file_res(repo, rel)).collect();
+            Err(format!("{} could be in several projects, so nothing was frozen: name it as {}", crate::words::name(r, 200), first(&names, 4, " or ")))
+        }
+    }
+}
+
 fn link(engine: &Engine, p: &Value, removed: bool) -> R {
     let agent = caller(engine, p)?;
-    let from = resolve_res(engine, &agent, req(p, "from")?);
+    let from = the_one(engine, &agent, req(p, "from")?);
     let rel = ps(p, "rel").unwrap_or("depends_on");
     // (one that was recorded before links were single words can still be taken out)
     let rel = if removed { rel.to_string() } else { a_word(rel, "rel")? };
-    let to = resolve_res(engine, &agent, req(p, "to")?);
+    let to = the_one(engine, &agent, req(p, "to")?);
     engine.commit(&agent, None, vec![Body::EdgeSet { edge: Edge { from, rel, to, by: agent.clone() }, removed }])?;
     Ok(json!({"ok": true}))
 }
 
 /// A label as it is typed: a folder with a space in its name stands in quotes in it (`words::name`),
 /// and who asks for it may leave them out.
-fn spoken(label: &str) -> String {
+pub(crate) fn spoken(label: &str) -> String {
     label.replace(['"', '\''], "").to_lowercase()
 }
 
-/// Active agents matching an id or a piece of their name ("codex", "shop-ui").
+/// The branch an agent works on, "" when that is not known.
+fn branch(s: &State, a: &crate::model::Agent) -> String {
+    crate::overlap::agent_branch(s, &a.id).unwrap_or_default()
+}
+
+/// Active agents matching an id or a piece of their name ("codex", "shop-ui"), or the branch they work
+/// on: a team that split its work by branches knows each other by these.
 pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
     let q = q.to_lowercase();
     engine.read(|s| {
@@ -528,22 +777,27 @@ pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
         }
         let q = spoken(&q);
         let exact: Vec<String> = s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)) == q).map(|a| a.id.clone()).collect();
-        if !exact.is_empty() {
-            return exact;
-        }
-        s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)).contains(&q)).map(|a| a.id.clone()).collect()
+        let on = |what: &dyn Fn(&str) -> bool| -> Vec<String> { s.active_agents().filter(|a| what(&branch(s, a).to_lowercase())).map(|a| a.id.clone()).collect() };
+        let some = |found: Vec<String>| (!found.is_empty()).then_some(found);
+        let named = || s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)).contains(&q)).map(|a| a.id.clone()).collect();
+        some(exact).or_else(|| some(on(&|b| b == q))).or_else(|| some(named())).unwrap_or_else(|| on(&|b| b.contains(&q)))
     })
 }
 
 /// The agent that a question is about: by id, by the name of one at work, or of one that ended.
 pub(crate) fn one_agent(engine: &Engine, q: &str) -> Result<String, String> {
-    let ended = |s: &State| s.agents.values().filter(|a| a.id == q || spoken(&s.agent_label(&a.id)).contains(&spoken(q))).max_by_key(|a| a.last_seen).map(|a| a.id.clone());
+    let fits = |s: &State, a: &crate::model::Agent| a.id == q || spoken(&s.agent_label(&a.id)).contains(&spoken(q)) || branch(s, a).to_lowercase().contains(&spoken(q));
+    let ended = |s: &State| s.agents.values().filter(|a| fits(s, a)).max_by_key(|a| a.last_seen).map(|a| a.id.clone());
     resolve_agents(engine, q).into_iter().next().or_else(|| engine.read(ended)).ok_or_else(|| format!("no agent matches '{q}'. Working now: {}", working(engine)))
 }
 
 /// The names an agent can be called by, for an answer to a name that fits none.
 fn working(engine: &Engine) -> String {
-    let names: Vec<String> = engine.read(|s| s.active_agents().map(|a| s.agent_label(&a.id)).collect());
+    let with_branch = |s: &State, a: &crate::model::Agent| {
+        let (label, on) = (s.agent_label(&a.id), branch(s, a));
+        if on.is_empty() || label.contains(&on) { label } else { format!("{label} on {}", crate::words::name(&on, 60)) }
+    };
+    let names: Vec<String> = engine.read(|s| s.active_agents().map(|a| with_branch(s, a)).collect());
     if names.is_empty() { "nobody".into() } else { crate::replies::some(&names, 12) }
 }
 
@@ -557,11 +811,20 @@ fn report(engine: &Arc<Engine>, p: &Value) -> R {
     let quiet = ["notified", "worktree_state", "agent_state", "touched"];
     let events = history::events(engine, &json!({"limit": 60})).unwrap_or_default();
     let recent = events.as_array().into_iter().flatten().filter(|e| !quiet.contains(&str(e, "kind"))).take(10).map(|e| str(e, "text").to_string()).collect();
-    Ok(json!({"text": crate::replies::report(&snap, recent, &dashboard_url())}))
+    Ok(json!({"text": crate::replies::report(&snap, recent, &dashboard_url(engine, p))}))
 }
 
-/// Where the dashboard lives, for links in answers to operators.
-pub fn dashboard_url() -> String {
+/// Where the dashboard lives, for links in answers to operators. A server has one for each workspace,
+/// and knows the address it is reached by from the request (`cloud_api.rs`).
+pub fn dashboard_url(engine: &Engine, p: &Value) -> String {
+    let at = ps(p, "dashboard").filter(|_| engine.remote);
+    at.map(str::to_string).unwrap_or_else(own_url)
+}
+
+/// The methods whose answers link to the dashboard.
+pub const LINKS: &[&str] = &["attention", "view.agent", "events.search", "branch.report", "state.report"];
+
+fn own_url() -> String {
     std::env::var("STATE_PUBLIC_URL").unwrap_or_else(|_| format!("http://{}", std::env::var("STATE_ADDR").unwrap_or_else(|_| "127.0.0.1:7777".into())))
 }
 
@@ -590,6 +853,9 @@ pub(crate) fn pending_text(engine: &Engine, agent: &str) -> Vec<String> {
 fn overview(engine: &Arc<Engine>, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
     crate::sessions::alive(engine, &agent);
+    if let Some(about) = ps(p, "about").filter(|a| !a.trim().is_empty()) {
+        return Ok(json!({"text": crate::look::look(engine, &agent, about), "version": engine.durable_seq()}));
+    }
     // reading must not consume anyone's messages
     let text = crate::briefing::briefing_sized(engine, &agent, crate::briefing::OVERVIEW_ROWS, 16_000);
     // the first line tells a new session how to work with State; whoever asks has read it
@@ -607,7 +873,7 @@ fn sync(engine: &Arc<Engine>, p: &Value) -> R {
     let since = p["since"].as_u64();
     // `resources`: news that goes with another answer. An agent with hooks gets what a step on these
     // files brings, the rest comes as its digest; one without hooks has no other step to get it on
-    let hooked = engine.read(|s| s.agents.get(&agent).is_some_and(|a| !a.session.starts_with("mcp")));
+    let hooked = engine.read(|s| s.agents.get(&agent).is_some_and(|a| a.has_hooks()));
     let step = p.get("resources").filter(|_| hooked).map(|_| res_list(engine, &agent, p, "resources"));
     let notes = crate::delivery::deliver_for(engine, &agent, if step.is_some() { 4 } else { 10 }, step.as_deref());
     let mut text: Vec<String> = engine.cut_off().map(|c| format!("[state] {c}")).into_iter().collect();
@@ -618,11 +884,12 @@ fn sync(engine: &Arc<Engine>, p: &Value) -> R {
         text.push(new);
     }
     if let Some(since) = since {
-        let c = history::changes(engine, &json!({"agent": agent, "since": since}))?;
+        let c = call(engine, "state.changes", &json!({"agent": agent, "since": since}))?;
         let lines: Vec<&str> = arr(&c, "changes").iter().filter_map(|l| l.as_str()).collect();
         if !lines.is_empty() {
             text.push(format!("Since v{since}:\n{}", lines.join("\n")));
         }
+        text.extend(ps(&c, "only_here").map(str::to_string));
     }
     if text.is_empty() {
         let alone = crate::company::says_alone(engine, &agent);

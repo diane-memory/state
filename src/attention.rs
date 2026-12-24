@@ -4,7 +4,7 @@ use crate::engine::{bare, short, Engine};
 use crate::model::*;
 use crate::replies::plural;
 use crate::view::display_labels;
-use crate::words::{name, quote, quote_to};
+use crate::words::{name, quote, quote_to, MESSAGE};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -34,14 +34,15 @@ fn awake(s: &State, v: &Value, now: Ms) -> bool {
 /// How many of a repository's leftovers its line carries; `all_items` has every one.
 const LEFTOVERS_MAX: usize = 100;
 
-/// Items nobody has worked on for hours and that are not urgent, folded per repository.
+/// Items nobody has worked on for hours and that are not urgent, folded per repository; and so what
+/// agents only report.
 pub(crate) fn fold_leftovers(items: Vec<Value>) -> Vec<Value> {
-    let (old, mut out): (Vec<Value>, Vec<Value>) = items.into_iter().partition(|v| v["dormant"] == true && v["severity"] == "info" && v["repo"].is_string());
-    let mut by_repo: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let (old, mut out): (Vec<Value>, Vec<Value>) = items.into_iter().partition(|v| v["repo"].is_string() && (v["kind"] == REPORTS || v["dormant"] == true && v["severity"] == "info"));
+    let mut by_repo: BTreeMap<(bool, String), Vec<Value>> = BTreeMap::new();
     for v in old {
-        by_repo.entry(v["repo"].as_str().unwrap_or("").to_string()).or_default().push(v);
+        by_repo.entry((v["kind"] == REPORTS, v["repo"].as_str().unwrap_or("").to_string())).or_default().push(v);
     }
-    for (repo, mut items) in by_repo {
+    for ((reports, repo), mut items) in by_repo {
         if items.len() == 1 {
             out.extend(items);
             continue;
@@ -54,13 +55,15 @@ pub(crate) fn fold_leftovers(items: Vec<Value>) -> Vec<Value> {
         kinds.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         let detail = kinds.iter().map(|(k, n)| format!("{k}: {n}")).collect::<Vec<_>>().join(" · ");
         let since = items.iter().filter_map(|v| v["since"].as_i64()).max().unwrap_or(0);
-        let id = format!("leftovers:{repo}");
-        let count = items.len();
+        let (count, name) = (items.len(), repo.split('~').next().unwrap_or(&repo).to_string());
+        let (id, kind, title, detail) = match reports {
+            true => (format!("reports:{repo}"), REPORTS, format!("Reports to you from {count} agents in {name}"), String::new()),
+            false => (format!("leftovers:{repo}"), "Left over", format!("{count} things left in {name} by work that stopped"), detail),
+        };
         // the newest: what is oldest is least likely to be anybody's any more
         items.sort_by_key(|v| std::cmp::Reverse(v["since"].as_i64()));
         items.truncate(LEFTOVERS_MAX);
-        out.push(json!({"id": id, "kind": "Left over", "severity": "info", "dormant": true, "repo": repo,
-            "title": format!("{count} things left in {} by work that stopped", repo.split('~').next().unwrap_or(&repo)), "detail": detail,
+        out.push(json!({"id": id, "kind": kind, "severity": "info", "dormant": true, "repo": repo, "title": title, "detail": detail,
             "agents": [], "resources": [], "since": since, "items": items,
             "actions": [act("Later", "attention.snooze", json!({"id": id, "hours": 4}))]}));
     }
@@ -86,6 +89,8 @@ pub fn items_in(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -
     // (one that is only to know, as a file that copies of one branch change, asks nothing of anybody)
     let mut out: Vec<Item> = s.conflicts.values().filter(|c| c.status == "open" && c.severity != "info").map(|c| desk.problem(c)).collect();
     for a in s.agents.values() {
+        out.extend(desk.asks(a));
+        out.extend(desk.reports(a));
         out.extend(desk.paused(a));
         out.extend(desk.unread(a));
         if a.status != "active" {
@@ -122,6 +127,8 @@ struct Desk<'a> {
     latest_in: HashMap<&'a str, &'a Agent>,
     /// worktree -> who worked there in the last minutes
     busy_in: HashMap<&'a str, Vec<&'a str>>,
+    /// agent -> what it wrote to the human that waits, the oldest first
+    wrote: HashMap<&'a str, Vec<(Seq, &'a Question)>>,
     /// agent -> how many of its tool calls failed lately, and how the last one did
     errors: HashMap<String, (usize, String)>,
 }
@@ -150,7 +157,11 @@ impl<'a> Desk<'a> {
         for t in engine.live.lock().unwrap().traces.iter().filter(|t| t.status == "error" && now - t.ts < 15 * 60_000) {
             errors.entry(t.agent.clone()).or_insert((0, t.detail.clone())).0 += 1;
         }
-        Desk { engine, s, labels, now, holds, latest_in, busy_in, errors }
+        let mut wrote: HashMap<&str, Vec<(Seq, &Question)>> = HashMap::new();
+        for (seq, q) in &s.questions {
+            wrote.entry(&q.agent).or_default().push((*seq, q));
+        }
+        Desk { engine, s, labels, now, holds, latest_in, busy_in, wrote, errors }
     }
 
     fn label(&self, agent: &str) -> String {
@@ -159,6 +170,12 @@ impl<'a> Desk<'a> {
 
     fn message(&self, agent: &str) -> Value {
         act(&format!("Message {}", self.label(agent)), "note.send", json!({"to": agent, "text": ""}))
+    }
+
+    /// To start the agent's CLI again, if `wake.rs` knows how; not a subagent whose session works.
+    fn wake(&self, label: &str, a: &Agent, text: &str) -> Option<Value> {
+        let session = self.s.lead_of(a).unwrap_or(a);
+        (session.status != "active" && matches!(a.kind.as_str(), "claude" | "codex")).then(|| act(label, "agent.wake", json!({"id": a.id, "text": text})))
     }
 
     fn problem(&self, c: &Conflict) -> Item {
@@ -180,11 +197,17 @@ impl<'a> Desk<'a> {
         let mut actions = vec![act("Mark as handled", "conflict.resolve", json!({"id": c.id, "note": ""}))];
         let (detail, looks) = self.branches(c).unwrap_or_else(|| (c.detail.clone(), vec![]));
         actions.extend(looks);
-        for a in &c.agents {
-            match self.s.agents.get(a) {
-                Some(x) if x.status == "active" => actions.push(self.message(a)),
-                Some(x) if x.status != "ended" || matches!(x.kind.as_str(), "claude" | "codex") => actions.push(wake_act(&format!("Wake {} to fix it", self.label(a)), a, &format!("There is a problem that involves your work: {}. {} Look at it, fix your side if needed, and say what you did.", c.title, c.detail))),
-                _ => {}
+        let mut reached = BTreeSet::new();
+        for a in c.agents.iter().filter_map(|a| self.s.agents.get(a)) {
+            // (a subagent that is done is reached through its session)
+            let a = if a.status == "active" { a } else { self.s.lead_of(a).unwrap_or(a) };
+            if !reached.insert(&a.id) {
+                continue;
+            }
+            if a.status == "active" {
+                actions.push(self.message(&a.id));
+            } else {
+                actions.extend(self.wake(&format!("Wake {} to fix it", self.label(&a.id)), a, &format!("There is a problem that involves your work: {}. {} Look at it, fix your side if needed, and say what you did.", c.title, c.detail)));
             }
         }
         let resources: Vec<String> = c.resources.iter().map(|r| bare(r)).collect();
@@ -221,6 +244,42 @@ impl<'a> Desk<'a> {
         Some(Item { rank: 1, since: p.ts, v: json!({"id": format!("paused:{}", a.id), "kind": PAUSED, "severity": "warn", "title": format!("{} is paused", self.label(&a.id)), "detail": p.reason, "agents": [a.id], "resources": [], "since": p.ts, "actions": [act("Resume", "agent.control", json!({"id": a.id, "paused": false, "reason": ""}))]}) })
     }
 
+    /// What an agent wrote to the human and they have not answered: a question only they can answer
+    /// waits also when the agent stopped to wait for them.
+    fn asks(&self, a: &Agent) -> Option<Item> {
+        let texts: Vec<_> = self.wrote.get(a.id.as_str())?.iter().filter(|(_, q)| !q.report).collect();
+        let (last, q) = texts.last()?;
+        let who = self.label(&a.id);
+        let title = match texts.len() {
+            1 => format!("{who} writes to you: {}", quote_to(&q.text, 160)),
+            n => format!("{who} wrote to you {}{n} times, last: {}", if n < MAX_QUESTIONS { "" } else { "at least " }, quote_to(&q.text, 160)),
+        };
+        // the last one is there whole, here or in the title: nobody can answer half a question
+        let last_whole = Some(quote_to(&q.text, MESSAGE)).filter(|_| q.text.chars().count() > 160);
+        let earlier = texts.iter().rev().skip(1).take(4).map(|(_, q)| quote_to(&q.text, 300));
+        let more = Some(texts.len()).filter(|n| *n > 5).map(|n| format!("and {} before that, under Activity", n - 5));
+        let detail = last_whole.into_iter().chain(earlier).chain(more).collect::<Vec<_>>().join(" · ");
+        let mut actions = Vec::new();
+        if a.status != "ended" {
+            actions.push(act("Answer", "note.send", json!({"to": a.id, "text": ""})));
+        }
+        if a.status != "active" {
+            actions.extend(self.wake("Wake it with your answer", a, &format!("You wrote to your human: {}. Their answer: ", quote_to(&q.text, 300))));
+        }
+        actions.push(act("Mark as handled", "conflict.resolve", json!({"id": format!("q{last}"), "note": "read"})));
+        Some(Item { rank: 1, since: texts[0].1.ts, v: json!({"id": format!("asks:q{last}"), "kind": TO_YOU, "severity": "warn", "title": title, "detail": detail, "agents": [a.id], "resources": [], "since": texts[0].1.ts, "actions": actions}) })
+    }
+
+    /// What an agent said that it did or found, and asks nothing about: to read when the human looks.
+    fn reports(&self, a: &Agent) -> Option<Item> {
+        let texts: Vec<_> = self.wrote.get(a.id.as_str())?.iter().filter(|(_, q)| q.report).collect();
+        let (last, q) = texts.last()?;
+        let earlier = Some(texts.len() - 1).filter(|n| *n > 0).map(|n| format!(" ({n} before that, under Activity)")).unwrap_or_default();
+        let detail = Some(quote_to(&q.text, MESSAGE)).filter(|_| q.text.chars().count() > 160).unwrap_or_default();
+        let actions = vec![act("Mark as read", "conflict.resolve", json!({"id": format!("q{last}"), "note": "read"}))];
+        Some(Item { rank: 3, since: q.ts, v: json!({"id": format!("report:q{last}"), "kind": REPORTS, "severity": "info", "title": format!("{}: {}{earlier}", self.label(&a.id), quote_to(&q.text, 160)), "detail": detail, "agents": [a.id], "resources": [], "since": q.ts, "actions": actions}) })
+    }
+
     fn unread(&self, a: &Agent) -> Option<Item> {
         if a.status == "ended" {
             return None;
@@ -237,7 +296,7 @@ impl<'a> Desk<'a> {
         } else {
             format!("Latest: {latest}")
         };
-        let actions = if quiet { vec![wake_act("Wake it to read them", &a.id, "You have unread messages in the shared workspace. Call state_sync, act on them, then report.")] } else { vec![] };
+        let actions = if quiet { Vec::from_iter(self.wake("Wake it to read them", a, "You have unread messages in the shared workspace. Call state_sync, act on them, then report.")) } else { vec![] };
         Some(Item { rank: if urgent { 1 } else { 2 }, since, v: json!({"id": format!("waiting:{}", a.id), "kind": "Message not read", "severity": if quiet && !urgent { "info" } else { "warn" },
             "title": format!("{} has {}", self.label(&a.id), plural(waiting.len(), "unread message")), "detail": detail, "agents": [a.id], "resources": [], "since": since, "actions": actions}) })
     }
@@ -250,19 +309,23 @@ impl<'a> Desk<'a> {
         let files: Vec<String> = locks.iter().map(|c| short(&c.resource)).collect();
         let resources: Vec<String> = locks.iter().map(|c| bare(&c.resource)).collect();
         let ids: Vec<&String> = locks.iter().map(|c| &c.id).collect();
+        let mut actions = vec![act("Unlock", "claim.release", json!({"ids": ids, "by": "human", "reason": "agent went quiet"}))];
+        actions.extend(self.wake("Wake it to finish", a, "You still hold locks in the shared workspace. Finish what you locked them for, or release them with state_release, then report."));
         Some(Item { rank: 1, since: a.last_seen, v: json!({"id": format!("locks:{}", a.id), "kind": LOCK_LEFT, "severity": "warn",
             "title": format!("{} {} but still locks {}", self.label(&a.id), stopped(a), files.join(", ")),
             "detail": "Other agents cannot safely change these files.", "agents": [a.id], "resources": resources, "since": a.last_seen,
-            "actions": [act("Unlock", "claim.release", json!({"ids": ids, "by": "human", "reason": "agent went quiet"})), wake_act("Wake it to finish", &a.id, "You still hold locks in the shared workspace. Finish what you locked them for, or release them with state_release, then report.")]}) })
+            "actions": actions}) })
     }
 
     fn tasks_left<'d>(&'d self, a: &'d Agent) -> impl Iterator<Item = Item> + 'd {
         self.holds.get(a.id.as_str()).into_iter().flatten().map(move |t| {
             let title = quote(&t.title);
+            let mut actions = vec![act("Put task back", "task.update", json!({"id": t.id, "status": "open"}))];
+            actions.extend(self.wake("Wake it to finish", a, &format!("You took the task {title} and stopped. Finish it and mark it done (state_task update), or put it back if you cannot.")));
             Item { rank: 2, since: a.last_seen, v: json!({"id": format!("task:{}", t.id), "kind": "Task held by a quiet agent", "severity": "info",
                 "title": format!("{} took {title} and {}", self.label(&a.id), stopped(a)),
                 "detail": "Put it back so another agent can pick it up.", "agents": [a.id], "resources": [], "since": a.last_seen,
-                "actions": [act("Put task back", "task.update", json!({"id": t.id, "status": "open"})), wake_act("Wake it to finish", &a.id, &format!("You took the task {title} and stopped. Finish it and mark it done (state_task update), or put it back if you cannot."))]}) }
+                "actions": actions}) }
         })
     }
 
@@ -282,10 +345,12 @@ impl<'a> Desk<'a> {
         let said = woke.filter(|r| !r.report.is_empty()).map(|r| format!(" Last time it was woken it said: {}", quote_to(&r.report, 240))).unwrap_or_default();
         let files: Vec<String> = w.dirty.iter().take(5).map(|d| name(&d.path, 200)).collect();
         let branch = name(&w.branch, 100);
+        let mut actions = Vec::from_iter(self.wake("Wake it to commit", a, &format!("You stopped with uncommitted changes on {branch}. Review them, commit with a clear message (or explain why not), then report what is left.")));
+        actions.push(open_act("See changes", "diff", &w.path));
         Some(Item { rank: 2, since: a.last_seen, v: json!({"id": format!("dirty:{}", a.id), "kind": "Uncommitted work", "severity": "info",
             "title": format!("{} stopped with {} on {branch}", self.label(&a.id), plural(w.dirty.len() + w.more as usize, "uncommitted file")),
             "detail": format!("{}. Commit it, or look at it first.{said}", files.join(", ")), "agents": [a.id], "resources": [], "since": a.last_seen,
-            "actions": [wake_act("Wake it to commit", &a.id, &format!("You stopped with uncommitted changes on {branch}. Review them, commit with a clear message (or explain why not), then report what is left.")), open_act("See changes", "diff", &w.path)]}) })
+            "actions": actions}) })
     }
 
     fn failing(&self, a: &Agent) -> Option<Item> {
@@ -312,7 +377,7 @@ impl<'a> Desk<'a> {
         v["repo"] = json!(repo);
         if dormant {
             v["dormant"] = json!(true);
-            if item.rank < 2 && v["kind"] != PAUSED && v["kind"] != LOCK_LEFT {
+            if item.rank < 2 && ![PAUSED, LOCK_LEFT, TO_YOU].iter().any(|k| v["kind"] == *k) {
                 item.rank = 2;
                 v["severity"] = json!("info");
             }
@@ -322,6 +387,8 @@ impl<'a> Desk<'a> {
 
 /// Kinds that stay urgent however long their agent has been silent.
 const PAUSED: &str = "Paused";
+pub const TO_YOU: &str = "Message to you";
+const REPORTS: &str = "Reports to you";
 const LOCK_LEFT: &str = "Lock held by a quiet agent";
 
 fn stopped(a: &Agent) -> &'static str {
@@ -341,10 +408,6 @@ fn blocked_task(s: &State, t: &Task) -> Item {
     let detail = if waits.is_empty() { crate::backlog::last_note(s, t).trim_start_matches(" — ").to_string() } else { format!("Waits for {}", waits.join(", ")) };
     Item { rank: 2, since: t.updated, v: json!({"id": format!("blocked:{}", t.id), "kind": "Blocked task", "severity": "info", "title": quote(&t.title), "detail": detail, "agents": [], "resources": [], "since": t.updated,
         "actions": [act("Unblock", "task.update", json!({"id": t.id, "status": "open"})), act("Cancel", "task.update", json!({"id": t.id, "status": "cancelled"}))]}) }
-}
-
-fn wake_act(label: &str, agent: &str, text: &str) -> Value {
-    act(label, "agent.wake", json!({"id": agent, "text": text}))
 }
 
 fn open_act(label: &str, page: &str, arg: &str) -> Value {

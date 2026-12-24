@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An author who comes back to a file after this long starts another change.
-pub const CHANGE_WINDOW: i64 = 2 * 3600_000;
+const CHANGE_WINDOW: i64 = 2 * 3600_000;
 /// How many lines of versions in between a change keeps, next to those of the last edit.
 const MAX_UNDONE: usize = 200;
 

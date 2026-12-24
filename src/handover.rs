@@ -4,6 +4,7 @@
 
 use crate::engine::{short_to, Engine};
 use crate::model::*;
+use crate::replies::first;
 use crate::words::{name, quote_to};
 
 /// A session that ended longer ago says little about what to do next, unless it left work behind.
@@ -37,12 +38,6 @@ pub fn ago(ms: Ms) -> String {
     }
 }
 
-/// `a, b, c and 4 more`
-fn some(list: &[String], n: usize) -> String {
-    let more = if list.len() > n { format!(" and {} more", list.len() - n) } else { String::new() };
-    format!("{}{more}", list[..list.len().min(n)].join(", "))
-}
-
 /// The last session in `me`'s folder that is over, and what it left: its human's words, its plan,
 /// its task, its files not committed. At most about 3 KB, usually a few hundred
 /// bytes. None when there was none lately, or nothing is left of it.
@@ -64,7 +59,7 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
     if let Some(i) = &last.intention {
         let todo: Vec<String> = i.plan.iter().filter(|p| p.status != "completed").map(|p| quote_to(&p.text, 100)).collect();
         if !todo.is_empty() {
-            plan = format!("- its plan: {} of {} steps done, left: {}", i.plan.len() - todo.len(), i.plan.len(), some(&todo, 5));
+            plan = format!("- its plan: {} of {} steps done, left: {}", i.plan.len() - todo.len(), i.plan.len(), first(&todo, 5, ", "));
         }
     }
     for t in st.tasks.values().filter(|t| (t.status == "open" || t.status == "blocked") && t.left_by.as_deref().map(theirs).unwrap_or(false)).take(2) {
@@ -78,7 +73,7 @@ pub fn from_the_last(st: &State, me: &Agent, now: Ms) -> Option<String> {
         let edited = |path: &str| st.touches.get(&crate::index::file_res(&w.repo, path)).map(|t| t.iter().any(|(a, t)| t.last_write > 0 && theirs(a))).unwrap_or(false);
         let files: Vec<String> = w.dirty.iter().filter(|d| !shared || edited(&d.path)).map(|d| name(&d.path, 160)).collect();
         if !files.is_empty() {
-            left.push(format!("- not committed: {}", some(&files, 8)));
+            left.push(format!("- not committed: {}", first(&files, 8, ", ")));
         }
     }
     if left.is_empty() && plan.is_empty() && last.last_seen < now - RECENT {

@@ -2,6 +2,7 @@
 //! FastAPI and Flask, and the HTTP clients.
 
 use super::*;
+use crate::contracts::PATCHED;
 
 /// Keyword argument `name=` of a Python call, as a string, or as a list of strings.
 fn py_kwarg(call: Node, b: &[u8], name: &str) -> Vec<String> {
@@ -21,6 +22,12 @@ fn py_kwarg(call: Node, b: &[u8], name: &str) -> Vec<String> {
 /// `MAX_USERS`: a name Python code writes for a constant others read.
 fn constant(name: &str) -> bool {
     name.chars().any(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Whether a value is one of a class: `Settings()`, `celery.Celery("shop")`.
+fn made(value: Option<Node>, b: &[u8]) -> bool {
+    let called = value.filter(|v| v.kind() == "call").and_then(|v| field(v, "function")).map(|f| text(f, b)).unwrap_or("");
+    called.rsplit('.').next().is_some_and(|c| c.starts_with(char::is_uppercase))
 }
 
 /// What the assignments at the top of a module say of the rest.
@@ -84,13 +91,14 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
             "type_alias_statement" => {
                 f.exports.insert(whole(n, b));
             }
-            // module constants: X: int = 1 with its type, LIMIT = 10 by name
+            // module constants: X: int = 1 with its type, LIMIT = 10 by name, and what else others
+            // import: settings = Settings(), UserId = NewType(…); not every variable of a script
             "expression_statement" => {
                 for a in assignments(n) {
                     let Some(name) = field(a, "left").filter(|l| l.kind() == "identifier").map(|l| text(l, b)).filter(|n| module.public(n) && *n != "__all__") else { continue };
                     match field(a, "type") {
                         Some(t) => f.exports.insert(format!("{name}: {}", whole(t, b))),
-                        None if constant(name) || module.all.is_some() => f.exports.insert(name.to_string()),
+                        None if constant(name) || module.all.is_some() || name.starts_with(char::is_uppercase) || made(field(a, "right"), b) => f.exports.insert(name.to_string()),
                         None => continue,
                     };
                 }
@@ -107,7 +115,14 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
                 members.entry(text(o, b).to_string()).or_default().insert(text(a, b).to_string());
             }
         }
-        "call" => calls.push(n),
+        "call" => {
+            // (a test names what it replaces in a text)
+            if let Some((object, name)) = py_named_in(n, b) {
+                members.entry(object).or_default().insert(name);
+            }
+            f.imports.extend(py_patched(n, b));
+            calls.push(n);
+        }
         _ => {}
     });
     for n in imported {
@@ -118,11 +133,32 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
         let (Some(object), Some(method)) = (field(func, "object"), field(func, "attribute")) else { continue };
         match text(method, b) {
             "include_router" | "register_blueprint" => py_mount(n, b, &module, f),
-            "get" | "post" | "put" | "patch" | "delete" | "head" if is_client(text(object, b)) => f.api_used.extend(arg_string(n, b, 0)),
-            "request" if is_client(text(object, b)) => f.api_used.extend(arg_string(n, b, 1)),
+            m @ ("get" | "post" | "put" | "patch" | "delete" | "head") if is_client(text(object, b)) => f.called(m, arg_string(n, b, 0)),
+            "request" if is_client(text(object, b)) => f.called(&arg_string(n, b, 0).unwrap_or_default(), arg_string(n, b, 1)),
             _ => {}
         }
     }
+}
+
+/// `patch.object(mail, "send")`, `monkeypatch.setattr(mail, "send", …)`: the name is wanted in `mail`
+/// (`contracts::PATCHED`); `getattr(mail, "send")` is as good as `mail.send`.
+fn py_named_in(call: Node, b: &[u8]) -> Option<(String, String)> {
+    field(call, "function").map(|f| text(f, b)).filter(|f| ["patch.object", ".setattr", ".delattr", ".spy"].iter().any(|e| f.ends_with(e)) || *f == "getattr")?;
+    let mark = if text(field(call, "function")?, b) == "getattr" { String::new() } else { PATCHED.to_string() };
+    let object = *named(field(call, "arguments")?).first()?;
+    let name = arg_string(call, b, 1).filter(|_| matches!(object.kind(), "identifier" | "attribute"))?;
+    Some((text(object, b).to_string(), format!("{mark}{name}")))
+}
+
+/// `patch("shop.mail.send")`, `monkeypatch.setattr("shop.mail.send", …)`: wants a `send` in `shop.mail`, and
+/// with `shop.mail.Box.send` a `Box`.
+fn py_patched(call: Node, b: &[u8]) -> Option<Import> {
+    let called = field(call, "function").map(|f| text(f, b))?;
+    let path = arg_string(call, b, 0).filter(|_| called == "patch" || [".patch", ".setattr", ".delattr"].iter().any(|e| called.ends_with(e)))?;
+    let parts: Vec<&str> = path.split('.').collect();
+    let word = |p: &&str| !p.is_empty() && !p.starts_with(|c: char| c.is_ascii_digit()) && p.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let at = parts.iter().position(|p| p.starts_with(char::is_uppercase)).unwrap_or(parts.len() - 1);
+    (at > 0 && parts.iter().all(word)).then(|| Import::of(Module::Py { dots: String::new(), module: parts[..at].join("."), whole: false }, [format!("{PATCHED}{}", parts[at]).as_str()]))
 }
 
 /// `requests`, `httpx`, `self.client`: its `.get("/x")` calls an API.
@@ -168,10 +204,12 @@ fn py_members(m: Node, b: &[u8]) -> Vec<String> {
             let public = !name.starts_with('_') || matches!(name, "__init__" | "__call__");
             public.then(|| format!("{mark}{}", head(m, b))).into_iter().collect()
         }
-        // dataclass / pydantic / TypedDict fields: the shape of a request or record
+        // dataclass / pydantic / TypedDict fields: the shape of a request or record. Without a type, by
+        // name: the fields of Django and SQLAlchemy, the members of an enum
         "expression_statement" => {
             let line = |a: Node| {
-                let (name, ty) = (text(field(a, "left")?, b), field(a, "type")?);
+                let name = text(field(a, "left").filter(|l| l.kind() == "identifier")?, b);
+                let Some(ty) = field(a, "type") else { return (!name.starts_with('_')).then(|| name.to_string()) };
                 let default = if field(a, "right").is_some_and(|v| py_default(v, b)) { " = ..." } else { "" };
                 (!name.starts_with('_')).then(|| format!("{name}: {}{default}", whole(ty, b)))
             };

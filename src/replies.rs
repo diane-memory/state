@@ -56,6 +56,15 @@ pub fn some(items: &[String], max: usize) -> String {
     format!("{} and {} more", items[..max].join(", "), items.len() - max)
 }
 
+/// "a, b, c and 4 more": never more than `max` of them, where `some` shows one more rather than
+/// count one.
+pub fn first<S: std::borrow::Borrow<str>>(items: &[S], max: usize, sep: &str) -> String {
+    if items.len() <= max {
+        return items.join(sep);
+    }
+    format!("{} and {} more", items[..max].join(sep), items.len() - max)
+}
+
 /// The first `max` lines, and a line that counts the rest.
 pub fn rows(lines: Vec<String>, max: usize) -> Vec<String> {
     let n = lines.len();
@@ -142,7 +151,7 @@ fn answer(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
         "state_intend" if v["alone"] == true => "Recorded. No other agent works here now; one that comes will see it.".into(),
         "state_intend" => "Recorded: the others see that you are on this.".into(),
         "state_claim" => claim(args, v),
-        "state_freeze" => format!("Frozen: {}, for {}. To end it sooner: state_release ids={} others=true reason=…", strs(args, "resources").join(", "), minutes((v["expires_in_s"].as_i64().unwrap_or(0) / 60).max(1)), strs(v, "claims").join(",")),
+        "state_freeze" => format!("Frozen: {}, for {}. To end it sooner: state_release ids={} others=true reason=…{}", held(args, v).join(", "), minutes((v["expires_in_s"].as_i64().unwrap_or(0) / 60).max(1)), strs(v, "claims").join(","), no_such(v)),
         "state_release" => release(args, v),
         "state_task" => return task(args, v),
         "state_decide" => {
@@ -190,8 +199,22 @@ fn minutes(m: i64) -> String {
     if m >= 120 { format!("{} hours", m / 60) } else { format!("{m} min") }
 }
 
+/// What a claim or a freeze holds: a folder is all that is in it, however it was written.
+fn held(args: &Value, v: &Value) -> Vec<String> {
+    let held = strs(v, "resources");
+    if held.is_empty() { strs(args, "resources") } else { held }
+}
+
+fn no_such(v: &Value) -> String {
+    let names = strs(v, "no_such");
+    match &names[..] {
+        [] => String::new(),
+        [one, ..] => format!("\nNothing is called {} yet, so it is taken for a file. If you mean a folder, write {}.", names.iter().map(|n| short(n)).collect::<Vec<_>>().join(" or "), short(&format!("{one}/"))),
+    }
+}
+
 fn claim(args: &Value, v: &Value) -> String {
-    let asked = strs(args, "resources");
+    let asked = held(args, v);
     if v["granted"] != true {
         let mut held: Vec<String> = arr(v, "denied").iter().map(|d| {
             let longer = if d["renewed_while_active"] == true { " and longer while it works" } else { "" };
@@ -212,13 +235,15 @@ fn claim(args: &Value, v: &Value) -> String {
     let mut out = Vec::new();
     if !kept.is_empty() || code.is_empty() {
         // an operator's claim is no lease that ends with its work: it runs its time
-        let until = if v["lease"] == false { format!("for {}, or until state_release", minutes(v["expires_in_s"].as_i64().unwrap_or(0) / 60)) } else { "until you finish your task, stop working or call state_release".into() };
+        let until = if v["waited_for"] == true {
+            format!("for {} more: somebody waits for it, so it is not renewed. Call state_release as soon as you can", minutes((v["expires_in_s"].as_i64().unwrap_or(0) / 60).max(1)))
+        } else if v["lease"] == false { format!("for {}, or until state_release", minutes(v["expires_in_s"].as_i64().unwrap_or(0) / 60)) } else { "until you finish your task, stop working or call state_release".into() };
         out.push(format!("Yours: {} ({ids}), {until}.", kept.iter().map(|r| short(r)).collect::<Vec<_>>().join(", ")));
     }
     if !code.is_empty() {
         out.push(format!("Noted that you work on {}{}. Git merges code, so this keeps nobody out and you need no lock: pull before you push.", code.iter().map(|r| short(r)).collect::<Vec<_>>().join(", "), if kept.is_empty() { format!(" ({ids})") } else { String::new() }));
     }
-    out.join("\n")
+    out.join("\n") + &no_such(v)
 }
 
 fn release(args: &Value, v: &Value) -> String {
@@ -226,6 +251,7 @@ fn release(args: &Value, v: &Value) -> String {
     let named: Vec<String> = strs(args, "ids").into_iter().chain(files(args, "resources")).collect();
     match (n, named.is_empty()) {
         (0, true) => "You hold no claims.".into(),
+        (0, false) if !strs(v, "held_by").is_empty() => format!("Nothing released: {} is held by {}. Ask them with state_tell, or your human, or wait for it: state_claim with wait_s.", named.join(", "), strs(v, "held_by").join(", ")),
         (0, false) => format!("Nothing released: {} {} not claimed{}.", named.join(", "), if named.len() == 1 { "is" } else { "are" }, if args["others"] == true { "" } else { " by you" }),
         _ => format!("Released {}.", plural(n, "claim")),
     }
@@ -478,7 +504,7 @@ pub fn attention(items: &[Value], all: bool, url: &str) -> String {
             let ps: Vec<(&str, &str, &str)> = list.iter().zip(&ids).map(|(i, id)| (id.as_str(), str(i, "title"), str(i, "detail"))).collect();
             problems(&ps, &mut said)
         } else {
-            let detail = |i: &Value| given(str(i, "detail"), |d| format!(" — {}", crate::reactor::clip(d, 300)));
+            let detail = |i: &Value| given(str(i, "detail"), |d| format!(" — {}", if kind == crate::attention::TO_YOU { d.to_string() } else { crate::reactor::clip(d, 300) }));
             list.iter().zip(&ids).map(|(i, id)| format!("{}{}{}", str(i, "title"), detail(i), given(id, |id| format!(" ({id})")))).collect()
         };
         let max = if all { usize::MAX - 1 } else if list[0]["severity"] == "info" { 5 } else { 8 };
@@ -507,7 +533,7 @@ fn to_act_on(item: &Value) -> String {
     let claims: Vec<String> = arr(item, "actions").iter().filter(|a| a["method"] == "claim.release").flat_map(|a| strs(&a["params"], "ids")).collect();
     match str(item, "id").split_once(':') {
         _ if !claims.is_empty() => claims.join(","),
-        Some(("problem" | "note" | "blocked" | "task", id)) => id.to_string(),
+        Some(("problem" | "note" | "blocked" | "task" | "asks" | "report", id)) => id.to_string(),
         _ => String::new(),
     }
 }
@@ -517,6 +543,8 @@ fn that_settle(list: &[&Value]) -> Vec<&'static str> {
     let any = |what: &str| list.iter().any(|i| str(i, "id").split(':').next() == Some(what));
     let quiet = list.iter().any(|i| arr(i, "actions").iter().any(|a| a["method"] == "agent.wake"));
     [
+        (any("asks"), "a message to them (q…): state_tell the agent their answer (one that has ended: state_wake with it, then state_resolve), or state_resolve id=q1 if it needs none"),
+        (any("report"), "a report to them (q…): state_resolve id=q1,q2 once they have read it"),
         (any("problem"), "a problem (x…): state_tell one of its agents, or state_resolve id=x1,x2 note=… once it is handled"),
         (any("note"), "a note (m…): state_resolve id=m1 status=active if it is still true, status=invalid if not"),
         (any("blocked") || any("task"), "a task (t…): state_task action=update id=t1 status=open or cancelled"),
@@ -588,7 +616,7 @@ pub fn report(snap: &Value, recent: Vec<String>, url: &str) -> String {
     section("Notes to verify", arr(snap, "memories").iter().filter(|m| m["status"] == "stale").map(|m| format!("{} {} ({})", str(m, "id"), quote(str(m, "title")), line(str(m, "status_reason"), 200))).collect(), 6);
     section("Uncommitted work", arr(snap, "worktrees").iter().filter(|w| !arr(w, "dirty").is_empty()).map(|w| format!("{} ({}): {}", name(str(w, "name"), 100), name(str(w, "branch"), 100), plural(arr(w, "dirty").len(), "file"))).collect(), ROWS);
     section("Recent", recent, 10);
-    out.push(format!("\nDashboard: {url}"));
+    out.push(format!("\nDashboard: {url}/"));
     out.join("\n")
 }
 

@@ -44,6 +44,7 @@ verify() {
   [ "$got" = "$want" ] || die "checksum mismatch for $2 (expected $want, got $got): not installing"
 }
 
+command -v curl >/dev/null 2>&1 || die "it needs curl to download State"
 dir="${STATE_BIN:-$HOME/.local/bin}"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -59,6 +60,8 @@ if curl -fsSL "$rel/state-$plat.tar.gz" -o "$tmp/state.tar.gz" 2>/dev/null; then
   verify "$tmp/state.tar.gz" "state-$plat.tar.gz" "$tmp/SHA256SUMS"
   tar -xzf "$tmp/state.tar.gz" -C "$tmp"
   from="GitHub release ${STATE_VERSION:-latest}"
+elif [ -n "${STATE_VERSION:-}" ]; then
+  die "could not download State $STATE_VERSION for $plat. The releases there are: https://github.com/$REPO/releases (a name like v0.3.0)"
 elif [ -n "$BASE" ]; then
   curl -fsSL "$BASE/dl/SHA256SUMS" -o "$tmp/SHA256SUMS" || die "could not download $BASE/dl/SHA256SUMS: not installing"
   for b in state state-hook; do
@@ -77,6 +80,8 @@ for b in state state-hook; do
 done
 echo "Installed state and state-hook to $dir (from $from, SHA-256 checked)"
 case ":$PATH:" in *":$dir:"*) ;; *) echo "Add it to your PATH:  export PATH=\"$dir:\$PATH\"" ;; esac
+first=$(command -v state || true)
+[ -z "$first" ] || [ "$first" -ef "$dir/state" ] || echo "ANOTHER state COMES FIRST ON YOUR PATH: $first. Remove it, or \`state up\` goes on with that one."
 echo
 echo "Next:"
 if [ -n "$BASE" ]; then

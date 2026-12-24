@@ -49,7 +49,7 @@ def ref(name):
 DEFS = {
     "Claim": obj(
         {"id": S, "agent": S, "resource": S, "mode": {"enum": ["exclusive", "shared"]}, "reason": S, "created": I, "expires": I},
-        {"lease_ms": I, "waiters": {"type": "object", "additionalProperties": I}},
+        {"lease_ms": I, "waiters": {"type": "object", "additionalProperties": I}, "asker": S},
     ),
     "Task": obj(
         {"id": S, "title": S, "status": {"enum": ["open", "claimed", "blocked", "done", "cancelled"]}, "created_by": S, "created": I, "updated": I},
@@ -71,7 +71,7 @@ DEFS = {
     "Trial": obj({"files": arr()}, {"since": I}),
     "Worktree": obj(
         {"path": S, "repo": S, "name": S, "branch": S, "head": S, "subject": S, "dirty": arr(ref("DirtyFile")), "updated": I},
-        {"agent": opt(S), "base": S, "ahead": I, "behind": I, "origin": S, "upstream": S, "unpushed": I, "unpulled": I, "trial": opt(ref("Trial")), "store": S, "more": I, "runs": arr(ref("Run")), "gone": B},
+        {"agent": opt(S), "base": S, "ahead": I, "behind": I, "origin": S, "upstream": S, "unpushed": I, "unpulled": I, "trial": opt(ref("Trial")), "store": S, "more": I, "runs": arr(ref("Run")), "gone": B, "was": S},
     ),
     "Commit": obj({"sha": S, "repo": S, "worktree": S, "branch": S, "subject": S, "author": S, "ts": I, "files": arr()}, {"agent": opt(S)}),
     "Conflict": obj(
@@ -124,7 +124,7 @@ BODIES = {
     "agent_control": ({"agent": S, "paused": B, "by": S, "reason": S}, {}),
     "notified": ({"n": ref("Notification")}, {}),
     "acked": ({"agent": S, "ids": arr()}, {}),
-    "note": ({"from": S, "text": S}, {"to": opt(S)}),
+    "note": ({"from": S, "text": S}, {"to": opt(S), "report": B}),
 }
 
 
@@ -170,7 +170,7 @@ AGENT = obj(
 )
 DENIED = obj({"resource": S, "held_by": S, "claim": S, "mode": S, "reason": S, "expires_in_min": I, "renewed_while_active": B})
 CLAIM_RESULT = {"oneOf": [
-    obj({"granted": {"const": True}, "claims": arr(), "expires_in_s": I, "lease": B, "notes": arr()}, {"advisory": arr(), "note": S, "about": arr()}),
+    obj({"granted": {"const": True}, "claims": arr(), "expires_in_s": I, "lease": B, "resources": arr(), "notes": arr()}, {"no_such": arr(), "waited_for": B, "advisory": arr(), "note": S, "about": arr()}),
     obj({"granted": {"const": False}, "denied": arr(DENIED), "next": S}),
 ]}
 TEXT = obj({"text": S})
@@ -202,7 +202,7 @@ METHODS = {
     "mcp.closed": m(result=obj({"ended": B}), caller=True),
     # claims
     "claim.acquire": m({"resources": LIST}, {"mode": {"enum": ["exclusive", "shared"]}, "ttl_s": I, "reason": S, "force": B, "retry": ANY}, CLAIM_RESULT, caller=True),
-    "claim.release": m(None, {"ids": LIST, "resources": LIST, "others": B, "reason": S, "by": S}, obj({"released": I}), caller=True),
+    "claim.release": m(None, {"ids": LIST, "resources": LIST, "others": B, "reason": S, "by": S}, obj({"released": I}, {"held_by": arr()}), caller=True),
     "lock.freeze": m({"resources": LIST}, {"reason": S, "ttl_s": I, "as": S, "by": S}, CLAIM_RESULT, caller=True),
     # tasks
     "task.create": m({"title": S}, {"detail": S, "assignee": S, "deps": LIST, "resources": LIST, "note": S, "idem": S}, obj({"id": opt(S), "duplicate": B}), caller=True),
@@ -215,7 +215,8 @@ METHODS = {
     "task.get": m({"id": S}, None, obj({**TASK_FULL[0], "status": S, "created_by": S}, {**TASK_FULL[1], "holder": opt(S)}), caller=True),
     "task.list": m(None, {"status": S}, arr(ref("Task"))),
     "task.text": m(result=TEXT, caller=True),
-    "task.ready": m(result=obj({"claimable": B, "others_work": B, "news": B}), caller=True),
+    "task.ready": m(None, {"landed": B, "resources": LIST, "seen": LIST},
+                    obj({"claimable": B, "others_work": B, "news": B}, {"any_news": B, "landed": LIST, "seen": LIST, "alone": B}), caller=True),
     # decisions
     "decision.record": m({"title": S}, {"rationale": S, "topic": S, "choice": S, "scope": LIST, "evidence": LIST, "supersedes": S},
                          {"anyOf": [obj({"id": opt(S), "conflicts": arr()}), obj({"id": S, "duplicate": {"const": True}}, {"superseded": S})]}, caller=True),
@@ -236,7 +237,7 @@ METHODS = {
     # notifications and notes
     "notify.list": m(result=arr(ref("Notification")), caller=True),
     "notify.ack": m(None, {"ids": LIST}, obj({"acked": I}), caller=True),
-    "note.send": m({"text": S}, {"to": S, "all_matching": B, "from": S, "by": S}, obj({"ok": {"const": True}, "text": S}), caller=True),
+    "note.send": m({"text": S}, {"to": S, "all_matching": B, "report": B, "from": S, "by": S}, obj({"ok": {"const": True}, "text": S}), caller=True),
     # conflicts
     "conflict.open": m({"title": S}, {"detail": S, "conflict_kind": S, "kind": S, "severity": S, "agents": LIST, "resources": LIST, "refs": LIST},
                        obj({"id": opt(S)}, {"duplicate": B}), caller=True),
@@ -252,13 +253,13 @@ METHODS = {
     "token.revoke": m(None, {"id": S, "name": S}, obj({"revoked": I})),
     # the log and waiting
     "log.after": m(None, {"since": I, "limit": I}, obj({"events": arr(EV), "version": I, "boot": I, "now": I})),
-    "log.snapshot": m(result=obj({"state": obj({"version": I, "agents": {"type": "object"}, "claims": {"type": "object"}, "tasks": {"type": "object"},
+    "log.snapshot": m(result=obj({"state": obj({"version": I, "at": I, "agents": {"type": "object"}, "claims": {"type": "object"}, "tasks": {"type": "object"},
                                                  "decisions": {"type": "object"}, "memories": {"type": "object"}, "edges": arr(ref("Edge")),
                                                  "conflicts": {"type": "object"}, "notifications": {"type": "object"}}),
                                   "version": I, "boot": I, "now": I})),
-    "state.wait": m(None, {"since": I, "timeout_s": I, "events": B}, {"anyOf": [
+    "state.wait": m(None, {"since": I, "timeout_s": I, "events": B, "ts": opt(I)}, {"anyOf": [
         obj({"version": I, "changes": arr(), "total": I, "attention": I}),
-        obj({"events": arr(EV), "version": I, "boot": I, "now": I}),
+        obj({"events": arr(EV), "version": I, "boot": I, "now": I}, {"other_log": {"const": True}}),
     ]}, caller=True),
     "state.changes": m(None, {"since": I}, obj({"version": I, "since": I, "changes": arr(), "total": I}), caller=True),
     "state.sync": m(None, {"since": I, "resources": arr()}, obj({"version": I, "agent": S, "text": S}), caller=True),
@@ -267,7 +268,7 @@ METHODS = {
     "hook": m({"kind": S}, {"payload": ANY}, obj({"reply": S})),
     # views (informative results: only the top-level type is fixed)
     "state.snapshot": m(result=obj({"version": I})),
-    "state.overview": m(result=obj({"text": S, "version": I}), caller=True),
+    "state.overview": m(params_opt={"about": S}, result=obj({"text": S, "version": I}), caller=True),
     "state.report": m(None, {"format": S}, {"type": "object"}),
     "state.graph": m(result={"type": "object"}),
     "state.value": m(None, {"days": N}, {"type": "object"}),

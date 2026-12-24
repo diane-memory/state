@@ -4,7 +4,7 @@ reads, shell commands), while we watch how fast the steps reach the cloud and ed
 
   KEEP=1 demo/cloud.sh &   then   demo/bench_cloud.py [agents] [calls_per_agent]
 """
-import http.client, json, sys, threading, time, statistics, os
+import http.client, json, sys, threading, time
 
 AG = int(sys.argv[1]) if len(sys.argv) > 1 else 20
 N = int(sys.argv[2]) if len(sys.argv) > 2 else 200

@@ -12,11 +12,13 @@ See [Agents](agents.md) and [Your agent as operator](operator.md).
 
 ### `state_sync`
 
-What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Where State has hooks it comes with your steps: call this before you finish, if others work here. Without hooks also at the start of a task and before editing shared code.
+What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Where State has hooks it comes with your steps: call this before you finish, if others work here. Without hooks also at the start of a task and before editing shared code. To wait for another agent's answer or push, call it with wait_s instead of a sleep: it returns as soon as there is something.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
+| `resources` | string[] |  | with wait_s: the files you wait for; then other work does not end the wait |
 | `since` | integer |  | version from a previous sync, to also list changes since then |
+| `wait_s` | integer |  | wait up to this many seconds (max 600) for news, or for others' work to be there to pull; use it when you have nothing else to do |
 
 ### `state_digest`
 
@@ -29,9 +31,11 @@ What was done in a period, per agent, in a few lines: files changed, public API 
 
 ### `state_overview`
 
-The workspace as it concerns you: who else is working here and on what, what is claimed, open tasks, conflicts, active decisions and key knowledge.
+The workspace as it concerns you: who else is working here and on what, what is claimed, open tasks, conflicts, active decisions and key knowledge. With about, one thing of it: who changed a file, where its newest version is, whether anybody is on it now and what builds on it; or what an agent does or did.
 
-No parameters.
+| parameter | type | required | meaning |
+|---|---|---|---|
+| `about` | string |  | a file, an agent, a branch, or words to look for |
 
 ### `state_report`
 
@@ -41,17 +45,18 @@ No parameters.
 
 ### `state_tell`
 
-Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that). to="human" reaches the person running the agents, through their own assistant: only for a question only they can answer, or something they must know now.
+Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that). to="human" reaches the person running the agents, through their own assistant: only for a question only they can answer, or something they must know now. What you did or found and needs no answer goes to them with report=true.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `all_matching` | boolean |  | send it to every agent the name matches |
+| `report` | boolean |  | with to="human": you only say what you did or found and wait for nothing. They read it when they look, and are not interrupted |
 | `text` | string | yes | the message |
-| `to` | string |  | agent id or part of its name, e.g. codex or shop-ui; "human" for the person; omit for everyone |
+| `to` | string |  | agent id, its branch, or part of its name, e.g. codex or shop-ui; "human" for the person; omit for everyone |
 
 ### `state_intend`
 
-Say what you are about to do and what it will change, so other agents can avoid it or adapt, and so that you hear what they do to it. It need not be a file: any id you agree on works, e.g. exp:ph-scan or topic:pricing.
+Say what you are about to do and what it will change, so other agents can avoid it or adapt, and so that you hear what they do to it and which code of theirs uses it. It need not be a file: any id you agree on works, e.g. exp:ph-scan or topic:pricing.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
@@ -60,19 +65,19 @@ Say what you are about to do and what it will change, so other agents can avoid 
 
 ### `state_claim`
 
-Reserve what git cannot merge before changing it: a migration number (migrations/), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test, env:staging or exp:ph-scan. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.
+Reserve what git cannot merge before changing it: a migration number (migrations/0007), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test, env:staging or exp:ph-scan. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `mode` | string (exclusive \| shared) |  |  |
 | `reason` | string |  | why |
-| `resources` | string[] | yes | paths or ids; a trailing * claims a prefix |
+| `resources` | string[] | yes | paths or ids; a folder (migrations/) is all that is in it, a trailing * claims a prefix |
 | `ttl_s` | integer |  | lease length in seconds (renewed by your activity) |
 | `wait_s` | integer |  | if it is held, wait up to this many seconds (max 600) for it to free instead of failing at once; use it when you have nothing else to do |
 
 ### `state_release`
 
-Release your claims (all, or the given resources). With others=true and ids or resources, release another agent's claim — only when the user asks you to.
+Release your claims (all, or the given resources). With others=true and ids or resources, release another agent's claim, with a reason — only when the user asks you to. What the human or a supervisor locked, only they release.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
@@ -152,11 +157,11 @@ Declare a dependency the code does not show (e.g. a doc, a schema, a service).
 
 ### `state_resolve`
 
-Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked (the human's assistant only: an agent asks the human with state_tell).
+Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid; for the human's assistant only: a decision (d…) as revoked, an agent's message to the human (q…) as read (an agent asks the human with state_tell).
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `id` | string | yes | conflict, note or decision id; several conflicts: x1,x2 |
+| `id` | string | yes | conflict, note, decision or message id; several conflicts: x1,x2 |
 | `note` | string |  | how it was resolved / why |
 | `status` | string (active \| stale \| invalid \| archived \| revoked \| superseded) |  | a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded |
 
@@ -176,7 +181,7 @@ Search what happened, like the Activity page: stories (an event and what followe
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `agent` | string |  | agent id or part of its name |
+| `agent` | string |  | agent id, its branch, or part of its name |
 | `period` | string (hour \| today \| week) |  |  |
 | `query` | string |  | words to look for |
 | `type` | string (all \| problems \| api \| decisions \| commits \| messages \| tasks \| files) |  |  |
@@ -249,5 +254,5 @@ Freeze files so no agent edits them (agents with hooks are blocked), for 4 hours
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `reason` | string | yes | why |
-| `resources` | string[] | yes | repo-relative paths or ids; a trailing * freezes a folder |
+| `resources` | string[] | yes | repo-relative paths or ids; a folder (web/src/) is all that is in it, a trailing * freezes a prefix |
 | `ttl_s` | integer |  | how many seconds it lasts (default 4 hours, at most a day) |

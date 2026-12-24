@@ -42,17 +42,24 @@ pub enum Found {
 pub struct Health(pub Value);
 
 impl Health {
-    /// The daemon of this data folder (one from before daemons told is taken for it).
+    /// The daemon of this data folder. (Before 0.4.0 it did not say whose it is: ours if one has our
+    /// log open, and not that of another person on this machine.)
     pub fn mine(&self) -> bool {
-        self.0["data"].as_str().is_none_or(|d| d == data_key())
+        self.0["data"].as_str().map_or_else(|| holder().is_some(), |d| d == data_key())
     }
 
     pub fn this_build(&self) -> bool {
         self.0["build"] == json!(build())
     }
 
+    /// Whether config.json is still what it was when this daemon started: it reads it once.
+    pub fn has_connections(&self, cfg: &crate::hub::Config) -> bool {
+        self.0["connections"] == json!(cfg.mark())
+    }
+
     pub fn pid(&self) -> String {
-        self.0["pid"].as_u64().map(|p| p.to_string()).unwrap_or_default()
+        // (before 0.4.0 it did not say)
+        self.0["pid"].as_u64().or_else(|| holder().map(u64::from)).map(|p| p.to_string()).unwrap_or_default()
     }
 
     /// "service", "up" or "" (a person's own `state serve`).
@@ -83,19 +90,54 @@ pub fn look_at(url: &str) -> Found {
         return Found::Nothing;
     }
     let health = ureq::get(&format!("http://{addr}/v1/health")).timeout(Duration::from_millis(1500)).call().ok().and_then(|r| r.into_json::<Value>().ok());
-    match health.filter(|v| v["ok"] == json!(true) && v["protocol"].is_string()) {
+    // (0.1.0 names no protocol)
+    match health.filter(|v| v["ok"] == json!(true) && (v["protocol"].is_string() || v["version"].is_u64() && v["workspaces"].is_u64())) {
         Some(v) => Found::State(Health(v)),
         None => Found::Other,
     }
 }
 
-/// This folder's daemon on the address remembered so far, for a `state up` that is given another
-/// one: a folder has one daemon. (One too old to name its folder may be anybody's.)
-pub fn elsewhere() -> Option<Health> {
-    match look_at(&format!("http://{}", address::to_call(address::remembered()))) {
-        Found::State(h) if h.0["data"] == json!(data_key()) => Some(h),
-        _ => None,
+/// Who answers on the daemon's address; when nobody does, this folder's daemon on another one (then
+/// true): the address remembered so far, or one that only its own shell knew. A folder has one daemon.
+pub fn find() -> (Found, bool) {
+    let t0 = Instant::now();
+    // (one that is just starting has the log open before it answers: it asks each workspace's server
+    // first who it is there, for up to 5 s)
+    let patience = Duration::from_secs(5 + 5 * crate::hub::Config::load_checked().map_or(0, |c| c.workspaces.len() as u64));
+    loop {
+        let here = look();
+        if !matches!(here, Found::Nothing) {
+            return (here, false);
+        }
+        match look_at(&format!("http://{}", address::to_call(address::remembered()))) {
+            Found::State(h) if h.0["data"] == json!(data_key()) => return (Found::State(h), true),
+            _ => {}
+        }
+        let Some(pid) = holder() else { return (Found::Nothing, false) };
+        if t0.elapsed() > patience {
+            return (Found::State(Health(json!({"pid": pid}))), true);
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The process that has this folder's log open: its daemon, of any version and on any address.
+pub fn holder() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let file = std::fs::canonicalize(crate::data_dir().join("state.db-shm")).ok()?;
+    let Ok(all) = std::fs::read_dir("/proc") else {
+        // macOS (a database browser may have it open too)
+        let said = |c: &mut Command| c.output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        let serves = |pid: &u32| said(Command::new("ps").args(["-ww", "-o", "args=", "-p", &pid.to_string()])).split_whitespace().any(|arg| arg == "serve");
+        return said(Command::new("/usr/sbin/lsof").arg("-t").arg(&file)).lines().filter_map(|l| l.parse().ok()).find(serves);
+    };
+    // (the file itself: in a container the same path may be another file, and this one have another path)
+    let id = |f: &Path| std::fs::metadata(f).ok().map(|m| (m.dev(), m.ino()));
+    let this = id(&file)?;
+    // (/proc/locks would name it at once, but on a busy machine a look at it can miss a line)
+    let serves = |pid: &u32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c.split(|b| *b == 0).any(|arg| arg == b"serve"));
+    let has_it = |pid: &u32| std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|f| f.ends_with("state.db-shm")) && id(&fd.path()) == Some(this)));
+    all.flatten().filter_map(|p| p.file_name().to_str()?.parse().ok()).find(|pid| serves(pid) && has_it(pid))
 }
 
 fn mine_answers() -> bool {
@@ -117,6 +159,14 @@ fn service_file() -> Option<PathBuf> {
     }
 }
 
+/// The data folder, if it is not the usual one.
+pub fn own_dir() -> Option<String> {
+    let data = crate::data_dir();
+    let _ = std::fs::create_dir_all(&data);
+    let whole = |d: PathBuf| std::fs::canonicalize(&d).unwrap_or(d);
+    Some(whole(data)).filter(|d| *d != whole(address::usual_dir())).map(|d| d.to_string_lossy().to_string())
+}
+
 /// Where a service looks for programs: first where this shell finds the agents' CLIs and what they
 /// run on (a wake starts them, and `nvm` and its like put them in folders of their own).
 fn service_path(shell: &str, home: &str) -> String {
@@ -136,12 +186,17 @@ fn uid() -> String {
 /// Start the daemon in the background and wait until it answers. With a service it also starts at
 /// login and restarts if it stops; without one it is a detached process remembered in daemon.pid.
 /// `now`: this folder's daemon, if it runs already. It is restarted when `restart` says so (the
-/// connections changed) or when it is another build than this command.
+/// connections are others now) or when it is another build than this command.
 pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String, String> {
     let restart = restart || now.as_ref().is_some_and(|h| !h.this_build());
+    let was = now.as_ref().filter(|_| restart).map(Health::pid);
     if let Some(h) = now.as_ref().filter(|h| h.by_hand()) {
         let pid = Some(h.pid()).filter(|p| !p.is_empty()).map(|p| format!(", pid {p}")).unwrap_or_default();
-        let old = if restart { ". IT IS OLDER THAN THIS COMMAND OR ITS SETTINGS: stop it and run `state up` again" } else { "" };
+        let old = match restart {
+            true if h.this_build() => ". IT STILL SHARES WHAT IT DID WHEN IT STARTED: stop it and run `state up` again",
+            true => ". IT IS ANOTHER BUILD THAN THIS COMMAND: stop it and run `state up` again",
+            false => "",
+        };
         return Ok(format!("runs in a `state serve` you started yourself{pid}{old}"));
     }
     let data = crate::data_dir();
@@ -149,12 +204,12 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     let mut env = vec![("PATH", service_path(&std::env::var("PATH").unwrap_or_default(), &std::env::var("HOME").unwrap_or_default())), ("STATE_STARTED_BY", "service".to_string())];
     // a service sees neither this shell's environment (the address is in the data folder) nor its folder
-    env.extend(std::env::var("STATE_DIR").ok().map(|d| ("STATE_DIR", std::fs::canonicalize(&d).map(|p| p.to_string_lossy().to_string()).unwrap_or(d))));
+    env.extend(own_dir().map(|d| ("STATE_DIR", d)));
     let was_service = now.as_ref().is_some_and(|h| h.started_by() == "service");
     if let Some(f) = service_file().filter(|_| service) {
-        let started = if cfg!(target_os = "macos") { launchd(&f, &env, &log, now.is_some(), restart).map(Some) } else { systemd(&f, &env, was_service, restart) };
+        let started = if cfg!(target_os = "macos") { launchd(&f, &env, &log, now.is_some(), restart).map(Some) } else { systemd(&f, &env, now.as_ref().map(|h| h.started_by()), restart) };
         if let Some(said) = started? {
-            return wait(None, &log, said);
+            return wait(None, &log, said, was);
         }
     }
     // no service manager, or none wanted: a detached process
@@ -173,7 +228,7 @@ pub fn start(service: bool, now: Option<Health>, restart: bool) -> Result<String
         let _ = std::fs::write(pid_file(), c.id().to_string());
         child = Some(c);
     }
-    wait(child, &log, "runs in the background until you log out (state down stops it)")
+    wait(child, &log, "runs in the background until you log out (state down stops it)", was)
 }
 
 /// In a shell without the user's session (sudo, cron) `systemctl --user` answers nobody.
@@ -238,9 +293,8 @@ fn boot_out() {
     }
 }
 
-/// Linux. `Ok(None)`: no service manager here for a user. `as_service`: the daemon that runs is the
-/// service.
-fn systemd(f: &Path, env: &[(&str, String)], as_service: bool, restart: bool) -> Result<Option<&'static str>, String> {
+/// Linux. `Ok(None)`: no service manager here for a user. `running`: who started the daemon that runs.
+fn systemd(f: &Path, env: &[(&str, String)], running: Option<&str>, restart: bool) -> Result<Option<&'static str>, String> {
     const SAID: &str = "runs in the background and starts at login (systemd)";
     let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
     let vars: String = env.iter().map(|(k, v)| format!("Environment={}\n", q(&format!("{k}={v}")))).collect();
@@ -255,24 +309,37 @@ fn systemd(f: &Path, env: &[(&str, String)], as_service: bool, restart: bool) ->
             return Ok(Some(SAID));
         }
         ctl(&["disable", "state.service"]);
-    } else if let Some(was) = was.filter(|_| as_service) {
+    } else if let Some(was) = was {
+        // it is there again at the next login
         let _ = std::fs::write(f, was);
-        return if restart { Err(OUT_OF_REACH.into()) } else { Ok(Some(SAID)) };
+        return match running {
+            Some("service") if !restart => Ok(Some(SAID)),
+            Some("service") => Err(OUT_OF_REACH.into()),
+            Some(_) => Ok(None),
+            None => Err("it is set up as a login service, which this shell cannot reach: run `state up` in your own login session, or `state up --no-service` here for a plain background process".into()),
+        };
     }
     let _ = std::fs::remove_file(f);
     Ok(None)
 }
 
 /// Until the daemon answers. A big log takes a moment to read; a process that ended will not answer.
-fn wait(mut child: Option<Child>, log: &Path, said: &str) -> Result<String, String> {
+/// `was`: the daemon that this one replaces.
+fn wait(mut child: Option<Child>, log: &Path, said: &str, was: Option<String>) -> Result<String, String> {
     let (t0, mut told) = (Instant::now(), false);
     while t0.elapsed() < Duration::from_secs(20) {
         let ended = child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some());
         if let Found::State(h) = look() {
-            if h.mine() {
-                // of two `state up` at once one daemon got the port: that is the one to stop later
-                if child.is_some() {
+            // (an older one that a person started may hold the port)
+            if h.mine() && h.this_build() {
+                // of two `state up` at once one daemon got the port: that is the one to stop later.
+                // (The other, still on its way to it, would take it when that one is stopped)
+                if let Some(c) = child.as_mut() {
                     let _ = std::fs::write(pid_file(), h.pid());
+                    if h.pid() != c.id().to_string() {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
                 }
                 return Ok(said.to_string());
             }
@@ -287,6 +354,13 @@ fn wait(mut child: Option<Child>, log: &Path, said: &str) -> Result<String, Stri
             println!("Waiting for the daemon…");
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+    if let Found::State(h) = look() {
+        return Err(format!("another build still answers on {} (pid {}): stop it and run `state up` again", address::call(), h.pid()));
+    }
+    // (one that a person started, where a login service is set up too, looks like the service's)
+    if let Some(pid) = holder().map(|p| p.to_string()).filter(|p| was.as_ref() == Some(p)) {
+        return Err(format!("the one that runs with this data folder on another address (pid {pid}) did not stop: stop it and run `state up` again"));
     }
     let why = if said.contains("systemd") { "journalctl --user -u state".to_string() } else { log.display().to_string() };
     Err(format!("it does not answer on {}; see {why}", address::call()))

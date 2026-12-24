@@ -21,11 +21,15 @@ pub fn others<'a>(s: &'a State, me: &'a Agent) -> impl Iterator<Item = &'a Agent
     s.active_agents().filter(move |a| a.id != me.id && !s.same_family(&a.id, &me.id) && (beside(me, a) || below(a)))
 }
 
-/// Whether nobody else works where this agent does, for an answer that says so: from then on it is
-/// to hear when that is over. Never of an agent State does not know, nor while the team is out of
-/// reach.
+/// Whether nobody else works where this agent does. Never of an agent State does not know, nor while
+/// the team is out of reach.
+pub fn alone(engine: &Engine, agent: &str) -> bool {
+    engine.cut_off().is_none() && engine.read(|s| s.agents.get(agent).is_some_and(|me| others(s, me).next().is_none()))
+}
+
+/// The same for an answer that says so: from then on the agent is to hear when that is over.
 pub fn says_alone(engine: &Engine, agent: &str) -> bool {
-    let alone = engine.cut_off().is_none() && engine.read(|s| s.agents.get(agent).is_some_and(|me| others(s, me).next().is_none()));
+    let alone = alone(engine, agent);
     if alone {
         briefed(engine, agent, true);
     }
@@ -36,7 +40,7 @@ pub fn says_alone(engine: &Engine, agent: &str) -> bool {
 pub fn briefed(engine: &Engine, agent: &str, alone: bool) -> bool {
     // (a session that was killed says no goodbye)
     let told: Vec<String> = if alone { engine.live.lock().unwrap().alone.iter().cloned().collect() } else { vec![] };
-    let over = engine.read(|s| told.into_iter().filter(|a| s.agents.get(a).is_some_and(|a| a.status == "ended")).collect::<Vec<_>>());
+    let over = engine.read(|s| told.into_iter().filter(|a| s.session_over(a)).collect::<Vec<_>>());
     let mut live = engine.live.lock().unwrap();
     live.alone.retain(|a| !over.contains(a));
     let new = if alone { live.alone.insert(agent.to_string()) } else { live.alone.remove(agent) };
@@ -50,8 +54,8 @@ const TOLD: &str = "alone.json";
 
 /// Those who were told so before the daemon stopped and have not heard otherwise.
 pub fn load(dir: &Path, s: &State) -> HashSet<String> {
-    let told: HashSet<String> = std::fs::read(dir.join(TOLD)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    told.into_iter().filter(|a| s.agents.get(a).is_some_and(|a| a.status != "ended")).collect()
+    let told: HashSet<String> = crate::callers::kept(&dir.join(TOLD));
+    told.into_iter().filter(|a| s.session_open(a)).collect()
 }
 
 /// For an agent that was told it works alone, once: who works there too now, and what that asks of

@@ -35,7 +35,7 @@ fn verdict(asks: &[Ask], text: &str, imports: bool) -> (String, String, bool) {
     names(text, &mut |n| {
         has.insert(n.to_string());
     });
-    let uses = Uses { has: &|n| if n.starts_with('/') { text.contains(n) } else { has.contains(n) }, takes: &|_| None, imports };
+    let uses = Uses { has: &|n| if let Some(path) = n.find('/') { text.contains(&n[path..]) } else { has.contains(n) }, takes: &|_| None, imports };
     let (v, why) = check(asks, text, &uses);
     (v, why, !concerning(asks.to_vec(), &uses).is_empty())
 }
@@ -131,6 +131,29 @@ fn a_change_asks_something_exactly_when_it_breaks_who_used_the_old_api() {
         ("go: a type of its own package, no longer the imported one", true, "go", "package p\nfunc Sleep(d time.Duration) {}", "package p\nfunc Sleep(d Duration) {}"),
         ("go: the same in a result", true, "go", "package p\nfunc Get(id string) *sql.Row { return nil }", "package p\nfunc Get(id string) *Row { return nil }"),
         ("py: another default", true, "py", "def f(u: float) -> tuple[1.5]: pass\n", "def f(u: float) -> tuple[5]: pass\n"),
+        ("py: a parameter in the way of new Python", false, "py", "def f(a: typing.Optional[List[int]] = None, b: Union[int, str] = 1): pass\n", "def f(a: list[int] | None = None, b: int | str = 1): pass\n"),
+        ("py: the same, and no longer None", true, "py", "def f(a: Optional[List[int]]): pass\n", "def f(a: list[int]): pass\n"),
+        ("py: keyword-only ones in another order", false, "py", "def f(a, *, b, c=1): pass\n", "def f(a, *, c=1, d=2, b): pass\n"),
+        ("py: a keyword-only one gone", true, "py", "def f(a, *, b, c=1): pass\n", "def f(a, *, c=1): pass\n"),
+        ("py: another keyword-only one is needed", true, "py", "def f(a, *, b=1): pass\n", "def f(a, *, c, b=1): pass\n"),
+        ("ts: a function written as an arrow, with one more parameter", true, "ts", "export function f(a: string) {}", "export const f = (a: string, b: string) => {}"),
+        ("ts: an async function written as an arrow", false, "ts", "export async function f<T>(a: T): Promise<T> {}", "export const f = async <T>(a: T): Promise<T> => {}"),
+        ("ts: a function written as an async arrow", true, "ts", "export function f(a: string) {}", "export const f = async (a: string) => {}"),
+        ("ts: an interface written as a type that has more", true, "ts", "export interface L { a: string }", "export type L = { a: string; b: string }"),
+        ("ts: an interface written as a type and another", true, "ts", "export interface L { a: string }", "export type L = { a: string } & M"),
+        ("ts: one more key taken out of the same props", false, "ts", "export function B({ a }: Props) {}", "export function B({ a, b }: Props) {}"),
+        ("ts: taken out of other props", true, "ts", "export function B({ a }: Props) {}", "export function B({ a }: Other) {}"),
+        ("go: a parameter renamed", false, "go", "package p\nfunc F(a string, n ...int) {}", "package p\nfunc F(b string, n ...int) {}"),
+        ("go: parameters named", false, "go", "package p\nfunc F(string, int) {}", "package p\nfunc F(a string, b int) {}"),
+        ("go: another type for the first of two", true, "go", "package p\nfunc F(a, b string) {}", "package p\nfunc F(a int, b string) {}"),
+        ("go: two of one type swapped", true, "go", "package p\nfunc F(from, to string) {}", "package p\nfunc F(to, from string) {}"),
+        ("go: one more", true, "go", "package p\nfunc F(a, b string) {}", "package p\nfunc F(a, b, c string) {}"),
+        ("go: any number more", false, "go", "package p\nfunc F(a string) {}", "package p\nfunc F(a string, o ...Option) {}"),
+        ("rust: an iterator that can be cloned, too", false, "rs", "pub fn f(a: u8) -> impl Iterator<Item = u8> {}", "pub fn f(a: u8) -> impl Iterator<Item = u8> + Clone {}"),
+        ("rust: no longer const", true, "rs", "pub const fn f(a: u8) {}", "pub fn f(a: u8) {}"),
+        ("rust: one more bound", true, "rs", "pub fn f<T: Clone>(a: T) {}", "pub fn f<T>(a: T) where T: Clone + Send {}"),
+        ("rust: one bound less", false, "rs", "pub fn f<T: Clone + Send>(a: T) -> T {}", "pub fn f<T: Clone>(a: T) -> T {}"),
+        ("rust: another result after the bounds", true, "rs", "pub fn f<T: Clone>(a: T) -> u8 {}", "pub fn f<T>(a: T) -> u16 where T: Clone {}"),
         ("a function gone", true, "ts", "export function f() {}\nexport const x = 1", "export const x = 1"),
         ("a function renamed", true, "ts", "export function f() {}", "export function g() {}"),
         ("a route moved", true, "ts", "app.get('/api/users', h)", "app.get('/api/v2/users', h)"),
@@ -227,6 +250,33 @@ fn whoever_builds_a_type_uses_it_however_it_is_written() {
     assert_eq!(verdict(&store, "use store::Store as S;\nimpl S for Mem {}", true).0, "missing");
 }
 
+/// A name of the file's own that is given as a field, and one that only stands between braces.
+#[test]
+fn a_field_in_shorthand_is_told_from_a_name_between_braces() {
+    let gone = asked("ts", "export interface Login { email: string; org: string }", "export interface Login { email: string }");
+    let v = |text: &str| verdict(&gone, &format!("import {{ login }} from './auth';\nconst org = 1;\n{text}"), true).2;
+    for text in ["login({ email, org })", "login({\n  email,\n  org,\n})", "const l: Login = { org, email };", "const { org, email } = l;", "return { org }", "let l = Login { email, org };", "login({ email, org: 1 })", "save({ user: { org } })"] {
+        assert!(v(text), "{text}");
+    }
+    for text in ["f(email, org)", "<Input value={org} />", "<b>{org}</b>", "`${org}`", "format!(\"{email}: {org}\")", "format!(\"a \\\"b\\\": {org}\")", "if (a) { org } else { org }", "[email, org]", "export { org }", "import { org } from './x'", "interface Own { org: string }", "f(a ? org : 1)"] {
+        assert!(!v(text), "{text}");
+    }
+}
+
+/// The word alone stands in a comment or a text, or is something else of that name.
+#[test]
+fn a_member_of_a_rust_type_is_not_a_word_of_the_text() {
+    for (gone, new) in [("pub struct Live { pub urgent: u8, pub id: u8 }", "pub struct Live { pub id: u8 }"), ("pub struct Live { pub id: u8 }\nimpl Live { pub fn urgent(&self) {} }", "pub struct Live { pub id: u8 }")] {
+        let gone = asked("rs", gone, new);
+        for text in ["fn f(l: &Live) { l.urgent; }", "fn f(l: &Live) { l\n    .urgent() }", "Live::urgent(&l)", "Live { id: 1, urgent: 2 }", "let Live { urgent, .. } = l;", "Live { urgent }"] {
+            assert_eq!(verdict(&gone, text, true).0, "missing", "{text}");
+        }
+        for text in ["// it is not urgent: it waits", "/// what is urgent, and more", "println!(\"{n} of them urgent\");", "let urgent = 1; f(urgent)", "crate::news::load(urgent)"] {
+            assert_eq!(verdict(&gone, text, true).0, "ok", "{text}");
+        }
+    }
+}
+
 /// What names cannot tell is not claimed: a problem said to be there for ever is worse than none.
 #[test]
 fn a_name_that_is_still_offered_is_not_called_gone() {
@@ -299,6 +349,26 @@ fn fingerprints_say_nothing_but_that_something_went() {
     assert!(!asks_nothing(&[], &[], &[]), "a change State cannot spell out");
 }
 
+/// A machine of the last release, or a log it wrote, knows some lines of a surface in another form, or not
+/// at all: a line it never had is not told as gone.
+#[test]
+fn a_line_the_last_release_did_not_write_is_no_break_for_it() {
+    let cases: &[(&str, &str, &str, &[&str])] = &[
+        ("py", "class Order(Model):\n    total = F()\n", "class Order(Model):\n    amount = F()\n", &["class Order(Model)"]),
+        ("ts", "interface P { a: string }\nexport function f(p: P) {}", "interface P { a: string; b: string }\nexport function f(p: P) {}", &["export function f(p: P)"]),
+        ("ts", "export const { a, b } = api", "export const { a } = api", &["export const { a, b }"]),
+        ("ts", "function B(p: P) {}\nexport default memo(B)", "function B(p: Q) {}\nexport default memo(B)", &["export default"]),
+    ];
+    for (ext, old, new, theirs) in cases {
+        let (removed, added, now) = diff(ext, old, new);
+        assert!(!removed.is_empty());
+        let cc = crate::changes::ContractChange { removed, added, exports: now.clone(), ..Default::default() };
+        let theirs: BTreeSet<String> = theirs.iter().map(|l| l.to_string()).collect();
+        let (gone, new) = cc.news(Some(&theirs), &BTreeSet::new(), Some(&now.iter().cloned().collect()), None);
+        assert!(asks(&gone, &new, &now).is_empty(), "{old}: {gone:?} {new:?}");
+    }
+}
+
 /// The check runs inside the hook of the edit: a long test file must not hold it up.
 #[test]
 fn a_long_file_is_checked_in_one_pass() {
@@ -345,4 +415,86 @@ fn a_new_field_asks_nothing_of_a_record_that_takes_the_rest() {
     assert_eq!(v("let l = Login { email, ..base }; let m = Login { email };").0, "missing", "one of the two lacks it");
     let private = asked("rs", "pub struct Login { pub email: String }", "pub struct Login { pub email: String, tenant: String }");
     assert!(verdict(&private, "let l = Login { email, ..base };", true).2, "nobody else can build one now");
+}
+
+/// One more field to give is asked of who writes the record, not of everybody who calls something that
+/// the type leads to: most of them have the record from elsewhere and only read it.
+#[test]
+fn a_new_field_is_asked_of_who_writes_the_record() {
+    let old = "export interface Face { id: string; area: number; flat: boolean }\nexport function faces(k: Kernel): Face[] {}\nexport function draw(f: Face): void {}";
+    let more = asked("ts", old, &old.replace("flat: boolean", "flat: boolean; carried: boolean"));
+    let v = |text: &str| verdict(&more, text, true);
+    assert_eq!(v("import { faces } from './kernel'\nexpect(faces(k).length).toBe(6)\nexpect(faces(k)[0].area).toBe(2)"), ("ok".into(), "does not use `Face`".into(), false));
+    assert!(!v("import { draw, faces } from './kernel'\nfaces(k).forEach(draw)").2);
+    assert_eq!(v("import { draw } from './kernel'\ndraw({ id: 'f1', area: 2, flat: true })").0, "missing");
+    assert_eq!(v("import { draw } from './kernel'\ndraw({ id: 'f1', area: 2, flat: true, carried: false })").0, "ok");
+    assert_eq!(v("import { Face } from './kernel'\nconst f: Face = { id: 'f1', area: 2, flat: true }").0, "missing");
+}
+
+/// Changes that a compiler lets pass wherever the old API was used, each beside one that it does not.
+#[test]
+fn what_takes_more_or_gives_more_asks_nothing() {
+    let told = |ext: &str, old: &str, new: &str| !asked(ext, old, new).is_empty();
+    let cases = [
+        ("ts", "export function f(a: string, b: 'x' | 'y'): void {}", "export function f(a: string | null, b: 'x' | 'y' | 'z'): void {}", "export function f(a: string, b: 'x' | 'z'): void {}"),
+        ("ts", "export function f(a: Rest & { id: string }) {}", "export function f(a: Rest & { id?: string; on?: boolean }) {}", "export function f(a: Rest & { id: string; on: boolean }) {}"),
+        ("ts", "export function f(a: Partial<Pick<Song, 'title' | 'key'>>) {}", "export function f(a: Partial<Pick<Song, 'title' | 'bpm' | 'key'>>) {}", "export function f(a: Partial<Pick<Song, 'title'>>) {}"),
+        ("ts", "export async function f(): Promise<{ a: string }> {}", "export async function f(): Promise<{ a: string; b: number }> {}", "export async function f(): Promise<{ b: number }> {}"),
+        ("ts", "export function f(): { error: string } | { id: string } {}", "export function f(): { error: string } | { id: string; undo?: string } {}", "export function f(): { error: string } | { id: string } | null {}"),
+        ("ts", "export function f(): void {}", "export function f(): boolean {}", "export async function f(): Promise<void> {}"),
+        ("ts", "export const f = z.object({ v: z.enum(['a', 'b']) })", "export const f = z.object({ v: z.enum(['a', 'c', 'b']) })", "export const f = z.object({ v: z.enum(['a']) })"),
+        ("ts", "export interface P { on(e: 'a'): void; on(e: 'b'): void }", "export interface P { on(e: 'a'): void; on(e: 'c'): void; on(e: 'b'): void }", "export interface P { on(e: 'a'): void; on(e: 'c'): void }"),
+        ("py", "def f(a: int, b: str) -> None: pass", "def f(a: int | float, b: str | list[str]) -> bool: pass", "def f(a: int, b: list[str]) -> None: pass"),
+    ];
+    for (ext, old, more, other) in cases {
+        assert!(!told(ext, old, more), "{more}");
+        assert!(told(ext, old, other), "{other}");
+    }
+    // a value that a function gives has no more to be one of these
+    assert!(told("ts", "export function f(): string {}", "export function f(): string | null {}"));
+    assert!(told("go", "package a\nfunc F(a int) {}", "package a\nfunc F(a int) error {}"));
+}
+
+/// A file that has a record from elsewhere names a field or two of it; one that writes a whole one names
+/// them all, and of one that names none it cannot be told.
+#[test]
+fn a_new_field_is_nothing_to_who_only_reads_the_record() {
+    let old = "export interface Settings { size: number; dark: boolean; name: string }";
+    let more = asked("ts", old, &old.replace("}", "; snap: number }"));
+    let concerned = |text: &str| verdict(&more, &format!("import type {{ Settings }} from './types';\n{text}"), true).2;
+    assert!(!concerned("export function show(s: Settings) { draw(s.size); }"));
+    assert!(concerned("const s: Settings = { size: 1, dark: true, name };"));
+    assert!(concerned("const s: Settings = load();"));
+    // two fields at once: the record names neither yet
+    let two = asked("ts", old, &old.replace("}", "; snap: number; grid: number }"));
+    assert!(verdict(&two, "import type { Settings } from './types';\nconst s: Settings = { size: 1, dark: true, name };", true).2);
+    assert!(!verdict(&two, "import type { Settings } from './types';\nexport function show(s: Settings) { draw(s.size); }", true).2);
+}
+
+/// The word of a member in a comment, in a sentence or as a name of the file's own is no use of it.
+#[test]
+fn a_member_is_used_where_something_has_it() {
+    let shape = "export interface Board { plan(id: string): string; width: number; id: string }";
+    let gone = asked("ts", shape, "export interface Board { id: string }");
+    let uses = |text: &str| verdict(&gone, &format!("import type {{ Board }} from './board';\n{text}"), true).2;
+    for text in ["show(b.width);", "show(b?.width);", "const { width } = b;", "const b = {\n  id, // as it is\n  width: 1,\n};", "<Panel width={1} />", "b['width']", "type W = Pick<Board, 'width'>;", "class Own implements Board {\n  plan(id: string) { return id; }\n}"] {
+        assert!(uses(text), "{text}");
+    }
+    for text in ["// the width of it, by plan", "edge('survey-plan');", "say('no plan yet');", "const width = 1;\nshow(width);"] {
+        assert!(!uses(text), "{text}");
+    }
+    let py = asked("py", "class Job:\n    def run(self, a): pass\n", "class Job:\n    def run(self, a, b): pass\n");
+    let uses = |text: &str| verdict(&py, &format!("from job import Job\n{text}"), true).2;
+    assert!(uses("class Own(Job):\n    def run(self, a): pass\n") && uses("job.run(1)\n"));
+    assert!(!uses("# a run of it\nrun = 1\nprint(run)\n"));
+    // of a record that came from elsewhere: nothing it imports leads to the type
+    let py = asked("py", "class Mark(TypedDict):\n    cite: str\ndef other(): pass\n", "class Mark(TypedDict):\n    pass\ndef other(): pass\n");
+    let uses = |text: &str| {
+        let mut all = BTreeSet::new();
+        names(text, &mut |n| {
+            all.insert(n.to_string());
+        });
+        !concerning(py.clone(), &Uses { has: &|n| all.contains(n), takes: &|n| Some(n == "other"), imports: true }).is_empty()
+    };
+    assert!(uses("item['cite']") && uses("item.get('cite')") && uses("item.cite") && !uses("[\"cite\", 1]") && !uses("# cite it"));
 }

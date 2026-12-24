@@ -46,6 +46,7 @@ mod branches;
 mod brand;
 mod briefing;
 mod broken;
+mod builton;
 mod callers;
 mod changes;
 mod chaos;
@@ -71,6 +72,7 @@ mod families;
 mod feed;
 mod git;
 mod goals;
+mod groundwork;
 mod handover;
 mod history;
 mod hooks;
@@ -78,6 +80,7 @@ mod housekeeping;
 mod hub;
 mod linescan;
 mod localauth;
+mod look;
 mod loopback;
 mod locktable;
 mod identities;
@@ -87,6 +90,9 @@ mod index;
 mod intake;
 mod keepjson;
 mod knowledge;
+mod landed;
+#[cfg(test)]
+mod landed_test;
 mod mcp;
 mod memory;
 mod model;
@@ -106,6 +112,8 @@ mod rpc;
 mod scan;
 mod secrets;
 mod tasks;
+mod remains;
+mod renamed;
 mod wakes;
 mod semantic;
 mod serve;
@@ -142,6 +150,8 @@ mod e2e_test;
 #[cfg(test)]
 mod mcp_test;
 #[cfg(test)]
+mod news_code_test;
+#[cfg(test)]
 mod news_test;
 #[cfg(test)]
 mod engine_test;
@@ -163,6 +173,8 @@ mod locktable_test;
 mod routing_test;
 #[cfg(test)]
 mod overlap_test;
+#[cfg(test)]
+mod builton_test;
 #[cfg(test)]
 mod broken_test;
 #[cfg(test)]
@@ -191,6 +203,8 @@ mod watch_test;
 mod wakes_test;
 #[cfg(test)]
 mod knowledge_test;
+#[cfg(test)]
+mod human_test;
 
 pub(crate) use address::data_dir;
 use serde_json::{json, Value};
@@ -201,6 +215,11 @@ use usage::fail;
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// A server's data: `STATE_DIR` or `~/.state`, wherever `state up` put this machine's daemon.
+pub(crate) fn server_dir() -> std::path::PathBuf {
+    std::env::var("STATE_DIR").map(Into::into).unwrap_or_else(|_| address::usual_dir())
+}
 
 /// The dashboard, signed in as the human: the key travels in the link's fragment (never sent to
 /// a server or kept in history), and the page trades it for a cookie.
@@ -425,7 +444,7 @@ fn hook(kind: &str) {
     let mut payload = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut payload);
     let ask = !payload.is_empty() && !std::env::var("STATE_DISABLE").is_ok_and(|v| v == "1");
-    let answer = ask.then(|| client::post(&format!("/v1/hook/{kind}"), &payload, 1500)).flatten();
+    let answer = ask.then(|| client::hook(kind, &payload)).flatten();
     match answer {
         Some(answer) if !answer.trim().is_empty() => print!("{answer}"),
         _ => print!("{}", fallback::answer_to(kind, &payload)),
@@ -442,7 +461,7 @@ fn cloud_cli(args: &[String]) {
         usage::stop("cloud", "what should it do?")
     }
     let postgres = std::env::var("DATABASE_URL").ok().filter(|u| u.starts_with("postgres"));
-    let mut acc = accounts::Accounts::open(&data_dir(), postgres.as_deref()).unwrap_or_else(|e| fail(format!("cannot open accounts: {e}")));
+    let mut acc = accounts::Accounts::open(&server_dir(), postgres.as_deref()).unwrap_or_else(|e| fail(format!("cannot open accounts: {e}")));
     let fail = |e: String| -> ! { fail(format!("error: {e}")) };
     match args.first().map(|s| s.as_str()) {
         Some("init") => {

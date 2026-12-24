@@ -451,3 +451,66 @@ fn a_rebase_is_no_new_work_where_commits_are_withheld() {
     l.sh("b", "b", "git pull -q --rebase");
     assert_eq!((l.commits().len(), l.api("api.js").len()), (2, 1), "{:?}", l.commits());
 }
+
+/// ana names a file in the folder where ben works: her command ran when it changed, his did nothing.
+#[test]
+fn a_change_made_from_another_folder_is_not_of_who_sits_there() {
+    let mut l = lab("across", &["w", "v"]);
+    l.start("ana", "w");
+    l.start("ben", "v");
+    l.sh("ana", "w", "sed -i.bak 's/price(cents)/price(amount)/' ../v/src/api.js && rm ../v/src/api.js.bak");
+    assert!(!l.writers("api.js").contains(&id("ben")) && !l.api("api.js").contains(&Some(id("ben"))), "ben did nothing: {:?} {:?}", l.writers("api.js"), l.api("api.js"));
+    assert_eq!(l.api("api.js"), vec![Some(id("ana"))]);
+}
+
+/// `sed -Ei` is `sed -E -i`: it writes. The change is of who ran it, not of who edited the file before, and she does not
+/// hear of it as somebody else's.
+#[test]
+fn an_in_place_edit_with_joined_options_is_an_edit() {
+    let mut l = lab("joined", &["w"]);
+    l.start("ana", "w");
+    l.start("ben", "w");
+    l.read("ana", "w", "src/api.js");
+    l.sh("ben", "w", "echo '// ben' >> src/api.js");
+    l.sh("ana", "w", "sed -Ei.bak 's/price\\(cents\\)/price(amount)/' src/api.js && rm src/api.js.bak");
+    let edits: Vec<String> = ["-Ei", "-ri", "-n -i", "-ni", "-i -E"].iter().filter(|o| crate::shell::writes(&format!("sed {o} 's/a/b/' a.ts")) != ["a.ts"]).map(|o| o.to_string()).collect();
+    assert_eq!((l.api("api.js"), l.told("ana"), edits), (vec![Some(id("ana"))], vec![], vec![]));
+}
+
+/// `npm test > log` writes the log, and looks at the rest like `npm test`.
+#[test]
+fn a_test_run_into_a_log_is_no_suspect() {
+    let mut l = lab("log", &["w"]);
+    l.start("ana", "w");
+    l.start("ben", "w");
+    let tests = "npm test > /tmp/test.log 2>&1";
+    l.pre("ben", "w", tests);
+    l.sh("ana", "w", "python3 -c \"p='src/api.js'; t=open(p).read().replace('price(cents)','price(amount)'); open(p,'w').write(t)\"");
+    l.post("ben", "w", tests);
+    assert_eq!((l.api("api.js"), l.writers("api.js")), (vec![Some(id("ana"))], vec![id("ana")]));
+}
+
+/// Git writes such a name in quotes and with backslashes also with `core.quotePath=false`.
+#[test]
+fn a_name_that_git_escapes_is_one_file() {
+    let mut l = lab("escaped", &["w"]);
+    l.start("ana", "w");
+    let missed: Vec<&str> = ["say \"hi\".js", "back\\slash.js", "new\nline.js"].into_iter().filter(|name| {
+        std::fs::write(l.tmp.join("w/src").join(name), "export const a = 1;\n").unwrap();
+        l.pre("ana", "w", "node gen.js");
+        l.post("ana", "w", "node gen.js");
+        l.look("w");
+        l.writers(name).is_empty()
+    }).collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+/// The file a loop writes has no name that can be read: who ran it is a suspect as before.
+#[test]
+fn a_loop_that_writes_its_variable_is_no_look() {
+    let mut l = lab("loop", &["w"]);
+    l.start("ana", "w");
+    l.start("ben", "w");
+    l.sh("ana", "w", "for f in src/api.js; do echo 'export function price(amount) { return amount }' > \"$f\"; done");
+    assert_eq!((l.api("api.js"), l.writers("api.js")), (vec![Some(id("ana"))], vec![id("ana")]));
+}

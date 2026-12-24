@@ -6,20 +6,27 @@ fn exported(name: &str) -> bool {
     name.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
 }
 
+/// Whether other files are offered a name. Nothing imports a `package main`: what its files offer is for
+/// each other, and there nearly nothing begins with a capital.
+fn offered(name: &str, main: bool) -> bool {
+    exported(name) || main && !matches!(name, "main" | "init" | "_" | "")
+}
+
 pub fn read(root: Node, b: &[u8], f: &mut Facts) {
+    let main = named(root).into_iter().any(|n| n.kind() == "package_clause" && named(n).first().is_some_and(|p| text(*p, b) == "main"));
     for n in named(root) {
         match n.kind() {
             // (methods of unexported types, too: they are reachable through interfaces)
-            "function_declaration" | "method_declaration" if field(n, "name").is_some_and(|x| exported(text(x, b))) => {
+            "function_declaration" | "method_declaration" if field(n, "name").is_some_and(|x| offered(text(x, b), main)) => {
                 f.exports.insert(head(n, b));
             }
-            "type_declaration" => named(n).into_iter().filter(|x| matches!(x.kind(), "type_spec" | "type_alias")).for_each(|spec| go_type(spec, b, f)),
-            "const_declaration" => go_values(n, "const", b, f),
-            "var_declaration" => go_values(n, "var", b, f),
+            "type_declaration" => named(n).into_iter().filter(|x| matches!(x.kind(), "type_spec" | "type_alias")).for_each(|spec| go_type(spec, main, b, f)),
+            "const_declaration" => go_values(n, "const", main, b, f),
+            "var_declaration" => go_values(n, "var", main, b, f),
             _ => {}
         }
     }
-    go_imports(root, b, f);
+    go_imports(root, main, b, f);
     each(root, |n| {
         if n.kind() == "call_expression" {
             go_call(n, b, f);
@@ -27,10 +34,10 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
     });
 }
 
-/// A type; of a struct each exported field is a line of its own.
-fn go_type(spec: Node, b: &[u8], f: &mut Facts) {
+/// A type; of a struct each field it offers is a line of its own.
+fn go_type(spec: Node, main: bool, b: &[u8], f: &mut Facts) {
     let name = field(spec, "name").map(|x| text(x, b)).unwrap_or("");
-    if !exported(name) {
+    if !offered(name, main) {
         return;
     }
     let Some(fields) = field(spec, "type").filter(|t| t.kind() == "struct_type") else {
@@ -48,20 +55,54 @@ fn go_type(spec: Node, b: &[u8], f: &mut Facts) {
             // embedded field
             f.exports.insert(format!("type {name} struct.{ty}"));
         }
-        f.exports.extend(names.into_iter().filter(|x| exported(x)).map(|fname| format!("type {name} struct.{fname} {ty}{tag}")));
+        f.exports.extend(names.into_iter().filter(|x| offered(x, main)).map(|fname| format!("type {name} struct.{fname} {ty}{tag}")));
     }
 }
 
-/// The exported names of a `const` or `var` declaration, with their types.
-fn go_values(declaration: Node, kw: &str, b: &[u8], f: &mut Facts) {
+/// The names that others are offered of a `const` or `var` declaration, with their types.
+fn go_values(declaration: Node, kw: &str, main: bool, b: &[u8], f: &mut Facts) {
     each(declaration, |spec| {
         if !matches!(spec.kind(), "const_spec" | "var_spec") {
             return;
         }
         let ty = field(spec, "type").map(|x| format!(" {}", whole(x, b))).unwrap_or_default();
         let mut c = spec.walk();
-        f.exports.extend(spec.children_by_field_name("name", &mut c).map(|x| text(x, b)).filter(|x| exported(x)).map(|name| format!("{kw} {name}{ty}")));
+        f.exports.extend(spec.children_by_field_name("name", &mut c).map(|x| text(x, b)).filter(|x| offered(x, main)).map(|name| format!("{kw} {name}{ty}")));
     });
+}
+
+/// The method that argument `idx` of a call names: `"PUT"`, `http.MethodPut`; empty when it cannot be told.
+fn go_method(call: Node, b: &[u8], idx: usize) -> String {
+    let named = || text(named(field(call, "arguments")?).into_iter().nth(idx)?, b).strip_prefix("http.Method").map(String::from);
+    arg_string(call, b, idx).or_else(named).unwrap_or_default()
+}
+
+/// What stands in front of the routes of the router `name` at the node `at`: `v1 := r.Group("/api/v1")`,
+/// `r.Route("/api/v1", func(r chi.Router) {…})`, one in the other. Empty where it cannot be told.
+fn go_prefix(name: &str, at: Node, b: &[u8]) -> String {
+    // of the call that made it: where that router is, and one part more
+    let made = |call: Node| {
+        let func = field(call, "function").filter(|f| f.kind() == "selector_expression")?;
+        let part = arg_string(call, b, 0).filter(|_| matches!(field(func, "field").map(|x| text(x, b)), Some("Group" | "Route")))?;
+        Some(join_route(&go_prefix(text(field(func, "operand")?, b), call, b), &part))
+    };
+    let mut n = at;
+    while let Some(up) = n.parent() {
+        if up.kind() == "func_literal" && field(up, "parameters").is_some_and(|p| named(p).iter().any(|p| field(*p, "name").is_some_and(|x| text(x, b) == name))) {
+            return up.parent().and_then(|args| args.parent()).and_then(made).unwrap_or_default();
+        }
+        // the last time it was set before this statement
+        let mut before = n.prev_named_sibling();
+        while let Some(s) = before {
+            let set = matches!(s.kind(), "short_var_declaration" | "assignment_statement") && field(s, "left").is_some_and(|l| text(l, b) == name);
+            if set {
+                return field(s, "right").and_then(|r| named(r).first().copied()).and_then(made).unwrap_or_default();
+            }
+            before = s.prev_named_sibling();
+        }
+        n = up;
+    }
+    String::new()
 }
 
 /// A request (`http.Get`), or a route (`r.GET("/x", h)`, `mux.HandleFunc("POST /x", h)`).
@@ -70,9 +111,9 @@ fn go_call(n: Node, b: &[u8], f: &mut Facts) {
     let (obj, name) = (field(func, "operand").map(|x| text(x, b)).unwrap_or(""), field(func, "field").map(|x| text(x, b)).unwrap_or(""));
     let client = obj == "http" || obj.to_ascii_lowercase().ends_with("client");
     match name {
-        "Get" | "Post" | "Head" | "PostForm" if client => f.api_used.extend(arg_string(n, b, 0)),
-        "NewRequest" if obj == "http" => f.api_used.extend(arg_string(n, b, 1)),
-        "NewRequestWithContext" if obj == "http" => f.api_used.extend(arg_string(n, b, 2)),
+        "Get" | "Post" | "Head" | "PostForm" if client => f.called(name.trim_end_matches("Form"), arg_string(n, b, 0)),
+        "NewRequest" if obj == "http" => f.called(&go_method(n, b, 0), arg_string(n, b, 1)),
+        "NewRequestWithContext" if obj == "http" => f.called(&go_method(n, b, 1), arg_string(n, b, 2)),
         "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "Get" | "Post" | "Put" | "Patch" | "Delete" | "HandleFunc" | "Handle" | "Any" => {
             let Some(p) = arg_string(n, b, 0) else { return };
             // Go 1.22 patterns: "POST /users/{id}"
@@ -81,7 +122,7 @@ fn go_call(n: Node, b: &[u8], f: &mut Facts) {
                 _ => (if matches!(name, "HandleFunc" | "Handle" | "Any") { "ANY".to_string() } else { name.to_ascii_uppercase() }, p),
             };
             if p.starts_with('/') {
-                f.routes.push((m, p));
+                f.routes.push((m, join_route(&go_prefix(obj, n, b), &p)));
             }
         }
         _ => {}
@@ -90,7 +131,7 @@ fn go_call(n: Node, b: &[u8], f: &mut Facts) {
 
 /// The packages a Go file imports, with the names it takes from each, and its own package, whose
 /// other files it uses without an import.
-fn go_imports(root: Node, b: &[u8], f: &mut Facts) {
+fn go_imports(root: Node, main: bool, b: &[u8], f: &mut Facts) {
     let mut members: Members = HashMap::new();
     let mut own: BTreeSet<&str> = BTreeSet::new();
     let mut specs = Vec::new();
@@ -101,6 +142,13 @@ fn go_imports(root: Node, b: &[u8], f: &mut Facts) {
             if let (Some(o), Some(m)) = (o, m) {
                 members.entry(text(o, b).to_string()).or_default().insert(text(m, b).to_string());
             }
+        }
+        // (another word that is not exported may be anything of the function it is in)
+        "identifier" if main && n.parent().is_some_and(|p| p.kind() == "call_expression" && field(p, "function") == Some(n)) => {
+            own.insert(text(n, b));
+        }
+        "type_identifier" if main => {
+            own.insert(text(n, b));
         }
         "identifier" | "type_identifier" if exported(text(n, b)) && n.parent().is_none_or(|p| p.kind() != "qualified_type") => {
             own.insert(text(n, b));
@@ -123,7 +171,23 @@ fn go_imports(root: Node, b: &[u8], f: &mut Facts) {
 
 #[cfg(test)]
 mod tests {
-    use crate::syntax::facts;
+    use crate::syntax::{facts, tests::ex};
+
+    #[test]
+    fn the_files_of_a_main_package_offer_each_other_everything() {
+        let src = "package main\ntype user struct { name string }\nconst limit = 1\nfunc load(id string) user { return user{} }\nfunc (u *user) show() {}\nfunc main() {}\nfunc init() {}\n";
+        assert_eq!(ex("go", src), ["const limit", "func (u *user) show()", "func load(id string) user", "type user struct", "type user struct.name string"]);
+        assert_eq!(ex("go", &src.replace("package main", "package store")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_router_has_the_paths_of_those_it_is_in() {
+        let routes = |body: &str| facts("go", &format!("package api\nfunc f(r Router) {{\n{body}\n}}\n")).unwrap().routes.into_iter().map(|(m, p)| format!("{m} {p}")).collect::<Vec<_>>().join(", ");
+        assert_eq!(routes("api := r.Group(\"/api\")\nv1 := api.Group(\"/v1\", auth)\n{\n v1.GET(\"/users\", h)\n api.GET(\"/x\", h)\n}\nr.GET(\"/\", h)"), "GET /api/v1/users, GET /api/x, GET /");
+        assert_eq!(routes("r.Route(\"/api\", func(r chi.Router) {\n r.Get(\"/x\", h)\n r.Route(\"/v1\", func(q chi.Router) { q.Post(\"/y\", h); r.Get(\"/z\", h) })\n})\nr.Get(\"/w\", h)"), "GET /api/x, POST /api/v1/y, GET /api/z, GET /w");
+        // what cannot be told is noted as it is written
+        assert_eq!(routes("v1 := r.Group(prefix)\nv1.GET(\"/users\", h)\nr.Group(func(r chi.Router) { r.Get(\"/x\", h) })"), "GET /users, GET /x");
+    }
 
     #[test]
     fn go_surface_and_routes() {

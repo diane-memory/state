@@ -4,7 +4,7 @@
 //! what a dependent file uses is read off the names in its text. Nothing is compiled: a change
 //! that cannot be told apart asks something.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Words before a name that say what kind of thing it is.
 const KINDS: &[&str] = &[
@@ -12,6 +12,11 @@ const KINDS: &[&str] = &[
     "module", "const", "let", "var", "macro",
 ];
 const TYPES: &[&str] = &["class", "struct", "union", "enum", "trait", "type", "interface", "namespace", "module"];
+/// Stands among the users of a change for the names that came through an `export *` that is gone.
+pub const STAR: &str = "*";
+/// Stands before a name that a file only puts something in the place of, among those it takes of another:
+/// `patch("shop.mail.send")` asks that `send` is there, and nothing of how it is called.
+pub const PATCHED: char = '=';
 /// Written after a struct that has private fields, and after a trait function that has a body.
 const MORE: &str = " { .. }";
 /// Written after a Python field that has a default.
@@ -27,8 +32,10 @@ struct Line<'a> {
     name: &'a str,
     /// `(url: string): Db`
     rest: &'a str,
-    /// importers give it a name of their own, or the line does not say which names it stands for
-    /// (`export default …`, `export * from …`)
+    /// importers name it `default`: `export default function load()`
+    default: bool,
+    /// the line does not say which names it stands for (`module.exports = …`), or only the file it names
+    /// does (`export * from …`)
     unnamed: bool,
     /// it is in a module inside the file (`inner::pub fn f`), and that module is what others import
     inner: bool,
@@ -84,12 +91,38 @@ fn parse(line: &str) -> Line<'_> {
             break;
         }
     }
+    // `export default.load(id)`: a key of the object that is exported
+    if let Some(key) = l.strip_prefix("default.").filter(|_| kind == ["export"]) {
+        (owner, l) = (Some(("const", "default")), key);
+    }
+    // `export * as ui from ./ui`
+    l = l.strip_prefix("* as ").map_or(l, |ns| named(ns).0);
     let whole = l == "module.exports" || l.starts_with("module.exports =");
     l = l.strip_prefix("module.exports.").or_else(|| l.strip_prefix("exports.")).unwrap_or(l);
-    let (name, rest) = named(l);
-    let unnamed = whole || name.is_empty() || name == "default" || kind.contains(&"default") || line.starts_with("api#");
+    let (mut name, mut rest) = named(l);
+    let variable = |k: &str| matches!(k, "const" | "let" | "var");
+    if let Some(value) = rest.strip_prefix(" = ").filter(|_| kind.last().is_some_and(|k| variable(k)) || owner.is_some_and(|(k, _)| k == "class" || variable(k))) {
+        // `const f = async (a) => …` is `async function f(a)`, and in a class a method
+        let (is_async, function) = value.strip_prefix("async ").map_or((false, value), |f| (true, f));
+        if function.starts_with(['(', '<']) {
+            let of_its_own = owner.is_none().then(|| kind.pop()).is_some();
+            kind.extend(is_async.then_some("async").into_iter().chain(of_its_own.then_some("function")));
+            rest = function;
+        }
+    } else if kind.last() == Some(&"type") && rest.starts_with(" = {") && bracket(rest, '{').is_some_and(|(_, _, tail)| tail.is_empty()) {
+        // `type L = { … }` is `interface L { … }`
+        kind.pop();
+        kind.push("interface");
+        rest = &rest[2..];
+    }
+    let default = owner.is_none() && (name == "default" || kind.contains(&"default"));
+    if default && !kind.iter().any(|k| TYPES.contains(k)) {
+        // (`export default load`, imported here: which one it is)
+        (name, rest) = ("default", if rest.is_empty() && name != "default" { l } else { rest });
+    }
+    let unnamed = whole || name.is_empty() || line.starts_with("api#");
     let record = line.starts_with("class ") && rest.starts_with(':');
-    Line { owner, kind, name, rest, unnamed, inner, record }
+    Line { owner, kind, name, rest, default, unnamed, inner, record }
 }
 
 impl Line<'_> {
@@ -119,17 +152,18 @@ impl Line<'_> {
         self.owner == o.owner && self.name == o.name && self.is_type() == o.is_type()
     }
 
-    /// What shows in a text that it uses this.
+    /// What shows in a text that it uses this, or in its imports.
     fn users(&self) -> Vec<String> {
-        if self.unnamed { vec![] } else { vec![self.name.to_string()] }
+        if self.unnamed { vec![] } else { vec![if self.default { "default" } else { self.name }.to_string()] }
     }
 
     /// Whether the words before the name promise all that those of `old` did: the same words, but
-    /// that `pub(crate)` became `pub`, or `abstract` went.
+    /// that `pub(crate)` became `pub`, `abstract` went, or a function of Rust is `const` now.
     fn as_open_as(&self, old: &Line) -> bool {
         let public = self.kind.contains(&"pub");
         let promised = |k: &&&str| self.kind.contains(*k) || !matches!(**k, "abstract" | "@abstractmethod");
-        old.kind.iter().filter(promised).map(|k| if public && k.starts_with("pub") { "pub" } else { k }).eq(self.kind.iter().copied())
+        let more = |k: &str| k == "const" && self.kind.contains(&"fn") && !old.kind.contains(&"const");
+        old.kind.iter().filter(promised).map(|k| if public && k.starts_with("pub") { "pub" } else { k }).eq(self.kind.iter().copied().filter(|k| !more(k)))
     }
 }
 
@@ -219,19 +253,107 @@ fn pieces(mut s: &str) -> Vec<&str> {
     out
 }
 
+/// A Python type as it is written since 3.10: `Optional[X]` → `X | None`, `typing.List[X]` → `list[X]`.
+fn modern(ty: &str) -> String {
+    let mut s = ty.replace("typing.", "");
+    let mut at = 0;
+    while let Some(i) = s[at..].find('[').map(|i| at + i) {
+        let from = s[..i].rfind(|c| !word(c) && c != '.').map_or(0, |b| b + s[b..].chars().next().map_or(1, char::len_utf8));
+        let inner = bracket(&s[i..], '[').map(|(_, inner, _)| inner);
+        let new = match (&s[from..i], inner) {
+            (w @ ("List" | "Dict" | "Set" | "Tuple" | "FrozenSet" | "Type"), _) => Some((i, w.to_lowercase())),
+            ("Optional", Some(x)) => Some((i + x.len() + 2, format!("{x} | None"))),
+            ("Union", Some(x)) => Some((i + x.len() + 2, split(x, &[',']).join(" | "))),
+            _ => None,
+        };
+        match new {
+            Some((to, new)) => {
+                s.replace_range(from..to, &new);
+                at = from;
+            }
+            None => at = i + 1,
+        }
+    }
+    s
+}
+
 /// Whether two types are written the same, or one with the path in front of a name that the other
 /// has imported: `serde_json::Value`, `Value`. (Of `Error` and `Result` every other module has its own.
 /// And a dot says less: `time.Duration` and `Duration` are two types in Go, `React.MouseEvent` and
 /// `MouseEvent` in TypeScript, `'user.created'` and `'created'` two texts.)
 fn same_type(old: &str, new: &str) -> bool {
     let longer = |a: &str, b: &str| a.strip_suffix(b).is_some_and(|path| path.ends_with("::")) && !matches!(b, "Error" | "Result");
+    if old == new || old.contains('[') && modern(old) == modern(new) {
+        return true;
+    }
     let (o, n) = (pieces(old), pieces(new));
-    old == new || o.len() == n.len() && o.iter().zip(&n).all(|(o, n)| o == n || longer(o, n) || longer(n, o))
+    o.len() == n.len() && o.iter().zip(&n).all(|(o, n)| o == n || longer(o, n) || longer(n, o))
 }
 
 /// Whether what fitted the type `old` fits `new`: the same, or a shape that gained optional fields.
 fn widened(old: &str, new: &str) -> bool {
     same_type(old, new) || matches!((bracket(old, '{'), bracket(new, '{')), (Some(("", o, x)), Some(("", n, y))) if x == y && fields(o, n).is_empty())
+}
+
+/// Whether a parameter of the type `new` takes what one of the type `old` took: as wide a type, one more
+/// of several (`string`, now `string | null`), a record with another optional field or one that may be
+/// left out now, more keys of `Partial<Pick<Song, 'title'>>`.
+fn takes_all(old: &str, new: &str) -> bool {
+    if widened(old, new) {
+        return true;
+    }
+    let (o, n) = (split(old, &['|']), split(new, &['|']));
+    if n.len() > 1 {
+        return o.iter().all(|o| n.iter().any(|n| takes_all(o, n)));
+    }
+    let (o, n) = (split(old, &['&']), split(new, &['&']));
+    if n.len() > 1 {
+        return o.len() == n.len() && o.iter().zip(&n).all(|(o, n)| takes_all(o, n));
+    }
+    if let (Some(o), Some(n)) = (within(old, "Partial<Pick<", ">>"), within(new, "Partial<Pick<", ">>")) {
+        return matches!((&split(o, &[','])[..], &split(n, &[','])[..]), ([t0, k0], [t1, k1]) if t0 == t1 && takes_all(k0, k1));
+    }
+    let (Some(("", o, "")), Some(("", n, ""))) = (bracket(old, '{'), bracket(new, '{')) else { return false };
+    let parts = |s| -> Vec<Part> { split(s, &[';', ',']).into_iter().map(part).collect() };
+    let (o, n) = (parts(o), parts(n));
+    let there = |o: &Part| n.iter().any(|n| n.name == o.name && (n.optional || !o.optional) && takes_all(o.ty, n.ty));
+    o.iter().all(there) && n.iter().all(|n| n.optional || o.iter().any(|o| o.name == n.name))
+}
+
+/// What stands between these two in `s`.
+fn within<'a>(s: &'a str, before: &str, after: &str) -> Option<&'a str> {
+    s.strip_prefix(before)?.strip_suffix(after)
+}
+
+/// Whether who took the result `old` can take `new`: the same, a record that has more, or something where
+/// there was nothing.
+fn gives_all(old: &str, new: &str) -> bool {
+    let (old, new) = (old.trim_start_matches([':', ' ']).trim_start_matches("-> ").trim(), new.trim_start_matches([':', ' ']).trim_start_matches("-> ").trim());
+    if let (Some(o), Some(n)) = (within(old, "Promise<", ">"), within(new, "Promise<", ">")) {
+        return gives_all(o, n);
+    }
+    let (o, n) = (split(old, &['|']), split(new, &['|']));
+    if o.len() > 1 {
+        return n.iter().all(|n| o.iter().any(|o| gives_all(o, n)));
+    }
+    let more = |(_, what): &(String, What)| matches!(what, What::Give(_));
+    matches!(old, "void" | "None") || same_type(old, new) || matches!((bracket(old, '{'), bracket(new, '{')), (Some(("", o, "")), Some(("", n, ""))) if fields(o, n).iter().all(more))
+}
+
+/// Whether a type that is one of several may be one more: `'a' | 'b'`, now `'a' | 'b' | 'c'`.
+fn one_more(old: &str, new: &str) -> bool {
+    let (old, new) = (split(old, &['|']), split(new, &['|']));
+    new.len() > old.len() && old.len() > 1 && old.iter().all(|o| new.contains(o))
+}
+
+/// The same of what a schema takes: `z.enum(['a', 'b'])`, `z.union([…])`.
+fn one_more_of(old: &str, new: &str) -> bool {
+    fn list(s: &str) -> Option<(&str, Vec<&str>, &str)> {
+        let (before, rest) = s.split_once("([").filter(|(b, _)| matches!(b.trim_start_matches([':', ' ']), "z.enum" | "z.union"))?;
+        let (inner, after) = rest.split_once("])")?;
+        Some((before, split(inner, &[',']), after))
+    }
+    matches!((list(old), list(new)), (Some((b0, o, a0)), Some((b1, n, a1))) if (b0, a0) == (b1, a1) && n.len() > o.len() && o.iter().all(|o| n.contains(o)))
 }
 
 /// How the fields of a shape changed: (name, what it asks).
@@ -240,7 +362,9 @@ fn fields(old: &str, new: &str) -> Vec<(String, What)> {
     let (old, new) = (parts(old), parts(new));
     let mut out = Vec::new();
     for o in &old {
-        match new.iter().find(|n| n.name == o.name) {
+        // (of the overloads of a method, the one that is as it was)
+        let same = |n: &&Part| n.name == o.name && n.optional == o.optional && widened(o.ty, n.ty);
+        match new.iter().find(same).or_else(|| new.iter().find(|n| n.name == o.name)) {
             None => out.push((o.name.to_string(), What::Drop(o.name.to_string()))),
             Some(n) if o.optional && !n.optional => out.push((o.name.to_string(), What::Give(o.name.to_string()))),
             Some(n) if o.optional != n.optional || !widened(o.ty, n.ty) => out.push((o.name.to_string(), What::Fit)),
@@ -265,18 +389,57 @@ fn arity(params: &[&str]) -> What {
     What::Call(given.iter().filter(|p| !p.optional).count(), if open { usize::MAX } else { given.len() })
 }
 
+/// The parameters of a Go function as `name: type`: of `a, b string` each has the type, and one
+/// without a name is its type.
+fn go_parameters(params: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut last = "";
+    for p in params.iter().rev() {
+        let (name, ty) = p.split_once(' ').unwrap_or(if last.is_empty() { ("_", *p) } else { (*p, last) });
+        last = if p.contains(' ') { ty } else { last };
+        out.push(format!("{}{name}: {ty}", if ty.starts_with("...") { "..." } else { "" }));
+    }
+    out.reverse();
+    out
+}
+
+/// What stands around the parameters of a Rust function without the bounds of its type parameters,
+/// and those bounds, which it may have here or there: `<T: Clone>`, `where T: Clone`.
+fn bounds<'a>(before: &'a str, after: &'a str) -> (Vec<&'a str>, &'a str, BTreeSet<(&'a str, &'a str)>) {
+    let (after, last) = after.split_once(" where ").unwrap_or((after, ""));
+    let given = split(before.strip_prefix('<').and_then(|b| b.strip_suffix('>')).unwrap_or(before), &[',']);
+    let of = |p: &&'a str| p.split_once(": ").map(|(t, b)| split(b, &['+']).into_iter().map(move |b| (t, b)));
+    let all = given.iter().filter_map(of).flatten().chain(split(last, &[',']).iter().filter_map(of).flatten()).collect();
+    (given.iter().map(|p| p.split(": ").next().unwrap_or(p)).collect(), after, all)
+}
+
 /// What a changed parameter list asks of a call: nothing, or something.
 fn call(old: &Line, new: &Line) -> Option<What> {
     let (Some((b0, p0, a0)), Some((b1, p1, a1))) = (bracket(old.rest, '('), bracket(new.rest, '(')) else { return Some(What::Fit) };
     let has = |k: &str| old.kind.contains(&k);
+    let ((t0, a0, w0), (t1, a1, w1)) = if has("fn") { (bounds(b0, a0), bounds(b1, a1)) } else { ((vec![b0], a0, BTreeSet::new()), (vec![b1], a1, BTreeSet::new())) };
     // a return type written down where there was none, or left to be inferred, changes nothing
-    if b0 != b1 || !same_type(a0, a1) && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
+    // (and `impl Iterator` that is `Clone`, too, is one still)
+    let more = has("fn") && a0.starts_with(" -> impl ") && a1.strip_prefix(a0).is_some_and(|m| m.starts_with(" + "));
+    if t0 != t1 || !w1.is_subset(&w0) || !more && !same_type(a0, a1) && (has("fn") || has("func") || !gives_all(a0, a1)) && (has("fn") || has("func") || !a0.trim().is_empty() && !a1.trim().is_empty()) {
         return Some(What::Fit);
     }
     let (mut before, mut after) = (split(p0, &[',']), split(p1, &[',']));
+    let go = has("func").then(|| (go_parameters(&before), go_parameters(&after)));
+    if let Some((o, n)) = &go {
+        (before, after) = (o.iter().map(String::as_str).collect(), n.iter().map(String::as_str).collect());
+    }
     if before.last().is_some_and(|l| l.starts_with("**")) && before.last() == after.last() {
         before.pop();
         after.pop();
+    }
+    // after `*` a caller gives the names: their order says nothing
+    let star = |of: &[&str]| of.iter().position(|p| p.starts_with('*')).filter(|_| has("def"));
+    if let (Some(i), Some(j)) = (star(&before), star(&after)) {
+        let place = |p: &&str| before[i..].iter().position(|o| part(o).name == part(p).name).unwrap_or(usize::MAX);
+        let mut named = after.split_off(j);
+        named.sort_by_key(place);
+        after.append(&mut named);
     }
     let there = |of: &[&str], name: &str| of.iter().any(|p| part(p).name == name);
     let fits = |o: &&str, n: &&str| {
@@ -284,8 +447,10 @@ fn call(old: &Line, new: &Line) -> Option<What> {
         // the name of a parameter matters where callers may give it, where it says all there is, and
         // where it now stands at another place
         let renamed = !has("def") && !o.ty.is_empty() && !there(&after, o.name) && !there(&before, n.name);
-        let same = o.name == n.name || renamed || same_keys(o.name, n.name);
-        same && (o.ty.is_empty() || n.ty.is_empty() || widened(o.ty, n.ty)) && (n.optional || !o.optional)
+        // (which keys a function takes out of a parameter with a type is its own affair)
+        let taken = [&o, &n].iter().all(|p| p.name.starts_with('{') && !p.ty.is_empty());
+        let same = o.name == n.name || renamed || taken || same_keys(o.name, n.name);
+        same && (o.ty.is_empty() || n.ty.is_empty() || if has("fn") || has("func") { widened(o.ty, n.ty) } else { takes_all(o.ty, n.ty) }) && (n.optional || !o.optional)
     };
     if !before.iter().zip(&after).all(|(o, n)| fits(o, n)) {
         return Some(What::Fit);
@@ -326,17 +491,56 @@ pub struct Ask {
     pub exports: bool,
     /// the type it is about: the changed one, or whose member changed
     pub of: Option<String>,
+    /// of a route: the method it is about, unless it is served for all of them
+    pub method: Option<String>,
+    /// what else shows in the text of who has something to do
+    pub record: Option<Record>,
+    /// for a member of a type: the exports that lead to that type. That a word of a text is the name of
+    /// the member says little where the file imports none of these; `.name` does
+    pub leads: Vec<String>,
+    /// a field or a method of a type, which is not used by the word alone: that stands in a comment, a
+    /// text or a name of the file's own
+    pub member: Member,
+}
+
+/// How a file uses a member of a type, if this is about one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Member {
+    No,
+    /// `.f`, `T::f` or `T { f }`
+    Rust,
+    /// these, and where a class has one of its own: `f(`
+    Other,
+}
+
+/// A field to give to a record, or a variant more of an enum.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    /// the exports among `Ask::users`, which an importer names
+    pub exports: Vec<String>,
+    /// the other fields that the record must have: who only calls something the type leads to has
+    /// written the record if it names these, too; else it has it from elsewhere. Of an enum, the
+    /// variants there were: who has a branch for each needs one more
+    pub others: Vec<String>,
+    /// who names the type itself is asked only if it names the others, too
+    pub all: bool,
 }
 
 impl Ask {
     /// Something asked of whoever has one of these names, wherever from.
     fn of(users: Vec<String>, what: What) -> Ask {
-        Ask { users, what, exports: false, of: None }
+        Ask { users, what, exports: false, of: None, method: None, record: None, leads: vec![], member: Member::No }
     }
 
     /// No longer to use this export.
     fn dropped(export: &str) -> Ask {
-        Ask { users: vec![export.to_string()], what: What::Drop(export.to_string()), exports: true, of: None }
+        Ask { exports: true, ..Ask::of(vec![export.to_string()], What::Drop(export.to_string())) }
+    }
+
+    /// The route it is about, for `Uses::has`: `/api/users`, or `DELETE /api/users`.
+    pub fn route(&self) -> String {
+        let path = self.users.first().map(String::as_str).unwrap_or("");
+        self.method.as_ref().map(|m| format!("{m} {path}")).unwrap_or(path.to_string())
     }
 
     /// The path (`mount`) of a router that is not mounted there any more.
@@ -357,10 +561,27 @@ pub enum What {
     Fit,
 }
 
-/// The names that lead to a type: its own, and those of what takes or gives it.
-fn leading_to(ty: &str, now: &[Line]) -> Vec<String> {
-    let takes = now.iter().filter(|l| l.name != ty && words(l.rest).any(|w| w == ty));
-    std::iter::once(ty.to_string()).chain(takes.flat_map(|l| l.users())).collect()
+/// The names that lead to a type: its own, and those of what takes or gives it; `far`: also a type
+/// that has it, and what takes or gives that one (`createOrder(o: Order)` to `Order.items: Item[]`).
+fn leading_to(ty: &str, now: &[Line], far: bool) -> Vec<String> {
+    let mut out: Vec<String> = vec![ty.to_string()];
+    let mut met = vec![ty];
+    let mut i = 0;
+    while let Some(t) = met.get(i).copied().filter(|_| i == 0 || far) {
+        for l in now {
+            let itself = l.name == t && l.is_type();
+            if !itself && !words(l.rest).any(|w| w == t) || l.unnamed || itself && !l.default {
+                continue;
+            }
+            let owner = l.owner.map(|(_, o)| o).filter(|_| far);
+            out.extend(l.users().into_iter().chain(owner.map(String::from)));
+            met.extend(owner.or(l.is_type().then_some(l.name)).filter(|t| !met.contains(t)));
+        }
+        i += 1;
+    }
+    let mut seen = BTreeSet::new();
+    out.retain(|n| seen.insert(n.clone()));
+    out
 }
 
 /// What a class asks of whoever builds one, or one of its subclasses here that has no constructor of
@@ -376,16 +597,18 @@ fn to_build(class: &str, now: &[Line], what: What) -> Vec<Ask> {
         all.extend(subs);
         i += 1;
     }
-    if now.iter().any(|l| l.unnamed && all.contains(&l.name)) {
-        return vec![Ask::of(vec![], what)];
-    }
+    let default = now.iter().any(|l| l.default && all.contains(&l.name));
+    let exports = offers(now, class);
     let users = |f: &dyn Fn(&str) -> String| all.iter().map(|t| f(t)).collect();
-    vec![Ask::of(users(&|t| format!("{t}(")), what), Ask::of(users(&|t| format!("impl {t}")), What::Fit)]
+    let mut asks = vec![Ask { exports, ..Ask::of(users(&|t| format!("{t}(")), what.clone()) }, Ask { exports, ..Ask::of(users(&|t| format!("impl {t}")), What::Fit) }];
+    // (an importer gives it a name of its own, which does not show where it is built)
+    asks.extend(default.then(|| Ask { exports: true, ..Ask::of(vec!["default".to_string()], what) }));
+    asks
 }
 
 /// What a line that changed in place asks.
 fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
-    let ask = |users: Vec<String>, what: What| vec![Ask::of(if old.unnamed { vec![] } else { users }, what)];
+    let ask = |users: Vec<String>, what: What| vec![Ask::of(users, what)];
     // (whoever names an export has imported it; a member may be another type's)
     let itself = |what: What| vec![Ask { exports: old.exported(), ..Ask::of(old.users(), what) }];
     let (t, fits) = (old.name, new.as_open_as(old));
@@ -393,19 +616,44 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
         let has = |k: &str| old.kind.contains(&k);
         if fits && has("struct") && (old.rest.strip_suffix(MORE) == Some(new.rest) || new.rest.strip_suffix(MORE) == Some(old.rest)) {
             // its first private field: nobody else can build one now
-            return if new.rest.ends_with(MORE) { ask(vec![format!("{t}{{"), format!("{t}{{..")], What::Fit) } else { vec![] };
+            return if new.rest.ends_with(MORE) { vec![Ask { exports: old.exported(), ..Ask::of(vec![format!("{t}{{"), format!("{t}{{..")], What::Fit) }] } else { vec![] };
         }
         let shapes = (bracket(old.rest, '{'), bracket(new.rest, '{'));
         return match shapes {
             (Some((h0, o, t0)), Some((h1, n, t1))) if fits && h0 == h1 && t0 == t1 && (has("interface") || has("type") || has("enum")) => {
                 let field = |(f, what): (String, What)| match what {
                     What::Drop(_) => ask(vec![f], what),
-                    What::Give(_) if !has("enum") => ask(leading_to(t, now), what),
-                    _ => ask(vec![if has("enum") { t.to_string() } else { f }], What::Fit),
+                    What::Give(_) if !has("enum") => {
+                        // (of two that are new, who wrote the record so far names neither)
+                        let before: Vec<&str> = split(o, &[';', ',']).into_iter().map(|p| part(p).name).collect();
+                        let others: Vec<String> = split(n, &[';', ',']).into_iter().map(part).filter(|p| !p.optional && p.name != f && before.contains(&p.name)).map(|p| p.name.to_string()).collect();
+                        let exports = now.iter().filter(|l| l.exported()).flat_map(|l| l.users()).chain([t.to_string()]).collect();
+                        // (without another field nothing shows that a file writes the record)
+                        let users = leading_to(t, now, !others.is_empty());
+                        vec![Ask { record: Some(Record { exports, others, all: false }), ..Ask::of(users, what) }]
+                    }
+                    _ if has("enum") => {
+                        let named = |s| split(s, &[';', ',']).into_iter().map(part);
+                        let others = match (named(o).find(|p| p.name == f), named(n).find(|p| p.name == f)) {
+                            // one that gained a field: `A { id, .. }` takes it as it is
+                            (Some(o), Some(n)) if o.ty.starts_with('{') && matches!((bracket(o.ty, '{'), bracket(n.ty, '{')), (Some(o), Some(n)) if fields(o.1, n.1).iter().all(|(_, w)| matches!(w, What::Give(_)))) => vec![format!("{f}{{")],
+                            (Some(_), _) => vec![f],
+                            // another one: Rust wants it in a `match` that names them all
+                            _ => named(o).map(|p| p.name.to_string()).chain(has("pub").then(|| "match".to_string())).collect(),
+                        };
+                        vec![Ask { exports: old.exported(), record: Some(Record { exports: vec![], others, all: true }), ..Ask::of(vec![t.to_string()], What::Fit) }]
+                    }
+                    _ => ask(vec![f], What::Fit),
                 };
                 fields(o, n).into_iter().flat_map(field).collect()
             }
-            _ => ask(leading_to(t, now), What::Fit),
+            // `'a' | 'b'` that may be `'c'` now: who has something for each of them needs one more
+            _ if fits && old.rest.starts_with(" = ") && new.rest.starts_with(" = ") && one_more(&old.rest[3..], &new.rest[3..]) => {
+                let others = split(&old.rest[3..], &['|']).into_iter().flat_map(|m| words(m.split(['"', '\'']).nth(1).unwrap_or(m)).map(String::from)).collect();
+                let exports = now.iter().filter(|l| l.exported()).flat_map(|l| l.users()).chain([t.to_string()]).collect();
+                vec![Ask { record: Some(Record { exports, others, all: true }), ..Ask::of(leading_to(t, now, false), What::Fit) }]
+            }
+            _ => vec![Ask { exports: old.default, ..Ask::of(if old.default { old.users() } else { leading_to(t, now, false) }, What::Fit) }],
         };
     }
     if fits && (same_type(old.rest, new.rest) || new.rest.strip_suffix(MORE) == Some(old.rest) || new.rest.strip_suffix(DEFAULT) == Some(old.rest)) {
@@ -416,11 +664,19 @@ fn changed(old: &Line, new: &Line, now: &[Line]) -> Vec<Ask> {
         Some((_, c)) if old.rest.strip_suffix(DEFAULT) == Some(new.rest) => to_build(c, now, What::Give(t.to_string())),
         Some((_, c)) if old.constructor() => call(old, new).map(|what| to_build(c, now, what)).unwrap_or_default(),
         _ if !fits => itself(What::Fit),
+        // a schema that takes one more
+        Some(("const", _)) if one_more_of(old.rest, new.rest) => vec![],
         // (calls of a function are counted; other types may have a method of the same name)
         _ if old.callable() && new.callable() => call(old, new).map(|what| itself(if old.owner.is_none() { what } else { What::Fit })).unwrap_or_default(),
         _ if old.rest.is_empty() || new.rest.is_empty() => vec![],
         _ => itself(What::Fit),
     }
+}
+
+/// The method of the route a surface line is about, unless it serves every one of them.
+fn route_method(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("route ").or_else(|| line.strip_prefix("answer "))?;
+    rest.split(' ').next().filter(|m| !matches!(*m, "ANY" | "*" | "MOUNT"))
 }
 
 /// The path of a route a surface line is about: `route GET /api/users/*`, `answer GET /x: …`.
@@ -446,9 +702,19 @@ fn lines(of: &[String]) -> Vec<Line<'_>> {
     of.iter().filter(|l| route_path(l).is_none()).map(|l| parse(l)).collect()
 }
 
+/// Whether importers name the type `t`: one of these lines declares it, and not in a module inside.
+fn offers(of: &[Line], t: &str) -> bool {
+    of.iter().any(|l| l.is_type() && l.exported() && l.name == t)
+}
+
 /// Whether one of these lines declares the type `t`.
 fn declares(of: &[Line], t: &str) -> bool {
     of.iter().any(|l| l.is_type() && l.owner.is_none() && l.name == t)
+}
+
+/// Whether a record that zod describes must have this field: `: z.string()`, not `: z.string().optional()`.
+fn required(field: &str) -> bool {
+    field.starts_with(": z.") && ![".optional()", ".nullish()", ".default(", ".catch(", ".prefault("].iter().any(|o| field.contains(o))
 }
 
 /// The lines a change took out and put in, and all there are now.
@@ -468,13 +734,15 @@ impl Change<'_> {
                 let kept: Vec<&str> = self.new.iter().filter(|a| a.name == "use").flat_map(|a| handed_on(a.rest)).collect();
                 handed_on(old.rest).into_iter().filter(|w| !kept.contains(w)).map(Ask::dropped).collect()
             }
+            // `export * from './b'`, maybe with another file in its place: who took one of its names
+            _ if old.unnamed && old.rest.starts_with("* from ") => vec![Ask { exports: true, ..Ask::of(vec![STAR.to_string()], What::Fit) }],
             (Some(a), None) => changed(old, a, &self.all),
             // the members of a type that is gone go with it
             _ if old.owner.is_some_and(|(_, t)| declares(&self.gone, t) && !declares(&self.new, t)) => vec![],
             // `impl Drop for Engine`
             _ if old.name == "impl" => vec![Ask::of(old.rest.rsplit(' ').take(1).map(|t| base(t).to_string()).collect(), What::Fit)],
             _ if old.constructor() => to_build(old.owner.unwrap_or_default().1, &self.all, What::Fit),
-            _ if old.unnamed => vec![Ask::of(vec![], What::Fit)],
+            _ if old.unnamed || old.default => vec![Ask { exports: old.default, ..Ask::of(old.users(), What::Fit) }],
             _ => vec![Ask { exports: old.exported(), ..Ask::dropped(old.name) }],
         }
     }
@@ -485,14 +753,25 @@ impl Change<'_> {
         let Some((of, t)) = a.owner.filter(|(_, t)| !declares(&self.new, t)) else { return vec![] };
         let of_t = |known: &dyn Fn(&Line) -> bool| self.all.iter().any(|l| (l.name == t || l.owner.is_some_and(|(_, o)| o == t)) && known(l));
         let give = What::Give(a.name.to_string());
+        let whoever = |user: String, what| vec![Ask { exports: offers(&self.all, t), ..Ask::of(vec![user], what) }];
         match of {
-            "struct" if !of_t(&|l| l.is_type() && l.rest.ends_with(MORE)) => vec![Ask::of(vec![format!("{t}{{")], give)],
-            "trait" if !a.rest.ends_with(MORE) && (a.callable() || !a.rest.contains(" = ")) => vec![Ask::of(vec![format!("impl {t}")], give)],
-            "class" if a.is_abstract() => vec![Ask::of(vec![format!("impl {t}")], give)],
+            "struct" if !of_t(&|l| l.is_type() && l.rest.ends_with(MORE)) => whoever(format!("{t}{{"), give),
+            "trait" if !a.rest.ends_with(MORE) && (a.callable() || !a.rest.contains(" = ")) => whoever(format!("impl {t}"), give),
+            "class" if a.is_abstract() => whoever(format!("impl {t}"), give),
             "class" if a.constructor() => match arity(&split(bracket(a.rest, '(').map(|b| b.1).unwrap_or(""), &[','])) {
                 What::Call(0, _) => vec![],
                 call => to_build(t, &self.all, call),
             },
+            // `export const UserSchema = z.object({ org: z.string() })`: who writes a `User`, the type of it
+            "const" if required(a.rest) => {
+                let come = |l: &Line| self.new.iter().any(|n| n.same_thing(l)) && !self.gone.iter().any(|g| g.same_thing(l));
+                let others: Vec<String> = self.all.iter().filter(|l| l.owner == a.owner && !come(l) && required(l.rest)).map(|l| l.name.to_string()).collect();
+                let exports = self.all.iter().filter(|l| l.exported()).flat_map(|l| l.users()).collect();
+                let written = !others.is_empty();
+                // (who has only the schema reads with it)
+                let users = leading_to(t, &self.all, true).into_iter().filter(|u| u != t).collect();
+                written.then(|| Ask { record: Some(Record { exports, others, all: true }), ..Ask::of(users, give) }).into_iter().collect()
+            }
             // the field of a Python record
             "class" if a.record && !a.rest.ends_with(DEFAULT) && !a.rest.contains("NotRequired") && !of_t(&|l| l.constructor()) => to_build(t, &self.all, give),
             _ => vec![],
@@ -505,19 +784,27 @@ impl Change<'_> {
 /// took.
 pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     let mut out: Vec<Ask> = Vec::new();
-    for p in removed.iter().filter_map(|l| route_path(l)) {
-        let there = now.iter().chain(added).any(|a| route_path(a) == Some(p));
-        out.push(Ask::of(vec![p.to_string()], if there { What::Fit } else { What::Drop(p.to_string()) }));
+    for (l, p) in removed.iter().filter_map(|l| Some((l, route_path(l)?))) {
+        // (who calls the path with this method is not concerned either when every method is served now)
+        let there = || now.iter().chain(added).filter(|a| route_path(a) == Some(p));
+        let method = route_method(l).map(String::from);
+        let any = || there().any(|a| a.starts_with("route ANY "));
+        out.extend(match there().next() {
+            None => Some(Ask { method, ..Ask::of(vec![p.to_string()], What::Drop(p.to_string())) }),
+            Some(_) if method.is_some() && l.starts_with("route ") && any() => None,
+            Some(_) => Some(Ask { method, ..Ask::of(vec![p.to_string()], What::Fit) }),
+        });
     }
     let c = Change { gone: lines(removed), new: lines(added), all: lines(now) };
     // each says which type it is about, the one declared in the line or whose member that is
     let about = |line: &Line, asks: Vec<Ask>| {
         let of = line.owner.map(|(_, t)| t).or(line.is_type().then_some(line.name)).map(String::from);
-        asks.into_iter().map(move |a| Ask { of: of.clone(), ..a })
+        let (member, name) = (line.owner.is_some_and(|(k, _)| matches!(k, "impl" | "struct")), line.name.to_string());
+        asks.into_iter().map(move |a| Ask { of: of.clone(), member: if member && a.users.iter().eq([&name]) { Member::Rust } else { a.member }, ..a })
     };
     // `export { f } from './x'`, `pub use x::f`: it moved, and is here under the same name
     let moved = |n: &str| c.new.iter().any(|a| a.name == n && a.kind == ["export"] && a.rest.is_empty() || a.name == "use" && handed_on(a.rest).contains(&n));
-    for old in c.gone.iter().filter(|o| o.owner.is_some() || o.unnamed || !moved(o.name)) {
+    for old in c.gone.iter().filter(|o| o.owner.is_some() || o.unnamed || !moved(if o.default { "default" } else { o.name })) {
         out.extend(about(old, c.without(old)));
     }
     for a in c.new.iter().filter(|a| !c.gone.iter().any(|g| g.same_thing(a))) {
@@ -526,7 +813,12 @@ pub fn asks(removed: &[String], added: &[String], now: &[String]) -> Vec<Ask> {
     // an overload, or a member that another type has too: that a text names it says nothing
     let fields = c.all.iter().filter(|l| l.is_type()).filter_map(|l| bracket(l.rest, '{')).flat_map(|(_, f, _)| split(f, &[';', ','])).map(|f| part(f).name);
     let offered: BTreeSet<&str> = c.all.iter().map(|l| l.name).chain(fields).collect();
+    let mut leads: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for a in &mut out {
+        if let Some(t) = a.of.clone().filter(|t| !a.exports && a.record.is_none() && a.users.len() == 1 && a.users[0] != *t && a.users[0].chars().all(word) && (offers(&c.all, t) || offers(&c.gone, t))) {
+            a.leads = leads.entry(t).or_insert_with_key(|t| leading_to(t, &c.all, true)).clone();
+            a.member = if a.member == Member::No { Member::Other } else { a.member };
+        }
         if matches!(&a.what, What::Drop(n) if offered.contains(n.as_str())) {
             a.what = What::Fit;
         }
@@ -549,10 +841,19 @@ fn takes_the_rest(t: &str, text: &str) -> bool {
 /// The names a file uses: its words, `f(` where one is called or built, `T{` where a record of it
 /// is written out (`T{..` where only in part), `impl T` where a type names it as what it implements
 /// or extends, and, to tell its own things from others' of the same name, `own f` where it declares
-/// one and `.f` where it reaches into something for one.
+/// one, `.f` where it reaches into something for one (also `card["f"]`), and `{f` where it gives or takes the field of a
+/// record, also by a name of its own: `login({ email, password })`, `Login { email, org: 1 }`,
+/// `<Card title="a">`, `Card(title="a")`, `"title"`, and where a Python class has a method of the name.
 pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
     // the words since `impl` or `class`, and the last word
     let (mut heads, mut last): (Vec<&str>, &str) = (Vec::new(), "");
+    // of each bracket that is open, whether a record is written in it; the last character that is no
+    // space (`a`: a word); whether a text in double quotes is open on this line (`"{org}"`)
+    let (mut open, mut before, mut quoted): (Vec<bool>, char, bool) = (Vec::new(), ' ', false);
+    // whether the last word is the name of a type that is declared there
+    let mut declared = false;
+    // whether nothing but space stands before it on its line (`a: 1, // a comment`, then `f: 2`)
+    let mut fresh = true;
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
         let (w, _) = named(&text[at..]);
@@ -562,10 +863,38 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
             if matches!(c, '{' | ';' | '=') || class && c == ':' {
                 heads.drain(..).skip(1).filter(|_| class).for_each(|h| found(&format!("impl {h}")));
             }
+            match c {
+                '{' => open.push(!quoted && match before {
+                    'a' => last.starts_with(char::is_uppercase) && !declared || matches!(last, "return" | "const" | "let" | "var"),
+                    // (not `value={email}` of JSX)
+                    '=' => !text[..at - 1].ends_with('='),
+                    b => matches!(b, '(' | ',' | ':' | '[' | '?'),
+                }),
+                '(' | '[' => open.push(false),
+                ')' | ']' | '}' => drop(open.pop()),
+                '"' => quoted = !quoted && !text[..at - 1].ends_with('\\') || quoted && text[..at - 1].ends_with('\\'),
+                '\n' => quoted = false,
+                _ => {}
+            }
+            before = if c.is_whitespace() { before } else { c };
+            fresh = c == '\n' || fresh && c.is_whitespace();
             continue;
         }
         at += w.len();
         found(w);
+        // (`Login { org: 1 }` gives it as much)
+        let (left, right) = (text[..at - w.len()].chars().next_back().unwrap_or(' '), text[at..].chars().next().unwrap_or(' '));
+        let named_in_text = matches!(left, '"' | '\'') && left == right;
+        // (`item["title"]`, `item.get("title")`: as good as `item.title`)
+        let of = text[..at - w.len()].strip_suffix(left).filter(|_| named_in_text).unwrap_or("");
+        if of.ends_with(".get(") || of.strip_suffix('[').is_some_and(|o| o.ends_with(|c: char| word(c) || matches!(c, ')' | ']'))) {
+            found(&format!(".{w}"));
+        }
+        let set = right == '=' && matches!(left, ' ' | '\n' | '\t' | '(') && !text[at..].starts_with("==") && !text[at..].starts_with("=>");
+        if (matches!(before, '{' | ',') || fresh) && open.last() == Some(&true) && text[at..].trim_start().starts_with([',', '}', ':']) || named_in_text || set || ["(self", "(cls"].iter().any(|m| text[at..].starts_with(m)) {
+            found(&format!("{{{w}"));
+        }
+        (before, fresh) = ('a', false);
         if matches!(w, "impl" | "class" | "interface") && heads.is_empty() {
             heads.push(if w == "impl" { w } else { "class" });
         } else if w == "for" && heads.first() == Some(&"impl") {
@@ -583,6 +912,7 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
         // not where it is declared: `fn f(`, `struct T {`, `impl T {`, `-> T {`
         let before = text[..at - w.len()].trim_end_matches(|c| word(c) || c == ':').trim_end();
         let after = |k: &[&str]| k.contains(&last) && text[..at - w.len()].trim_end().ends_with(last);
+        declared = after(&["class", "struct", "enum", "trait", "union", "interface", "type"]);
         let own = after(&["fn", "def", "func", "function", "class", "struct", "enum", "trait", "union", "interface"]);
         if own || after(&["let", "const", "var", "mut", "type"]) {
             found(&format!("own {w}"));
@@ -600,7 +930,7 @@ pub fn names(text: &str, found: &mut dyn FnMut(&str)) {
 
 /// How a file that depends on the changed one uses it.
 pub struct Uses<'a> {
-    /// whether it has a name (see `names`), or calls a path (`/api/users`)
+    /// whether it has a name (see `names`), or calls a path (`/api/users`, `DELETE /api/users`)
     pub has: &'a dyn Fn(&str) -> bool,
     /// whether it imports this export of the changed file; None when its imports do not say
     pub takes: &'a dyn Fn(&str) -> Option<bool>,
@@ -611,17 +941,38 @@ pub struct Uses<'a> {
 impl Uses<'_> {
     /// Whether it uses this name of another file: not one it has itself, unless it reaches for it.
     fn uses(&self, n: &str) -> bool {
-        (self.has)(n) && (!(self.has)(&format!("own {n}")) || (self.has)(&format!(".{n}")))
+        (self.has)(n) && (!(self.has)(&format!("own {n}")) || [".", "{"].iter().any(|how| (self.has)(&format!("{how}{n}"))))
     }
 
-    /// Whether it uses the name `n` of what `a` is about: a word of its text that it imports from
-    /// another file, or never imported, is no export of the changed one.
+    /// Whether it uses the name `n` of what `a` is about, maybe in the way `n` says (`User{`): a word
+    /// of its text that it imports from another file, or never imported, is no export of the changed one.
     fn uses_of(&self, a: &Ask, n: &str) -> bool {
-        Some(n).filter(|_| a.exports).and_then(self.takes).unwrap_or_else(|| self.uses(n))
+        if n.starts_with('/') {
+            return self.uses(&a.route());
+        }
+        if a.member != Member::No {
+            return [".", "{"].iter().any(|how| (self.has)(&format!("{how}{n}"))) || a.member == Member::Other && (self.has)(&format!("{n}(")) && !(self.has)(&format!("own {n}"));
+        }
+        let name = if n == STAR { n } else { n.trim_start_matches("impl ").trim_end_matches(|c| !word(c)) };
+        if matches!(a.what, What::Drop(_)) && a.exports && (self.takes)(&format!("{}{n}", PATCHED)) == Some(true) {
+            return true;
+        }
+        let export = a.exports || a.record.as_ref().is_some_and(|r| r.exports.iter().any(|e| e == name));
+        match export.then(|| (self.takes)(name)).flatten() {
+            Some(takes) if !takes || n == name => takes,
+            // (no words of an importer's text)
+            _ => matches!(n, "default" | STAR) || self.uses(n),
+        }
     }
 
     fn concerned(&self, a: &Ask) -> bool {
-        a.users.is_empty() || !self.imports && !a.users[0].starts_with('/') || a.users.iter().any(|u| self.uses_of(a, u))
+        let [first, rest @ ..] = &a.users[..] else { return true };
+        let writes = || a.record.as_ref().is_none_or(|r| r.others.iter().all(|f| (self.has)(f)));
+        // (one that names some of the other fields, and not all, reads a record and writes none)
+        let reads = |r: &Record| matches!(a.what, What::Give(_)) && r.others.iter().any(|f| (self.has)(f)) && !writes();
+        let by_name = a.record.as_ref().is_none_or(|r| !r.all && !reads(r));
+        let has_it = || a.leads.is_empty() || (self.has)(&format!(".{first}")) || a.leads.iter().any(|e| (self.takes)(e) != Some(false));
+        !self.imports && !first.starts_with('/') || has_it() && self.uses_of(a, first) && (by_name || writes()) || rest.iter().any(|u| self.uses_of(a, u)) && writes()
     }
 }
 
@@ -683,7 +1034,8 @@ pub fn of_route(a: &Ask, takes: &BTreeSet<String>, gives: &BTreeSet<String>, now
 
 /// Whether a file's text can show that it was adapted.
 pub fn can_check(asks: &[Ask]) -> bool {
-    asks.iter().any(|a| a.what != What::Fit && !(a.users.is_empty() && matches!(a.what, What::Call(..))))
+    let nameless = |a: &Ask| a.users.iter().all(|u| u == "default");
+    asks.iter().any(|a| a.what != What::Fit && !(nameless(a) && matches!(a.what, What::Call(..))))
 }
 
 /// The numbers of arguments `f` is called with in a text; None when that does not show.
@@ -719,6 +1071,7 @@ pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
     let brief = |n: &str| n.split(" = ").next().unwrap_or(n).to_string();
     for a in asks {
         let (verb, user) = match a.users.first().map(|u| u.as_str()).unwrap_or("") {
+            "default" | STAR => ("use", ""),
             u if u.starts_with("impl ") => ("implement", &u[5..]),
             u if u.ends_with(['(', '{']) => ("build", &u[..u.len() - 1]),
             u if u.ends_with("{..") => ("build", &u[..u.len() - 3]),
@@ -727,7 +1080,7 @@ pub fn check(asks: &[Ask], text: &str, uses: &Uses) -> (String, String) {
         match &a.what {
             What::Drop(n) if uses.uses_of(a, n) => wrong.insert(format!("still uses `{}`", brief(n))),
             What::Drop(n) => right.insert(format!("no longer uses `{}`", brief(n))),
-            _ if !uses.concerned(a) => apart.insert(format!("does not {verb} `{user}`")),
+            _ if !uses.concerned(a) => apart.insert(if user.is_empty() { "does not use what changed".to_string() } else { format!("does not {verb} `{user}`") }),
             What::Give(n) if has(n) => right.insert(format!("now uses `{n}`")),
             What::Give(n) => wrong.insert(format!("does not use `{n}` yet")),
             What::Call(min, max) if !user.is_empty() => match calls(text, user) {

@@ -1269,3 +1269,73 @@ fn a_word_in_a_file_that_both_copies_share_is_no_use() {
         assert_eq!(problems(&f), open, "{user}");
     }
 }
+
+/// Python: a function that moved to another module and is imported back can be taken from the old one as before.
+#[test]
+fn a_python_name_that_is_imported_back_is_not_gone() {
+    let f = shop("py-shim");
+    let old = "def tidy(name):\n    return name.strip()\n\ndef scan(rows):\n    return [tidy(r) for r in rows]\n";
+    for (sid, wt) in [("ab", &f.a), ("ua", &f.u)] {
+        std::fs::create_dir_all(Path::new(wt).join("core")).unwrap();
+        edit(&f, sid, wt, "core/__init__.py", "");
+        edit(&f, sid, wt, "core/scan.py", old);
+    }
+    edit(&f, "ua", &f.u, "bench.py", "from core.scan import scan, tidy\n\nprint(tidy(' a '), scan([]))\n");
+    edit(&f, "ab", &f.a, "core/text.py", "def tidy(name):\n    return name.strip()\n");
+    edit(&f, "ab", &f.a, "core/scan.py", "from core.text import tidy\n\ndef scan(rows):\n    return [tidy(r) for r in rows]\n");
+    let news = told(&f, "ua");
+    assert!(news.iter().all(|(_, t)| !t.contains("removed")) && problems(&f) == 0, "{news:?}");
+}
+
+/// The word is in its text, in a title: the type it does not import.
+#[test]
+fn a_word_like_a_type_is_no_use_of_it() {
+    let f = shop("title");
+    let types = "export interface Settings { sound: boolean; theme: string }\nexport type Row = { id: string }\n";
+    std::fs::write(Path::new(&f.a).join("src/types.ts"), types).unwrap();
+    commit(&f.a, "types");
+    sh(Path::new(&f.u), &["merge", "-q", "a"]);
+    edit(&f, "ua", &f.u, "src/find.ts", "import { Row } from './types';\nexport const rows: Row[] = [{ id: 'Settings' }];\n");
+    edit(&f, "ab", &f.a, "src/types.ts", &types.replace("theme: string", "theme: string; width: number"));
+    assert!(told(&f, "ua").iter().all(|(s, _)| s == "info") && problems(&f) == 0, "{:?}", told(&f, "ua"));
+    edit(&f, "ua", &f.u, "src/set.ts", "import { Settings } from './types';\nexport const now: Settings = { sound: true, theme: 'dark' };\n");
+    assert!(told(&f, "ua").iter().any(|(_, t)| t.contains("width")), "{:?}", told(&f, "ua"));
+}
+
+/// A worktree on no branch (`git worktree add --detach`, as some tools make them for their agents): the command State shows
+/// works, and nobody is told to wait for `HEAD (no branch)` to be merged.
+#[test]
+fn a_change_on_no_branch_can_be_looked_at() {
+    let f = shop("detached");
+    sh(Path::new(&f.a), &["checkout", "-q", "--detach"]);
+    f.engine.git_cache.lock().unwrap().clear();
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    commit(&f.a, "login takes b");
+    scan.scan(&f.engine, &f.a);
+    let n = news(&f, "ua");
+    let shown = n[0].1.split("See it: `").nth(1).and_then(|r| r.split('`').next()).unwrap_or_else(|| panic!("no command: {n:?}"));
+    let ran = std::process::Command::new("sh").args(["-c", shown]).current_dir(&f.u).output().unwrap();
+    assert!(ran.status.success(), "`{shown}`: {}", String::from_utf8_lossy(&ran.stderr));
+    assert!(!n[0].1.contains("(no branch)\" is merged"), "{n:?}");
+}
+
+/// Agents edit and commit in one command, and one scan finds both.
+#[test]
+fn a_change_committed_at_once_is_told_as_committed() {
+    let f = shop("at-once");
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    std::fs::write(Path::new(&f.a).join("src/api.ts"), "export function login(a, b) {}\nexport function list() {}\n").unwrap();
+    commit(&f.a, "login takes b");
+    for _ in 0..3 {
+        scan.scan(&f.engine, &f.a);
+    }
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].1.contains("See it: `git show a:src/api.ts`"), "{n:?}");
+}

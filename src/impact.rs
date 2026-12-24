@@ -91,7 +91,7 @@ impl<'a> Map<'a> {
     /// change.
     fn flight(&self) -> BTreeSet<&'a str> {
         let s = self.s;
-        let live = |a: &str| s.agents.get(a).is_some_and(|x| x.status != "ended");
+        let live = |a: &str| s.session_open(a);
         let written = s.touches.iter().filter(|(_, by)| by.iter().any(|(a, t)| live(a) && t.last_write >= self.since)).map(|(r, _)| r);
         let claimed = s.claims.values().filter(|c| !c.resource.ends_with('*') && live(&c.agent)).map(|c| &c.resource);
         let changed = s.contract_changes.keys().filter(|r| self.changed(r).is_some());
@@ -227,5 +227,5 @@ fn brief(c: &Conflict) -> Value {
 
 /// "file:shop~1a2b/src/x.rs" → "shop~1a2b"
 fn repo_of(r: &str) -> Option<&str> {
-    r.strip_prefix("file:")?.split_once('/').map(|(repo, _)| repo)
+    crate::index::parts_of(r).map(|(repo, _)| repo)
 }

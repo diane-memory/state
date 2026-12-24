@@ -11,10 +11,19 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 
+/// The refusal of a push from an edge that followed another log than this one (spec EDGE-10).
+pub const ANOTHER_LOG: &str = "this server's log is not the one these steps were made under (it was restored from a backup): take a snapshot, then send them again without the ids of the other log";
+
 /// An edge speaks only for its machine: agents whose working directory is on it, worktrees
 /// under its prefix. `fresh` holds agents this push itself introduces.
 fn speaks_for(engine: &Engine, prefix: &str, fresh: &HashSet<String>, agent: &str) -> bool {
     fresh.contains(agent) || engine.read(|s| s.agents.get(agent).map(|a| crate::push::on(prefix, &a.cwd)).unwrap_or(false))
+}
+
+/// Whether somebody of this machine works in a project, or a worktree of its is there: only then may
+/// the machine say that the project has another id now.
+fn works_in(engine: &Engine, prefix: &str, repo: &str) -> bool {
+    engine.read(|s| s.worktrees.values().any(|w| w.repo == repo && crate::push::on(prefix, &w.path)) || s.agents.values().any(|a| a.repo.as_deref() == Some(repo) && crate::push::on(prefix, &a.cwd)))
 }
 
 /// May the edge push `b`? This gathers what State knows about the event (where its agent works,
@@ -60,6 +69,23 @@ pub(crate) fn admitted(engine: &Engine, prefix: &str, fresh: &mut HashSet<String
     ok
 }
 
+/// An agent's id, kind and status as State makes them (spec ID-2), and a name an agent can have: they
+/// are shown to people and to other agents as State's own words. An agent that is called something
+/// else gets the name its kind and folder give it. False: not an agent's id, kind or status.
+fn proper(b: &mut Body) -> bool {
+    match b {
+        Body::AgentSeen { agent, kind, name, cwd, worktree, .. } => {
+            if !crate::sessions::is_name(name) {
+                *name = crate::sessions::called(kind, worktree.as_deref().unwrap_or(cwd), None);
+            }
+            let id = !agent.is_empty() && agent.len() <= 64 && agent.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            id && crate::callers::is_kind(kind)
+        }
+        Body::AgentState { status, .. } => ["active", "idle", "ended"].contains(&status.as_str()),
+        _ => true,
+    }
+}
+
 /// A batch as an edge sent it. What this server can't read (an event kind of a newer edge) is
 /// refused by itself: the rest of the step counts.
 fn read_batch(v: &Value, refused: &mut usize) -> Option<Batch> {
@@ -80,6 +106,13 @@ fn read_batch(v: &Value, refused: &mut usize) -> Option<Batch> {
 /// sees new dependencies), then their events. Each batch is idempotent by (edge, batch seq).
 pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> {
     let batches = body["batches"].as_array().ok_or(format!("{UNREADABLE}: a list is needed"))?;
+    // what it knew was of another log: the ids it names are other things here, and this log may lack
+    // the very sessions that did the work
+    let mut knew: Vec<Place> = batches.iter().filter_map(|b| serde::Deserialize::deserialize(&b["knows"]).ok()).collect();
+    knew.dedup();
+    if !knew.into_iter().all(|p| engine.holds(p)) {
+        return Err(ANOTHER_LOG.into());
+    }
     let prefix = crate::identities::machine(edge);
     // worktrees whose index this server lacks: the edge sends it again
     let mut need_index: HashSet<String> = HashSet::new();
@@ -88,13 +121,20 @@ pub fn push(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String> 
     let mut seen: Vec<String> = Vec::new();
     for b in batches {
         let Some(Batch { seq, actor, bodies, index, git, late_ms, .. }) = read_batch(b, &mut refused) else { continue };
-        for g in git.into_iter().filter(|g| crate::push::on(&prefix, &g.info.toplevel)) {
+        for g in git.into_iter().filter(|g| crate::push::on(&prefix, &g.cwd) && crate::push::on(&prefix, &g.info.toplevel)) {
             engine.remote_git.lock().unwrap().insert(g.cwd, GitInfo { root: String::new(), ..g.info });
         }
         take_index(engine, index.into_iter().filter(|d| crate::push::on(&prefix, &d.wt)).collect(), &mut need_index);
         let sent = bodies.len();
-        let bodies: Vec<Body> = bodies.into_iter().filter(|x| admitted(engine, &prefix, &mut fresh, x)).collect();
+        let mut bodies: Vec<Body> = bodies.into_iter().filter_map(|mut x| (proper(&mut x) && admitted(engine, &prefix, &mut fresh, &x)).then_some(x)).collect();
         refused += sent - bodies.len();
+        for body in &mut bodies {
+            if let Body::WorktreeState { wt } = body {
+                if !wt.was.is_empty() && !works_in(engine, &prefix, &wt.was) {
+                    wt.was.clear();
+                }
+            }
+        }
         let mut gone: Vec<String> = Vec::new();
         for body in &bodies {
             match body {
@@ -197,9 +237,36 @@ pub fn files(engine: &Engine, edge: &str, body: &Value) -> Result<Value, String>
         idx.blobs.insert(format!("{edge}|{res}#{}", a.hash), a.clone());
         idx.put(res, &wt, a);
     }
-    if body["done"] == json!(true) {
-        idx.scanned.insert(wt);
-    }
+    let new = body["done"] == json!(true) && idx.scanned.insert(wt.clone());
     engine.metrics.index_files.store(idx.file_count() as u64, Relaxed);
+    drop(idx);
+    if new {
+        missed(engine, &wt)?;
+    }
     Ok(json!({"ok": true}))
+}
+
+/// A copy whose files this server knows only now (it was started a moment ago, or the copy is new): what
+/// changed meanwhile in the APIs its agents build on is told to them, as if it had known them then.
+/// (File by file: after a restart all machines come at once, and nobody's step waits for all of it.)
+fn missed(engine: &Engine, wt: &str) -> Result<(), String> {
+    use crate::api_news::{late_arrival, plan_arrival};
+    let now = engine.now();
+    let lately = |at: Ms| at > now - crate::engine::OVERLAP_WINDOW;
+    let how = |t: &Touch| if lately(t.last_write) { Some("edits") } else { lately(t.last_read).then_some("read") };
+    let agents: Vec<(String, Vec<String>)> = engine.read(|s| s.active_agents().filter(|a| a.worktree.as_deref() == Some(wt)).map(|a| (a.id.clone(), a.intention.as_ref().map_or(vec![], |i| i.resources.clone()))).collect());
+    for (a, plans) in agents {
+        let files: Vec<(String, &str)> = engine.read(|s| s.touches.iter().filter_map(|(r, by)| Some((r.clone(), how(by.get(&a)?)?))).collect());
+        let mut news = Vec::new();
+        let look = |f: &mut dyn FnMut(&State, &crate::index::Index)| {
+            let idx = engine.index.read().unwrap();
+            engine.read(|s| f(s, &idx));
+        };
+        look(&mut |s, idx| plan_arrival(s, idx, &a, &plans, now, &mut news));
+        for (r, how) in &files {
+            look(&mut |s, idx| late_arrival(s, idx, &a, r, how, now, &mut news));
+        }
+        engine.commit("reactor", None, news)?;
+    }
+    Ok(())
 }

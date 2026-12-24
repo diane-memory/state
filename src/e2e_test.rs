@@ -850,7 +850,7 @@ fn a_lease_lives_while_its_owner_works_and_dies_when_it_stops() {
     let claude = crate::sessions::agent_id("claude", "s-claude");
     let res = f.engine.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/auth.ts")).unwrap();
     // a one-minute lease with five seconds left
-    let lease = |expires| Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires, lease_ms: 60_000, waiters: Default::default() } };
+    let lease = |expires| Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires, lease_ms: 60_000, waiters: Default::default(), asker: None } };
     f.engine.commit(&claude, None, vec![lease(now_ms() + 5_000)]).unwrap();
     let id = f.engine.read(|s| s.claims.keys().next().cloned()).unwrap();
     // any tool call of the owner renews it to a full minute from now
@@ -881,7 +881,7 @@ fn a_lease_that_ran_out_is_not_revived_over_a_newer_claim() {
     let claude = crate::sessions::agent_id("claude", "s-claude");
     let res = f.engine.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/migrations/0002_tenant.sql")).unwrap();
     // claude's one-minute lease on a migration ran out a second ago; the tick hasn't run yet
-    let lease = Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms() - 61_000, expires: now_ms() - 1_000, lease_ms: 60_000, waiters: Default::default() };
+    let lease = Claim { id: String::new(), agent: claude.clone(), resource: res.clone(), mode: "exclusive".into(), reason: "x".into(), created: now_ms() - 61_000, expires: now_ms() - 1_000, lease_ms: 60_000, waiters: Default::default(), asker: None };
     f.engine.commit(&claude, None, vec![Body::ClaimAcquired { claim: lease }]).unwrap();
     // codex takes the migration: the lease that ran out keeps nobody out
     let got = crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
@@ -956,6 +956,9 @@ fn a_machine_can_keep_goals_plans_commits_and_api_to_itself() {
     assert!(removed[0].starts_with("api#") && !removed[0].contains("pay") && contract.as_deref() == Some("t1:x"));
     // the same line gives the same fingerprint on every machine
     assert_eq!(crate::analyze::api_line("export function pay(x: Card)"), removed[0]);
+    let mut d = Body::ConflictChecked { id: "x1".into(), agent: "a".into(), verdict: "missing".into(), evidence: "calls `pay` with 1 argument, and it takes 2".into() };
+    w.body(&mut d);
+    assert!(matches!(&d, Body::ConflictChecked { verdict, evidence, .. } if verdict == "missing" && !evidence.contains("pay")), "{d:?}");
     let all = crate::withhold::Withhold::parse("all");
     assert!(all.goals && all.plans && all.commits && all.api);
     assert!(!crate::withhold::Withhold::parse("").any());
@@ -1320,7 +1323,7 @@ fn locks_end_with_the_task_and_stop_renewing_when_someone_waits() {
     // a one-minute lease with five seconds left: the holder's next step would renew it
     use crate::model::{now_ms, Body, Claim};
     let res = e.read(|s| s.agents.get(&claude).and_then(|a| a.repo.clone())).map(|r| crate::index::file_res(&r, "server/migrations/0002_tenant.sql")).unwrap();
-    e.commit(&claude, None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() + 5_000, lease_ms: 60_000, waiters: Default::default() } }]).unwrap();
+    e.commit(&claude, None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: claude.clone(), resource: res, mode: "exclusive".into(), reason: "x".into(), created: now_ms(), expires: now_ms() + 5_000, lease_ms: 60_000, waiters: Default::default(), asker: None } }]).unwrap();
     // codex waits: the holder is told, and its activity no longer renews the lock
     let b = crate::rpc::call(e, "claim.acquire", &json!({"kind": "codex", "cwd": f.u, "resources": ["server/migrations/0002_tenant.sql"]})).unwrap();
     assert_eq!(b["granted"], json!(false));
@@ -2188,4 +2191,407 @@ fn the_marks_are_explained_with_the_first_news() {
     crate::rpc::call(e, "note.send", &json!({"agent": crate::sessions::agent_id("claude", "s-claude"), "to": codex_id(), "text": "ping"})).unwrap();
     let news = read("r2");
     assert!(news.contains("ping") && news.contains("not your human's"), "{news}");
+}
+
+/// "You will be told when it is free" holds also when the holder claims again what it holds (it
+/// changes the reason, or goes on after a compaction), and that is no renewal of a waited-for lock.
+#[test]
+fn a_lock_claimed_again_keeps_who_waits_for_it() {
+    let f = fixture("reclaim");
+    let id = |kind: &str| crate::sessions::agent_id(kind, &format!("s-{kind}"));
+    let claim = |kind: &str| crate::rpc::call(&f.engine, "claim.acquire", &json!({"agent": id(kind), "resources": ["package-lock.json"], "reason": "add zod"})).unwrap()["granted"].clone();
+    assert_eq!((claim("claude"), claim("codex"), claim("claude")), (json!(true), json!(false), json!(true)));
+    assert_eq!(f.engine.read(|s| s.claims.values().map(|c| c.waiters.len()).collect::<Vec<_>>()), [1], "codex still waits: the lock must not be renewed");
+    crate::rpc::call(&f.engine, "claim.release", &json!({"agent": id("claude")})).unwrap();
+    assert!(f.engine.read(|s| s.pending_for(&id("codex")).iter().any(|n| n.kind == "lock_free")), "codex was promised to hear that it is free");
+}
+
+/// `state_claim` says "a migration number (migrations/)", and a folder is written with a slash: who is
+/// told that the folder is theirs, or that it is frozen, has all that is in it.
+#[test]
+fn a_claimed_or_frozen_folder_is_what_is_in_it() {
+    let f = fixture("folder");
+    let e = &f.engine;
+    let ask = |p: serde_json::Value| crate::rpc::call(e, "claim.acquire", &p).unwrap()["granted"].clone();
+    let edit = |rel: &str| pre(&f, "codex", "s-codex", &f.u, "Write", json!({"file_path": format!("{}/{rel}", f.u)}));
+    assert_eq!(ask(json!({"kind": "claude", "cwd": f.a, "resources": ["server/migrations/"]})), json!(true));
+    let one = "server/migrations/0002_tenant.sql";
+    let edited = edit(one);
+    let both = ask(json!({"kind": "codex", "cwd": f.u, "resources": [one]}));
+    crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "as": "claude", "resources": ["web/src/"], "reason": "release"})).unwrap();
+    let frozen = edit("web/src/main.tsx");
+    assert!(edited.contains("\"deny\"") && both == json!(false) && frozen.contains("frozen"), "edit in the claimed folder: {edited:?}; the other's claim there: {both}; edit in the frozen folder: {frozen:?}");
+    crate::rpc::call(e, "claim.release", &json!({"kind": "human", "resources": ["web/src/"], "cwd": f.a, "others": true, "reason": "out"})).unwrap();
+    assert_eq!(edit("web/src/main.tsx"), "", "a freeze is taken back by the name it was made with");
+    assert_eq!(crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap()["released"], 1);
+    // however the folder is written, by an agent and by the human; `lib/new` is not there yet
+    let full = format!("{}/web/src", f.a);
+    for (who, cwd) in [("claude", &f.a), ("human", &f.a), ("human", &String::new())] {
+        for (named, inside) in [("web/src", "web/src/main.tsx"), ("./web/src", "web/src/main.tsx"), ("web/src/**", "web/src/main.tsx"), ("web//./src/", "web/src/main.tsx"), (&full, "web/src/main.tsx"), ("lib/new/", "lib/new/a.ts"), ("server/migrations", "server/migrations/0009_x.sql")] {
+            let mut p = json!({"kind": who, "resources": [named], "reason": "release"});
+            if !cwd.is_empty() {
+                p["cwd"] = json!(cwd);
+            }
+            // (an agent's claim on code tells and does not bind: what it covers is what counts here)
+            let r = crate::rpc::call(e, if who == "human" { "lock.freeze" } else { "claim.acquire" }, &p).unwrap();
+            let held = e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>());
+            let there = crate::params::resolve_res(e, &crate::sessions::agent_id("claude", "s-claude"), inside);
+            assert!(held.len() == 1 && crate::model::claim_covers(&held[0], &there) && !held[0].contains("//"), "{who} in {cwd:?} named {named}: {held:?} does not cover {there}");
+            assert!(r["resources"][0].as_str().unwrap().ends_with("/*") && r.get("no_such").is_none(), "{r}");
+            p["others"] = json!(who == "human");
+            assert_eq!(crate::rpc::call(e, "claim.release", &p).unwrap()["released"], 1, "{who}: {named}");
+        }
+    }
+    // a file is a file, a name that is nothing yet is said to be taken for one, and a pattern that would hold nothing is refused
+    let r = crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["web/src/main.tsx", "web/later", "server/migrations/0010"]})).unwrap();
+    assert_eq!((&r["resources"], &r["no_such"]), (&json!(["web/src/main.tsx", "web/later", "server/migrations/0010"]), &json!(["web/later"])));
+    let refused = crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["web/**/*.tsx"]})).unwrap_err();
+    assert!(refused.contains("only at the end"), "{refused}");
+}
+
+/// Two sessions that wait for each other's locks are told, each time it happens: the first time is
+/// over when one of them let go.
+#[test]
+fn a_second_deadlock_is_told_like_the_first() {
+    let f = fixture("deadlocks");
+    let id = |kind: &str| crate::sessions::agent_id(kind, &format!("s-{kind}"));
+    let ask = |kind: &str, method: &str, p: serde_json::Value| {
+        let mut p = p;
+        p["agent"] = json!(id(kind));
+        crate::rpc::call(&f.engine, method, &p).unwrap()
+    };
+    let mut told = vec![];
+    for _ in 0..2 {
+        for (kind, r) in [("claude", "db:one"), ("codex", "db:two"), ("claude", "db:two"), ("codex", "db:one")] {
+            ask(kind, "claim.acquire", json!({"resources": [r]}));
+        }
+        told.push(["claude", "codex"].map(|k| f.engine.read(|s| s.pending_for(&id(k)).iter().any(|n| n.kind == "deadlock"))));
+        for kind in ["claude", "codex"] {
+            ask(kind, "claim.release", json!({}));
+            ask(kind, "notify.ack", json!({}));
+        }
+        f.engine.tick_at(crate::model::now_ms() + 60_000);
+    }
+    assert_eq!(told, [[true, true], [true, true]]);
+    let open = f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open").map(|c| c.title.clone()).collect::<Vec<_>>());
+    assert!(open.is_empty(), "nobody holds a lock any more: {open:?}");
+}
+
+/// The holder of a lock that somebody waits for is told that it "is no longer renewed and frees itself
+/// in about 14 min". So it does, also when the one who waits works on something else meanwhile and
+/// does not ask again.
+#[test]
+fn a_waited_for_lock_frees_itself_when_it_was_said_to() {
+    use crate::model::{now_ms, Body, Claim};
+    let f = fixture("waited");
+    let e = &f.engine;
+    let id = |kind: &str| crate::sessions::agent_id(kind, &format!("s-{kind}"));
+    // claimed twelve minutes ago for the usual fifteen; codex was refused a minute later
+    let min = |n: i64| now_ms() + n * 60_000;
+    e.commit(&id("claude"), None, vec![Body::ClaimAcquired { claim: Claim { id: String::new(), agent: id("claude"), resource: "db:test".into(), mode: "exclusive".into(), reason: "x".into(), created: min(-12), expires: min(3), lease_ms: 15 * 60_000, waiters: Default::default(), asker: None } }]).unwrap();
+    {
+        let claims = &mut e.inner.lock().unwrap().state.claims;
+        let c = claims.keys().next().unwrap().clone();
+        claims.wait(&c, &id("codex"), min(-11));
+    }
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "r1", "tool_input": {"file_path": format!("{}/web/src/main.tsx", f.a)}}));
+    let left = e.read(|s| s.claims.values().next().unwrap().expires) - now_ms();
+    assert!(left <= 3 * 60_000, "it had 3 minutes left and somebody waits for it: now it has {}", left / 60_000);
+}
+
+/// "Two locks on one file" is over when neither is held any more: a freeze set over an agent's lock,
+/// and both given back.
+#[test]
+fn two_locks_on_one_thing_are_no_problem_once_both_are_gone() {
+    let f = fixture("two-locks");
+    let e = &f.engine;
+    crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["db:test"]})).unwrap();
+    let frozen = crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "resources": ["db:test"], "reason": "maintenance"})).unwrap();
+    crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    crate::rpc::call(e, "claim.release", &json!({"kind": "human", "ids": frozen["claims"], "others": true, "reason": "over"})).unwrap();
+    e.tick_at(crate::model::now_ms() + 60_000);
+    assert!(e.read(|s| s.claims.is_empty()));
+    let left: Vec<String> = crate::attention::queue(e).iter().map(|x| x["title"].to_string()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// A name with a slash behind it, or one that is a folder on another branch, is still the file it is
+/// in the caller's own copy: a claim or a freeze on it holds that file.
+#[test]
+fn a_file_is_no_folder_for_a_slash_or_for_another_branch() {
+    let f = fixture("file-or-folder");
+    let e = &f.engine;
+    std::fs::write(format!("{}/web/package-lock.json", f.a), "{}").unwrap();
+    std::fs::write(format!("{}/deploy", f.a), "#!/bin/sh\n").unwrap();
+    std::fs::create_dir_all(format!("{}/deploy", f.u)).unwrap();
+    let mut wrong = vec![];
+    for (who, named, file) in [("claude", "web/package-lock.json/", "web/package-lock.json"), ("claude", "deploy", "deploy"), ("claude", "deploy/", "deploy"), ("human", "web/package-lock.json/", "web/package-lock.json"), ("human", "deploy", "deploy")] {
+        let p = json!({"kind": who, "cwd": f.a, "resources": [named], "reason": "release", "others": who == "human"});
+        crate::rpc::call(e, if who == "human" { "lock.freeze" } else { "claim.acquire" }, &p).unwrap();
+        let held = e.read(|s| s.claims.values().map(|c| crate::engine::bare(&c.resource).to_string()).collect::<Vec<_>>());
+        if held != [file] {
+            wrong.push(format!("{who} named {named}: {held:?}"));
+        }
+        assert_eq!(crate::rpc::call(e, "claim.release", &p).unwrap()["released"], 1, "{who}: {named}");
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// `git remote add origin …` (or the first commit) is an ordinary step of a young project, not the start of another one:
+/// what is frozen stays frozen, and who works in the folder is still there.
+#[test]
+fn a_project_stays_itself_when_it_gets_a_remote_or_its_first_commit() {
+    let f = fixture("identity");
+    let e = &f.engine;
+    let young = f._tmp.join("young");
+    std::fs::create_dir_all(young.join("server")).unwrap();
+    std::fs::write(young.join("server/auth.ts"), "export const a = 1;\n").unwrap();
+    sh(&young, &["init", "-q", "-b", "main"]);
+    let young = std::fs::canonicalize(&young).unwrap().to_string_lossy().to_string();
+    hook(e, "claude", "s-young", &young, json!({"hook_event_name": "SessionStart"}));
+    let edit = |cwd: &str| hook(e, "claude", &format!("s-late {cwd}"), cwd, json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{cwd}/server/auth.ts")}}));
+    let frozen = |cwd: &str| edit(cwd).contains("is frozen");
+    let mut wrong = vec![];
+    for (cwd, steps) in [(&f.a, &[&["remote", "add", "origin", "git@github.com:acme/shop.git"][..]][..]), (&young, &[&["add", "."][..], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "first"]])] {
+        crate::rpc::call(e, "lock.freeze", &json!({"by": "human", "cwd": cwd, "resources": [format!("{cwd}/server/auth.ts")], "reason": "release"})).unwrap();
+        assert!(frozen(cwd));
+        steps.iter().for_each(|s| sh(Path::new(cwd), s));
+        e.git_cache.lock().unwrap().clear(); // (15 s later)
+        let said = hook(e, "claude", &format!("s-new {cwd}"), cwd, json!({"hook_event_name": "SessionStart"}));
+        if said.contains("No other agent works in this repository") {
+            wrong.push(format!("{}: the neighbour is not seen", steps[0][0]));
+        }
+        if !frozen(cwd) {
+            wrong.push(format!("{}: the freeze is gone", steps[0][0]));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// What the lead locks for itself while a subagent is on a task is the lead's: the subagent's finish
+/// leaves it, also when the subagent had asked for the same lock.
+#[test]
+fn a_lead_keeps_what_it_locked_while_its_subagent_worked() {
+    let f = fixture("lead-later");
+    let e = &f.engine;
+    let ask = |method: &str, p: serde_json::Value| crate::rpc::call(e, method, &p).unwrap();
+    let claude = crate::sessions::agent_id("claude", "s-claude");
+    hook(e, "claude", "s-claude", &f.a, json!({"hook_event_name": "SubagentStart", "agent_id": "s1", "agent_type": "Explore"}));
+    let sub = crate::sessions::agent_id("claude", "s-claude/s1");
+    ask("claim.acquire", json!({"agent": claude, "resources": ["db:both"]}));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let t = ask("task.create", json!({"kind": "human", "title": "write the docs"}))["id"].clone();
+    ask("task.claim", json!({"agent": sub, "id": t}));
+    ask("claim.acquire", json!({"agent": claude, "resources": ["db:test"], "reason": "a long migration run"}));
+    ask("claim.acquire", json!({"agent": sub, "resources": ["db:prices", "db:both"]}));
+    ask("task.update", json!({"agent": sub, "id": t, "status": "done"}));
+    let mut held = e.read(|s| s.claims.values().map(|c| c.resource.clone()).collect::<Vec<_>>());
+    held.sort();
+    assert_eq!(held, ["db:both", "db:test"]);
+}
+
+/// A problem that ends by itself is no message to the human who froze the file.
+#[test]
+fn a_lock_problem_that_is_over_is_no_news_for_the_human() {
+    let f = fixture("over");
+    let e = &f.engine;
+    crate::rpc::call(e, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["db:test"]})).unwrap();
+    crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "resources": ["db:test"], "reason": "maintenance"})).unwrap();
+    crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    e.tick_at(crate::model::now_ms() + 60_000);
+    let to_human = e.read(|s| s.notifications.values().filter(|n| n.agent == "human").map(|n| n.text.clone()).collect::<Vec<_>>());
+    let all = e.read(|s| s.notifications.values().map(|n| format!("{} {} acked={} {}", n.agent, n.kind, n.acked, n.text)).collect::<Vec<_>>());
+    assert!(to_human.is_empty(), "{all:#?}");
+}
+
+/// "You will be told when it frees" holds also when a freeze was set over the lock meanwhile: who
+/// waits hears when the last of them is gone.
+#[test]
+fn who_waits_for_a_lock_that_is_frozen_meanwhile_hears_when_it_is_free() {
+    let f = fixture("frozen-over");
+    let e = &f.engine;
+    let codex = crate::sessions::agent_id("codex", "s-codex");
+    let claim = |kind: &str, cwd: &str| crate::rpc::call(e, "claim.acquire", &json!({"kind": kind, "cwd": cwd, "resources": ["db:test"]})).unwrap()["granted"].clone();
+    assert_eq!((claim("claude", &f.a), claim("codex", &f.u)), (json!(true), json!(false)));
+    let frozen = crate::rpc::call(e, "lock.freeze", &json!({"kind": "human", "resources": ["db:test"], "reason": "maintenance"})).unwrap();
+    let free = || e.read(|s| s.pending_for(&codex).iter().filter(|n| n.kind == "lock_free").count());
+    crate::rpc::call(e, "claim.release", &json!({"kind": "claude", "cwd": f.a})).unwrap();
+    assert_eq!(free(), 0, "it is frozen still");
+    crate::rpc::call(e, "claim.release", &json!({"kind": "human", "ids": frozen["claims"], "others": true, "reason": "over"})).unwrap();
+    assert_eq!(free(), 1);
+}
+
+/// A session starts in the main checkout and works in another worktree, by full path or after a `cd` (the shell stays there):
+/// the freeze is on the file, wherever the session began.
+#[test]
+fn a_freeze_binds_a_session_that_works_outside_the_folder_it_started_in() {
+    let f = fixture("outside");
+    let above = f._tmp.to_string_lossy().to_string();
+    hook(&f.engine, "claude", "s-above", &above, json!({"hook_event_name": "SessionStart"}));
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let file = json!({"file_path": format!("{}/server/auth.ts", f.u)});
+    let rm = |c: &str| json!({"command": c});
+    let mut through = vec![];
+    for (sid, cwd, tool, input) in [
+        ("s-claude", &f.a, "Edit", file.clone()),
+        ("s-claude", &f.a, "Bash", rm("cd ../u && rm server/auth.ts")),
+        ("s-claude", &f.u, "Edit", file.clone()),
+        ("s-claude", &f.u, "Bash", rm("rm server/auth.ts")),
+        ("s-above", &above, "Edit", file.clone()),
+        ("s-above", &above, "Bash", rm("rm u/server/auth.ts")),
+    ] {
+        let said = pre(&f, "claude", sid, cwd, tool, input.clone());
+        if !said.contains("is frozen") {
+            through.push(format!("{sid} in {} {tool} {input}", cwd.rsplit('/').next().unwrap()));
+        }
+    }
+    assert!(through.is_empty(), "{through:#?}");
+}
+
+/// The files in a folder go with it, and a copy into a folder replaces the file of that name there.
+#[test]
+fn a_frozen_file_is_not_removed_with_its_folder() {
+    let f = fixture("with-folder");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let through: Vec<&str> = ["rm -rf server", "rm -rf server/", "mv server api", "git rm -rq server", "rm server/*.ts", "cp /tmp/auth.ts server/", "mv web/auth.ts server"].into_iter().filter(|c| !pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen")).collect();
+    assert!(through.is_empty(), "{through:#?}");
+}
+
+/// The guard of the human's key reads `then state open` and `env -u X state open`; the one of the locks reads less.
+#[test]
+fn a_frozen_file_is_frozen_after_then_env_and_timeout() {
+    let f = fixture("before-words");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let commands = [
+        "if grep -q x server/auth.ts; then sed -i 's/a/b/' server/auth.ts; fi",
+        "for i in 1 2; do rm server/auth.ts; done",
+        "{ rm server/auth.ts; }",
+        "! rm server/auth.ts",
+        "env LC_ALL=C sed -i 's/a/b/' server/auth.ts",
+        "timeout 5 rm server/auth.ts",
+        "sudo -u me rm server/auth.ts",
+        "bash -l -c 'rm server/auth.ts'",
+        "bash -euo pipefail -c 'rm server/auth.ts'",
+        "timeout 5 bash -c 'rm server/auth.ts'",
+    ];
+    let through: Vec<&str> = commands.into_iter().filter(|c| !pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen")).collect();
+    assert!(through.is_empty(), "{through:#?}");
+}
+
+/// `git checkout server/auth.ts` is what agents type; with `--` it is refused already.
+#[test]
+fn a_frozen_file_is_not_checked_out() {
+    let f = fixture("checkout-path");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let refused = |c: &str| pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen");
+    assert!(refused("git checkout -- server/auth.ts") && refused("git restore server/auth.ts"));
+    let through: Vec<&str> = ["git checkout server/auth.ts", "git checkout HEAD server/auth.ts", "git -C . checkout -- server/auth.ts", "git -C server restore auth.ts"].into_iter().filter(|c| !refused(c)).collect();
+    assert!(through.is_empty(), "{through:#?}");
+}
+
+/// What agents write above and around their commands: comments with an apostrophe, here-documents under any name.
+#[test]
+fn comments_and_heredocs_neither_hide_a_write_nor_make_one() {
+    let f = fixture("around");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let refused = |c: serde_json::Value| pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen");
+    let write = "rm server/auth.ts";
+    let writes = [
+        json!(format!("# it doesn't work yet\n{write}")),
+        json!(format!("cat > a.md <<'END-OF-FILE'\ntext\nEND-OF-FILE\n{write}")),
+        json!(format!("python3 -c 'print(1 << 3)'\n{write}")),
+        json!(["bash", "-lc", format!("cat > a.md <<'EOF'\nIt's text\nEOF\n{write}")]),
+    ];
+    let texts = [
+        json!(format!("ls # {write}")),
+        json!("rm web/old.ts # and not server/auth.ts"),
+        json!(format!("cat > a.md <<\\EOF\n{write}\nEOF")),
+        json!(["bash", "-lc", format!("cat > a.md <<'EOF'\n{write}\nEOF")]),
+    ];
+    let through: Vec<_> = writes.into_iter().filter(|c| !refused(c.clone())).collect();
+    let stopped: Vec<_> = texts.into_iter().filter(|c| refused(c.clone())).collect();
+    assert!(through.is_empty() && stopped.is_empty(), "through: {through:#?}\nstopped for nothing: {stopped:#?}");
+}
+
+/// `~/shop` is often a link to where the disk is, and a new file's folder is made with it.
+#[cfg(unix)]
+#[test]
+fn a_new_folder_is_the_folder_it_will_be() {
+    let f = fixture("link");
+    let link = f._tmp.join("link");
+    std::os::unix::fs::symlink(&f.u, &link).unwrap();
+    let link = link.to_string_lossy().to_string();
+    crate::rpc::call(&f.engine, "claim.acquire", &json!({"kind": "claude", "cwd": f.a, "resources": ["db/migrations/0002_tenant.sql"], "reason": "mine"})).unwrap();
+    let (new, web) = ("db/migrations/0002_other.sql", format!("{}/web", f.u));
+    let refused = |cwd: &str, tool: &str, input| pre(&f, "codex", "s-codex", cwd, tool, input).contains("is locked");
+    assert!(refused(&f.u, "Write", json!({"file_path": format!("{}/{new}", f.u)})));
+    let by_link = refused(&link, "Write", json!({"file_path": format!("{link}/{new}")}));
+    let from_below = refused(&web, "Bash", json!({"command": format!("mkdir -p ../db/migrations && echo x > ../{new}")}));
+    assert_eq!((by_link, from_below), (true, true), "(through a link, from a folder below)");
+}
+
+/// Codex, Antigravity and Grok Build show State every tool, also `write_file` of the filesystem MCP server.
+#[test]
+fn a_file_tool_of_an_mcp_server_writes_like_any_other() {
+    let f = fixture("mcp-files");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let through: Vec<&str> = ["write_file", "mcp__filesystem__write_file", "mcp__filesystem__edit_file"].into_iter().filter(|t| !pre(&f, "codex", "s-codex", &f.u, t, json!({"path": format!("{}/server/auth.ts", f.u), "content": "x"})).contains("is frozen")).collect();
+    assert!(through.is_empty(), "{through:?}");
+}
+
+/// One session finds the project's first commit while State still remembers, for the folder of another, that there is none.
+#[test]
+fn a_project_does_not_go_back_to_the_id_it_had() {
+    let f = fixture("stays");
+    let young = f._tmp.join("young");
+    std::fs::create_dir_all(young.join("web")).unwrap();
+    std::fs::write(young.join("a.ts"), "export const a = 1;\n").unwrap();
+    sh(&young, &["init", "-q"]);
+    let young = std::fs::canonicalize(&young).unwrap().to_string_lossy().to_string();
+    hook(&f.engine, "claude", "s1", &young, json!({"hook_event_name": "SessionStart"}));
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": young, "resources": [format!("{young}/a.ts")]})).unwrap();
+    let was = f.engine.git_info(&young).unwrap().repo;
+    ["add .", "-c user.email=t@t -c user.name=t commit -qm first"].iter().for_each(|c| sh(Path::new(&young), &c.split(' ').collect::<Vec<_>>()));
+    for (sid, cwd) in [("s2", format!("{young}/web")), ("s1", young.clone()), ("s2", format!("{young}/web"))] {
+        let said = hook(&f.engine, "claude", sid, &cwd, json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": format!("{young}/a.ts")}}));
+        assert!(said.contains("is frozen"), "{cwd}: {said}");
+    }
+    let now = f.engine.git_info(&young).unwrap().repo;
+    assert_eq!(f.engine.read(|s| s.renamed.clone().into_iter().collect::<Vec<_>>()), [(was, now)]);
+}
+
+/// What a session writes in a repository that its workspace does not share stays out of it; another worktree of its own is in.
+#[test]
+fn a_repository_that_is_not_shared_is_none_of_the_workspaces() {
+    let f = fixture("not-shared");
+    let other = f._tmp.join("notes");
+    std::fs::create_dir_all(&other).unwrap();
+    sh(&other, &["init", "-q"]);
+    let (e, home) = (&f.engine, f.engine.git_info(&f.a).unwrap());
+    let there = |at: String| e.locate(Some(&home), &at, &f.a).filter(|(keeper, ..)| Arc::ptr_eq(keeper, e)).map(|(_, i, rel)| (i.root, rel));
+    let diary = format!("{}/diary.md", other.display());
+    assert!(there(diary.clone()).is_some());
+    let shared = home.repo.clone();
+    let other = Engine::open(&f._tmp.join("other")).unwrap();
+    let _ = e.keeper.set(Box::new(move |i| (i.repo != shared).then(|| other.clone())));
+    assert_eq!((there(diary), there(format!("{}/web/new/a.ts", f.u))), (None, Some((f.u.clone(), "web/new/a.ts".into()))));
+}
+
+/// What agents run all day beside a frozen file is not refused for it.
+#[test]
+fn a_command_that_leaves_a_frozen_file_alone_runs() {
+    let f = fixture("harmless");
+    crate::rpc::call(&f.engine, "lock.freeze", &json!({"by": "human", "cwd": f.a, "resources": ["server/auth.ts"], "reason": "release"})).unwrap();
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.u);
+    let refused = |c: &str| pre(&f, "codex", "s-codex", &f.u, "Bash", json!({"command": c})).contains("is frozen");
+    let commit = "git commit -m \"$(cat <<'EOF'\nDon't rm server/auth.ts; see > server/auth.ts\n\n- \"rm server/auth.ts\" is gone\nEOF\n)\"";
+    let harmless = ["rm -rf node_modules web/dist", "rm -rf ../a", "git checkout .", "git restore server", "git reset --hard", "git checkout main", "git checkout -b fix/server", "git restore --staged server/auth.ts", "cp server/auth.ts /tmp/x.ts", "cp -r server /tmp/y", "rm web/*.ts", "mv web/a.ts web/b.ts", "sed -n 1,5p server/auth.ts", "diff <(cat server/auth.ts) web/a.ts", "for f in server/*.ts; do wc -l $f; done", "cat server/auth.ts | tee /tmp/z > /dev/null", "npm test > /tmp/log 2>&1 # rm server/auth.ts", commit];
+    let stopped: Vec<&str> = harmless.into_iter().filter(|c| refused(c)).collect();
+    assert!(stopped.is_empty(), "{stopped:#?}");
+    // with changes in it that nobody has committed, git would throw them away
+    std::fs::write(Path::new(&f.u).join("server/auth.ts"), "export const changed = 1;\n").unwrap();
+    scan.scan(&f.engine, &f.u);
+    let through: Vec<&str> = ["git checkout .", "git restore server", "cd web && git checkout -- ..", "git checkout HEAD -- server/", "cd web && git reset --hard HEAD"].into_iter().filter(|c| !refused(c)).collect();
+    assert!(through.is_empty(), "{through:#?}");
 }

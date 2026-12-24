@@ -4,7 +4,7 @@
 //! all over again.
 
 use crate::engine::Engine;
-use crate::git::git;
+use crate::git::{git, short_sha};
 use crate::model::{CommitRec, Ms, State, Task, Worktree};
 use crate::words::{name, quote_to};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,23 +24,34 @@ struct Left {
 }
 
 /// One line for each earlier holder of `task` with work that did not arrive; `last` held it until
-/// now. Asks git in their copy: for the answer to a call, not for a hook. Only on the machine the
-/// copy is on.
+/// now. Asks git in their copy: for the answer to a call, not for a hook. Of a copy on another machine
+/// it says what the log has, and where that is. (A server leaves it to the reader's machine, if there
+/// is one: that one can look into its own copies.)
 pub fn for_task(engine: &Engine, me: &str, task: &str, last: Option<&str>) -> Vec<String> {
-    if engine.remote {
+    if engine.remote && engine.read(|s| s.agents.get(me).is_none_or(|a| crate::identities::edge_of(&a.cwd).is_some())) {
         return vec![];
     }
-    let (mine, found) = engine.read(|s| (s.agents.get(me).and_then(|a| s.worktrees.get(a.worktree.as_ref()?)).cloned(), s.tasks.get(task).map(|t| left_for(s, me, t, last)).unwrap_or_default()));
+    let (mut mine, mut found) = engine.read(|s| (s.agents.get(me).and_then(|a| s.worktrees.get(a.worktree.as_ref()?)).cloned(), s.tasks.get(task).map(|t| left_for(s, me, t, last)).unwrap_or_default()));
+    // (git and the reader know the copies on this machine by their paths on the disk)
+    for w in mine.iter_mut().chain(found.iter_mut().map(|l| &mut l.copy)) {
+        w.path = engine.real(&w.path);
+    }
     let mut said = Vec::new();
     for mut left in found.into_iter().filter(|l| mine.as_ref().is_none_or(|m| m.path != l.copy.path)) {
+        // (`real` left the machine's name on a path that is not on this one)
+        let away = crate::identities::edge_of(&left.copy.path).map(str::to_string);
         // their copy may not know what was pushed since; the reader's own may be newer
         if let Some(m) = &mine {
             drop_those_in(&mut left.commits, m, &["HEAD", towards(m)]);
         }
-        drop_those_in(&mut left.commits, &left.copy, &[towards(&left.copy)]);
-        left.commits.retain(|c| git(&left.copy.path, &["cat-file", "-e", &format!("{}^{{commit}}", c.sha)]).is_some());
-        let one_store = mine.as_ref().is_some_and(|m| m.store == left.copy.store && !m.store.is_empty());
-        said.extend(told(&left, one_store));
+        if away.is_some() || engine.remote {
+            drop_the_pushed(&mut left.commits, &left.copy);
+        } else {
+            drop_those_in(&mut left.commits, &left.copy, &[towards(&left.copy)]);
+            left.commits.retain(|c| git(&left.copy.path, &["cat-file", "-e", &format!("{}^{{commit}}", c.sha)]).is_some());
+        }
+        let one_store = mine.as_ref().is_some_and(|m| m.one_store(&left.copy));
+        said.extend(told(&left, one_store, away.as_deref()));
     }
     said
 }
@@ -99,33 +110,38 @@ fn drop_those_in(commits: &mut Vec<CommitRec>, w: &Worktree, branches: &[&str]) 
     commits.retain(|c| !there.iter().any(|(sha, subject)| *sha == c.sha || *subject == c.subject));
 }
 
-fn told(left: &Left, one_store: bool) -> Option<String> {
+/// The same as that copy's machine last counted them: of its branch, only the last ones are missing
+/// where the branch goes.
+fn drop_the_pushed(commits: &mut Vec<CommitRec>, w: &Worktree) {
+    if towards(w).is_empty() {
+        return;
+    }
+    let missing = if w.upstream.is_empty() { w.ahead } else { w.unpushed } as usize;
+    let mut there = commits.iter().filter(|c| c.branch == w.branch).count().saturating_sub(missing);
+    commits.retain(|c| {
+        let gone = c.branch == w.branch && there > 0;
+        there -= gone as usize;
+        !gone
+    });
+}
+
+fn told(left: &Left, one_store: bool, away: Option<&str>) -> Option<String> {
     let (w, commits) = (&left.copy, &left.commits[left.commits.len().saturating_sub(MOST)..]);
     let mut what = Vec::new();
     let mut how = String::new();
     if let Some(newest) = commits.last() {
-        let list: Vec<String> = commits.iter().map(|c| format!("{} {} ({})", short(&c.sha), quote_to(&c.subject, 100), crate::replies::plural(c.files.len(), "file"))).collect();
+        let list: Vec<String> = commits.iter().map(|c| format!("{} {} ({})", short_sha(&c.sha), quote_to(&c.subject, 100), crate::replies::plural(c.files.len(), "file"))).collect();
         let on = if towards(w).is_empty() { "your branch".into() } else { name(towards(w), 100) };
         what.push(format!("committed and not on {on}: {}", list.join(", ")));
-        let pick = format!("git cherry-pick {}", commits.iter().map(|c| short(&c.sha)).collect::<Vec<_>>().join(" "));
-        let command = if one_store { Some(pick) } else { shell(&w.path).map(|p| format!("git fetch {p} {} && {pick}", newest.sha)) };
+        let pick = format!("git cherry-pick {}", commits.iter().map(|c| short_sha(&c.sha)).collect::<Vec<_>>().join(" "));
+        let command = if away.is_some() { None } else if one_store { Some(pick) } else { crate::shell::safe(&w.path).map(|p| format!("git fetch {p} {} && {pick}", newest.sha)) };
         how = command.map(|c| format!(". To take the commits over: `{c}`")).unwrap_or_default();
     }
     if !left.files.is_empty() {
         what.push(format!("not committed: {}", crate::replies::some(&left.files.iter().map(|f| name(f, 200)).collect::<Vec<_>>(), 8)));
     }
-    (!what.is_empty()).then(|| format!("{} left work in {} that nobody else has; {}{how}", left.who, name(&w.path, 300), what.join("; ")))
-}
-
-fn short(sha: &str) -> &str {
-    sha.get(..9).unwrap_or(sha)
-}
-
-/// A path as a shell takes it; None for one that cannot be shown as it is.
-fn shell(path: &str) -> Option<String> {
-    if path.chars().any(|c| c.is_control() || c == '\'' || c == '`') {
-        return None;
+    if let Some(machine) = away {
+        how = format!(". That folder is on the machine {}: what is in it can be had here once it is committed and pushed there", name(machine, 100));
     }
-    let plain = path.chars().all(|c| c.is_alphanumeric() || "/._-@+:".contains(c));
-    Some(if plain { path.to_string() } else { format!("'{path}'") })
+    (!what.is_empty()).then(|| format!("{} left work in {} that nobody else has; {}{how}", left.who, name(&w.path, 300), what.join("; ")))
 }

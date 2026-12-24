@@ -18,7 +18,7 @@ pub(crate) fn notify(agent: &str, kind: &str, severity: &str, text: String, refs
 
 /// The same news, `by` whom: the human's (or the supervisor's they run) is shown first, as theirs.
 /// So the only words in it are theirs, not the title some agent gave to what it is about.
-fn said(by: &str, b: Body) -> Body {
+pub(crate) fn said(by: &str, b: Body) -> Body {
     match b {
         Body::Notified { n } if is_operator(by) => Body::Notified { n: Notification { from: Some("human".into()), ..n } },
         other => other,
@@ -42,10 +42,12 @@ pub(crate) fn conflict(key: String, kind: &str, severity: &str, title: String, d
 
 /// "A, B, C and 4 more": a list of agents that stays one short line however many there are.
 pub(crate) fn few(names: &[String]) -> String {
-    if names.len() <= 3 {
-        return names.join(", ");
-    }
-    format!("{} and {} more", names[..3].join(", "), names.len() - 3)
+    crate::replies::first(names, 3, ", ")
+}
+
+/// The same of files.
+pub(crate) fn few_files<'a>(files: impl IntoIterator<Item = &'a String>) -> String {
+    few(&files.into_iter().map(|f| short(f)).collect::<Vec<_>>())
 }
 
 /// What to tell an agent whose branch no longer merges into its base.
@@ -59,7 +61,7 @@ pub fn diverged(wt: &Worktree) -> String {
 
 pub(crate) fn live(s: &State, agent: &str) -> bool {
     // humans and supervisors are not sessions, but their locks and messages are always current
-    is_operator(agent) || s.agents.get(agent).map(|a| a.status != "ended").unwrap_or(false)
+    is_operator(agent) || s.session_open(agent)
 }
 
 pub fn is_operator(id: &str) -> bool {
@@ -85,11 +87,6 @@ fn private_file(s: &State, res: &str) -> bool {
     seen
 }
 
-/// A session and its own subagents share a working copy and a task: never a conflict.
-fn same_family(s: &State, a: &str, b: &str) -> bool {
-    s.same_family(a, b)
-}
-
 pub(crate) fn branch_of(s: &State, wt: Option<&str>) -> String {
     wt.and_then(|w| s.worktrees.get(w).map(|x| format!("on branch {}", name(&x.branch, 100))).or_else(|| Some(wt_name(w)))).unwrap_or_default()
 }
@@ -107,6 +104,17 @@ fn pair(a: &str, b: &str) -> (String, String) {
 /// yet), or they plan to change it: they said so and it still stands (not replaced), or hold a task
 /// that names it, and their session hasn't gone quiet (idle, with no subagent at work, or ended).
 pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &'static str> {
+    linked(s, res, since, now, true)
+}
+
+/// Those of them who change it or are about to. An agent reads a file before it plans to change it,
+/// and `link` names one link, of these two the read: whoever asks about changes would take it for a
+/// reader and keep silent.
+pub fn changers_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &'static str> {
+    linked(s, res, since, now, false)
+}
+
+fn linked(s: &State, res: &str, since: Ms, now: Ms, readers: bool) -> BTreeMap<String, &'static str> {
     use crate::routing::{holds, link, plans, Claimed};
     // who may be on it: who touched it, who holds a claim, a session with a stated plan
     let touches = s.touches.get(res);
@@ -128,7 +136,7 @@ pub fn agents_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String, &
         let how = link(
             holds(&claims, a, res, now),
             t.map(|t| t.last_write).unwrap_or(Ms::MIN),
-            t.map(|t| t.last_read).unwrap_or(Ms::MIN),
+            t.map(|t| t.last_read).filter(|_| readers).unwrap_or(Ms::MIN),
             since,
             agent.map(|g| g.status == "active" || planned && waits(g)).unwrap_or(false),
             planned,
@@ -167,7 +175,8 @@ fn audience(s: &State, idx: &Index, d: &Decision, now: Ms) -> BTreeSet<String> {
             around.insert(r.clone());
             for x in around {
                 // on the decided file itself anyone counts; around it, only those changing code
-                who.extend(agents_on(s, &x, now - OVERLAP_WINDOW, now).into_iter().filter(|(_, how)| x == *r || *how != "read").map(|(a, _)| a));
+                let on = if x == *r { agents_on } else { changers_on };
+                who.extend(on(s, &x, now - OVERLAP_WINDOW, now).into_keys());
             }
         }
     }
@@ -199,6 +208,9 @@ pub(crate) fn by_name(resource: &str) -> bool {
     resource.starts_with("file:") && !resource.ends_with('*')
 }
 
+/// So many files of one commit are looked at for what builds on them elsewhere.
+const COMMIT_FILES: usize = 50;
+
 pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
     let now = ev.ts;
     let mut out = Vec::new();
@@ -208,9 +220,17 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         Body::Touched { via, resource, worktree, .. } if via == "sync" => caught_up(s, idx, resource, worktree.as_deref(), &mut out),
         Body::Touched { agent, resource, action, file, worktree, .. } => touched(s, idx, now, agent, resource, action, file.as_ref(), worktree.as_deref(), &mut out),
         Body::ConflictChecked { id, agent, verdict, evidence } => api_news::checked(s, idx, id, agent, verdict, evidence, &mut out),
-        Body::ContractChanged { .. } => api_news::changed(s, idx, ev, &mut out),
+        Body::ContractChanged { agent, resource, .. } => {
+            api_news::changed(s, idx, ev, &mut out);
+            if let Some(a) = agent {
+                crate::builton::edited(s, idx, now, a, resource, &mut out);
+            }
+        }
         Body::MemoryStored { memory } => noted(s, now, memory, &mut out),
-        Body::ClaimAcquired { claim } => claimed(s, now, claim, &mut out),
+        Body::ClaimAcquired { claim } => {
+            claimed(s, now, claim, &mut out);
+            crate::builton::tell(s, idx, now, &claim.agent, &claim.resource, &mut out);
+        }
         Body::Intention { agent, text, resources, source, .. } if !resources.is_empty() && !text.is_empty() => planned(s, idx, now, agent, text, resources, source == "declared", &mut out),
         Body::DecisionRecorded { decision } => decided(s, idx, now, decision, &mut out),
         Body::DecisionStatus { id, status, by } if status != "active" => no_longer_holds(s, idx, now, &ev.actor, id, status, by.as_ref(), &mut out),
@@ -226,6 +246,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             if let (Some("claimed"), Some(t)) = (status.as_deref(), s.tasks.get(id)) {
                 if let Some(h) = t.holder() {
                     plan_arrival(s, idx, h, &t.resources, now, &mut out);
+                    t.resources.iter().for_each(|r| crate::builton::tell(s, idx, now, h, r, &mut out));
                 }
             }
             told_of_its_task(s, ev, &mut out);
@@ -235,10 +256,14 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
                 _ => {}
             }
         }
-        Body::Note { from, to, text } => written(s, ev.seq, from, to.as_ref(), text, &mut out),
+        Body::Note { from, to, text, .. } => written(s, ev, from, to.as_ref(), text, &mut out),
         Body::ClaimReleased { id, by, reason, .. } if reason != "renewed" => released(s, now, id, by, reason, &mut out),
         Body::ClaimBlocked { agent, claim, .. } => refused(s, now, agent, claim, &mut out),
-        Body::AgentState { agent, status } if status == "ended" => ended(s, agent, &mut out),
+        Body::AgentState { agent, status } if status == "ended" => {
+            ended(s, agent, &mut out);
+            crate::remains::on_leaving(s, now, agent, &mut out);
+            crate::groundwork::on_leaving(s, idx, now, agent, &mut out);
+        }
         Body::AgentControl { agent, paused, by, reason } => {
             let from = if is_operator(by) { "your human".to_string() } else { s.agent_label(by) };
             let (kind, text) = if *paused {
@@ -248,6 +273,13 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             };
             let n = notify(agent, kind, "high", text, vec![], format!("pause:{agent}"));
             out.push(said(by, n));
+        }
+        Body::Commit { commit } => {
+            crate::groundwork::committed(s, idx, now, commit, &mut out);
+            // (each was looked at when it was edited: a commit of a thousand files is none to look at again)
+            for (a, f) in commit.agent.iter().flat_map(|a| commit.files.iter().take(COMMIT_FILES).map(move |f| (a, f))) {
+                crate::builton::edited(s, idx, now, a, &crate::index::file_res(&commit.repo, f), &mut out);
+            }
         }
         Body::WorktreeState { wt } => {
             still_waiting(s, wt, &mut out);
@@ -289,10 +321,14 @@ fn wt_name(p: &str) -> String {
 fn touched(s: &State, idx: &Index, now: Ms, agent: &String, resource: &String, action: &str, file: Option<&FileVer>, worktree: Option<&str>, out: &mut Vec<Body>) {
     if action != "read" {
         caught_up(s, idx, resource, worktree, out);
+        api_news::moved_here(s, idx, resource, worktree, out);
         if action == "write" {
             same_migration(s, now, agent, resource, out);
         }
         overlapping(s, now, agent, resource, file, out);
+        if !private_file(s, resource) {
+            crate::remains::left_in(s, now, agent, resource, out);
+        }
         locked_by_another(s, agent, resource, out);
         outdated_readers(s, now, agent, resource, out);
         // (a dependency conflict is not closed by an edit alone: the machine that has the file checks
@@ -301,6 +337,11 @@ fn touched(s: &State, idx: &Index, now: Ms, agent: &String, resource: &String, a
     // the agent now works on something whose dependency already changed elsewhere: the order of
     // events must not matter
     late_arrival(s, idx, agent, resource, if action == "read" { "read" } else { "edits" }, now, out);
+    crate::groundwork::touched(s, idx, now, agent, resource, out);
+    match action {
+        "read" => crate::builton::read(s, idx, now, agent, resource, out),
+        _ => crate::builton::edited(s, idx, now, agent, resource, out),
+    }
 }
 
 /// Two new migrations with one number: git keeps both files, so nothing conflicts and the numbers
@@ -380,7 +421,7 @@ fn overlapping(s: &State, now: Ms, agent: &String, resource: &String, file: Opti
 fn locked_by_another(s: &State, agent: &String, resource: &String, out: &mut Vec<Body>) {
     let me = s.agent_label(agent);
     for c in s.claims.values() {
-        if c.agent == *agent || same_family(s, agent, &c.agent) || !crate::model::lock_binds(c, resource) || !lock_covers(&c.resource, resource) || !live(s, &c.agent) {
+        if c.agent == *agent || s.same_family(agent, &c.agent) || !crate::model::lock_binds(c, resource) || !lock_covers(&c.resource, resource) || !live(s, &c.agent) {
             continue;
         }
         let key = format!("claim:{}:{agent}", c.id);
@@ -432,7 +473,7 @@ fn noted(s: &State, now: Ms, m: &Memory, out: &mut Vec<Body>) {
     // a note written against a contract that has since changed elsewhere is born stale
     for a in &m.anchors {
         if let Some(cc) = s.contract_changes.get(&a.resource) {
-            if a.contract.is_some() && cc.contract != a.contract && cc.agent.as_ref() != m.provenance.first() {
+            if a.contract.is_some() && cc.contract != a.contract && crate::analyze::comparable(&a.contract, &cc.contract) && cc.agent.as_ref() != m.provenance.first() {
                 let by = cc.agent.as_deref().map(|x| s.agent_label(x)).unwrap_or("someone".into());
                 out.push(Body::MemoryStatus { id: m.id.clone(), status: "stale".into(), reason: format!("{by} changed the public API of {}", short(&a.resource)), anchors: None });
                 break;
@@ -444,7 +485,7 @@ fn noted(s: &State, now: Ms, m: &Memory, out: &mut Vec<Body>) {
     let mut told: BTreeMap<String, &str> = BTreeMap::new();
     for a in &m.anchors {
         for who in agents_on(s, &a.resource, now - OVERLAP_WINDOW, now).into_keys() {
-            if !is_operator(&who) && !same_family(s, by, &who) {
+            if !is_operator(&who) && !s.same_family(by, &who) {
                 told.entry(who).or_insert(&a.resource);
             }
         }
@@ -468,7 +509,7 @@ fn claimed(s: &State, now: Ms, claim: &Claim, out: &mut Vec<Body>) {
             continue;
         }
         if !locks && !crate::model::locks(o) {
-            if !same_family(s, &o.agent, &claim.agent) && told.insert(o.agent.clone()) {
+            if !s.same_family(&o.agent, &claim.agent) && told.insert(o.agent.clone()) {
                 let text = format!("{me} works on {} too{}.", short(&claim.resource), because(&claim.reason));
                 if !heard(&o.agent, &text) {
                     out.push(notify(&o.agent, "claimed", "info", text, vec![claim.id.clone()], format!("claimed:{}", claim.id)));
@@ -509,18 +550,27 @@ fn claimed(s: &State, now: Ms, claim: &Claim, out: &mut Vec<Body>) {
 #[allow(clippy::too_many_arguments)]
 fn planned(s: &State, idx: &Index, now: Ms, agent: &str, text: &str, resources: &[String], declared: bool, out: &mut Vec<Body>) {
     plan_arrival(s, idx, agent, resources, now, out);
+    if declared {
+        crate::groundwork::arrives(s, idx, now, agent, out);
+    }
     let me = s.agent_label(agent);
     let mut told = BTreeSet::new();
     for r in resources {
+        if declared && !private_file(s, r) {
+            crate::remains::left_in(s, now, agent, r, out);
+        }
+        if declared {
+            crate::builton::tell(s, idx, now, agent, r, out);
+        }
         // who else is on this file, grouped: one line for the announcer, however many
         let mut elsewhere = false;
         // (a claim on code locks nothing)
         let claimed = if crate::model::serial(r) { "locked" } else { "claimed" };
         let claimed_it = format!("{claimed} it");
         let mut on: [(&str, Vec<String>); 3] = [("editing it", vec![]), (&claimed_it, vec![]), ("plan to change it", vec![])];
-        for (other, how) in agents_on(s, r, now - OVERLAP_WINDOW, now) {
-            // (who only read it is no reason to hold back, and has none)
-            if how == "read" || other == *agent || same_family(s, agent, &other) || private_file(s, r) {
+        // (who only read it is no reason to hold back, and has none)
+        for (other, how) in changers_on(s, r, now - OVERLAP_WINDOW, now) {
+            if other == *agent || s.same_family(agent, &other) || private_file(s, r) {
                 continue;
             }
             let you = match how {
@@ -613,11 +663,11 @@ fn no_longer_holds(s: &State, idx: &Index, now: Ms, actor: &str, id: &String, st
     let unheard: BTreeSet<&String> = s.notifications.values().filter(|n| n.key == key && !n.acked).map(|n| &n.agent).collect();
     out.extend(unheard.iter().map(|a| notify(a, "withdrawn", "info", String::new(), vec![], key.clone())));
     let new = by.and_then(|b| s.decisions.get(b));
-    let mut to = BTreeSet::from([d.by.clone()]);
-    // (a decision made to replace this one says so itself: reactions to it, above)
-    if new.is_none_or(|n| n.supersedes.as_ref() != Some(id)) {
-        to.extend(audience(s, idx, d, now));
-    }
+    // (a decision made to replace this one says so itself to those it concerns: reactions to it, above)
+    let told = new.filter(|n| n.supersedes.as_ref() == Some(id)).map(|n| audience(s, idx, n, now)).unwrap_or_default();
+    let mut to = audience(s, idx, d, now);
+    to.retain(|a| !told.contains(a));
+    to.insert(d.by.clone());
     for a in to.iter().filter(|a| live(s, a) && !is_operator(a) && !unheard.contains(a) && actor != a.as_str() && by != Some(a)) {
         let mine = *a == d.by;
         let title = quote(&d.title);
@@ -677,18 +727,23 @@ fn broken_dependencies(s: &State, id: &String, by: &str, out: &mut Vec<Body>) {
         if t.deps.contains(id) && t.status != "done" && t.status != "cancelled" {
             let key = format!("broken:{}:{}", t.id, id);
             let mut agents = vec![by.to_string()];
-            if let Some(a) = &t.assignee {
-                agents.push(a.clone());
-                out.push(notify(a, "broken_dependency", "high", format!("Task {} ({}) waited for {id}, which was cancelled.", quote(&t.title), t.id), vec![t.id.clone(), id.clone()], format!("c:{key}")));
+            // whoever it is meant for, else who made it, as when it can start (`unblocked`)
+            let who = t.holder().or(Some(t.created_by.as_str())).filter(|a| t.assignee.is_some() || !s.same_family(a, by) && !is_operator(a) && live(s, a));
+            if let Some(a) = who {
+                agents.push(a.to_string());
+                out.push(notify(a, "broken_dependency", "high", format!("Task {} ({}) waits for {id}, which was cancelled: it cannot start until its deps are changed (state_task action=update) or it is cancelled too.", quote(&t.title), t.id), vec![t.id.clone(), id.clone()], format!("c:{key}")));
             }
             out.push(conflict(key, "broken_dependency", "warn", format!("{} waits for a cancelled task", quote(&t.title)), quote(&t.title), agents, t.resources.clone(), vec![t.id.clone(), id.clone()]));
         }
     }
 }
 
-/// A message, to one agent or to all of them.
-fn written(s: &State, seq: Seq, from: &str, to: Option<&String>, text: &str, out: &mut Vec<Body>) {
-    let human = is_operator(from) || from == "human" || from.starts_with("the human") || from == "the supervisor";
+/// A message, to one agent or to all of them. Whose words they are is read off who sent it (the
+/// step's actor), never off `from`: that is how the sender is called, and an agent's name comes from
+/// its machine.
+fn written(s: &State, ev: &Event, from: &str, to: Option<&String>, text: &str, out: &mut Vec<Body>) {
+    let who = ev.actor.trim_start_matches("the ");
+    let human = is_operator(who);
     // a human's word, or a message addressed to you, is urgent; an agent's word to everyone
     // is news (with many agents, broadcasts would otherwise interrupt everyone constantly)
     let severity = if human || to.is_some() { "high" } else { "info" };
@@ -698,9 +753,9 @@ fn written(s: &State, seq: Seq, from: &str, to: Option<&String>, text: &str, out
     };
     let words = quote_to(text, crate::words::MESSAGE);
     for a in targets.into_iter().filter(|a| !is_operator(a)) {
-        let key = format!("note:{}", seq);
+        let key = format!("note:{}", ev.seq);
         out.push(if human {
-            let who = if from.trim_start_matches("the ").starts_with("supervisor") { "The supervisor your human runs" } else { "Your human" };
+            let who = if who.starts_with("supervisor") { "The supervisor your human runs" } else { "Your human" };
             said("human", notify(&a, "directive", severity, format!("{who} writes: {words}"), vec![], key))
         } else {
             notify(&a, "directive", severity, format!("{}, another agent, writes: {words}", line(from, 120)), vec![], key)
@@ -715,13 +770,65 @@ fn released(s: &State, now: Ms, id: &str, by: &str, reason: &str, out: &mut Vec<
     // a lock taken away (expired, or released by someone else) must not go unnoticed
     if by != c.agent && !is_operator(&c.agent) && live(s, &c.agent) {
         let who = if by == "system" { String::new() } else { format!(" by {}", s.agent_label(by)) };
-        out.push(said(by, notify(&c.agent, "lock_lost", "high", format!("Your lock on {what} was released{who}: {}. If you still need it, claim it again (state_claim) before editing; someone else may have taken it.", if by == "system" { line(reason, 200) } else { quote(reason) }), vec![c.resource.clone()], format!("lost:{id}"))));
+        // (its own subagent let it go, with a task that is finished: likely that one's own)
+        let severity = if s.same_family(by, &c.agent) { "info" } else { "high" };
+        out.push(said(by, notify(&c.agent, "lock_lost", severity, format!("Your lock on {what} was released{who}: {}. If you still need it, claim it again (state_claim) before editing; someone else may have taken it.", if by == "system" { line(reason, 200) } else { quote(reason) }), vec![c.resource.clone()], format!("lost:{id}"))));
+    }
+    // a deadlock is over when none of its sessions waits in a circle any more; the next is a new one
+    for d in s.conflicts.values().filter(|d| d.status == "open" && d.kind == "deadlock") {
+        let waits = Waits::since(s, Ms::MIN);
+        if !d.agents.iter().any(|a| waits.in_a_circle(&family(s, a))) {
+            out.push(Body::ConflictResolved { id: d.id.clone(), by: "system".into(), note: format!("the lock on {what} was released") });
+        }
     }
     let owner = s.agent_label(&c.agent);
-    for w in c.waiters.keys() {
-        if !s.same_family(w, &c.agent) && live(s, w) && s.blocking_claim(w, &c.resource, now).is_none() {
+    for (w, _) in crate::claims::waiting(s, c) {
+        if let Some(b) = s.blocking_claim(w, &c.resource, now) {
+            // (it was told that it hears when it can have it: it waits for the lock that is still there)
+            if !b.waiters.contains_key(w) {
+                out.push(Body::ClaimBlocked { agent: w.clone(), claim: b.id.clone(), resource: c.resource.clone() });
+            }
+        } else {
             out.push(notify(w, "lock_free", "info", format!("{what} is free now ({owner} no longer holds it). Claim it before editing."), vec![c.resource.clone()], format!("free:{id}:{w}")));
         }
+    }
+}
+
+fn family(s: &State, a: &str) -> String {
+    s.agents.get(a).map(|x| format!("{}:{}", x.kind, x.family())).unwrap_or_else(|| a.to_string())
+}
+
+/// Which session families wait for each other's locks.
+struct Waits {
+    /// (who waits, for whom)
+    pairs: BTreeSet<(String, String)>,
+    /// a family -> the agent of it that waits or holds
+    who: BTreeMap<String, String>,
+}
+
+impl Waits {
+    /// The waits that began after `since`.
+    fn since(s: &State, since: Ms) -> Waits {
+        let mut all = Waits { pairs: BTreeSet::new(), who: BTreeMap::new() };
+        for cl in s.claims.values() {
+            for (w, _) in crate::claims::waiting(s, cl).filter(|(_, at)| *at >= since) {
+                let (waiter, holder) = (family(s, w), family(s, &cl.agent));
+                all.who.entry(waiter.clone()).or_insert_with(|| w.clone());
+                all.who.entry(holder.clone()).or_insert_with(|| cl.agent.clone());
+                all.pairs.insert((waiter, holder));
+            }
+        }
+        all
+    }
+
+    fn list(&self) -> Vec<crate::deadlock::Wait<'_>> {
+        self.pairs.iter().map(|(w, h)| crate::deadlock::Wait { waiter: w, holder: h }).collect()
+    }
+
+    /// Whether the family waits, through others, for itself.
+    fn in_a_circle(&self, family: &str) -> bool {
+        let waits = self.list();
+        waits.iter().any(|w| w.waiter == family && crate::deadlock::told(&waits, family, w.holder, family))
     }
 }
 
@@ -731,26 +838,15 @@ fn refused(s: &State, now: Ms, agent: &str, claim: &String, out: &mut Vec<Body>)
     let Some(c) = s.claims.get(claim) else { return };
     // the holder hears that someone waits: its lock is no longer renewed by its activity
     if !is_operator(&c.agent) && live(s, &c.agent) && !s.same_family(agent, &c.agent) {
-        let mins = ((c.expires - now) / 60_000).max(1);
+        let mins = c.minutes_left(now);
         out.push(notify(&c.agent, "lock_wanted", "high", format!("{} is waiting for {}, which you hold. Finish what needs it and release it (state_release); it is no longer renewed and frees itself in about {mins} min.", s.agent_label(agent), short(&c.resource)), vec![c.resource.clone(), c.id.clone()], format!("wanted:{}:{agent}", c.id)));
     }
     // agents waiting for each other's locks wait forever while both keep working: gather
     // the waits between session families (within the last 30 min) and tell those stuck in
     // a cycle with this one (`deadlock::told`)
-    let fam = |a: &str| s.agents.get(a).map(|x| format!("{}:{}", x.kind, x.family())).unwrap_or_else(|| a.to_string());
-    let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut who: BTreeMap<String, String> = BTreeMap::new();
-    for cl in s.claims.values() {
-        for (w, t) in &cl.waiters {
-            if *t >= now - 30 * 60_000 && live(s, w) && !s.same_family(w, &cl.agent) {
-                pairs.insert((fam(w), fam(&cl.agent)));
-                who.entry(fam(w)).or_insert_with(|| w.clone());
-                who.entry(fam(&cl.agent)).or_insert_with(|| cl.agent.clone());
-            }
-        }
-    }
-    let waits: Vec<crate::deadlock::Wait> = pairs.iter().map(|(w, h)| crate::deadlock::Wait { waiter: w, holder: h }).collect();
-    let (holder, blocked) = (fam(&c.agent), fam(agent));
+    let recent = Waits::since(s, now - 30 * 60_000);
+    let (waits, who) = (recent.list(), &recent.who);
+    let (holder, blocked) = (family(s, &c.agent), family(s, agent));
     let members: Vec<String> = who.keys().filter(|f| crate::deadlock::told(&waits, &blocked, &holder, f)).cloned().collect();
     if !members.is_empty() {
         let ids: Vec<String> = members.iter().filter_map(|f| who.get(f).cloned()).collect();
@@ -816,7 +912,8 @@ fn closed(s: &State, id: &String, by: &str, note: &str, out: &mut Vec<Body>) {
     if let Some(c) = s.conflicts.get(id) {
         let key = format!("c:{}", c.key);
         for a in &c.agents {
-            if a.as_str() != by && live(s, a) {
+            // (what is over by itself asks nothing of the human)
+            if a.as_str() != by && live(s, a) && !(by == "system" && is_operator(a)) {
                 // a problem that went away by itself before the agent heard of it: take the
                 // warning back instead of sending "it is closed" about something never said
                 let unheard = by == "system" && s.notifications.values().any(|n| n.agent == *a && n.key == key && !n.acked);

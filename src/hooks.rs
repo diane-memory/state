@@ -7,13 +7,13 @@ use crate::briefing::briefing;
 use crate::delivery::{deliver, deliver_for, quiet_ms};
 use crate::dialects::{antigravity, grok};
 use crate::engine::{short, Engine, TraceRow};
-use crate::git::{self, GitInfo};
+use crate::git::GitInfo;
 use crate::goals::{goal_from_file, mentioned_resources, plan_items, plan_step, prompt_goal, prompt_lines};
 use crate::model::*;
 use crate::observe::{held, observe, unsee, Held};
 use crate::params::ps;
 use crate::reactor::{because, clip};
-use crate::shell::{self, commands_in, runs_code};
+use crate::shell::{self, commands_in, runs_code, Reach};
 use crate::sessions::{agent_id, ensure_agent_as, first_met, renewals, session_here};
 use crate::words::name;
 use serde_json::{json, Value};
@@ -189,7 +189,7 @@ impl Step<'_> {
         crate::knowledge::forget(self.engine, &self.agent);
         let brief = briefing(self.engine, &self.agent, met.as_ref());
         let broken = self.place.as_ref().filter(|_| !self.hold).and_then(|i| crate::broken::news(self.engine, &self.agent, i, None));
-        match broken {
+        match broken.or_else(|| self.unseen()) {
             Some(news) => format!("{brief}\n[state] {news}"),
             None => brief,
         }
@@ -197,7 +197,7 @@ impl Step<'_> {
 
     fn prompt(&self, mut bodies: Vec<Body>) -> String {
         let prompt = text(self.payload, "prompt");
-        if let Some(goal) = prompt_goal(prompt).map(|g| goal_from_file(&g, &self.engine.real(self.cwd))) {
+        if let Some(goal) = prompt_goal(prompt).map(|g| if self.engine.remote { g } else { goal_from_file(&g, &self.engine.real(self.cwd)) }) {
             let resources = self.place.as_ref().map(|i| mentioned_resources(self.engine, i, prompt)).unwrap_or_default();
             let goal = clip(&crate::secrets::redact(&goal), 240);
             let words = crate::handover::asked(self.engine, &self.agent, &prompt_lines(prompt), &goal);
@@ -218,21 +218,24 @@ impl Step<'_> {
         if let Some(why) = self.paused() {
             return Err(why);
         }
-        let mut warn = Vec::new();
-        if let Some(i) = &self.place {
-            let writes = self.would_write();
-            warn = self.locks(&writes)?;
-            // (an answer the agent never shows its model marks nothing: Antigravity and Grok Build
-            // would lose the warning)
-            if !self.hold {
-                warn.retain(|w| self.anew(w, 10 * 60_000));
-                warn.extend(self.command.as_deref().and_then(|c| git_work(self.engine, c, self.cwd)).and_then(|(_, at)| self.commit_note(&at)));
-            }
-            if self.command.is_some() || self.paths.iter().any(|(_, write)| *write) {
-                let mut places = self.command.as_deref().map(|c| worktrees_entered(self.engine, c, self.cwd)).unwrap_or_default();
-                places.push(i.toplevel.clone());
-                self.engine.live.lock().unwrap().ran.begin(&self.agent, self.call_id(), places, self.command.clone(), writes, now_ms());
-            }
+        let writes = self.would_write();
+        // (what another workspace of this machine keeps is asked for there, and not recorded here)
+        let (writes, elsewhere): (Vec<_>, Vec<_>) = writes.into_iter().partition(|(keeper, ..)| Arc::ptr_eq(keeper, self.engine));
+        let resource = |i: &GitInfo, rel: &str| crate::index::file_res(&i.repo, rel);
+        let resources: Vec<String> = writes.iter().map(|(_, i, rel)| resource(i, rel)).collect();
+        let mut warn = self.locks(self.engine, &resources)?;
+        for (keeper, i, rel) in &elsewhere {
+            warn.extend(self.locks(keeper, &[resource(i, rel)])?);
+        }
+        // (an answer the agent never shows its model marks nothing: Antigravity and Grok Build
+        // would lose the warning)
+        if !self.hold {
+            warn.retain(|w| self.anew(w, 10 * 60_000));
+            warn.extend(self.command.as_deref().and_then(|c| git_work(self.engine, c, self.cwd)).and_then(|(_, at)| self.commit_note(&at)));
+        }
+        if self.command.is_some() || self.paths.iter().any(|(_, write)| *write) {
+            let places = self.places(&writes);
+            self.engine.live.lock().unwrap().ran.begin(&self.agent, self.call_id(), places, self.command.clone(), resources, now_ms());
         }
         if !warn.is_empty() {
             return Ok(format!("[state] {}", warn.join(" ")));
@@ -249,18 +252,26 @@ impl Step<'_> {
             engine.live.lock().unwrap().checks.entry(o.at.toplevel.clone()).or_default().push(o.clone());
             engine.request_scan(&o.at.toplevel);
         }
-        let mut seen: Held = vec![];
-        if let Some(i) = &self.place {
-            // (a call that failed read and wrote no file)
-            let named = self.paths.iter().filter(|_| !failed_call).cloned();
-            let read = self.command.as_deref().map(shell::reads).unwrap_or_default().into_iter().map(|p| (p, false));
-            let files: Vec<(String, bool)> = named.chain(read).filter_map(|(p, w)| Some((git::rel_path(i, &p, self.cwd)?, w))).collect();
-            seen.extend(files.iter().filter(|(_, write)| *write).map(|(rel, _)| held(engine, i, rel)));
-            bodies.extend(observe(engine, &self.agent, i, files));
-            // a command may write anything, a patch more than it names: the scan compares the folder
-            if self.command.is_some() || self.tool == "apply_patch" {
-                engine.request_scan(&i.toplevel);
+        // (a call that failed read and wrote no file, a search without a match showed none)
+        let nothing = failed_call || self.tool == "Grep" && self.response["content"] == "";
+        let named = self.paths.iter().filter(|_| !nothing).cloned();
+        let read = self.command.as_deref().map(shell::reads).unwrap_or_default().into_iter().map(|p| (p, false));
+        let mut files: Vec<(GitInfo, Vec<(String, bool)>)> = vec![];
+        for (path, write) in named.chain(read) {
+            let Some((i, rel)) = self.file(&path).filter(|(i, _)| write || self.follows(i)) else { continue };
+            match files.iter_mut().find(|(at, _)| at.toplevel == i.toplevel) {
+                Some((_, there)) => there.push((rel, write)),
+                None => files.push((i, vec![(rel, write)])),
             }
+        }
+        let mut seen: Vec<(GitInfo, Held)> = vec![];
+        for (i, files) in files {
+            seen.push((i.clone(), files.iter().filter(|(_, write)| *write).map(|(rel, _)| held(engine, &i, rel)).collect()));
+            bodies.extend(observe(engine, &self.agent, &i, files));
+        }
+        // a command may write anything, a patch more than it names: the scan compares the folder
+        if self.command.is_some() || self.tool == "apply_patch" {
+            self.places(&self.would_write()).iter().for_each(|at| engine.request_scan(at));
         }
         if self.failure.is_some() {
             // (a plan that was refused is no plan)
@@ -278,10 +289,12 @@ impl Step<'_> {
             eprintln!("hook {} {} {} paths={:?} info={} bodies={}", self.kind, self.hook, self.tool, self.paths, self.place.is_some(), bodies.iter().map(|b| b.kind()).collect::<Vec<_>>().join(","));
         }
         let once = self.payload["tool_use_id"].as_str().map(|id| format!("{}:{}:{}:{id}", self.kind, self.session, self.hook));
-        if let (Err(_), Some(i)) = (engine.commit(&self.agent, once, bodies), &self.place) {
+        if engine.commit(&self.agent, once, bodies).is_err() {
             // (the scan finds the edit once the log takes it)
-            unsee(engine, i, seen);
-            engine.request_scan(&i.toplevel);
+            for (i, seen) in seen {
+                unsee(engine, &i, seen);
+                engine.request_scan(&i.toplevel);
+            }
         }
         if self.hold { String::new() } else { self.news_after(checked.as_ref()) }
     }
@@ -373,17 +386,60 @@ impl Step<'_> {
             && self.engine.live.lock().unwrap().warned.insert(format!("{}\u{1}first", self.agent), now_ms()).is_none()
     }
 
-    fn resource(&self, path: &str) -> Option<String> {
-        let i = self.place.as_ref()?;
-        Some(crate::index::file_res(&i.repo, &git::rel_path(i, path, self.cwd)?))
+    /// A file the call names, by the repository it lies in; None when another workspace keeps that one.
+    fn file(&self, path: &str) -> Option<(GitInfo, String)> {
+        let (keeper, i, rel) = self.engine.locate(self.place.as_ref(), path, self.cwd)?;
+        (Arc::ptr_eq(&keeper, self.engine) && !rel.is_empty()).then_some((i, rel))
+    }
+
+    /// Whether what the session reads there is worth a record: its own project, or one State knows. (To
+    /// look something up in another checkout is no reason to read all of it.)
+    fn follows(&self, i: &GitInfo) -> bool {
+        self.place.as_ref().is_some_and(|home| home.repo == i.repo) || self.engine.index.read().unwrap().scanned.contains(&i.toplevel)
+    }
+
+    /// The worktrees this call works in: the session's own, those its command goes to, and those of
+    /// the files it writes.
+    fn places(&self, writes: &[(Arc<Engine>, GitInfo, String)]) -> Vec<String> {
+        let mut places = self.command.as_deref().map(|c| worktrees_entered(self.engine, c, self.cwd)).unwrap_or_default();
+        places.extend(self.place.iter().chain(writes.iter().filter(|(keeper, ..)| Arc::ptr_eq(keeper, self.engine)).map(|(_, i, _)| i)).map(|i| i.toplevel.clone()));
+        places.sort();
+        places.dedup();
+        places
+    }
+
+    /// What a session has to know whose hooks go straight to a server, with no State beside it. (The
+    /// name of its folder says too little: `app` is a folder of one project and the name of another.)
+    fn unseen(&self) -> Option<String> {
+        if !self.engine.remote || self.place.is_some() || self.hold || crate::identities::edge_of(self.cwd).is_some() {
+            return None;
+        }
+        Some("Your hooks go straight to the team's server, which sees neither this folder nor its git. What you change is not recorded: say it with state_intend. It cannot tell which repository of the workspace this is, so nothing keeps you from a file that is frozen or locked: look at state_overview before you change one.".into())
     }
 
     /// The files this call would change: those the edit tools name, and what a shell command visibly
     /// writes (redirections, sed -i, mv, rm, tee…).
-    fn would_write(&self) -> Vec<String> {
-        let named = self.paths.iter().filter(|(_, write)| *write).map(|(p, _)| p.clone());
-        let by_shell = self.command.as_deref().map(shell::writes).unwrap_or_default();
-        named.chain(by_shell).filter_map(|p| self.resource(&p)).collect()
+    fn would_write(&self) -> Vec<(Arc<Engine>, GitInfo, String)> {
+        let named = self.paths.iter().filter(|(_, write)| *write).map(|(p, _)| (p.clone(), Reach::File));
+        let here = if self.engine.remote { "" } else { self.cwd };
+        let by_shell = self.command.as_deref().map(|c| shell::changes(c, here)).unwrap_or_default();
+        let mut out = vec![];
+        for (path, reach) in named.chain(by_shell) {
+            let Some((keeper, i, rel)) = self.engine.locate(self.place.as_ref(), &path, self.cwd) else { continue };
+            if reach != Reach::File || rel.contains(['*', '?']) {
+                out.extend(held_in(&keeper, &i, &rel, reach).into_iter().map(|rel| (keeper.clone(), i.clone(), rel)));
+            }
+            if !rel.is_empty() {
+                out.push((keeper, i, rel));
+            }
+        }
+        out
+    }
+
+    /// The files this agent changed within the time two changes count as one work.
+    fn changed_lately(&self) -> Vec<String> {
+        let since = now_ms() - crate::engine::OVERLAP_WINDOW;
+        self.engine.read(|s| crate::overlap::changed_since(s, &self.agent, since).map(|(r, _)| r.clone()).collect())
     }
 
     /// News that goes out with this step: what is urgent, and what is about the files it works on.
@@ -394,7 +450,13 @@ impl Step<'_> {
             paths.extend(shell::writes(c));
             paths.extend(shell::reads(c));
         }
-        let focus: Vec<String> = paths.iter().filter_map(|p| self.resource(p)).collect();
+        let mut focus: Vec<String> = paths.iter().filter_map(|p| self.file(p)).map(|(i, rel)| crate::index::file_res(&i.repo, &rel)).collect();
+        // A commit is a step on all it changed, and an agent that turns to State looks up from its
+        // work: often the last of either before it ends, so what waits about its files goes along.
+        let commits = || self.command.as_deref().and_then(|c| git_work(self.engine, c, self.cwd)).is_some_and(|(verb, _)| verb == "add" || verb == "commit");
+        if self.tool.starts_with("mcp__state__") || commits() {
+            focus.extend(self.changed_lately());
+        }
         deliver_for(self.engine, &self.agent, 4, Some(&focus))
     }
 
@@ -417,9 +479,9 @@ impl Step<'_> {
     }
 
     /// The locks of others on the files this call would change: Err refuses it. With
-    /// `STATE_LOCKS=warn` a lock (but never a freeze) is only a warning.
-    fn locks(&self, writes: &[String]) -> Result<Vec<String>, String> {
-        let engine = self.engine;
+    /// `STATE_LOCKS=warn` a lock (but never a freeze) is only a warning. `engine`: who keeps the files.
+    fn locks(&self, engine: &Arc<Engine>, writes: &[String]) -> Result<Vec<String>, String> {
+        let here = Arc::ptr_eq(engine, self.engine);
         let now = engine.now();
         let block = engine.locks_block.load(Relaxed);
         let mut warn = Vec::new();
@@ -431,11 +493,15 @@ impl Step<'_> {
                 let frozen = crate::reactor::is_operator(&c.agent);
                 let text = if frozen {
                     format!("[state] {file} is frozen by {holder}{why}. Do not change it; work around it or ask.")
+                } else if block && !here {
+                    format!("[state] {file} is locked by {holder}{why}, in another workspace of this machine. Do not change it now: work on something else, and try again later.")
                 } else if block {
-                    let until = if c.lease_ms > 0 { format!("held while it keeps working, and freed {} min after it stops", c.lease_ms / 60_000) } else { format!("for about {} more min", ((c.expires - now) / 60_000).max(1)) };
-                    format!("[state] {file} is locked by {holder}{why}, {until}. Do not change it now: work on something else (you will be told when it frees); if there is nothing else, wait for it with state_claim and wait_s; or ask {holder} with state_tell.")
+                    // (the session waits for it from here on, so it is not renewed)
+                    let min = c.minutes_left(now);
+                    format!("[state] {file} is locked by {holder}{why}, for about {min} more min. Do not change it now: work on something else (you will be told when it frees); if there is nothing else, wait for it with state_claim and wait_s; or ask {holder} with state_tell.")
                 } else {
-                    format!("{file} is locked by {holder}{why}. Editing it will open a problem for both of you.")
+                    let then = if here { " Editing it will open a problem for both of you." } else { "" };
+                    format!("{file} is locked by {holder}{why}.{then}")
                 };
                 Some((c.id.clone(), frozen, text))
             });
@@ -444,7 +510,7 @@ impl Step<'_> {
                 warn.push(text);
                 continue;
             }
-            if !frozen {
+            if !frozen && here {
                 self.record(vec![Body::ClaimBlocked { agent: self.agent.clone(), claim, resource: res.clone() }]);
             }
             engine.metrics.refused.fetch_add(1, Relaxed);
@@ -526,17 +592,23 @@ pub fn text<'a>(v: &'a Value, k: &str) -> &'a str {
 
 /// The tools that change files, whatever their arguments say.
 fn is_edit_tool(tool: &str) -> bool {
+    // (`mcp__filesystem__write_file`)
+    let tool = tool.rsplit("__").next().unwrap_or(tool);
     matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "apply_patch" | "write_file" | "edit_file" | "create_file")
 }
 
 /// The files a tool call names: (path, whether it writes it).
 fn tool_paths(tool: &str, input: &Value) -> Vec<(String, bool)> {
     if matches!(tool, "Glob" | "Grep" | "LS") {
-        return vec![]; // (`path` is where the search begins, not a file)
+        // (`path` is where the search begins; when that is one file, and its lines are shown, it was read)
+        let shown = input["path"].as_str().filter(|p| input["output_mode"] == "content" && crate::analyze::is_code(p));
+        return shown.map(|p| (p.to_string(), false)).into_iter().collect();
     }
     let named: Vec<&str> = ["file_path", "notebook_path", "path", "filePath"].iter().filter_map(|k| input[*k].as_str()).collect();
     if !named.is_empty() {
-        return named.into_iter().map(|p| (p.to_string(), is_edit_tool(tool))).collect();
+        // (a tool of an MCP server may write somewhere else: a file on this disk it names in full)
+        let writes = |p: &str| is_edit_tool(tool) && (!tool.starts_with("mcp__") || p.starts_with('/'));
+        return named.into_iter().map(|p| (p.to_string(), writes(p))).collect();
     }
     // Codex's apply_patch: the input is the patch, or holds it (as `input`, `patch` or `command`)
     const CHANGES: &[&str] = &["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "];
@@ -582,22 +654,39 @@ fn tool_failed(resp: &Value) -> Option<String> {
 
 // ---------------------------------------------------------------- where a command works
 
+/// The files somebody holds that a command changes without naming them: `rm -r server`,
+/// `rm server/*.ts`.
+fn held_in(engine: &Engine, i: &GitInfo, rel: &str, reach: Reach) -> Vec<String> {
+    // (a whole checkout that is removed takes nothing of the project with it)
+    if rel.is_empty() && reach != Reach::Edits {
+        return vec![];
+    }
+    let files = crate::index::file_res(&i.repo, "");
+    engine.read(|s| {
+        let edited = |r: &str| s.worktrees.get(&i.toplevel).is_some_and(|w| w.dirty.iter().any(|f| f.path.starts_with(r)));
+        let held = s.claims.values().filter_map(|c| c.resource.strip_prefix(&files)).map(|r| r.trim_end_matches('*'));
+        held.filter(|r| shell::covers(rel, r, reach != Reach::File) && (reach != Reach::Edits || edited(r))).map(String::from).collect()
+    })
+}
+
 /// The worktrees a command goes to by itself: `cd ../shop && git merge x`, `git -C ../shop merge x`.
 fn worktrees_entered(engine: &Engine, cmd: &str, cwd: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for c in shell::commands(cmd) {
-        let to = if c.program() == "cd" { c.words.get(1) } else { c.words.iter().position(|w| w == "-C").and_then(|i| c.words.get(i + 1)) };
-        let Some(dir) = to.map(|d| std::path::Path::new(cwd).join(d)).filter(|d| d.is_dir()) else { continue };
-        out.extend(engine.git_info(&dir.to_string_lossy()).map(|i| i.toplevel));
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for (dir, c) in commands_in(cmd, cwd) {
+        dirs.extend(c.words.iter().position(|w| w == "-C").and_then(|i| c.words.get(i + 1)).map(|to| dir.join(to)));
+        dirs.push(dir);
     }
-    out
+    dirs.sort();
+    dirs.dedup();
+    let elsewhere = dirs.iter().filter(|d| d.as_path() != std::path::Path::new(cwd) && d.is_dir());
+    elsewhere.filter_map(|d| engine.place(&d.to_string_lossy())).map(|i| i.toplevel).collect()
 }
 
 /// The git command in a shell line that shows, takes or throws away what is changed in a folder:
 /// its verb and that folder (`cd ../shop && git commit`, `git -C ../shop commit`).
 fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
     for (dir, c) in commands_in(cmd, cwd) {
-        let mut words = c.words.iter().skip_while(|w| w.contains('=')).map(|w| w.as_str());
+        let mut words = shell::run(&c.words).iter().map(|w| w.as_str());
         if words.next() != Some("git") {
             continue;
         }

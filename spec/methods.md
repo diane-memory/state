@@ -24,7 +24,8 @@ Normative rules carry ids `M-<area>-<n>`; the conformance suite reports by them.
 ### `whoami`
 Answered by the transport ([AUTH-W1], [AUTH-L7], [AUTH-C8]). Access: anyone (also a signed-out
 browser). Result in both profiles: `{role: string, operator: bool, owner: string|null}`; local adds
-`{machine: string|null, local: true}` (`local` deprecated), cloud adds `{name: string}`.
+`{machine: string|null, local: true}` (`local` deprecated), cloud adds `{name: string}`
+and MAY add `token`, the name of the caller's token (operators act as `human via <token>`).
 
 ### `workspaces` *(local)*
 Result: array of `{key, name, url, version, default, machine?, projects?, queued?}`: the local
@@ -46,7 +47,8 @@ last_seen, intention, writes, paused, owner, owner_name}`. Reads: agents.
 
 Result `{ok: true, notes: [string], about?: [string], alone: bool}` (up to 5 pending notifications, rendered;
 `alone`: no other agent works where the caller does).
-Appends `intention` (source `declared`). Errors: `text` missing.
+Appends `intention` (source `declared`), before it `agent_seen` for an agent on no machine whose
+repository this tells ([MCP-10]). Errors: `text` missing.
 - **[M-INTENT-2]** `about`, here and in the granted answers of `claim.acquire` and `task.claim`,
   names the active decisions whose scope overlaps the resources and the live notes anchored to
   them, that others made. A server MAY leave out what it showed the caller lately, and MAY cut a
@@ -72,38 +74,46 @@ operator.
 | `retry` | any | Present: a refusal appends no `claim_blocked` |
 
 Result when granted: `{granted: true, claims: [id], expires_in_s, lease: bool, notes: [string],
-advisory?: [string], note?: string, about?: [string]}` ([M-INTENT-2]). `advisory` lists the resources that are not serial: the
+resources: [string], no_such?: [string], waited_for?: bool, advisory?: [string], note?: string, about?: [string]}`
+([M-INTENT-2]). `resources` is what is held, a folder as the pattern it stands for ([RES-6]); `no_such`,
+the names among them that neither a file nor a folder has yet: they were taken for files; `waited_for`, that somebody
+waits for a claim this one replaces, so that it ends in `expires_in_s`. `advisory` lists the resources that are not serial: the
 claim informs and stops nobody there. When refused: `{granted: false, denied: [{resource,
 held_by, claim, mode, reason, expires_in_min, renewed_while_active}], next: string}`.
-Reads: claims, agents (families). Appends: `claim_released` (`renewed`) and `claim_acquired` per
+`renewed_while_active`: the claim may last longer than `expires_in_min`, as nobody waits for it, not
+even the caller now ([LOCK-8]). Reads: claims, agents (families). Appends: `claim_released` (`renewed`) and `claim_acquired` per
 resource when granted; `claim_blocked` per blocking claim when refused. Errors: `resources`
-missing or empty; `mode` not `exclusive`/`shared`.
+missing or empty, or a pattern with a `*` before its end ([RES-6]); `mode` not `exclusive`/`shared`.
 
 - **[M-CLAIM-1]** Granted exactly when no held claim blocks any of the resources ([LOCK-1]); all
   or nothing ([LOCK-2]).
 - **[M-CLAIM-2]** A granted call returns one claim id per resource, each `c<base36 seq>` of its
   `claim_acquired` event ([ID-1]); afterwards each claim is in the table with the caller's session (ID-4) as agent,
-  the given mode and reason, and `expires = created + ttl`.
+  the given mode and reason, and `expires = created + ttl`, or
+  earlier when it replaces one that somebody waits for ([LOCK-4]).
 - **[M-CLAIM-3]** A refused call names every blocking claim in `denied`, and changes no claim.
 
 ### `claim.release` — caller. Durable.
 | Param | | |
 |---|---|---|
 | `ids` | list of claim ids | |
-| `resources` | list of patterns | Claims whose `resource` equals one of these, a migration by its number ([RES-5]) |
-| `others` | bool | Release another agent's claims (an operator acting through an agent) |
+| `resources` | list of patterns | Claims whose `resource` equals one of these, a migration by its number ([RES-5]), a folder with or without its `/*` |
+| `others` | bool | Release another agent's claims, within [LOCK-12]. (When a call releases nothing of what it names, `held_by` in the result has the labels of who holds it) |
 | `reason` | string | Required with `others` (unless `by` is given) |
 | `by` | string | An operator releasing anyone's claims (operators only, [AUTH-L4]) |
 
 Releases the matching claims of the caller's session family; with neither `ids` nor `resources`,
-all of them. With `others` or `by`, matching claims of anyone; `others` without `by` releases
-nothing unless `ids` or `resources` name what. Result `{released: n}`. Appends `claim_released`
+all of them. With `others` or `by`, matching claims of anyone, as long as `ids` or `resources` name
+them ([M-CLAIM-6]). Result `{released: n}`. Appends `claim_released`
 per claim (`by`: the caller or `by`; `reason` default `released`). Errors: `others` without
 `reason` or `by`.
 
 - **[M-CLAIM-4]** After `claim.release`, the released claims are gone from the table and the
   resources may be claimed by others.
 - **[M-CLAIM-5]** Without `others`/`by`, a caller releases only its own family's claims.
+- **[M-CLAIM-6]** A call that names neither `ids` nor `resources` MUST NOT release another's claim,
+  whatever `by` and `others` say: with `by` it releases what `by` or the caller holds, with `others`
+  nothing. (A cloud server adds `by` to every call of the human's assistant, [AUTH-C6].)
 
 ### `lock.freeze` — operator. Durable.
 Params: `resources` (required), `reason`, `ttl_s` (default 4 h), `as` (an agent whose worktree
@@ -112,6 +122,12 @@ resolves paths). A claim by the operator identity (`by`, or the caller as operat
 
 - **[M-FREEZE-1]** A freeze binds every resource it covers, code files included ([RES-4]): other
   agents' claims on them are refused and their edits are refused ([LOCK-6]).
+- **[M-FREEZE-2]** Without `as`, and with no `cwd` in a repository, a path that is no id is of the
+  one repository the server knows with such a file. When there is none or are several, and the
+  server knows more than one repository, it MUST refuse and append nothing: a freeze of the wrong
+  file leaves the right one open. A path in full that lies in no repository the server can see is
+  refused, too. A folder named without `*` is frozen with all that is in it. (An edge names the files itself before it asks its server, which sees none of its
+  folders.)
 
 ## 3. Tasks
 
@@ -165,12 +181,14 @@ Appends `task_changed`.
 Result `{ok: true, locks_released?: n, can_start?: [{id, title}]}`: `can_start` are the tasks that
 waited for one now `done` and can be claimed, named as in `task.claim`. `claimed` without
 `assignee` claims for the caller, also an `open` task meant for another agent. Appends `task_changed`, and `claim_released` for the
-holder family's leases when the task ends (`done`, `open`, `cancelled`) and the family holds no
-other claimed task. Anyone may add a note. The status, the holder and the text of a task an agent
+holder family's leases when the task ends (`done`, `open`, `cancelled`) or is given to an agent of
+another family ([M-TASK-9]) and the family holds no
+other claimed task; when a subagent held it, only for those it asked for itself (`asker`). `by` is
+the caller, so a holder whose task another agent ended is told of its locks ([LOCK-10]). Anyone may add a note. The status, the holder and the text of a task an agent
 holds are changed only by that agent's family, the task's creator or an operator, and those of a
 `done` task by nobody (`tasks::allows`, proved in Rattle). Without `status`, new `deps` that are
 not all `done` make an `open` task `blocked`, and a task that waited only for its old ones `open`.
-A live holder is notified of what another agent did to its task. Errors: bad status; unknown task;
+A live holder is notified of what another agent did to its task ([M-TASK-8]). Errors: bad status; unknown task;
 unknown assignee; a change the rule refuses, `done` on a `done` task among them; [M-TASK-6].
 - **[M-TASK-4]** Marking a task `done` twice is refused the second time.
 
@@ -183,6 +201,13 @@ unknown assignee; a change the rule refuses, `done` on a `done` task among them;
   call with a field they do not take, a text field that is not text, or `deps` that name an unknown
   or a `cancelled` task or lead back to the task itself is refused with the field or task named, and
   appends nothing. An empty string counts as a field that is not given.
+
+- **[M-TASK-8]** A live holder that is no operator MUST be notified when an agent of another family
+  or an operator ends its task, changes it, or takes it away: gives it to another agent or puts it
+  back (kind `task_lost`), though it is not the task's holder any more by then.
+- **[M-TASK-9]** Leases go with the task they were taken for: a task that is given to an agent of
+  another family MUST release its holder's as one that is put back does, so that the new holder can
+  claim them. A task that nobody has taken (`open`, meant for an agent) releases none.
 
 ### `task.get` — caller
 Params: `id` (required). Result: as a granted `task.claim`, with `status`, `holder` (label or null)
@@ -197,10 +222,23 @@ Result `{text}`: the task list as short lines for an agent (informative). Asked 
 changed, State says so in one line, with what can be claimed.
 
 ### `task.ready` — caller
+Params: `landed` (bool), `resources` (list), `seen` (list of strings).
+
 Result `{claimable: bool, others_work: bool, news: bool}`, for an agent that waits (State's MCP
-server asks it every 2 s for `state_task` list and `state_claim` with `wait_s`): whether a task can
-be claimed, whether another family holds one, and whether the caller has undelivered news of
-severity `high`, on which it should stop waiting. A sign of life.
+server asks it every 2 s for `state_task` list, `state_claim` and `state_sync` with `wait_s`):
+whether a task can be claimed, whether another family holds one, and whether the caller has
+undelivered news of severity `high`, on which it should stop waiting. A sign of life.
+
+With `landed: true`, for one that waits for the others, also:
+
+| Field | | |
+|---|---|---|
+| `any_news` | bool | undelivered news of any severity |
+| `landed` | list of strings | a line for each commit at the head of another copy of the project that the caller can have now and its copy lacks: pushed to the branch the caller's copy tracks or, in a worktree of the same repository, committed since the first call of this wait. With `resources`, only where one of these files differs from the version the caller's copy started from |
+| `seen` | list of strings | to be passed back as `seen` in the next call of the same wait: these commits are not reported again. Absent in the first call |
+| `alone` | bool | no agent of another family works in the caller's repository |
+
+A server that does not know `landed` answers without these fields.
 
 ## 4. Decisions
 
@@ -231,6 +269,9 @@ active. Errors: `title` missing;
 - **[M-DEC-4]** Two decisions are duplicates or contradict each other only if they concern the same
   agents: their authors work in one repository or, outside any, in one folder or a folder inside
   it; or an operator made one of them; or their scopes share a resource.
+
+- **[M-DEC-5]** Whom a decision concerned and the one that replaces it does not (its `scope` is
+  narrower) MUST be told that it was replaced, unless the news of it had not reached them yet.
 
 ### `decision.status` — operator. Durable.
 Params: `id`, `status` (required: `active`, `superseded`, `revoked` or `rejected`). Result
@@ -320,6 +361,7 @@ Params: `ids` (default: all pending). Result `{acked: n}`. Appends `acked`.
 | `text` | string, required | |
 | `to` | agent id or label; `all`/`everyone` (default); `human` | |
 | `all_matching` | bool | Send to every agent `to` matches |
+| `report` | bool | With `to` `human`: the sender needs no answer ([M-NOTE-5]) |
 | `from` | string | Operators only: speak as this |
 | `by` | string | Operators only |
 
@@ -333,6 +375,12 @@ several and `all_matching` is not set.
   the agent: only operators set `from` (local: with the operator key, [AUTH-L4]; cloud: an
   operator token, [AUTH-C5]). A reserved `from` without the key is refused ([AUTH-L3]); any other
   is dropped.
+- **[M-NOTE-4]** A note of an agent to `human` waits in the state (`questions`) until the human
+  writes to that agent or settles it (`conflict.resolve` with `q<n>`); of each agent the 20 latest.
+- **[M-NOTE-5]** With `report` it is told as something to read, not as something that waits for an
+  answer (State: severity `info` in `attention`, a question `warn`). A server MUST take a note
+  for a question when `report` is absent, and SHOULD when its text asks something (State: it has a
+  question mark). Settling a report MUST NOT settle a question, and no number of reports drops one.
 - **[M-NOTE-3]** A `text` of more than 3,000 characters is refused, not cut: the sender hears that
   it was not sent.
 
@@ -350,6 +398,9 @@ that key is open. Appends `conflict_opened`.
 ### `conflict.resolve` — caller. Durable.
 Params: `id` (required), `note`. Result `{ok: true}`, or `{ok: true, already: true}` if it was
 not open. Appends `conflict_resolved`. Errors: unknown conflict.
+With an `id` `q<n>`, the message of an agent to the human that the event `n` was (`note.send` to
+`human`): the human has read it and that agent's earlier ones (of a report: its earlier reports). Appends `acked`; anyone but the human
+is refused.
 - **[M-CONF-2]** Afterwards the conflict's status is `resolved`, with `resolved_by` the caller.
 - **[M-CONF-3]** The conflict's kind is `conflict_kind` when given, else the deprecated `kind`,
   else `issue`. A server MUST accept both names in 0.1. It MAY refuse a kind that is not a short
@@ -403,17 +454,21 @@ Leases run by that clock: an edge checks and renews claims by it, not by its mac
 
 ### `log.snapshot`
 Result `{state, version, boot, now}`: the whole folded state (the `State` structure: `version,
-owners, agents, claims, tasks, decisions, memories, edges, worktrees, commits, conflicts,
-notifications, touches, files, notes, contract_changes, other_changes, snoozed`), after waiting for durability.
+at, owners, agents, claims, tasks, decisions, memories, edges, worktrees, commits, conflicts,
+notifications, touches, files, notes, questions, contract_changes, other_changes, snoozed`), after waiting for
+durability. `at` is the `ts` of the event `version` (0: not known).
 - **[M-LOG-2]** `state.version` equals `version` and the `seq` of the last event in the log.
 
 ### `state.wait` — caller
 Params: `since` (default 0), `timeout_s` (default 25, max 55; remote MCP: max 10), `events`
-(bool). Holds the request until the version passes `since` or the timeout. Result with
+(bool), `ts` (with `events`: the `ts` of the event `since`, as the caller has it). Holds the request until the version passes `since` or the timeout. Result with
 `events`: as `log.after`; else `{version, changes: [string], total, attention: n}`.
 The `version` it reports is durable ([LOG-10]): `log.after` holds every event up to it.
 - **[M-WAIT-1]** If the version is already past `since`, it answers at once; otherwise it answers
   within a bounded time after the next step, or at the timeout.
+- **[M-WAIT-2]** With `events` and `ts`: if the log ends before `since`, or its event there has another
+  `ts` (the server was restored from a backup), it answers at once, with no events and
+  `other_log: true`. The caller then starts from a snapshot.
 
 ### `state.changes` — caller
 Params: `since`. Result `{version, since, changes: [string], total}`: one line per event after
@@ -445,7 +500,7 @@ parameters and the top-level shape of their results are as given; the content is
 | Method | Params | Result |
 |---|---|---|
 | `state.snapshot` | — | The dashboard's view of the workspace (`version`, `agents`, `claims`, `tasks`, `labels`, `impact`, …). `agents` leaves out sessions that ended more than 7 days ago; `labels` names all |
-| `state.overview` | caller | `{text, version}` |
+| `state.overview` | caller, `about?` (a file, an agent, a branch or words: only that) | `{text, version}` |
 | `state.report` | `format` (`json` for the snapshot) | `{text}` |
 | `state.graph` | — | The dependency graph view |
 | `state.value` | `days` | What State did for the team, counted from the log |

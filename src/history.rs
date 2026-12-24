@@ -68,18 +68,21 @@ pub fn describe(s: &State, ev: &Event) -> String {
         Body::ConflictOpened { conflict } => format!("Problem: {}", line(&conflict.title, crate::words::SHORT)),
         Body::ConflictJoined { id, agent } => format!("{} joined the problem {}", who(agent), conflict(id)),
         Body::AgentOwner { agent, owner_name, .. } => format!("{} runs on {owner_name}'s machine", who(agent)),
-        Body::ConflictChecked { id, agent, verdict, evidence } => format!("{} checked {}: {}", who(agent), conflict(id), match verdict.as_str() { "ok" => format!("matches ({evidence})"), "missing" => format!("not yet ({evidence})"), _ => "needs a manual check".into() }),
+        Body::ConflictChecked { id, agent, verdict, evidence } => format!("{} checked {}: {}", who(agent), conflict(id), match verdict.as_str() { "ok" => format!("matches ({})", line(evidence, crate::words::SHORT)), "missing" => format!("not yet ({})", line(evidence, crate::words::SHORT)), _ => "needs a manual check".into() }),
         Body::ConflictResolved { id, by, note } => format!("{} closed {}{}", who(by), conflict(id), if note.is_empty() { String::new() } else { format!(": {}", quote_to(note, 100)) }),
         Body::Notified { n } => format!("Told {}: {}", who(&n.agent), line(&n.text, 2 * crate::words::MESSAGE)),
         Body::Acked { agent, ids } => format!("{} received {} message(s)", who(agent), ids.len()),
-        Body::Note { from, to, text } => format!("{} → {}: {}", line(from, 120), to.as_deref().map(who).unwrap_or("everyone".into()), quote_to(text, crate::words::MESSAGE)),
+        Body::Note { from, to, text, .. } => format!("{} → {}: {}", line(from, 120), to.as_deref().map(who).unwrap_or("everyone".into()), quote_to(text, crate::words::MESSAGE)),
         Body::AgentControl { agent, paused, by, reason } => format!("{} {} {}{}", who(by), if *paused { "paused" } else { "resumed" }, who(agent), because(reason)),
         Body::WakeRequested(r) => format!("{} asked {}'s machine to wake it: {}", who(r.by.as_str()), who(&r.agent), quote_to(&r.text, 100)),
         Body::Wake { agent, by, text, phase, detail } => match phase.as_str() {
             "started" => format!("{} woke {}: {}", who(by), who(agent), quote_to(text, 100)),
             "requested" => format!("{} asked {}'s machine to wake it: {}", who(by), who(agent), quote_to(text, 100)),
-            "finished" => format!("{} reported after waking up ({detail}): {}", who(agent), quote(text)),
-            _ => format!("Waking {} failed{}", who(agent), if detail.is_empty() { String::new() } else { format!(" ({detail})") }),
+            "finished" => format!("{} reported after waking up ({}): {}", who(agent), line(detail, crate::words::SHORT), quote(text)),
+            _ => {
+                let why = crate::wake::why(detail, text);
+                format!("Waking {} failed{}", who(agent), if why.is_empty() { why } else { format!(" ({why})") })
+            }
         },
         Body::Asked { agent, text } => format!("{} was asked: {}", who(agent), quote_to(text, 140)),
         Body::Forgotten { .. } => "What sessions left behind that ended long ago left the working state (the log keeps it)".into(),
@@ -126,7 +129,9 @@ fn event_repo(e: &Event) -> Option<String> {
 fn relevant(s: &State, ev: &Event, agent: &str) -> bool {
     let r = match &ev.body {
         Body::Notified { n } => n.agent == agent,
-        Body::Acked { .. } | Body::Asked { .. } | Body::AgentState { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. } | Body::Forgotten { .. } => false,
+        // (that a neighbour is gone tells whoever read or changed the same files whom not to wait for)
+        Body::AgentState { agent: a, status } => a != agent && status == "ended" && s.touches.values().any(|by| by.contains_key(agent) && by.get(a).is_some_and(|t| t.writes > 0)),
+        Body::Acked { .. } | Body::Asked { .. } | Body::WorktreeState { .. } | Body::MemoryConfirmed { .. } | Body::Forgotten { .. } => false,
         Body::Touched { agent: a, action, .. } => a != agent && action != "read",
         Body::AgentSeen { agent: a, .. } | Body::Intention { agent: a, .. } => a != agent,
         Body::ClaimAcquired { claim } => claim.agent != agent,
@@ -173,7 +178,7 @@ pub fn events(engine: &Arc<Engine>, p: &Value) -> R {
             .take(limit)
             .map(|e| {
                 let agent = event_agent(e);
-                let repo = agent.as_ref().and_then(|a| s.agents.get(a)).and_then(|a| a.repo.clone()).or_else(|| event_repo(e));
+                let repo = agent.as_ref().and_then(|a| s.agents.get(a)).and_then(|a| a.repo.clone()).or_else(|| event_repo(e).map(|r| s.renamed.get(&r).cloned().unwrap_or(r)));
                 json!({"seq": e.seq, "ts": e.ts, "actor": e.actor, "kind": e.body.kind(), "text": describe(s, e), "agent": agent, "repo": repo, "cause": e.cause})
             })
             .collect::<Vec<_>>())
@@ -243,7 +248,7 @@ pub fn search(engine: &Engine, p: &Value) -> R {
         return Ok(json!({"text": "Nothing matches."}));
     }
     let found = format!("{} matching stor{} (newest first):", lines.len(), if lines.len() == 1 { "y" } else { "ies" });
-    Ok(json!({"text": format!("{found}\n{}\nOpen in the dashboard: {}/#activity", rows(lines, 20).join("\n"), dashboard_url())}))
+    Ok(json!({"text": format!("{found}\n{}\nOpen in the dashboard: {}/#activity", rows(lines, 20).join("\n"), dashboard_url(engine, p))}))
 }
 
 /// Lines of what happened, with the same news to several agents told once: "Told a, b and 27 more: …".

@@ -41,11 +41,12 @@ pub fn briefing_sized(engine: &Engine, agent: &str, rows: usize, max: usize) -> 
 /// The text, and whether it says that nobody else works there.
 fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, max: usize) -> (String, bool) {
     let cut_off = engine.cut_off();
+    let waiting = crate::builton::waiting(engine, agent, met);
     engine.read(|s| {
         let me = s.agents.get(agent).or(met);
         // (while the team is out of reach, who works there is not known)
         let alone = cut_off.is_none() && me.is_some_and(|me| crate::company::others(s, me).next().is_none());
-        let mut p = Picture { s, agent, me, alone, rows, now: now_ms(), parts: vec![], elsewhere: vec![] };
+        let mut p = Picture { s, agent, me, alone, idle: waiting.is_none(), rows, now: now_ms(), parts: vec![], elsewhere: vec![] };
         p.who_you_are();
         p.parts.extend(cut_off);
         // what the human decided comes before anything another agent wrote
@@ -53,6 +54,8 @@ fn briefing_for(engine: &Engine, agent: &str, met: Option<&Agent>, rows: usize, 
         p.section("Your human decided", humans);
         p.parts.extend(me.filter(|a| !a.is_subagent()).and_then(|me| crate::handover::from_the_last(s, me, p.now)));
         p.others();
+        p.finished();
+        p.parts.extend(waiting);
         // news may have come before this session did: the state of its own branch is always current
         let mine = me.and_then(|a| s.worktrees.get(a.worktree.as_ref()?));
         p.parts.extend(mine.filter(|w| w.trial.as_ref().is_some_and(|t| !t.files.is_empty())).map(crate::reactor::diverged));
@@ -80,6 +83,8 @@ struct Picture<'a> {
     me: Option<&'a Agent>,
     /// nobody else works where it does
     alone: bool,
+    /// and nothing of others' waits to be merged there
+    idle: bool,
     /// how many agents and locks are listed
     rows: usize,
     now: Ms,
@@ -124,9 +129,9 @@ impl<'a> Picture<'a> {
         let name = self.me.filter(|_| !self.s.agents.contains_key(self.agent)).map(|m| m.name.clone()).unwrap_or_else(|| self.s.agent_label(self.agent));
         let how = if self.alone {
             let place = if self.me.is_some_and(|me| me.repo.is_some()) { "in this repository" } else { "here" };
-            format!("No other agent works {place} now: nothing to sync or announce, and you will hear when that changes. For later sessions leave what the code does not show (MCP server \"state\"): a choice to follow → state_decide (one line why); a durable fact → state_remember. Lock only what other repositories use too (a database, a staging slot) → state_claim.")
+            format!("No other agent works {place} now: {}, and you will hear when that changes. For later sessions leave what the code does not show (MCP server \"state\"): a choice to follow → state_decide (one line why); a durable fact → state_remember. Lock only what other repositories use too (a database, a staging slot) → state_claim.", if self.idle { "nothing to sync or announce" } else { "nobody to announce to" })
         } else {
-            "Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push.".into()
+            "Other agents work in parallel; coordinate through the state_* tools (MCP server \"state\"). Leave what others need: a choice others should follow → state_decide (one line why); a durable fact about the code → state_remember; what you are about to change → state_intend; something git cannot merge (a migration number, a lockfile, a generated file, a shared database) → state_claim first. Code files need no lock: pull before you push. To wait for another's answer or push → state_sync with wait_s, not a sleep.".into()
         };
         self.parts.push(format!("[state] Shared workspace v{} — you are {name} ({}). {how}", self.s.version, self.agent));
     }
@@ -141,6 +146,23 @@ impl<'a> Picture<'a> {
         let line = |d: &Decision| format!("- {} {}", d.id, quote_to(&d.title, SHARE));
         let by = |d: &Decision| format!("{} by {}", line(d), self.s.agent_label(&d.by));
         (rows(humans.into_iter().map(line).collect(), 8), rows(agents.into_iter().map(by).collect(), 6))
+    }
+
+    /// Who was here lately and has finished, with what it changed: only for whoever asks for the overview.
+    fn finished(&mut self) {
+        if self.rows < OVERVIEW_ROWS {
+            return;
+        }
+        let (me, s, since) = (self.me, self.s, self.now - crate::engine::OVERLAP_WINDOW);
+        let mut gone: Vec<&Agent> = s.agents.values().filter(|a| a.status == "ended" && a.last_seen >= since && self.is_other(&a.id) && me.is_none_or(|me| crate::company::beside(me, a))).collect();
+        gone.sort_by_key(|a| Reverse(a.last_seen));
+        let line = |a: &Agent| {
+            let files: Vec<&String> = crate::overlap::changed_since(s, &a.id, since).map(|(r, _)| r).collect();
+            let on = a.branch.as_ref().map(|b| format!(" on {}", name(b, 100))).unwrap_or_default();
+            (!files.is_empty()).then(|| format!("- {}{on}, {}: changed {}", s.agent_label(&a.id), crate::handover::ago(self.now - a.last_seen), crate::reactor::few_files(files)))
+        };
+        let lines = rows(gone.into_iter().filter_map(line).collect(), 8);
+        self.section("Finished in the last 2 hours", lines);
     }
 
     /// Who else works here. Of many, the few that matter to this agent are named (same folder or branch,
@@ -170,6 +192,9 @@ impl<'a> Picture<'a> {
         let mut lines: Vec<String> = others.into_iter().take(shown).map(line).collect();
         if n > shown {
             lines.push(format!("- … and {} more agents ({})", n - shown, if self.rows < OVERVIEW_ROWS { "state_overview lists more" } else { "the dashboard lists them all" }));
+        }
+        if n > 0 && self.rows < OVERVIEW_ROWS {
+            lines.push("- (who changed a file and is on it now, what one of them does or did → state_overview with about)".into());
         }
         self.section(&format!("Agents ({n})"), lines);
     }

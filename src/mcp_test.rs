@@ -274,3 +274,19 @@ fn an_answer_brings_the_news_of_a_step() {
     told(&me, "decision", "info", "server/auth.ts");
     assert!(gemini("state_recall").contains("decision on"));
 }
+
+/// Agents read a file before they say that they will change it: that they read it takes nothing
+/// from the plan. Who only read it is not told, and not named.
+#[test]
+fn two_plans_for_a_file_that_both_have_read_are_told() {
+    let f = fixture("read-then-plan");
+    let read = |kind: &str, sid: &str, cwd: &str| crate::e2e_test::hook(&f.engine, kind, sid, cwd, json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": format!("r-{sid}"), "tool_input": {"file_path": format!("{cwd}/server/auth.ts")}}));
+    read("claude", "s-claude", &f.a);
+    read("codex", "s-codex", &f.u);
+    let first = claude(&f, "state_intend", json!({"text": "tenant ids in the login", "resources": ["server/auth.ts"]}));
+    assert!(!first.contains("Others on") && !codex(&f, "state_sync", json!({})).contains("auth.ts"), "codex has only read it: {first}");
+    let second = codex(&f, "state_intend", json!({"text": "log failed logins", "resources": ["server/auth.ts"]}));
+    assert!(second.contains("Others on server/auth.ts: claude") && second.contains("plan to change it"), "{second}");
+    let heard = claude(&f, "state_sync", json!({}));
+    assert!(heard.contains("is about to work on server/auth.ts (you plan to change it): \"log failed logins\""), "{heard}");
+}

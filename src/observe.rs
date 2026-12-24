@@ -138,22 +138,26 @@ fn committed_files(engine: &Engine, info: &GitInfo) -> Vec<Committed> {
     let root = Path::new(&info.root);
     let mut out: Vec<Committed> = Vec::new();
     let mut todo: Vec<(&str, String, String)> = Vec::new();
-    let listing = git(&info.root, &["ls-files", "-s"]).unwrap_or_default();
-    let edits = git(&info.root, &["diff", "--name-only", "HEAD"]).unwrap_or_default();
-    let edits: HashSet<&str> = edits.lines().collect();
-    for line in listing.lines() {
+    let listing = git(&info.root, &["ls-files", "-s", "-z"]).unwrap_or_default();
+    let edits = git(&info.root, &["diff", "--name-only", "-z", "HEAD"]).unwrap_or_default();
+    let edits: HashSet<&str> = edits.split('\0').collect();
+    let tracked: HashSet<&str> = listing.split('\0').filter_map(|l| l.split_once('\t')).map(|(_, rel)| rel).collect();
+    for line in listing.split('\0') {
         let Some((meta, rel)) = line.split_once('\t').filter(|(_, rel)| is_code(rel)) else { continue };
         let res = file_res(&info.repo, rel);
         let blob = format!("{res}@{}", meta.split_whitespace().nth(1).unwrap_or(""));
         let known = engine.index.read().unwrap().blobs.get(&blob).cloned();
-        match known {
+        // (its imports may lead to files that this branch does not have: `./user` to user.ts there, and to
+        // user/index.ts here)
+        let leads = |said: &Arc<FileInfo>| said.imports.iter().all(|i| i.ends_with('/') || tracked.contains(i.as_str()));
+        match known.filter(leads) {
             Some(said) => out.push(Committed { res, edited: edits.contains(rel), said, blob: None }),
             None => todo.push((rel, res, blob)),
         }
     }
-    let exists = |r: &str| root.join(r).is_file();
     // tsconfig paths, workspace packages and crates, read once for this scan
     let cfg = Configs::new(root);
+    let exists = |r: &str| root.join(r).is_file();
     // edited while this runs, after git looked
     let late = |r: &str| std::fs::metadata(root.join(r)).and_then(|m| m.modified()).is_ok_and(|t| t >= began);
     let read = |(rel, res, blob): &(&str, String, String)| {
@@ -263,7 +267,7 @@ fn reread(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> Option<(Opti
     // not one removed, so the file keeps what it last was (after a restart only the log knows)
     // until it parses again
     let whole = |f: &&FileVer| !f.exports.is_empty() && !f.exports.iter().any(|l| withheld(l));
-    let logged = new.as_ref().filter(|n| n.broken).and_then(|_| engine.read(|s| s.files.get(res)?.get(&info.toplevel).filter(whole).cloned()));
+    let logged = new.as_ref().filter(|n| n.broken).and_then(|_| engine.told_version(res, &info.toplevel).filter(|f| whole(&f)));
     let mut idx = engine.index.write().unwrap();
     if let (Some(n), Some(o)) = (new.as_mut().filter(|n| n.broken), idx.get(res, &info.toplevel).filter(|o| !o.broken)) {
         let (contract, exports) = logged.map(|f| (f.contract, f.exports.into_iter().collect())).unwrap_or_else(|| (o.contract.clone(), o.exports.clone()));
@@ -283,17 +287,34 @@ fn reread(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> Option<(Opti
     Some((new, old))
 }
 
-/// A file that was imported before it was there: whoever did depends on it from now on.
-fn link_waiting(engine: &Engine, info: &GitInfo, res: &str) {
-    let waiting = engine.index.read().unwrap().waiting_for(res, &info.toplevel);
+/// A file came or went. Who imported it before it was there depends on it from now on, and whose import
+/// leads elsewhere now (`./user` was user.ts and is user/index.ts), on that.
+fn link_again(engine: &Engine, info: &GitInfo, res: &str, came: bool) {
+    let place = crate::imports::same_place(index::path_of(res));
+    // (what imports a file that is gone, and nothing in its place, still depends on it: it has to change)
+    if !came && !place.iter().any(|p| Path::new(&info.root).join(p).is_file()) {
+        return;
+    }
+    let importers = {
+        let idx = engine.index.read().unwrap();
+        let mut all = idx.led_here(res, &info.toplevel);
+        all.extend(if came { idx.waiting_for(res, &info.toplevel) } else { vec![] });
+        all
+    };
     // (a hundred: `utils` or `types` may be missing in every file, and a hook waits for this)
-    for rel in waiting.into_iter().take(100) {
+    for rel in importers.into_iter().take(100) {
         let Some(again) = analyze_path(Path::new(&info.root), &rel).filter(|f| !f.broken).map(Arc::new) else { continue };
+        if !came && !place.iter().any(|p| again.imports.contains(p)) {
+            continue;
+        }
         {
             let mut idx = engine.index.write().unwrap();
             let importer = file_res(&info.repo, &rel);
             if idx.get(&importer, &info.toplevel).is_none_or(|f| f.hash != again.hash) {
                 continue; // it changed too, which is looked at on its own
+            }
+            if idx.get(&importer, &info.toplevel) == Some(&*again) {
+                continue;
             }
             idx.put(importer, &info.toplevel, again.clone());
         }
@@ -301,7 +322,9 @@ fn link_waiting(engine: &Engine, info: &GitInfo, res: &str) {
     }
 }
 
-/// What a file was before: as the log last recorded it for this worktree, else as the index had it.
+/// What a file was before: as the log last recorded it for this worktree, else as the index had it. Also
+/// where an older State recorded it, in a form that today's cannot be held against, if the index has read the
+/// very text that this was.
 struct Before {
     hash: Option<String>,
     contract: Option<String>,
@@ -311,7 +334,8 @@ struct Before {
 impl Before {
     fn of(logged: Option<&FileVer>, indexed: Option<&FileInfo>) -> Before {
         let hash = logged.map(|b| &b.hash).or(indexed.map(|o| &o.hash)).cloned();
-        let (contract, exports) = match (logged.filter(|b| b.contract.is_some() || !b.exports.is_empty()), indexed) {
+        let older = |b: &FileVer| indexed.is_some_and(|o| o.hash == b.hash && !comparable(&b.contract, &o.contract));
+        let (contract, exports) = match (logged.filter(|b| (b.contract.is_some() || !b.exports.is_empty()) && !older(b)), indexed) {
             (Some(b), _) => (b.contract.clone(), b.exports.iter().cloned().collect()),
             (None, Some(o)) => (o.contract.clone(), o.exports.clone()),
             (None, None) => (None, BTreeSet::new()),
@@ -325,7 +349,8 @@ impl Before {
 /// A file may have changed in a worktree: re-index it and return the coordination events that
 /// change implies (a deduplicated touch, a contract change). The contract baseline is the
 /// persisted state (`State.files`), falling back to the index, so restarts and the order in which
-/// hooks and the scanner see a change do not matter.
+/// hooks and the scanner see a change do not matter. (One between the look and the log of the other:
+/// `scan::Seen::said`.)
 pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: &str, via: &str) -> Vec<Body> {
     if engine.remote {
         return vec![];
@@ -337,10 +362,10 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
         return out;
     }
     let Some((new, indexed)) = reread(engine, info, rel, &res) else { return out };
-    if indexed.is_none() && new.is_some() {
-        link_waiting(engine, info, &res);
+    if indexed.is_some() != new.is_some() {
+        link_again(engine, info, &res, new.is_some());
     }
-    let logged = engine.read(|s| s.files.get(&res)?.get(&info.toplevel).cloned());
+    let logged = engine.told_version(&res, &info.toplevel);
     let before = Before::of(logged.as_ref(), indexed.as_deref());
     // (an "edit": of a migration that is there already)
     let wrote = || if new.is_none() { "delete" } else if migration(&res).is_some() && on_base(engine, info, rel) { "edit" } else { "write" };
@@ -365,8 +390,10 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
         let changed = contract_changed(engine, info, &res, &before, new.as_deref());
         if let Some(agent) = agent {
             // (an edit that brings no new word begins to use nothing)
-            let same_words = indexed.as_ref().zip(new.as_ref()).is_some_and(|(o, n)| o.hash != n.hash && (&o.names, &o.uses, &o.api_used) == (&n.names, &n.uses, &n.api_used));
-            if new.is_some() && logged.is_some() && !changed && said_already(engine, agent, &res, same_words) {
+            let same_words = indexed.as_ref().zip(new.as_ref()).is_some_and(|(o, n)| o.hash != n.hash && (&o.names, &o.uses, &o.api_used, &o.api_methods) == (&n.names, &n.uses, &n.api_used, &n.api_methods));
+            // (nor what an older State recorded: from this edit on the log has it in today's form)
+            let as_now = logged.as_ref().zip(new.as_ref()).is_some_and(|(l, n)| comparable(&l.contract, &n.contract));
+            if as_now && !changed && said_already(engine, agent, &res, same_words) {
                 engine.metrics.coalesced.fetch_add(1, Relaxed);
             } else {
                 out.push(touched(agent, &res, info, wrote(), new.as_deref(), via));
@@ -458,7 +485,7 @@ fn taken_back(engine: &Engine, info: &GitInfo, rel: &str, res: &str, new: &FileI
     if gone.is_empty() || stashed() { vec![] } else { gone }
 }
 
-pub fn observe_read(engine: &Engine, agent: &str, info: &GitInfo, rel: &str) -> Vec<Body> {
+fn observe_read(engine: &Engine, agent: &str, info: &GitInfo, rel: &str) -> Vec<Body> {
     let mut out = index_worktree(engine, info);
     if engine.remote || !Path::new(&info.root).join(rel).is_file() {
         return out;
@@ -585,11 +612,15 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
         (cc.removed, cc.added) = cc.as_it_is(&now, &o.agent);
         cc.exports = now.into_iter().collect();
     }
-    let asks = asks(&cc.removed, &cc.added, &cc.exports);
     let text = std::fs::read_to_string(Path::new(&info.root).join(rel(dep))).unwrap_or_default();
     // a pull writes both files, and the index may have looked at one of them so far
     let known = engine.index.read().unwrap().get(dep, &info.toplevel).cloned();
     let file = known.map(|f| if f.hash == index::hash_hex(text.as_bytes()) { f } else { analyze_text(Path::new(&info.root), &rel(dep), &text) });
+    if let Some(wt) = cc.worktree.as_deref() {
+        let idx = engine.index.read().unwrap();
+        cc.removed.retain(|l| !idx.still_there(changed, wt, l));
+    }
+    let asks = asks(&cc.removed, &cc.added, &cc.exports);
     let (mine, imports, linked, mut asks) = {
         let idx = engine.index.read().unwrap();
         let get = |r: &str| idx.get(r, &info.toplevel);
@@ -629,7 +660,7 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
         let reached = |n: &str| if source.ends_with(".rs") { text.contains(&format!("{module}::{n}")) } else { has.contains(&format!(".{n}")) };
         asks.retain(|a| !matches!(&a.what, What::Drop(n) if !n.starts_with('/') && !(a.exports && idx.takes(changed, f, n) == Some(true)) && !reached(n) && !(!a.exports && has.contains(&format!(".{n}")))));
     }
-    let uses = Uses { has: &|n| if file.is_none() && n.starts_with('/') { text.contains(n) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, takes: &|n| idx.takes(changed, file.as_ref()?, n), imports };
+    let uses = Uses { has: &|n| if let Some(path) = n.find('/').filter(|_| file.is_none()) { text.contains(&n[path..]) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, takes: &|n| idx.takes_in(changed, file.as_ref()?, n, cc.worktree.as_deref()), imports };
     Some(match check(&asks, &text, &uses) {
         (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
         (v, _) if v != "ok" && !linked && mine.is_some() => ("ok".into(), "it no longer uses that file".into()),

@@ -56,12 +56,15 @@ fn read_json(path: &Path) -> Result<Value, String> {
 }
 
 /// Only what changed is written anew: the rest of the file keeps its order and formatting.
-fn write_json(path: &Path, v: &Value, dry: bool) -> Result<(), String> {
-    if dry {
+fn write_json(path: &Path, v: &Value, plan: &Plan) -> Result<(), String> {
+    if plan.dry {
         return Ok(());
     }
     let e = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
-    backup(path).map_err(e)?;
+    // (what State is taken out of is no copy from before State: it made that file itself)
+    if plan.add {
+        backup(path).map_err(e)?;
+    }
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(e)?;
     }
@@ -114,7 +117,7 @@ fn merge_antigravity_hooks(path: &Path, plan: &Plan) -> Result<bool, String> {
     } else if cfg.as_object_mut().unwrap().remove("state").is_none() {
         return Ok(false);
     }
-    write_json(path, &cfg, plan.dry)?;
+    write_json(path, &cfg, plan)?;
     Ok(true)
 }
 
@@ -149,7 +152,7 @@ fn merge_grok_hooks(path: &Path, plan: &Plan) -> Result<bool, String> {
     if cfg == before {
         return Ok(false);
     }
-    write_json(path, &cfg, plan.dry)?;
+    write_json(path, &cfg, plan)?;
     Ok(true)
 }
 
@@ -161,7 +164,7 @@ pub fn wire_hooks(path: &Path, kind: &str, plan: &Plan) -> Result<bool, String> 
     if !merge_hooks(&mut cfg, kind, plan.add).map_err(|e| by_hand(format!("{} {e}, left it alone", path.display())))? {
         return Ok(false);
     }
-    write_json(path, &cfg, plan.dry)?;
+    write_json(path, &cfg, plan)?;
     Ok(true)
 }
 
@@ -247,7 +250,7 @@ pub fn merge_mcp(path: &Path, args: &[&str], plan: &Plan) -> Result<bool, String
     } else {
         return Ok(false);
     }
-    write_json(path, &cfg, plan.dry)?;
+    write_json(path, &cfg, plan)?;
     Ok(true)
 }
 
@@ -293,25 +296,138 @@ impl Wired {
         self.what.contains(&"hooks")
     }
 
-    /// An MCP server the agent's own CLI keeps.
-    fn cli_mcp(&mut self, plan: &Plan, cli: &str, server: &str, mode: &str, present: bool) {
+    /// An MCP server the agent's own CLI keeps. `there`: what its config says of it now.
+    fn cli_mcp(&mut self, plan: &Plan, at: &Folder, cli: &str, server: &str, mode: &str, there: Option<Server>) {
         let what = if mode == "operator" { "operator MCP" } else { "MCP" };
-        if plan.add == present {
+        let e = exe().to_string_lossy().to_string();
+        let moved = there.as_ref().filter(|s| plan.add && s.is_state_elsewhere());
+        if plan.add == there.is_some() && moved.is_none() {
             self.part(plan, what, Ok(false));
             return;
         }
-        let mut args = vec!["mcp", if plan.add { "add" } else { "remove" }];
-        if cli == "claude" {
-            args.extend(["--scope", "user"]);
+        // (the CLI knows no way to change one, and to take it out would lose what a person set in it)
+        if let Some(s) = moved.filter(|s| s.more) {
+            self.part(plan, what, Err(format!("{cli} mcp: the server {server} still runs {}. It has settings of yours: put {e} in its place yourself", s.command)));
+            return;
         }
-        args.push(server);
-        let e = exe().to_string_lossy().to_string();
-        if plan.add {
-            args.extend(["--", &e, "mcp", mode]);
+        if there.as_ref().is_some_and(|s| !plan.add && !s.ours) {
+            self.notes.push(format!("{cli} mcp: the server {server} runs something else than State, left it alone"));
+            return;
         }
-        let done = on_path(cli) && (plan.dry || run(Command::new(cli).args(&args)));
-        let r = if done { Ok(true) } else { Err(format!("{} the MCP server with: {cli} {}", args[1], args.join(" "))) };
+        let scope: &[&str] = if cli == "claude" { &["--scope", "user"] } else { &[] };
+        let (add, remove) = ([&["mcp", "add"], scope, &[server, "--", &e, "mcp", mode]].concat(), [&["mcp", "remove"], scope, &[server]].concat());
+        let steps = match (plan.add, moved) {
+            (true, None) => vec![add],
+            (true, Some(_)) => vec![remove, add],
+            (false, _) => vec![remove],
+        };
+        let done = match on_path(cli) {
+            false => 0,
+            true if plan.dry => steps.len(),
+            true => steps.iter().take_while(|args| run(at.for_cli(Command::new(cli).args(*args)))).count(),
+        };
+        let by_hand = || steps[done..].iter().map(|args| format!("{cli} {}", args.join(" "))).collect::<Vec<_>>().join(" && ");
+        let r = if done == steps.len() { Ok(true) } else { Err(format!("{} the MCP server with: {}", if plan.add { "add" } else { "remove" }, by_hand())) };
         self.part(plan, what, r);
+    }
+}
+
+/// An MCP server in the config of Claude Code or Codex.
+struct Server {
+    command: String,
+    /// a person set more in it than State does
+    more: bool,
+    /// it runs State, maybe behind a launcher; else it only has the same name
+    ours: bool,
+}
+
+fn runs_state(args: &Value, mode: &str) -> bool {
+    args.as_array().is_some_and(|a| a.ends_with(&[json!("mcp"), json!(mode)]))
+}
+
+impl Server {
+    /// State's program where it was before it moved. (`state` without a path is found wherever it
+    /// is, and a launcher in front of it is the person's own.)
+    fn is_state_elsewhere(&self) -> bool {
+        let (it, me) = (Path::new(&self.command), exe());
+        it.is_absolute() && it != me && std::fs::canonicalize(it).ok() != std::fs::canonicalize(&me).ok() && (it.file_name() == me.file_name() || it.ends_with("state"))
+    }
+
+    fn in_claude(config: &Value, server: &str, mode: &str) -> Option<Server> {
+        let s = config["mcpServers"][server].as_object()?;
+        let args = s.get("args").unwrap_or(&Value::Null);
+        let more = s.iter().any(|(k, v)| !["type", "command", "args"].contains(&k.as_str()) && *v != json!({})) || *args != json!(["mcp", mode]);
+        Some(Server { command: s.get("command").and_then(|c| c.as_str()).unwrap_or("").to_string(), more, ours: runs_state(args, mode) })
+    }
+
+    /// (Codex writes a table of its own for each server.)
+    fn in_codex(toml: &str, server: &str, mode: &str) -> Option<Server> {
+        let heads = [format!("[mcp_servers.{server}]"), format!("[mcp_servers.\"{server}\"]")];
+        let mut lines = toml.lines().map(str::trim);
+        lines.find(|l| heads.iter().any(|h| l.starts_with(h.as_str())))?;
+        let own = |l: &&str| !l.starts_with('[');
+        let set: Vec<(&str, &str)> = lines.clone().take_while(own).filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
+        let command = set.iter().find(|(k, _)| *k == "command").map(|(_, v)| serde_json::from_str(v).unwrap_or(v.trim_matches('\'').to_string())).unwrap_or_default();
+        let below = heads.map(|h| h.replace(']', "."));
+        let args = set.iter().find(|(k, _)| *k == "args").and_then(|(_, v)| serde_json::from_str::<Value>(&v.replace('\'', "\"")).ok());
+        // (a list over several lines is not read)
+        let ours = args.as_ref().is_none_or(|a| runs_state(a, mode));
+        let more = set.iter().any(|(k, _)| !["command", "args"].contains(k)) || args != Some(json!(["mcp", mode])) || lines.any(|l| below.iter().any(|b| l.starts_with(b.as_str())));
+        Some(Server { command, more, ours })
+    }
+}
+
+/// The settings folders that were wired because a variable named them: `VAR=/folder`, one a line.
+fn folders_file() -> PathBuf {
+    crate::address::usual_dir().join("agent-folders")
+}
+
+fn remembered() -> Vec<(String, PathBuf)> {
+    let text = std::fs::read_to_string(folders_file()).unwrap_or_default();
+    text.lines().filter_map(|l| l.split_once('=')).map(|(v, d)| (v.to_string(), PathBuf::from(d))).collect()
+}
+
+/// A folder an agent keeps its settings in.
+struct Folder {
+    at: PathBuf,
+    /// the variable that names another folder than the usual one
+    var: &'static str,
+    named: bool,
+}
+
+impl Folder {
+    /// The usual one, and the one `var` names in this shell: agents started here read that one, and
+    /// those started from a desktop the usual one. Those another shell named to an earlier `state up`
+    /// too: they have hooks to put right, or to take out. None: this agent is not on this machine.
+    fn of(cli: &str, var: &'static str, usual: &str) -> Vec<Folder> {
+        let usual = home().join(usual);
+        let named = std::env::var_os(var).filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| *d != usual);
+        let there = usual.exists() || named.is_none() && on_path(cli);
+        let named = named.map(|d| std::path::absolute(&d).unwrap_or(d));
+        let earlier = remembered().into_iter().filter(|(v, d)| v == var && d.exists() && Some(d) != named.as_ref()).map(|(_, d)| d);
+        let others: Vec<Folder> = named.clone().into_iter().chain(earlier).map(|at| Folder { at, var, named: true }).collect();
+        there.then_some(Folder { at: usual, var, named: false }).into_iter().chain(others).collect()
+    }
+
+    /// For the next `state up` or `state down --unwire`, whose shell may not name this folder.
+    fn remember(&self, plan: &Plan) {
+        let mut all = remembered();
+        let me = (self.var.to_string(), self.at.clone());
+        if plan.dry || !self.named || plan.add == all.contains(&me) {
+            return;
+        }
+        all.retain(|f| *f != me && f.1.exists());
+        all.extend(plan.add.then_some(me));
+        let text: String = all.iter().map(|(v, d)| format!("{v}={}\n", d.display())).collect();
+        let _ = if text.is_empty() { std::fs::remove_file(folders_file()) } else { std::fs::write(folders_file(), text) };
+    }
+
+    fn for_cli<'a>(&self, c: &'a mut Command) -> &'a mut Command {
+        if self.named { c.env(self.var, &self.at) } else { c.env_remove(self.var) }
+    }
+
+    fn notes(&self) -> Vec<String> {
+        self.named.then(|| format!("in {} ({})", self.at.display(), self.var)).into_iter().collect()
     }
 }
 
@@ -323,33 +439,35 @@ pub fn agents(plan: &Plan) -> Vec<Wired> {
     let mut out = Vec::new();
 
     // Claude Code: global hooks in ~/.claude/settings.json, MCP at user scope
-    if on_path("claude") || h.join(".claude").exists() {
-        let mut w = Wired { name: "Claude Code", ..Default::default() };
-        w.part(plan, "hooks", wire_hooks(&h.join(".claude/settings.json"), "claude", plan));
-        let user = read_json(&h.join(".claude.json")).unwrap_or(json!({}));
+    for f in Folder::of("claude", "CLAUDE_CONFIG_DIR", ".claude") {
+        let mut w = Wired { name: "Claude Code", notes: f.notes(), ..Default::default() };
+        w.part(plan, "hooks", wire_hooks(&f.at.join("settings.json"), "claude", plan));
+        let user = read_json(&if f.named { f.at.join(".claude.json") } else { h.join(".claude.json") }).unwrap_or(json!({}));
         for (server, mode, wanted) in [("state", "claude", true), ("state-operator", "operator", plan.operator)] {
             if wanted || !plan.add {
-                w.cli_mcp(plan, "claude", server, mode, user["mcpServers"][server].is_object());
+                w.cli_mcp(plan, &f, "claude", server, mode, Server::in_claude(&user, server, mode));
             }
         }
+        f.remember(plan);
         out.push(w);
     }
 
     // Codex: global hooks in ~/.codex/hooks.json (approved once in its TUI), MCP in config.toml
-    if on_path("codex") || h.join(".codex").exists() {
-        let mut w = Wired { name: "Codex", ..Default::default() };
-        let r = wire_hooks(&h.join(".codex/hooks.json"), "codex", plan);
+    for f in Folder::of("codex", "CODEX_HOME", ".codex") {
+        let mut w = Wired { name: "Codex", notes: f.notes(), ..Default::default() };
+        let r = wire_hooks(&f.at.join("hooks.json"), "codex", plan);
         if plan.add && !plan.dry && r == Ok(true) {
             w.notes.push("approve the new hooks once in Codex: /hooks".into());
         }
         w.part(plan, "hooks", r);
         // the operator server too, so that a person who runs the agents from Codex hears about them
-        let toml = std::fs::read_to_string(h.join(".codex/config.toml")).unwrap_or_default();
+        let toml = std::fs::read_to_string(f.at.join("config.toml")).unwrap_or_default();
         for (server, mode, wanted) in [("state", "codex", true), ("state-operator", "operator", plan.operator)] {
             if wanted || !plan.add {
-                w.cli_mcp(plan, "codex", server, mode, toml.contains(&format!("[mcp_servers.{server}]")) || toml.contains(&format!("[mcp_servers.\"{server}\"]")));
+                w.cli_mcp(plan, &f, "codex", server, mode, Server::in_codex(&toml, server, mode));
             }
         }
+        f.remember(plan);
         out.push(w);
     }
 

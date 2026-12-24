@@ -218,10 +218,10 @@ fn a_declared_link_is_a_dependency() {
 fn a_message_to_who_has_left_says_where_it_is_read() {
     let t = Team::new("left");
     let (a, b) = (t.agent("a", "lab", true), t.agent("b", "cents", true));
-    assert_eq!(t.call(&a, "note.send", json!({"to": "cents", "text": "is it done?"}))["text"], json!("Sent to claude · cents."));
+    assert_eq!(t.call(&a, "note.send", json!({"to": "cents", "text": "is it done?"}))["text"], json!("Sent to claude · cents. If you can only wait for its answer or its push: state_sync with wait_s=300 returns when it is there (a sleep does not)."));
     crate::hooks::handle(&t.e, "claude", json!({"hook_event_name": "SessionEnd", "session_id": "b", "cwd": t.dir.join("cents")}).to_string().as_bytes());
     let sent = t.call(&a, "note.send", json!({"to": "cents", "text": "report.py reads Order.total"}));
-    assert!(sent["text"].as_str().unwrap().contains("session ended 0 min ago") && sent["text"].as_str().unwrap().contains("state_remember"), "{sent}");
+    assert!(sent["text"].as_str().unwrap().contains("session ended 0 min ago") && !sent["text"].as_str().unwrap().contains("wait_s") && sent["text"].as_str().unwrap().contains("state_remember"), "{sent}");
     assert!(t.e.read(|s| s.pending_for(&b).iter().any(|n| n.text.contains("Order.total"))), "it waits for the session to be resumed");
     assert!(t.ask(&a, "note.send", json!({"to": "nobody", "text": "x"})).unwrap_err().contains("Working now"));
 }
@@ -301,4 +301,18 @@ fn a_long_title_is_not_cut_out_of_the_note() {
     assert!(six["id"] != seven["id"] && say(6)["id"] == six["id"], "{six} {seven}");
     let note = t.call(&a, "memory.recall", json!({"query": seven["id"]}));
     assert!(note["memories"][0]["body"].as_str().unwrap().ends_with("pH must be 7"), "{note}");
+}
+
+/// Who heard of a decision hears that it was replaced, also when the new one governs less: outside
+/// that they would follow the old one for good.
+#[test]
+fn a_decision_replaced_by_a_narrower_one_is_over_for_all_who_heard_it() {
+    let t = Team::new("narrower");
+    let (a, c) = (t.agent("a", "lab", true), t.agent("c", "lab", true));
+    let x = t.call(&a, "decision.record", json!({"title": "Tabs everywhere", "rationale": "r"}))["id"].as_str().unwrap().to_string();
+    assert!(t.news(&c).contains(&x));
+    t.call(&a, "decision.record", json!({"title": "Tabs in Go files", "rationale": "the rest is formatted", "scope": ["server/*"], "supersedes": x}));
+    assert_eq!(t.status(&x), "superseded");
+    let news = t.news(&c);
+    assert!(news.contains(&x), "c was told of {x} and still follows it: {news}");
 }

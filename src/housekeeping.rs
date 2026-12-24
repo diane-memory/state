@@ -90,6 +90,20 @@ fn settled_problems(s: &State, now: Ms, out: &mut Vec<Body>) {
             settle(c, "The worktree with the code that depended on it was removed.");
         }
     }
+    // (a claim made again is another one, and opens its own)
+    for c in open("claim_overlap").filter(|c| c.refs.iter().any(|id| !s.claims.contains_key(id))) {
+        settle(c, "One of the two locks is gone.");
+    }
+    // a task that waited for a cancelled one waits for it no longer, or is over itself
+    for c in open("broken_dependency") {
+        let [task, gone] = &c.refs[..] else { continue };
+        // (or the cancelled one was put back)
+        let off = s.tasks.get(gone).is_none_or(|g| g.status == "cancelled");
+        let waits = |t: &Task| off && t.status != "done" && t.status != "cancelled" && t.deps.contains(gone);
+        if !s.tasks.get(task).is_some_and(waits) {
+            settle(c, "The task does not wait for it any more.");
+        }
+    }
 }
 
 /// A task is a lease too: its agent (or its subagents) must keep working on it. One that waits for

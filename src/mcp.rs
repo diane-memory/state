@@ -18,21 +18,21 @@ fn a(description: &str) -> Value {
 /// The tools of a working agent.
 fn tools() -> Value {
     json!([
-        {"name": "state_sync", "description": "What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Where State has hooks it comes with your steps: call this before you finish, if others work here. Without hooks also at the start of a task and before editing shared code.",
-         "inputSchema": {"type": "object", "properties": {"since": {"type": "integer", "description": "version from a previous sync, to also list changes since then"}}}},
+        {"name": "state_sync", "description": "What changed in the shared workspace that affects you: other agents' edits to code you depend on, contract changes, conflicts, decisions, directives from humans. Where State has hooks it comes with your steps: call this before you finish, if others work here. Without hooks also at the start of a task and before editing shared code. To wait for another agent's answer or push, call it with wait_s instead of a sleep: it returns as soon as there is something.",
+         "inputSchema": {"type": "object", "properties": {"since": {"type": "integer", "description": "version from a previous sync, to also list changes since then"}, "wait_s": {"type": "integer", "description": "wait up to this many seconds (max 600) for news, or for others' work to be there to pull; use it when you have nothing else to do"}, "resources": a("with wait_s: the files you wait for; then other work does not end the wait")}}},
         {"name": "state_digest", "description": "What was done in a period, per agent, in a few lines: files changed, public API changes, decisions, commits, tasks finished, problems. Answers questions like 'what happened today?' or 'what did codex do in the last hour?'.",
          "inputSchema": {"type": "object", "properties": {"period": {"type": "string", "enum": ["hour", "today", "week"]}, "agent": s("optional agent id to focus on")}}},
-        {"name": "state_overview", "description": "The workspace as it concerns you: who else is working here and on what, what is claimed, open tasks, conflicts, active decisions and key knowledge.",
-         "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "state_overview", "description": "The workspace as it concerns you: who else is working here and on what, what is claimed, open tasks, conflicts, active decisions and key knowledge. With about, one thing of it: who changed a file, where its newest version is, whether anybody is on it now and what builds on it; or what an agent does or did.",
+         "inputSchema": {"type": "object", "properties": {"about": s("a file, an agent, a branch, or words to look for")}}},
         {"name": "state_report", "description": "The state of the whole project for the human you work with: active agents and what they do, where their work meets, open conflicts, claims, tasks, decisions, notes to verify, uncommitted work, recent changes. Use it when the user asks what is going on. To say what you did or are doing, use state_intend.",
          "inputSchema": {"type": "object", "properties": {}}},
-        {"name": "state_tell", "description": "Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that). to=\"human\" reaches the person running the agents, through their own assistant: only for a question only they can answer, or something they must know now.",
-         "inputSchema": {"type": "object", "properties": {"text": s("the message"), "to": s("agent id or part of its name, e.g. codex or shop-ui; \"human\" for the person; omit for everyone"), "all_matching": {"type": "boolean", "description": "send it to every agent the name matches"}}, "required": ["text"]}},
-        {"name": "state_intend", "description": "Say what you are about to do and what it will change, so other agents can avoid it or adapt, and so that you hear what they do to it. It need not be a file: any id you agree on works, e.g. exp:ph-scan or topic:pricing.",
+        {"name": "state_tell", "description": "Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone arrives as news at their next pause, so do not use it to report your own progress (state_intend does that). to=\"human\" reaches the person running the agents, through their own assistant: only for a question only they can answer, or something they must know now. What you did or found and needs no answer goes to them with report=true.",
+         "inputSchema": {"type": "object", "properties": {"text": s("the message"), "to": s("agent id, its branch, or part of its name, e.g. codex or shop-ui; \"human\" for the person; omit for everyone"), "all_matching": {"type": "boolean", "description": "send it to every agent the name matches"}, "report": {"type": "boolean", "description": "with to=\"human\": you only say what you did or found and wait for nothing. They read it when they look, and are not interrupted"}}, "required": ["text"]}},
+        {"name": "state_intend", "description": "Say what you are about to do and what it will change, so other agents can avoid it or adapt, and so that you hear what they do to it and which code of theirs uses it. It need not be a file: any id you agree on works, e.g. exp:ph-scan or topic:pricing.",
          "inputSchema": {"type": "object", "properties": {"text": s("the plan in one sentence"), "resources": a("repo-relative file paths, globs ending in *, or ids")}, "required": ["text"]}},
-        {"name": "state_claim", "description": "Reserve what git cannot merge before changing it: a migration number (migrations/), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test, env:staging or exp:ph-scan. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.",
-         "inputSchema": {"type": "object", "properties": {"resources": a("paths or ids; a trailing * claims a prefix"), "mode": {"type": "string", "enum": ["exclusive", "shared"]}, "ttl_s": {"type": "integer", "description": "lease length in seconds (renewed by your activity)"}, "wait_s": {"type": "integer", "description": "if it is held, wait up to this many seconds (max 600) for it to free instead of failing at once; use it when you have nothing else to do"}, "reason": s("why")}, "required": ["resources"]}},
-        {"name": "state_release", "description": "Release your claims (all, or the given resources). With others=true and ids or resources, release another agent's claim — only when the user asks you to.",
+        {"name": "state_claim", "description": "Reserve what git cannot merge before changing it: a migration number (migrations/0007), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test, env:staging or exp:ph-scan. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.",
+         "inputSchema": {"type": "object", "properties": {"resources": a("paths or ids; a folder (migrations/) is all that is in it, a trailing * claims a prefix"), "mode": {"type": "string", "enum": ["exclusive", "shared"]}, "ttl_s": {"type": "integer", "description": "lease length in seconds (renewed by your activity)"}, "wait_s": {"type": "integer", "description": "if it is held, wait up to this many seconds (max 600) for it to free instead of failing at once; use it when you have nothing else to do"}, "reason": s("why")}, "required": ["resources"]}},
+        {"name": "state_release", "description": "Release your claims (all, or the given resources). With others=true and ids or resources, release another agent's claim, with a reason — only when the user asks you to. What the human or a supervisor locked, only they release.",
          "inputSchema": {"type": "object", "properties": {"resources": a("paths or ids; empty = all of yours"), "ids": a("claim ids"), "others": {"type": "boolean"}, "reason": s("why")}}},
         {"name": "state_task", "description": "Shared task list. action=create|claim|update|list|get. Claiming is atomic and fails if the task is taken or its dependencies are not done; it answers the task's full text, every note left on it, and where an earlier holder's work lies that never arrived. Leave a note on a task for whoever takes it next: what you did, found, or left undone. get shows one task, done ones too.",
          "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "claim", "update", "list", "get"]}, "id": s("task id"), "title": s(""), "detail": s(""), "deps": a("task ids this depends on"), "resources": a("files it touches"), "assignee": s("agent id"), "status": {"type": "string", "enum": ["open", "claimed", "done", "cancelled", "blocked"]}, "note": s("for whoever takes the task next; added to the notes already there"), "wait_s": {"type": "integer", "description": "with action=list: if nothing can be claimed yet because the tasks left wait on others' tasks, wait up to this many seconds (max 600) for one to become claimable"}}, "required": ["action"]}},
@@ -46,8 +46,8 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"resource": s("path or id")}, "required": ["resource"]}},
         {"name": "state_link", "description": "Declare a dependency the code does not show (e.g. a doc, a schema, a service).",
          "inputSchema": {"type": "object", "properties": {"from": s("dependent"), "to": s("dependency"), "rel": s("default depends_on")}, "required": ["from", "to"]}},
-        {"name": "state_resolve", "description": "Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, or a decision (d…) as revoked (the human's assistant only: an agent asks the human with state_tell).",
-         "inputSchema": {"type": "object", "properties": {"id": s("conflict, note or decision id; several conflicts: x1,x2"), "note": s("how it was resolved / why"), "status": {"type": "string", "enum": ["active", "stale", "invalid", "archived", "revoked", "superseded"], "description": "a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded"}}, "required": ["id"]}}
+        {"name": "state_resolve", "description": "Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid; for the human's assistant only: a decision (d…) as revoked, an agent's message to the human (q…) as read (an agent asks the human with state_tell).",
+         "inputSchema": {"type": "object", "properties": {"id": s("conflict, note, decision or message id; several conflicts: x1,x2"), "note": s("how it was resolved / why"), "status": {"type": "string", "enum": ["active", "stale", "invalid", "archived", "revoked", "superseded"], "description": "a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded"}}, "required": ["id"]}}
     ])
 }
 
@@ -57,7 +57,7 @@ fn operator_tools() -> Value {
         {"name": "state_attention", "description": "Everything that needs a human or supervisor right now, most urgent first: problems between agents, unread messages, quiet agents holding locks or tasks, notes to re-check, failing agents. Problems with one cause are one item, and the calls that settle each kind come at the end. Long lists are cut and what work that stopped left behind is one line per repository: all=true lists everything.",
          "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean", "description": "every item, nothing cut or folded"}}}},
         {"name": "state_search", "description": "Search what happened, like the Activity page: stories (an event and what followed from it) filtered by words, type, agent and period. E.g. 'what happened with auth today', 'all API changes this week', 'what did codex do in the last hour'.",
-         "inputSchema": {"type": "object", "properties": {"query": s("words to look for"), "type": {"type": "string", "enum": ["all", "problems", "api", "decisions", "commits", "messages", "tasks", "files"]}, "agent": s("agent id or part of its name"), "period": {"type": "string", "enum": ["hour", "today", "week"]}}}},
+         "inputSchema": {"type": "object", "properties": {"query": s("words to look for"), "type": {"type": "string", "enum": ["all", "problems", "api", "decisions", "commits", "messages", "tasks", "files"]}, "agent": s("agent id, its branch, or part of its name"), "period": {"type": "string", "enum": ["hour", "today", "week"]}}}},
         {"name": "state_branch", "description": "One branch in detail: who works on it, whether it looks safe to merge and why not, its commits, what it is missing from the base, what is not committed.",
          "inputSchema": {"type": "object", "properties": {"branch": s("branch or folder name"), "agent": s("or: the agent working on it")}}},
         {"name": "state_agent", "description": "One agent in detail: what it is doing, who its work affects and is affected by, its files, commits, locks, tasks, what it was told and what it did next, its timeline and stats.",
@@ -73,7 +73,7 @@ fn operator_tools() -> Value {
         {"name": "state_wake", "description": "Start a quiet agent again with a message: resumes its own session if possible, otherwise starts a new session in its worktree with a hand-over. Spends tokens; use only when the user asks or an attention item calls for it.",
          "inputSchema": {"type": "object", "properties": {"id": s("agent id or unique part of its name"), "text": s("what it should do")}, "required": ["id", "text"]}},
         {"name": "state_freeze", "description": "Freeze files so no agent edits them (agents with hooks are blocked), for 4 hours or until unlocked. Give a reason.",
-         "inputSchema": {"type": "object", "properties": {"resources": a("repo-relative paths or ids; a trailing * freezes a folder"), "reason": s("why"), "ttl_s": {"type": "integer", "description": "how many seconds it lasts (default 4 hours, at most a day)"}}, "required": ["resources", "reason"]}}
+         "inputSchema": {"type": "object", "properties": {"resources": a("repo-relative paths or ids; a folder (web/src/) is all that is in it, a trailing * freezes a prefix"), "reason": s("why"), "ttl_s": {"type": "integer", "description": "how many seconds it lasts (default 4 hours, at most a day)"}}, "required": ["resources", "reason"]}}
     ])
 }
 
@@ -254,7 +254,7 @@ pub fn handle_message(msg: &Value, ctx: &Ctx, call: &dyn Fn(&str, Value, u64) ->
 }
 
 /// How long a call waits for the daemon, which itself waits a little less for a cloud (edge.rs).
-pub const CALL_MS: u64 = 8_000;
+const CALL_MS: u64 = 8_000;
 
 /// The daemon, asked as the agent on the other end of a connection.
 struct Daemon<'a> {
@@ -308,6 +308,49 @@ impl Daemon<'_> {
         Ok(answer)
     }
 
+    /// `state_sync` with `wait_s`: news as soon as there is some, or the work of others as soon as it
+    /// is there to pull. With `resources` only work on those files ends the wait, and news that asks
+    /// for something.
+    fn sync(&self, mut p: Value) -> Result<Value, String> {
+        let wait = wait_s(&p);
+        // (what `state.sync` calls resources is something else: the files of the step it goes with)
+        let wanted = p.as_object_mut().and_then(|o| o.remove("resources")).unwrap_or(json!([]));
+        if wait.is_zero() {
+            return self.ask("state.sync", p);
+        }
+        let any = wanted.as_array().is_none_or(Vec::is_empty);
+        let until = Instant::now() + wait;
+        let mut look = json!({"landed": true, "resources": wanted});
+        let came = loop {
+            let r = self.ask("task.ready", look.clone())?;
+            let landed: Vec<&str> = r["landed"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !landed.is_empty() {
+                break landed.join("\n");
+            }
+            if r["news"] == true || any && r["any_news"] == true {
+                let news = self.ask("state.sync", p.clone())?;
+                // (what waited may have settled by itself meanwhile)
+                if !news["text"].as_str().unwrap_or("").starts_with(NO_NEWS) {
+                    return Ok(news);
+                }
+            }
+            if r["alone"] == true {
+                break "Not waited: nobody is left whose work or answer could come.".into();
+            }
+            if Instant::now() >= until {
+                break format!("Waited {}s: nothing came.", wait.as_secs());
+            }
+            look["seen"] = if r["seen"].is_array() { r["seen"].clone() } else { json!([]) };
+            std::thread::sleep(POLL.min(until.saturating_duration_since(Instant::now())));
+        };
+        let mut answer = self.ask("state.sync", p)?;
+        answer["text"] = match answer["text"].as_str().unwrap_or("") {
+            none if none.starts_with(NO_NEWS) => json!(came),
+            news => json!(format!("{came}\n{news}")),
+        };
+        Ok(answer)
+    }
+
     /// One cause can have many problems (state_attention lists them as one): their ids in one call.
     fn close_all(&self, ids: &[&str], p: &Value) -> Result<String, String> {
         let close = |id: &&str| {
@@ -333,9 +376,12 @@ impl Daemon<'_> {
             self.ask("state.sync", json!({"resources": if resources.is_array() { resources.clone() } else { json!([]) }}))
         };
         let news = news.ok()?["text"].as_str()?.to_string();
-        (!news.is_empty() && !news.starts_with("No new changes")).then_some(news)
+        (!news.is_empty() && !news.starts_with(NO_NEWS)).then_some(news)
     }
 }
+
+/// How `state.sync` begins when it has nothing.
+const NO_NEWS: &str = "No new changes";
 
 /// How often a call that waits looks again.
 const POLL: Duration = Duration::from_secs(2);
@@ -364,6 +410,7 @@ fn call_tool(name: &str, args: &Value, daemon: &Daemon) -> Result<String, String
             daemon.ask(&method, p)?
         }
         "claim.acquire" => daemon.claim(p)?,
+        "state.sync" => daemon.sync(p)?,
         "task.list" => {
             // when every task left waits on tasks others are doing, an agent can wait for one to
             // become claimable instead of stopping
@@ -381,6 +428,9 @@ fn call_tool(name: &str, args: &Value, daemon: &Daemon) -> Result<String, String
         return Ok(answer.to_string());
     }
     let mut text = crate::replies::text(&tool, &args, &answer)?;
+    if let Some(less) = answer["only_here"].as_str() {
+        text.push_str(&format!("\n({less})"));
+    }
     if !unused.is_empty() {
         text.push_str(&format!("\n(Not used, because {tool} does not take it: {}.)", crate::words::line(&unused.join(", "), 200)));
     }

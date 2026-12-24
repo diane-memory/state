@@ -5,7 +5,7 @@ use crate::callers::caller;
 use crate::engine::Engine;
 use crate::model::*;
 use crate::params::{list, ps, req, res_list, R};
-use crate::reactor::is_operator;
+use crate::reactor::{is_operator, live, notify, said};
 use crate::tasks::{allows, Asked};
 use crate::words::{line, quote, quote_to};
 use serde_json::{json, Value};
@@ -154,6 +154,10 @@ pub fn claim(engine: &Arc<Engine>, p: &Value) -> R {
         let undone = undone(s, &t.deps);
         if !undone.is_empty() {
             why = format!("waiting on {}", undone.join(", "));
+            let gone: Vec<&str> = undone.into_iter().filter(|d| s.tasks[*d].status == "cancelled").collect();
+            if !gone.is_empty() {
+                why += &format!("; {} was cancelled, so it cannot start until its deps are changed (state_task action=update)", gone.join(", "));
+            }
             return vec![];
         }
         last = t.left_by.clone();
@@ -195,7 +199,7 @@ pub fn get(engine: &Engine, p: &Value) -> R {
 }
 
 /// What earlier holders did for the task and nobody else has (`stranded`).
-fn not_arrived(engine: &Engine, me: &str, id: &str, last: Option<&str>, out: &mut Value) {
+pub(crate) fn not_arrived(engine: &Engine, me: &str, id: &str, last: Option<&str>, out: &mut Value) {
     let work = crate::stranded::for_task(engine, me, id, last);
     if !work.is_empty() {
         out["work"] = json!(work);
@@ -300,20 +304,27 @@ fn nothing_to_claim(s: &State, me: &str) -> &'static str {
     }
 }
 
-/// For an agent that waits for a task or a lock (the MCP server asks every few seconds): whether a
-/// task can be claimed, whether any will without it, and whether it has news to act on, which a
-/// waiting agent would otherwise get only when the wait is over.
+/// For an agent that waits for a task, a lock or the others (the MCP server asks every few seconds):
+/// whether a task can be claimed, whether any will without it, and whether it has news to act on,
+/// which a waiting agent would otherwise get only when the wait is over. With `landed`, for one that
+/// waits for the others: any news at all, their work that came (`landed.rs`), and whether nobody
+/// is left to wait for.
 pub fn ready(engine: &Engine, p: &Value) -> R {
     let me = caller(engine, p)?;
     crate::sessions::alive(engine, &me);
     let heard = engine.follower.lock().unwrap().as_ref().map(|f| f.delivered.lock().unwrap().clone()).unwrap_or_default();
-    Ok(engine.read(|s| {
-        json!({
-            "claimable": s.tasks.values().any(|t| can_start(s, t)),
-            "others_work": others_work(s, &me),
-            "news": s.pending_for(&me).iter().any(|n| n.severity == "high" && !heard.contains(&n.id)),
-        })
-    }))
+    let waits = |urgent: bool| engine.read(|s| s.pending_for(&me).iter().any(|n| (n.severity == "high" || !urgent) && !heard.contains(&n.id)));
+    let mut answer = engine.read(|s| json!({"claimable": s.tasks.values().any(|t| can_start(s, t)), "others_work": others_work(s, &me)}));
+    answer["news"] = json!(waits(true));
+    if p["landed"] == true {
+        let seen = p["seen"].as_array().map(|_| list(p, "seen"));
+        let came = crate::landed::landed(engine, &me, &res_list(engine, &me, p, "resources"), seen.as_deref());
+        answer["any_news"] = json!(waits(false));
+        answer["landed"] = json!(came.news);
+        answer["seen"] = json!(came.seen);
+        answer["alone"] = json!(crate::company::alone(engine, &me));
+    }
+    Ok(answer)
 }
 
 /// What `task.update` asks for.
@@ -364,9 +375,9 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
     // decided and recorded in one step, so two agents can't both finish or take the task
     let (mut why, mut freed) = (String::new(), 0);
     let ev = engine.commit_if(&change.agent, |s| match changed(engine, s, &change) {
-        Ok((task, released)) => {
+        Ok((task, released, lost)) => {
             freed = released.len();
-            std::iter::once(task).chain(released).collect()
+            std::iter::once(task).chain(released).chain(lost).collect()
         }
         Err(e) => {
             why = e;
@@ -390,8 +401,9 @@ pub fn update(engine: &Arc<Engine>, p: &Value) -> R {
     Ok(out)
 }
 
-/// The change as an event, and the locks that go with it; or why it may not be (`tasks::allows`).
-fn changed(engine: &Engine, s: &State, c: &Change) -> Result<(Body, Vec<Body>), String> {
+/// The change as an event, the locks that go with it, and the word to who loses the task by it; or
+/// why it may not be (`tasks::allows`).
+fn changed(engine: &Engine, s: &State, c: &Change) -> Result<(Body, Vec<Body>, Option<Body>), String> {
     let t = s.tasks.get(&c.id).ok_or_else(|| format!("no task {}", c.id))?;
     let holder = t.holder();
     // claiming without naming anyone claims for the caller, unless someone holds it (an open task is
@@ -421,10 +433,18 @@ fn changed(engine: &Engine, s: &State, c: &Change) -> Result<(Body, Vec<Body>), 
         }
         return Err(refusal(s, t, &asked, &waits));
     }
-    let released = match holder {
-        Some(h) if matches!(c.to(), Some("done" | "open" | "cancelled")) => locks_of(s, h, &c.id, c.to().unwrap_or_default()),
+    // (given to somebody of another session, it is over for its holder)
+    let next = assignee.as_deref().filter(|a| holder.is_some_and(|h| !a.is_empty() && !s.same_family(a, h)));
+    let ends = match (c.to(), next) {
+        (Some(to @ ("done" | "open" | "cancelled")), _) => Some(to.to_string()),
+        (_, Some(a)) => Some(format!("given to {}", s.agent_label(a))),
+        _ => None,
+    };
+    let released = match (holder.filter(|_| asked.held), ends) {
+        (Some(h), Some(ends)) => locks_of(s, t, h, c, &ends),
         _ => vec![],
     };
+    let lost = holder.filter(|h| asked.held && assignee.as_deref().is_some_and(|a| a != *h)).and_then(|h| lost(s, t, h, assignee.as_deref().unwrap_or_default(), c));
     // new dependencies decide whether a task nobody works on can start
     let status = c.status.clone().or_else(|| match t.status.as_str() {
         "open" if c.edit.deps.is_some() && !waits.is_empty() => Some("blocked".to_string()),
@@ -432,7 +452,21 @@ fn changed(engine: &Engine, s: &State, c: &Change) -> Result<(Body, Vec<Body>), 
         _ => None,
     });
     let task = Body::TaskChanged { id: c.id.clone(), status, assignee, note: c.note.clone(), edit: c.edits().then(|| c.edit.clone()), by: c.agent.clone() };
-    Ok((task, released))
+    Ok((task, released, lost))
+}
+
+/// To the holder whose task another agent or the human gives to somebody else or puts back: once
+/// that is done, the task no longer says who had it.
+fn lost(s: &State, t: &Task, holder: &str, to: &str, c: &Change) -> Option<Body> {
+    if s.same_family(holder, &c.agent) || !live(s, holder) {
+        return None;
+    }
+    let what = if to.is_empty() { "put it back on the list, for anyone to take".to_string() } else if s.same_family(to, &c.agent) { "took it over".into() } else { format!("gave it to {}", s.agent_label(to)) };
+    // (what is shown as the human's holds nobody else's words)
+    let title = if is_operator(&c.agent) { String::new() } else { format!(" {}", quote(&t.title)) };
+    let note = c.note.as_ref().map(|n| format!(": {}", quote(n))).unwrap_or_default();
+    let text = format!("Task {}{title} is not yours any more: {} {what}{note}. What you did on it so far is worth a note there (state_task action=update).", t.id, s.agent_label(&c.agent));
+    Some(said(&c.agent, notify(holder, "task_lost", "high", text, vec![t.id.clone()], format!("task-lost:{}", t.id))))
 }
 
 /// Why `tasks::allows` said no, and what the caller can do.
@@ -453,15 +487,18 @@ fn refusal(s: &State, t: &Task, asked: &Asked, waits: &[&str]) -> String {
     }
 }
 
-/// A task that ends takes its holder's locks with it, unless the holder has another one: they were
-/// for this work, and carried into the agent's next task they keep others out of files it no longer
-/// needs.
-fn locks_of(s: &State, holder: &str, id: &str, ends: &str) -> Vec<Body> {
-    let works_on = |t: &Task| t.id != id && t.status == "claimed" && t.assignee.as_ref().is_some_and(|a| s.same_family(a, holder));
+/// A task that ends, or is given to another session, takes its holder's locks with it, unless the
+/// holder has another one: they were for this work, and carried into the agent's next task they keep others out of files it no longer
+/// needs. A subagent holds its locks in its session's name: with its task go those it asked for, not
+/// what its lead or another subagent holds.
+fn locks_of(s: &State, task: &Task, holder: &str, c: &Change, ends: &str) -> Vec<Body> {
+    let works_on = |t: &Task| t.id != task.id && t.status == "claimed" && t.assignee.as_ref().is_some_and(|a| s.same_family(a, holder));
     if is_operator(holder) || s.tasks.values().any(works_on) {
         return vec![];
     }
-    s.claims.values().filter(|c| c.lease_ms > 0 && s.same_family(&c.agent, holder)).map(|c| Body::ClaimReleased { id: c.id.clone(), by: c.agent.clone(), reason: format!("task {id} {ends}"), resource: c.resource.clone() }).collect()
+    let sub = s.agents.get(holder).is_some_and(|a| a.is_subagent());
+    let its = |l: &&Claim| l.lease_ms > 0 && s.same_family(&l.agent, holder) && (!sub || l.asker.as_deref() == Some(holder));
+    s.claims.values().filter(its).map(|l| Body::ClaimReleased { id: l.id.clone(), by: c.agent.clone(), reason: format!("task {} {ends}", task.id), resource: l.resource.clone() }).collect()
 }
 
 /// The task list as an agent needs it: what it can take now, what waits on what, who has what;
