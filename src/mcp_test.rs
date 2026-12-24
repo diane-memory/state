@@ -251,6 +251,19 @@ fn a_message_to_the_branch_of_a_subagent_goes_to_no_session_with_a_longer_name()
     assert!(!error && to == [crate::sessions::agent_id("claude", "s-claude/one")], "{t}");
 }
 
+/// A subagent that works on after its session ended hears for itself what an agent tells everyone.
+#[test]
+fn a_message_to_everyone_reaches_a_subagent_whose_session_ended() {
+    let f = fixture("mcp-orphan");
+    let step = |call: &str| crate::e2e_test::hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "PostToolUse", "agent_id": "one", "agent_type": "Explore", "tool_name": "Bash", "tool_use_id": call, "tool_input": {"command": "true"}}));
+    step("t1");
+    crate::e2e_test::hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "SessionEnd"}));
+    step("t2");
+    codex(&f, "state_tell", json!({"text": "main is red"}));
+    let to: Vec<String> = f.engine.read(|s| s.notifications.values().filter(|n| n.kind == "directive").map(|n| n.agent.clone()).collect());
+    assert_eq!(to, [crate::sessions::agent_id("claude", "s-claude/one")]);
+}
+
 /// What is sent to a session that ended waits for that session, not for one of its subagents, which
 /// ended with it.
 #[test]
