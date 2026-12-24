@@ -1167,6 +1167,13 @@ fn a_path_in_full_is_the_same_file_on_a_connected_machine() {
         assert!(!format!("{ids:?}").contains(&shop), "{where_}: {ids:?}");
         let on = codex("deps.of", json!({"resource": format!("{shop}/migrations/1.sql")}));
         assert!(on["dependents"].to_string().contains("price.ts"), "{where_}: {on}");
+        // (as a line that was read from a command's output)
+        let on = codex("deps.of", json!({"resource": format!("{shop}/migrations/1.sql\n")}));
+        assert!(on["dependents"].to_string().contains("price.ts"), "{where_}, with a line break: {on}");
+    }
+    for name in ["migrations/1.sql ".to_string(), format!("{shop}/migrations/1.sql\n")] {
+        let on = crate::rpc::call(&e, "deps.of", &json!({"kind": "human", "cwd": shop, "resource": name})).unwrap();
+        assert!(on["dependents"].to_string().contains("price.ts"), "the human's {name:?}: {on}");
     }
 }
 

@@ -59,7 +59,7 @@ fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value)
         // (these say the same to everybody, and a machine that joined with an agent's token may not
         // speak for its human)
         if let Some(r) = ps(p, "resource") {
-            q["resource"] = json!(res_known(engine, "human", ps(p, "cwd").unwrap_or(""), vec![r.to_string()])[0]);
+            q["resource"] = json!(res_known(engine, "human", ps(p, "cwd").unwrap_or(""), vec![r.trim().to_string()])[0]);
         }
         ["kind", "by"].iter().for_each(|k| drop(q.as_object_mut().and_then(|o| o.remove(*k))));
     }
@@ -101,6 +101,8 @@ fn in_full(engine: &Engine, r: &str) -> String {
     if !r.starts_with('/') {
         return r.to_string();
     }
+    // (as every name in a list is: `params::list`)
+    let r = r.trim_end();
     // (one that is in no repository here comes back with all of it after a name that is a guess)
     res_names(engine, "", "", &[r.to_string()]).pop().filter(|id| !id.ends_with(r)).unwrap_or_else(|| r.to_string())
 }
