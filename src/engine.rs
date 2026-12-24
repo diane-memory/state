@@ -262,7 +262,7 @@ pub struct Engine {
     snapshot_tx: mpsc::SyncSender<()>,
     pub index: RwLock<Index>,
     pub live: Mutex<Live>,
-    pub metrics: Metrics,
+    pub metrics: Arc<Metrics>,
     pub bus: broadcast::Sender<String>,
     traces_tx: mpsc::SyncSender<TraceRow>,
     pub dir: PathBuf,
@@ -403,7 +403,7 @@ impl Engine {
             looked: (now_ms() - LOOK_AGAIN + 60_000).into(),
             snapshot_tx,
             index: RwLock::new(Index::default()),
-            metrics: Metrics::default(),
+            metrics: Arc::new(Metrics::default()),
             bus,
             traces_tx,
             dir: dir.to_path_buf(),
@@ -428,10 +428,12 @@ impl Engine {
             keeper: Default::default(),
             clock: Default::default(),
         });
-        let e2 = engine.clone();
-        std::thread::Builder::new().name("trace-writer".into()).spawn(move || traces.write(&e2.metrics, traces_rx))?;
-        let e2 = engine.clone();
+        // (neither keeps the engine: both end with it)
+        let metrics = engine.metrics.clone();
+        std::thread::Builder::new().name("trace-writer".into()).spawn(move || traces.write(&metrics, traces_rx))?;
+        let weak = Arc::downgrade(&engine);
         std::thread::Builder::new().name("snapshot-writer".into()).spawn(move || while snapshot_rx.recv().is_ok() {
+            let Some(e2) = weak.upgrade() else { break };
             // (asked for again while the last one was being written)
             if e2.inner.lock().unwrap().snapshot_due() {
                 e2.save_snapshot();

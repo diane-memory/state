@@ -720,7 +720,8 @@ fn a_damaged_snapshot_does_not_keep_state_from_starting() {
 fn a_damaged_trace_file_does_not_keep_state_from_starting() {
     let d = Dir::new("traces");
     d.engine().commit("claude-1", None, vec![seen(1)]).unwrap();
-    for f in ["traces.db-wal", "traces.db-shm"] {
+    // (a file of its own: the State before may still be closing the old one)
+    for f in ["traces.db-wal", "traces.db-shm", "traces.db"] {
         let _ = std::fs::remove_file(d.0.join(f));
     }
     std::fs::write(d.0.join("traces.db"), "not a database ".repeat(400)).unwrap();
@@ -802,4 +803,17 @@ fn a_postgres_server_that_is_behind_has_the_same_log() {
     assert!(p.seq > old.version());
     let other = [Place { ts: p.ts - 1, ..p }, Place { seq: p.seq + 1, ..p }].map(|p| old.holds(p));
     assert_eq!((old.holds(p), other), (true, [false, false]));
+}
+
+/// Its threads do not keep an engine: tests open hundreds of them in one process, and a Mac ran out of
+/// threads at that.
+#[test]
+fn an_engine_that_nobody_holds_is_gone() {
+    let d = Dir::new("gone");
+    let e = d.engine();
+    e.commit("claude-1", None, vec![seen(1)]).unwrap();
+    e.snapshot_now();
+    let left = Arc::downgrade(&e);
+    drop(e);
+    assert!(left.upgrade().is_none());
 }

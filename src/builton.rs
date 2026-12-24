@@ -322,8 +322,9 @@ pub fn waiting(engine: &Engine, agent: &str, met: Option<&Agent>) -> Option<Stri
     // (side by side: the start of a session waits for this)
     let look = &found[..found.len().min(LOOK)];
     let gone: Vec<bool> = std::thread::scope(|t| {
-        let asked: Vec<_> = look.iter().map(|w| t.spawn(|| landed(engine, w))).collect();
-        asked.into_iter().map(|a| a.join().unwrap_or(false)).collect()
+        let asked: Vec<_> = look.iter().map(|w| std::thread::Builder::new().spawn_scoped(t, || landed(engine, w))).collect();
+        // (one that could not start has not looked)
+        asked.into_iter().map(|a| a.is_ok_and(|a| a.join().unwrap_or(false))).collect()
     });
     let mut gone = gone.into_iter();
     found.retain(|_| !gone.next().unwrap_or(false));
